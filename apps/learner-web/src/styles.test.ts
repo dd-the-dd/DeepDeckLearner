@@ -34,4 +34,16 @@ describe("Pixi game notes layout", () => {
     expect(styles).not.toMatch(/(?:^|\n)aside\s*\{/u);
     expect(styles.match(/\.app-shell\s*>\s*aside\s*\{/gu)).toHaveLength(2);
   });
+
+  test.each([".pixi-card-name-choice", ".pixi-target-prompt", ".pixi-action-palette"])(
+    "anchors %s above the measured Pixi toolbar, which hosts the sound controls",
+    (selector) => {
+      const escaped = selector.replace(/[.]/gu, "\\.");
+      const rules = [...styles.matchAll(new RegExp(`(?:^|[\\n{}])\\s*${escaped}\\s*\\{([^}]*)\\}`, "gu"))]
+        .map((match) => match[1].match(/(?:^|;|\s)bottom:\s*([^;]+);/u)?.[1])
+        .filter(Boolean);
+      expect(rules.length).toBeGreaterThan(0);
+      for (const bottom of rules) expect(bottom).toContain("var(--pixi-toolbar-height");
+    },
+  );
 });
