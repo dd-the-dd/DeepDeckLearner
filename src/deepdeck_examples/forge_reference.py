@@ -453,7 +453,9 @@ class ForgeReferenceAgent(Agent):
         A slot offering opposing cards is treated as harmful (exile, damage):
         take as many opposing targets as allowed, most valuable first, and
         touch our own cards only when the minimum forces it. A slot offering
-        only our own cards is treated as beneficial and filled up.
+        only our own cards is filled only for a spell that is clearly not
+        harmful and never from our graveyard; otherwise it takes the minimum
+        ("up to X" allows none).
         """
         me = decision.game.me.id
         minimum = max(0, int(choice.get("minimum", 0)))
@@ -478,7 +480,16 @@ class ForgeReferenceAgent(Agent):
             count = min(maximum, max(minimum, len(opposing)))
             ordered = [*opposing, *own]
         else:
-            count = maximum
+            source_id = str(choice.get("decisionId", "")).split(":")[1]
+            source = decision.game.card(source_id)
+            harmful = {"removal", "burn", "sweeper", "discard", "mill"}
+            graveyard = {card.id for card in decision.game.me.zone("graveyard")}
+            beneficial = (
+                source is not None
+                and not card_tags(source, self._policy_for(decision).patterns) & harmful
+                and not any(instance_id in graveyard for instance_id, _ in own)
+            )
+            count = maximum if beneficial else minimum
             ordered = own
         selected = [instance_id for instance_id, _ in ordered[:count]]
         self.last_decision_explanation = {

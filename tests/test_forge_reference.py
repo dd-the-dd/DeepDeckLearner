@@ -785,11 +785,23 @@ async def test_staged_targets_hit_opposing_cards_before_our_own() -> None:
 
 
 @pytest.mark.asyncio
-async def test_staged_targets_on_our_own_cards_fill_the_slot() -> None:
+async def test_staged_targets_on_our_own_cards_fill_the_slot_for_a_helpful_spell() -> None:
     first = card("a", "Ally A", "Creature")
     second = card("b", "Ally B", "Creature")
-    decision = _staged_targets([first, second], minimum=0, maximum=2, hand=[first, second])
+    helpful = card("command", "Rallying Cry", "Sorcery")
+    decision = _staged_targets([first, second], minimum=0, maximum=2, hand=[first, second, helpful])
 
     result = await ForgeReferenceAgent().make_decision(decision)
 
     assert sorted(result.card_instance_ids) == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_staged_targets_never_spend_our_own_cards_on_a_harmful_spell() -> None:
+    first = card("a", "Ally A", "Creature")
+    harmful = card("command", "Exile Spell", "Instant", rules=[{"kind": "exilePermanent"}])
+    decision = _staged_targets([first], minimum=0, maximum=1, hand=[first, harmful])
+
+    result = await ForgeReferenceAgent().make_decision(decision)
+
+    assert result.card_instance_ids == []
