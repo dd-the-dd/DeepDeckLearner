@@ -339,3 +339,128 @@ def test_random_baseline_is_a_short_check_and_counts_can_be_set_per_opponent() -
     assert len(b["matches"]) == 17
     assert summarize(b)["randomCheck"]["passed"] is None
     assert b["playSettings"]["aiSpeed"] == "1s"
+
+
+def test_difference_interval_and_verdicts() -> None:
+    from deepdeck_learner.benchmarks import compare_records, difference_interval
+
+    low, high = difference_interval(60, 100, 40, 100) or [0.0, 0.0]
+    assert low == pytest.approx(0.0614, abs=1e-3) and high == pytest.approx(0.3281, abs=1e-3)
+    assert (
+        compare_records(record(["win"] * 60 + ["loss"] * 40), record(["win"] * 40 + ["loss"] * 60))[
+            "verdict"
+        ]
+        == "better"
+    )
+    assert compare_records(record(["win", "loss"]), record(["loss", "win"]))["verdict"] == (
+        "inconclusive"
+    )
+    assert compare_records(record([]), record(["win"]))["verdict"] == "no-data"
+
+
+def test_deck_variant_copies_the_base_and_applies_changes(
+    workspace: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deepdeck_learner import deck_workshop
+
+    root, _ = workspace
+    resolved: list[str] = []
+
+    def fake_scryfall(name: str) -> dict[str, Any]:
+        resolved.append(name)
+        return {"id": f"id-{name}", "name": name, "type_line": "Basic Land — Forest"}
+
+    monkeypatch.setattr(deck_workshop, "_scryfall_card", fake_scryfall)
+    base_path = root / ".deepdeck" / "decks" / "mine.json"
+    before = base_path.read_text(encoding="utf-8")
+
+    variant = deck_workshop.create_deck_variant(
+        root,
+        {
+            "base_deck_id": "mine",
+            "name": "My Deck +2 Forest",
+            "changes": [
+                {"name": "Island", "delta": -2},
+                {"name": "Forest", "delta": 2},
+            ],
+        },
+    )
+
+    assert base_path.read_text(encoding="utf-8") == before
+    quantities = {card["name"]: card["quantity"] for card in variant["cards"]}
+    assert quantities == {"Island": 58, "Forest": 2}
+    assert resolved == ["Forest"]  # known cards keep their metadata
+    assert variant["origin"]["baseDeckId"] == "mine"
+    snapshot = json.loads(
+        (root / ".deepdeck" / "decks" / f"{variant['id']}.json").read_text(encoding="utf-8")
+    )
+    assert snapshot["format"] == "legacy"
+    with pytest.raises(ValueError, match="only 60 Island"):
+        deck_workshop.create_deck_variant(
+            root, {"base_deck_id": "mine", "changes": [{"name": "Island", "delta": -61}]}
+        )
+
+
+def test_comparison_plays_each_deck_on_the_same_opponents_and_seeds(
+    workspace: tuple[Path, str],
+) -> None:
+    root, pilot = workspace
+    _deck(root, "variant", "My Deck v2")
+    manager = FakeManager()
+    service = BenchmarkService(root, manager)
+    service._start = lambda: None  # type: ignore[method-assign]
+
+    comparison = service.create_comparison(
+        {
+            "name": "Two more Forests",
+            "agent_id": pilot,
+            "deck_ids": ["mine", "variant"],
+            "opponents": [{"baseline": "reference", "deck_id": "burn"}],
+            "matches_per_opponent": 4,
+            "parallel_matches": 8,
+            "seed": 99,
+        }
+    )
+
+    # The pilot learned the variant so the same agent plays both versions.
+    assert "variant" in find_agent(root, pilot)[1]["deckVersionIds"]
+    base_id, variant_id = comparison["benchmarkIds"]
+    for benchmark_id in (base_id, variant_id):
+        b = service.get(benchmark_id)
+        assert b["parallelMatches"] == 4
+        service.tick(b)
+    base_requests, variant_requests = manager.requests[:4], manager.requests[4:]
+    assert [r["seed"] for r in base_requests] == [r["seed"] for r in variant_requests]
+    assert [r["seats"][0]["deck_id"] for r in variant_requests] == ["variant"] * 4
+
+    # Base wins 1 of 4, the variant wins all 4 on the same seeds.
+    for index, request in enumerate(manager.requests, start=1):
+        is_variant = request["seats"][0]["deck_id"] == "variant"
+        finish_job(
+            manager, str(index), ["me", "me"] if is_variant or index == 1 else ["them", "them"]
+        )
+    for benchmark_id in (base_id, variant_id):
+        b = service.get(benchmark_id)
+        service.tick(b)
+
+    result = service.get_comparison(comparison["id"])
+    assert result["status"] == "completed"
+    against = result["variants"][0]["againstBase"]
+    assert against["matches"]["difference"] == pytest.approx(0.75)
+    assert against["pairs"] == {"total": 4, "variantOnly": 3, "baseOnly": 0}
+    assert against["matches"]["verdict"] in {"better", "inconclusive"}
+    assert [d["deckName"] for d in result["decks"]] == ["My Deck", "My Deck v2"]
+
+
+def test_comparison_needs_two_to_four_distinct_decks(workspace: tuple[Path, str]) -> None:
+    root, pilot = workspace
+    service = BenchmarkService(root, FakeManager())
+    for decks in (["mine"], ["mine", "mine"], ["a", "b", "c", "d", "e"]):
+        with pytest.raises(ValueError):
+            service.create_comparison(
+                {
+                    "agent_id": pilot,
+                    "deck_ids": decks,
+                    "opponents": [{"baseline": "reference", "deck_id": "burn"}],
+                }
+            )

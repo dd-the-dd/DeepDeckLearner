@@ -9,8 +9,10 @@ statistics and the Engine's best-of-three sideboarding all work as usual.
 
 from __future__ import annotations
 
+import builtins
 import json
 import math
+import secrets
 import sqlite3
 import threading
 import uuid
@@ -146,6 +148,87 @@ def summarize(b: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def difference_interval(wins_a: int, total_a: int, wins_b: int, total_b: int) -> list[float] | None:
+    """95% Newcombe (hybrid Wilson) interval for win rate A minus win rate B."""
+    first, second = wilson_interval(wins_a, total_a), wilson_interval(wins_b, total_b)
+    if first is None or second is None:
+        return None
+    p1, p2 = wins_a / total_a, wins_b / total_b
+    low = p1 - p2 - math.sqrt((p1 - first[0]) ** 2 + (second[1] - p2) ** 2)
+    high = p1 - p2 + math.sqrt((first[1] - p1) ** 2 + (p2 - second[0]) ** 2)
+    return [max(-1.0, low), min(1.0, high)]
+
+
+def compare_records(variant: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
+    """Variant minus base win rate, its interval and a plain verdict."""
+    interval = difference_interval(variant["wins"], variant["total"], base["wins"], base["total"])
+    if interval is None:
+        verdict = "no-data"
+    elif interval[0] > 0:
+        verdict = "better"
+    elif interval[1] < 0:
+        verdict = "worse"
+    else:
+        verdict = "inconclusive"
+    return {
+        "difference": None
+        if variant["winRate"] is None or base["winRate"] is None
+        else variant["winRate"] - base["winRate"],
+        "confidence95": interval,
+        "verdict": verdict,
+    }
+
+
+def _field_matches(b: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    random_ids = {o["id"] for o in b["opponents"] if o["kind"] == "random"}
+    return {
+        m["id"]: m
+        for m in b["matches"]
+        if m["status"] == "done" and m["opponentId"] not in random_ids
+    }
+
+
+def compare_benchmarks(base: dict[str, Any], variant: dict[str, Any]) -> dict[str, Any]:
+    """Compare two benchmarks laid out on the same opponents and seeds.
+
+    Matches with the same id used the same opponent, opener and shuffle seed,
+    so the discordant pairs show where the change actually swung a match.
+    """
+    base_summary, variant_summary = summarize(base), summarize(variant)
+    base_matches, variant_matches = _field_matches(base), _field_matches(variant)
+    shared = sorted(base_matches.keys() & variant_matches.keys())
+
+    def won(match: dict[str, Any]) -> bool:
+        return bool(match["result"].get("winner") == SUBJECT_PLAYER_ID)
+
+    return {
+        **{
+            key: compare_records(variant_summary[key], base_summary[key])
+            for key in ("matches", "games", "gameOne", "postSideboard")
+        },
+        "pairs": {
+            "total": len(shared),
+            "variantOnly": sum(
+                won(variant_matches[i]) and not won(base_matches[i]) for i in shared
+            ),
+            "baseOnly": sum(won(base_matches[i]) and not won(variant_matches[i]) for i in shared),
+        },
+        "byOpponent": [
+            {
+                "opponentId": base_row["opponentId"],
+                "agentName": base_row.get("agentName"),
+                "deckName": base_row.get("deckName"),
+                "matches": compare_records(variant_row["matches"], base_row["matches"]),
+                "games": compare_records(variant_row["games"], base_row["games"]),
+            }
+            for base_row, variant_row in zip(
+                base_summary["byOpponent"], variant_summary["byOpponent"], strict=True
+            )
+            if base_row["kind"] != "random"
+        ],
+    }
+
+
 def _integer(value: Any, label: str, minimum: int, maximum: int) -> int:
     if type(value) is not int or not minimum <= value <= maximum:
         raise ValueError(f"{label} must be a whole number between {minimum} and {maximum}.")
@@ -229,6 +312,7 @@ def create_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
         "format": game_format,
         "engineUrl": str(payload.get("engine_url", "http://127.0.0.1:8787")),
         "subject": {"agentId": agent_id, "deckId": deck_id},
+        "comparisonId": payload.get("comparison_id"),
         "opponents": opponents,
         "matchesPerOpponent": per_opponent,
         "parallelMatches": _integer(
@@ -335,6 +419,9 @@ class BenchmarkService:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS local_benchmarks (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS local_benchmark_comparisons (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+            )
             for key, value in db.execute("SELECT id, payload FROM local_benchmarks").fetchall():
                 b = json.loads(value)
                 if b["status"] in {"running", "stopping"}:
@@ -424,6 +511,127 @@ class BenchmarkService:
             self._save(b)
             self._start()
             return self.get(key)
+
+    def create_comparison(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Benchmark 2 to 4 decks with one pilot on identical opponents and seeds."""
+        from .agent_studio import find_agent, update_agent
+
+        deck_ids = payload.get("deck_ids")
+        if (
+            not isinstance(deck_ids, list)
+            or not 2 <= len(deck_ids) <= 4
+            or len({str(d) for d in deck_ids}) != len(deck_ids)
+        ):
+            raise ValueError("Compare between 2 and 4 different decks; the first is the base.")
+        deck_ids = [str(d).strip() for d in deck_ids]
+        agent_id = str(payload.get("agent_id", "")).strip()
+        _, policy = find_agent(self.root, agent_id)
+        missing = [d for d in deck_ids if d not in policy.get("deckVersionIds", [])]
+        if missing:
+            # The same pilot must play every version; learning a deck does not
+            # change how the agent plays.
+            update_agent(
+                self.root,
+                agent_id,
+                {
+                    "deckVersionIds": [*policy.get("deckVersionIds", []), *missing],
+                    "revisionReason": "Added deck versions for a benchmark comparison.",
+                },
+            )
+        seed = payload.get("seed")
+        if seed is None:
+            seed = secrets.randbelow(2**31)
+        parallel = _integer(
+            payload.get("parallel_matches", DEFAULT_PARALLEL_MATCHES),
+            "Parallel matches",
+            1,
+            MAX_PARALLEL_MATCHES,
+        )
+        comparison_id = uuid.uuid4().hex[:12]
+        name = str(payload.get("name") or "Deck comparison").strip()[:80] or "Deck comparison"
+        benchmarks = []
+        for index, deck_id in enumerate(deck_ids):
+            benchmarks.append(
+                self.create(
+                    {
+                        **payload,
+                        "name": f"{name} · {'base' if index == 0 else f'variant {index}'}",
+                        "deck_id": deck_id,
+                        "seed": seed,
+                        # Share the machine between the decks so they progress
+                        # together and can be compared at any time.
+                        "parallel_matches": max(1, parallel // len(deck_ids)),
+                        "comparison_id": comparison_id,
+                    }
+                )
+            )
+        comparison = {
+            "schemaVersion": "deepdeck-benchmark-comparison/v1",
+            "id": comparison_id,
+            "name": name,
+            "agentId": agent_id,
+            "deckIds": deck_ids,
+            "benchmarkIds": [b["id"] for b in benchmarks],
+            "seed": seed,
+            "createdAt": now(),
+        }
+        with sqlite3.connect(self.path) as db:
+            db.execute(
+                "INSERT INTO local_benchmark_comparisons VALUES (?, ?)",
+                (comparison_id, json.dumps(comparison)),
+            )
+        return self.get_comparison(comparison_id)
+
+    def get_comparison(self, key: str) -> dict[str, Any]:
+        with sqlite3.connect(self.path) as db:
+            row = db.execute(
+                "SELECT payload FROM local_benchmark_comparisons WHERE id=?", (key,)
+            ).fetchone()
+        if row is None:
+            raise KeyError("Comparison not found.")
+        comparison: dict[str, Any] = json.loads(row[0])
+        benchmarks = [self.get(benchmark_id) for benchmark_id in comparison["benchmarkIds"]]
+        base = benchmarks[0]
+        statuses = {b["status"] for b in benchmarks}
+        comparison["status"] = (
+            "running"
+            if statuses & {"running", "stopping"}
+            else "completed"
+            if statuses == {"completed"}
+            else "stopped"
+        )
+        comparison["decks"] = [
+            {
+                "deckId": b["subject"]["deckId"],
+                "deckName": b["subject"].get("deckName"),
+                "benchmarkId": b["id"],
+                "status": b["status"],
+                "summary": b["summary"],
+            }
+            for b in benchmarks
+        ]
+        comparison["variants"] = [
+            {
+                "deckId": b["subject"]["deckId"],
+                "deckName": b["subject"].get("deckName"),
+                "againstBase": compare_benchmarks(base, b),
+            }
+            for b in benchmarks[1:]
+        ]
+        return comparison
+
+    def list_comparisons(self) -> builtins.list[dict[str, Any]]:
+        with sqlite3.connect(self.path) as db:
+            keys = [row[0] for row in db.execute("SELECT id FROM local_benchmark_comparisons")]
+        values = [self.get_comparison(key) for key in keys]
+        return sorted(values, key=lambda c: c["createdAt"], reverse=True)
+
+    def stop_comparison(self, key: str) -> dict[str, Any]:
+        comparison = self.get_comparison(key)
+        for deck in comparison["decks"]:
+            if deck["status"] == "running":
+                self.stop(deck["benchmarkId"])
+        return self.get_comparison(key)
 
     def _start(self) -> None:
         if self.thread is None or not self.thread.is_alive():
