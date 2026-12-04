@@ -146,6 +146,57 @@ describe("visual Pixi targeting", () => {
     });
   });
 
+  test("turns one cast per graveyard target into a single table target choice", () => {
+    const cast = (id: string, card: string, decisions: object = {}) => ({
+      id,
+      kind: "castSpell",
+      cardInstanceId: "revival",
+      label: "Cast Noxious Revival from hand",
+      decisions,
+      targets: { target: { card: { instanceId: card } } },
+    });
+    const presentations = castingPaymentPresentations([
+      cast("cast:1", "grave-a"),
+      cast("cast:2", "grave-b"),
+      cast("cast:3", "grave-c"),
+    ]);
+
+    expect(presentations).toHaveLength(1);
+    const plan = targetPlanFromAction(presentations[0]);
+    expect(candidateTargetIds(plan)).toEqual(new Set(["grave-a", "grave-b", "grave-c"]));
+    expect(selectPlanTarget(plan!, ["grave-b"])).toEqual({ actionId: "cast:2" });
+
+    const byPayment = castingPaymentPresentations([
+      cast("mana:1", "grave-a", { payLife: false }),
+      cast("mana:2", "grave-b", { payLife: false }),
+      { ...cast("life:1", "grave-a", { payLife: true }), label: "Cast Noxious Revival from hand — pay 2 life" },
+      { ...cast("life:2", "grave-b", { payLife: true }), label: "Cast Noxious Revival from hand — pay 2 life" },
+    ]);
+    expect(byPayment.map((action) => action.label)).toEqual([
+      "Cast Noxious Revival from hand",
+      "Cast Noxious Revival from hand — pay 2 life",
+    ]);
+    expect(selectPlanTarget(targetPlanFromAction(byPayment[1])!, ["grave-a"])).toEqual({
+      actionId: "life:1",
+    });
+  });
+
+  test("leaves untargeted and variable-cost alternatives as separate choices", () => {
+    const untargeted = [
+      { id: "a", kind: "castSpell", cardInstanceId: "c", decisions: {} },
+      { id: "b", kind: "castSpell", cardInstanceId: "c", decisions: {} },
+    ];
+    expect(castingPaymentPresentations(untargeted)).toEqual(untargeted);
+
+    const xCasts = [1, 2, 3].map((xValue) => ({
+      id: `x:${xValue}`,
+      kind: "castSpell",
+      cardInstanceId: "fireball",
+      decisions: { xValue },
+    }));
+    expect(castingXNumberChoice(castingPaymentPresentations(xCasts))?.maximum).toBe(3);
+  });
+
   test("groups exact Engine combinations into successive visual targets", () => {
     const action = {
       engineTargetKeys: ["targetPlayer", "targetPermanent"],
