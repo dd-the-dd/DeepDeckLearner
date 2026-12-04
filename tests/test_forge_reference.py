@@ -708,3 +708,39 @@ async def test_deck_adaptation_is_isolated_between_concurrent_players() -> None:
 
     assert first_mix == agent._policies_by_player_id["p1"].archetype_mix  # noqa: SLF001
     assert agent._policies_by_player_id["p2"].archetype_mix["combo"] > 0.5  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision_id", ["delveCards", "escapeExileCards"])
+async def test_delve_and_escape_exile_the_least_useful_graveyard_cards(decision_id: str) -> None:
+    land = card("land", "Island", "Basic Land — Island")
+    bolt = card("bolt", "Lightning Bolt", "Instant", mana_cost="{R}")
+    threat = card("threat", "Efficient Threat", "Creature", mana_cost="{U}", power=3, toughness=2)
+    flashback = card(
+        "flashback",
+        "Faithless Looting",
+        "Sorcery",
+        mana_cost="{R}",
+        rules=[{"kind": "keywordAbility", "ability": {"kind": "flashback"}}],
+    )
+    choice = Decision(
+        "resolution:42",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": decision_id,
+                "candidateCardInstanceIds": ["threat", "flashback", "bolt", "land"],
+                "minimum": 2,
+                "maximum": 2,
+            },
+            "options": [{"id": "resolve", "kind": "resolveChoice"}],
+        },
+        game(hand=[land, bolt, threat, flashback]),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(choice)
+
+    # The instant goes first (delve payoffs count it); the flashback card stays.
+    assert result.card_instance_ids == ["bolt", "land"]

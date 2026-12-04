@@ -393,12 +393,21 @@ class ForgeReferenceAgent(Agent):
                 item[0],
             ),
         )
-        if choice_kind == "cardOrder":
+        context = f"{decision.request_id} {choice}".casefold()
+        if choice_kind == "cardSelection" and (
+            "delvecards" in context or "escapeexilecards" in context
+        ):
+            # Paying delve or escape exiles graveyard cards: hand value says
+            # nothing here. Keep cards that still work from the graveyard and
+            # exile instants and sorceries first (delve payoffs count them).
+            count = max(0, int(choice.get("minimum", 0)))
+            exiled = sorted(cards, key=lambda item: (graveyard_keep_value(item[1]), item[0]))
+            selected = [instance_id for instance_id, _ in exiled[:count]]
+        elif choice_kind == "cardOrder":
             selected = [instance_id for instance_id, _ in reversed(ranked)]
         else:
             minimum = max(0, int(choice.get("minimum", 0)))
             maximum = max(minimum, int(choice.get("maximum", len(ranked))))
-            context = f"{decision.request_id} {choice}".casefold()
             low_value_destination = any(
                 marker in context
                 for marker in (
@@ -508,3 +517,27 @@ def build_forge_reference_agent(
         hold_for_interaction=hold_for_interaction,
         strategy_graph=strategy_graph,
     )
+
+
+GRAVEYARD_ABILITIES = (
+    "flashback",
+    "escape",
+    "unearth",
+    "embalm",
+    "eternalize",
+    "disturb",
+    "jump-start",
+    "retrace",
+    "aftermath",
+    "dredge",
+    "from your graveyard",
+)
+
+
+def graveyard_keep_value(card: Card) -> int:
+    """How much a graveyard card is worth keeping there (higher keeps it)."""
+    text = json.dumps(card.rules).casefold()
+    value = 2 if any(ability in text for ability in GRAVEYARD_ABILITIES) else 0
+    if card.is_type("Instant") or card.is_type("Sorcery"):
+        value -= 1
+    return value
