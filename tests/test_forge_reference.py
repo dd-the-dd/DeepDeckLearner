@@ -744,3 +744,52 @@ async def test_delve_and_escape_exile_the_least_useful_graveyard_cards(decision_
 
     # The instant goes first (delve payoffs count it); the flashback card stays.
     assert result.card_instance_ids == ["bolt", "land"]
+
+
+def _staged_targets(
+    candidates: list[dict], *, minimum: int, maximum: int, hand: list[dict]
+) -> Decision:
+    return Decision(
+        "resolution:43",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": "castingTargets:command:graveyardCards",
+                "candidateCardInstanceIds": [c["instanceId"] for c in candidates],
+                "minimum": minimum,
+                "maximum": maximum,
+            },
+            "options": [{"id": "resolve", "kind": "resolveChoice"}],
+        },
+        game(hand=hand),
+    )
+
+
+@pytest.mark.asyncio
+async def test_staged_targets_hit_opposing_cards_before_our_own() -> None:
+    ours = card("ours", "Our Flashback", "Sorcery", rules=[{"kind": "flashback"}])
+    land = card("their-land", "Their Land", "Land", controller="p2")
+    escape = card(
+        "their-escape", "Their Escape", "Creature", controller="p2", rules=[{"kind": "escape"}]
+    )
+    decision = _staged_targets(
+        [ours, land, escape], minimum=0, maximum=3, hand=[ours, land, escape]
+    )
+
+    result = await ForgeReferenceAgent().make_decision(decision)
+
+    # Only opposing cards, the graveyard threat first; ours is left alone.
+    assert result.card_instance_ids == ["their-escape", "their-land"]
+
+
+@pytest.mark.asyncio
+async def test_staged_targets_on_our_own_cards_fill_the_slot() -> None:
+    first = card("a", "Ally A", "Creature")
+    second = card("b", "Ally B", "Creature")
+    decision = _staged_targets([first, second], minimum=0, maximum=2, hand=[first, second])
+
+    result = await ForgeReferenceAgent().make_decision(decision)
+
+    assert sorted(result.card_instance_ids) == ["a", "b"]

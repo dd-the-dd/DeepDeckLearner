@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
@@ -385,6 +386,10 @@ class ForgeReferenceAgent(Agent):
         ]
         if len(cards) != len(candidate_ids):
             return await super().choose_resolution(decision)
+        if choice_kind == "cardSelection" and str(choice.get("decisionId", "")).startswith(
+            "castingTargets:"
+        ):
+            return self._choose_casting_targets(decision, choice, cards)
         policy = self._policy_for(decision)
         ranked = sorted(
             cards,
@@ -437,6 +442,50 @@ class ForgeReferenceAgent(Agent):
             "choice": choice_kind,
             "selectedCardIds": selected,
             "selectionContext": decision.request_id,
+        }
+        return decision.choose_cards(*selected)
+
+    def _choose_casting_targets(
+        self, decision: Decision, choice: dict[str, Any], cards: list[tuple[str, Card]]
+    ) -> DecisionResult:
+        """Pick a staged target slot (Engine "castingTargets:<card>:<slot>").
+
+        A slot offering opposing cards is treated as harmful (exile, damage):
+        take as many opposing targets as allowed, most valuable first, and
+        touch our own cards only when the minimum forces it. A slot offering
+        only our own cards is treated as beneficial and filled up.
+        """
+        me = decision.game.me.id
+        minimum = max(0, int(choice.get("minimum", 0)))
+        maximum = max(minimum, int(choice.get("maximum", len(cards))))
+
+        def theirs(card: Card) -> bool:
+            return (card.controller or card.owner) not in {"", me}
+
+        opposing = sorted(
+            (item for item in cards if theirs(item[1])),
+            key=lambda item: (
+                -graveyard_keep_value(item[1]),
+                -_mana_value(item[1]),
+                item[0],
+            ),
+        )
+        own = sorted(
+            (item for item in cards if not theirs(item[1])),
+            key=lambda item: (graveyard_keep_value(item[1]), item[0]),
+        )
+        if opposing:
+            count = min(maximum, max(minimum, len(opposing)))
+            ordered = [*opposing, *own]
+        else:
+            count = maximum
+            ordered = own
+        selected = [instance_id for instance_id, _ in ordered[:count]]
+        self.last_decision_explanation = {
+            "kind": "resolutionChoice",
+            "choice": "castingTargets",
+            "selectedCardIds": selected,
+            "selectionContext": choice.get("decisionId"),
         }
         return decision.choose_cards(*selected)
 
