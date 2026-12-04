@@ -25,6 +25,9 @@ SCHEMA_VERSION = "deepdeck-benchmark/v1"
 SUBJECT_PLAYER_ID = "batch-seat-1"
 BASELINES = ("random", "reference")
 MAX_MATCHES_PER_OPPONENT = 500
+DEFAULT_MATCHES_PER_OPPONENT = 10
+# Beating random legal actions only proves the pilot works: a short check.
+RANDOM_CHECK_MATCHES = 3
 MAX_OPPONENTS = 40
 DEFAULT_PARALLEL_MATCHES = 4
 MAX_PARALLEL_MATCHES = 8
@@ -109,8 +112,21 @@ def _breakdown(matches: list[dict[str, Any]]) -> dict[str, Any]:
 
 def summarize(b: dict[str, Any]) -> dict[str, Any]:
     done = [m for m in b["matches"] if m["status"] == "done"]
+    random_ids = {o["id"] for o in b["opponents"] if o["kind"] == "random"}
+    field = [m for m in done if m["opponentId"] not in random_ids]
+    check = record(
+        _outcome(m["result"].get("winner")) for m in done if m["opponentId"] in random_ids
+    )
     return {
-        **_breakdown(done),
+        # The headline is the real field; the random baseline is a pass/fail
+        # check that the pilot works, never part of the win rate.
+        **_breakdown(field),
+        "randomCheck": {
+            **check,
+            "passed": None if not check["total"] else check["wins"] * 2 > check["total"],
+        }
+        if random_ids
+        else None,
         "progress": {
             "done": len(done),
             "errors": sum(m["status"] == "error" for m in b["matches"]),
@@ -156,25 +172,38 @@ def create_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
         baseline = raw.get("baseline")
         if not opponent_deck:
             raise ValueError(f"Opponent {index}: choose a deck.")
-        if baseline is not None:
-            if baseline not in BASELINES:
-                raise ValueError(f"Opponent {index}: baseline must be random or reference.")
-            opponents.append(
-                {"id": f"o{index}", "kind": baseline, "agentId": None, "deckId": opponent_deck}
-            )
-            continue
-        opponent_agent = str(raw.get("agent_id", "")).strip()
-        if not opponent_agent:
+        if baseline is not None and baseline not in BASELINES:
+            raise ValueError(f"Opponent {index}: baseline must be random or reference.")
+        opponent_agent = None if baseline else str(raw.get("agent_id", "")).strip()
+        if baseline is None and not opponent_agent:
             raise ValueError(f"Opponent {index}: choose an agent or a baseline.")
         opponents.append(
-            {"id": f"o{index}", "kind": "agent", "agentId": opponent_agent, "deckId": opponent_deck}
+            {
+                "id": f"o{index}",
+                "kind": baseline or "agent",
+                "agentId": opponent_agent,
+                "deckId": opponent_deck,
+                "matches": raw.get("matches"),
+            }
         )
     per_opponent = _integer(
-        payload.get("matches_per_opponent", 20),
+        payload.get("matches_per_opponent", DEFAULT_MATCHES_PER_OPPONENT),
         "Matches per opponent",
         1,
         MAX_MATCHES_PER_OPPONENT,
     )
+    for opponent in opponents:
+        default = (
+            min(RANDOM_CHECK_MATCHES, per_opponent)
+            if opponent["kind"] == "random"
+            else per_opponent
+        )
+        opponent["matches"] = _integer(
+            default if opponent["matches"] is None else opponent["matches"],
+            f"Matches against opponent {opponent['id']}",
+            1,
+            MAX_MATCHES_PER_OPPONENT,
+        )
     settings = local_play_settings(payload, seats=2, has_human=False)
     matches = [
         {
@@ -186,7 +215,7 @@ def create_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
             "attempts": [],
         }
         for opponent in opponents
-        for number in range(1, per_opponent + 1)
+        for number in range(1, opponent["matches"] + 1)
     ]
     return {
         "schemaVersion": SCHEMA_VERSION,

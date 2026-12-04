@@ -114,7 +114,7 @@ def test_summary_splits_game_one_post_sideboard_and_play_draw() -> None:
         {
             "agent_id": "a",
             "deck_id": "mine",
-            "opponents": [{"baseline": "random", "deck_id": "burn"}],
+            "opponents": [{"baseline": "reference", "deck_id": "burn"}],
             "matches_per_opponent": 2,
             "seed": 1,
         }
@@ -220,7 +220,10 @@ def test_benchmark_runs_parallel_matches_against_baselines(
     assert saved["status"] == "completed"
     summary = saved["summary"]
     assert summary["progress"] == {"done": 5, "errors": 1, "total": 6}
-    assert summary["matches"]["wins"] == 1 and summary["matches"]["losses"] == 4
+    # The headline is the field only; the random baseline is a separate check.
+    assert summary["matches"]["total"] == 3 and summary["matches"]["losses"] == 3
+    assert summary["randomCheck"]["wins"] == 1 and summary["randomCheck"]["losses"] == 1
+    assert summary["randomCheck"]["passed"] is False
     assert summary["byOpponent"][0]["matches"]["total"] == 2
     assert summary["byOpponent"][1]["matches"]["total"] == 3
 
@@ -314,4 +317,24 @@ def test_restart_never_relaunches_and_does_not_count_lost_matches(
 
     assert restarted["status"] == "stopped"
     assert restarted["summary"]["matches"]["total"] == 0
-    assert restarted["summary"]["progress"]["errors"] == 4
+    assert restarted["summary"]["progress"]["errors"] == 3
+
+
+def test_random_baseline_is_a_short_check_and_counts_can_be_set_per_opponent() -> None:
+    b = create_benchmark(
+        {
+            "agent_id": "a",
+            "deck_id": "mine",
+            "opponents": [
+                {"baseline": "random", "deck_id": "burn"},
+                {"agent_id": "delver", "deck_id": "burn"},
+                {"agent_id": "control", "deck_id": "control", "matches": 4},
+            ],
+            "seed": 1,
+        }
+    )
+
+    counts = [o["matches"] for o in b["opponents"]]
+    assert counts == [3, 10, 4]
+    assert len(b["matches"]) == 17
+    assert summarize(b)["randomCheck"]["passed"] is None
