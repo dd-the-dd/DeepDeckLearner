@@ -1,11 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- @deepdeck/pixi exposes versioned Engine JSON. */
 import {
+  Children,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type ReactElement,
   type RefObject,
   type ReactNode,
 } from "react";
@@ -20,6 +22,7 @@ import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from '.
 import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import { PIXI_LABELS } from './pixiLabels';
+import { gameLogEntries } from './gameLog';
 import {
   cardOrderLegend,
   candidateTargetIds,
@@ -216,15 +219,15 @@ export function pixiScene(projection: Projection, interaction: Interaction = {},
   return {
     combat: pixi.pixiCombatLinks(projection.combat ?? {}),
     controls: {
-      advanceLabel: interaction.targeting
-        ? "Choose a highlighted target"
-        : "Use the decision panel",
+      // Every decision lives in the decision dock; the toolbar keeps only pass priority.
+      advanceLabel: "",
       autoPassActive: false,
       canAdvance: false,
       canPassPriority: !interaction.targeting && Boolean(projection.passAction),
       canPassStack: false,
       passStackActive: false,
       showPassPriority: !interaction.targeting && Boolean(projection.passAction),
+      showAdvance: false,
       showPassStack: false,
     },
     outcome: outcome ? {
@@ -249,14 +252,15 @@ export function pixiScene(projection: Projection, interaction: Interaction = {},
       ),
       type: item.type,
     })),
-    status: interaction.prompt || (outcome
-      ? winner ? `GG, ${winner.name}!` : "Game over: draw"
-      : `Turn ${projection.step?.turn ?? 1} · ${projection.step?.playerName ?? "Waiting"}`),
+    // The top bar names the turn and the dock the prompt; the hint only reports the end.
+    status: outcome ? winner ? `GG, ${winner.name}!` : "Game over: draw" : "",
+    turn: { number: projection.step?.turn ?? 1, playerName: projection.step?.playerName ?? "" },
   };
 }
 
 type PixiEventRefs = {
   controls: RefObject<(element: HTMLElement | null) => void>;
+  decision: RefObject<(element: HTMLElement | null) => void>;
   settled: RefObject<(scene: Record<string, any>) => void>;
   card: RefObject<(payload: any) => void>;
   exit: RefObject<() => void>;
@@ -288,6 +292,7 @@ function mountPixi(
       mode,
       scene: currentScene.value,
       onControlsReady: (element: HTMLElement | null) => events.controls.current(element),
+      onDecisionHostReady: (element: HTMLElement | null) => events.decision.current(element),
       onVisualSettled: (scene: Record<string, any>) => events.settled.current(scene),
       onCardClick: (payload: any) => events.card.current(payload),
       onCardHover: (payload: any) => events.hover.current(payload),
@@ -303,6 +308,20 @@ function mountPixi(
   };
   vue.mount(host);
   return { currentScene, vue };
+}
+
+/** The one place for the current decision: docked in Pixi's side column when
+ *  it offers a host, otherwise floating above the toolbar. */
+export function DecisionDock({ host, children }: { host: HTMLElement | null; children: ReactNode }) {
+  const dock = <div className={`pixi-decision-dock${host ? " docked" : ""}`} role="region" aria-label="Current decision">
+    {children}
+  </div>;
+  return host ? createPortal(dock, host) : dock;
+}
+
+// A dock fragment counts as empty when every conditional panel in it rendered nothing.
+function hasDockContent(node: ReactElement): boolean {
+  return Children.toArray((node.props as { children?: ReactNode }).children).length > 0;
 }
 
 function actionLabel(action: any) {
@@ -467,6 +486,9 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const [controlsHost, setControlsHost] = useState<HTMLElement | null>(null);
   const [resolvedArtwork, setResolvedArtwork] = useState<Record<string, unknown>>({});
   const controlsRef = useRef(setControlsHost);
+  // Pixi's side column hosts the decision dock on wide screens; null elsewhere.
+  const [decisionHost, setDecisionHost] = useState<HTMLElement | null>(null);
+  const decisionHostRef = useRef(setDecisionHost);
   const [soundSignal, setSoundSignal] = useState<SoundSignal | null>(null);
   const stackSoundEpoch = useRef(soundEpoch);
   const lastAudibleView = useRef<EngineView | null>(null);
@@ -583,16 +605,21 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     targetableIds,
     targeting: Boolean(activeTargetPlan || cardChoice || cardNameChoice),
   }), [activeTargetPlan, cardChoice, cardNameChoice, isReplay, selectedCardIds, selectedIds, tableChoiceCards.length, targetableIds]);
+  const localPlayerKey = useMemo(
+    () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
+    [projection.players],
+  );
+  const gameLog = useMemo(() => gameLogEntries(view, controlledPlayerId ?? localPlayerKey), [view, controlledPlayerId, localPlayerKey]);
   const activeStackPlayback = stackPlaybackQueue[0];
   const [settledStackId, setSettledStackId] = useState('');
   const visualMarker = useMemo(() => ({ view, epoch: soundEpoch, stack: activeStackPlayback }), [view, soundEpoch, activeStackPlayback]);
   const scene = useMemo(
     () => sceneWithStackPlayback(
-      { ...pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined), replay: isReplay, visualMarker },
+      { ...pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined), log: isReplay ? undefined : gameLog, subtitle: isReplay ? undefined : matchup, replay: isReplay, visualMarker },
       projection,
       activeStackPlayback,
     ),
-    [activeStackPlayback, interaction, isReplay, projection, spectatorPerspective, visualMarker],
+    [activeStackPlayback, gameLog, interaction, isReplay, matchup, projection, spectatorPerspective, visualMarker],
   );
   const missingArtKey = JSON.stringify(missingArtworkRequests(scene));
   useEffect(() => {
@@ -825,6 +852,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     try {
       const mounted = mountPixi(host.current, initialScene.current, {
         controls: controlsRef,
+        decision: decisionHostRef,
         settled: settledRef,
         card: cardRef,
         exit: exitRef,
@@ -879,90 +907,12 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     ? { "--pixi-toolbar-height": `${toolbarHeight}px` } as CSSProperties
     : undefined;
 
-  return <div className="local-pixi-layer" style={toolbarStyle}>
-    {controlsHost && createPortal(<>
-      {playbackControls}
-      {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
-      <MatchSoundControls view={view} signal={soundSignal} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} />
-      {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
-    </>, controlsHost)}
-    <div className={`local-pixi-vue-host${isReplay ? " replay-pixi-vue-host" : ""}`} ref={host} />
-    {!isReplay && <div className="pixi-matchup-badge">{matchup}</div>}
-    {(projection.gameNotes?.length ?? 0) > 0 && <aside className={`pixi-game-notes${notesOpen ? " open" : ""}`}>
-      <button type="button" aria-expanded={notesOpen} onClick={() => setNotesOpen((open) => {
-        if (open) setNotePreview(null);
-        return !open;
-      })}>
-        <span aria-hidden="true">◉</span> Notes <b>{projection.gameNotes.length}</b>
-      </button>
-      {notesOpen && <div className="pixi-game-notes-panel">
-        <header><strong>Cards seen</strong><button type="button" aria-label="Close notes" onClick={() => { setNotesOpen(false); setNotePreview(null); }}>×</button></header>
-        <div className="pixi-game-notes-toolbar">
-          <label><span>Sort cards</span><select value={noteSort} onChange={(event) => setNoteSort(event.target.value as GameNoteSort)}>
-            <option value="observed">Observed order</option>
-            <option value="name">Name</option>
-            <option value="type">Type</option>
-            <option value="mana">Mana value</option>
-            <option value="quantity">Quantity</option>
-          </select></label>
-          <button
-            type="button"
-            disabled={noteSort === "observed"}
-            aria-label={`Sort ${noteSortDirection === "asc" ? "descending" : "ascending"}`}
-            onClick={() => setNoteSortDirection((direction) => direction === "asc" ? "desc" : "asc")}
-          >{noteSortDirection === "asc" ? "↑ Asc" : "↓ Desc"}</button>
-        </div>
-        {projection.gameNotes.map((note: any, noteIndex: number) => <section key={`${note.sourceName}:${note.turnNumber}:${noteIndex}`}>
-          <div><strong>{note.playerName}</strong><small>{note.sourceName} · turn {note.turnNumber}</small></div>
-          {note.zones.map((zone: any) => <div className="pixi-game-note-zone" key={zone.zone}>
-            <h4>{zone.zone === "library" ? "Library" : zone.zone === "hand" ? "Hand" : "Graveyard"}</h4>
-            {zone.cards.length > 0 ? <ul>{sortGameNoteCards(
-              zone.cards.map((card: any) => gameNoteCardPresentation(card, cardCatalog)),
-              noteSort,
-              noteSortDirection,
-            ).map((card: any) => <li key={card.name}>
-              <b>{card.count}×</b>
-              <button
-                type="button"
-                onMouseEnter={() => setNotePreview(card)}
-                onMouseLeave={() => setNotePreview(null)}
-                onFocus={() => setNotePreview(card)}
-                onBlur={() => setNotePreview(null)}
-              >
-                <span>{card.name}</span>
-                <small>{card.typeLine || "Unknown type"} · MV {card.manaValue ?? "—"}</small>
-              </button>
-            </li>)}</ul> : <p>Empty</p>}
-          </div>)}
-          {!note.orderKnown && note.zones.some((zone: any) => zone.zone === "library") && <p className="pixi-game-note-warning">Known contents; order unknown after shuffle.</p>}
-        </section>)}
-      </div>}
-      {notesOpen && notePreview?.imageUrl && <div className="pixi-note-card-preview" aria-hidden="true">
-        <img src={notePreview.imageUrl} alt="" />
-      </div>}
-    </aside>}
-    {hoveredCard?.imageUrl && <div className="pixi-hover-preview" aria-hidden="true">
-      <img src={hoveredCard.imageUrl} alt="" />
-    </div>}
-    {visualError && <div className="pixi-visual-error" role="alert">Pixi: {visualError}</div>}
-    {!isReplay && <>{dungeonChoice && <div className="pixi-dungeon-choice" role="dialog" aria-label={dungeonChoice.prompt}>
-      <header>
-        <strong>{dungeonChoice.prompt}</strong>
-        {dungeonChoice.currentRoom && <span>Current room: {dungeonChoice.currentRoom}</span>}
-      </header>
-      {dungeonChoice.kind === "dungeon" ? <div className="pixi-dungeon-cards">
-        {dungeonChoice.options.map((option: any) => {
-          const card = dungeonChoice.cards.find((candidate: any) => String(candidate.id) === `dungeon:${option.dungeonId}`);
-          return <button key={option.actionId} type="button" onClick={() => submit(option.actionId)}>
-            {card?.imageUrl ? <img src={card.imageUrl} alt={card.name} /> : <span className="dungeon-card-fallback">Dungeon</span>}
-            <strong>{card?.name ?? option.label}</strong>
-          </button>;
-        })}
-      </div> : <div className="pixi-dungeon-room-choice">
-        {dungeonChoice.cards[0]?.imageUrl && <img src={dungeonChoice.cards[0].imageUrl} alt={dungeonChoice.cards[0].name} />}
-        <div><small>{dungeonChoice.cards[0]?.name}</small>{dungeonChoice.options.map((option: any) => <button key={option.actionId} type="button" onClick={() => submit(option.actionId)}>{option.label}</button>)}</div>
-      </div>}
-    </div>}
+  const waitingFor = !isReplay && !projection.state?.outcome && view.decision?.playerId
+    && view.decision.playerId !== (controlledPlayerId ?? localPlayerKey)
+    ? (projection.players ?? []).find((player: any) => player.key === view.decision?.playerId)?.name ?? "the other player"
+    : "";
+  // One place for every decision the player makes, in the order they arise.
+  const dockContent = !isReplay && <>
     {cardNameChoice && <form
       className="pixi-card-name-choice"
       role="dialog"
@@ -1049,6 +999,94 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       <div>{filteredAbstractActions.map((action: any) => <button key={action.id} type="button" onClick={() => action.tableCardChoice ? beginAction(action) : submit(action.id)}>{abstractResolutionLabel(action, projection)}</button>)}</div>
       {searchableAbstractActions && filteredAbstractActions.length === 0 && <span>No matching choice.</span>}
     </div>}
+    {waitingFor && <p className="pixi-decision-waiting" role="status">Waiting for {waitingFor}…</p>}
+  </>;
+  const dock = dockContent && hasDockContent(dockContent) ? dockContent : null;
+
+  return <div className="local-pixi-layer" style={toolbarStyle}>
+    {controlsHost && createPortal(<>
+      {playbackControls}
+      {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
+      <MatchSoundControls view={view} signal={soundSignal} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} />
+      {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
+    </>, controlsHost)}
+    <div className={`local-pixi-vue-host${isReplay ? " replay-pixi-vue-host" : ""}`} ref={host} />
+    {(projection.gameNotes?.length ?? 0) > 0 && <aside className={`pixi-game-notes${notesOpen ? " open" : ""}`}>
+      <button type="button" aria-expanded={notesOpen} onClick={() => setNotesOpen((open) => {
+        if (open) setNotePreview(null);
+        return !open;
+      })}>
+        <span aria-hidden="true">◉</span> Notes <b>{projection.gameNotes.length}</b>
+      </button>
+      {notesOpen && <div className="pixi-game-notes-panel">
+        <header><strong>Cards seen</strong><button type="button" aria-label="Close notes" onClick={() => { setNotesOpen(false); setNotePreview(null); }}>×</button></header>
+        <div className="pixi-game-notes-toolbar">
+          <label><span>Sort cards</span><select value={noteSort} onChange={(event) => setNoteSort(event.target.value as GameNoteSort)}>
+            <option value="observed">Observed order</option>
+            <option value="name">Name</option>
+            <option value="type">Type</option>
+            <option value="mana">Mana value</option>
+            <option value="quantity">Quantity</option>
+          </select></label>
+          <button
+            type="button"
+            disabled={noteSort === "observed"}
+            aria-label={`Sort ${noteSortDirection === "asc" ? "descending" : "ascending"}`}
+            onClick={() => setNoteSortDirection((direction) => direction === "asc" ? "desc" : "asc")}
+          >{noteSortDirection === "asc" ? "↑ Asc" : "↓ Desc"}</button>
+        </div>
+        {projection.gameNotes.map((note: any, noteIndex: number) => <section key={`${note.sourceName}:${note.turnNumber}:${noteIndex}`}>
+          <div><strong>{note.playerName}</strong><small>{note.sourceName} · turn {note.turnNumber}</small></div>
+          {note.zones.map((zone: any) => <div className="pixi-game-note-zone" key={zone.zone}>
+            <h4>{zone.zone === "library" ? "Library" : zone.zone === "hand" ? "Hand" : "Graveyard"}</h4>
+            {zone.cards.length > 0 ? <ul>{sortGameNoteCards(
+              zone.cards.map((card: any) => gameNoteCardPresentation(card, cardCatalog)),
+              noteSort,
+              noteSortDirection,
+            ).map((card: any) => <li key={card.name}>
+              <b>{card.count}×</b>
+              <button
+                type="button"
+                onMouseEnter={() => setNotePreview(card)}
+                onMouseLeave={() => setNotePreview(null)}
+                onFocus={() => setNotePreview(card)}
+                onBlur={() => setNotePreview(null)}
+              >
+                <span>{card.name}</span>
+                <small>{card.typeLine || "Unknown type"} · MV {card.manaValue ?? "—"}</small>
+              </button>
+            </li>)}</ul> : <p>Empty</p>}
+          </div>)}
+          {!note.orderKnown && note.zones.some((zone: any) => zone.zone === "library") && <p className="pixi-game-note-warning">Known contents; order unknown after shuffle.</p>}
+        </section>)}
+      </div>}
+      {notesOpen && notePreview?.imageUrl && <div className="pixi-note-card-preview" aria-hidden="true">
+        <img src={notePreview.imageUrl} alt="" />
+      </div>}
+    </aside>}
+    {hoveredCard?.imageUrl && <div className="pixi-hover-preview" aria-hidden="true">
+      <img src={hoveredCard.imageUrl} alt="" />
+    </div>}
+    {visualError && <div className="pixi-visual-error" role="alert">Pixi: {visualError}</div>}
+    {!isReplay && <>{dungeonChoice && <div className="pixi-dungeon-choice" role="dialog" aria-label={dungeonChoice.prompt}>
+      <header>
+        <strong>{dungeonChoice.prompt}</strong>
+        {dungeonChoice.currentRoom && <span>Current room: {dungeonChoice.currentRoom}</span>}
+      </header>
+      {dungeonChoice.kind === "dungeon" ? <div className="pixi-dungeon-cards">
+        {dungeonChoice.options.map((option: any) => {
+          const card = dungeonChoice.cards.find((candidate: any) => String(candidate.id) === `dungeon:${option.dungeonId}`);
+          return <button key={option.actionId} type="button" onClick={() => submit(option.actionId)}>
+            {card?.imageUrl ? <img src={card.imageUrl} alt={card.name} /> : <span className="dungeon-card-fallback">Dungeon</span>}
+            <strong>{card?.name ?? option.label}</strong>
+          </button>;
+        })}
+      </div> : <div className="pixi-dungeon-room-choice">
+        {dungeonChoice.cards[0]?.imageUrl && <img src={dungeonChoice.cards[0].imageUrl} alt={dungeonChoice.cards[0].name} />}
+        <div><small>{dungeonChoice.cards[0]?.name}</small>{dungeonChoice.options.map((option: any) => <button key={option.actionId} type="button" onClick={() => submit(option.actionId)}>{option.label}</button>)}</div>
+      </div>}
+    </div>}
+    {dock && <DecisionDock host={decisionHost}>{dock}</DecisionDock>}
     {cardChoice && zoneChoiceCards.length > 0 && <div
       className={`pixi-card-choice${tableChoiceCards.length ? " mixed-zone-choice" : ""}`}
       role="dialog"
