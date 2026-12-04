@@ -17,6 +17,7 @@ import type { DeckPresentation } from "./api";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
+import { PIXI_LABELS } from './pixiLabels';
 import {
   actionTargetKeys,
   cardOrderLegend,
@@ -264,6 +265,14 @@ type PixiEventRefs = {
   stack: RefObject<(item: any) => void>;
 };
 
+/** Host settings for every Pixi table: Learner branding, English text, no diagnostics. */
+export const PIXI_HOST_PROPS = {
+  brandName: "Deep Deck Learner",
+  cardBackUrl: "/api/scryfall-images/back.png",
+  labels: PIXI_LABELS,
+  showDiagnostics: false,
+} as const;
+
 function mountPixi(
   host: HTMLDivElement,
   initialScene: Record<string, unknown>,
@@ -273,8 +282,7 @@ function mountPixi(
   const currentScene = shallowRef(initialScene);
   const vue = createApp({
     render: () => h(pixi.PixiGame, {
-      brandName: "Deep Deck Learner",
-      cardBackUrl: "/api/scryfall-images/back.png",
+      ...PIXI_HOST_PROPS,
       mode,
       scene: currentScene.value,
       onControlsReady: (element: HTMLElement | null) => events.controls.current(element),
