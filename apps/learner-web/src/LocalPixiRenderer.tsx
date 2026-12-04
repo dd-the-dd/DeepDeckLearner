@@ -18,11 +18,11 @@ import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspecti
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import {
-  actionTargetKeys,
   cardOrderLegend,
   candidateTargetIds,
   castingPaymentPresentations,
   castingXNumberChoice,
+  decisionPanelActions,
   selectPlanTarget,
   selectOnlyAttackDefender,
   tableChoiceCardIds,
@@ -503,6 +503,21 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     () => pixi.gameSessionActionPresentations(projection.directActions ?? []),
     [projection.directActions],
   );
+  const decisionPanels = useMemo(() => decisionPanelActions(
+    directPresentations,
+    Boolean(
+      projection.resolutionCardChoice ||
+      projection.dungeonChoice ||
+      projection.cardNameChoice ||
+      projection.numberChoice,
+    ),
+  ), [
+    directPresentations,
+    projection.cardNameChoice,
+    projection.dungeonChoice,
+    projection.numberChoice,
+    projection.resolutionCardChoice,
+  ]);
   const automaticTargetPlan = useMemo(() => {
     const resolution = projection.resolutionTargetChoice;
     if (resolution) {
@@ -512,11 +527,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         label: resolution.prompt,
       }, resolution.prompt);
     }
-    const visualDirect = directPresentations.filter(
-      (action: any) => actionTargetKeys(action).length > 0,
-    );
-    return visualDirect.length === 1 ? targetPlanFromAction(visualDirect[0]) : null;
-  }, [directPresentations, projection.resolutionTargetChoice]);
+    return decisionPanels.automatic ? targetPlanFromAction(decisionPanels.automatic) : null;
+  }, [decisionPanels.automatic, projection.resolutionTargetChoice]);
   const activeTargetPlan = targetPlan ?? automaticTargetPlan;
   const cardChoice = projection.resolutionCardChoice;
   const cardNameChoice = projection.cardNameChoice;
@@ -678,7 +690,10 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       chooseCard(cardId);
       return;
     }
-    const choices = castingPaymentPresentations(card?.actionState?.options ?? []);
+    // While a card grid is open, its own resolution options are chosen there, not in a second palette.
+    const choices = castingPaymentPresentations((card?.actionState?.options ?? []).filter(
+      (option: any) => !(cardChoice && option?.kind === "chooseResolution"),
+    ));
     if (choices.length === 1) beginAction(choices[0]);
     else if (choices.length > 1) {
       const xChoice = castingXNumberChoice(choices);
@@ -824,17 +839,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     if (sceneRef.current) sceneRef.current.value = scene;
   }, [scene]);
 
-  const visualDirectChoices = directPresentations.filter(
-    (action: any) => actionTargetKeys(action).length > 0,
-  );
-  const abstractActions = directPresentations.filter((action: any) =>
-    actionTargetKeys(action).length === 0 &&
-    action.kind !== "passPriority" &&
-    !projection.resolutionCardChoice &&
-    !projection.dungeonChoice &&
-    !projection.cardNameChoice &&
-    !projection.numberChoice,
-  );
+  const visualDirectChoices = decisionPanels.visual;
+  const abstractActions = decisionPanels.abstract;
   const cardSelectionValid = Boolean(
     cardChoice &&
     selectedCardIds.length >= Number(cardChoice.minimum) &&
@@ -1025,7 +1031,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
           onChange={(event) => setActionQuery(event.target.value)}
         />
       </label>}
-      <div>{filteredAbstractActions.map((action: any) => <button key={action.id} type="button" onClick={() => submit(action.id)}>{abstractResolutionLabel(action, projection)}</button>)}</div>
+      <div>{filteredAbstractActions.map((action: any) => <button key={action.id} type="button" onClick={() => action.tableCardChoice ? beginAction(action) : submit(action.id)}>{abstractResolutionLabel(action, projection)}</button>)}</div>
       {searchableAbstractActions && filteredAbstractActions.length === 0 && <span>No matching choice.</span>}
     </div>}
     {cardChoice && zoneChoiceCards.length > 0 && <div
