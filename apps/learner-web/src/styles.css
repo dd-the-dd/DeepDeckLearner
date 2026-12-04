@@ -2494,13 +2494,14 @@ button[aria-busy="true"] {
   background: #f7f2eb;
   padding: 8px;
   color: #77716c;
-  font-size: 7px;
+  font-size: 11px;
   text-transform: uppercase;
 }
 .pixi-replay-caption b {
   overflow: hidden;
   color: #202428;
-  font-size: 8px;
+  font-size: 13px;
+  text-transform: none;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

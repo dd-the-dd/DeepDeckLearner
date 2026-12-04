@@ -670,8 +670,8 @@ button { color: inherit; }
 .replay-theater .pixi-replay-stage { height:100%;min-height:0; }
 .replay-theater .replay-pixi-vue-host > .pixi-game-prototype { min-height:0 !important; }
 .replay-theater .pixi-replay-caption { grid-template-columns:repeat(4,minmax(0,1fr)); }
-.replay-theater .pixi-replay-caption > span { display:flex;gap:6px;align-items:baseline;padding:7px 10px;font-size:10px; }
-.replay-theater .pixi-replay-caption b { font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.replay-theater .pixi-replay-caption > span { display:flex;gap:6px;align-items:baseline;padding:7px 10px;font-size:11px; }
+.replay-theater .pixi-replay-caption b { font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .replay-theater .pixi-replay-controls label,.replay-theater .pixi-replay-controls > span { color:#f0e7d9;font-size:11px; }
 .replay-theater .pixi-game-prototype .pixi-game-mode { font-size:0 !important; }
 .replay-theater .pixi-game-mode::after { content:'DEEPDECK · MATCH REPLAY';font-size:10px; }
