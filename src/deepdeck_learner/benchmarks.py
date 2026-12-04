@@ -204,7 +204,12 @@ def create_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
             1,
             MAX_MATCHES_PER_OPPONENT,
         )
-    settings = local_play_settings(payload, seats=2, has_human=False)
+    # A benchmark measures decisions, not reflexes: give agents the standard
+    # 5 s budget instead of the 500 ms realtime one, so a slow decision is
+    # never replaced by the Engine's random fallback. "1s" adds no pacing.
+    settings = local_play_settings(
+        {**payload, "ai_speed": payload.get("ai_speed", "1s")}, seats=2, has_human=False
+    )
     matches = [
         {
             "id": f"{opponent['id']}-m{number:03d}",

@@ -338,3 +338,4 @@ def test_random_baseline_is_a_short_check_and_counts_can_be_set_per_opponent() -
     assert counts == [3, 10, 4]
     assert len(b["matches"]) == 17
     assert summarize(b)["randomCheck"]["passed"] is None
+    assert b["playSettings"]["aiSpeed"] == "1s"
