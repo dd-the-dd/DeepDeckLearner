@@ -4,14 +4,16 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import LocalPixiTable, { latestEngineView } from "./LocalPixiTable";
 
 vi.mock("./LocalPixiRenderer", () => ({
-  default: ({ matchup, onAction, view: currentView, controlledPlayerId, onHideHand }: {
+  default: ({ matchup, onAction, onExit, view: currentView, controlledPlayerId, onHideHand }: {
     matchup: string;
     onAction: (actionId: string) => void;
+    onExit: () => void;
     view: typeof view;
     controlledPlayerId?: string;
     onHideHand?: () => void;
   }) => <div data-testid="pixi-renderer">
     <span>{matchup}</span>
+    <button type="button" onClick={onExit}>Back to lab</button>
     <pre data-testid="seat-view">{JSON.stringify(currentView.state)}</pre>
     <span data-testid="controlled-seat">{controlledPlayerId}</span>
     {onHideHand && <button onClick={onHideHand}>Hide my hand</button>}
@@ -67,7 +69,8 @@ test('leaving waits for controller replay finalization and never deletes the Eng
   render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={close} />);
   await screen.findByTestId('pixi-renderer');
   fireEvent.click(screen.getByRole('button', { name: 'Back to lab' }));
-  expect(screen.getByRole('button', { name: 'Saving replay & closing…' })).toBeDisabled();
+  expect(screen.getByRole('status')).toHaveTextContent('Saving replay & closing…');
+  fireEvent.click(screen.getByRole('button', { name: 'Back to lab' }));
   expect(close).toHaveBeenCalledOnce();
   expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
   await act(async () => { finish(); });
@@ -82,6 +85,20 @@ test('a failed close remains visible and can be retried without deleting the ses
   expect(await screen.findByRole('alert')).toHaveTextContent('controller disconnected');
   fireEvent.click(screen.getByRole('button', { name: 'Back to lab' }));
   await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+});
+
+test('the table shows one exit, in the Pixi top bar, instead of a button laid over it', async () => {
+  vi.stubGlobal('fetch', vi.fn(() => response(view)));
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={vi.fn()} />);
+  await screen.findByTestId('pixi-renderer');
+  expect(screen.getAllByRole('button', { name: 'Back to lab' })).toHaveLength(1);
+  expect(document.querySelector('.local-table-exit')).toBeNull();
+});
+
+test('the exit stays available while the table is still loading', () => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => undefined)));
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Back to lab' })).toBeInTheDocument();
 });
 
 describe("local behavior test", () => {

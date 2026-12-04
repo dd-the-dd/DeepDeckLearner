@@ -260,7 +260,9 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
 
   return (
     <section className="local-pixi-table" aria-label="Local playable table">
-      <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>
+      {/* Pixi draws its own "Back to lab" in the top bar; this one only covers the screens without it. */}
+      {(!currentView || handover) && <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>}
+      {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
       <main className="local-game-stage">
         {(closeError || error) && <p className="form-error" role="alert">{closeError || (hotSeat ? 'The local table could not refresh or accept the action. Private hands are hidden while reconnecting; no action is automatically retried.' : error)}</p>}
         {!currentView ? (

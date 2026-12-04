@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type RefObject,
   type ReactNode,
 } from "react";
@@ -16,7 +17,9 @@ import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation } from "./api";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
+import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
+import { PIXI_LABELS } from './pixiLabels';
 import {
   cardOrderLegend,
   candidateTargetIds,
@@ -264,6 +267,14 @@ type PixiEventRefs = {
   stack: RefObject<(item: any) => void>;
 };
 
+/** Host settings for every Pixi table: Learner branding, English text, no diagnostics. */
+export const PIXI_HOST_PROPS = {
+  brandName: "Deep Deck Learner",
+  cardBackUrl: "/api/scryfall-images/back.png",
+  labels: PIXI_LABELS,
+  showDiagnostics: false,
+} as const;
+
 function mountPixi(
   host: HTMLDivElement,
   initialScene: Record<string, unknown>,
@@ -273,8 +284,7 @@ function mountPixi(
   const currentScene = shallowRef(initialScene);
   const vue = createApp({
     render: () => h(pixi.PixiGame, {
-      brandName: "Deep Deck Learner",
-      cardBackUrl: "/api/scryfall-images/back.png",
+      ...PIXI_HOST_PROPS,
       mode,
       scene: currentScene.value,
       onControlsReady: (element: HTMLElement | null) => events.controls.current(element),
@@ -863,8 +873,13 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     ...searchedCardNames,
   ])].slice(0, 25);
   const sourceXChoice = castingXNumberChoice(sourceChoices);
+  // Panels rendered beside Pixi anchor above its bottom toolbar, whose height grows when it wraps.
+  const toolbarHeight = useObservedHeight(controlsHost?.closest(".pixi-game-controls") ?? null);
+  const toolbarStyle = toolbarHeight
+    ? { "--pixi-toolbar-height": `${toolbarHeight}px` } as CSSProperties
+    : undefined;
 
-  return <>
+  return <div className="local-pixi-layer" style={toolbarStyle}>
     {controlsHost && createPortal(<>
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
@@ -1071,5 +1086,5 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       <input type="number" min={projection.numberChoice.minimum} max={projection.numberChoice.maximum} value={numberValue} onChange={(event) => setNumberValue(Number(event.target.value))} />
       <button type="button" onClick={() => submit(projection.actions[0].id, { numberValue })}>Confirm</button>
     </div>}</>}
-  </>;
+  </div>;
 }
