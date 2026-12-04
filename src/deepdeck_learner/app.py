@@ -136,6 +136,9 @@ def create_app(root: Path | None = None) -> FastAPI:
     from .competitions import CompetitionService
 
     local_competitions = CompetitionService(resolved_root, manager)
+    from .benchmarks import BenchmarkService
+
+    local_benchmarks = BenchmarkService(resolved_root, manager)
     from .league_queue import LeagueQueueService, QueueConflict
 
     league_rotation = LeagueQueueService(resolved_root, manager)
@@ -464,6 +467,39 @@ def create_app(root: Path | None = None) -> FastAPI:
             return local_competitions.control(competition_id, action)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Competition not found.") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.get("/api/v1/benchmarks")
+    def benchmark_history() -> dict[str, Any]:
+        return {"items": local_benchmarks.list()}
+
+    @app.get("/api/v1/benchmarks/{benchmark_id}")
+    def benchmark_detail(benchmark_id: str) -> dict[str, Any]:
+        try:
+            return local_benchmarks.get(benchmark_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Benchmark not found.") from error
+
+    @app.post("/api/v1/benchmarks", status_code=202)
+    def create_benchmark(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return local_benchmarks.create(payload)
+        except (ValueError, FileNotFoundError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/benchmarks/{benchmark_id}/stop")
+    def stop_benchmark(
+        benchmark_id: str, x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return local_benchmarks.stop(benchmark_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Benchmark not found.") from error
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
