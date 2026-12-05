@@ -12,6 +12,7 @@ from typing import Any
 
 from deepdeck_examples.decision_nodes import normalize_custom_nodes
 from deepdeck_examples.programmatic import AGENT_SOURCE
+from deepdeck_examples.rule_language import card_role_language, normalize_card_roles
 from deepdeck_examples.strategic_graph import (
     ARCHETYPES,
     NODE_IDS,
@@ -161,6 +162,7 @@ def heuristic_catalog() -> dict[str, Any]:
         "items": list(HEURISTICS),
         "nodes": list(HEURISTICS),
         "weightSemantics": "multiplier",
+        "cardRoleLanguage": card_role_language(),
     }
 
 
@@ -366,6 +368,7 @@ def _strategy_graph(
         "temperature": temperature,
         "seed": int(seed),
         "patterns": _patterns(patterns_value),
+        "cardRoles": normalize_card_roles(raw.get("cardRoles", previous.get("cardRoles", []))),
         "customNodes": normalize_custom_nodes(
             raw.get("customNodes", previous.get("customNodes", [])), NODE_IDS
         ),
