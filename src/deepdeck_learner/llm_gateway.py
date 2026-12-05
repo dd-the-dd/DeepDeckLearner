@@ -26,6 +26,7 @@ from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from openai import AsyncOpenAI, OpenAIError
 
 from . import chatgpt_auth
+from .agent_feedback import compile_oracle_text, explain_agent_decisions
 from .agent_studio import create_agent, find_agent, heuristic_catalog, list_agents, update_agent
 from .catalogs import (
     CatalogError,
@@ -324,6 +325,36 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             "temperature": {"type": "number", "minimum": 0, "maximum": 1},
             "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
             "patterns": {"type": "array", "items": pattern_schema, "maxItems": 100},
+            "cardRoles": {
+                "type": "array",
+                "maxItems": 32,
+                "items": {
+                    "type": "object",
+                    "required": ["id", "card", "zoneValue"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                        "enabled": {"type": "boolean"},
+                        "card": {
+                            "type": "object",
+                            "description": "Engine canonical card filter (see list_heuristics).",
+                        },
+                        "when": {
+                            "type": "object",
+                            "description": "Engine canonical condition (see list_heuristics).",
+                        },
+                        "zoneValue": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                zone: {"type": "number", "minimum": -1, "maximum": 1}
+                                for zone in ("hand", "top", "graveyard", "battlefield")
+                            },
+                        },
+                    },
+                    "additionalProperties": False,
+                },
+            },
             "customNodes": {
                 "type": "array",
                 "maxItems": 32,
@@ -401,6 +432,32 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             ["agent_id"],
         ),
         tool("list_heuristics", "List reusable heuristics and their allowed weights.", {}),
+        tool(
+            "compile_oracle_text",
+            "Compile Oracle English with the local Engine parser into the canonical JSON that "
+            "cardRoles use. Write the sentence the way a card would, e.g. 'As long as you control "
+            "Delver of Secrets, this creature gets +1/+1.' Returns usable conditions (for 'when') "
+            "and card filters (for 'card'). Read-only.",
+            {"text": {"type": "string", "maxLength": 1000}},
+            ["text"],
+        ),
+        tool(
+            "explain_agent_decisions",
+            "Read what an agent chose in its recent replays and the explanation it recorded "
+            "(equity values, applied cardRoles, scored alternatives). Use it to check that a rule "
+            "changed the intended decisions before claiming it helps. Read-only.",
+            {
+                "agent_id": {"type": "string"},
+                "decision_kinds": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 12,
+                },
+                "contains": {"type": "string", "maxLength": 120},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 60},
+            },
+            ["agent_id"],
+        ),
         tool(
             "inspect_deck",
             "Read downloaded deck cards, personal card tags, study notes and relationship scores before creating a deck-specific strategy. Optional agent_id checks mastery and shows that agent's active tags. Read-only; never downloads, publishes or changes a policy. Results are paged; follow each returned nextOffset and pass expected_deck_revision from the first page's deckRevision to reject mixed revisions.",
@@ -1003,6 +1060,17 @@ def _execute_tool(
         return inspect_deck(root, arguments)
     if name == "list_heuristics":
         return heuristic_catalog()
+    if name == "compile_oracle_text":
+        return compile_oracle_text(local_engine_url(), str(arguments.get("text", "")))
+    if name == "explain_agent_decisions":
+        kinds = arguments.get("decision_kinds")
+        return explain_agent_decisions(
+            root,
+            str(arguments.get("agent_id", "")),
+            decision_kinds=[str(k) for k in kinds] if isinstance(kinds, list) else None,
+            contains=str(arguments.get("contains", "")),
+            limit=int(arguments.get("limit", 20)),
+        )
     if name == "create_agent":
         return create_agent(
             root,
@@ -1234,7 +1302,17 @@ async def chat(
         "base.<concern> or node.<custom-id>; cycles and unknown inputs are rejected. The activation "
         "is clamp(bias + sum(input * edge weight), -1, 1); it contributes 100 * activation * "
         "node weight to each matching legal action. Edges consume bounded weighted activations. "
-        "Omitted customNodes preserve previous nodes; sending [] removes them. Keep filters "
+        "Omitted customNodes preserve previous nodes; sending [] removes them. "
+        "cardRoles say how the deck values a card in each zone (hand, top of library, "
+        "graveyard, battlefield) and drive surveil, scry, searches and discards: each role has "
+        "a card filter, an optional when condition and zoneValue bonuses in equity units "
+        "(-1..1, where 0.1 is a clear preference). Filters and conditions use the Engine's "
+        "canonical JSON exactly as list_heuristics documents it (and/or with operands, not "
+        "with operand, cardTypeContains, subtypeContains, nameEquals, compare with "
+        "manaValueOf/powerOf; conditions compare countCards, countPermanents, "
+        "countDistinctCardTypes or lifeTotal with integer). Example: a Reanimator deck values "
+        "creatures with mana value 6 or more in the graveyard while Reanimate is in hand. "
+        "Unsupported kinds are rejected. Keep filters "
         "narrow and explain the intended game situation. Never claim an untested rule is stronger. Temperature "
         "controls reproducible decision noise from 0 (best score) to 1 (more varied). Give "
         "every mutation a concise revision_reason describing the user's intent. Before an "

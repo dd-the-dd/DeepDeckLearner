@@ -972,10 +972,31 @@ def _scry(candidates: list[dict], battlefield: list[dict], decision_id: str) -> 
 async def test_scry_and_surveil_remove_only_unwanted_draws(decision_id: str) -> None:
     lands = [card(f"land-{index}", "Island", "Basic Land — Island") for index in range(5)]
     extra_land = card("extra-land", "Island", "Basic Land — Island")
-    bolt = card("bolt", "Lightning Bolt", "Instant", mana_cost="{R}")
+    bolt = card(
+        "bolt",
+        "Lightning Bolt",
+        "Instant",
+        mana_cost="{R}",
+        rules=[{"kind": "dealDamage", "amount": 3}],
+    )
 
     result = await ForgeReferenceAgent().make_decision(
         _scry([extra_land, bolt], lands, decision_id)
     )
 
     assert result.card_instance_ids == ["extra-land"]
+
+
+@pytest.mark.asyncio
+async def test_each_decision_starts_without_the_previous_explanation() -> None:
+    agent = ForgeReferenceAgent()
+    agent.last_decision_explanation = {"kind": "stale"}
+    choice = decision(
+        "discard",
+        [{"id": "discard-land", "kind": "discard", "cardInstanceId": "land-0"}],
+        game(hand=[card("land-0", "Mountain", "Basic Land")]),
+    )
+
+    await agent.make_decision(choice)
+
+    assert agent.last_decision_explanation != {"kind": "stale"}

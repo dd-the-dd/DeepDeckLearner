@@ -11,6 +11,8 @@ from typing import Any
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
 from .engine_targets import compatible_decision
+from .equity import DeckPlan, ZoneValuer
+from .rule_language import normalize_card_roles
 from .strategic_graph import (
     STRATEGY_GRAPH_IMPLEMENTATION,
     ActionScore,
@@ -148,6 +150,7 @@ class ForgeReferenceAgent(Agent):
         self.profile = ForgeReferenceProfile(profile)
         self._legacy_weights = dict(weights or {})
         self._strategy_graph_config = dict(strategy_graph or {})
+        self._card_roles = normalize_card_roles(self._strategy_graph_config.get("cardRoles"))
         self._base_policy = StrategyPolicy.from_mapping(
             self._strategy_graph_config,
             profile=self.profile.value,
@@ -155,6 +158,7 @@ class ForgeReferenceAgent(Agent):
         )
         self._policies_by_player_id: dict[str, StrategyPolicy] = {}
         self._creature_types_by_player_id: dict[str, Counter[str]] = {}
+        self._plans_by_player_id: dict[str, DeckPlan] = {}
         self._prefer_cards = {name.casefold() for name in prefer_cards}
         self._avoid_cards = {name.casefold() for name in avoid_cards}
         self._hold_for_interaction = {name.casefold() for name in hold_for_interaction}
@@ -167,11 +171,24 @@ class ForgeReferenceAgent(Agent):
             policy = policy.with_detected_mix(analysis.archetype_mix)
         self._policies_by_player_id[game.player_id] = policy
         self._creature_types_by_player_id[game.player_id] = deck_creature_types(known_deck)
+        self._plans_by_player_id[game.player_id] = DeckPlan.from_known_deck(
+            known_deck, policy.patterns
+        )
 
     def _policy_for(self, decision: Decision) -> StrategyPolicy:
         return self._policies_by_player_id.get(decision.player_id, self._base_policy)
 
+    def _valuer(self, decision: Decision) -> ZoneValuer:
+        return ZoneValuer(
+            decision.game,
+            self._plans_by_player_id.get(decision.player_id),
+            self._policy_for(decision).patterns,
+            self._card_roles,
+        )
+
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        # Every decision records its own explanation; never leave the previous one.
+        self.last_decision_explanation = None
         return await super().make_decision(compatible_decision(decision))
 
     @staticmethod
@@ -409,6 +426,7 @@ class ForgeReferenceAgent(Agent):
             ),
         )
         context = f"{decision.request_id} {choice}".casefold()
+        valuer: ZoneValuer | None = None
         if choice_kind == "cardSelection" and (
             "delvecards" in context or "escapeexilecards" in context
         ):
@@ -423,16 +441,28 @@ class ForgeReferenceAgent(Agent):
         elif choice_kind == "cardSelection" and (
             "scrybottomcards" in context or "surveilgraveyardcards" in context
         ):
-            # Scry and surveil move away exactly the cards we do not want to
-            # draw next: extra lands when flooded, expensive spells when short.
+            # Scry and surveil compare zones in equity: keep a card on top when
+            # it beats a random draw; surveil it away when its graveyard value
+            # plus a fresh draw beats drawing it (Reanimator bins its targets,
+            # Delver keeps the instant that transforms it).
             minimum = max(0, int(choice.get("minimum", 0)))
             maximum = max(minimum, int(choice.get("maximum", len(cards))))
-            unwanted = [
-                item for item in ranked if not wants_to_draw(item[1], decision.game, policy)
-            ]
-            rest = [item for item in ranked if item not in unwanted]
+            valuer = zones = self._valuer(decision)
+            by_top = sorted(cards, key=lambda item: (zones.on_top(item[1]), item[0]))
+            if "scrybottomcards" in context:
+                unwanted = [item for item in by_top if not zones.keep_on_top(item[1])]
+            else:
+                unwanted = [item for item in by_top if zones.bin_with_surveil(item[1])]
+            rest = [item for item in by_top if item not in unwanted]
             count = min(maximum, max(minimum, len(unwanted)))
             selected = [instance_id for instance_id, _ in [*unwanted, *rest][:count]]
+        elif choice_kind == "cardSelection" and "searchedcards" in context:
+            # A search takes the cards worth the most in hand right now.
+            minimum = max(0, int(choice.get("minimum", 0)))
+            maximum = max(minimum, int(choice.get("maximum", len(cards))))
+            valuer = zones = self._valuer(decision)
+            best = sorted(cards, key=lambda item: (-zones.in_hand(item[1]), item[0]))
+            selected = [instance_id for instance_id, _ in best[: min(maximum, len(best))]]
         else:
             minimum = max(0, int(choice.get("minimum", 0)))
             maximum = max(minimum, int(choice.get("maximum", len(ranked))))
@@ -457,6 +487,22 @@ class ForgeReferenceAgent(Agent):
             "selectedCardIds": selected,
             "selectionContext": decision.request_id,
         }
+        if valuer is not None:
+            self.last_decision_explanation["valueModel"] = "equity/v1"
+            self.last_decision_explanation["appliedCardRoles"] = sorted(valuer.applied_roles)
+            # Replays hide the library from spectators: keep the names and
+            # zone values here so a later review can see why each card moved.
+            self.last_decision_explanation["candidates"] = [
+                {
+                    "name": card.name,
+                    "selected": instance_id in selected,
+                    "hand": round(valuer.in_hand(card), 3),
+                    "top": round(valuer.on_top(card), 3),
+                    "graveyard": round(valuer.in_graveyard(card), 3),
+                }
+                for instance_id, card in cards[:12]
+            ]
+            self.last_decision_explanation["meanDraw"] = round(valuer.mean_draw(), 3)
         return decision.choose_cards(*selected)
 
     def _choose_unseen_cards(
@@ -661,9 +707,12 @@ class ForgeReferenceAgent(Agent):
         discards = decision.actions_of("discard")
         if not discards:
             return self._safe_default(decision)
+        # Discard the card whose loss costs the least equity; a card worth more
+        # in the graveyard (a Reanimator target) costs less than nothing.
+        valuer = self._valuer(decision)
         ranked = [
             (
-                mulligan_bottom_value(card, decision.game.me.hand, policy)
+                valuer.discard_cost(card)
                 if (card := decision.card_for(action)) is not None
                 else 0.0,
                 action,
@@ -675,7 +724,7 @@ class ForgeReferenceAgent(Agent):
             "modelVersion": policy.version,
             "kind": "discard",
             "choice": selected.id,
-            "keepValue": round(value, 3),
+            "equityCost": round(value, 4),
         }
         return selected
 
@@ -707,24 +756,6 @@ LOSING_DESTINATIONS = (
     "surveilmove",
     "surveilgraveyard",
 )
-
-
-def wants_to_draw(card: Card, game: Game, policy: StrategyPolicy) -> bool:
-    """Whether this card is a welcome next draw given our mana right now."""
-    me = game.me
-    lands = sum(item.is_type("Land") for item in (*me.zone("battlefield"), *me.hand))
-    if card.is_type("Land"):
-        enough = 4 if policy.archetype_mix.get("aggro", 0.0) > 0.4 else 5
-        return lands < enough
-    cost = _mana_value(card)
-    text = json.dumps(card.rules).casefold()
-    if "alternativecost" in text or "rather than pay" in text:
-        cost = 0
-    elif "delve" in text:
-        cost = max(1, cost - len(me.zone("graveyard")))
-    if lands <= 1 and cost >= 3:
-        return False
-    return cost <= lands + 2
 
 
 def _option_label(action: Action) -> str:
