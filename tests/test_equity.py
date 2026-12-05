@@ -119,6 +119,10 @@ async def test_reanimator_surveils_its_target_into_the_graveyard() -> None:
     result = await agent.make_decision(surveil(griselbrand, current))
 
     assert result.card_instance_ids == ["gris"]
+    explanation = agent.last_decision_explanation or {}
+    [recorded] = explanation["candidates"]
+    assert recorded["name"] == "Griselbrand" and recorded["selected"]
+    assert recorded["graveyard"] > recorded["top"]
 
 
 @pytest.mark.asyncio

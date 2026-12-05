@@ -103,3 +103,27 @@ def test_compiles_oracle_text_into_role_ready_pieces(monkeypatch: pytest.MonkeyP
     assert [item["usableAsWhen"] for item in result["conditions"]] == [True, False]
     with pytest.raises(ValueError):
         compile_oracle_text("http://127.0.0.1:8787", " ")
+
+
+def test_names_hidden_library_choices_from_the_recorded_candidates(tmp_path: Path) -> None:
+    directory = _agent(tmp_path)
+    frame = {
+        "state": {"turnNumber": 2, "players": [{"id": "p1", "library": []}]},
+        "decision": {"id": "resolution:stack:3:searchedCards", "kind": "resolutionChoice"},
+        "selectedAction": {"cardInstanceIds": ["hidden-7"]},
+        "strategy": {
+            "valueModel": "equity/v1",
+            "candidates": [
+                {"name": "Polluted Delta", "selected": False, "hand": 0.1},
+                {"name": "Volcanic Island", "selected": True, "hand": 0.3},
+            ],
+        },
+    }
+    (directory / "replays" / "batch-2.json").write_text(
+        json.dumps({"frames": [frame]}), encoding="utf-8"
+    )
+
+    result = explain_agent_decisions(tmp_path, AGENT, contains="volcanic")
+
+    assert result["decisions"][0]["chosenCards"] == ["Volcanic Island"]
+    assert result["decisions"][0]["explanation"]["candidates"][1]["hand"] == 0.3

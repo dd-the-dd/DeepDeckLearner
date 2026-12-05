@@ -490,6 +490,19 @@ class ForgeReferenceAgent(Agent):
         if valuer is not None:
             self.last_decision_explanation["valueModel"] = "equity/v1"
             self.last_decision_explanation["appliedCardRoles"] = sorted(valuer.applied_roles)
+            # Replays hide the library from spectators: keep the names and
+            # zone values here so a later review can see why each card moved.
+            self.last_decision_explanation["candidates"] = [
+                {
+                    "name": card.name,
+                    "selected": instance_id in selected,
+                    "hand": round(valuer.in_hand(card), 3),
+                    "top": round(valuer.on_top(card), 3),
+                    "graveyard": round(valuer.in_graveyard(card), 3),
+                }
+                for instance_id, card in cards[:12]
+            ]
+            self.last_decision_explanation["meanDraw"] = round(valuer.mean_draw(), 3)
         return decision.choose_cards(*selected)
 
     def _choose_unseen_cards(

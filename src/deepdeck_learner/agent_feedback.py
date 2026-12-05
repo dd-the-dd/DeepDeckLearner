@@ -115,6 +115,8 @@ def _explanation(strategy: Mapping[str, Any]) -> dict[str, Any]:
         "score",
         "threshold",
         "keepValue",
+        "candidates",
+        "meanDraw",
     )
     result = {key: strategy[key] for key in keep if key in strategy}
     selected = strategy.get("selected")
@@ -170,6 +172,16 @@ def explain_agent_decisions(
             chosen_cards = [
                 names.get(str(card), str(card)) for card in selected.get("cardInstanceIds", [])
             ]
+            if any(name not in names.values() for name in chosen_cards):
+                # Hidden zones (a searched or surveilled library) are not in the
+                # spectator state; the agent recorded the candidates' names.
+                recorded = [
+                    str(item.get("name"))
+                    for item in strategy.get("candidates") or []
+                    if isinstance(item, Mapping) and item.get("selected")
+                ]
+                if len(recorded) == len(chosen_cards):
+                    chosen_cards = recorded
             label = _label(selected)
             haystack = f"{decision.get('id', '')} {label} {' '.join(chosen_cards)}".casefold()
             if needle and needle not in haystack:
