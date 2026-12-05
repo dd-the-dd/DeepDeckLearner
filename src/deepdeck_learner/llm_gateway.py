@@ -26,6 +26,7 @@ from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from openai import AsyncOpenAI, OpenAIError
 
 from . import chatgpt_auth
+from .agent_feedback import compile_oracle_text, explain_agent_decisions
 from .agent_studio import create_agent, find_agent, heuristic_catalog, list_agents, update_agent
 from .catalogs import (
     CatalogError,
@@ -431,6 +432,32 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
             ["agent_id"],
         ),
         tool("list_heuristics", "List reusable heuristics and their allowed weights.", {}),
+        tool(
+            "compile_oracle_text",
+            "Compile Oracle English with the local Engine parser into the canonical JSON that "
+            "cardRoles use. Write the sentence the way a card would, e.g. 'As long as you control "
+            "Delver of Secrets, this creature gets +1/+1.' Returns usable conditions (for 'when') "
+            "and card filters (for 'card'). Read-only.",
+            {"text": {"type": "string", "maxLength": 1000}},
+            ["text"],
+        ),
+        tool(
+            "explain_agent_decisions",
+            "Read what an agent chose in its recent replays and the explanation it recorded "
+            "(equity values, applied cardRoles, scored alternatives). Use it to check that a rule "
+            "changed the intended decisions before claiming it helps. Read-only.",
+            {
+                "agent_id": {"type": "string"},
+                "decision_kinds": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 12,
+                },
+                "contains": {"type": "string", "maxLength": 120},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 60},
+            },
+            ["agent_id"],
+        ),
         tool(
             "inspect_deck",
             "Read downloaded deck cards, personal card tags, study notes and relationship scores before creating a deck-specific strategy. Optional agent_id checks mastery and shows that agent's active tags. Read-only; never downloads, publishes or changes a policy. Results are paged; follow each returned nextOffset and pass expected_deck_revision from the first page's deckRevision to reject mixed revisions.",
@@ -1033,6 +1060,17 @@ def _execute_tool(
         return inspect_deck(root, arguments)
     if name == "list_heuristics":
         return heuristic_catalog()
+    if name == "compile_oracle_text":
+        return compile_oracle_text(local_engine_url(), str(arguments.get("text", "")))
+    if name == "explain_agent_decisions":
+        kinds = arguments.get("decision_kinds")
+        return explain_agent_decisions(
+            root,
+            str(arguments.get("agent_id", "")),
+            decision_kinds=[str(k) for k in kinds] if isinstance(kinds, list) else None,
+            contains=str(arguments.get("contains", "")),
+            limit=int(arguments.get("limit", 20)),
+        )
     if name == "create_agent":
         return create_agent(
             root,

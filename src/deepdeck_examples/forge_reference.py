@@ -187,6 +187,8 @@ class ForgeReferenceAgent(Agent):
         )
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        # Every decision records its own explanation; never leave the previous one.
+        self.last_decision_explanation = None
         return await super().make_decision(compatible_decision(decision))
 
     @staticmethod

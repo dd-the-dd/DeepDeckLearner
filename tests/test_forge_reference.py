@@ -985,3 +985,18 @@ async def test_scry_and_surveil_remove_only_unwanted_draws(decision_id: str) -> 
     )
 
     assert result.card_instance_ids == ["extra-land"]
+
+
+@pytest.mark.asyncio
+async def test_each_decision_starts_without_the_previous_explanation() -> None:
+    agent = ForgeReferenceAgent()
+    agent.last_decision_explanation = {"kind": "stale"}
+    choice = decision(
+        "discard",
+        [{"id": "discard-land", "kind": "discard", "cardInstanceId": "land-0"}],
+        game(hand=[card("land-0", "Mountain", "Basic Land")]),
+    )
+
+    await agent.make_decision(choice)
+
+    assert agent.last_decision_explanation != {"kind": "stale"}
