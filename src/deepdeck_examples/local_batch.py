@@ -6,6 +6,7 @@ import contextlib
 import json
 import random
 import time
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -364,6 +365,22 @@ def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[s
     return result
 
 
+# AI-only tables only need the session view to notice the end of the game and
+# to page the Engine's spectator buffer (512 frames, up to 4 x 128 per pass), so
+# a slower poll loses no frames. Tables with a human keep a responsive cadence.
+AI_TABLE_OBSERVATION_SECONDS = 0.25
+HUMAN_TABLE_OBSERVATION_SECONDS = 0.05
+HUMAN_DECISION_OBSERVATION_SECONDS = 0.25
+
+
+def _observation_interval(view: dict[str, Any], human_ids: Sequence[str]) -> float:
+    if not human_ids:
+        return AI_TABLE_OBSERVATION_SECONDS
+    if (view.get("decision") or {}).get("playerId") in human_ids:
+        return HUMAN_DECISION_OBSERVATION_SECONDS
+    return HUMAN_TABLE_OBSERVATION_SECONDS
+
+
 def _terminal(view: dict[str, Any]) -> bool:
     state = view.get("state", {})
     if not isinstance(state, dict):
@@ -384,6 +401,42 @@ def _terminal(view: dict[str, Any]) -> bool:
     return view.get("decision") is None and (
         bool(state.get("outcome")) or status in TERMINAL_STATUSES
     )
+
+
+class RoundLog:
+    """Rebuild each game of a match from the Engine's running score.
+
+    The Engine reports only the current game number and wins per player, so
+    a round's winner is the player whose win count went up. A game number
+    that advances without a new win was a draw.
+    """
+
+    def __init__(self) -> None:
+        self.rounds: list[dict[str, Any]] = []
+        self._wins: dict[str, int] = {}
+
+    def observe(self, view: dict[str, Any]) -> None:
+        match_state = view.get("matchState")
+        if not isinstance(match_state, dict):
+            return
+        wins = match_state.get("winsByPlayerId")
+        if isinstance(wins, dict):
+            for player_id, count in sorted(wins.items()):
+                for _ in range(int(count or 0) - self._wins.get(str(player_id), 0)):
+                    self._add(str(player_id))
+                self._wins[str(player_id)] = max(self._wins.get(str(player_id), 0), int(count or 0))
+        while len(self.rounds) < int(match_state.get("gameNumber") or 1) - 1:
+            self._add(None)
+
+    def finish(self, view: dict[str, Any]) -> list[dict[str, Any]]:
+        self.observe(view)
+        if not self.rounds:
+            # A single-game format has no match state: the game is the match.
+            self._add(_winner(view))
+        return [dict(item) for item in self.rounds]
+
+    def _add(self, winner: str | None) -> None:
+        self.rounds.append({"gameNumber": len(self.rounds) + 1, "winnerPlayerId": winner})
 
 
 def _winner(view: dict[str, Any]) -> str | None:
@@ -591,6 +644,7 @@ async def _one_game(
     started_at = time.monotonic()
     decks = _selected_decks(spec, randomizer)
     metrics = ProfileCollector(tracking_targets(root, spec["seats"], decks))
+    round_log = RoundLog()
     if recorder:
         recorder.metrics = metrics
     starting_player = _starting_player(spec, game_index, randomizer)
@@ -771,6 +825,7 @@ async def _one_game(
         while True:
             await collect_spectator()
             metrics.observe(view)
+            round_log.observe(view)
             revision = int(view.get("revision", 0) or 0)
             if revision != last_revision and (
                 recorder is None or view.get("decision") or _terminal(view) or not frames
@@ -784,9 +839,7 @@ async def _one_game(
                 break
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError("The local table reached its configured match safety limit.")
-            await asyncio.sleep(
-                0.25 if (view.get("decision") or {}).get("playerId") in human_ids else 0.05
-            )
+            await asyncio.sleep(_observation_interval(view, human_ids))
             response = await client.get(f"/game/sessions/{session_id}")
             response.raise_for_status()
             view = response.json()
@@ -821,6 +874,7 @@ async def _one_game(
             )
             raise RuntimeError(f"Engine match failed; {recording}: {view['error']}")
         winner = _winner(view)
+        rounds = round_log.finish(view)
         profiles = metrics.finish(time.monotonic() - started_at, recorded_frames())
         result_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for index, (seat, deck) in enumerate(zip(spec["seats"], decks, strict=True), start=1):
@@ -853,6 +907,7 @@ async def _one_game(
                         ),
                         "winnerPlayerId": winner,
                         "turnNumber": (view.get("state") or {}).get("turnNumber"),
+                        "rounds": rounds,
                     },
                 )
             )
@@ -866,6 +921,7 @@ async def _one_game(
             "agents": [seat["agentId"] for seat in spec["seats"]],
             "seed": game_seed(spec, game_index),
             "winsByPlayerId": (view.get("matchState") or {}).get("winsByPlayerId"),
+            "rounds": rounds,
         }
     except (TimeoutError, httpx.HTTPError, asyncio.CancelledError) as error:
         interrupted = True

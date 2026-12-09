@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import itertools
+import time
+
 import pytest
 from deepdeck_agent import Decision, Game
 
 from deepdeck_examples import ForgeReferenceAgent, ForgeReferenceProfile
+from deepdeck_examples.engine_targets import compatible_decision
 from deepdeck_examples.strategic_graph import (
     ActionScore,
     StrategyPolicy,
@@ -674,6 +678,42 @@ async def test_payment_permutations_are_collapsed_before_strategic_scoring() -> 
 
 
 @pytest.mark.asyncio
+async def test_exile_cost_permutations_are_collapsed_and_scored_quickly() -> None:
+    # Escape and delve expose one legal action per choice of cards to exile.
+    # A real Nethergoyf escape decision took 364 s when each scored action
+    # rebuilt and scanned the whole option list.
+    spell = card("goyf", "Test Escaper", "Creature", mana_cost="{B}", power=2, toughness=2)
+    graveyard_ids = [f"gy-{index}" for index in range(14)]
+    options = [
+        {
+            "id": f"escape-{index}",
+            "kind": "castSpell",
+            "cardInstanceId": "goyf",
+            "paymentSources": ["swamp"],
+            "decisions": {
+                "castSourceZone": "graveyard",
+                "useEscape": True,
+                "escapeExileCards": list(exiled),
+                "manaPayment": [{"sourceId": "swamp", "mana": ["B"]}],
+            },
+        }
+        for index, exiled in enumerate(itertools.combinations(graveyard_ids, 4))
+    ]
+    options.append({"id": "pass", "kind": "passPriority"})
+    choice = decision("priority", options, game(hand=[spell]))
+    agent = ForgeReferenceAgent()
+
+    started = time.perf_counter()
+    selected = await agent.make_decision(choice)
+    elapsed = time.perf_counter() - started
+
+    assert len(options) > 1_000
+    assert len(agent._strategic_actions(compatible_decision(choice))) == 2  # noqa: SLF001
+    assert selected.action_id in {option["id"] for option in options}
+    assert elapsed < 2.0, f"{len(options)} actions took {elapsed:.2f}s"
+
+
+@pytest.mark.asyncio
 async def test_deck_adaptation_is_isolated_between_concurrent_players() -> None:
     aggro_deck = [
         {
@@ -708,3 +748,322 @@ async def test_deck_adaptation_is_isolated_between_concurrent_players() -> None:
 
     assert first_mix == agent._policies_by_player_id["p1"].archetype_mix  # noqa: SLF001
     assert agent._policies_by_player_id["p2"].archetype_mix["combo"] > 0.5  # noqa: SLF001
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision_id", ["delveCards", "escapeExileCards"])
+async def test_delve_and_escape_exile_the_least_useful_graveyard_cards(decision_id: str) -> None:
+    land = card("land", "Island", "Basic Land — Island")
+    bolt = card("bolt", "Lightning Bolt", "Instant", mana_cost="{R}")
+    threat = card("threat", "Efficient Threat", "Creature", mana_cost="{U}", power=3, toughness=2)
+    flashback = card(
+        "flashback",
+        "Faithless Looting",
+        "Sorcery",
+        mana_cost="{R}",
+        rules=[{"kind": "keywordAbility", "ability": {"kind": "flashback"}}],
+    )
+    choice = Decision(
+        "resolution:42",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": decision_id,
+                "candidateCardInstanceIds": ["threat", "flashback", "bolt", "land"],
+                "minimum": 2,
+                "maximum": 2,
+            },
+            "options": [{"id": "resolve", "kind": "resolveChoice"}],
+        },
+        game(hand=[land, bolt, threat, flashback]),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(choice)
+
+    # The instant goes first (delve payoffs count it); the flashback card stays.
+    assert result.card_instance_ids == ["bolt", "land"]
+
+
+def _staged_targets(
+    candidates: list[dict], *, minimum: int, maximum: int, hand: list[dict]
+) -> Decision:
+    return Decision(
+        "resolution:43",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": "castingTargets:command:graveyardCards",
+                "candidateCardInstanceIds": [c["instanceId"] for c in candidates],
+                "minimum": minimum,
+                "maximum": maximum,
+            },
+            "options": [{"id": "resolve", "kind": "resolveChoice"}],
+        },
+        game(hand=hand),
+    )
+
+
+@pytest.mark.asyncio
+async def test_staged_targets_hit_opposing_cards_before_our_own() -> None:
+    ours = card("ours", "Our Flashback", "Sorcery", rules=[{"kind": "flashback"}])
+    land = card("their-land", "Their Land", "Land", controller="p2")
+    escape = card(
+        "their-escape", "Their Escape", "Creature", controller="p2", rules=[{"kind": "escape"}]
+    )
+    decision = _staged_targets(
+        [ours, land, escape], minimum=0, maximum=3, hand=[ours, land, escape]
+    )
+
+    result = await ForgeReferenceAgent().make_decision(decision)
+
+    # Only opposing cards, the graveyard threat first; ours is left alone.
+    assert result.card_instance_ids == ["their-escape", "their-land"]
+
+
+@pytest.mark.asyncio
+async def test_staged_targets_on_our_own_cards_fill_the_slot_for_a_helpful_spell() -> None:
+    first = card("a", "Ally A", "Creature")
+    second = card("b", "Ally B", "Creature")
+    helpful = card("command", "Rallying Cry", "Sorcery")
+    decision = _staged_targets([first, second], minimum=0, maximum=2, hand=[first, second, helpful])
+
+    result = await ForgeReferenceAgent().make_decision(decision)
+
+    assert sorted(result.card_instance_ids) == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_staged_targets_never_spend_our_own_cards_on_a_harmful_spell() -> None:
+    first = card("a", "Ally A", "Creature")
+    harmful = card("command", "Exile Spell", "Instant", rules=[{"kind": "exilePermanent"}])
+    decision = _staged_targets([first], minimum=0, maximum=1, hand=[first, harmful])
+
+    result = await ForgeReferenceAgent().make_decision(decision)
+
+    assert result.card_instance_ids == []
+
+
+def _with_zones(current: Game, *, library: list[dict] = (), graveyard: list[dict] = ()) -> Game:
+    raw = current.raw
+    raw["players"][0]["library"] = list(library)
+    raw["players"][0]["graveyard"] = list(graveyard)
+    return Game(raw, "p1")
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_cards_are_hidden_still_takes_a_card() -> None:
+    # Older Engines hid library candidates from agents; finding nothing with a
+    # fetchland is never the right answer.
+    search = Decision(
+        "resolution:stack:3:searchedCards",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": "searchedCards",
+                "candidateCardInstanceIds": ["volcanic", "island"],
+                "minimum": 0,
+                "maximum": 1,
+            },
+            "options": [],
+        },
+        game(),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(search)
+
+    assert result.card_instance_ids == ["volcanic"]
+
+
+@pytest.mark.asyncio
+async def test_pays_to_keep_a_spell_rather_than_decline() -> None:
+    daze = Decision(
+        "costPayment:stack:15:resolutionPayment0",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "options": [
+                {
+                    "id": "costPayment:stack:15:decline",
+                    "kind": "declinePayment",
+                    "label": "Decline payment",
+                },
+                {"id": "costPayment:stack:15:pay", "kind": "chooseResolution", "label": "Pay {1}"},
+            ],
+        },
+        game(),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(daze)
+
+    assert result.action_id == "costPayment:stack:15:pay"
+
+
+@pytest.mark.asyncio
+async def test_performs_optional_effects() -> None:
+    choice = decision(
+        "resolutionChoice",
+        [
+            {"id": "decline", "kind": "chooseResolution", "label": "Choose Decline"},
+            {
+                "id": "perform",
+                "kind": "chooseResolution",
+                "label": "Choose Perform the optional effects",
+            },
+        ],
+        game(),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(choice)
+
+    assert result.action_id == "perform"
+
+
+@pytest.mark.asyncio
+async def test_cavern_names_the_creature_type_the_deck_plays() -> None:
+    agent = ForgeReferenceAgent()
+    current = game()
+    await agent.on_game_start(
+        current,
+        [
+            {"name": "Thought-Knot Seer", "typeLine": "Creature — Eldrazi", "quantity": 4},
+            {"name": "Eldrazi Linebreaker", "typeLine": "Creature — Eldrazi Horror", "quantity": 4},
+            {"name": "Cavern of Souls", "typeLine": "Land", "quantity": 4},
+        ],
+    )
+    options = [
+        {
+            "id": f"choose:chosenCreatureType:{value.casefold()}",
+            "kind": "chooseResolution",
+            "label": f"Choose {value}",
+            "decisions": {"chosenCreatureType": value},
+        }
+        for value in ("Advisor", "Eldrazi", "Horror")
+    ]
+
+    result = await agent.make_decision(decision("replacementChoice", options, current))
+
+    assert result.action_id == "choose:chosenCreatureType:eldrazi"
+
+
+def _ponder_shuffle(top: dict, battlefield: list[dict]) -> Decision:
+    top = {**top, "flags": {"knownToViewer": True}}
+    return Decision(
+        "resolution:stack:4:chooseOption:0",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "options": [
+                {
+                    "id": "keep",
+                    "kind": "chooseResolution",
+                    "label": "Choose Keep the current order",
+                },
+                {
+                    "id": "shuffle",
+                    "kind": "chooseResolution",
+                    "label": "Choose Shuffle the library",
+                },
+            ],
+        },
+        _with_zones(game(battlefield=battlefield), library=[top]),
+    )
+
+
+@pytest.mark.asyncio
+async def test_ponder_shuffles_away_a_land_when_flooded_and_keeps_it_when_short() -> None:
+    island = card("top", "Island", "Basic Land — Island")
+    flooded = [card(f"land-{index}", "Island", "Basic Land — Island") for index in range(5)]
+    agent = ForgeReferenceAgent()
+
+    when_flooded = await agent.make_decision(_ponder_shuffle(island, flooded))
+    when_short = await agent.make_decision(_ponder_shuffle(island, flooded[:1]))
+
+    assert when_flooded.action_id == "shuffle"
+    assert when_short.action_id == "keep"
+
+
+def _scry(candidates: list[dict], battlefield: list[dict], decision_id: str) -> Decision:
+    return Decision(
+        f"resolution:stack:5:effect0:{decision_id}",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": decision_id,
+                "candidateCardInstanceIds": [value["instanceId"] for value in candidates],
+                "minimum": 0,
+                "maximum": len(candidates),
+            },
+            "options": [],
+        },
+        _with_zones(game(battlefield=battlefield), library=candidates),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision_id", ["scryBottomCards", "surveilGraveyardCards"])
+async def test_scry_and_surveil_remove_only_unwanted_draws(decision_id: str) -> None:
+    lands = [card(f"land-{index}", "Island", "Basic Land — Island") for index in range(5)]
+    extra_land = card("extra-land", "Island", "Basic Land — Island")
+    bolt = card(
+        "bolt",
+        "Lightning Bolt",
+        "Instant",
+        mana_cost="{R}",
+        rules=[{"kind": "dealDamage", "amount": 3}],
+    )
+
+    result = await ForgeReferenceAgent().make_decision(
+        _scry([extra_land, bolt], lands, decision_id)
+    )
+
+    assert result.card_instance_ids == ["extra-land"]
+
+
+@pytest.mark.asyncio
+async def test_each_decision_starts_without_the_previous_explanation() -> None:
+    agent = ForgeReferenceAgent()
+    agent.last_decision_explanation = {"kind": "stale"}
+    choice = decision(
+        "discard",
+        [{"id": "discard-land", "kind": "discard", "cardInstanceId": "land-0"}],
+        game(hand=[card("land-0", "Mountain", "Basic Land")]),
+    )
+
+    await agent.make_decision(choice)
+
+    assert agent.last_decision_explanation != {"kind": "stale"}
+
+
+def test_opposing_burn_clock_reads_only_cards_the_engine_showed_us() -> None:
+    def bolt(instance_id: str, *, known: bool) -> dict:
+        value = card(
+            instance_id,
+            "Lightning Bolt",
+            "Instant",
+            mana_cost="{R}",
+            rules=[{"kind": "dealDamage", "amount": 3}],
+        )
+        if known:
+            value["flags"] = {"knownToViewer": True}
+        return value
+
+    policy = StrategyPolicy.from_mapping(None)
+    # Seen from p2, p1's hand is the opposing hand.
+    unfiltered = assess_board(
+        game(hand=[bolt("b1", known=False)], opponent_life=3, perspective="p2"), policy
+    )
+    revealed = assess_board(
+        game(hand=[bolt("b1", known=True)], opponent_life=3, perspective="p2"), policy
+    )
+
+    assert unfiltered.opposing_clock.kind != "direct-damage"
+    assert revealed.opposing_clock.kind == "direct-damage"
+    assert revealed.opposing_clock.sources == ("Lightning Bolt",)

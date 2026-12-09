@@ -42,6 +42,78 @@ function paymentLabel(action: any): string {
   return detail.charAt(0).toUpperCase() + detail.slice(1);
 }
 
+// The Oracle Engine mirrors each chosen target into `decisions` (under the
+// target's key) and records its identity under `__deepdeck…IdentitiesV1`.
+const TARGET_IDENTITY_DECISION = /^__deepdeck\w*IdentitiesV\d+$/u;
+
+function decisionsExceptTargets(action: any): Record<string, unknown> | null {
+  if (!action?.decisions) return null;
+  const targetKeys = new Set(targetKeysForActions([action]));
+  return Object.fromEntries(Object.entries(action.decisions).filter(
+    ([key]) => !targetKeys.has(key) && !TARGET_IDENTITY_DECISION.test(key),
+  ));
+}
+
+function sameChoiceExceptTargets(action: any): string {
+  return JSON.stringify([
+    action?.kind ?? null,
+    action?.cardInstanceId ?? null,
+    decisionsExceptTargets(action),
+  ]);
+}
+
+/**
+ * The Engine lists one exact action per legal target, for example one
+ * "Cast Noxious Revival" per card in every graveyard. Actions that make the
+ * same choice apart from their targets become one presentation whose targets
+ * are picked on the table, instead of a list of identical labels.
+ */
+export function targetAlternativePresentations(actions: any[]): any[] {
+  const groups = new Map<string, any[]>();
+  for (const action of actions) {
+    const key = sameChoiceExceptTargets(action);
+    groups.set(key, [...(groups.get(key) ?? []), action]);
+  }
+  return [...groups.values()].flatMap((group) => {
+    if (
+      group.length < 2 ||
+      group.some((action) => action?.engineTargetActions?.length) ||
+      group.some((action) => !targetKeysForActions([action]).length)
+    ) {
+      return group;
+    }
+    return [{
+      ...group[0],
+      id: `targets:${group[0].id}`,
+      engineTargetActions: group,
+      engineTargetKeys: targetKeysForActions(group),
+      targets: {},
+    }];
+  });
+}
+
+function exileCardAsTarget(action: any): any {
+  const alternativeExileCard = String(action.decisions.alternativeExileCard);
+  return {
+    ...action,
+    targetOrder: [
+      "alternativeExileCard",
+      ...(action.targetOrder ?? []).filter(
+        (key: string) => key !== "alternativeExileCard",
+      ),
+    ],
+    targets: {
+      alternativeExileCard: { card: { instanceId: alternativeExileCard } },
+      ...(action.targets ?? {}),
+    },
+  };
+}
+
+function exilePaymentLabel(action: any): string {
+  const spell = String(action?.label ?? "").split(/\s+[—–-]\s+/u)[0].trim();
+  return spell ? `${spell} — exile a card from hand` : "Exile a card from hand";
+}
+
 /**
  * Turns the Engine's exact alternative-cost actions into a two-stage visual
  * choice. The submitted action ID remains one of the untouched Engine actions.
@@ -55,12 +127,22 @@ export function castingPaymentPresentations(actions: any[]): any[] {
     (action) => action?.decisions?.useAlternativeCost === true &&
       action?.decisions?.alternativeExileCard,
   );
+  const exileOnly = exactActions.length > 1 && exactActions.every(
+    (action) => action?.decisions?.alternativeExileCard,
+  );
+  if (exileOnly) {
+    // No mana option (e.g. Unmask with no black mana): the exiled card is picked on the table.
+    const grouped = targetAlternativePresentations(exactActions.map(exileCardAsTarget));
+    return grouped.map((action) => action?.engineTargetActions?.length
+      ? { ...action, label: exilePaymentLabel(action) }
+      : action);
+  }
   if (
     !manaActions.length ||
     !exileActions.length ||
     manaActions.length + exileActions.length !== exactActions.length
   ) {
-    return actions;
+    return targetAlternativePresentations(actions);
   }
 
   const manaTargetKeys = targetKeysForActions(manaActions);
@@ -77,22 +159,7 @@ export function castingPaymentPresentations(actions: any[]): any[] {
         ...manaActions[0],
         label: paymentLabel(manaActions[0]),
       };
-  const visualExileActions = exileActions.map((action) => {
-    const alternativeExileCard = String(action.decisions.alternativeExileCard);
-    return {
-      ...action,
-      targetOrder: [
-        "alternativeExileCard",
-        ...(action.targetOrder ?? []).filter(
-          (key: string) => key !== "alternativeExileCard",
-        ),
-      ],
-      targets: {
-        alternativeExileCard: { card: { instanceId: alternativeExileCard } },
-        ...(action.targets ?? {}),
-      },
-    };
-  });
+  const visualExileActions = exileActions.map(exileCardAsTarget);
 
   return [
     manaPresentation,
@@ -105,6 +172,62 @@ export function castingPaymentPresentations(actions: any[]): any[] {
       targets: {},
     },
   ];
+}
+
+const TABLE_CARD_KEY = "tableCard";
+
+function sameChoiceExceptSourceCard(action: any): string {
+  const card = action?.cardInstanceId;
+  const decisions = Object.fromEntries(Object.entries(action?.decisions ?? {}).map(([key, value]) => [
+    key,
+    value === card || (Array.isArray(value) && value.length === 1 && value[0] === card)
+      ? "<card>"
+      : value,
+  ]));
+  return JSON.stringify([action?.kind ?? null, action?.label ?? null, decisions]);
+}
+
+/**
+ * Untargeted choices that the Engine labels identically and that differ only
+ * by the card they act on, such as "Keep Samut" for each copy under the legend
+ * rule or "Dredge Life from the Loam" for each copy in the graveyard. They
+ * become one choice made by clicking the highlighted card on the table.
+ */
+export function sameLabelCardPresentations(actions: any[]): any[] {
+  const groups = new Map<string, any[]>();
+  for (const action of actions) {
+    const key = sameChoiceExceptSourceCard(action);
+    groups.set(key, [...(groups.get(key) ?? []), action]);
+  }
+  const grouped = new Map<any, any>();
+  for (const group of groups.values()) {
+    const cards = new Set(group.map((action) => action?.cardInstanceId).filter(Boolean));
+    if (
+      group.length < 2 ||
+      cards.size !== group.length ||
+      group.some((action) => actionTargetKeys(action).length)
+    ) {
+      continue;
+    }
+    grouped.set(group[0], {
+      ...group[0],
+      id: `card:${group[0].id}`,
+      tableCardChoice: true,
+      engineTargetActions: group.map((action) => ({
+        ...action,
+        targetOrder: [TABLE_CARD_KEY],
+        targets: { [TABLE_CARD_KEY]: { card: { instanceId: action.cardInstanceId } } },
+      })),
+      engineTargetKeys: [TABLE_CARD_KEY],
+      targets: {},
+    });
+    group.slice(1).forEach((action) => grouped.set(action, null));
+  }
+  return actions.flatMap((action) => {
+    if (!grouped.has(action)) return [action];
+    const presentation = grouped.get(action);
+    return presentation ? [presentation] : [];
+  });
 }
 
 export function tableChoiceCardIds(projection: any): Set<string> {
@@ -149,6 +272,8 @@ export function actionTargetKeys(action: any): string[] {
 
 function targetPrompt(key: string, fallback: string): string {
   if (key === "alternativeExileCard") return "Choose a highlighted card to exile from your hand.";
+  if (key === TABLE_CARD_KEY) return `${fallback} — click the highlighted card you mean.`;
+  if (/^sacrifice/iu.test(key)) return "Choose a highlighted permanent to sacrifice.";
   if (key.toLowerCase().includes("player")) return "Choose a highlighted player.";
   if (key.toLowerCase().includes("stack") || key.toLowerCase().includes("spell")) {
     return "Choose a highlighted spell on the stack.";
@@ -255,4 +380,29 @@ export function clickedEntityIds(value: any): string[] {
     if (candidate) ids.add(String(candidate));
   }
   return [...ids];
+}
+
+/**
+ * Splits the decision's direct actions between the table-target palette and
+ * the plain choice palette. Card choices made on the table stay with the plain
+ * choices they are offered alongside (e.g. "Dredge" next to "Draw normally"),
+ * and only start on their own when nothing else is offered.
+ */
+export function decisionPanelActions(
+  presentations: any[],
+  structuredChoice = false,
+): { abstract: any[]; automatic: any | null; visual: any[] } {
+  const actions = sameLabelCardPresentations(presentations);
+  const visual = actions.filter(
+    (action) => !action?.tableCardChoice && actionTargetKeys(action).length > 0,
+  );
+  const abstract = structuredChoice ? [] : actions.filter((action) =>
+    action?.kind !== "passPriority" &&
+    (action?.tableCardChoice || actionTargetKeys(action).length === 0));
+  const automatic = visual.length === 1 && abstract.length === 0
+    ? visual[0]
+    : visual.length === 0 && abstract.length === 1 && abstract[0]?.tableCardChoice
+      ? abstract[0]
+      : null;
+  return { abstract, automatic, visual };
 }
