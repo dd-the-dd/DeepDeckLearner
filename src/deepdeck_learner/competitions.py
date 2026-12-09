@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import random
 import sqlite3
 import threading
@@ -35,6 +36,40 @@ FORMATS = {
     "random_season_cut",
 }
 PLAYOFF_STAGES = {"winners", "losers", "final"}
+# Matches of an AI-only event that may play at the same time. Each match is a
+# separate worker process; the Engine runs one thread per game session.
+DEFAULT_PARALLEL_MATCHES = 4
+MAX_PARALLEL_MATCHES = 8
+
+
+def machine_parallel_matches() -> int:
+    """Keep half of the processor cores for the Engine and the application."""
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def parallel_match_limit(c: dict[str, Any]) -> int:
+    if any(p.get("kind") == "human" for p in c.get("entrants", [])):
+        return 1
+    return max(1, min(int(c.get("parallelMatches", 1)), machine_parallel_matches()))
+
+
+def active_jobs(c: dict[str, Any]) -> list[dict[str, str]]:
+    jobs = c.get("activeJobs")
+    if isinstance(jobs, list) and jobs:
+        return [dict(job) for job in jobs]
+    # Events saved before parallel dispatch tracked one active match.
+    if c.get("activeJobId"):
+        return [{"jobId": c["activeJobId"], "matchId": c["activeMatchId"]}]
+    return []
+
+
+def set_active_jobs(c: dict[str, Any], jobs: list[dict[str, str]]) -> None:
+    c["activeJobs"] = jobs
+    # The first active match stays addressable through the original fields.
+    c.update(
+        activeJobId=jobs[0]["jobId"] if jobs else None,
+        activeMatchId=jobs[0]["matchId"] if jobs else None,
+    )
 
 
 def playoff_seed(c: dict[str, Any], player: str) -> int:
@@ -475,6 +510,15 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         "champion": None,
         "activeJobId": None,
         "activeMatchId": None,
+        "activeJobs": [],
+        "parallelMatches": 1
+        if humans
+        else integer(
+            payload.get("parallel_matches", DEFAULT_PARALLEL_MATCHES),
+            "Parallel matches",
+            1,
+            MAX_PARALLEL_MATCHES,
+        ),
         "error": None,
         "playSettings": settings,
         "engineUrl": str(payload.get("engine_url") or "http://127.0.0.1:8787"),
@@ -819,7 +863,7 @@ class CompetitionService:
         with self.lock:
             c = self.get(key)
             if action == "pause" and c["status"] == "running":
-                c["status"] = "pausing" if c["activeJobId"] else "paused"
+                c["status"] = "pausing" if active_jobs(c) else "paused"
             elif action == "resume" and c["status"] == "paused":
                 c.update(status="running", error=None)
                 for m in c["matches"]:
@@ -834,7 +878,9 @@ class CompetitionService:
                         if row:
                             job = json.loads(row[0])
                             m.update(status="playing", jobId=job["id"])
-                            c.update(activeJobId=job["id"], activeMatchId=m["id"])
+                            set_active_jobs(
+                                c, [*active_jobs(c), {"jobId": job["id"], "matchId": m["id"]}]
+                            )
                             continue
                     if m["status"] in {"error", "dispatching"}:
                         m["status"] = "ready"
@@ -863,9 +909,11 @@ class CompetitionService:
     def tick(self, c: dict[str, Any]) -> None:
         match = None
         try:
-            if c["activeJobId"]:
-                match = next(m for m in c["matches"] if m["id"] == c["activeMatchId"])
-                job = self.manager.get(c["activeJobId"])
+            playing: list[dict[str, str]] = []
+            failure: str | None = None
+            for active in active_jobs(c):
+                current = next(m for m in c["matches"] if m["id"] == active["matchId"])
+                job = self.manager.get(active["jobId"])
                 if job and job["status"] in {"running", "queued"}:
                     started = job.get("started_at")
                     if started:
@@ -878,34 +926,44 @@ class CompetitionService:
                         if limit is not None and elapsed > limit + 60:
                             # A synchronous policy can starve the worker's own
                             # asyncio timeout. Enforce a separate parent deadline.
-                            c.update(activeJobId=None, activeMatchId=None)
                             self.manager.stop(job["id"])
-                            match["attempts"].append(
+                            current["attempts"].append(
                                 {
                                     "jobId": job["id"],
                                     "error": "Worker exceeded the match safety limit and shutdown grace.",
                                 }
                             )
-                            raise ValueError(
+                            current["status"] = "error"
+                            failure = failure or (
                                 "Worker exceeded the match safety limit. Competition paused without assigning a loss."
                             )
-                    return
-                c.update(activeJobId=None, activeMatchId=None)
+                            continue
+                    playing.append(active)
+                    continue
                 progress = (job or {}).get("details") or {}
                 if not job or job["status"] != "completed" or progress.get("completed") != 1:
                     logs = (job or {}).get("logs") or [
                         "The local match stopped without a completed result."
                     ]
-                    match["attempts"].append(
+                    current["attempts"].append(
                         {
                             "jobId": (job or {}).get("id"),
                             "error": logs[-1],
                             "replayId": progress.get("replayId"),
                         }
                     )
-                    raise ValueError(logs[-1])
-                record_result(c, match["id"], progress)
-            if c["status"] == "pausing":
+                    current["status"] = "error"
+                    failure = failure or logs[-1]
+                    continue
+                record_result(c, current["id"], progress)
+            set_active_jobs(c, playing)
+            if failure is not None:
+                # Let the other matches finish and record their results; the
+                # failed match is retried only on an explicit resume.
+                c.update(status="pausing" if playing else "paused", error=failure)
+                self._save(c)
+                return
+            if c["status"] == "pausing" and not playing:
                 c["status"] = "paused"
             if c["status"] != "running":
                 self._save(c)
@@ -914,66 +972,78 @@ class CompetitionService:
             if c["status"] == "completed":
                 self._save(c)
                 return
-            match = next(m for m in c["matches"] if m["status"] == "ready")
-            people = {p["id"]: p for p in c["entrants"]}
-            seats = [
-                {
-                    "kind": people[p].get("kind", "agent"),
-                    "agent_id": people[p]["agent_id"],
-                    "deck_id": people[p]["deck_id"],
-                    **(
-                        {
-                            "player_id": competition_player_id(c["id"], p),
-                            "player_name": people[p]["name"],
-                        }
-                        if people[p].get("kind") == "human"
-                        else {}
-                    ),
-                }
-                for p in match["players"]
-            ]
-            has_human = any(s["kind"] == "human" for s in seats)
-            settings = c["playSettings"]
-            # Stable per-match/attempt seed, including deterministic explicit seed 0.
-            index = c["matches"].index(match)
-            seed = (settings["firstSeed"] + index * 1009 + len(match["attempts"])) % (2**31)
-            opening = (
-                (index % len(seats)) + 1
-                if settings["startingSeat"] == "rotate"
-                else settings["startingSeat"]
-            )
-            if match["stage"] in PLAYOFF_STAGES and c["parameters"].get("seedAdvantage", False):
-                best = min(range(len(seats)), key=lambda i: playoff_seed(c, match["players"][i]))
-                opening = (best + len(match.get("seriesGames", []))) % len(seats) + 1
-            match.update(status="dispatching", seed=seed, dispatchId=uuid.uuid4().hex)
-            self._save(c)
-            job = self.manager.create(
-                {
-                    "kind": "playtest.table" if has_human else "playtest.batch",
-                    "format": c["format"],
-                    "games": 1,
-                    "seats": seats,
-                    "engine_url": c["engineUrl"],
-                    "seed": seed,
-                    "starting_seat": opening,
-                    "ai_speed": settings["aiSpeed"],
-                    "human_decision_timeout_seconds": settings["humanDecisionTimeoutSeconds"]
-                    if has_human
-                    else None,
-                    "max_turns": settings["maxTurns"],
-                    "match_timeout_seconds": settings["matchTimeoutSeconds"]
-                    if has_human
-                    else settings["matchTimeoutSeconds"] or 600,
-                    "competition_id": c["id"],
-                    "competition_match_id": match["id"],
-                    "competition_dispatch_id": match["dispatchId"],
-                }
-            )
-            match.update(status="playing", jobId=job["id"], seed=seed)
-            c.update(activeJobId=job["id"], activeMatchId=match["id"])
+            while len(playing) < parallel_match_limit(c):
+                match = next((m for m in c["matches"] if m["status"] == "ready"), None)
+                if match is None:
+                    break
+                job = self._dispatch(c, match)
+                playing.append({"jobId": job["id"], "matchId": match["id"]})
+                set_active_jobs(c, playing)
+                self._save(c)
+                match = None
+            if not playing and not any(m["status"] == "ready" for m in c["matches"]):
+                raise ValueError("No match is ready to play.")
             self._save(c)
         except Exception as error:
             if match and match["status"] != "done":
                 match["status"] = "error"
-            c.update(status="paused", error=str(error))
+            c.update(status="pausing" if active_jobs(c) else "paused", error=str(error))
             self._save(c)
+
+    def _dispatch(self, c: dict[str, Any], match: dict[str, Any]) -> dict[str, Any]:
+        people = {p["id"]: p for p in c["entrants"]}
+        seats = [
+            {
+                "kind": people[p].get("kind", "agent"),
+                "agent_id": people[p]["agent_id"],
+                "deck_id": people[p]["deck_id"],
+                **(
+                    {
+                        "player_id": competition_player_id(c["id"], p),
+                        "player_name": people[p]["name"],
+                    }
+                    if people[p].get("kind") == "human"
+                    else {}
+                ),
+            }
+            for p in match["players"]
+        ]
+        has_human = any(s["kind"] == "human" for s in seats)
+        settings = c["playSettings"]
+        # Stable per-match/attempt seed, including deterministic explicit seed 0.
+        index = c["matches"].index(match)
+        seed = (settings["firstSeed"] + index * 1009 + len(match["attempts"])) % (2**31)
+        opening = (
+            (index % len(seats)) + 1
+            if settings["startingSeat"] == "rotate"
+            else settings["startingSeat"]
+        )
+        if match["stage"] in PLAYOFF_STAGES and c["parameters"].get("seedAdvantage", False):
+            best = min(range(len(seats)), key=lambda i: playoff_seed(c, match["players"][i]))
+            opening = (best + len(match.get("seriesGames", []))) % len(seats) + 1
+        match.update(status="dispatching", seed=seed, dispatchId=uuid.uuid4().hex)
+        self._save(c)
+        job: dict[str, Any] = self.manager.create(
+            {
+                "kind": "playtest.table" if has_human else "playtest.batch",
+                "format": c["format"],
+                "games": 1,
+                "seats": seats,
+                "engine_url": c["engineUrl"],
+                "seed": seed,
+                "starting_seat": opening,
+                "ai_speed": settings["aiSpeed"],
+                "human_decision_timeout_seconds": settings["humanDecisionTimeoutSeconds"]
+                if has_human
+                else None,
+                "max_turns": settings["maxTurns"],
+                "match_timeout_seconds": settings["matchTimeoutSeconds"]
+                if has_human
+                else settings["matchTimeoutSeconds"] or 600,
+                "competition_id": c["id"],
+                "competition_match_id": match["id"],
+                "competition_dispatch_id": match["dispatchId"],
+            }
+        )
+        match.update(status="playing", jobId=job["id"], seed=seed)
+        return job

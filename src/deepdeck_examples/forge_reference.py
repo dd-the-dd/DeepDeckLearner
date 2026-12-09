@@ -8,7 +8,7 @@ from enum import Enum
 
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
-from .engine_targets import compatible_decision
+from .engine_targets import EngineDecision, compatible_decision
 from .strategic_graph import (
     STRATEGY_GRAPH_IMPLEMENTATION,
     ActionScore,
@@ -123,6 +123,31 @@ def _friendly_target_value(decision: Decision, action: Action) -> int:
         for permanent in decision.target_permanents(action)
         if permanent.controller == decision.player_id
     )
+
+
+def _cost_choice_shape(value: object) -> object:
+    """Keep the shape of additional-cost choices, not which cards fill them.
+
+    Card-id lists (cards exiled for escape or delve, for example) become their
+    length; mana payment details are already summarized by the payment count.
+    """
+    if not isinstance(value, dict):
+        return value
+    shape: dict[str, object] = {}
+    for key, item in value.items():
+        if key == "manaPayment":
+            continue
+        if isinstance(item, list) and all(isinstance(entry, str) for entry in item):
+            shape[key] = len(item)
+        else:
+            shape[key] = item
+    return shape
+
+
+def _action_by_id(decision: Decision, action_id: str) -> Action | None:
+    if isinstance(decision, EngineDecision):
+        return decision.action(action_id)
+    return next((item for item in decision.actions if item.id == action_id), None)
 
 
 class ForgeReferenceAgent(Agent):
@@ -257,7 +282,7 @@ class ForgeReferenceAgent(Agent):
 
     def _apply_preferences(self, decision: Decision, score: ActionScore) -> ActionScore:
         policy = self._policy_for(decision)
-        action = next((item for item in decision.actions if item.id == score.action_id), None)
+        action = _action_by_id(decision, score.action_id)
         source = decision.card_for(action) if action is not None else None
         if source is None:
             return score
@@ -305,27 +330,29 @@ class ForgeReferenceAgent(Agent):
         if len(actions) <= 256:
             return actions
         # The Engine can expose thousands of payment-source permutations for one
-        # spell/target/mode. This model does not value individual mana sources yet,
-        # so score one stable representative per semantic action and mana count.
-        representatives: dict[str, Action] = {}
+        # spell/target/mode, and as many choices of cards to exile for escape or
+        # delve costs. This model values neither individual mana sources nor
+        # individual exiled cards yet, so score one stable representative per
+        # semantic action, mana count and exiled-card count.
+        representatives: dict[str, tuple[tuple[float, str], Action]] = {}
+        payment_costs: dict[frozenset[str], float] = {}
         for action in actions:
             semantic = {
                 key: value
                 for key, value in action.raw.items()
-                if key not in {"id", "label", "paymentSources"}
+                if key not in {"id", "label", "paymentSources", "decisions"}
             }
             semantic["paymentCount"] = len(set(action.payment_sources))
+            semantic["costChoices"] = _cost_choice_shape(action.raw.get("decisions"))
             key = json.dumps(semantic, sort_keys=True, separators=(",", ":"))
+            sources = frozenset(action.payment_sources)
+            if sources not in payment_costs:
+                payment_costs[sources] = cls._payment_cost(decision, action)
+            rank = (payment_costs[sources], action.id)
             current = representatives.get(key)
-            if current is None or (
-                cls._payment_cost(decision, action),
-                action.id,
-            ) < (
-                cls._payment_cost(decision, current),
-                current.id,
-            ):
-                representatives[key] = action
-        return list(representatives.values())
+            if current is None or rank < current[0]:
+                representatives[key] = (rank, action)
+        return [action for _, action in representatives.values()]
 
     def _choose_scored(
         self, decision: Decision, scores: Sequence[ActionScore], *, kind: str
@@ -342,7 +369,10 @@ class ForgeReferenceAgent(Agent):
             "archetypeMix": dict(policy.archetype_mix),
             "temperature": policy.temperature,
         }
-        return next(action for action in decision.actions if action.id == selected.action_id)
+        action = _action_by_id(decision, selected.action_id)
+        if action is None:
+            raise LookupError(f"selected action {selected.action_id!r} is not legal")
+        return action
 
     async def choose_priority(self, decision: Decision) -> DecisionResult:
         graph = WeightedDecisionGraph(self._policy_for(decision))
