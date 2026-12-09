@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import itertools
+import time
+
 import pytest
 from deepdeck_agent import Decision, Game
 
 from deepdeck_examples import ForgeReferenceAgent, ForgeReferenceProfile
+from deepdeck_examples.engine_targets import compatible_decision
 from deepdeck_examples.strategic_graph import (
     ActionScore,
     StrategyPolicy,
@@ -674,6 +678,42 @@ async def test_payment_permutations_are_collapsed_before_strategic_scoring() -> 
 
 
 @pytest.mark.asyncio
+async def test_exile_cost_permutations_are_collapsed_and_scored_quickly() -> None:
+    # Escape and delve expose one legal action per choice of cards to exile.
+    # A real Nethergoyf escape decision took 364 s when each scored action
+    # rebuilt and scanned the whole option list.
+    spell = card("goyf", "Test Escaper", "Creature", mana_cost="{B}", power=2, toughness=2)
+    graveyard_ids = [f"gy-{index}" for index in range(14)]
+    options = [
+        {
+            "id": f"escape-{index}",
+            "kind": "castSpell",
+            "cardInstanceId": "goyf",
+            "paymentSources": ["swamp"],
+            "decisions": {
+                "castSourceZone": "graveyard",
+                "useEscape": True,
+                "escapeExileCards": list(exiled),
+                "manaPayment": [{"sourceId": "swamp", "mana": ["B"]}],
+            },
+        }
+        for index, exiled in enumerate(itertools.combinations(graveyard_ids, 4))
+    ]
+    options.append({"id": "pass", "kind": "passPriority"})
+    choice = decision("priority", options, game(hand=[spell]))
+    agent = ForgeReferenceAgent()
+
+    started = time.perf_counter()
+    selected = await agent.make_decision(choice)
+    elapsed = time.perf_counter() - started
+
+    assert len(options) > 1_000
+    assert len(agent._strategic_actions(compatible_decision(choice))) == 2  # noqa: SLF001
+    assert selected.action_id in {option["id"] for option in options}
+    assert elapsed < 2.0, f"{len(options)} actions took {elapsed:.2f}s"
+
+
+@pytest.mark.asyncio
 async def test_deck_adaptation_is_isolated_between_concurrent_players() -> None:
     aggro_deck = [
         {
@@ -708,3 +748,30 @@ async def test_deck_adaptation_is_isolated_between_concurrent_players() -> None:
 
     assert first_mix == agent._policies_by_player_id["p1"].archetype_mix  # noqa: SLF001
     assert agent._policies_by_player_id["p2"].archetype_mix["combo"] > 0.5  # noqa: SLF001
+
+
+def test_opposing_burn_clock_reads_only_cards_the_engine_showed_us() -> None:
+    def bolt(instance_id: str, *, known: bool) -> dict:
+        value = card(
+            instance_id,
+            "Lightning Bolt",
+            "Instant",
+            mana_cost="{R}",
+            rules=[{"kind": "dealDamage", "amount": 3}],
+        )
+        if known:
+            value["flags"] = {"knownToViewer": True}
+        return value
+
+    policy = StrategyPolicy.from_mapping(None)
+    # Seen from p2, p1's hand is the opposing hand.
+    unfiltered = assess_board(
+        game(hand=[bolt("b1", known=False)], opponent_life=3, perspective="p2"), policy
+    )
+    revealed = assess_board(
+        game(hand=[bolt("b1", known=True)], opponent_life=3, perspective="p2"), policy
+    )
+
+    assert unfiltered.opposing_clock.kind != "direct-damage"
+    assert revealed.opposing_clock.kind == "direct-damage"
+    assert revealed.opposing_clock.sources == ("Lightning Bolt",)

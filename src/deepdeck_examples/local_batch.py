@@ -6,6 +6,7 @@ import contextlib
 import json
 import random
 import time
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -362,6 +363,22 @@ def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[s
             summary["detail"] = {"stackId": detail["stackId"]}
         result.append(summary)
     return result
+
+
+# AI-only tables only need the session view to notice the end of the game and
+# to page the Engine's spectator buffer (512 frames, up to 4 x 128 per pass), so
+# a slower poll loses no frames. Tables with a human keep a responsive cadence.
+AI_TABLE_OBSERVATION_SECONDS = 0.25
+HUMAN_TABLE_OBSERVATION_SECONDS = 0.05
+HUMAN_DECISION_OBSERVATION_SECONDS = 0.25
+
+
+def _observation_interval(view: dict[str, Any], human_ids: Sequence[str]) -> float:
+    if not human_ids:
+        return AI_TABLE_OBSERVATION_SECONDS
+    if (view.get("decision") or {}).get("playerId") in human_ids:
+        return HUMAN_DECISION_OBSERVATION_SECONDS
+    return HUMAN_TABLE_OBSERVATION_SECONDS
 
 
 def _terminal(view: dict[str, Any]) -> bool:
@@ -822,9 +839,7 @@ async def _one_game(
                 break
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError("The local table reached its configured match safety limit.")
-            await asyncio.sleep(
-                0.25 if (view.get("decision") or {}).get("playerId") in human_ids else 0.05
-            )
+            await asyncio.sleep(_observation_interval(view, human_ids))
             response = await client.get(f"/game/sessions/{session_id}")
             response.raise_for_status()
             view = response.json()
