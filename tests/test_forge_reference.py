@@ -748,3 +748,30 @@ async def test_deck_adaptation_is_isolated_between_concurrent_players() -> None:
 
     assert first_mix == agent._policies_by_player_id["p1"].archetype_mix  # noqa: SLF001
     assert agent._policies_by_player_id["p2"].archetype_mix["combo"] > 0.5  # noqa: SLF001
+
+
+def test_opposing_burn_clock_reads_only_cards_the_engine_showed_us() -> None:
+    def bolt(instance_id: str, *, known: bool) -> dict:
+        value = card(
+            instance_id,
+            "Lightning Bolt",
+            "Instant",
+            mana_cost="{R}",
+            rules=[{"kind": "dealDamage", "amount": 3}],
+        )
+        if known:
+            value["flags"] = {"knownToViewer": True}
+        return value
+
+    policy = StrategyPolicy.from_mapping(None)
+    # Seen from p2, p1's hand is the opposing hand.
+    unfiltered = assess_board(
+        game(hand=[bolt("b1", known=False)], opponent_life=3, perspective="p2"), policy
+    )
+    revealed = assess_board(
+        game(hand=[bolt("b1", known=True)], opponent_life=3, perspective="p2"), policy
+    )
+
+    assert unfiltered.opposing_clock.kind != "direct-damage"
+    assert revealed.opposing_clock.kind == "direct-damage"
+    assert revealed.opposing_clock.sources == ("Lightning Bolt",)
