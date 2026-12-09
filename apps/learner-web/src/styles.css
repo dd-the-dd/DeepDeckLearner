@@ -1711,21 +1711,6 @@ input:focus {
   min-height: 36rem !important;
 }
 
-.pixi-matchup-badge {
-  position: fixed;
-  z-index: 60;
-  top: .72rem;
-  left: clamp(10.5rem, 18vw, 22rem);
-  max-width: min(42vw, 38rem);
-  overflow: hidden;
-  color: #475467;
-  font-size: .68rem;
-  font-weight: 750;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
 .pixi-game-notes {
   position: fixed;
   z-index: 68;
@@ -2329,7 +2314,6 @@ input:focus {
 }
 
 @media (max-width: 700px) {
-  .pixi-matchup-badge { display: none; }
   .pixi-hover-preview { display: none; }
   .pixi-note-card-preview { display: none; }
   .pixi-target-prompt { right: .5rem; bottom: calc(var(--pixi-toolbar-height, 3.25rem) + .4rem); max-width: calc(100vw - 1rem); }
@@ -2794,3 +2778,57 @@ button[aria-busy="true"] {
   .studio-prompt { grid-template-columns: 1fr; }
   .studio-chat article { max-width: 100%; }
 }
+
+/* One place for the current decision: floating above the toolbar, or docked
+   at the bottom of Pixi's side column on wide screens. */
+.pixi-decision-dock {
+  position: fixed;
+  z-index: 70;
+  right: .8rem;
+  /* Above the counters button, clear of the life orb in the middle. */
+  bottom: calc(var(--pixi-toolbar-height, 3.25rem) + 3.4rem);
+  display: grid;
+  gap: .5rem;
+  width: min(22rem, calc(100vw - 2rem));
+}
+
+.pixi-decision-dock > .pixi-target-prompt,
+.pixi-decision-dock > .pixi-action-palette,
+.pixi-decision-dock > .pixi-card-name-choice {
+  position: static;
+  inset: auto;
+  transform: none;
+  width: auto;
+  max-width: none;
+  justify-items: stretch;
+  pointer-events: auto;
+}
+
+.pixi-decision-dock .pixi-action-palette > div {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.pixi-decision-dock.docked {
+  position: static;
+  width: auto;
+}
+
+.pixi-decision-dock.docked .pixi-action-palette.searchable {
+  width: auto;
+}
+
+.pixi-decision-dock.docked .pixi-action-palette.searchable > div {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pixi-decision-waiting {
+  margin: 0;
+  border: 1px solid #d0d5dd;
+  border-radius: .45rem;
+  background: #fff;
+  color: #475467;
+  padding: .55rem .7rem;
+  font-size: .75rem;
+}
+

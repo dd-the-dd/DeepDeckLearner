@@ -26,7 +26,9 @@ vi.mock("@deepdeck/pixi", () => ({
   ],
 }));
 
+import { render, screen, within } from "@testing-library/react";
 import {
+  DecisionDock,
   gameNoteCardPresentation,
   pixiScene,
   sortGameNoteCards,
@@ -362,17 +364,19 @@ describe("Pixi local-seat projection", () => {
     expect(scene.players[1].targetable).toBe(true);
     expect(scene.stack[0].targetable).toBe(true);
     expect(scene.controls.canPassPriority).toBe(false);
-    expect(scene.controls.advanceLabel).toBe("Choose a highlighted target");
+    // The target prompt lives in the decision dock, not on a dead advance button.
+    expect(scene.controls.showAdvance).toBe(false);
   });
 
-  test("does not ask for a highlighted object when the choice is abstract", () => {
+  test("leaves abstract choices to the decision dock", () => {
     const scene = pixiScene({
       players: [],
       state: { outcome: null },
       step: null,
     });
 
-    expect(scene.controls.advanceLabel).toBe("Use the decision panel");
+    expect(scene.controls).toMatchObject({ showAdvance: false, advanceLabel: "" });
+    expect(scene.turn).toEqual({ number: 1, playerName: "" });
   });
 
   test("projects the click order onto cards already visible on the table", () => {
@@ -427,5 +431,36 @@ describe("Pixi local-seat projection", () => {
         targetCardId: "attacker",
       }),
     ]);
+  });
+});
+
+describe("decision dock and table status", () => {
+  test("docks the decision inside Pixi's side column when it offers a host", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const { unmount } = render(<DecisionDock host={host}><button type="button">Cast Brainstorm</button></DecisionDock>);
+    const dock = within(host).getByRole("region", { name: "Current decision" });
+    expect(dock.className).toBe("pixi-decision-dock docked");
+    expect(within(dock).getByRole("button", { name: "Cast Brainstorm" })).toBeTruthy();
+    expect(screen.getAllByRole("region", { name: "Current decision" })).toHaveLength(1);
+    unmount();
+    host.remove();
+  });
+
+  test("floats the decision above the toolbar without a host", () => {
+    render(<DecisionDock host={null}><p>Choose a target.</p></DecisionDock>);
+    const dock = screen.getByRole("region", { name: "Current decision" });
+    expect(dock.className).toBe("pixi-decision-dock");
+    expect(dock.textContent).toBe("Choose a target.");
+  });
+
+  test("names the turn, drops the advance button and keeps the hint for the outcome", () => {
+    const scene = pixiScene({
+      players: [{ key: "p1", name: "Pilot", role: "human", zones: {} }],
+      step: { turn: 7, playerKey: "p1", playerName: "Pilot", phase: "main" },
+    });
+    expect(scene.turn).toEqual({ number: 7, playerName: "Pilot" });
+    expect(scene.controls).toMatchObject({ showAdvance: false, advanceLabel: "" });
+    expect(scene.status).toBe("");
   });
 });
