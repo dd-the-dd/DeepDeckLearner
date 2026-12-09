@@ -1,0 +1,26 @@
+// Text the Pixi table shows, in the app's language. Diagnostic hints are hidden.
+export const PIXI_LABELS = {
+  advance: "Continue",
+  exitToMenu: "Back to lab",
+  liveHint: "",
+  localBattlefield: "Your battlefield",
+  manaPool: "Mana pool",
+  nextPlayer: "Next player",
+  opponentBattlefield: "Opponent's battlefield",
+  passPriority: "Pass priority",
+  passStack: "Pass the whole stack",
+  phases: {
+    blockers: "Declare blockers",
+    combat: "Attack and combat damage",
+    end: "End step and cleanup",
+    main: "First main phase",
+    main2: "Second main phase",
+    untap: "Untap, upkeep and draw",
+  },
+  playerNavigator: "Change the player you are watching",
+  previousPlayer: "Previous player",
+  priority: "priority",
+  prototypeHint: "",
+  replayHint: "",
+  stopPassStack: "Stop auto-pass",
+} as const;

@@ -42,6 +42,44 @@ function paymentLabel(action: any): string {
   return detail.charAt(0).toUpperCase() + detail.slice(1);
 }
 
+function sameChoiceExceptTargets(action: any): string {
+  return JSON.stringify([
+    action?.kind ?? null,
+    action?.cardInstanceId ?? null,
+    action?.decisions ?? null,
+  ]);
+}
+
+/**
+ * The Engine lists one exact action per legal target, for example one
+ * "Cast Noxious Revival" per card in every graveyard. Actions that make the
+ * same choice apart from their targets become one presentation whose targets
+ * are picked on the table, instead of a list of identical labels.
+ */
+export function targetAlternativePresentations(actions: any[]): any[] {
+  const groups = new Map<string, any[]>();
+  for (const action of actions) {
+    const key = sameChoiceExceptTargets(action);
+    groups.set(key, [...(groups.get(key) ?? []), action]);
+  }
+  return [...groups.values()].flatMap((group) => {
+    if (
+      group.length < 2 ||
+      group.some((action) => action?.engineTargetActions?.length) ||
+      group.some((action) => !targetKeysForActions([action]).length)
+    ) {
+      return group;
+    }
+    return [{
+      ...group[0],
+      id: `targets:${group[0].id}`,
+      engineTargetActions: group,
+      engineTargetKeys: targetKeysForActions(group),
+      targets: {},
+    }];
+  });
+}
+
 /**
  * Turns the Engine's exact alternative-cost actions into a two-stage visual
  * choice. The submitted action ID remains one of the untouched Engine actions.
@@ -60,7 +98,7 @@ export function castingPaymentPresentations(actions: any[]): any[] {
     !exileActions.length ||
     manaActions.length + exileActions.length !== exactActions.length
   ) {
-    return actions;
+    return targetAlternativePresentations(actions);
   }
 
   const manaTargetKeys = targetKeysForActions(manaActions);
