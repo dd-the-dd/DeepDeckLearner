@@ -529,3 +529,98 @@ def delete_deck(root: Path, deck_id: str) -> dict[str, Any]:
     if snapshot.exists():
         snapshot.unlink()
     return {"id": deck_id, "name": deck.get("name", "Local deck"), "deleted": True}
+
+
+@deck_transaction
+def create_deck_variant(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Copy a local or downloaded deck and apply card changes such as +2 X, -2 Y.
+
+    The base deck is never modified. Known cards keep their metadata; only
+    cards new to the deck are resolved (with Scryfall).
+    """
+    base_id = str(payload.get("base_deck_id", "")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", base_id):
+        raise ValueError("Choose the deck to vary.")
+    try:
+        base = json.loads(_snapshot_path(root, base_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError("Download or create the base deck first.") from error
+    if not isinstance(base, dict) or not isinstance(base.get("cards"), list):
+        raise ValueError("The base deck is invalid.")
+    changes = payload.get("changes")
+    if not isinstance(changes, list) or not 1 <= len(changes) <= 60:
+        raise ValueError("Give between 1 and 60 card changes.")
+    quantities: dict[tuple[str, str], int] = {}
+    names: dict[str, str] = {}
+    current = [card for card in base["cards"] if isinstance(card, dict)]
+    for card in current:
+        key = (str(card.get("name", "")).casefold(), _section(card.get("section")))
+        quantities[key] = quantities.get(key, 0) + int(card.get("quantity", 0) or 0)
+        names[key[0]] = str(card.get("name"))
+    for change in changes:
+        if not isinstance(change, dict):
+            raise ValueError("Every change must be an object.")
+        name = _text(change.get("name"), field="Card name", maximum=200, required=True)
+        section = _section(change.get("section"))
+        delta = change.get("delta")
+        if type(delta) is not int or delta == 0 or not -99 <= delta <= 99:
+            raise ValueError(f"The change for {name} must add or remove 1 to 99 copies.")
+        key = (name.casefold(), section)
+        after = quantities.get(key, 0) + delta
+        if after < 0:
+            raise ValueError(
+                f"The base deck has only {quantities.get(key, 0)} {name} in {section}."
+            )
+        quantities[key] = after
+        names.setdefault(key[0], name)
+    by_key = {
+        (str(card.get("name", "")).casefold(), _section(card.get("section"))): card
+        for card in current
+    }
+    new_cards = _cards(
+        [
+            {"name": names[name], "section": section, "quantity": quantity}
+            for (name, section), quantity in quantities.items()
+            if quantity > 0 and (name, section) not in by_key
+        ],
+        current=current,
+    )
+    # Cards already in the deck are copied as they are, metadata included,
+    # whatever their origin; only new cards need resolving.
+    cards = [
+        {**by_key[key], "quantity": quantity, "entryId": str(uuid.uuid4())}
+        for key, quantity in quantities.items()
+        if quantity > 0 and key in by_key
+    ] + new_cards
+    from .entity_selection import labels
+
+    deck_id = f"localdeck-{uuid.uuid4().hex[:12]}"
+    now = _now()
+    deck = {
+        "schemaVersion": SCHEMA_VERSION,
+        "id": deck_id,
+        "name": _text(
+            payload.get("name") or f"{base.get('name', 'Deck')} (variant)",
+            field="Deck name",
+            maximum=120,
+            required=True,
+        ),
+        "description": _text(
+            payload.get("description") or f"Variant of {base.get('name', base_id)}.",
+            field="Description",
+            maximum=2_000,
+        ),
+        "tags": labels(["variant"]),
+        "collections": [],
+        "format": _format(base.get("format")),
+        "version": 1,
+        "cards": cards,
+        "combos": [],
+        "openingHands": [],
+        "origin": {"kind": "variant", "baseDeckId": base_id, "changes": changes},
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    _write_json(_deck_path(root, deck_id), deck)
+    _materialize(root, deck)
+    return find_deck(root, deck_id)
