@@ -966,3 +966,20 @@ def test_programmatic_statistics_include_local_batch_results(tmp_path: Path) -> 
     assert statistic["gameWins"] == 2
     assert statistic["gameLosses"] == 1
     assert statistic["draws"] == 1
+
+
+def test_ai_only_tables_poll_the_session_view_less_often() -> None:
+    ai_decision = {"decision": {"playerId": "batch-seat-1"}}
+
+    assert local_batch._observation_interval(ai_decision, []) == (
+        local_batch.AI_TABLE_OBSERVATION_SECONDS
+    )
+    assert local_batch._observation_interval(ai_decision, ["batch-seat-2"]) == (
+        local_batch.HUMAN_TABLE_OBSERVATION_SECONDS
+    )
+    assert local_batch._observation_interval(
+        {"decision": {"playerId": "batch-seat-2"}}, ["batch-seat-2"]
+    ) == local_batch.HUMAN_DECISION_OBSERVATION_SECONDS
+    # The Engine keeps 512 spectator frames and one pass pages up to 4 x 128,
+    # so the slower AI-only cadence cannot skip recorded frames.
+    assert local_batch.AI_TABLE_OBSERVATION_SECONDS <= 0.5
