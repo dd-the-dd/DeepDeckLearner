@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from deepdeck_learner import competitions
 from deepdeck_learner.competitions import (
     CompetitionService,
     create_competition,
@@ -221,7 +222,7 @@ def test_restart_does_not_autostart_and_reattaches_existing_job(tmp_path: Path) 
 
 def test_pause_finishes_match_without_dispatching_next(tmp_path: Path) -> None:
     store, manager = service(tmp_path)
-    c = event("round_robin", 3)
+    c = event("round_robin", 3, parallel_matches=1)
     store._save(c)
     store.tick(c)
     c["status"] = "pausing"
@@ -229,6 +230,80 @@ def test_pause_finishes_match_without_dispatching_next(tmp_path: Path) -> None:
     store.tick(c)
     assert c["status"] == "paused"
     assert len(manager.requests) == 1
+
+
+def test_ai_events_play_ready_matches_in_parallel(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 8)
+    store, manager = service(tmp_path)
+    c = event("round_robin", 4, parallel_matches=2)
+    store._save(c)
+
+    store.tick(c)
+    assert len(manager.requests) == 2
+    assert [job["jobId"] for job in c["activeJobs"]] == ["1", "2"]
+    assert c["activeJobId"] == "1"
+    assert sum(m["status"] == "playing" for m in c["matches"]) == 2
+
+    manager.jobs["2"].update(status="completed", details={"completed": 1, "winner": "batch-seat-1"})
+    store.tick(c)
+    assert len(manager.requests) == 3
+    assert [job["jobId"] for job in c["activeJobs"]] == ["1", "3"]
+    assert sum(m["status"] == "done" for m in c["matches"]) == 1
+
+
+def test_parallel_failure_lets_running_matches_finish_before_pausing(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 8)
+    store, manager = service(tmp_path)
+    c = event("round_robin", 4, parallel_matches=3)
+    store._save(c)
+    store.tick(c)
+
+    manager.jobs["1"].update(status="failed", logs=["Engine failed"])
+    store.tick(c)
+    assert c["status"] == "pausing"
+    assert c["error"] == "Engine failed"
+    assert len(manager.requests) == 3
+    assert sum(m["status"] == "error" for m in c["matches"]) == 1
+
+    for key in ("2", "3"):
+        manager.jobs[key].update(
+            status="completed", details={"completed": 1, "winner": "batch-seat-1"}
+        )
+    store.tick(c)
+    assert c["status"] == "paused"
+    assert c["activeJobs"] == []
+    assert sum(m["status"] == "done" for m in c["matches"]) == 2
+    assert len(manager.requests) == 3
+
+    resumed = store.control(c["id"], "resume")
+    assert resumed["status"] == "running"
+    assert sum(m["status"] == "error" for m in resumed["matches"]) == 0
+
+
+def test_parallel_matches_respect_humans_and_the_machine(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 2)
+    assert competitions.parallel_match_limit(event("round_robin", 4, parallel_matches=8)) == 2
+    assert event("round_robin", 4)["parallelMatches"] == competitions.DEFAULT_PARALLEL_MATCHES
+    human = event(
+        "round_robin",
+        3,
+        parallel_matches=4,
+        entrants=[
+            {"kind": "human", "name": "You", "deck_id": "local-deck"},
+            {"agent_id": "a1"},
+            {"agent_id": "a2"},
+        ],
+    )
+    assert human["parallelMatches"] == 1
+    assert competitions.parallel_match_limit(human) == 1
+    # Events saved before parallel dispatch keep playing one match at a time.
+    legacy = event("round_robin", 4)
+    del legacy["parallelMatches"]
+    assert competitions.parallel_match_limit(legacy) == 1
+    with pytest.raises(ValueError, match="Parallel matches"):
+        event("round_robin", 4, parallel_matches=0)
 
 
 def test_parent_deadline_pauses_a_worker_that_cannot_yield(tmp_path: Path) -> None:
