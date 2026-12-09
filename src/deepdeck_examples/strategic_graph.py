@@ -1071,6 +1071,12 @@ def _clock(
     return min(candidates, key=lambda clock: (clock.turns, -clock.confidence, clock.kind))
 
 
+def known_to_viewer(card: Card) -> bool:
+    """Whether the Engine showed this opposing hidden-zone card to the viewer."""
+    flags = card.raw.get("flags")
+    return isinstance(flags, dict) and flags.get("knownToViewer") is True
+
+
 def assess_board(game: Game, policy: StrategyPolicy) -> BoardAssessment:
     me = game.me
     opponents = game.opponents
@@ -1099,7 +1105,9 @@ def assess_board(game: Game, policy: StrategyPolicy) -> BoardAssessment:
         opponent_battlefield,
         me.battlefield,
         library_size=len(me.zone("library")),
-        hand=[card for opponent in opponents for card in opponent.hand],
+        # Only cards the Engine marked as known to us (revealed hands, cards we
+        # looked at). Never read an opposing hand from an unfiltered state.
+        hand=[card for opponent in opponents for card in opponent.hand if known_to_viewer(card)],
         patterns=policy.patterns,
     )
     tempo = max(-1.0, min(1.0, (opposing_clock.turns - our_clock.turns) / 6.0))
