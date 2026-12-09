@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type RefObject,
   type ReactNode,
 } from "react";
@@ -16,6 +17,7 @@ import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation } from "./api";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
+import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import { PIXI_LABELS } from './pixiLabels';
 import {
@@ -865,8 +867,13 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     ...searchedCardNames,
   ])].slice(0, 25);
   const sourceXChoice = castingXNumberChoice(sourceChoices);
+  // Panels rendered beside Pixi anchor above its bottom toolbar, whose height grows when it wraps.
+  const toolbarHeight = useObservedHeight(controlsHost?.closest(".pixi-game-controls") ?? null);
+  const toolbarStyle = toolbarHeight
+    ? { "--pixi-toolbar-height": `${toolbarHeight}px` } as CSSProperties
+    : undefined;
 
-  return <>
+  return <div className="local-pixi-layer" style={toolbarStyle}>
     {controlsHost && createPortal(<>
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
@@ -1073,5 +1080,5 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       <input type="number" min={projection.numberChoice.minimum} max={projection.numberChoice.maximum} value={numberValue} onChange={(event) => setNumberValue(Number(event.target.value))} />
       <button type="button" onClick={() => submit(projection.actions[0].id, { numberValue })}>Confirm</button>
     </div>}</>}
-  </>;
+  </div>;
 }
