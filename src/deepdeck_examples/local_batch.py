@@ -403,6 +403,42 @@ def _terminal(view: dict[str, Any]) -> bool:
     )
 
 
+class RoundLog:
+    """Rebuild each game of a match from the Engine's running score.
+
+    The Engine reports only the current game number and wins per player, so
+    a round's winner is the player whose win count went up. A game number
+    that advances without a new win was a draw.
+    """
+
+    def __init__(self) -> None:
+        self.rounds: list[dict[str, Any]] = []
+        self._wins: dict[str, int] = {}
+
+    def observe(self, view: dict[str, Any]) -> None:
+        match_state = view.get("matchState")
+        if not isinstance(match_state, dict):
+            return
+        wins = match_state.get("winsByPlayerId")
+        if isinstance(wins, dict):
+            for player_id, count in sorted(wins.items()):
+                for _ in range(int(count or 0) - self._wins.get(str(player_id), 0)):
+                    self._add(str(player_id))
+                self._wins[str(player_id)] = max(self._wins.get(str(player_id), 0), int(count or 0))
+        while len(self.rounds) < int(match_state.get("gameNumber") or 1) - 1:
+            self._add(None)
+
+    def finish(self, view: dict[str, Any]) -> list[dict[str, Any]]:
+        self.observe(view)
+        if not self.rounds:
+            # A single-game format has no match state: the game is the match.
+            self._add(_winner(view))
+        return [dict(item) for item in self.rounds]
+
+    def _add(self, winner: str | None) -> None:
+        self.rounds.append({"gameNumber": len(self.rounds) + 1, "winnerPlayerId": winner})
+
+
 def _winner(view: dict[str, Any]) -> str | None:
     match_state = view.get("matchState")
     if isinstance(match_state, dict) and match_state.get("winnerPlayerId"):
@@ -608,6 +644,7 @@ async def _one_game(
     started_at = time.monotonic()
     decks = _selected_decks(spec, randomizer)
     metrics = ProfileCollector(tracking_targets(root, spec["seats"], decks))
+    round_log = RoundLog()
     if recorder:
         recorder.metrics = metrics
     starting_player = _starting_player(spec, game_index, randomizer)
@@ -788,6 +825,7 @@ async def _one_game(
         while True:
             await collect_spectator()
             metrics.observe(view)
+            round_log.observe(view)
             revision = int(view.get("revision", 0) or 0)
             if revision != last_revision and (
                 recorder is None or view.get("decision") or _terminal(view) or not frames
@@ -836,6 +874,7 @@ async def _one_game(
             )
             raise RuntimeError(f"Engine match failed; {recording}: {view['error']}")
         winner = _winner(view)
+        rounds = round_log.finish(view)
         profiles = metrics.finish(time.monotonic() - started_at, recorded_frames())
         result_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for index, (seat, deck) in enumerate(zip(spec["seats"], decks, strict=True), start=1):
@@ -868,6 +907,7 @@ async def _one_game(
                         ),
                         "winnerPlayerId": winner,
                         "turnNumber": (view.get("state") or {}).get("turnNumber"),
+                        "rounds": rounds,
                     },
                 )
             )
@@ -881,6 +921,7 @@ async def _one_game(
             "agents": [seat["agentId"] for seat in spec["seats"]],
             "seed": game_seed(spec, game_index),
             "winsByPlayerId": (view.get("matchState") or {}).get("winsByPlayerId"),
+            "rounds": rounds,
         }
     except (TimeoutError, httpx.HTTPError, asyncio.CancelledError) as error:
         interrupted = True

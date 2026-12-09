@@ -968,6 +968,47 @@ def test_programmatic_statistics_include_local_batch_results(tmp_path: Path) -> 
     assert statistic["draws"] == 1
 
 
+def test_round_log_rebuilds_each_game_of_a_best_of_three() -> None:
+    log = local_batch.RoundLog()
+    for game_number, wins, phase in (
+        (1, {"p1": 0, "p2": 0}, "playing"),
+        (1, {"p1": 1, "p2": 0}, "sideboarding"),
+        (2, {"p1": 1, "p2": 0}, "playing"),
+        (2, {"p1": 1, "p2": 1}, "sideboarding"),
+        # Game 3 was a draw; game 4 decides the match.
+        (4, {"p1": 1, "p2": 1}, "playing"),
+    ):
+        log.observe(
+            {"matchState": {"gameNumber": game_number, "winsByPlayerId": wins, "phase": phase}}
+        )
+
+    rounds = log.finish(
+        {
+            "matchState": {
+                "gameNumber": 4,
+                "winsByPlayerId": {"p1": 1, "p2": 2},
+                "phase": "complete",
+                "winnerPlayerId": "p2",
+            }
+        }
+    )
+
+    assert rounds == [
+        {"gameNumber": 1, "winnerPlayerId": "p1"},
+        {"gameNumber": 2, "winnerPlayerId": "p2"},
+        {"gameNumber": 3, "winnerPlayerId": None},
+        {"gameNumber": 4, "winnerPlayerId": "p2"},
+    ]
+
+
+def test_round_log_treats_a_single_game_without_match_state_as_one_round() -> None:
+    log = local_batch.RoundLog()
+
+    assert log.finish({"state": {"outcome": {"winner": "p1"}}}) == [
+        {"gameNumber": 1, "winnerPlayerId": "p1"}
+    ]
+
+
 def test_ai_only_tables_poll_the_session_view_less_often() -> None:
     ai_decision = {"decision": {"playerId": "batch-seat-1"}}
 
@@ -977,9 +1018,12 @@ def test_ai_only_tables_poll_the_session_view_less_often() -> None:
     assert local_batch._observation_interval(ai_decision, ["batch-seat-2"]) == (
         local_batch.HUMAN_TABLE_OBSERVATION_SECONDS
     )
-    assert local_batch._observation_interval(
-        {"decision": {"playerId": "batch-seat-2"}}, ["batch-seat-2"]
-    ) == local_batch.HUMAN_DECISION_OBSERVATION_SECONDS
+    assert (
+        local_batch._observation_interval(
+            {"decision": {"playerId": "batch-seat-2"}}, ["batch-seat-2"]
+        )
+        == local_batch.HUMAN_DECISION_OBSERVATION_SECONDS
+    )
     # The Engine keeps 512 spectator frames and one pass pages up to 4 x 128,
     # so the slower AI-only cadence cannot skip recorded frames.
     assert local_batch.AI_TABLE_OBSERVATION_SECONDS <= 0.5
