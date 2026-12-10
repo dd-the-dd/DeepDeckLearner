@@ -102,7 +102,14 @@ export type DeckPresentation = {
 
 export type DeckCover = { name: string; cardId?: string | null; imageUrl: string; reason?: string };
 
+export type DeckLegality = {
+  status: 'ok' | 'adjusted' | 'illegal';
+  problems: string[];
+  changes: Array<{ name: string; section: string; reason: string; quantity: number }>;
+};
+
 export type DeckSummary = {
+  legality?: DeckLegality;
   tags?: string[];
   collections?: string[];
   id: string;
@@ -138,6 +145,7 @@ export type DeckWorkspaceCard = {
 };
 
 export type DeckWorkspace = {
+  legality?: DeckLegality;
   tags?: string[];
   collections?: string[];
   schemaVersion: 'deepdeck-local-deck/v1';

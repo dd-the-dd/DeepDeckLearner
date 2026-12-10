@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import EntityLabels, { parseLabels, supportsEntityLabels } from './EntityLabels';
 
 import AsyncActionButton from './AsyncActionButton';
+import DeckLegalityNotice from './DeckLegalityNotice';
 import CardResearch from './CardResearch';
 import DeckStudies, {type StudyDraft} from './DeckStudies';
 import {mergeStudyNotes} from './deck-studies';
@@ -255,6 +256,7 @@ function DeckEditor({
       <div className="deck-editor-actions"><button className="secondary-action" type="button" onClick={openAssistant}>✦ Ask the deck assistant</button><AsyncActionButton className="primary-action" loading={saving} disabled={Boolean(localConflict) || studyEditorOpen} loadingLabel="Saving…" onClick={() => void saveDetails()}>Save deck</AsyncActionButton></div>
     </header>
 
+    <DeckLegalityNotice legality={deck.legality} />
     {onCreateAgent && <section className="deck-agent-handoff" aria-label="Create a deck specialist"><div><strong>Give this deck its own agent</strong><p>Prepare a private Python agent with this saved deck attached. Choose its strategy next; nothing is created, published or launched yet.</p>{unsaved && <small>Save your deck and finish open notes or card tags before continuing.</small>}{!total && <small>Add playable cards before preparing an agent.</small>}</div><button type="button" disabled={saving || unsaved || Boolean(localConflict) || !total} onClick={()=>onCreateAgent(savedText.current)}>Create an agent for this deck →</button></section>}
 
     {localConflict && <section className="sync-conflict local-deck-conflict" role="alert"><strong>This local deck has a newer version</strong><p>Your draft is preserved. The copilot or another window saved revision {localConflict.version}. Load it, or explicitly reapply only your edited details and card tags. Unsaved card actions must be repeated after loading the latest deck.</p><div><button type="button" disabled={saving} onClick={()=>{accept(localConflict);setError('');setMessage('Latest local deck loaded. The unsaved draft was discarded.');}}>Load latest deck</button><button type="button" disabled={saving || !unsaved} onClick={()=>void keepDraftDetails()}>Keep my edited details</button></div>{tagDraft && <p>Unsaved tags for {tagDraft.name}: <code>{tagDraft.text}</code></p>}</section>}
@@ -270,7 +272,7 @@ function DeckEditor({
         <label>Deck name<input value={deck.name} onChange={(event) => setDeck({ ...deck, name: event.target.value })} /></label>
         <label>Game plan<textarea rows={6} value={deck.description} onChange={(event) => setDeck({ ...deck, description: event.target.value })} placeholder="What should this deck accomplish? The assistant uses this intent when teaching an agent." /></label>
         {supportsEntityLabels(initial) ? <EntityLabels tags={entityTags} collections={entityCollections} onChange={(field, value) => field === 'tags' ? setEntityTags(value) : setEntityCollections(value)} /> : <p>Restart the app after your active games finish to enable tags and collections.</p>}
-        </fieldset><div className="deck-health"><span><i className={total > 0 ? 'ready' : ''} />{total > 0 ? 'Ready for experiments' : 'Add cards to play'}</span><small>The Engine validates exact rules when a match starts.</small></div>
+        </fieldset><div className="deck-health"><span><i className={total > 0 ? 'ready' : ''} />{total > 0 ? 'Ready for experiments' : 'Add cards to play'}</span><small>Deck size, copy limits and the banned list are checked on every save.</small></div>
       </aside>
 
       <section className="deck-card-editor feature-card">

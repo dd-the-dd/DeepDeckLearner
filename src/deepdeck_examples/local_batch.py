@@ -26,6 +26,7 @@ from deepdeck_agent import (
 )
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
+from deepdeck_learner import deck_legality
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.local_seats import local_player_ids
@@ -458,6 +459,23 @@ def _selected_decks(spec: dict[str, Any], randomizer: random.Random) -> list[dic
     return selected
 
 
+def _legal_decks(
+    root: Path, decks: list[dict[str, Any]], game_format: str
+) -> list[dict[str, Any]]:
+    result = []
+    for deck in decks:
+        cards, report = deck_legality.enforce(root, deck["cards"], game_format)
+        if report["status"] == "adjusted":
+            print(
+                f"Adjusted {deck.get('name', deck['id'])} for this match: "
+                f"{deck_legality.describe(report)}",
+                flush=True,
+            )
+            deck = {**deck, "cards": cards}
+        result.append(deck)
+    return result
+
+
 def _selected_match_spec(spec: dict[str, Any], randomizer: random.Random) -> dict[str, Any]:
     """Draw each random seat again, from its frozen eligible agent/deck pool."""
     seats = []
@@ -642,7 +660,9 @@ async def _one_game(
         recorder.reset()
     frames = recorder.frames if recorder is not None else []
     started_at = time.monotonic()
-    decks = _selected_decks(spec, randomizer)
+    # Also repairs tables frozen before decks were checked, so a paused
+    # competition can resume. The saved deck is left as it is.
+    decks = _legal_decks(root, _selected_decks(spec, randomizer), spec["format"])
     metrics = ProfileCollector(tracking_targets(root, spec["seats"], decks))
     round_log = RoundLog()
     if recorder:

@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from . import deck_legality
 from .card_kinds import playable_card_count
 from .deck_visuals import deck_cover
 from .jobs import is_loopback_url
@@ -111,6 +112,7 @@ def cached_decks(root: Path, search: str, game_format: str, page: int = 1) -> di
                 "playableCardCount": _playable_card_count(cards) if isinstance(cards, list) else 0,
                 "cached": True,
                 "coverCard": deck_cover(deck),
+                "legality": deck_legality.check(root, deck),
             }
         )
     items.sort(key=lambda item: (str(item["name"]).casefold(), -int(item["version"])))

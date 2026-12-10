@@ -1,0 +1,4 @@
+.deck-legality { border: 1px solid; border-radius: 10px; padding: 10px 14px; margin: 8px 0; text-align: left; }
+.deck-legality ul { margin: 6px 0; padding-left: 18px; max-height: 180px; overflow-y: auto; }
+.deck-legality.adjusted { background: #fff4ce; border-color: #c99700; color: #4a3800; }
+.deck-legality.illegal { background: #fde2e1; border-color: #c4352b; color: #5c120d; }

@@ -23,6 +23,7 @@ import psutil
 
 from oracle_ai.training.matchmaking import plackett_luce_matchmaking_weight
 
+from . import deck_legality
 from .card_kinds import auxiliary_flags
 from .card_models import (
     CardModelError,
@@ -2089,6 +2090,8 @@ class JobManager:
             opponent_deck = version_id(opponent_cards)
         else:
             opponent_name, opponent_cards = selected_deck(opponent_deck)
+        own_cards = deck_legality.playable(self.root, own_cards, game_format)
+        opponent_cards = deck_legality.playable(self.root, opponent_cards, game_format)
         own_cards = self._refresh_playtest_deck_rules(engine_url, own_deck, own_cards)
         opponent_cards = self._refresh_playtest_deck_rules(
             engine_url, opponent_deck, opponent_cards
