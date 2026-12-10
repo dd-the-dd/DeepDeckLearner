@@ -2327,8 +2327,8 @@ class JobManager:
                     "remainingSeconds",
                 }:
                     raise ValueError("Invalid League rotation turn.")
-                for field in ("queueId", "entryId", "dispatchId"):
-                    identifier(turn.get(field))
+                for key in ("queueId", "entryId", "dispatchId"):
+                    identifier(turn.get(key))
                 if type(turn.get("sequence")) is not int or turn["sequence"] < 1:
                     raise ValueError("Invalid League rotation sequence.")
                 remaining = turn.get("remainingSeconds")
