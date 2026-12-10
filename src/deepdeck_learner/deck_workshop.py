@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote
 
 import httpx
 
+from . import deck_legality
 from .card_kinds import auxiliary_flags, playable_card_count
 from .deck_edits import check_deck_version, deck_transaction
 from .deck_visuals import deck_cover
@@ -289,7 +290,8 @@ def list_decks(root: Path) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for path in sorted(_workspace_root(root).glob("localdeck-*.json")):
         try:
-            result.append(_summary(_load(path)))
+            deck = _load(path)
+            result.append({**_summary(deck), "legality": deck_legality.check(root, deck)})
         except ValueError:
             continue
     return sorted(result, key=lambda item: str(item.get("updatedAt", "")), reverse=True)
@@ -309,6 +311,7 @@ def find_deck(root: Path, deck_id: str) -> dict[str, Any]:
         "collections": deck.get("collections", []),
         "cards": cards,
         "syncStatus": sync_summary(deck),
+        "legality": deck_legality.check(root, {**deck, "cards": cards}),
     }
 
 
@@ -324,7 +327,7 @@ def store_workspace(root: Path, deck: dict[str, Any], *, backup: bool = False) -
         _write_json(
             history / f"{previous.get('version', 1)}-{uuid.uuid4().hex[:12]}.json", previous
         )
-    value = {key: item for key, item in deck.items() if key != "syncStatus"}
+    value = {key: item for key, item in deck.items() if key not in {"syncStatus", "legality"}}
     _write_json(path, value)
     _materialize(root, value)
     return find_deck(root, str(deck["id"]))

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import AsyncActionButton from './AsyncActionButton';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
+import DeckLegalityNotice from './DeckLegalityNotice';
 import DeckPicker from './DeckPicker';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
@@ -78,7 +79,14 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const playoffCut = cut === null ? Math.min(Math.max(n, 2), 4) : cut === '' ? NaN : Number(cut);
   const whole = (value: number, low: number, high: number) => Number.isInteger(value) && value >= low && value <= high;
   const powerFour = (value: number): boolean => value >= 4 && Number.isInteger(Math.log(value) / Math.log(4));
+  // Every deck an entrant could play, so a random pick cannot surprise anyone.
+  const checkedDecks = [...new Map(entrants.flatMap(p => {
+    const pool = p.kind === 'human' ? decks : eligible.find(a => a.id === p.agent_id)?.decks ?? [];
+    return pool.filter(d => d.id === p.deck_id || (p.kind !== 'human' && p.deck_id === 'random'))
+      .map(d => decks.find(known => known.id === d.id) ?? d);
+  }).map(d => [d.id, d])).values()];
   const validation = n < 2 ? 'Add at least two entrants.'
+    : checkedDecks.some(d => d.legality?.status === 'illegal') ? 'A selected deck cannot be made legal. Fix it or choose another deck.'
     : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !eligible.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable)))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
     : rr && !whole(legs, 1, 10) ? 'Choose a whole number of round-robin legs from 1 to 10.'
     : cutField && !whole(playoffCut, 2, n) ? `Choose between 2 and ${n} playoff qualifiers.`
@@ -152,6 +160,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     </section>
     <PlaySettings value={settings} onChange={next=>{if(next.matchLimit!==settings.matchLimit)chosenMatchLimit.current=next.matchLimit;setSettings(next);}} hasHuman={hasHuman} seats={format === 'legacy' ? 2 : 4} />
     {deckPicker !== null && <DeckPicker decks={decks} format={format} onImported={refreshDecks ?? (() => {})} onClose={() => setDeckPicker(null)} onPick={id => {update(deckPicker, {deck_id: id}); setDeckPicker(null);}} />}
+    {checkedDecks.map(deck => <DeckLegalityNotice key={deck.id} legality={deck.legality} name={deck.name} />)}
     {validation && <p id="competition-start-validation" className="competition-validation" role="status">{validation}</p>}
     <section className="launch-bar"><div><strong>{expected}</strong><small>{ready ? 'Engine ready' : 'Engine status will be checked before starting'} · matches run sequentially on this computer</small><small>Keep the app open. Errors pause the competition; completed results remain saved.</small></div><AsyncActionButton className="launch-button" loading={busy} loadingLabel="Creating competition…" aria-describedby={validation ? 'competition-start-validation' : undefined} onClick={() => void launch()}>Start competition</AsyncActionButton></section>
     {error && <p ref={errorNotice} tabIndex={-1} className="inline-error" role="alert">{error}</p>}

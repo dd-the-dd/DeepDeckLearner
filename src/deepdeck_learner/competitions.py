@@ -20,6 +20,7 @@ from typing import Any
 
 import networkx as nx  # type: ignore[import-untyped]
 
+from . import deck_legality
 from .commander_season import SCHEDULE_VERSION, required_match_step, season_tables
 from .local_seats import competition_player_id, local_player_ids
 from .play_settings import local_play_settings
@@ -854,10 +855,37 @@ class CompetitionService:
                 raise ValueError(f"{p['name']}: choose a deck mastered by this agent.")
             p["agentName"] = policy.get("name", p["name"])
             p["initialRevision"] = policy.get("revision")
+        c["deckAdjustments"] = self._check_decks(c)
         with self.lock:
             self._save(c)
             self._start()
         return c
+
+    def _check_decks(self, c: dict[str, Any]) -> list[dict[str, Any]]:
+        """Refuse a deck no removal can fix; list the ones a match will trim."""
+        from .agent_studio import find_agent
+
+        adjusted: dict[str, dict[str, Any]] = {}
+        for p in c["entrants"]:
+            ids = [p["deck_id"]]
+            if p["deck_id"] == "random":
+                ids = find_agent(self.root, p["agent_id"])[1].get("deckVersionIds", [])
+            for deck_id in ids:
+                path = self.root / ".deepdeck" / "decks" / f"{deck_id}.json"
+                try:
+                    deck = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue  # A missing download is reported when the match starts.
+                report = deck_legality.check(self.root, deck)
+                name = str(deck.get("name", deck_id))
+                if report["status"] == "illegal":
+                    raise ValueError(
+                        f"{p['name']}: {name} cannot be made into a legal {c['format']} deck: "
+                        f"{deck_legality.describe(report)}"
+                    )
+                if report["status"] == "adjusted":
+                    adjusted[str(deck_id)] = {"deckId": str(deck_id), "name": name, **report}
+        return list(adjusted.values())
 
     def control(self, key: str, action: str) -> dict[str, Any]:
         with self.lock:
