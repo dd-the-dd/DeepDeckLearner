@@ -988,6 +988,46 @@ async def test_ponder_shuffles_away_a_land_when_flooded_and_keeps_it_when_short(
     assert when_short.action_id == "keep"
 
 
+def _ponder_after(known_top_first: list[dict], battlefield: list[dict]) -> Decision:
+    """Ponder's shuffle choice with every card it put back known (top first)."""
+    unknown = card("unknown", "Hidden card", "")
+    library = [
+        unknown,
+        *({**c, "flags": {"knownToViewer": True}} for c in reversed(known_top_first)),
+    ]
+    choice = _ponder_shuffle(known_top_first[0], battlefield)
+    return Decision(
+        choice.request_id,
+        choice.player_id,
+        choice.raw,
+        _with_zones(game(battlefield=battlefield), library=library),
+    )
+
+
+@pytest.mark.asyncio
+async def test_ponder_weighs_every_card_it_put_back_against_random_draws() -> None:
+    def island(index: int) -> dict:
+        return card(f"island-{index}", "Island", "Basic Land — Island")
+
+    bolt = card(
+        "bolt",
+        "Lightning Bolt",
+        "Instant",
+        mana_cost="{R}",
+        rules=[{"kind": "dealDamage", "amount": 3}],
+    )
+    flooded = [island(10 + index) for index in range(5)]
+    agent = ForgeReferenceAgent()
+
+    # Short on lands, a Bolt then two lands is a fine set of draws.
+    short = await agent.make_decision(_ponder_after([bolt, island(1), island(2)], flooded[:1]))
+    # Flooded, three more lands are worse than three random cards.
+    lands = await agent.make_decision(_ponder_after([island(1), island(2), island(3)], flooded))
+
+    assert short.action_id == "keep"
+    assert lands.action_id == "shuffle"
+
+
 def _scry(candidates: list[dict], battlefield: list[dict], decision_id: str) -> Decision:
     return Decision(
         f"resolution:stack:5:effect0:{decision_id}",
