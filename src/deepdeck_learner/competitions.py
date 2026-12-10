@@ -6,6 +6,7 @@ implementation. Swiss minimizes repeats, then score gaps using blossom matching.
 
 from __future__ import annotations
 
+import builtins
 import copy
 import json
 import math
@@ -861,7 +862,7 @@ class CompetitionService:
             self._start()
         return c
 
-    def _check_decks(self, c: dict[str, Any]) -> list[dict[str, Any]]:
+    def _check_decks(self, c: dict[str, Any]) -> builtins.list[dict[str, Any]]:
         """Refuse a deck no removal can fix; list the ones a match will trim."""
         from .agent_studio import find_agent
 
