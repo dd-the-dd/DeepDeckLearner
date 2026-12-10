@@ -466,6 +466,12 @@ class ForgeReferenceAgent(Agent):
             count = max(0, int(choice.get("minimum", 0)))
             exiled = sorted(cards, key=lambda item: (graveyard_keep_value(item[1]), item[0]))
             selected = [instance_id for instance_id, _ in exiled[:count]]
+        elif choice_kind == "cardOrder" and _all_on_top_of_our_library(decision, cards):
+            # Reordering the top of our library (Ponder): the first card
+            # chosen is drawn first, so order by the equity of drawing each.
+            valuer = zones = self._valuer(decision)
+            by_draw = sorted(cards, key=lambda item: (-zones.on_top(item[1]), item[0]))
+            selected = [instance_id for instance_id, _ in by_draw]
         elif choice_kind == "cardOrder":
             selected = [instance_id for instance_id, _ in reversed(ranked)]
         elif choice_kind == "cardSelection" and (
@@ -797,6 +803,11 @@ LOSING_DESTINATIONS = (
     "surveilmove",
     "surveilgraveyard",
 )
+
+
+def _all_on_top_of_our_library(decision: Decision, cards: Sequence[tuple[str, Card]]) -> bool:
+    library = {card.id for card in decision.game.me.zone("library")}
+    return bool(cards) and all(instance_id in library for instance_id, _ in cards)
 
 
 def _option_label(action: Action) -> str:

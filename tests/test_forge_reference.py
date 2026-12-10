@@ -1028,6 +1028,38 @@ async def test_ponder_weighs_every_card_it_put_back_against_random_draws() -> No
     assert lands.action_id == "shuffle"
 
 
+@pytest.mark.asyncio
+async def test_ponder_puts_the_best_draw_on_top() -> None:
+    # Five lands out: the threat beats a sixth land as the next draw.
+    lands = [card(f"land-{index}", "Island", "Basic Land — Island") for index in range(5)]
+    island = card("island", "Island", "Basic Land — Island")
+    bolt = card(
+        "bolt",
+        "Lightning Bolt",
+        "Instant",
+        mana_cost="{R}",
+        rules=[{"kind": "dealDamage", "amount": 3}],
+    )
+    order = Decision(
+        "resolution:stack:4:effect0:ponderOrder",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardOrder",
+                "decisionId": "effect0:ponderOrder",
+                "cardInstanceIds": ["island", "bolt"],
+            },
+            "options": [],
+        },
+        _with_zones(game(battlefield=lands), library=[bolt, island]),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(order)
+
+    assert result.card_instance_ids == ["bolt", "island"]
+
+
 def _scry(candidates: list[dict], battlefield: list[dict], decision_id: str) -> Decision:
     return Decision(
         f"resolution:stack:5:effect0:{decision_id}",
