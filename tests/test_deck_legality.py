@@ -71,6 +71,24 @@ def test_expanded_engine_cards_are_trimmed_one_per_copy():
     assert len(cards) == 75
 
 
+def test_expanded_copies_count_once_even_with_their_saved_quantity():
+    # The Learner expands a saved entry into one card per copy and keeps
+    # every field, quantity included: 4 copies of a 4-of are 4 cards, not 16.
+    def copies(name, count, side=False):
+        card = {"name": name, "quantity": count, "isSideboard": side, "isCommander": False}
+        return [dict(card) for _ in range(count)]
+
+    expanded = [*copies("Ponder", 4), *copies("Brainstorm", 4)]
+    expanded += copies("Mountain", 52) + copies("Pyroblast", 3, side=True)
+    for card in expanded[-55:-3]:
+        card["typeLine"] = "Basic Land — Mountain"
+
+    cards, report = deck_legality.apply_rules(expanded, "legacy", {})
+
+    assert report["status"] == "ok"
+    assert cards == expanded
+
+
 def test_commander_cuts_extras_but_cannot_invent_a_commander():
     leader = entry("Leader", 1, "commander", "Legendary Creature")
     cards, report = deck_legality.apply_rules([leader, mountains(101)], "commander", {})
