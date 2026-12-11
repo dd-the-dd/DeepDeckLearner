@@ -176,7 +176,8 @@ async def assert_protocol_answers(agent: Agent) -> None:
 def test_policy_rule_and_expanded_actions_stay_single_and_deterministic() -> None:
     offer = offer_decision().raw
     assert loop_shortcut_policy_action(offer)["id"] == PROPOSAL_ID
-    assert [action["id"] for action in expand_policy_actions(offer)] == [PROPOSAL_ID]
+    # Models never propose: without game state an idle loop looks like a winning one.
+    assert [action["id"] for action in expand_policy_actions(offer)] == ["pass", "cast-lion"]
     count = number_decision("loopShortcutIterations", 1, 1000, "p1").raw
     assert [
         (action["_engineActionId"], action["_numberValue"])
@@ -191,6 +192,39 @@ def test_policy_rule_and_expanded_actions_stay_single_and_deterministic() -> Non
     legacy = number_decision("loopIterations", 0, 3, "p1").raw
     assert loop_shortcut_policy_action(legacy) is None
     assert len(expand_policy_actions(legacy)) == 4
+
+
+def completed_loop_event(turn: int, stop_reason: str = "completed") -> dict[str, Any]:
+    return {
+        "sequence": 300,
+        "turnNumber": turn,
+        "kind": "loopShortcutCompleted",
+        "playerId": "p1",
+        "detail": {
+            "loopingPlayerId": "p1",
+            "requestedIterations": 1000,
+            "performedIterations": 1000 if stop_reason == "completed" else 1,
+            "stopReason": stop_reason,
+            "firstEventSequence": 10,
+            "lastEventSequence": 299,
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_agents_do_not_repeat_a_shortcut_that_already_ran_to_completion() -> None:
+    # 1000 iterations ran and the game went on: the loop does not win, so
+    # proposing it again would only replay another thousand iterations.
+    decision = offer_decision()
+    decision.game.raw["events"] = [completed_loop_event(4)]
+    assert loop_shortcut_response(decision) is None
+    response = await ForgeReferenceAgent().make_decision(decision)
+    assert response.action_id != PROPOSAL_ID
+    # A shortcut stopped by a breakpoint, or one from an earlier turn, does not block.
+    decision.game.raw["events"] = [completed_loop_event(4, "breakpoint")]
+    assert loop_shortcut_response(decision) == DecisionResponse(action_id=PROPOSAL_ID)
+    decision.game.raw["events"] = [completed_loop_event(3)]
+    assert loop_shortcut_response(decision) == DecisionResponse(action_id=PROPOSAL_ID)
 
 
 def test_sdk_helper_answers_with_engine_ids_and_numbers() -> None:

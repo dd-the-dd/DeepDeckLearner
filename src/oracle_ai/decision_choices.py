@@ -29,13 +29,38 @@ def _breakpoint_count(option: Mapping[str, Any]) -> int:
     return len(values) if isinstance(values, list) else -1
 
 
-def loop_shortcut_policy_action(decision: Mapping[str, Any]) -> dict[str, Any] | None:
+def loop_shortcut_exhausted(state: Mapping[str, Any], player_id: str) -> bool:
+    """Whether ``player_id`` already shortcut a loop to completion this turn.
+
+    The Engine's ``loopShortcutCompleted`` event says the agreed iterations all
+    ran and the game went on, so repeating that loop does not win: proposing it
+    again would only replay another thousand iterations.
+    """
+    turn = state.get("turnNumber")
+    events = state.get("events")
+    for event in reversed(events if isinstance(events, list) else []):
+        if not isinstance(event, dict) or event.get("kind") != "loopShortcutCompleted":
+            continue
+        if turn is not None and event.get("turnNumber") not in (None, turn):
+            return False
+        detail = event.get("detail")
+        detail = detail if isinstance(detail, dict) else {}
+        looper = detail.get("loopingPlayerId", event.get("playerId"))
+        if looper == player_id and detail.get("stopReason") == "completed":
+            return True
+    return False
+
+
+def loop_shortcut_policy_action(
+    decision: Mapping[str, Any], state: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
     """Return the fixed answer to a loop-shortcut decision, or ``None``.
 
     The rule is deliberately simple and never learned: propose the shortcut
-    whenever the Engine offers it, ask for (or accept) the maximum count, and
-    keep every breakpoint. The returned action uses the expanded-action shape
-    (``_engineActionId``/``_numberValue``) of :func:`expand_policy_actions`.
+    when the Engine offers it (unless this player's shortcut already ran to
+    completion this turn in ``state``), ask for or accept the maximum count,
+    and keep every breakpoint. The returned action uses the expanded-action
+    shape (``_engineActionId``/``_numberValue``) of :func:`expand_policy_actions`.
     """
     options = _options(decision)
     if not options:
@@ -44,6 +69,9 @@ def loop_shortcut_policy_action(decision: Mapping[str, Any]) -> dict[str, Any] |
         (option for option in options if option.get("kind") == PROPOSE_LOOP_SHORTCUT), None
     )
     if proposal is not None:
+        player_id = str(proposal.get("playerId", decision.get("playerId", "")))
+        if state is not None and loop_shortcut_exhausted(state, player_id):
+            return None
         return dict(proposal)
     choice = decision.get("choice")
     if not isinstance(choice, dict):
@@ -208,12 +236,19 @@ def expand_policy_actions(
     sideboard_target_card_names: tuple[str, ...] = (),
     sideboard_cut_card_names: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
-    # Loop shortcuts follow a fixed rule rather than the model: a single legal
-    # choice keeps model shapes unchanged and avoids a 1,000-value expansion.
+    # Loop-shortcut answers follow a fixed rule rather than the model: a single
+    # legal choice keeps model shapes unchanged and avoids a 1,000-value
+    # expansion. Models never propose a shortcut themselves (this function sees
+    # no game state to tell a winning loop from an idle one); SDK agents
+    # propose through deepdeck_examples.loop_shortcut before reaching here.
     loop_answer = loop_shortcut_policy_action(decision)
-    if loop_answer is not None:
+    if loop_answer is not None and loop_answer.get("kind") != PROPOSE_LOOP_SHORTCUT:
         return [loop_answer]
-    actions = [dict(action) for action in decision.get("options", [])]
+    actions = [
+        dict(action)
+        for action in decision.get("options", [])
+        if not (isinstance(action, dict) and action.get("kind") == PROPOSE_LOOP_SHORTCUT)
+    ]
     choice = decision.get("choice")
     if (
         isinstance(choice, dict)
