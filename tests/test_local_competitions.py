@@ -402,10 +402,27 @@ def test_standings_break_point_ties_on_game_win_percentage_first() -> None:
                 },
             )
         rows = standings(c, "round_robin")
-        for above, below in zip(rows, rows[1:]):
+        for above, below in zip(rows, rows[1:], strict=False):
             assert above["points"] >= below["points"]
             if above["points"] == below["points"]:
                 assert above["gwp"] >= below["gwp"]
                 if above["gwp"] > below["gwp"] and above["omw"] < below["omw"]:
                     opponent_tiebreak_disagreed = True
     assert opponent_tiebreak_disagreed
+
+
+def test_game_win_percentage_is_shown_as_played_without_the_floor() -> None:
+    c = event("round_robin", 2)
+    m = next(m for m in c["matches"] if m["status"] == "ready")
+    record_result(
+        c,
+        m["id"],
+        {
+            "winner": "batch-seat-1",
+            "replayId": m["id"],
+            "winsByPlayerId": {"batch-seat-1": 2, "batch-seat-2": 0},
+        },
+    )
+    rows = {row["gameLosses"]: row for row in standings(c, "round_robin")}
+    assert rows[2]["gwp"] == 0.0 and rows[0]["gwp"] == 1.0
+    assert rows[0]["ogw"] == 0.33

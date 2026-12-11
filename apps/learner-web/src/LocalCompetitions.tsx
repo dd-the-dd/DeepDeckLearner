@@ -168,7 +168,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
 }
 
 function Standings({rows}: {rows: CompetitionStanding[]}) {
-  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage (33% floor for tiebreakers)">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row">{r.name}</th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
+  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage (each opponent counts at least 33%)">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row">{r.name}</th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
 }
 
 export function RoundRobinMatrix({competition, onReplays}: {competition: LocalCompetition; onReplays: (id?: string) => void}) {

@@ -266,11 +266,14 @@ def standings(
         row["mwp"] = max(0.33, row["points"] / (3 * played)) if played else 0.33
         bye_game_wins = 1 if c["format"] == "commander" else 2
         gw, gl = row["gameWins"] + bye_game_wins * row["byes"], row["gameLosses"]
-        row["gwp"] = max(0.33, gw / (gw + gl)) if gw + gl else 0.33
+        # The entrant's own game-win % is shown and ranked as played; the 33%
+        # floor only applies when it feeds an opponent's tiebreaker.
+        row["gwp"] = gw / (gw + gl) if gw + gl else 0.0
+    floored_gwp = {key: max(0.33, row["gwp"]) for key, row in rows.items()}
     for row in rows.values():
         opponents = row.pop("opponents")
         row["omw"] = sum(rows[p]["mwp"] for p in opponents) / len(opponents) if opponents else 0.33
-        row["ogw"] = sum(rows[p]["gwp"] for p in opponents) / len(opponents) if opponents else 0.33
+        row["ogw"] = sum(floored_gwp[p] for p in opponents) / len(opponents) if opponents else 0.33
     ranked_rows = sorted(
         rows.values(), key=lambda r: (-r["points"], -r["gwp"], -r["omw"], -r["ogw"], r["seed"])
     )
