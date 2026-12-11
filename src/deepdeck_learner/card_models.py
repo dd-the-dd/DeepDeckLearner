@@ -169,9 +169,9 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
         if not requires_face_characteristics(card) and _is_uuid(card_id)
     ]
     from_site: set[str] = set()
-    for card_id, facts in _request_site_characteristics(site_wanted).items():
-        if facts.get("power") is not None and facts.get("toughness") is not None:
-            cached_cards[card_id] = facts
+    for card_id, site_facts in _request_site_characteristics(site_wanted).items():
+        if site_facts.get("power") is not None and site_facts.get("toughness") is not None:
+            cached_cards[card_id] = site_facts
             from_site.add(card_id)
     scryfall_wanted = [card_id for card_id in missing if card_id not in from_site]
 
