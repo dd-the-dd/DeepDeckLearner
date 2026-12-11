@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 
+from . import scryfall
 from .card_kinds import auxiliary_flags
 
 MINIMUM_MAIN = 60
@@ -24,7 +25,6 @@ COPY_LIMIT = 4
 COMMANDER_SIZE = 100
 ILLEGAL_STATUSES = frozenset({"banned", "not_legal"})
 CACHE_SECONDS = 7 * 24 * 3600
-_SCRYFALL_COLLECTION = "https://api.scryfall.com/cards/collection"
 
 
 def _key(name: Any) -> str:
@@ -33,15 +33,13 @@ def _key(name: Any) -> str:
 
 
 def _request_collection(names: list[str]) -> list[dict[str, Any]]:
-    response = httpx.post(
-        _SCRYFALL_COLLECTION,
-        json={"identifiers": [{"name": name} for name in names]},
+    body = scryfall.post_collection(
+        [{"name": name} for name in names],
+        user_agent="DeepDeckLearner/0.2 deck-legality",
         timeout=12.0,
-        headers={"User-Agent": "DeepDeckLearner/0.2 deck-legality", "Accept": "application/json"},
     )
-    response.raise_for_status()
-    data = response.json().get("data", [])
-    return [card for card in data if isinstance(card, dict)]
+    data = body.get("data", [])
+    return [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
 
 
 def card_legalities(root: Path, names: Iterable[str]) -> dict[str, dict[str, str]]:

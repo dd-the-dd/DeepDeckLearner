@@ -1,9 +1,10 @@
 import pytest
 
-from deepdeck_learner import deck_legality
+from deepdeck_learner import card_models, deck_legality
 
 
 @pytest.fixture(autouse=True)
 def _offline_card_legalities(monkeypatch):
-    """Tests never ask Scryfall for the banned list."""
+    """Tests never ask Scryfall for the banned list nor the DeepDeck site for P/T."""
     monkeypatch.setattr(deck_legality, "_request_collection", lambda names: [])
+    monkeypatch.setattr(card_models, "_request_site_characteristics", lambda ids: {})

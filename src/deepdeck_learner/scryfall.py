@@ -1,0 +1,61 @@
+"""Polite access to Scryfall's ``/cards/collection`` endpoint.
+
+Scryfall asks clients to wait 50-100 ms between requests and answers bursts
+with ``429 Too Many Requests``. Every Learner call goes through here so calls
+are spaced out and a 429 is retried after the delay Scryfall asks for.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any
+
+import httpx
+
+COLLECTION_URL = "https://api.scryfall.com/cards/collection"
+MIN_INTERVAL_SECONDS = 0.1
+MAX_ATTEMPTS = 4
+MAX_RETRY_DELAY_SECONDS = 30.0
+
+_lock = threading.Lock()
+_last_request_at = 0.0
+
+
+def _wait_for_turn() -> None:
+    global _last_request_at
+    with _lock:
+        delay = _last_request_at + MIN_INTERVAL_SECONDS - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        _last_request_at = time.monotonic()
+
+
+def _retry_delay(response: httpx.Response, attempt: int) -> float:
+    header = response.headers.get("Retry-After", "")
+    try:
+        delay = float(header)
+    except ValueError:
+        delay = float(2**attempt)
+    return min(max(delay, MIN_INTERVAL_SECONDS), MAX_RETRY_DELAY_SECONDS)
+
+
+def post_collection(
+    identifiers: list[dict[str, str]], *, user_agent: str, timeout: float
+) -> dict[str, Any]:
+    """POST one batch (at most 75 identifiers); raise ``httpx.HTTPError`` on failure."""
+    for attempt in range(MAX_ATTEMPTS):
+        _wait_for_turn()
+        response = httpx.post(
+            COLLECTION_URL,
+            json={"identifiers": identifiers},
+            headers={"Accept": "application/json;q=0.9,*/*;q=0.8", "User-Agent": user_agent},
+            timeout=timeout,
+        )
+        if response.status_code == 429 and attempt + 1 < MAX_ATTEMPTS:
+            time.sleep(_retry_delay(response, attempt))
+            continue
+        response.raise_for_status()
+        body = response.json()
+        return body if isinstance(body, dict) else {}
+    raise AssertionError("unreachable")  # pragma: no cover
