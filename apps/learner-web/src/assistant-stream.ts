@@ -20,6 +20,11 @@ function tool(value: unknown): value is AssistantToolEvent {
 function eventFrom(data: string): AssistantStreamEvent {
   let value: unknown;
   try { value = JSON.parse(data); } catch { throw incompatible(); }
+  return assistantEvent(value);
+}
+
+/** Validate one event, from the SSE stream or the live socket. */
+export function assistantEvent(value: unknown): AssistantStreamEvent {
   if (!record(value)) throw incompatible();
   switch (value.type) {
     case 'delta':

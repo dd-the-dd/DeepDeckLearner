@@ -1,5 +1,5 @@
-import { readAssistantStream } from './assistant-stream';
-import { claimStream } from './request-guard';
+import { assistantEvent, type AssistantReply } from './assistant-stream';
+import { LiveSocket, livePoll } from './live-socket';
 
 export type CapabilityStatus = {
   controller: { ready: boolean; version: string };
@@ -849,6 +849,39 @@ async function token(forceRefresh = false): Promise<string> {
   return sessionToken;
 }
 
+function liveUrl(): string {
+  return `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/v1/live`;
+}
+
+/** The page's single live connection (see live-socket.ts). Disabled in unit tests. */
+export const liveSocket = new LiveSocket({
+  url: liveUrl,
+  token: () => token(),
+  create: import.meta.env.MODE === 'test' || typeof WebSocket === 'undefined' ? null : (url) => new WebSocket(url),
+});
+
+/**
+ * Keep a local GET route up to date: pushed over the live socket, or read
+ * with `load` in short polls when the socket is down. `parse` turns the raw
+ * JSON pushed by the socket into what `load` returns.
+ */
+export function watchRoute<T>(path: string, intervalMs: number, load: () => Promise<T>, parse: (raw: unknown) => T,
+  onValue: (value: T) => void, onError: (error: Error) => void): () => void {
+  const LOADED = 0, FAILED = -1;
+  return livePoll(liveSocket, path, intervalMs, (data, status) => {
+    if (status === LOADED) { onValue(data as T); return; }
+    if (status === FAILED) { onError(data instanceof Error ? data : new Error('The local controller is unavailable.')); return; }
+    if (status >= 200 && status < 300) {
+      try { onValue(parse(data)); } catch (reason) { onError(reason instanceof Error ? reason : new Error('Unexpected answer.')); }
+      return;
+    }
+    const detail = (data as { detail?: unknown } | null)?.detail;
+    onError(new ApiError(typeof detail === 'string' ? detail : `HTTP ${status}`, status));
+  }, async () => {
+    try { return { data: await load(), status: LOADED }; } catch (reason) { return { data: reason, status: FAILED }; }
+  });
+}
+
 async function authorizedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('X-DeepDeck-Token', await token());
@@ -986,19 +1019,52 @@ export async function chatWithAgentStudio(
   toolEvents: AssistantToolEvent[];
   agents: ProgrammaticAgent[];
 }> {
-  const body = JSON.stringify({ messages: messages.map(({ role, content }) => ({ role, content })), context, activeDeckId: activeDeckId || undefined, activeAgentId: activeAgentId || undefined });
-  if(!onEvent) return json(await authorizedFetch('/api/v1/agent-studio/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal }));
-  // The page's single long-lived connection: a new stream closes the previous one.
-  const stream = claimStream(signal);
-  try {
-    const response=await authorizedFetch('/api/v1/agent-studio/chat/stream', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body, signal: stream.signal,
+  const body = { messages: messages.map(({ role, content }) => ({ role, content })), context, activeDeckId: activeDeckId || undefined, activeAgentId: activeAgentId || undefined };
+  // Live events travel over the page's WebSocket, never a long-lived HTTP request.
+  // Without the socket, the turn runs as one ordinary request and reports only its result.
+  if (onEvent && await liveSocket.connect()) return assistantOverSocket(liveSocket, body, onEvent, signal);
+  const result = await json<AssistantReply>(await authorizedFetch('/api/v1/agent-studio/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }));
+  onEvent?.({ type: 'done', result });
+  return result;
+}
+
+const socketInterrupted = 'The assistant connection ended early. Completed actions were kept; do not repeat the request blindly.';
+
+/** One assistant turn over the live socket; unsubscribing (abort) cancels it on the server. */
+export function assistantOverSocket(live: LiveSocket, payload: Record<string, unknown>, onEvent: (event: AssistantStreamEvent) => void, signal?: AbortSignal): Promise<AssistantReply> {
+  return new Promise<AssistantReply>((resolve, reject) => {
+    let textLength = 0;
+    let settled = false;
+    let unsubscribe: (() => void) | null = null;
+    const finish = (error: Error | null, result?: AssistantReply) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', abort);
+      unsubscribe?.();
+      if (error) reject(error); else resolve(result!);
+    };
+    // Unsubscribing cancels the turn on the server; nothing is retried.
+    const abort = () => finish(signal?.reason instanceof Error ? signal.reason : new DOMException('The assistant request was cancelled.', 'AbortError'));
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener('abort', abort, { once: true });
+    unsubscribe = live.subscribe({ channel: 'assistant', payload }, {
+      onMessage: (message) => {
+        if (message.error) { finish(new Error('The assistant could not start. No action was taken; try again.')); return; }
+        if (message.end) { finish(new Error(socketInterrupted)); return; }
+        if (message.event === undefined) return;
+        let event: AssistantStreamEvent;
+        try {
+          event = assistantEvent(message.event);
+          if (event.type === 'delta' && (textLength += event.text.length) > 100_000) throw new Error('The assistant sent an incompatible stream. Completed actions were kept; review them before sending again.');
+        } catch (reason) { finish(reason as Error); return; }
+        onEvent(event);
+        if (event.type === 'done') finish(null, event.result);
+        else if (event.type === 'error') finish(new Error(event.message));
+      },
+      onDown: () => finish(new Error(socketInterrupted)),
     });
-    if(!response.ok) return json(response);
-    return await readAssistantStream(response, onEvent);
-  } finally {
-    stream.release();
-  }
+    if (!unsubscribe) finish(new Error(socketInterrupted));
+  });
 }
 
 export type AssistantStreamEvent =

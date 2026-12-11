@@ -51,6 +51,7 @@ import {
   loadDeckWorkspace,
   loadExperienceSettings,
   loadJobs,
+  watchRoute,
   loadLeagueAccount,
   loadLeagueConnection,
   loadLeagueCapacity,
@@ -711,6 +712,8 @@ export default function PlayerApp() {
   // One refresh at a time, paused while the tab is hidden: overlapping refreshes
   // piled up on slow League checks and exhausted the browser's connections.
   useEffect(() => startPoll(refresh, 10_000), [refresh]);
+  // Job progress is pushed over the page's live socket (short polls if it is down).
+  useEffect(() => watchRoute('/api/v1/jobs?view=player', 2_000, () => loadJobs('player'), raw => raw as Job[], (latest) => { ++jobsRead.current; setJobs(latest); }, () => undefined), []);
   useEffect(() => { if (account?.valid) void loadCompetitions().then(setCompetitions).catch(() => undefined); }, [account?.valid]);
   useEffect(() => {
     if (!account?.valid) { setLeagueCapacity(null); return; }

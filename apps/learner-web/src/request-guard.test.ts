@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { claimStream, hasActiveStream, installFetchGuard, RequestTimeoutError, startPoll } from './request-guard';
+import { installFetchGuard, openLongLivedRequests, RequestTimeoutError, startPoll } from './request-guard';
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -46,23 +46,19 @@ describe('installFetchGuard', () => {
   });
 });
 
-describe('claimStream', () => {
-  it('keeps at most one long-lived stream open', () => {
-    const first = claimStream();
-    const second = claimStream();
-    expect(first.signal.aborted).toBe(true);
-    expect(second.signal.aborted).toBe(false);
-    second.release();
-    expect(hasActiveStream()).toBe(false);
-    first.release();
-  });
-
-  it('closes the stream when its owner aborts', () => {
-    const owner = new AbortController();
-    const stream = claimStream(owner.signal);
-    owner.abort();
-    expect(stream.signal.aborted).toBe(true);
-    stream.release();
+describe('openLongLivedRequests', () => {
+  it('counts a streaming request until its body ends', async () => {
+    let close!: () => void;
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { close = () => controller.close(); } });
+    const host = { fetch: vi.fn(async () => new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })) as unknown as typeof fetch };
+    installFetchGuard(host, 1_000);
+    const before = openLongLivedRequests();
+    const response = await host.fetch('/stream', { headers: { Accept: 'text/event-stream' } });
+    expect(openLongLivedRequests()).toBe(before + 1);
+    const reading = response.text();
+    close();
+    await reading;
+    expect(openLongLivedRequests()).toBe(before);
   });
 });
 

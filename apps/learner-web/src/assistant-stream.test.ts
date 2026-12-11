@@ -3,33 +3,16 @@ import {readAssistantStream} from './assistant-stream';
 
 afterEach(()=>{vi.unstubAllGlobals();vi.resetModules();});
 
-test('the HTTP client delivers split UTF-8 SSE fragments before the final result',async()=>{
-  let channel!:ReadableStreamDefaultController<Uint8Array>;
-  const encoder=new TextEncoder();
-  const stream=new ReadableStream<Uint8Array>({start(controller){channel=controller;}});
-  const fetch=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({token:'fixture'}))).mockResolvedValueOnce(new Response(stream,{headers:{'content-type':'text/event-stream'}}));
+test('without the live socket, the turn is one ordinary request that reports its result',async()=>{
+  const result={message:'Saved.',toolEvents:[],agents:[]};
+  const fetch=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({token:'fixture'}))).mockResolvedValueOnce(new Response(JSON.stringify(result)));
   vi.stubGlobal('fetch',fetch);
   const {chatWithAgentStudio}=await import('./api');
-  const events:unknown[]=[];let completed=false;
-  const response=chatWithAgentStudio([{role:'user',content:'Hi'}],'agent','','',event=>events.push(event)).then(result=>{completed=true;return result;});
-  const delta=encoder.encode('data: '+JSON.stringify({type:'delta',text:'Déjà {R}'})+'\n\n');
-  for(const byte of delta)channel.enqueue(new Uint8Array([byte]));
-  await vi.waitFor(()=>expect(events).toEqual([{type:'delta',text:'Déjà {R}'}]));
-  expect(completed).toBe(false);
-  const result={message:'Déjà {R}',toolEvents:[],agents:[]};
-  channel.enqueue(encoder.encode('data: '+JSON.stringify({type:'done',result})+'\n\n'));channel.close();
-  expect(await response).toEqual(result);
-  expect(String(fetch.mock.calls[1][0])).toBe('/api/v1/agent-studio/chat/stream');
-  expect(fetch).toHaveBeenCalledTimes(2);
-});
-
-test('an interrupted stream never silently resends a potentially mutating request',async()=>{
-  const stream=new ReadableStream<Uint8Array>({start(controller){controller.close();}});
-  const fetch=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({token:'fixture'}))).mockResolvedValueOnce(new Response(stream,{headers:{'content-type':'text/event-stream'}}));
-  vi.stubGlobal('fetch',fetch);
-  const {chatWithAgentStudio}=await import('./api');
-  await expect(chatWithAgentStudio([{role:'user',content:'Create my deck'}],'deck','','',()=>undefined)).rejects.toThrow('Completed actions were kept');
-  expect(fetch).toHaveBeenCalledTimes(2);
+  const events:unknown[]=[];
+  expect(await chatWithAgentStudio([{role:'user',content:'Hi'}],'agent','','',event=>events.push(event))).toEqual(result);
+  expect(String(fetch.mock.calls[1][0])).toBe('/api/v1/agent-studio/chat');
+  expect(new Headers(fetch.mock.calls[1][1].headers).get('Accept')).toBeNull();
+  expect(events).toEqual([{type:'done',result}]);
 });
 
 const reply = {message:'Done.',toolEvents:[],agents:[]};
@@ -95,16 +78,3 @@ test('a silent stream is closed instead of holding a connection forever',async()
   expect(cancelled).toBe(true);
 });
 
-test('unmounting the assistant aborts its stream request',async()=>{
-  const fetch=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({token:'fixture'}))).mockImplementationOnce((_input:string,init:RequestInit)=>new Promise((_resolve,reject)=>{init.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')));}));
-  vi.stubGlobal('fetch',fetch);
-  const {chatWithAgentStudio}=await import('./api');
-  const {hasActiveStream}=await import('./request-guard');
-  const owner=new AbortController();
-  const pending=chatWithAgentStudio([{role:'user',content:'Hi'}],'agent','','',()=>undefined,owner.signal);
-  await vi.waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
-  expect(hasActiveStream()).toBe(true);
-  owner.abort();
-  await expect(pending).rejects.toThrow('aborted');
-  expect(hasActiveStream()).toBe(false);
-});

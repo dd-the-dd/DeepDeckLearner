@@ -3,16 +3,15 @@
  *
  * Chrome opens at most six connections per host. A request that never
  * finishes keeps its connection forever, and once six are stuck every new
- * fetch queues behind them ("Loading…" forever). Three rules prevent that:
- *  - every read (GET/HEAD) has a deadline (installFetchGuard). User actions
- *    (POST, PUT, DELETE) are never cut short: aborting does not stop the
- *    server, so it would only hide whether the action was applied;
- *  - the page holds at most one long-lived stream at a time (claimStream);
+ * fetch queues behind them ("Loading…" forever). The rules:
+ *  - live updates use the page's single WebSocket (live-socket.ts), which
+ *    does not count against that limit: no long-lived HTTP request at all;
+ *  - every read (GET/HEAD) has a deadline (installFetchGuard);
  *  - polls never overlap and pause while the tab is hidden (startPoll).
  */
 
 export const REQUEST_TIMEOUT_MS = 45_000;
-/** The assistant stream sends a keepalive every 15 s: three missed ones mean it hung. */
+/** The SSE assistant stream (non-browser clients) sends a keepalive every 15 s. */
 export const STREAM_IDLE_TIMEOUT_MS = 45_000;
 
 export class RequestTimeoutError extends Error {
@@ -35,83 +34,81 @@ export function deadlineSignal(ms: number, signal?: AbortSignal | null): { signa
   };
 }
 
-function exempt(input: RequestInfo | URL, init?: RequestInit): boolean {
-  const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD') return true;
+function method(input: RequestInfo | URL, init?: RequestInit): string {
+  return (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+}
+
+/** SSE or similar streaming request: the kind that holds a connection open. */
+function longLived(input: RequestInfo | URL, init?: RequestInit): boolean {
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   return (headers.get('Accept') ?? '').toLowerCase().includes('text/event-stream');
 }
 
+/** Re-wrap a response body so `settle` runs once it is fully read, fails or is cancelled. */
+function onBodySettled(response: Response, settle: () => void, mapError: (reason: unknown) => unknown = reason => reason): Response {
+  if (!response.body || [101, 204, 205, 304].includes(response.status)) { settle(); return response; }
+  const reader = response.body.getReader();
+  let done = false;
+  const once = () => { if (!done) { done = true; settle(); } };
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const part = await reader.read();
+        if (part.done) { once(); controller.close(); } else controller.enqueue(part.value);
+      } catch (reason) {
+        once();
+        controller.error(mapError(reason));
+      }
+    },
+    cancel(reason) { once(); return reader.cancel(reason); },
+  });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 type FetchHost = { fetch: typeof fetch };
 const guarded = new WeakSet<object>();
+let openStreams = 0;
 
 /**
- * Wrap host.fetch so every read that is not a stream is aborted after `ms`.
- * The deadline covers the response headers and body: a hung body read
- * would hold the connection just as long as a hung response.
+ * Long-lived HTTP requests this page holds right now. Live updates use the
+ * WebSocket, so this must stay 0 while it is up (dev check: see main.tsx).
+ */
+export function openLongLivedRequests(): number {
+  return openStreams;
+}
+
+/**
+ * Wrap host.fetch: every read (GET/HEAD) is aborted after `ms`, covering the
+ * headers and the body (a hung body holds the connection just as long).
+ * User actions (POST, PUT, DELETE) are never cut short: aborting does not
+ * stop the server, so it would only hide whether the action was applied.
+ * Streaming requests are counted by openLongLivedRequests().
  */
 export function installFetchGuard(host: FetchHost = window, ms = REQUEST_TIMEOUT_MS): void {
   if (guarded.has(host)) return;
   guarded.add(host);
   const original = host.fetch.bind(host);
   host.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (exempt(input, init)) return original(input, init);
+    if (longLived(input, init)) {
+      openStreams += 1;
+      let counted = true;
+      const release = () => { if (counted) { counted = false; openStreams -= 1; } };
+      try { return onBodySettled(await original(input, init), release); }
+      catch (reason) { release(); throw reason; }
+    }
+    const verb = method(input, init);
+    if (verb !== 'GET' && verb !== 'HEAD') return original(input, init);
     const deadline = deadlineSignal(ms, init?.signal ?? (input instanceof Request ? input.signal : undefined));
+    const timedOut = (reason: unknown) => deadline.signal.reason instanceof RequestTimeoutError ? deadline.signal.reason : reason;
     let response: Response;
     try {
       response = await original(input, { ...init, signal: deadline.signal });
     } catch (reason) {
       deadline.clear();
-      throw deadline.signal.reason instanceof RequestTimeoutError ? deadline.signal.reason : reason;
+      throw timedOut(reason);
     }
-    if (!response.body || [101, 204, 205, 304].includes(response.status)) { deadline.clear(); return response; }
-    // Clear the deadline once the body has been fully read or cancelled.
-    const reader = response.body.getReader();
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          const part = await reader.read();
-          if (part.done) { deadline.clear(); controller.close(); } else controller.enqueue(part.value);
-        } catch (reason) {
-          deadline.clear();
-          controller.error(deadline.signal.reason instanceof RequestTimeoutError ? deadline.signal.reason : reason);
-        }
-      },
-      cancel(reason) { deadline.clear(); return reader.cancel(reason); },
-    });
-    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    return onBodySettled(response, deadline.clear, timedOut);
   }) as typeof fetch;
-}
-
-let activeStream: AbortController | null = null;
-
-/**
- * Reserve the page's single long-lived stream. Opening a new stream closes
- * the previous one, so the page never holds more than one.
- */
-export function claimStream(signal?: AbortSignal): { signal: AbortSignal; release: () => void } {
-  activeStream?.abort(new DOMException('Another stream replaced this one.', 'AbortError'));
-  const controller = new AbortController();
-  activeStream = controller;
-  const forward = () => controller.abort(signal?.reason);
-  if (signal?.aborted) forward();
-  else signal?.addEventListener('abort', forward, { once: true });
-  return {
-    signal: controller.signal,
-    release: () => {
-      signal?.removeEventListener('abort', forward);
-      if (activeStream === controller) activeStream = null;
-    },
-  };
-}
-
-export function hasActiveStream(): boolean {
-  return activeStream !== null && !activeStream.signal.aborted;
-}
-
-/** Close the stream when the page is being unloaded (navigation, reload, tab close). */
-export function closeStreamsOnPageHide(target: Pick<Window, 'addEventListener'> = window): void {
-  target.addEventListener('pagehide', () => activeStream?.abort(new DOMException('The page was closed.', 'AbortError')));
 }
 
 type VisibilityHost = Pick<Document, 'hidden' | 'addEventListener' | 'removeEventListener'>;

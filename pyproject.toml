@@ -21,6 +21,8 @@ dependencies = [
   "psutil>=6,<8",
   "networkx>=3.4,<4",
   "uvicorn>=0.35,<0.36",
+  # uvicorn's WebSocket protocol: the page's live updates share one socket.
+  "websockets>=15,<18",
 ]
 
 [project.optional-dependencies]

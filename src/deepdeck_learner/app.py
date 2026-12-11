@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -95,6 +95,7 @@ from .league_account import (
 from .league_capacity import league_capacity
 from .league_connection import connection_status, platform_url
 from .league_mcp import league_research
+from .live_socket import register_live_socket
 from .llm_gateway import chat as agent_chat
 from .llm_gateway import llm_settings, provider_models, save_llm_settings
 from .local_diagnostics import DiagnosticStore, LocalDiagnosticsMiddleware
@@ -704,48 +705,60 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (JobValidationError, OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    async def run_assistant(
+        payload: dict[str, Any], emit: Callable[[dict[str, Any]], None]
+    ) -> None:
+        """Run one assistant turn, reporting every event and a final done/error."""
+        sent_chars = 0
+
+        def bounded(event: dict[str, Any]) -> None:
+            nonlocal sent_chars
+            if event.get("type") == "delta":
+                sent_chars += len(str(event.get("text", "")))
+                if sent_chars > 100_000:
+                    raise ValueError("The streamed reply exceeded the local display limit.")
+            emit(event)
+
+        try:
+            result = await agent_chat(
+                resolved_root, payload, manager.create, assert_agent_editable, on_event=bounded
+            )
+            emit({"type": "done", "result": result})
+        except (httpx.HTTPError, JobValidationError, OSError, ValueError):
+            # Never leak provider credentials or exception URLs into a stream.
+            emit(
+                {
+                    "type": "error",
+                    "message": "The assistant stream was interrupted. Inspect any completed actions before sending again. No action was retried automatically.",
+                }
+            )
+        except Exception:
+            emit(
+                {
+                    "type": "error",
+                    "message": "The assistant could not finish. Review completed actions before retrying. No action was repeated automatically.",
+                }
+            )
+
+    # The page's live updates (assistant turns, job and competition progress)
+    # share one WebSocket so they never hold the browser's HTTP connections.
+    register_live_socket(app, token=session_token, assistant=run_assistant)
+
     @app.post("/api/v1/agent-studio/chat/stream")
     async def programmatic_agent_chat_stream(
         payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
     ) -> StreamingResponse:
+        """SSE variant for non-browser clients; the web app uses the live socket."""
         authorize(x_deepdeck_token)
 
         async def output() -> AsyncIterator[str]:
             queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
             loop = asyncio.get_running_loop()
-            sent_chars = 0
 
             def emit(event: dict[str, Any]) -> None:
-                nonlocal sent_chars
-                if event.get("type") == "delta":
-                    sent_chars += len(str(event.get("text", "")))
-                    if sent_chars > 100_000:
-                        raise ValueError("The streamed reply exceeded the local display limit.")
                 loop.call_soon_threadsafe(queue.put_nowait, event)
 
-            async def run() -> None:
-                try:
-                    result = await agent_chat(
-                        resolved_root, payload, manager.create, assert_agent_editable, on_event=emit
-                    )
-                    emit({"type": "done", "result": result})
-                except (httpx.HTTPError, JobValidationError, OSError, ValueError):
-                    # Never leak provider credentials or exception URLs into a stream.
-                    emit(
-                        {
-                            "type": "error",
-                            "message": "The assistant stream was interrupted. Inspect any completed actions before sending again. No action was retried automatically.",
-                        }
-                    )
-                except Exception:
-                    emit(
-                        {
-                            "type": "error",
-                            "message": "The assistant could not finish. Review completed actions before retrying. No action was repeated automatically.",
-                        }
-                    )
-
-            task = asyncio.create_task(run())
+            task = asyncio.create_task(run_assistant(payload, emit))
             try:
                 yield 'data: {"type":"status","message":"Connecting to your assistant…"}\n\n'
                 while True:

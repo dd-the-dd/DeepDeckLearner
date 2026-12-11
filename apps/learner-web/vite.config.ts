@@ -74,7 +74,8 @@ export default defineConfig({
   server: {
     port: 4173,
     proxy: {
-      '/api': 'http://127.0.0.1:8765',
+      // ws: the page's live updates use one WebSocket on /api/v1/live.
+      '/api': { target: 'http://127.0.0.1:8765', ws: true },
     },
     fs: {
       allow: ['../..'],
