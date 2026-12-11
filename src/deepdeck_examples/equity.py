@@ -31,7 +31,7 @@ from typing import Any
 
 from deepdeck_agent import Card, Game
 
-from .rule_language import zone_bonus
+from .rule_language import declared_converters, zone_bonus
 from .strategic_graph import PolicyPattern, card_tags, card_text, mana_value
 
 RACE_SCALE = 4.0
@@ -43,6 +43,25 @@ DRAW_DISCOUNT = 0.9
 REDUNDANCY = 0.5
 """The marginal value of a second card that fills the same role (insurance only)."""
 REDUNDANT_ROLES = ("reanimate", "removal", "burn", "counterspell", "discard")
+MAX_HAND = 7
+"""Cards above it are discarded at our end step unless something converts them."""
+DRAW_HORIZON = 2
+"""Draws over which a converter still in the library can arrive in time."""
+REVEAL_UNTIL_NONLAND = re.compile(r"reveal cards .{0,40}until .{0,30}nonland card")
+LANDS_TO_BATTLEFIELD = re.compile(r"put (?:all |any number of )?land cards? from (?:your hand|it)")
+LANDFALL_TOKEN = re.compile(r"whenever [^.]{0,60}\bland\b[^.]{0,40}enters.{0,200}create")
+DISTINCT_LANDS = re.compile(r"(\w+) or more lands with different names")
+DISCARD_PAYOFF = ("madness", "whenever you discard", "dredge")
+NUMBER_WORDS = {
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+}
 GRAVEYARD_PAYOFFS = ("delve", "escape", "card types among cards in your graveyard")
 TOP_REVEAL = ("top card of your library", "transform")
 GRAVEYARD_ABILITIES = (
@@ -130,6 +149,8 @@ class ZoneValuer:
         self.our_turn = game.is_my_turn
         self.base = self._equity(self.our_damage, self.their_damage, self.opponent_life)
         self._mean_draw: float | None = None
+        self._converters: dict[str, tuple[float, str]] | None = None
+        self._converter_cards: dict[str, Card | Mapping[str, Any]] = {}
 
     # -- race ---------------------------------------------------------------
 
@@ -197,6 +218,9 @@ class ZoneValuer:
             value = max(value, face - self.base)
         if tags & {"card_draw", "card_selection"}:
             value = max(value, (2 if "card_draw" in tags else 1) * self.mean_draw())
+        if REVEAL_UNTIL_NONLAND.search(_text(card)):
+            cards, lands = self.expected_cards(card)
+            value = max(value, self.cards_value(cards, lands)[0])
         if "reanimate" in tags:
             value = max(value, self._reanimation_value(delay))
         if "counterspell" in tags:
@@ -235,11 +259,8 @@ class ZoneValuer:
                 value += 0.02
         return value
 
-    def mean_draw(self) -> float:
-        """Mean value in hand of the cards still in our library (known deck minus seen)."""
-        if self._mean_draw is not None:
-            return self._mean_draw
-        self._mean_draw = 0.0  # guards recursion through draw effects
+    def remaining_library(self) -> list[Mapping[str, Any]]:
+        """Our known deck minus the cards we have seen (never the hidden order)."""
         seen = Counter(
             c.name
             for zone in ("hand", "battlefield", "graveyard", "exile")
@@ -252,6 +273,14 @@ class ZoneValuer:
                 seen[name] -= 1
             else:
                 remaining.append(card)
+        return remaining
+
+    def mean_draw(self) -> float:
+        """Mean value in hand of the cards still in our library (known deck minus seen)."""
+        if self._mean_draw is not None:
+            return self._mean_draw
+        self._mean_draw = 0.0  # guards recursion through draw effects
+        remaining = self.remaining_library()
         if remaining:
             values = [self.in_hand(card) for card in remaining]
             self._mean_draw = sum(values) / len(values)
@@ -259,6 +288,134 @@ class ZoneValuer:
             hand = [c for c in self.game.me.hand]
             self._mean_draw = sum(self.in_hand(c) for c in hand) / len(hand) if hand else 0.01
         return self._mean_draw
+
+    # -- resource conversion ------------------------------------------------
+
+    def expected_cards(self, card: Card | Mapping[str, Any]) -> tuple[float, float]:
+        """(cards, lands) a draw or reveal effect is expected to put in hand.
+
+        Reveal-until-nonland (Treasure Hunt): with L lands and K nonland cards
+        left, L / (K + 1) lands come before the first nonland card.
+        """
+        text = _text(card)
+        if REVEAL_UNTIL_NONLAND.search(text):
+            remaining = self.remaining_library()
+            lands = sum("Land" in _type_line(c) for c in remaining)
+            lands_first = lands / (len(remaining) - lands + 1) if remaining else 0.0
+            return lands_first + 1, lands_first
+        drawn = float(_cards_drawn(text))
+        remaining = self.remaining_library()
+        share = (
+            sum("Land" in _type_line(c) for c in remaining) / len(remaining) if remaining else 0.4
+        )
+        return drawn, drawn * share
+
+    def converters(self) -> dict[str, tuple[float, str]]:
+        """Each conversion kind: (P(we have it in time), the card providing it).
+
+        1 on our battlefield, 0.8 in hand and castable next turn (0.4 later),
+        the chance to draw it within DRAW_HORIZON draws from the library.
+        """
+        if self._converters is not None:
+            return self._converters
+        found: dict[str, tuple[float, str]] = {}
+
+        def offer(kind: str, chance: float, card: Card | Mapping[str, Any] | None) -> None:
+            if chance > found.get(kind, (0.0, ""))[0]:
+                name = _name(card) if card is not None else "graveyard plan"
+                found[kind] = (chance, name)
+                if card is not None:
+                    self._converter_cards[name] = card
+
+        me = self.game.me
+        remaining = self.remaining_library()
+        sources: list[tuple[Card | Mapping[str, Any], float]] = [(c, 1.0) for c in me.battlefield]
+        sources += [(c, 0.8 if mana_value(c) <= self.lands + 1 else 0.4) for c in me.hand]
+        counts = Counter(_name(c) for c in remaining)
+        for name, count in counts.items():
+            chance = 1 - (1 - count / len(remaining)) ** DRAW_HORIZON
+            sample = next(c for c in remaining if _name(c) == name)
+            sources.append((sample, chance))
+        for card, chance in sources:
+            for kind in self._converter_kinds(card):
+                offer(kind, chance, card)
+        if self.plan.reanimation or self.plan.graveyard_fuel:
+            offer("discardPayoff", 1.0, None)
+        self._converters = found
+        return found
+
+    def _converter_kinds(self, card: Card | Mapping[str, Any]) -> set[str]:
+        text = _text(card)
+        kinds = declared_converters(self.roles, self.game, card)
+        if "no maximum hand size" in text:
+            kinds.add("noMaxHandSize")
+        if LANDS_TO_BATTLEFIELD.search(text) and "onto the battlefield" in text:
+            kinds.add("landsToBattlefield")
+        if LANDFALL_TOKEN.search(text):
+            kinds.add("landfallTokens")
+        if any(p in text for p in DISCARD_PAYOFF):
+            kinds.add("discardPayoff")
+        return kinds
+
+    def _landfall_value(self, lands: float) -> tuple[float, str]:
+        """Equity of `lands` new lands through a landfall token maker (Field of the Dead)."""
+        chance, name = self.converters().get("landfallTokens", (0.0, ""))
+        if not chance or lands <= 0:
+            return 0.0, ""
+        names = {c.name for c in self.game.me.battlefield if c.is_type("Land")}
+        threshold = 0
+        match = DISTINCT_LANDS.search(_text(self._converter_cards[name]))
+        if match:
+            word = match.group(1)
+            threshold = int(word) if word.isdigit() else NUMBER_WORDS.get(word, 7)
+        # New lands are assumed to carry new names: tokens start once the count is met.
+        tokens = max(0.0, min(lands, len(names) + lands - threshold + 1)) if threshold else lands
+        if tokens <= 0:
+            return 0.0, f"{name}: {len(names)}/{threshold} distinct lands, no token yet"
+        faster = self._equity(self.our_damage + 2 * tokens, self.their_damage, self.opponent_life)
+        delayed = faster - (faster - self.base) * 0.25  # tokens attack next turn
+        note = f"{name}: {len(names)}/{threshold} distinct lands, {tokens:.1f} zombies"
+        return chance * max(0.0, delayed - self.base), note if threshold else name
+
+    def cards_value(
+        self, cards: float, lands: float, *, hand_after: int | None = None
+    ) -> tuple[float, list[str]]:
+        """Equity of `cards` new cards in hand (`lands` of them lands), by their best conversion.
+
+        Cards beyond the maximum hand size are discarded at the end step: worth
+        their graveyard use only, unless we have no maximum hand size or a
+        converter puts the lands onto the battlefield first (then landfall).
+        """
+        if cards <= 0:
+            return 0.0, []
+        convert = self.converters()
+        mean = self.mean_draw()
+        hand = len(self.game.me.hand) - 1 if hand_after is None else hand_after
+        room = max(0.0, MAX_HAND - hand)
+        kept = min(cards, room)
+        over = cards - kept
+        no_max, no_max_name = convert.get("noMaxHandSize", (0.0, ""))
+        payoff, _ = convert.get("discardPayoff", (0.0, ""))
+        over_value = no_max * mean + (1 - no_max) * payoff * 0.3 * mean
+        value = kept * mean + over * over_value
+        notes = [f"expected {cards:.1f} cards ({lands:.1f} lands)"]
+        if over > 0.05:
+            notes.append(
+                f"{over:.1f} above hand size" + (f", kept by {no_max_name}" if no_max else "")
+            )
+        dump, dump_name = convert.get("landsToBattlefield", (0.0, ""))
+        if dump and lands > 0:
+            landfall, why = self._landfall_value(lands)
+            per_land = 0.02 + landfall / lands
+            usual = kept * mean + over * over_value
+            # With the converter, lands go to the battlefield and the rest is discarded.
+            converted = lands * per_land + (cards - lands) * payoff * 0.3 * mean
+            # The converter is optional: use it only when it beats keeping the cards.
+            value = (1 - dump) * usual + dump * max(usual, converted)
+            notes.append(f"lands to battlefield via {dump_name} (P {dump:.0%})")
+            if why:
+                notes.append(why)
+        return value, notes
 
     # -- choices ------------------------------------------------------------
 

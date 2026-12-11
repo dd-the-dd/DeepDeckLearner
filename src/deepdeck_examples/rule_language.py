@@ -25,6 +25,8 @@ from .strategic_graph import mana_value
 ZONES = ("hand", "library", "graveyard", "battlefield", "exile")
 VALUE_ZONES = ("hand", "top", "graveyard", "battlefield", "cast")
 """`cast` adjusts the equity of casting the card now (cast_scorer.py)."""
+CONVERTER_KINDS = ("noMaxHandSize", "landsToBattlefield", "landfallTokens", "discardPayoff")
+"""Resource conversions a role can declare for cards the text detector misses (equity.py)."""
 OPERATORS: dict[str, Callable[[float, float], bool]] = {
     ">=": lambda a, b: a >= b,
     ">": lambda a, b: a > b,
@@ -173,8 +175,11 @@ def normalize_card_roles(raw: Any) -> list[dict[str, Any]]:
             "card",
             "when",
             "zoneValue",
+            "converts",
         }:
-            raise ValueError("Card roles use only id, name, enabled, card, when and zoneValue.")
+            raise ValueError(
+                "Card roles use only id, name, enabled, card, when, zoneValue and converts."
+            )
         key = item.get("id")
         if not isinstance(key, str) or not ID.fullmatch(key) or key in seen:
             raise ValueError("Card role ids are unique, 1-64 letters, digits, - or _.")
@@ -188,8 +193,11 @@ def normalize_card_roles(raw: Any) -> list[dict[str, Any]]:
         validate_card_filter(item.get("card"), f"cardRoles.{key}.card")
         when = item.get("when", {"kind": "always"})
         validate_condition(when, f"cardRoles.{key}.when")
-        zones = item.get("zoneValue")
-        if not isinstance(zones, dict) or not zones or set(zones) - set(VALUE_ZONES):
+        converts = item.get("converts", [])
+        if not isinstance(converts, list) or set(converts) - set(CONVERTER_KINDS):
+            raise ValueError(f"cardRoles.{key}.converts lists {', '.join(CONVERTER_KINDS)}.")
+        zones = item.get("zoneValue", {} if converts else None)
+        if not isinstance(zones, dict) or not (zones or converts) or set(zones) - set(VALUE_ZONES):
             raise ValueError(f"cardRoles.{key}.zoneValue maps {', '.join(VALUE_ZONES)} to bonuses.")
         clean_zones: dict[str, float] = {}
         for zone, bonus in zones.items():
@@ -200,16 +208,17 @@ def normalize_card_roles(raw: Any) -> list[dict[str, Any]]:
             ):
                 raise ValueError(f"cardRoles.{key}.zoneValue.{zone} must be between -1 and 1.")
             clean_zones[zone] = float(bonus)
-        result.append(
-            {
-                "id": key,
-                "name": name.strip(),
-                "enabled": enabled,
-                "card": item["card"],
-                "when": when,
-                "zoneValue": clean_zones,
-            }
-        )
+        role = {
+            "id": key,
+            "name": name.strip(),
+            "enabled": enabled,
+            "card": item["card"],
+            "when": when,
+            "zoneValue": clean_zones,
+        }
+        if converts:
+            role["converts"] = sorted(set(converts))
+        result.append(role)
     return result
 
 
@@ -355,12 +364,29 @@ def zone_bonus(
     return total, applied
 
 
+def declared_converters(
+    roles: Sequence[Mapping[str, Any]], game: Game, card: Card | Mapping[str, Any]
+) -> set[str]:
+    """Converter kinds that enabled roles declare for this card."""
+    kinds: set[str] = set()
+    for role in roles:
+        if (
+            role.get("converts")
+            and role.get("enabled", True)
+            and matches_card(card, role["card"])
+            and holds(game, role["when"])
+        ):
+            kinds.update(role["converts"])
+    return kinds
+
+
 def card_role_language() -> dict[str, Any]:
     """What an LLM may write in cardRoles, for the heuristic catalog."""
     return {
         "schemaVersion": "deepdeck-card-roles/v1",
         "valueUnit": "equity: P(win) - P(lose); 0.1 is a clear preference",
         "zones": list(VALUE_ZONES),
+        "converts": list(CONVERTER_KINDS),
         "cardFilters": sorted(CARD_FILTERS),
         "cardNumbers": sorted(CARD_NUMBERS),
         "conditions": sorted(CONDITIONS),

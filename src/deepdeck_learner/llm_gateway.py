@@ -330,7 +330,7 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
                 "maxItems": 32,
                 "items": {
                     "type": "object",
-                    "required": ["id", "card", "zoneValue"],
+                    "required": ["id", "card"],
                     "properties": {
                         "id": {"type": "string"},
                         "name": {"type": "string"},
@@ -342,6 +342,20 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
                         "when": {
                             "type": "object",
                             "description": "Engine canonical condition (see list_heuristics).",
+                        },
+                        "converts": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": [
+                                    "noMaxHandSize",
+                                    "landsToBattlefield",
+                                    "landfallTokens",
+                                    "discardPayoff",
+                                ],
+                            },
+                            "description": "Resource conversions this card provides when "
+                            "the text detector misses them.",
                         },
                         "zoneValue": {
                             "type": "object",
@@ -1306,7 +1320,10 @@ async def chat(
         "cardRoles say how the deck values a card in each zone (hand, top of library, "
         "graveyard, battlefield) and drive surveil, scry, searches and discards; the cast "
         "zone adjusts the equity of casting the card now (negative to hold it, e.g. Force of "
-        "Will for their combo piece) in priority decisions. Each role has "
+        "Will for their combo piece) in priority decisions. A role may instead (or also) "
+        "declare converts (noMaxHandSize, landsToBattlefield, landfallTokens, discardPayoff) "
+        "for a card whose text the detector misses; draws above hand size are worth only "
+        "what such converters make of them. Each role has "
         "a card filter, an optional when condition and zoneValue bonuses in equity units "
         "(-1..1, where 0.1 is a clear preference). Filters and conditions use the Engine's "
         "canonical JSON exactly as list_heuristics documents it (and/or with operands, not "
