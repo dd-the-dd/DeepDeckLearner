@@ -376,3 +376,36 @@ def test_resume_recovers_child_created_in_dispatch_crash_window(
     assert resumed["activeMatchId"] == "m1"
     assert resumed["matches"][0]["status"] == "playing"
     assert not manager.requests
+
+
+def test_standings_break_point_ties_on_game_win_percentage_first() -> None:
+    import random
+
+    rng = random.Random(7)
+    opponent_tiebreak_disagreed = False
+    for _ in range(200):
+        c = event("round_robin", 6)
+        while c["status"] != "completed" and any(m["status"] == "ready" for m in c["matches"]):
+            m = next(m for m in c["matches"] if m["status"] == "ready")
+            seat = rng.choice((1, 2))
+            loser_games = rng.choice((0, 1))
+            record_result(
+                c,
+                m["id"],
+                {
+                    "winner": f"batch-seat-{seat}",
+                    "replayId": m["id"],
+                    "winsByPlayerId": {
+                        "batch-seat-1": 2 if seat == 1 else loser_games,
+                        "batch-seat-2": 2 if seat == 2 else loser_games,
+                    },
+                },
+            )
+        rows = standings(c, "round_robin")
+        for above, below in zip(rows, rows[1:]):
+            assert above["points"] >= below["points"]
+            if above["points"] == below["points"]:
+                assert above["gwp"] >= below["gwp"]
+                if above["gwp"] > below["gwp"] and above["omw"] < below["omw"]:
+                    opponent_tiebreak_disagreed = True
+    assert opponent_tiebreak_disagreed

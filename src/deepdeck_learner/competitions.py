@@ -272,7 +272,7 @@ def standings(
         row["omw"] = sum(rows[p]["mwp"] for p in opponents) / len(opponents) if opponents else 0.33
         row["ogw"] = sum(rows[p]["gwp"] for p in opponents) / len(opponents) if opponents else 0.33
     ranked_rows = sorted(
-        rows.values(), key=lambda r: (-r["points"], -r["omw"], -r["gwp"], -r["ogw"], r["seed"])
+        rows.values(), key=lambda r: (-r["points"], -r["gwp"], -r["omw"], -r["ogw"], r["seed"])
     )
     for rank, row in enumerate(ranked_rows, 1):
         row["rank"] = rank
@@ -288,7 +288,7 @@ def qualification(c: dict[str, Any]) -> list[dict[str, Any]]:
             ]:
                 rows.append({**row, "group": group["name"], "groupRank": row["rank"]})
         rows.sort(
-            key=lambda r: (r["groupRank"], -r["mwp"], -r["omw"], -r["gwp"], -r["ogw"], r["seed"])
+            key=lambda r: (r["groupRank"], -r["mwp"], -r["gwp"], -r["omw"], -r["ogw"], r["seed"])
         )
         return [{**row, "rank": i} for i, row in enumerate(rows, 1)]
     stage = "season" if c["type"].startswith("random_season") else "round_robin"
