@@ -9,6 +9,8 @@ from deepdeck_agent import Agent, Decision, DecisionResponse, Game
 
 from oracle_ai.decision_choices import expand_policy_actions
 
+from .loop_shortcut import loop_shortcut_response
+
 
 class OracleCheckpointAgent(Agent):
     """Expose a trained Oracle V11/V12 checkpoint through the public SDK agent API."""
@@ -49,6 +51,8 @@ class OracleCheckpointAgent(Agent):
         del outcome
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        if (loop_answer := loop_shortcut_response(decision)) is not None:
+            return loop_answer
         choice_kind = str((decision.choice or {}).get("kind", ""))
         if choice_kind in {"numberSelection", "cardSelection", "cardOrder"}:
             return await super().make_decision(decision)

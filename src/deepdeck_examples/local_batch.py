@@ -340,6 +340,18 @@ def compact_view(view: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+LOOP_SHORTCUT_SUMMARY_KEYS = (
+    "loopingPlayerId",
+    "requestedIterations",
+    "performedIterations",
+    "stopReason",
+    "breakpoint",
+    "bodyLength",
+    "firstEventSequence",
+    "lastEventSequence",
+)
+
+
 def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[str, Any]]:
     """Keep visual/audio event identities, never arbitrary private event payloads.
 
@@ -362,6 +374,13 @@ def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[s
         detail = event.get("detail")
         if isinstance(detail, dict) and isinstance(detail.get("stackId"), str):
             summary["detail"] = {"stackId": detail["stackId"]}
+        if isinstance(detail, dict) and event.get("kind") == "loopShortcutCompleted":
+            # Public loop summary: replays collapse the replayed event range.
+            summary["detail"] = {
+                key: deepcopy(detail[key])
+                for key in LOOP_SHORTCUT_SUMMARY_KEYS
+                if key in detail
+            }
         result.append(summary)
     return result
 

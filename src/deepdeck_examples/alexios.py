@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import re
 
-from deepdeck_agent import Action, Agent, Card, Decision, DecisionResult
+from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult
+
+from .loop_shortcut import loop_shortcut_response
 
 ALEXIOS_NAME = "alexios, deimos of kosmos"
 REDIRECTION_KINDS = ("changeTargets", "chooseNewTargets", "redirect")
@@ -95,6 +97,11 @@ def _opponent_target_power(decision: Decision, action: Action) -> int:
 
 class AlexiosAgent(Agent):
     """A transparent, intentionally simple Alexios equipment policy."""
+
+    async def make_decision(self, decision: Decision) -> DecisionResponse:
+        if (loop_answer := loop_shortcut_response(decision)) is not None:
+            return loop_answer
+        return await super().make_decision(decision)
 
     async def choose_mulligan(self, decision: Decision) -> DecisionResult:
         land_count = sum(card.is_type("Land") for card in decision.game.me.hand)

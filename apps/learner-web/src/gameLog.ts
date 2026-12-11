@@ -3,6 +3,8 @@
 // Cards are named only once they are public (battlefield, graveyard, exile,
 // stack, or named by the event itself); hidden draws stay "a card".
 
+import { inLoopShortcutRange, loopShortcutRanges, loopShortcutSummary } from "./loopShortcut";
+
 export type GameLogEntry = { id: string; turn: number; text: string };
 
 type EngineCard = { instanceId?: string; definition?: { name?: string } };
@@ -75,8 +77,16 @@ export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): G
     run = null;
   };
 
+  // A loop shortcut replays many iterations: show them as one line.
+  const loopRanges = loopShortcutRanges(events);
   for (const event of events) {
     const kind = String(event.kind ?? "");
+    if (kind === "loopShortcutCompleted") {
+      flush();
+      push(event, loopShortcutSummary(event.detail));
+      continue;
+    }
+    if (loopRanges.length && inLoopShortcutRange(Number(event.sequence ?? -1), loopRanges)) continue;
     if (kind === "cardDrawn" || kind === "cardMilled") {
       if (run && run.kind === kind && run.playerId === event.playerId) {
         run.count += 1;

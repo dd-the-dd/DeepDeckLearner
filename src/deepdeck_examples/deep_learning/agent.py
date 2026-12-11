@@ -8,6 +8,7 @@ from typing import Any
 import torch
 from deepdeck_agent import Agent, Decision, DecisionResponse, Game
 
+from ..loop_shortcut import loop_shortcut_response
 from .checkpoint import load_checkpoint
 from .encoding import DecisionEncoder, EncoderConfig
 from .models import PolicyV11, build_model
@@ -57,6 +58,8 @@ class DeepLearningAgent(Agent):
         self._known_deck = []
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        if (loop_answer := loop_shortcut_response(decision)) is not None:
+            return loop_answer
         choice_kind = str((decision.choice or {}).get("kind", ""))
         if choice_kind in {"numberSelection", "cardSelection", "cardOrder"}:
             return await super().make_decision(decision)

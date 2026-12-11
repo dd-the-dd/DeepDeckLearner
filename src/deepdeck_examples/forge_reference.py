@@ -12,6 +12,7 @@ from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, Deci
 
 from .engine_targets import EngineDecision, compatible_decision
 from .equity import DRAW_DISCOUNT, DeckPlan, ZoneValuer
+from .loop_shortcut import loop_shortcut_response
 from .rule_language import normalize_card_roles
 from .strategic_graph import (
     STRATEGY_GRAPH_IMPLEMENTATION,
@@ -214,6 +215,15 @@ class ForgeReferenceAgent(Agent):
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         # Every decision records its own explanation; never leave the previous one.
         self.last_decision_explanation = None
+        if (loop_answer := loop_shortcut_response(decision)) is not None:
+            # The Engine found a repeating loop: shortcut it with the maximum
+            # count, or accept the opponent's count with every breakpoint.
+            self.last_decision_explanation = {
+                "kind": decision.kind,
+                "choice": loop_answer.action_id,
+                "reason": "Shortcut the loop the Engine detected.",
+            }
+            return loop_answer
         return await super().make_decision(compatible_decision(decision))
 
     @staticmethod
