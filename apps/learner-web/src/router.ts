@@ -14,6 +14,8 @@ export type Route =
   | { page: 'agents'; agentId?: string }
   | { page: 'competitions'; competitionId?: string }
   | { page: 'replays'; replayId?: string }
+  /** Matchup analysis (Insights): the effect graph of two decks. */
+  | { page: 'matchup'; deckA?: string; deckB?: string }
   /** A playable table, reconnected from its job; competitionId when opened from a competition. */
   | { page: 'table'; jobId: string; competitionId?: string }
   /** The read-only live viewer of a background batch. */
@@ -37,6 +39,10 @@ export function parseRoute(pathname: string): Route {
   const [a, b, c] = ids as string[];
   if (!head) return { page: 'play' };
   if (SIMPLE.has(head) && parts.length === 1) return { page: head as 'play' };
+  if (head === 'insights' && parts[1] === 'matchup') {
+    if (parts.length === 2) return { page: 'matchup' };
+    if (parts.length === 4) return { page: 'matchup', deckA: b, deckB: c };
+  }
   switch (head) {
     case 'decks': if (parts.length <= 2) return a ? { page: 'decks', deckId: a } : { page: 'decks' }; break;
     case 'agents': if (parts.length <= 2) return a ? { page: 'agents', agentId: a } : { page: 'agents' }; break;
@@ -61,6 +67,7 @@ export function routePath(route: Route): string {
     case 'replays': return route.replayId ? `/replays/${enc(route.replayId)}` : '/replays';
     case 'table': return route.competitionId ? `/competitions/${enc(route.competitionId)}/matches/${enc(route.jobId)}` : `/tables/${enc(route.jobId)}`;
     case 'live': return `/live/${enc(route.jobId)}`;
+    case 'matchup': return route.deckA && route.deckB ? `/insights/matchup/${enc(route.deckA)}/${enc(route.deckB)}` : '/insights/matchup';
     default: return `/${route.page}`;
   }
 }
@@ -69,6 +76,7 @@ export function routePath(route: Route): string {
 export function routeMainPage(route: Route): MainPage | null {
   if (route.page === 'table') return route.competitionId ? 'competitions' : null;
   if (route.page === 'live' || route.page === 'settings') return null;
+  if (route.page === 'matchup') return 'insights';
   return route.page;
 }
 

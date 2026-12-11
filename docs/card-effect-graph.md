@@ -1,0 +1,285 @@
+# Card effects as a resource graph: what the Engine exposes
+
+This is a findings document, not a design. It answers one question: can the agents
+build a graph of resources (cards in hand, lands, mana, creature power, graveyard, life,
+the opponent's clock) from the Engine's own rules language, instead of reading English
+text? Short answer: yes for most cards. The IR is precise, it reaches the agent at
+decision time, and the main work is following bindings between choices and moves.
+
+## 1. Where the IR comes from and who sees it
+
+- **Compiler.** `POST /oracle/rules` (`external/deepdeck-engine/src/http.rs`) takes
+  `{cardName, typeLine, oracleText}` and returns `rules` (executable rules only),
+  `candidateRules` (all rules, executable or not), and per-ability `status` and
+  `diagnostics`. It also returns `ruleCoverage` and `functionCoverage`. The schema is
+  `canonical-rule-ir/v1`.
+- **Learner decks.** When the Learner prepares a deck for a game
+  (`jobs.py` `_refresh_playtest_deck_rules`, which calls `card_models.refresh_playtest_deck`
+  and then `compile_oracle_rules`), every card gets its `rules`.
+- **At game start.** `on_game_start(game, known_deck)` receives those definitions with
+  `rules`. `DeckPlan.library` already holds them.
+- **At decision time.** The Engine serialises `CardDefinition.rules`
+  (`crates/deepdeck-engine-state/src/state.rs`, field `pub rules: Vec<Value>`), so every
+  visible `Card` in an observation carries `card.rules` in the SDK. Hidden cards stay
+  hidden. Nothing new is needed for our own deck or for visible permanents.
+- **What can be missing.** If a deck reaches the Engine without compiled rules (another
+  launcher, an old snapshot), `rules` is `[]`. A cheap safeguard would be to compile any
+  definition with empty rules at `on_game_start` through `/oracle/rules`. That is an HTTP
+  call, so it is better done when the deck is saved.
+- **Before any game.** The IR depends only on the decklist, so a deck graph can be a pure
+  function of the deck definitions. It can be computed and cached when a deck is saved,
+  then shown to the user and to the agent studio's LLM as an automatic deck analysis:
+  engines, converters, win paths and gaps. In a game, only the quantities need
+  evaluating against the remaining library and the visible state.
+
+## 2. Real IR excerpts
+
+The JSON below is lightly compacted. `controllerOf(self)` stands for
+`{"kind":"controllerOf","object":{"kind":"self"}}`.
+
+**Treasure Hunt.** "Reveal cards until you reveal a nonland card, put them all into your
+hand" compiles to two nodes. The stop condition is an explicit filter:
+
+```json
+{"kind": "spellAbility", "effects": [
+  {"kind": "revealFromTopUntilCount", "bind": "revealedCards",
+   "count": {"kind": "integer", "value": 1},
+   "where": {"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}},
+   "zone": {"kind": "library", "player": "controllerOf(self)"}},
+  {"kind": "moveCards", "cards": {"kind": "boundObjects", "binding": "revealedCards"},
+   "to": {"kind": "hand", "player": "controllerOf(self)"}}]}
+```
+
+From the remaining library, with K cards matching `where` and M others, the expected
+number of cards is `count * M / (K + 1) + count`. For Treasure Hunt that gives
+`L / (K + 1) + 1`.
+
+**Manabond.** An end-step trigger. The "you may" is an `optionalAction`, and "if you do,
+discard your hand" is a separate `onPerformed` list:
+
+```json
+{"kind": "triggeredAbility",
+ "event": {"kind": "stepBegan", "step": "endStep", "player": "controllerOf(self)"},
+ "effects": [{"kind": "optionalAction", "player": "controllerOf(self)",
+   "actions": [
+     {"kind": "bind", "id": "revealedHand",
+      "value": {"kind": "cardsInZone", "zone": {"kind": "hand", "player": "controllerOf(self)"}}},
+     {"kind": "revealCards", "cards": {"kind": "boundObjects", "binding": "revealedHand"}},
+     {"kind": "moveCards", "bind": "movedOntoBattlefield",
+      "cards": {"kind": "filterObjects",
+                "objects": {"kind": "boundObjects", "binding": "revealedHand"},
+                "where": {"kind": "cardTypeContains", "value": "Land"}},
+      "to": {"kind": "battlefield", "player": "controllerOf(self)", "tapped": false}}],
+   "onPerformed": [{"kind": "discardHand", "player": "controllerOf(self)"}]}]}
+```
+
+**Field of the Dead.** The distinct-name condition is a typed quantity, and the trigger
+is a `oneOf` over "this enters" and "another land enters":
+
+```json
+{"kind": "triggeredAbility",
+ "event": {"kind": "oneOf", "events": [
+   {"kind": "enterBattlefield", "object": {"kind": "self"}},
+   {"kind": "permanentEntered", "excludeSource": true, "player": "controllerOf(self)",
+    "where": {"kind": "cardTypeContains", "value": "Land"}}]},
+ "condition": {"kind": "compare", "operator": ">=",
+   "left": {"kind": "countDistinctPermanentNames", "player": "controllerOf(self)",
+            "where": {"kind": "cardTypeContains", "value": "Land"}},
+   "right": {"kind": "integer", "value": 7}},
+ "effects": [{"kind": "createTokens", "controller": "controllerOf(self)",
+   "quantity": {"kind": "integer", "value": 1},
+   "token": {"types": ["Creature"], "subtypes": ["Zombie"], "colors": ["Black"],
+             "power": {"kind": "integer", "value": 2},
+             "toughness": {"kind": "integer", "value": 2}, "abilities": []}}]}
+```
+
+The card also has a `replacementEffect` (`setEnteringState tapped`) and a `manaAbility`
+(`addMana {C}`).
+
+**Reanimate.** The target is declared up front, in a `castingDeclaration`. The life loss
+reads the target's mana value through a binding:
+
+```json
+{"kind": "spellAbility",
+ "declaration": {"kind": "castingDeclaration", "decisions": [
+   {"kind": "chooseTargets", "id": "targetGraveyardCard", "minimum": 1, "maximum": 1,
+    "candidates": {"kind": "cards", "zone": {"kind": "anyGraveyard"},
+                   "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+ "effects": [
+   {"kind": "bind", "id": "targetManaValue",
+    "value": {"kind": "manaValueOf", "object": {"kind": "chosenTarget", "id": "targetGraveyardCard"}}},
+   {"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "targetGraveyardCard"},
+    "to": {"kind": "battlefield", "player": "controllerOf(self)", "tapped": false}},
+   {"kind": "loseLife", "player": "controllerOf(self)",
+    "amount": {"kind": "boundValue", "id": "targetManaValue"}}]}
+```
+
+**Brainstorm.** The put-back count is `minimum(2, cards in hand)`. The cards flow through
+`chooseCards`, then `chooseOrder`, then `moveCards`, linked by decision ids:
+
+```json
+{"kind": "spellAbility", "effects": [
+  {"kind": "drawCards", "player": "controllerOf(self)", "count": {"kind": "integer", "value": 3}},
+  {"kind": "chooseCards", "id": "chosenZoneCards", "player": "controllerOf(self)",
+   "from": {"kind": "cardsInZone", "zone": {"kind": "hand", "player": "controllerOf(self)"}},
+   "count": {"kind": "minimum", "operands": [
+     {"kind": "integer", "value": 2},
+     {"kind": "countObjects", "objects": {"kind": "cardsInZone",
+       "zone": {"kind": "hand", "player": "controllerOf(self)"}}}]}},
+  {"kind": "chooseOrder", "id": "remainderOrder",
+   "objects": {"kind": "decisionResult", "decisionId": "chosenZoneCards"}},
+  {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "remainderOrder"},
+   "order": {"kind": "decisionOrder", "decisionId": "remainderOrder"},
+   "to": {"kind": "library", "player": "controllerOf(self)", "position": "top"}}]}
+```
+
+**Lightning Bolt.** This is the simplest shape:
+
+```json
+{"kind": "spellAbility",
+ "declaration": {"kind": "castingDeclaration", "decisions": [
+   {"kind": "chooseTargets", "id": "targetDamageable", "minimum": 1, "maximum": 1,
+    "candidates": {"kind": "anyTarget"}}]},
+ "effects": [{"kind": "dealDamage", "amount": {"kind": "integer", "value": 3},
+   "recipient": {"kind": "chosenTarget", "id": "targetDamageable"}, "source": {"kind": "self"}}]}
+```
+
+**Aluren.** A static `castingPermission` modifier that applies to each player, with a
+filter on the candidate card:
+
+```json
+{"kind": "staticAbility",
+ "activeWhile": {"kind": "inZone", "object": {"kind": "self"}, "zone": {"kind": "battlefield"}},
+ "modifiers": [{"kind": "castingPermission", "players": {"kind": "eachPlayer"},
+   "sourceZone": "hand", "withoutPayingManaCost": true, "asThoughFlash": true,
+   "where": {"kind": "and", "operands": [
+     {"kind": "cardTypeContains", "value": "Creature"},
+     {"kind": "compare", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}},
+      "operator": "<=", "right": {"kind": "integer", "value": 3}}]}}]}
+```
+
+Reliquary Tower likewise compiles to a static modifier:
+`{"kind": "noMaximumHandSize", "player": "controllerOf(self)"}`.
+
+## 3. Kinds used in our fixture decks
+
+**Corpus.** The 80 unique cards of the three benchmark decks (Izzet Delver, Eldrazi,
+Reanimator), compiled by the Engine at the submodule commit. The counts are the number of
+cards whose rules contain the kind, so one card counts once per kind. Kinds that appear
+only in the excerpt cards above are marked "outside the decks".
+
+- **Rule kinds:** spellAbility 27, triggeredAbility 18, activatedAbility 16,
+  keywordAbility 16, staticAbility 10, manaAbility 10, replacementEffect 7,
+  keywordAbilityGroup 4, rulesMarker 2.
+- **Effect actions:** moveCards 26, chooseCards 21, addMana 14, shuffleZone 10,
+  lookAtTopCards 10, recordLibrarySearch 9, chooseOrder 9, drawCards 7, conditional 7,
+  dealDamage 6, createTokens 6, emitAbilitySignal 6, bind 5, exilePermanent 4,
+  destroyPermanent 4, counterSpell 4, counterStackObject 4, optionalEffects 4, revealHand 3,
+  revealCards 3, discardCards 3, loseLife 3, modifyPowerToughness 3, grantKeyword 3,
+  exileTargetCards 3, chooseColor 3, setEnteringState 3, tryPayCost 2, putEnteringCounters 2,
+  installDelayedStepTrigger 2, forEachPlayer 2, chooseCardName 2, storeDecision 2,
+  castSpell 2, and 1 each: revealFromTopUntilCount, mill, gainLife, putCounters,
+  returnToOwnersHand, sacrificePermanent(s), copyResolvingStackObject, attachPermanent,
+  addCardType.
+- **Trigger events:** wouldEnterBattlefield 7 (replacements), spellCast 6,
+  enterBattlefield 6, combatDamageToPlayer 2, oneOf 2, and 1 each: stepBegan, landPlayed,
+  permanentEntered, permanentDied, permanentLeftBattlefield, cardsLeftGraveyard,
+  becameTarget, spellCopied.
+- **Static modifiers:** modifyPowerToughness 4, grantKeyword 3, additionalCastingCost 2,
+  prohibitActivation 2, and 1 each: reduceCastingCost, cantBeCountered,
+  setBasePowerToughness, attackEachCombatIfAble. Outside the decks: noMaximumHandSize
+  (Reliquary Tower) and castingPermission (Aluren).
+- **Costs:** tap 17, sacrificePermanent 15, payLife 8, discardCard 3, payMana 2, exileSource 1,
+  tapPermanentsWithTotalPower 1.
+- **Quantities:** integer 41, then references that need bindings (boundObjects 11,
+  decisionResult 10), countObjects 5, minimum 4, colorCountOf 4, countDistinctCardTypes 2,
+  countCards 2, manaValueOf 2, and 1 each: multiply, kickCount, countPermanents,
+  countDecisionCardsMatching, countCounters, conditionalValue. Outside the decks:
+  countDistinctPermanentNames (Field of the Dead).
+- **Keywords:** alternativeCost 4, flying 2, trample 2, and 1 each: flash, flashback, delve,
+  kicker, replicate, splice, prowess, equip, devoid, changeling.
+- **No rules at all:** 7 of 80 cards. Basic and dual lands (Island, Swamp, Bayou,
+  Underground Sea, Volcanic Island) have their mana implied by their land subtypes.
+  Urza's Bauble and Koma's Coil (a token) have no executable rule.
+
+**Throwaway prototype.** A walker built only to measure this (not committed) mapped every
+node of a card into resource edges for: Eldrazi 24/27 cards, Izzet Delver 20/29,
+Reanimator 16/27. Most of the gaps are `moveCards` whose cards come from a
+`setDifference`, a `chosenCardName` filter or a surveil decision id, plus
+`installDelayedStepTrigger` and `copyResolvingStackObject`.
+
+## 4. Easy, ambiguous, missing
+
+**Easy (direct mapping from IR to an edge):**
+- **Into the hand.** `drawCards` gives hand +count.
+  `revealFromTopUntilCount` + `moveCards(boundObjects to hand)` gives hand +E(stop filter,
+  remaining library).
+- **Mana.** `addMana` gives mana. `castingPermission withoutPayingManaCost` gives a mana
+  edge with a card filter (Aluren). `reduceCastingCost` gives mana.
+- **Clock.** `createTokens` gives creature power `quantity * token.power`; the creature
+  type and power are in the token. `dealDamage` and `loseLife` (opponent) give damage.
+- **Interaction.** `destroyPermanent`, `exilePermanent` and `returnToOwnersHand` give
+  removal. `counterSpell`, `counterStackObject` and `counterStackObjectUnlessPays` give
+  counter.
+- **Converters.** `noMaximumHandSize` lifts the hand cap. `moveCards(filter Land) from
+  hand to battlefield` turns hand lands into lands on the battlefield (Manabond).
+  `discardHand` moves the hand to the graveyard.
+- **Conditions and triggers.** `countDistinctPermanentNames`, `countDistinctCardTypes`
+  and `countCards` are typed quantities: delirium and Field of the Dead can be evaluated
+  against visible state. Triggers are typed events: `stepBegan endStep`, `landPlayed`,
+  `permanentEntered where Land`, `spellCast`.
+- **Costs.** Costs are explicit (`payLife`, `sacrificePermanent`, `discardCard`), so a
+  fetchland's or Griselbrand's consumption is readable.
+
+**Ambiguous (needs a convention):**
+- **Card flow through bindings.** Cards move through bindings: `bind`, `chooseCards`
+  (sometimes `from`, sometimes `candidates`), `chooseOrder`, `chooseTargets` in the
+  `castingDeclaration`, `decisionResult` and `chosenTargets`. A walker must carry ids
+  across steps; it cannot read a move in isolation.
+- **Set algebra and named choices.** Atraxa and Spoils of the Vault move a
+  `setDifference` of bound sets. Spoils also filters by `chosenCardName`. These are
+  exact, but the quantity depends on a choice the agent makes later.
+- **Optional effects.** `optionalAction` and `optionalEffects` (Manabond, Ponder's
+  shuffle) say "may". A value model must take the best of using the effect or not.
+- **Upper bounds.** `minimum` and `countObjects` (Brainstorm) are evaluable only with the
+  current state. Without it, only an upper bound is known.
+- **Split rules.** Some cards are split into several `spellAbility` rules (Ponder:
+  look-and-order, then draw), so a card's effect is the sequence of its rules.
+- **Generic removal edges.** Who controls a removal target is a declaration
+  (`chosenTarget`), so a removal edge is "any permanent" until the actual target is known.
+
+**Missing or outside the IR:**
+- **Implied mana.** Basic and dual land mana is not in `rules`; it comes from the subtypes.
+- **Parser gaps.** Urza's Bauble, Koma's Coil and some delayed or copy effects
+  (`installDelayedStepTrigger`, `copyResolvingStackObject`) have no executable mapping.
+- **Rules of the game itself.** Maximum hand size 7, the cleanup discard and the one land
+  per turn are not in any card. The graph must add them as built-in edges.
+- **Value.** The IR says what a card does, not what it is worth. Converting
+  "lands on the battlefield" into "equity" still needs the clock model (`equity.py`) and
+  the probability that each converter is available (battlefield, hand, draws from the
+  remaining library).
+
+## Implementation
+
+`src/deepdeck_examples/effect_graph/` builds the graph from these findings:
+
+- `build_effect_graph(deck_a, deck_b)` is a pure function of two compiled decklists
+  (each card with its Engine `rules`) and returns JSON. Side "me" is `deck_a`.
+- Nodes: `card`, `ability` (one per IR rule, plus implicit ones for a creature's body
+  and a basic land's mana), `resource` per side (hand, library, graveyard, exile,
+  lands, creatures, permanents, artifacts, mana, life, counters, stack), `event`,
+  `condition`, `permission`, and `rule` for the game rules no card states (draw step,
+  land drop, maximum hand size 7).
+- Edges: `has`, `produces`, `consumes`, `moves` (with `via` the ability), `reads`
+  (with `facet: distinctNames` for name-count conditions), `triggersOn`, `requires`,
+  `enables`, `affects`, `targets` and `signals` (a resource announces its event).
+- Every node and edge carries its side; every edge carries `provenance`
+  (card, ability index, IR path). IR the walker does not know goes to `unmapped`
+  with its path: nothing is guessed and no card text is read.
+- Quantities stay IR expressions; `revealUntil` (Treasure Hunt) and `all` are added.
+  Produce edges also carry `expected`, evaluated against their side's decklist.
+- `analyze_effect_graph(graph)` lists synergies, chains of up to 5 abilities ending
+  where a clock advances, anti-synergies, cross-side interactions and coverage.
+
+The Learner serves it at `POST /api/v1/analysis/matchup` (`deckA`, `deckB`: deck version
+ids) and shows it under Insights, "Analyse de matchup".
