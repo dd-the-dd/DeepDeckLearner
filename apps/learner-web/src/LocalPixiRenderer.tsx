@@ -36,6 +36,7 @@ import {
   targetPlanFromAction,
   type TargetPlan,
 } from "./pixiInteraction";
+import { singleFlight } from "./actionSequence";
 
 type Projection = Record<string, any>;
 type PixiRuntime = {
@@ -259,6 +260,12 @@ export function pixiScene(projection: Projection, interaction: Interaction = {},
   };
 }
 
+/** Pixi's "Attack all" / "Clear attackers" slot is usable only when the host can run it now. */
+// eslint-disable-next-line react-refresh/only-export-components -- exported for interaction regression coverage.
+export function withAttackShortcuts<S extends { controls: Record<string, unknown> }>(scene: S, enabled: boolean): S {
+  return { ...scene, controls: { ...scene.controls, canAttackAll: enabled } };
+}
+
 type PixiEventRefs = {
   controls: RefObject<(element: HTMLElement | null) => void>;
   decision: RefObject<(element: HTMLElement | null) => void>;
@@ -270,6 +277,8 @@ type PixiEventRefs = {
   pass: RefObject<() => void>;
   player: RefObject<(player: any) => void>;
   stack: RefObject<(item: any) => void>;
+  // Pixi "Attack all" / "Clear attackers": `{ actionIds }` to declare or withdraw.
+  sequence: RefObject<(payload: { actionIds?: string[] }) => void>;
 };
 
 /** Host settings for every Pixi table: Learner branding, English text, no diagnostics. */
@@ -302,6 +311,8 @@ function mountPixi(
       onPassPriority: () => events.pass.current(),
       onPlayerClick: (player: any) => events.player.current(player),
       onStackClick: (item: any) => events.stack.current(item),
+      onAttackAll: (payload: any) => events.sequence.current(payload),
+      onClearAttackers: (payload: any) => events.sequence.current(payload),
     }),
   });
   vue.config.errorHandler = (error) => {
@@ -465,7 +476,7 @@ function abstractResolutionLabel(action: any, projection: Projection) {
   return label;
 }
 
-export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchup, mode = "play", view, onAction, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls }: {
+export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls }: {
   deckSelections: DeckPresentation[];
   cardCatalog?: Record<string, unknown>;
   matchup: string;
@@ -478,6 +489,10 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   playbackControls?: ReactNode;
   view: EngineView;
   onAction: (actionId: string, extra?: Record<string, unknown>) => void;
+  /** Submits Engine actions one step at a time ("Attack all"); resolves when done. */
+  onActionSequence?: (actionIds: string[]) => Promise<void> | void;
+  /** An action is being submitted: Pixi's attack shortcuts are disabled. */
+  actionsBusy?: boolean;
   onExit: () => void;
 }) {
   const isReplay = mode === "replay";
@@ -622,14 +637,31 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const activeStackPlayback = stackPlaybackQueue[0];
   const [settledStackId, setSettledStackId] = useState('');
   const visualMarker = useMemo(() => ({ view, epoch: soundEpoch, stack: activeStackPlayback }), [view, soundEpoch, activeStackPlayback]);
+  const [sequenceRunning, setSequenceRunning] = useState(false);
+  const attackLocked = actionsBusy || sequenceRunning || !onActionSequence;
   const scene = useMemo(
     () => sceneWithStackPlayback(
-      { ...pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined), log: isReplay ? undefined : gameLog, subtitle: isReplay ? undefined : [matchLabel, matchup].filter(Boolean).join(" · ") || undefined, replay: isReplay, visualMarker },
+      { ...withAttackShortcuts(pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined), !attackLocked), log: isReplay ? undefined : gameLog, subtitle: isReplay ? undefined : [matchLabel, matchup].filter(Boolean).join(" · ") || undefined, replay: isReplay, visualMarker },
       projection,
       activeStackPlayback,
     ),
-    [activeStackPlayback, gameLog, interaction, isReplay, matchLabel, matchup, projection, spectatorPerspective, visualMarker],
+    [activeStackPlayback, attackLocked, gameLog, interaction, isReplay, matchLabel, matchup, projection, spectatorPerspective, visualMarker],
   );
+  // One "Attack all" / "Clear attackers" sequence at a time; clicks meanwhile are ignored.
+  const sequenceHandlerRef = useRef(onActionSequence);
+  useEffect(() => { sequenceHandlerRef.current = onActionSequence; }, [onActionSequence]);
+  const runSequence = useMemo(() => singleFlight(
+    (actionIds: string[]) => sequenceHandlerRef.current?.(actionIds),
+    setSequenceRunning,
+  ), []);
+  const sequenceRef = useRef<(payload: { actionIds?: string[] }) => void>(() => undefined);
+  useEffect(() => {
+    sequenceRef.current = (payload) => {
+      const actionIds = (payload?.actionIds ?? []).map(String);
+      if (actionsBusy || actionIds.length === 0) return;
+      void runSequence(actionIds);
+    };
+  }, [actionsBusy, runSequence]);
   const missingArtKey = JSON.stringify(missingArtworkRequests(scene));
   useEffect(() => {
     let active = true;
@@ -869,6 +901,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         leave: leaveRef,
         pass: passRef,
         player: playerRef,
+        sequence: sequenceRef,
         stack: stackRef,
       }, mode);
       vue.current = mounted.vue;

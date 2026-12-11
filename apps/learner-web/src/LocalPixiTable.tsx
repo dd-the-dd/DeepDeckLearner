@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import type { DeckPresentation } from "./api";
+import { submitActionSequence } from "./actionSequence";
 import { viewForLocalSeat } from './local-seat-privacy';
 import './local-seat-privacy.css';
 
@@ -241,6 +242,31 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     }
   }, [acceptView, busy, engineUrl, refresh, view, handover, hotSeat, viewerId]);
 
+  // "Attack all" / "Clear attackers": one Engine step per id, busy throughout.
+  const submitSequence = useCallback(async (actionIds: string[]) => {
+    if (!view || busy || handover || hotSeat && view.decision?.playerId !== viewerId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await submitActionSequence(
+        view,
+        actionIds,
+        (current, actionId) => submitSessionAction(engineUrl, current, actionId, {}),
+        acceptView,
+      );
+    } catch (reason) {
+      setAcknowledgedSeat(null);
+      setError(reason instanceof Error ? reason.message : "The action was rejected.");
+      try {
+        await refresh();
+      } catch {
+        // Preserve the original action error.
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [acceptView, busy, engineUrl, refresh, view, handover, hotSeat, viewerId]);
+
   useEffect(() => {
     let active = true;
     const poll = async () => {
@@ -312,6 +338,8 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
                   controlledPlayerId={hotSeat ? viewerId ?? undefined : undefined}
                   onHideHand={hotSeat ? ()=>setAcknowledgedSeat(null) : undefined}
                   onAction={(actionId, extra) => void submit(actionId, extra)}
+                  onActionSequence={submitSequence}
+                  actionsBusy={busy}
                   onExit={() => void leave()}
                 />
               </Suspense>
