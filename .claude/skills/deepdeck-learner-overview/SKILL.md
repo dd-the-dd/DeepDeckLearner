@@ -61,4 +61,4 @@ Every call re-reads the agent's context, so context size is the cost.
   suite; print only the summary.
 - Never print replays, job logs or deck JSON whole; extract the few fields you need.
 - Spawning subagents: follow the budget rules in the Engine skill
-  `deepdeck-lean-agents` (~1M tokens per batch, parent locates, child edits).
+  `deepdeck-lean-agents` (~5M real tokens per batch, parent locates, child edits).
