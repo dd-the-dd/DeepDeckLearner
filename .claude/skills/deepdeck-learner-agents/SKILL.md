@@ -15,6 +15,7 @@ the visible game state) and returns one answer. Agents use the Agent SDK
 |---|---|
 | `forge_reference.py` | `ForgeReferenceAgent`: the rule-based reference agent (profiles in `ForgeReferenceProfile`). One method per decision kind; large file: grep the decision kind (`"cardOrder"`, `"scry"`, `mulligan`, `attack`…) |
 | `equity.py` | Common value scale: `race_equity` (who wins the damage race), `DeckPlan`, `ZoneValuer` (`on_top`, `mean_draw`, `keep_on_top`), `DRAW_DISCOUNT` |
+| `cast_scorer.py` | `CastScorer`: equity of casting each card now vs holding it (advance, slow, resilience, timing, role); a heavy term in `ForgeReferenceAgent.choose_priority`, explained under `castEquity` |
 | `strategic_graph.py` | Weighted decision-graph agents personalised in Agent Studio (2,400 lines) |
 | `decision_nodes.py`, `rule_language.py` | Custom decision nodes and the rule language for them |
 | `alexios.py`, `programmatic.py`, `random_baseline.py` | Other example agents |
