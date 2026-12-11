@@ -3,15 +3,13 @@ from __future__ import annotations
 import json
 import os
 import re
-import threading
-from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from . import deck_legality
+from . import card_images, deck_legality
 from .card_kinds import playable_card_count
 from .deck_visuals import deck_cover
 from .jobs import is_loopback_url
@@ -301,57 +299,12 @@ def local_deck_presentation(root: Path, version_id: str) -> dict[str, Any]:
     }
 
 
-# Shared by reopened tables, strictly bounded in RAM; no new disk cache or
-# service. Browser/WebGL caches remain the first level during a match.
-_image_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
-_image_cache_bytes = 0
-_image_cache_budget = 32 * 1024 * 1024
-_image_cache_max_entries = 128
-_image_cache_lock = threading.Lock()
-
-
-def scryfall_image(image_path: str) -> tuple[bytes, str]:
-    """Proxy allow-listed Scryfall card art so Pixi can safely create WebGL textures."""
-    if (
-        not image_path
-        or ".." in image_path
-        or not re.fullmatch(r"[A-Za-z0-9/_-]+\.[A-Za-z0-9]+", image_path)
-    ):
-        raise CatalogError("Invalid Scryfall image path.")
-    with _image_cache_lock:
-        cached = _image_cache.get(image_path)
-        if cached is not None:
-            _image_cache.move_to_end(image_path)
-            return cached
+def scryfall_image(image_path: str, root: Path | None = None) -> tuple[bytes, str]:
+    """Card art for Pixi WebGL textures: memory, then ``<root>`` disk cache, then Scryfall."""
     try:
-        response = httpx.get(
-            f"https://cards.scryfall.io/{image_path}",
-            headers={"Accept": "image/*", "User-Agent": "DeepDeckLearner/0.2"},
-            follow_redirects=True,
-            timeout=20.0,
-        )
-        response.raise_for_status()
-    except httpx.HTTPError as error:
-        raise CatalogError(f"The Scryfall image request failed: {error}") from error
-    content_type = response.headers.get("content-type", "application/octet-stream")
-    if not content_type.casefold().startswith("image/") or len(response.content) > 20 * 1024 * 1024:
-        raise CatalogError("Scryfall returned an unsupported image response.")
-    result = (response.content, content_type)
-    global _image_cache_bytes
-    with _image_cache_lock:
-        previous = _image_cache.pop(image_path, None)
-        if previous is not None:
-            _image_cache_bytes -= len(previous[0])
-        while _image_cache and (
-            _image_cache_bytes + len(response.content) > _image_cache_budget
-            or len(_image_cache) >= _image_cache_max_entries
-        ):
-            _, oldest = _image_cache.popitem(last=False)
-            _image_cache_bytes -= len(oldest[0])
-        if len(response.content) <= _image_cache_budget:
-            _image_cache[image_path] = result
-            _image_cache_bytes += len(response.content)
-    return result
+        return card_images.image_cache(root).get(image_path)
+    except card_images.CardImageError as error:
+        raise CatalogError(str(error)) from error
 
 
 @lru_cache(maxsize=512)

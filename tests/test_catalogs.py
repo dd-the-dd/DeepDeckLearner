@@ -1,38 +1,15 @@
 from __future__ import annotations
 
-from collections import OrderedDict
-
 import httpx
 import pytest
 
 from deepdeck_learner import catalogs
 
 
-def test_artwork_proxy_reuses_images_and_evicts_by_bytes_not_an_unbounded_file_count(monkeypatch):
-    calls = []
-
-    def get(url, **kwargs):
-        calls.append(url)
-        return httpx.Response(
-            200,
-            request=httpx.Request("GET", url),
-            headers={"content-type": "image/jpeg"},
-            content=b"abc",
-        )
-
-    monkeypatch.setattr(catalogs.httpx, "get", get)
-    monkeypatch.setattr(catalogs, "_image_cache", OrderedDict())
-    monkeypatch.setattr(catalogs, "_image_cache_bytes", 0)
-    monkeypatch.setattr(catalogs, "_image_cache_budget", 6)
-    assert catalogs.scryfall_image("a.jpg") == (b"abc", "image/jpeg")
-    catalogs.scryfall_image("a.jpg")
-    assert len(calls) == 1
-    catalogs.scryfall_image("b.jpg")
-    catalogs.scryfall_image("c.jpg")
-    assert list(catalogs._image_cache) == ["b.jpg", "c.jpg"]
-    assert catalogs._image_cache_bytes == 6
-    catalogs.scryfall_image("a.jpg")
-    assert len(calls) == 4
+def test_artwork_proxy_rejects_unsafe_paths_as_catalog_errors(tmp_path):
+    for bad in ("", "../a.jpg", "a/../b.jpg", "a.jpg?x=1", "a b.jpg", "noext"):
+        with pytest.raises(catalogs.CatalogError):
+            catalogs.scryfall_image(bad, tmp_path)
 
 
 def test_missing_token_artwork_is_exact_bounded_and_cached(monkeypatch):
