@@ -1,7 +1,72 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from typing import Any
+
+# Engine loop-shortcut protocol (external/deepdeck-engine/docs/loop-shortcut-protocol.md).
+# The Engine detects loops and negotiates them; agents only answer its decisions.
+PROPOSE_LOOP_SHORTCUT = "proposeLoopShortcut"
+LOOP_SHORTCUT_ITERATIONS = "loopShortcutIterations"
+LOOP_SHORTCUT_ACCEPTED_ITERATIONS = "loopShortcutAcceptedIterations"
+LOOP_SHORTCUT_BREAKPOINTS = "loopShortcutBreakpoints"
+# The older single-action "loopIterations" prompt keeps its existing handling.
+LOOP_NUMBER_DECISIONS = frozenset({LOOP_SHORTCUT_ITERATIONS, LOOP_SHORTCUT_ACCEPTED_ITERATIONS})
+
+
+def _options(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
+    options = decision.get("options", [])
+    if not isinstance(options, list):
+        return []
+    return [option for option in options if isinstance(option, dict)]
+
+
+def _breakpoint_count(option: Mapping[str, Any]) -> int:
+    decisions = option.get("decisions")
+    if not isinstance(decisions, dict):
+        return -1
+    values = decisions.get(LOOP_SHORTCUT_BREAKPOINTS)
+    return len(values) if isinstance(values, list) else -1
+
+
+def loop_shortcut_policy_action(decision: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the fixed answer to a loop-shortcut decision, or ``None``.
+
+    The rule is deliberately simple and never learned: propose the shortcut
+    whenever the Engine offers it, ask for (or accept) the maximum count, and
+    keep every breakpoint. The returned action uses the expanded-action shape
+    (``_engineActionId``/``_numberValue``) of :func:`expand_policy_actions`.
+    """
+    options = _options(decision)
+    if not options:
+        return None
+    proposal = next(
+        (option for option in options if option.get("kind") == PROPOSE_LOOP_SHORTCUT), None
+    )
+    if proposal is not None:
+        return dict(proposal)
+    choice = decision.get("choice")
+    if not isinstance(choice, dict):
+        return None
+    decision_id = str(choice.get("decisionId", ""))
+    if choice.get("kind") == "numberSelection" and decision_id in LOOP_NUMBER_DECISIONS:
+        engine_action = options[0]
+        try:
+            value = int(choice.get("maximum", choice.get("minimum", 0)))
+        except (TypeError, ValueError):
+            return None
+        return {
+            **engine_action,
+            "id": f"{engine_action.get('id', '')}:value:{value}",
+            "decisions": {**dict(engine_action.get("decisions") or {}), decision_id: value},
+            "_engineActionId": engine_action.get("id", ""),
+            "_numberValue": value,
+        }
+    if choice.get("kind") == "optionSelection" and decision_id == LOOP_SHORTCUT_BREAKPOINTS:
+        # Keep every breakpoint: the Engine lists that subset first.
+        best = max(options, key=_breakpoint_count)
+        return dict(best if _breakpoint_count(best) > _breakpoint_count(options[0]) else options[0])
+    return None
 
 
 def _definition_id(instance_id: str) -> str:
@@ -143,6 +208,11 @@ def expand_policy_actions(
     sideboard_target_card_names: tuple[str, ...] = (),
     sideboard_cut_card_names: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
+    # Loop shortcuts follow a fixed rule rather than the model: a single legal
+    # choice keeps model shapes unchanged and avoids a 1,000-value expansion.
+    loop_answer = loop_shortcut_policy_action(decision)
+    if loop_answer is not None:
+        return [loop_answer]
     actions = [dict(action) for action in decision.get("options", [])]
     choice = decision.get("choice")
     if (

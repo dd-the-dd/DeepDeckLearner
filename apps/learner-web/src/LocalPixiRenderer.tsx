@@ -37,6 +37,16 @@ import {
   type TargetPlan,
 } from "./pixiInteraction";
 import { singleFlight } from "./actionSequence";
+import {
+  LOOP_BREAKPOINT_LABELS,
+  inLoopShortcutRange,
+  isLoopShortcutProposal,
+  loopBreakpointChoice,
+  loopNumberPrompt,
+  loopShortcutProposal,
+  loopShortcutRanges,
+  type LoopBreakpointKind,
+} from "./loopShortcut";
 
 type Projection = Record<string, any>;
 type PixiRuntime = {
@@ -362,8 +372,11 @@ export function visibleCardNameChoices(projection: Projection) {
 // eslint-disable-next-line react-refresh/only-export-components -- exported for playback regression coverage.
 export function stackEventPlaybackEntries(events: any[], afterSequence: number) {
   const entries: StackPlaybackEntry[] = [];
+  // Iterations replayed by a loop shortcut are not animated one by one.
+  const loopRanges = loopShortcutRanges(events ?? []);
   for (const event of events ?? []) {
     const sequence = Number(event?.sequence ?? 0);
+    if (loopRanges.length && inLoopShortcutRange(sequence, loopRanges)) continue;
     const kind = ({
       activatedAbilityPutOnStack: "activatedAbility",
       cardCycled: "activatedAbility",
@@ -516,6 +529,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const [sourceChoices, setSourceChoices] = useState<any[]>([]);
   const [selectedCardIds, setSelectedCardIds] = useState<string[]>([]);
   const [numberValue, setNumberValue] = useState(0);
+  const [loopBreakpoints, setLoopBreakpoints] = useState<LoopBreakpointKind[]>([]);
   const [cardNameQuery, setCardNameQuery] = useState("");
   const [actionQuery, setActionQuery] = useState("");
   const [searchedCardNames, setSearchedCardNames] = useState<string[]>([]);
@@ -548,7 +562,10 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     [cardCatalog, view, controlledPlayerId],
   );
   const directPresentations = useMemo(
-    () => pixi.gameSessionActionPresentations(projection.directActions ?? []),
+    // The loop shortcut has its own button, outside the generic action palette.
+    () => pixi.gameSessionActionPresentations(
+      (projection.directActions ?? []).filter((action: any) => !isLoopShortcutProposal(action)),
+    ),
     [projection.directActions],
   );
   const decisionPanels = useMemo(() => decisionPanelActions(
@@ -698,7 +715,15 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const initialSelectionKey = JSON.stringify(
     projection.resolutionCardChoice?.initialSelectedCardIds ?? [],
   );
-  const minimumNumber = Number(projection.numberChoice?.minimum ?? 0);
+  const loopNumber = loopNumberPrompt(projection.numberChoice);
+  // Loop counts default to the maximum (accept / ask for everything); others to the minimum.
+  const defaultNumber = loopNumber ? loopNumber.defaultValue : Number(projection.numberChoice?.minimum ?? 0);
+  const loopProposal = isReplay ? null : loopShortcutProposal(view.decision);
+  const breakpointChoice = useMemo(
+    () => isReplay ? null : loopBreakpointChoice(view.decision),
+    [isReplay, view.decision],
+  );
+  const breakpointKindsKey = breakpointChoice?.kinds.join(",") ?? "";
 
   const submit = useCallback((actionId: string, extra?: Record<string, unknown>) => {
     setTargetPlan(null);
@@ -822,11 +847,13 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     setSourceChoices([]);
     setHoveredCard(null);
     setSelectedCardIds(JSON.parse(initialSelectionKey) as string[]);
-    setNumberValue(minimumNumber);
+    setNumberValue(defaultNumber);
+    // Every breakpoint starts checked, like the Engine's default option.
+    setLoopBreakpoints(breakpointKindsKey ? breakpointKindsKey.split(",") as LoopBreakpointKind[] : []);
     setCardNameQuery("");
     setActionQuery("");
     setSearchedCardNames([]);
-  }, [initialSelectionKey, minimumNumber, view.decision?.id]);
+  }, [breakpointKindsKey, defaultNumber, initialSelectionKey, view.decision?.id]);
   useEffect(() => {
     if (!cardNameChoice || cardNameQuery.trim().length < 2) {
       setSearchedCardNames([]);
@@ -920,7 +947,9 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   }, [scene]);
 
   const visualDirectChoices = decisionPanels.visual;
-  const abstractActions = decisionPanels.abstract;
+  // The breakpoint choice shows four checkboxes instead of its 16 subset options.
+  const abstractActions = breakpointChoice ? [] : decisionPanels.abstract;
+  const breakpointActionId = breakpointChoice?.actionFor(loopBreakpoints) ?? null;
   const cardSelectionValid = Boolean(
     cardChoice &&
     selectedCardIds.length >= Number(cardChoice.minimum) &&
@@ -1041,6 +1070,34 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       <div>{filteredAbstractActions.map((action: any) => <button key={action.id} type="button" onClick={() => action.tableCardChoice ? beginAction(action) : submit(action.id)}>{abstractResolutionLabel(action, projection)}</button>)}</div>
       {searchableAbstractActions && filteredAbstractActions.length === 0 && <span>No matching choice.</span>}
     </div>}
+    {!activeTargetPlan && sourceChoices.length === 0 && loopProposal && <div className="pixi-action-palette pixi-loop-shortcut">
+      <strong>Boucle détectée</strong>
+      {loopProposal.body.length > 0 && <ol className="pixi-loop-body">
+        {loopProposal.body.map((label, index) => <li key={`${index}:${label}`}>{label}</li>)}
+      </ol>}
+      <div><button type="button" onClick={() => submit(loopProposal.actionId)}>Raccourcir la boucle</button></div>
+    </div>}
+    {breakpointChoice && <form
+      className="pixi-action-palette pixi-loop-breakpoints"
+      aria-label="Points d'arrêt de la boucle"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (breakpointActionId) submit(breakpointActionId);
+      }}
+    >
+      <strong>Arrêter la boucle si :</strong>
+      {breakpointChoice.kinds.map((kind) => <label key={kind}>
+        <input
+          type="checkbox"
+          checked={loopBreakpoints.includes(kind)}
+          onChange={(event) => setLoopBreakpoints((current) => event.target.checked
+            ? [...new Set([...current, kind])]
+            : current.filter((value) => value !== kind))}
+        />
+        <span>{LOOP_BREAKPOINT_LABELS[kind]}</span>
+      </label>)}
+      <div><button type="submit" disabled={!breakpointActionId}>Confirmer</button></div>
+    </form>}
     {waitingFor && <p className="pixi-decision-waiting" role="status">Waiting for {waitingFor}…</p>}
   </>;
   const dock = dockContent && hasDockContent(dockContent) ? dockContent : null;
@@ -1170,8 +1227,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       {tableChoiceCards.length === 0 && <button type="button" disabled={!cardSelectionValid} onClick={() => submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds })}>Confirm selection</button>}
     </div>}
     {projection.numberChoice && <div className="pixi-action-palette">
-      <strong>{projection.numberChoice.prompt}</strong>
-      <input type="number" min={projection.numberChoice.minimum} max={projection.numberChoice.maximum} value={numberValue} onChange={(event) => setNumberValue(Number(event.target.value))} />
+      <strong>{loopNumber?.label ?? projection.numberChoice.prompt}</strong>
+      <input type="number" aria-label={loopNumber?.label} min={projection.numberChoice.minimum} max={projection.numberChoice.maximum} value={numberValue} onChange={(event) => setNumberValue(Number(event.target.value))} />
       <button type="button" onClick={() => submit(projection.actions[0].id, { numberValue })}>Confirm</button>
     </div>}</>}
   </div>;
