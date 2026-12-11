@@ -251,6 +251,42 @@ async def test_blocks_lethal_damage_even_with_an_unfavorable_trade() -> None:
     assert (await ForgeReferenceAgent().make_decision(choice)).action_id == "block"
 
 
+def _block_choice(blocker, attacker, life: int):
+    return decision(
+        "blockers",
+        [
+            {
+                "id": "block",
+                "kind": "declareBlocker",
+                "attackerId": "attacker",
+                "blockerId": "blocker",
+            },
+            {"id": "finish", "kind": "finishBlockers"},
+        ],
+        game(battlefield=[blocker], opponent_battlefield=[attacker], life=life),
+    )
+
+
+@pytest.mark.asyncio
+async def test_does_not_chump_block_at_a_healthy_life_total() -> None:
+    blocker = card("blocker", "Blocker", "Creature", power=1, toughness=1)
+    attacker = card("attacker", "Attacker", "Creature", controller="p2", power=3, toughness=3)
+
+    choice = _block_choice(blocker, attacker, life=20)
+
+    assert (await ForgeReferenceAgent().make_decision(choice)).action_id == "finish"
+
+
+@pytest.mark.asyncio
+async def test_blocks_when_the_blocker_kills_and_survives() -> None:
+    blocker = card("blocker", "Blocker", "Creature", power=3, toughness=3)
+    attacker = card("attacker", "Attacker", "Creature", controller="p2", power=2, toughness=2)
+
+    choice = _block_choice(blocker, attacker, life=20)
+
+    assert (await ForgeReferenceAgent().make_decision(choice)).action_id == "block"
+
+
 @pytest.mark.asyncio
 async def test_discards_excess_land_before_a_spell() -> None:
     lands = [card(f"land-{index}", "Mountain", "Basic Land") for index in range(5)]
@@ -986,6 +1022,78 @@ async def test_ponder_shuffles_away_a_land_when_flooded_and_keeps_it_when_short(
 
     assert when_flooded.action_id == "shuffle"
     assert when_short.action_id == "keep"
+
+
+def _ponder_after(known_top_first: list[dict], battlefield: list[dict]) -> Decision:
+    """Ponder's shuffle choice with every card it put back known (top first)."""
+    unknown = card("unknown", "Hidden card", "")
+    library = [
+        unknown,
+        *({**c, "flags": {"knownToViewer": True}} for c in reversed(known_top_first)),
+    ]
+    choice = _ponder_shuffle(known_top_first[0], battlefield)
+    return Decision(
+        choice.request_id,
+        choice.player_id,
+        choice.raw,
+        _with_zones(game(battlefield=battlefield), library=library),
+    )
+
+
+@pytest.mark.asyncio
+async def test_ponder_weighs_every_card_it_put_back_against_random_draws() -> None:
+    def island(index: int) -> dict:
+        return card(f"island-{index}", "Island", "Basic Land — Island")
+
+    bolt = card(
+        "bolt",
+        "Lightning Bolt",
+        "Instant",
+        mana_cost="{R}",
+        rules=[{"kind": "dealDamage", "amount": 3}],
+    )
+    flooded = [island(10 + index) for index in range(5)]
+    agent = ForgeReferenceAgent()
+
+    # Short on lands, a Bolt then two lands is a fine set of draws.
+    short = await agent.make_decision(_ponder_after([bolt, island(1), island(2)], flooded[:1]))
+    # Flooded, three more lands are worse than three random cards.
+    lands = await agent.make_decision(_ponder_after([island(1), island(2), island(3)], flooded))
+
+    assert short.action_id == "keep"
+    assert lands.action_id == "shuffle"
+
+
+@pytest.mark.asyncio
+async def test_ponder_puts_the_best_draw_on_top() -> None:
+    # Five lands out: the threat beats a sixth land as the next draw.
+    lands = [card(f"land-{index}", "Island", "Basic Land — Island") for index in range(5)]
+    island = card("island", "Island", "Basic Land — Island")
+    bolt = card(
+        "bolt",
+        "Lightning Bolt",
+        "Instant",
+        mana_cost="{R}",
+        rules=[{"kind": "dealDamage", "amount": 3}],
+    )
+    order = Decision(
+        "resolution:stack:4:effect0:ponderOrder",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardOrder",
+                "decisionId": "effect0:ponderOrder",
+                "cardInstanceIds": ["island", "bolt"],
+            },
+            "options": [],
+        },
+        _with_zones(game(battlefield=lands), library=[bolt, island]),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(order)
+
+    assert result.card_instance_ids == ["bolt", "island"]
 
 
 def _scry(candidates: list[dict], battlefield: list[dict], decision_id: str) -> Decision:

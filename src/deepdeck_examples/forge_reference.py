@@ -11,7 +11,7 @@ from typing import Any
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
 from .engine_targets import EngineDecision, compatible_decision
-from .equity import DeckPlan, ZoneValuer
+from .equity import DRAW_DISCOUNT, DeckPlan, ZoneValuer
 from .rule_language import normalize_card_roles
 from .strategic_graph import (
     STRATEGY_GRAPH_IMPLEMENTATION,
@@ -466,6 +466,12 @@ class ForgeReferenceAgent(Agent):
             count = max(0, int(choice.get("minimum", 0)))
             exiled = sorted(cards, key=lambda item: (graveyard_keep_value(item[1]), item[0]))
             selected = [instance_id for instance_id, _ in exiled[:count]]
+        elif choice_kind == "cardOrder" and _all_on_top_of_our_library(decision, cards):
+            # Reordering the top of our library (Ponder): the first card
+            # chosen is drawn first, so order by the equity of drawing each.
+            valuer = zones = self._valuer(decision)
+            by_draw = sorted(cards, key=lambda item: (-zones.on_top(item[1]), item[0]))
+            selected = [instance_id for instance_id, _ in by_draw]
         elif choice_kind == "cardOrder":
             selected = [instance_id for instance_id, _ in reversed(ranked)]
         elif choice_kind == "cardSelection" and (
@@ -592,7 +598,9 @@ class ForgeReferenceAgent(Agent):
             return self._explain_option(
                 decision,
                 labels["shuffle the library" if shuffle else "keep the current order"],
-                "The known top card does not help." if shuffle else "Keep the known top card.",
+                "The known top cards draw worse than random ones."
+                if shuffle
+                else "Keep the known top cards: they beat random draws.",
             )
         if "perform the optional effects" in labels and "decline" in labels:
             return self._explain_option(
@@ -627,19 +635,28 @@ class ForgeReferenceAgent(Agent):
             decision, selected, "Name the creature type our deck plays most."
         )
 
-    @staticmethod
-    def _should_shuffle_library(decision: Decision) -> bool:
-        me = decision.game.me
-        library = me.zone("library")
-        if not library:
+    def _should_shuffle_library(self, decision: Decision) -> bool:
+        """Shuffle when the known top cards are worse draws than random ones.
+
+        Ponder leaves every card it put back known, top first. Each one is
+        compared in equity with a random draw, as scry does; the card drawn
+        first weighs the most, later draws are discounted, and a shuffle
+        replaces all of them.
+        """
+        known = []
+        for card in reversed(decision.game.me.zone("library")):
+            if card.raw.get("flags", {}).get("knownToViewer") is not True:
+                break
+            known.append(card)
+        if not known:
             return False
-        top = library[-1]
-        if top.raw.get("flags", {}).get("knownToViewer") is not True:
-            return False
-        lands = sum(card.is_type("Land") for card in (*me.zone("battlefield"), *me.hand))
-        if top.is_type("Land"):
-            return lands >= 5
-        return lands < 2 and len(me.hand) <= 4
+        zones = self._valuer(decision)
+        random_draw = DRAW_DISCOUNT * zones.mean_draw()
+        surplus = sum(
+            DRAW_DISCOUNT**depth * (zones.on_top(card) - random_draw)
+            for depth, card in enumerate(known)
+        )
+        return surplus < 0
 
     def _choose_casting_targets(
         self, decision: Decision, choice: dict[str, Any], cards: list[tuple[str, Card]]
@@ -786,6 +803,11 @@ LOSING_DESTINATIONS = (
     "surveilmove",
     "surveilgraveyard",
 )
+
+
+def _all_on_top_of_our_library(decision: Decision, cards: Sequence[tuple[str, Card]]) -> bool:
+    library = {card.id for card in decision.game.me.zone("library")}
+    return bool(cards) and all(instance_id in library for instance_id, _ in cards)
 
 
 def _option_label(action: Action) -> str:
