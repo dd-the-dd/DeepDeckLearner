@@ -41,15 +41,7 @@ from typing import Any, Protocol
 
 from deepdeck_agent import Action, Card, Decision, Game
 
-from .equity import (
-    NO_CLOCK,
-    REDUNDANCY,
-    REVEAL_UNTIL_NONLAND,
-    ZoneValuer,
-    _cards_drawn,
-    _text,
-    race_equity,
-)
+from .equity import NO_CLOCK, REDUNDANCY, ZoneValuer, _cards_drawn, _text, race_equity
 from .strategic_graph import available_colors, card_tags, mana_value, required_colors
 
 CAST_EQUITY_SCALE = 500.0
@@ -258,20 +250,10 @@ class CastScorer:
         slow = 0.0
         if "creature" in tags:
             advance = max(advance, self.creature_value(card, wait=wait))
-        reveal = REVEAL_UNTIL_NONLAND.search(text) is not None
-        if (reveal or tags & {"card_draw", "card_selection"}) and "creature" not in tags:
-            cards, lands = v.expected_cards(card)
-            if not reveal:
-                drawn = min(3, _cards_drawn(text) or (1 if "card_draw" in tags else 0))
-                lands = lands * drawn / cards if cards else 0.4 * drawn
-                cards = drawn
-            draw, conversion = v.cards_value(cards, lands)
-            if "card_selection" in tags:
-                draw += 0.5 * v.mean_draw()
-            if draw * decay > advance:
-                advance = draw * decay
-                if reveal or len(conversion) > 1:
-                    notes.append(f"{card.name}: " + "; ".join(conversion) + ".")
+        if tags & {"card_draw", "card_selection"} and "creature" not in tags:
+            drawn = min(3, _cards_drawn(text) or (1 if "card_draw" in tags else 0))
+            draw = (drawn + (0.5 if "card_selection" in tags else 0.0)) * v.mean_draw()
+            advance = max(advance, draw * decay)
         if "reanimate" in tags:
             ids = _target_ids(action)
             targets = [
