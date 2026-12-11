@@ -12,9 +12,10 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
 
 
 @lru_cache(maxsize=128)
-def _matches_header(
+def _header_metadata(
     path: Path, _mtime: int, _size: int, event: str, match: str, batch: str, replay: str
-) -> bool:
+) -> str | None:
+    """The owned replay's metadata as JSON text (immutable for the cache), else None."""
     # Our writer puts id/metadata before frames. Bound the read rather than
     # expanding a potentially huge recording on each history poll. Other file
     # layouts are left unresolved, never guessed from a matching filename.
@@ -24,7 +25,7 @@ def _matches_header(
         decoder = json.JSONDecoder()
         cursor = len(text) - len(text.lstrip())
         if text[cursor : cursor + 1] != "{":
-            return False
+            return None
         cursor += 1
         header = {}
         while cursor < len(text):
@@ -32,18 +33,18 @@ def _matches_header(
                 cursor += 1
             key, cursor = decoder.raw_decode(text, cursor)
             if not isinstance(key, str):
-                return False
+                return None
             while cursor < len(text) and text[cursor].isspace():
                 cursor += 1
             if text[cursor : cursor + 1] != ":":
-                return False
+                return None
             cursor += 1
             while cursor < len(text) and text[cursor].isspace():
                 cursor += 1
             value, cursor = decoder.raw_decode(text, cursor)
             header[key] = value
             if key == "metadata":
-                return (
+                owned = (
                     header.get("schemaVersion") == "deepdeck-replay/v1"
                     and header.get("id") == replay
                     and isinstance(value, dict)
@@ -51,14 +52,57 @@ def _matches_header(
                     and value.get("competitionMatchId") == match
                     and value.get("batchId") == batch
                 )
+                return json.dumps(value) if owned else None
     except (OSError, ValueError, UnicodeError, RuntimeError):
         pass
-    return False
+    return None
 
 
 def recover_attempt_recording(
     root: Path, event_id: str, match_id: str, job: dict[str, Any] | None
 ) -> str | None:
+    found = _owned_recording(root, event_id, match_id, job)
+    return found[0] if found else None
+
+
+def recover_completed_result(
+    root: Path, event_id: str, match_id: str, job: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The result of a match whose game ended before its worker was stopped.
+
+    The worker saves the replay of a finished game before it reports progress.
+    If it is stopped in between (for example when the player leaves the table
+    right after winning), the replay is the only record of the outcome. Only an
+    owned, naturally completed recording with a decided match counts.
+    """
+    found = _owned_recording(root, event_id, match_id, job)
+    if not found:
+        return None
+    replay, metadata = found
+    match_state = metadata.get("matchState")
+    winner = (metadata.get("outcome") or {}).get("winner")
+    if (
+        metadata.get("gameStatus") not in {"complete", "completed", "gameOver"}
+        or metadata.get("captureError")
+        or not isinstance(winner, str)
+        or not isinstance(match_state, dict)
+        or match_state.get("winnerPlayerId") != winner
+    ):
+        return None
+    result: dict[str, Any] = {
+        "winner": winner,
+        "replayId": replay,
+        "winsByPlayerId": match_state.get("winsByPlayerId"),
+        "decks": metadata.get("decks", []),
+        "deckNames": metadata.get("deckNames", []),
+        "seed": metadata.get("seed"),
+    }
+    return result
+
+
+def _owned_recording(
+    root: Path, event_id: str, match_id: str, job: dict[str, Any] | None
+) -> tuple[str, dict[str, Any]] | None:
     if not job or job.get("kind") not in {"playtest.batch", "playtest.table"}:
         return None
     raw = job.get("artifact_path")
@@ -101,10 +145,11 @@ def recover_attempt_recording(
                 if not path.is_relative_to(root / ".deepdeck") or not path.is_file():
                     continue
                 stat = path.stat()
-                if _matches_header(
+                metadata = _header_metadata(
                     path, stat.st_mtime_ns, stat.st_size, event_id, match_id, artifact.name, replay
-                ):
-                    return replay
+                )
+                if metadata is not None:
+                    return replay, json.loads(metadata)
     except (OSError, ValueError, UnicodeError, RuntimeError):
         pass
     return None

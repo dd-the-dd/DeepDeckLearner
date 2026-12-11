@@ -970,6 +970,14 @@ class CompetitionService:
                     playing.append(active)
                     continue
                 progress = (job or {}).get("details") or {}
+                if job and job["status"] in {"stopped", "failed"}:
+                    from .competition_recordings import recover_completed_result
+
+                    # A stop that raced the end of a finished game keeps its result.
+                    recovered = recover_completed_result(self.root, c["id"], current["id"], job)
+                    if recovered is not None:
+                        record_result(c, current["id"], recovered)
+                        continue
                 if not job or job["status"] != "completed" or progress.get("completed") != 1:
                     logs = (job or {}).get("logs") or [
                         "The local match stopped without a completed result."

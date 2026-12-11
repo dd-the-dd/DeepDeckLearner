@@ -45,6 +45,7 @@ export type EngineView = {
     }>;
     outcome?: { winner?: string | null; reason?: string } | null;
   };
+  matchState?: { phase?: string; winnerPlayerId?: string | null } | null;
   decision?: {
     id: string;
     kind?: string;
@@ -54,6 +55,20 @@ export type EngineView = {
     choice?: Record<string, unknown>;
   } | null;
 };
+
+const FINISHED_STATUSES = new Set(["complete", "completed", "gameOver", "turnLimitReached"]);
+
+/** Mirrors the controller's terminal check: the whole match, not one Legacy round, is over. */
+export function matchFinished(view: EngineView | null): boolean {
+  if (!view?.state) return false;
+  const match = view.matchState;
+  if (match?.winnerPlayerId) return true;
+  if (match) {
+    if (match.phase === "sideboarding") return false;
+    if (view.state.outcome?.winner) return match.phase === "complete";
+  }
+  return !view.decision && (Boolean(view.state.outcome) || FINISHED_STATUSES.has(String(view.state.status ?? "")));
+}
 
 const LocalPixiRenderer = lazy(() => import("./LocalPixiRenderer"));
 
@@ -149,7 +164,8 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
   engineUrl: string;
   sessionId: string;
   matchup: string;
-  onClose: () => void | Promise<void>;
+  /** `finished` is true once the match ended: leaving must then not stop its job. */
+  onClose: (finished: boolean) => void | Promise<void>;
 }) {
   const [view, setView] = useState<EngineView | null>(null);
   const [error, setError] = useState("");
@@ -185,14 +201,14 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     try {
       // The controller signals the recorder before closing its owned session.
       // Deleting Engine first races replay finalization and mislabels the trace.
-      await onClose();
+      await onClose(matchFinished(currentView));
     } catch (reason) {
       setCloseError(reason instanceof Error ? reason.message : 'The table could not be closed. Please retry.');
     } finally {
       closeRequested.current = false;
       setClosing(false);
     }
-  }, [onClose]);
+  }, [onClose, currentView]);
 
   const submit = useCallback(async (
     actionId: string,

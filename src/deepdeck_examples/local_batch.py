@@ -1062,7 +1062,12 @@ async def run(arguments: argparse.Namespace) -> None:
             "completed": len(completed),
             "total": int(spec["games"]),
             "games": completed,
-            "status": "stopped" if stop_path.is_file() else "completed",
+            # A stop that arrives after the last game ended does not undo it.
+            "status": "completed"
+            if len(completed) == int(spec["games"])
+            else "stopped"
+            if stop_path.is_file()
+            else "completed",
             "interruptedGame": interrupted_game,
             "finishedAt": datetime.now(timezone.utc).isoformat(),
         }
