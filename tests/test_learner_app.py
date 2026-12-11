@@ -157,7 +157,7 @@ def test_scryfall_image_proxy_returns_cacheable_image(
     monkeypatch.setattr(
         learner_app,
         "scryfall_image",
-        lambda image_path: (f"image:{image_path}".encode(), "image/jpeg"),
+        lambda image_path, root=None: (f"image:{image_path}".encode(), "image/jpeg"),
     )
 
     response = TestClient(create_app(tmp_path)).get(
@@ -168,6 +168,11 @@ def test_scryfall_image_proxy_returns_cacheable_image(
     assert response.headers["content-type"].startswith("image/jpeg")
     assert response.headers["cache-control"] == "public, max-age=604800, immutable"
     assert response.content == b"image:border_crop/front/a/b/card.jpg"
+    revalidated = TestClient(create_app(tmp_path)).get(
+        "/api/scryfall-images/border_crop/front/a/b/card.jpg",
+        headers={"If-None-Match": response.headers["etag"]},
+    )
+    assert revalidated.status_code == 304
 
 
 def test_public_deck_catalog_works_without_an_agent_key_but_league_stays_authenticated(

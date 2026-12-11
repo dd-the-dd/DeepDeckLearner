@@ -26,7 +26,7 @@ from deepdeck_agent import (
 )
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
-from deepdeck_learner import deck_legality
+from deepdeck_learner import card_images, deck_legality
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.local_seats import local_player_ids
@@ -663,6 +663,9 @@ async def _one_game(
     # Also repairs tables frozen before decks were checked, so a paused
     # competition can resume. The saved deck is left as it is.
     decks = _legal_decks(root, _selected_decks(spec, randomizer), spec["format"])
+    # Warm card art (main + sideboard) off the event loop; never blocks or fails a table.
+    if any(seat.get("kind") == "human" for seat in spec["seats"]):
+        card_images.prefetch_in_background(root, decks)
     metrics = ProfileCollector(tracking_targets(root, spec["seats"], decks))
     round_log = RoundLog()
     if recorder:

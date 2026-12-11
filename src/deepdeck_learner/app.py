@@ -35,6 +35,7 @@ from .agent_studio import (
 from .agent_studio import (
     update_agent as update_programmatic_agent,
 )
+from .card_images import etag
 from .catalogs import (
     CatalogAuthenticationError,
     CatalogError,
@@ -1283,16 +1284,15 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=500, detail=str(error)) from error
 
     @app.get("/api/scryfall-images/{image_path:path}", include_in_schema=False)
-    def card_image(image_path: str) -> Response:
+    def card_image(image_path: str, request: Request) -> Response:
         try:
-            content, content_type = scryfall_image(image_path)
+            content, content_type = scryfall_image(image_path, resolved_root)
         except CatalogError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
-        return Response(
-            content=content,
-            media_type=content_type,
-            headers={"Cache-Control": "public, max-age=604800, immutable"},
-        )
+        headers = {"Cache-Control": "public, max-age=604800, immutable", "ETag": etag(content)}
+        if request.headers.get("if-none-match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+        return Response(content=content, media_type=content_type, headers=headers)
 
     @app.get("/api/v1/catalog/cards/autocomplete")
     def card_name_autocomplete(query: str = "") -> dict[str, list[str]]:
