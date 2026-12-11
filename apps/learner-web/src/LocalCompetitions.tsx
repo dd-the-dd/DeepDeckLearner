@@ -6,7 +6,7 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import DeckPicker from './DeckPicker';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
-import { controlLocalCompetition, createLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus,
+import { controlLocalCompetition, createLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, watchRoute,
   type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
@@ -205,9 +205,12 @@ export function RoundRobinMatrix({competition, onReplays}: {competition: LocalCo
   </section>;
 }
 
-export default function CompetitionHistory({initialId, onCreate, onWatch, onReplays}: {initialId?: string; onCreate: () => void; onWatch: (job: Job) => void; onReplays: (id?: string) => void}) {
+export default function CompetitionHistory({initialId, onCreate, onWatch, onReplays, onSelect}: {initialId?: string; onCreate: () => void; onWatch: (job: Job) => void; onReplays: (id?: string) => void; onSelect?: (id: string) => void}) {
   const [items, setItems] = useState<LocalCompetition[]>([]);
   const [selectedId, setSelectedId] = useState(initialId ?? '');
+  // The URL (initialId) can change under us: back/forward between competitions.
+  useEffect(() => { setSelectedId(current => { if (current === (initialId ?? '')) return current; setSelected(null); return initialId ?? ''; }); }, [initialId]);
+  function choose(id: string) { setSelected(null); setSelectedId(id); onSelect?.(id); }
   const [selected, setSelected] = useState<LocalCompetition | null>(null);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -220,19 +223,21 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
   const mounted = useRef(false);
   useEffect(() => {mounted.current = true; return () => {mounted.current = false;};}, []);
   useEffect(() => {
-    let active = true; let timer: ReturnType<typeof setTimeout>;
+    let active = true;
     setLoading(true);
     setLoadError('');
     setActionError('');
-    async function poll() {
-      const epoch = requestEpoch.current;
-      try {
-        const [history, detail] = await Promise.all([loadLocalCompetitions(), selectedId ? loadLocalCompetition(selectedId) : Promise.resolve(null)]);
-        if (active && epoch === requestEpoch.current && !controlPending.current) { setItems(history); setSelected(detail); setLoadError(''); }
-      } catch (reason) { if (active && epoch === requestEpoch.current) setLoadError(reason instanceof Error ? reason.message : 'Could not load competitions.'); }
-      finally { if (active) {setLoading(false); timer = setTimeout(() => void poll(), 2000);} }
-    }
-    void poll(); return () => {active = false; viewEpoch.current += 1; clearTimeout(timer);};
+    const stale = new Error('stale');
+    const fail = (reason: Error) => { if (active && reason !== stale) { setLoadError(reason.message || 'Could not load competitions.'); setLoading(false); } };
+    const fresh = () => active && !controlPending.current;
+    // A read started before a pause/resume must not overwrite its confirmed answer.
+    const current = <T,>(load: () => Promise<T>) => async () => { const epoch = requestEpoch.current; const value = await load(); if (epoch !== requestEpoch.current) throw stale; return value; };
+    // Progress is pushed over the page's live socket (short polls if it is down).
+    const stopList = watchRoute('/api/v1/local-competitions', 2000, current(loadLocalCompetitions), raw => (raw as {items: LocalCompetition[]}).items,
+      history => { if (fresh()) { setItems(history); setLoadError(''); } if (active) setLoading(false); }, fail);
+    const stopDetail = selectedId ? watchRoute(`/api/v1/local-competitions/${encodeURIComponent(selectedId)}`, 2000, current(() => loadLocalCompetition(selectedId)), raw => raw as LocalCompetition,
+      detail => { if (fresh()) setSelected(detail); }, fail) : (setSelected(null), () => {});
+    return () => {active = false; viewEpoch.current += 1; stopList(); stopDetail();};
   }, [selectedId, retry]);
   async function control(action: 'pause' | 'resume') {
     if (!selected || controlPending.current) return;
@@ -273,9 +278,9 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         const matchesPlayed = c.matches.reduce((count, match) => count + (
           match.seriesGames?.length ?? (match.status === 'done' ? 1 : 0)
         ), 0);
-        return <button type="button" className="competition-history-card" key={c.id} onClick={() => {setSelected(null); setSelectedId(c.id);}}><small>{label(c.type)} · {new Date(c.createdAt).toLocaleDateString()}</small><h3>{c.name}</h3><span className={`competition-status ${c.status}`}>{c.status}</span><p>{c.entrants.length} entrants · {encounters} encounter{encounters === 1 ? '' : 's'} completed · {matchesPlayed} match{matchesPlayed === 1 ? '' : 'es'} played</p><strong>{winner ? `Winner · ${winner.name}` : c.error ? 'Needs attention' : 'Open competition →'}</strong></button>;
+        return <button type="button" className="competition-history-card" key={c.id} onClick={() => choose(c.id)}><small>{label(c.type)} · {new Date(c.createdAt).toLocaleDateString()}</small><h3>{c.name}</h3><span className={`competition-status ${c.status}`}>{c.status}</span><p>{c.entrants.length} entrants · {encounters} encounter{encounters === 1 ? '' : 's'} completed · {matchesPlayed} match{matchesPlayed === 1 ? '' : 'es'} played</p><strong>{winner ? `Winner · ${winner.name}` : c.error ? 'Needs attention' : 'Open competition →'}</strong></button>;
       })}</div></> : <>
-      <button type="button" onClick={() => {setSelectedId(''); setSelected(null);}}>← All competitions</button>
+      <button type="button" onClick={() => choose('')}>← All competitions</button>
       {!selected && <p role="status">{loadError ? 'Competition details are unavailable. You can retry or return to your history.' : 'Loading competition…'}</p>}
       {selected && <><section className="setup-card competition-summary"><div><span className="section-kicker">{label(selected.type)} · {selected.format === 'commander' ? 'Commander · four-player games' : 'Legacy · best-of-three games'}</span><h2>{selected.name}</h2><span className={`competition-status ${selected.status}`}>{selected.status}</span><p>{selected.entrants.length} entrants · {completed} encounters completed · seed {selected.playSettings.firstSeed}</p>{(selected.parameters.playoffWins ?? 1) > 1 && <p>Playoff series: first to {selected.parameters.playoffWins} match wins. Each match is recorded separately.</p>}{selected.parameters.reseed && <p>Playoff seeds are preserved; surviving entrants are reseeded each round.</p>}{selected.parameters.officialTiebreakers && <p>Official Magic tiebreakers (33% floor).</p>}{selected.champion && <h3 className="competition-champion">Winner · {people.get(selected.champion)?.name}</h3>}</div><div className="competition-actions">
         {selected.activeJobId && <button type="button" className="primary-action" onClick={() => void watch(selected.activeJobId!)}>{selected.matches.find(m => m.status === 'playing')?.players.some(p => p && people.get(p)?.kind === 'human') ? 'Play current match' : 'Watch current match'}</button>}

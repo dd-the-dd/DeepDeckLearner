@@ -1043,4 +1043,4 @@ def test_frontend_entrypoint_is_never_cached_across_asset_rebuilds(tmp_path: Pat
     response = TestClient(create_app(tmp_path)).get("/")
 
     assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store, max-age=0"
+    assert response.headers["cache-control"] == "no-cache"  # always revalidated: a rebuild is seen at once

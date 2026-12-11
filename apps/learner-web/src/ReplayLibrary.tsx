@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { lazyWithReload } from './stale-build';
 
 import AsyncActionButton from './AsyncActionButton';
 import { DeckArtwork, ManaColors } from './DeckVisuals';
@@ -13,7 +14,7 @@ import {
   type Job, type ActiveGame,
 } from './api';
 
-const LocalPixiReplay = lazy(() => import('./LocalPixiReplay'));
+const LocalPixiReplay = lazyWithReload(() => import('./LocalPixiReplay'));
 type ReplayItem = SavedReplaySummary & { modelId: string; modelName: string };
 const keyOf = (item: ReplayItem) => `${item.modelId}:${item.id}`;
 const sharedReplay = (item: ReplayItem) => item.source === 'league' || item.id.startsWith('batch-');
@@ -22,7 +23,7 @@ const dateLabel = (value: number | null) => value ? new Intl.DateTimeFormat(unde
 const bytesLabel = (value: number) => `${(value / 1024 ** 3).toFixed(2)} GB`;
 const complete = (item: ReplayItem) => ['complete', 'completed', 'gameOver'].includes(item.gameStatus ?? '');
 
-export default function ReplayHub({ agents, localDecks = [], settings, jobs = [], activeGames = [], onWatch, initialReplayId = '',agentLibraryReady=true,onRefreshAgents,onSettingsSaved }: { agents: ProgrammaticAgent[]; localDecks?: DeckSummary[]; settings: ExperienceSettings | null; jobs?: Job[]; activeGames?: ActiveGame[]; onWatch?: (job: Job) => void; initialReplayId?: string;openSettings?:()=>void;agentLibraryReady?:boolean;onRefreshAgents?:()=>Promise<void>;onSettingsSaved?:(value:ExperienceSettings)=>void }) {
+export default function ReplayHub({ agents, localDecks = [], settings, jobs = [], activeGames = [], onWatch, initialReplayId = '',agentLibraryReady=true,onRefreshAgents,onSettingsSaved,onReplayChange }: { agents: ProgrammaticAgent[]; localDecks?: DeckSummary[]; settings: ExperienceSettings | null; jobs?: Job[]; activeGames?: ActiveGame[]; onWatch?: (job: Job) => void; initialReplayId?: string;openSettings?:()=>void;agentLibraryReady?:boolean;onRefreshAgents?:()=>Promise<void>;onSettingsSaved?:(value:ExperienceSettings)=>void;onReplayChange?:(id:string)=>void }) {
   const [items, setItems] = useState<ReplayItem[]>([]);
   // Selection is explicit: new recordings must not replace an open match.
   const [selected, setSelected] = useState<ReplayItem | null>(null);
@@ -40,6 +41,10 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
   const [refreshKey, setRefreshKey] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
   const openedInitial = useRef('');
+  const reportedReplay = useRef('');
+  useEffect(() => { const id = selected?.id ?? ''; if (id === reportedReplay.current) return; reportedReplay.current = id; onReplayChange?.(id); }, [selected?.id, onReplayChange]);
+  // Back from /replays/:id closes the theater; a new id may open another recording.
+  useEffect(() => { if (!initialReplayId) { openedInitial.current = ''; setSelected(null); } }, [initialReplayId]);
   const libraries=useRef(new Map<string,ReplayItem[]>());
   const libraryEpoch=useRef(0);
   const agentsKey = JSON.stringify(agents.map(({ id, name }) => ({ id, name })));

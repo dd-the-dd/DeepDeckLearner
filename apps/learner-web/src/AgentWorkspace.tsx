@@ -52,10 +52,12 @@ function DeckPool({ ids, decks, disabled, onRemove, allowEmpty = false }: { ids:
   })}</ul>;
 }
 
-export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = '', openAssistant, openLeague, onDirtyChange, initialDeck, onInitialDeckUsed }: {
+export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = '', openAssistant, openLeague, onDirtyChange, initialDeck, onInitialDeckUsed, agentId, onAgentChange }: {
   refresh: () => void | Promise<void>; openPlaytest: (agent?: ProgrammaticAgent) => void; revisionKey?: string;
   openAssistant: () => void; openLeague: (agent: ProgrammaticAgent) => void; onDirtyChange: (dirty: boolean) => void;
   initialDeck?: AgentCreationDeck | null; onInitialDeckUsed?: () => void;
+  /** Agent named by the URL (/agents/:id) and the callback for explicit choices. */
+  agentId?: string; onAgentChange?: (id: string) => void;
 }) {
   const [agents, setAgents] = useState<ProgrammaticAgent[]>([]);
   const [localDecks, setLocalDecks] = useState<DeckSummary[]>([]);
@@ -115,6 +117,8 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
     if (base?.id !== selected.id || (base.revision !== selected.revision && !editorDirty)) adopt(selected);
   }, [selected, base, editorDirty, adopt]);
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
+  // Back/forward or a bookmark naming an agent selects it (never over an unsaved draft).
+  useEffect(() => { if (agentId && agentId !== selectedId && !dirtyRef.current && agents.some((agent) => agent.id === agentId)) { setSelectedId(agentId); setCreatingNew(false); } }, [agentId, agents, selectedId]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
@@ -125,6 +129,7 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
   function chooseAgent(agent: ProgrammaticAgent) {
     if ((agent.id !== selectedId || creatingNew) && dirty && !window.confirm('Discard the unsaved draft and open this agent?')) return;
     setSelectedId(agent.id); window.localStorage.setItem('deepdeck.activeAgentId', agent.id); adopt(agent); setCreatingNew(false); setMessage('');
+    onAgentChange?.(agent.id);
   }
   function showNew() {
     if (dirty && !window.confirm('Discard the unsaved draft and create a new agent?')) return;
@@ -140,6 +145,7 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
   async function accepted(agent: ProgrammaticAgent, note: string) {
     setAgents((current) => [agent, ...current.filter((item) => item.id !== agent.id)]);
     setSelectedId(agent.id); window.localStorage.setItem('deepdeck.activeAgentId', agent.id); adopt(agent); setMessage(note);
+    onAgentChange?.(agent.id);
     try { await refresh(); } catch { setMessage(`${note} The library refresh will retry shortly.`); }
   }
   async function create(event: FormEvent) {

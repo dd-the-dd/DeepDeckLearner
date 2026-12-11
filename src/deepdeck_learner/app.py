@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -95,6 +96,7 @@ from .league_account import (
 from .league_capacity import league_capacity
 from .league_connection import connection_status, platform_url
 from .league_mcp import league_research
+from .live_socket import register_live_socket
 from .llm_gateway import chat as agent_chat
 from .llm_gateway import llm_settings, provider_models, save_llm_settings
 from .local_diagnostics import DiagnosticStore, LocalDiagnosticsMiddleware
@@ -704,48 +706,60 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (JobValidationError, OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    async def run_assistant(
+        payload: dict[str, Any], emit: Callable[[dict[str, Any]], None]
+    ) -> None:
+        """Run one assistant turn, reporting every event and a final done/error."""
+        sent_chars = 0
+
+        def bounded(event: dict[str, Any]) -> None:
+            nonlocal sent_chars
+            if event.get("type") == "delta":
+                sent_chars += len(str(event.get("text", "")))
+                if sent_chars > 100_000:
+                    raise ValueError("The streamed reply exceeded the local display limit.")
+            emit(event)
+
+        try:
+            result = await agent_chat(
+                resolved_root, payload, manager.create, assert_agent_editable, on_event=bounded
+            )
+            emit({"type": "done", "result": result})
+        except (httpx.HTTPError, JobValidationError, OSError, ValueError):
+            # Never leak provider credentials or exception URLs into a stream.
+            emit(
+                {
+                    "type": "error",
+                    "message": "The assistant stream was interrupted. Inspect any completed actions before sending again. No action was retried automatically.",
+                }
+            )
+        except Exception:
+            emit(
+                {
+                    "type": "error",
+                    "message": "The assistant could not finish. Review completed actions before retrying. No action was repeated automatically.",
+                }
+            )
+
+    # The page's live updates (assistant turns, job and competition progress)
+    # share one WebSocket so they never hold the browser's HTTP connections.
+    register_live_socket(app, token=session_token, assistant=run_assistant)
+
     @app.post("/api/v1/agent-studio/chat/stream")
     async def programmatic_agent_chat_stream(
         payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
     ) -> StreamingResponse:
+        """SSE variant for non-browser clients; the web app uses the live socket."""
         authorize(x_deepdeck_token)
 
         async def output() -> AsyncIterator[str]:
             queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
             loop = asyncio.get_running_loop()
-            sent_chars = 0
 
             def emit(event: dict[str, Any]) -> None:
-                nonlocal sent_chars
-                if event.get("type") == "delta":
-                    sent_chars += len(str(event.get("text", "")))
-                    if sent_chars > 100_000:
-                        raise ValueError("The streamed reply exceeded the local display limit.")
                 loop.call_soon_threadsafe(queue.put_nowait, event)
 
-            async def run() -> None:
-                try:
-                    result = await agent_chat(
-                        resolved_root, payload, manager.create, assert_agent_editable, on_event=emit
-                    )
-                    emit({"type": "done", "result": result})
-                except (httpx.HTTPError, JobValidationError, OSError, ValueError):
-                    # Never leak provider credentials or exception URLs into a stream.
-                    emit(
-                        {
-                            "type": "error",
-                            "message": "The assistant stream was interrupted. Inspect any completed actions before sending again. No action was retried automatically.",
-                        }
-                    )
-                except Exception:
-                    emit(
-                        {
-                            "type": "error",
-                            "message": "The assistant could not finish. Review completed actions before retrying. No action was repeated automatically.",
-                        }
-                    )
-
-            task = asyncio.create_task(run())
+            task = asyncio.create_task(run_assistant(payload, emit))
             try:
                 yield 'data: {"type":"status","message":"Connecting to your assistant…"}\n\n'
                 while True:
@@ -1394,20 +1408,25 @@ def create_app(root: Path | None = None) -> FastAPI:
     frontend = source_frontend if source_frontend.is_dir() else packaged_frontend
     assets = frontend / "assets"
     if assets.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        app.mount("/assets", _BuildAssets(directory=assets), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def frontend_route(path: str) -> FileResponse:
+        # SPA fallback: every page URL (/decks/x, /competitions/c/matches/j, ...)
+        # loads the app, which reads its screen from the URL. Unknown API or
+        # asset paths stay real 404s instead of silently returning HTML.
+        head = path.split("/", 1)[0]
+        if head in {"api", "assets"}:
+            raise HTTPException(status_code=404, detail="Not found.")
         index = frontend / "index.html"
         if not index.is_file():
             raise HTTPException(
                 status_code=503,
                 detail="Frontend is not built. Run npm run build in apps/learner-web.",
             )
-        return FileResponse(
-            index,
-            headers={"Cache-Control": "no-store, max-age=0"},
-        )
+        # Revalidate on every load so a rebuilt frontend is picked up at once;
+        # the hashed chunks it references stay cacheable (see _BuildAssets).
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     app.add_middleware(
         LocalDiagnosticsMiddleware,
@@ -1415,6 +1434,25 @@ def create_app(root: Path | None = None) -> FastAPI:
         routes=frozenset(route.path for route in app.routes if hasattr(route, "path")),
     )
     return app
+
+
+# Vite names built chunks `name-<8 char content hash>.ext`. Files copied from
+# public/assets keep their plain names and must stay revalidated.
+_HASHED_ASSET = re.compile(r"-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf|eot|svg|png|jpe?g|webp|gif)$")
+
+
+class _BuildAssets(StaticFiles):
+    """Serve /assets with long caching for content-hashed build files only."""
+
+    def file_response(
+        self, full_path: Any, stat_result: Any, scope: Any, status_code: int = 200
+    ) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        if _HASHED_ASSET.search(str(full_path)):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 _default_app_lock = threading.Lock()

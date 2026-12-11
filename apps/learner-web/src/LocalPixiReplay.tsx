@@ -1,7 +1,7 @@
+import { lazyWithReload } from "./stale-build";
 import {
   Component,
   Suspense,
-  lazy,
   useEffect,
   useMemo,
   useState,
@@ -13,7 +13,7 @@ import { decisionKindLabel, stepLabel } from "./engineLabels";
 import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation, SavedReplay } from "./api";
 
-const LocalPixiRenderer = lazy(() => import("./LocalPixiRenderer"));
+const LocalPixiRenderer = lazyWithReload(() => import("./LocalPixiRenderer"));
 
 class ReplayPixiBoundary extends Component<
   { children: ReactNode },

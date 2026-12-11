@@ -79,7 +79,7 @@ test.each(['deck', 'agent'] as const)('Enter sends the %s chat, while Shift+Ente
   expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
   await screen.findByText('Saved.');
   expect(api.chatWithAgentStudio).toHaveBeenCalledExactlyOnceWith(
-    [{ role: 'user', content: `${context === 'deck' ? '[Deck workshop] ' : ''}First line\nSecond line` }], context, '', '', expect.any(Function),
+    [{ role: 'user', content: `${context === 'deck' ? '[Deck workshop] ' : ''}First line\nSecond line` }], context, '', '', expect.any(Function), expect.any(AbortSignal),
   );
   expect(input).toHaveValue('');
 });
@@ -246,7 +246,7 @@ test('chat displays actual tools and refreshes relationship edits in the active 
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   expect(await screen.findByText('Relationship score saved locally')).toBeVisible();
   await waitFor(() => expect(changed).toHaveBeenCalledOnce());
-  expect(api.chatWithAgentStudio).toHaveBeenCalledWith(expect.any(Array), 'deck', deck.id, '', expect.any(Function));
+  expect(api.chatWithAgentStudio).toHaveBeenCalledWith(expect.any(Array), 'deck', deck.id, '', expect.any(Function), expect.any(AbortSignal));
 });
 
 test.each(['import_decklist','import_league_deck','create_deck','update_deck_cards'])('global agent-focused chat refreshes a real %s deck and preserves its conversation', async tool => {
@@ -272,7 +272,7 @@ test.each(['import_decklist','import_league_deck','create_deck','update_deck_car
   expect(screen.getByText('Your editable local deck is saved.')).toBeVisible();
   fireEvent.change(screen.getByPlaceholderText('Describe a strategy change…'),{target:{value:'Rename this deck.'}});
   fireEvent.click(screen.getByRole('button',{name:'Send'}));
-  await waitFor(()=>expect(api.chatWithAgentStudio).toHaveBeenLastCalledWith(expect.any(Array),'agent',deck.id,'',expect.any(Function)));
+  await waitFor(()=>expect(api.chatWithAgentStudio).toHaveBeenLastCalledWith(expect.any(Array),'agent',deck.id,'',expect.any(Function), expect.any(AbortSignal)));
 });
 
 test('a failed import never selects a deck or offers to open an invented copy',async()=>{

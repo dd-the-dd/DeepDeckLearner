@@ -1,7 +1,9 @@
+import { lazyWithReload } from "./stale-build";
+import { startPoll } from "./request-guard";
+import { routeMainPage, useRoute, type Route } from "./router";
 import {
   FormEvent,
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useRef,
@@ -49,7 +51,9 @@ import {
   loadDownloadedDecks,
   loadDeckWorkspace,
   loadExperienceSettings,
+  loadJob,
   loadJobs,
+  watchRoute,
   loadLeagueAccount,
   loadLeagueConnection,
   loadLeagueCapacity,
@@ -77,7 +81,7 @@ import {
   type ProgrammaticAgent,
 } from "./api";
 
-const LocalPixiTable = lazy(() => import("./LocalPixiTable"));
+const LocalPixiTable = lazyWithReload(() => import("./LocalPixiTable"));
 const DECK_SAVE_TOOLS = new Set(['create_deck', 'import_decklist', 'import_league_deck', 'update_deck_cards', 'add_card', 'edit_card', 'move_card', 'set_card_relationship', 'update_deck_plan']);
 
 type Page = "play" | "decks" | "agents" | "league" | "replays" | "insights" | "competitions";
@@ -375,6 +379,9 @@ export function AssistantDrawer({
   const isOpen = useRef(open);
   isOpen.current = open;
   const inFlight = useRef(false);
+  // Close a running stream if this drawer unmounts: it must not keep a connection.
+  const streamAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => streamAbort.current?.abort(), []);
   useEffect(() => {
     if (!open) return;
     const target = `${context}:${window.localStorage.getItem(context === "deck" ? "deepdeck.activeDeckId" : "deepdeck.activeAgentId") ?? ""}`;
@@ -432,6 +439,7 @@ export function AssistantDrawer({
     const requestTarget = previousTarget.current;
     let partialText='';const partialEvents:AssistantToolEvent[]=[];
     setStreamStatus('Connecting to your assistant…');setStreaming(true);followStream.current=true;
+    const abort = new AbortController(); streamAbort.current = abort;
     try {
       const result = await chatWithAgentStudio(
         conversation,
@@ -448,6 +456,7 @@ export function AssistantDrawer({
           }
           if(event.type==='delta' || event.type==='tool') setMessages([...conversation,{role:'assistant',content:partialText,toolEvents:[...partialEvents]}]);
         },
+        abort.signal,
       );
       const sameTarget = previousTarget.current === requestTarget;
       let responseTarget = requestTarget;
@@ -625,8 +634,39 @@ function SettingsDrawer({
   </div>;
 }
 
+const TABLE_KINDS = ['playtest.agent', 'playtest.table'];
+
 export default function PlayerApp() {
-  const [page, setPage] = useState<Page>("play");
+  // The URL is the source of truth for the screen shown (see router.ts).
+  const dirtyDrafts = useRef({ deck: false, agent: false });
+  const confirmLeavingDrafts = useCallback(() => {
+    if (dirtyDrafts.current.deck && !window.confirm("Discard the unsaved deck draft before leaving?")) return false;
+    if (dirtyDrafts.current.agent && !window.confirm("Discard the unsaved agent draft before leaving?")) return false;
+    return true;
+  }, []);
+  // Back/forward ask the same unsaved-draft question as the navigation buttons.
+  const onPop = useCallback((next: Route, previous: Route) => {
+    const from = routeMainPage(previous);
+    return !(from && routeMainPage(next) !== from && !confirmLeavingDrafts());
+  }, [confirmLeavingDrafts]);
+  const [route, go] = useRoute(onPop);
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const lastMainRoute = useRef<Route>({ page: 'play' });
+  const mainPage = routeMainPage(route);
+  if (mainPage) lastMainRoute.current = route.page === 'table' ? { page: 'competitions', competitionId: route.competitionId } : route;
+  const page: Page = routeMainPage(lastMainRoute.current) ?? "play";
+  const settingsOpen = route.page === 'settings';
+  const settingsPushed = useRef(false);
+  const openSettings = useCallback(() => { if (routeRef.current.page !== 'settings') { settingsPushed.current = true; go({ page: 'settings' }); } }, [go]);
+  const closeSettings = useCallback(() => {
+    if (routeRef.current.page !== 'settings') return;
+    if (settingsPushed.current) { settingsPushed.current = false; window.history.back(); }
+    else go(lastMainRoute.current, { replace: true });
+  }, [go]);
+  /** Leave an overlay URL (table, live viewer) for the screen underneath, without a new history entry. */
+  const returnToLab = useCallback(() => { if (['table', 'live'].includes(routeRef.current.page)) go(lastMainRoute.current, { replace: true }); }, [go]);
+  const [routeNotice, setRouteNotice] = useState('');
   const playDraft = useRef<PlayHubDraft | null>(null);
   const rememberPlayDraft = useCallback((draft: PlayHubDraft) => {playDraft.current = draft;}, []);
   const [status, setStatus] = useState<CapabilityStatus | null>(null);
@@ -642,8 +682,6 @@ export default function PlayerApp() {
   const [games, setGames] = useState<ActiveGame[]>([]);
   const [batchPreset, setBatchPreset] = useState(0);
   const [competitionPreset, setCompetitionPreset] = useState(false);
-  const [preferredCompetitionId, setPreferredCompetitionId] = useState('');
-  const [preferredReplayId, setPreferredReplayId] = useState('');
   const [preferredAgentId, setPreferredAgentId] = useState("");
   const [preferredLeagueAgentId, setPreferredLeagueAgentId] = useState("");
   const [agentCreationDeck,setAgentCreationDeck] = useState<AgentCreationDeck | null>(null);
@@ -655,12 +693,11 @@ export default function PlayerApp() {
   const [assistant, setAssistant] = useState<"deck" | "agent">("agent");
   const [assistantOpen, setAssistantOpen] = useState(false);
   function openAssistant(context: "deck" | "agent") { setAssistant(context); setAssistantOpen(true); }
-  const [settingsOpen, setSettingsOpen] = useState(false);
   useEffect(() => {
-    const openLeagueSettings = () => setSettingsOpen(true);
+    const openLeagueSettings = () => openSettings();
     window.addEventListener('deepdeck:open-league-settings', openLeagueSettings);
     return () => window.removeEventListener('deepdeck:open-league-settings', openLeagueSettings);
-  }, []);
+  }, [openSettings]);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
   const [watchJob, setWatchJob] = useState<Job | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -702,50 +739,104 @@ export default function PlayerApp() {
     setLoadError(failed ? failed.reason instanceof Error ? failed.reason.message : "Local controller unavailable." : "");
   }, [refreshJobs,refreshExperience,refreshAgents]);
 
-  useEffect(() => { void refresh(); const timer = window.setInterval(() => void refresh(), 10_000); return () => window.clearInterval(timer); }, [refresh]);
+  // One refresh at a time, paused while the tab is hidden: overlapping refreshes
+  // piled up on slow League checks and exhausted the browser's connections.
+  useEffect(() => startPoll(refresh, 10_000), [refresh]);
+  // Job progress is pushed over the page's live socket (short polls if it is down).
+  useEffect(() => watchRoute('/api/v1/jobs?view=player', 2_000, () => loadJobs('player'), raw => raw as Job[], (latest) => { ++jobsRead.current; setJobs(latest); }, () => undefined), []);
   useEffect(() => { if (account?.valid) void loadCompetitions().then(setCompetitions).catch(() => undefined); }, [account?.valid]);
   useEffect(() => {
     if (!account?.valid) { setLeagueCapacity(null); return; }
     if (page !== 'league') return;
     let active = true;
-    let pending = false;
-    async function update() {
-      if (pending) return;
-      pending = true;
+    const stop = startPoll(async () => {
       try { const value = await loadLeagueCapacity(); if (active) setLeagueCapacity(value); }
       catch { if (active) setLeagueCapacity(null); }
-      finally { pending = false; }
-    }
-    void update();
-    const timer = window.setInterval(() => void update(), 10_000);
-    return () => { active = false; window.clearInterval(timer); };
+    }, 10_000);
+    return () => { active = false; stop(); };
   }, [account?.valid, page]);
   useEffect(() => { setActiveJob((current) => { const observed = current && jobs.find((job) => job.id === current.id); return current && observed ? mergeObservedJob(current, observed) : current; }); }, [jobs]);
   const observeActiveJob = useCallback((observed: Job) => setActiveJob((current) => current?.id === observed.id ? mergeObservedJob(current, observed) : current), []);
   const activeSession = activeJob && !["stopped", "failed"].includes(activeJob.status) && ["playtest.agent", "playtest.table"].includes(activeJob.kind) ? activeJob.details?.sessionId : null;
   const heading = TITLES[page];
-  function navigate(next: Page) {
-    if (next !== page && deckDraftDirty && !window.confirm("Discard the unsaved deck draft before leaving?")) return false;
-    if (next !== page && agentDraftDirty && !window.confirm("Discard the unsaved agent draft before leaving?")) return false;
-    setPage(next);
+  dirtyDrafts.current = { deck: deckDraftDirty, agent: agentDraftDirty };
+  /** Show a route, asking first when that leaves a screen with an unsaved draft. */
+  function navigateTo(next: Route) {
+    const target = routeMainPage(next);
+    if (target && target !== page && !confirmLeavingDrafts()) return false;
+    setRouteNotice('');
+    go(next);
     return true;
+  }
+  function navigate(next: Page) {
+    // Re-selecting the current screen keeps its open deck, agent or competition.
+    if (next === page && mainPage === page) return true;
+    return navigateTo({ page: next } as Route);
+  }
+  // Sub-views report their selection; ignore late reports from a screen being left.
+  const showDeck = useCallback((id: string | null) => { if (routeRef.current.page === 'decks') go(id ? { page: 'decks', deckId: id } : { page: 'decks' }); }, [go]);
+  const showAgent = useCallback((id: string) => { if (routeRef.current.page === 'agents') go({ page: 'agents', agentId: id }); }, [go]);
+  const showCompetition = useCallback((id: string) => { if (routeRef.current.page === 'competitions') go(id ? { page: 'competitions', competitionId: id } : { page: 'competitions' }); }, [go]);
+  const showReplay = useCallback((id: string) => { if (routeRef.current.page === 'replays') go(id ? { page: 'replays', replayId: id } : { page: 'replays' }); }, [go]);
+
+  function openWatch(job: Job) {
+    setWatchJob(job);
+    go({ page: 'live', jobId: job.id });
   }
 
   function openJob(job: Job) {
-    if (job.kind === 'playtest.batch') { setWatchJob(job); void refresh(); return true; }
-    const opensTable = ['playtest.agent', 'playtest.table'].includes(job.kind);
+    if (job.kind === 'playtest.batch') { openWatch(job); void refresh(); return true; }
+    const opensTable = TABLE_KINDS.includes(job.kind);
     if (opensTable && deckDraftDirty && !window.confirm('This table uses the saved deck. Discard your unsaved deck draft before opening it?')) return false;
     if (opensTable && agentDraftDirty && !window.confirm('This table uses the saved strategy. Discard your unsaved agent draft before opening it?')) return false;
     setActiveJob(job); void refresh();
+    if (opensTable) go({ page: 'table', jobId: job.id, competitionId: route.page === 'competitions' ? route.competitionId : undefined });
     return true;
   }
 
+  // Opening a table or live URL reconnects to the existing job: navigation never
+  // starts or stops a match. Leaving a table URL (browser back) uses the same
+  // path as its "Back to lab" button, which never stops a finished match.
+  const activeJobRef = useRef(activeJob);
+  activeJobRef.current = activeJob;
+  const activeSessionRef = useRef<string | null | undefined>(null);
+  activeSessionRef.current = activeSession;
+  const watchJobRef = useRef(watchJob);
+  watchJobRef.current = watchJob;
+  const [leaveRequest, setLeaveRequest] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const fallBack = (notice: string) => { if (active) { setRouteNotice(notice); go(lastMainRoute.current, { replace: true }); } };
+    if (route.page === 'table' && activeJobRef.current?.id !== route.jobId) {
+      void loadJob(route.jobId).then((job) => {
+        if (!active) return;
+        if (TABLE_KINDS.includes(job.kind) && ['queued', 'running'].includes(job.status)) setActiveJob(job);
+        else fallBack('That table has ended. Its recording, if any, is in Replays.');
+      }).catch(() => fallBack('That table could not be found.'));
+    } else if (route.page !== 'table' && activeJobRef.current && TABLE_KINDS.includes(activeJobRef.current.kind)) {
+      if (activeSessionRef.current) setLeaveRequest((value) => value + 1);
+      else setActiveJob(null);
+    }
+    if (route.page === 'live' && watchJobRef.current?.id !== route.jobId) {
+      void loadJob(route.jobId).then((job) => { if (active) setWatchJob(job); }).catch(() => fallBack('That live match could not be found.'));
+    } else if (route.page !== 'live' && watchJobRef.current) setWatchJob(null);
+    return () => { active = false; };
+  }, [route, go]);
+
   let tableView: ReactNode = null;
   if (activeJob && ['playtest.agent', 'playtest.table'].includes(activeJob.kind) && !activeSession) {
-    tableView = <TableLaunch key={activeJob.id} job={activeJob} onUpdate={observeActiveJob} onClose={() => { setActiveJob(null); void refresh(); }} />;
+    tableView = <TableLaunch key={activeJob.id} job={activeJob} onUpdate={observeActiveJob} onClose={() => { setActiveJob(null); returnToLab(); void refresh(); }} />;
   }
 
-  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} onClose={async (finished) => { if (!finished && !jobResultRecorded(activeJob)) await stopJob(activeJob.id); setActiveJob(null); void refresh(); }} /></Suspense></div>;
+  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} leaveRequest={leaveRequest} onClose={async (finished) => {
+    try { if (!finished && !jobResultRecorded(activeJob)) await stopJob(activeJob.id); }
+    catch (reason) {
+      // The table stays open with its error: put its URL back so the address bar matches.
+      if (routeRef.current.page !== 'table') go({ page: 'table', jobId: activeJob.id, competitionId: lastMainRoute.current.page === 'competitions' ? lastMainRoute.current.competitionId : undefined });
+      throw reason;
+    }
+    setActiveJob(null); returnToLab(); void refresh();
+  }} /></Suspense></div>;
 
   // Keep the conversation mounted, but never overlay a table or live viewer.
   // Closing its effective open state also prevents a late assistant reply from
@@ -756,19 +847,20 @@ export default function PlayerApp() {
     <aside className="player-nav">
       <button className="product-mark" type="button" onClick={() => navigate("play")} aria-label="DeepDeck home"><span className="mark-emblem">DD</span><span><strong>DeepDeck</strong><small>PLAYER LAB</small></span></button>
       <nav aria-label="Main navigation">{NAV.map((item) => <button type="button" key={item.id} className={page === item.id ? "active" : ""} aria-label={`${item.label} ${item.hint}${item.shortLabel ? ` (${item.shortLabel})` : ''}`} aria-current={page === item.id ? 'page' : undefined} title={`${item.label} — ${item.hint}`} onClick={() => navigate(item.id)}><Icon name={item.icon} /><span aria-hidden="true"><strong>{item.shortLabel ? <><span className="nav-full-label">{item.label}</span><span className="nav-short-label">{item.shortLabel}</span></> : item.label}</strong><small>{item.hint}</small></span>{page === item.id && <i />}</button>)}</nav>
-      <div className="nav-bottom"><button type="button" aria-label="Settings Accounts & storage" title="Settings — Accounts & storage" onClick={() => setSettingsOpen(true)}><Icon name="settings" /><span><strong>Settings</strong><small>Accounts & storage</small></span></button><div className="workspace-health"><span className={status?.engine.healthy ? "online" : ""}><i />{!status ? "Checking Engine…" : status.engine.healthy ? "Ready to play" : "Setup needed"}</span><small>Local · private by default</small></div></div>
+      <div className="nav-bottom"><button type="button" aria-label="Settings Accounts & storage" title="Settings — Accounts & storage" onClick={openSettings}><Icon name="settings" /><span><strong>Settings</strong><small>Accounts & storage</small></span></button><div className="workspace-health"><span className={status?.engine.healthy ? "online" : ""}><i />{!status ? "Checking Engine…" : status.engine.healthy ? "Ready to play" : "Setup needed"}</span><small>Local · private by default</small></div></div>
     </aside>
     <main className="player-main">
-      <header className="player-header"><div><span className="page-eyebrow">{heading.eyebrow}</span><h1>{heading.title}</h1><p>{heading.copy}</p></div><div className="header-actions"><Pill state={account?.valid ? "ready" : "quiet"}>{account?.valid ? "League connected" : connection?.reachable ? "League sign-in needed" : "League offline"}</Pill>{jobs.some((job) => ["running", "queued"].includes(job.status)) && <Pill state="busy">{jobs.filter((job) => ["running", "queued"].includes(job.status)).length} active</Pill>}<button type="button" className="avatar-button" onClick={() => setSettingsOpen(true)}>YOU</button></div></header>
+      <header className="player-header"><div><span className="page-eyebrow">{heading.eyebrow}</span><h1>{heading.title}</h1><p>{heading.copy}</p></div><div className="header-actions"><Pill state={account?.valid ? "ready" : "quiet"}>{account?.valid ? "League connected" : connection?.reachable ? "League sign-in needed" : "League offline"}</Pill>{jobs.some((job) => ["running", "queued"].includes(job.status)) && <Pill state="busy">{jobs.filter((job) => ["running", "queued"].includes(job.status)).length} active</Pill>}<button type="button" className="avatar-button" onClick={openSettings}>YOU</button></div></header>
       {loadError && <p className="controller-banner" role="alert">{loadError}</p>}
+      {routeNotice && <p className="controller-banner" role="status">{routeNotice}</p>}
       <div className="player-content">
-        {page === "play" && <PlayHub status={status} agents={agents} decks={decks} jobs={jobs} initialDraft={playDraft.current} onDraftChange={rememberPlayDraft} refresh={refresh} refreshDecks={refreshLocalLibrary} openAgents={() => navigate('agents')} preferredAgentId={preferredAgentId} initialBatchSize={batchPreset} onStarted={openJob} onWatch={setWatchJob} initialCompetition={competitionPreset} onCompetitionCreated={competition => { setPreferredCompetitionId(competition.id); setCompetitionPreset(false); navigate('competitions'); }} />}
-        {page === 'competitions' && <CompetitionHistory initialId={preferredCompetitionId} onCreate={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'competition'}; setCompetitionPreset(true); navigate('play'); }} onWatch={job => {if (job.kind === 'playtest.table') openJob(job); else setWatchJob(job);}} onReplays={id => { setPreferredReplayId(id ?? ''); navigate('replays'); }} />}
-        {page === "decks" && <DeckWorkshop downloaded={decks} revisionKey={deckRevisionKey} onImported={refreshLocalLibrary} openAssistant={() => openAssistant("deck")} account={siteAccount} openSettings={() => setSettingsOpen(true)} onDirtyChange={setDeckDraftDirty} onCreateAgent={deck=>{if(navigate('agents')) setAgentCreationDeck({id:deck.id,name:deck.name,format:deck.format});}} />}
-        {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); setPage("league"); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); setPage("play"); }} /></div>}
-        {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={() => setSettingsOpen(true)} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
-        {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} onSettingsSaved={acceptExperience} jobs={jobs} activeGames={games} onWatch={setWatchJob} initialReplayId={preferredReplayId} openSettings={() => setSettingsOpen(true)} />}
-        {page === "insights" && <LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); setPage("play"); }} onViewReplays={() => setPage("replays")} />}
+        {page === "play" && <PlayHub status={status} agents={agents} decks={decks} jobs={jobs} initialDraft={playDraft.current} onDraftChange={rememberPlayDraft} refresh={refresh} refreshDecks={refreshLocalLibrary} openAgents={() => navigate('agents')} preferredAgentId={preferredAgentId} initialBatchSize={batchPreset} onStarted={openJob} onWatch={openWatch} initialCompetition={competitionPreset} onCompetitionCreated={competition => { setCompetitionPreset(false); navigateTo({ page: 'competitions', competitionId: competition.id }); }} />}
+        {page === 'competitions' && <CompetitionHistory initialId={route.page === 'competitions' ? route.competitionId : undefined} onSelect={showCompetition} onCreate={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'competition'}; setCompetitionPreset(true); navigate('play'); }} onWatch={job => {if (job.kind === 'playtest.table') openJob(job); else openWatch(job);}} onReplays={id => { navigateTo(id ? { page: 'replays', replayId: id } : { page: 'replays' }); }} />}
+        {page === "decks" && <DeckWorkshop downloaded={decks} revisionKey={deckRevisionKey} onImported={refreshLocalLibrary} openAssistant={() => openAssistant("deck")} account={siteAccount} openSettings={openSettings} onDirtyChange={setDeckDraftDirty} deckId={route.page === 'decks' ? route.deckId : undefined} onDeckChange={showDeck} onCreateAgent={deck=>{if(navigate('agents')) setAgentCreationDeck({id:deck.id,name:deck.name,format:deck.format});}} />}
+        {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} agentId={route.page === 'agents' ? route.agentId : undefined} onAgentChange={showAgent} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); go({ page: 'league' }); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); go({ page: 'play' }); }} /></div>}
+        {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
+        {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} onSettingsSaved={acceptExperience} jobs={jobs} activeGames={games} onWatch={openWatch} initialReplayId={route.page === 'replays' ? route.replayId ?? '' : ''} onReplayChange={showReplay} openSettings={openSettings} />}
+        {page === "insights" && <LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); go({ page: 'play' }); }} onViewReplays={() => go({ page: 'replays' })} />}
       </div>
     </main>
     {games.length > 0 && <div className="game-count" title="Active game sessions"><span className="live-dot" />{games.length}</div>}
@@ -777,11 +869,11 @@ export default function PlayerApp() {
     <AssistantDrawer context={assistant} open={assistantAllowed && assistantOpen} onNavigate={value => {if (!NAV.some(item => item.id === value)) return; if (tableView) {window.alert('Return to the lab using the table controls before navigating. Your current match was not stopped.'); return;} navigate(value as Page);}} onOpenDeck={id => {
       if (tableView || watchJob) {window.alert('Return to the lab before opening the deck editor. Your match was not stopped.'); return;}
       if (deckDraftDirty) {window.alert('Save or cancel your unsaved deck edits before opening another deck. The imported deck is safely saved in your library.'); return;}
-      if (!navigate('decks')) return;
+      if (!navigateTo({ page: 'decks', deckId: id })) return;
       window.localStorage.setItem('deepdeck.activeDeckId', id);
       setDeckRevisionKey(key => key + 1);
-    }} onConnectLeague={() => setSettingsOpen(true)} onClose={() => setAssistantOpen(false)} onChanged={async (deckId) => { if (deckId || assistant === "deck") setDeckRevisionKey((key) => key + 1); await refreshLocalLibrary(); }} onStarted={openJob} />
-    <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} account={account} siteAccount={siteAccount} connection={connection} refresh={refresh} />
-    {watchJob && <LiveMatchViewer key={watchJob.id} initialJob={watchJob} onClose={() => { setWatchJob(null); void refresh(); }} />}
+    }} onConnectLeague={openSettings} onClose={() => setAssistantOpen(false)} onChanged={async (deckId) => { if (deckId || assistant === "deck") setDeckRevisionKey((key) => key + 1); await refreshLocalLibrary(); }} onStarted={openJob} />
+    <SettingsDrawer open={settingsOpen} onClose={closeSettings} account={account} siteAccount={siteAccount} connection={connection} refresh={refresh} />
+    {watchJob && <LiveMatchViewer key={watchJob.id} initialJob={watchJob} onClose={() => { setWatchJob(null); returnToLab(); void refresh(); }} />}
   </>;
 }

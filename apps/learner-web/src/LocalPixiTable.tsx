@@ -1,6 +1,6 @@
+import { lazyWithReload } from "./stale-build";
 import {
   Component,
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -71,7 +71,7 @@ export function matchFinished(view: EngineView | null): boolean {
   return !view.decision && (Boolean(view.state.outcome) || FINISHED_STATUSES.has(String(view.state.status ?? "")));
 }
 
-const LocalPixiRenderer = lazy(() => import("./LocalPixiRenderer"));
+const LocalPixiRenderer = lazyWithReload(() => import("./LocalPixiRenderer"));
 
 class OptionalPixiBoundary extends Component<
   { children: ReactNode },
@@ -159,7 +159,7 @@ function LoadingTable({ label }: { label: string }) {
   );
 }
 
-export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose }: {
+export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0 }: {
   deckVersionIds?: string[];
   humanPlayerIds?: string[];
   engineUrl: string;
@@ -167,6 +167,8 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
   matchup: string;
   /** `finished` is true once the match ended: leaving must then not stop its job. */
   onClose: (finished: boolean) => void | Promise<void>;
+  /** Incremented when the browser's back button leaves the table: same path as "Back to lab". */
+  leaveRequest?: number;
 }) {
   const [view, setView] = useState<EngineView | null>(null);
   const [error, setError] = useState("");
@@ -210,6 +212,13 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
       setClosing(false);
     }
   }, [onClose, currentView]);
+
+  const handledLeave = useRef(leaveRequest);
+  useEffect(() => {
+    if (leaveRequest === handledLeave.current) return;
+    handledLeave.current = leaveRequest;
+    void leave();
+  }, [leaveRequest, leave]);
 
   const submit = useCallback(async (
     actionId: string,
