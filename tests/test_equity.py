@@ -276,6 +276,7 @@ def test_agent_studio_keeps_valid_card_roles_and_rejects_bad_ones() -> None:
         "top",
         "graveyard",
         "battlefield",
+        "cast",
     ]
     with pytest.raises(ValueError):
         _strategy_graph(

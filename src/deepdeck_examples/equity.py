@@ -42,7 +42,7 @@ DRAW_DISCOUNT = 0.9
 """A card on top is drawn next turn: slightly worse than the same card in hand."""
 REDUNDANCY = 0.5
 """The marginal value of a second card that fills the same role (insurance only)."""
-REDUNDANT_ROLES = ("reanimate", "removal", "counterspell", "discard")
+REDUNDANT_ROLES = ("reanimate", "removal", "burn", "counterspell", "discard")
 GRAVEYARD_PAYOFFS = ("delve", "escape", "card types among cards in your graveyard")
 TOP_REVEAL = ("top card of your library", "transform")
 GRAVEYARD_ABILITIES = (

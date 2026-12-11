@@ -348,7 +348,7 @@ def _tools(context: str = "agent") -> list[dict[str, Any]]:
                             "additionalProperties": False,
                             "properties": {
                                 zone: {"type": "number", "minimum": -1, "maximum": 1}
-                                for zone in ("hand", "top", "graveyard", "battlefield")
+                                for zone in ("hand", "top", "graveyard", "battlefield", "cast")
                             },
                         },
                     },
@@ -1304,7 +1304,9 @@ async def chat(
         "node weight to each matching legal action. Edges consume bounded weighted activations. "
         "Omitted customNodes preserve previous nodes; sending [] removes them. "
         "cardRoles say how the deck values a card in each zone (hand, top of library, "
-        "graveyard, battlefield) and drive surveil, scry, searches and discards: each role has "
+        "graveyard, battlefield) and drive surveil, scry, searches and discards; the cast "
+        "zone adjusts the equity of casting the card now (negative to hold it, e.g. Force of "
+        "Will for their combo piece) in priority decisions. Each role has "
         "a card filter, an optional when condition and zoneValue bonuses in equity units "
         "(-1..1, where 0.1 is a clear preference). Filters and conditions use the Engine's "
         "canonical JSON exactly as list_heuristics documents it (and/or with operands, not "

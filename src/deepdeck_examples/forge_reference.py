@@ -10,6 +10,7 @@ from typing import Any
 
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
+from .cast_scorer import CAST_EQUITY_SCALE, CastScore, CastScorer
 from .engine_targets import EngineDecision, compatible_decision
 from .equity import DRAW_DISCOUNT, DeckPlan, ZoneValuer
 from .loop_shortcut import loop_shortcut_response
@@ -408,13 +409,29 @@ class ForgeReferenceAgent(Agent):
 
     async def choose_priority(self, decision: Decision) -> DecisionResult:
         graph = WeightedDecisionGraph(self._policy_for(decision))
-        scores = [
-            self._apply_preferences(decision, graph.score_priority(decision, action))
-            for action in self._strategic_actions(decision)
-        ]
+        valuer = self._valuer(decision)
+        scorer = CastScorer(decision, valuer)
+        scores: list[ActionScore] = []
+        cast_scores = []
+        for action in self._strategic_actions(decision):
+            score = self._apply_preferences(decision, graph.score_priority(decision, action))
+            cast = scorer.score(action)
+            if cast is not None:
+                cast_scores.append(cast)
+                score = _with_cast_equity(score, cast)
+            scores.append(score)
         if not scores:
             return self._safe_default(decision)
-        return self._choose_scored(decision, scores, kind="priority")
+        action = self._choose_scored(decision, scores, kind="priority")
+        if cast_scores and self.last_decision_explanation is not None:
+            # Same unit as surveil and blocks: each cast, the land drop and passing.
+            self.last_decision_explanation["valueModel"] = "equity/v1"
+            self.last_decision_explanation["appliedCardRoles"] = sorted(valuer.applied_roles)
+            self.last_decision_explanation["castEquity"] = [
+                {**cast.explanation(), "selected": cast.action_id == action.id}
+                for cast in sorted(cast_scores, key=lambda c: c.equity, reverse=True)[:8]
+            ]
+        return action
 
     async def choose_attackers(self, decision: Decision) -> DecisionResult:
         graph = WeightedDecisionGraph(self._policy_for(decision))
@@ -813,6 +830,24 @@ LOSING_DESTINATIONS = (
     "surveilmove",
     "surveilgraveyard",
 )
+
+
+def _with_cast_equity(score: ActionScore, cast: CastScore) -> ActionScore:
+    """Add the cast's equity as a heavy term; the concerns remain as tie-breakers."""
+    additions = [ScoreContribution("cast_equity", cast.equity, CAST_EQUITY_SCALE, cast.reason())]
+    if cast.defer_land:
+        # The land concern makes the drop mandatory; let the cantrip resolve first.
+        additions.append(
+            ScoreContribution(
+                "timing_patience", -1_100, 1.0, "Cast the cantrip before choosing the land."
+            )
+        )
+    return ActionScore(
+        score.action_id,
+        score.total + sum(item.score for item in additions),
+        (*score.contributions, *additions),
+        score.tags,
+    )
 
 
 def _all_on_top_of_our_library(decision: Decision, cards: Sequence[tuple[str, Card]]) -> bool:
