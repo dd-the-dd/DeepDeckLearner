@@ -23,6 +23,7 @@ import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import { PIXI_LABELS } from './pixiLabels';
 import { gameLogEntries } from './gameLog';
+import SideboardScreen, { matchScoreLabel, sideboardDecision } from './SideboardScreen';
 import {
   cardOrderLegend,
   candidateTargetIds,
@@ -562,7 +563,15 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     return decisionPanels.automatic ? targetPlanFromAction(decisionPanels.automatic) : null;
   }, [decisionPanels.automatic, projection.resolutionTargetChoice]);
   const activeTargetPlan = targetPlan ?? automaticTargetPlan;
-  const cardChoice = projection.resolutionCardChoice;
+  const seatPlayerId = controlledPlayerId
+    ?? (projection.players ?? []).find((player: any) => player.role === "human")?.key;
+  // Sideboarding has its own full screen; it never goes through the table's card-choice paths.
+  const sideboarding = !isReplay && view.decision?.playerId === seatPlayerId
+    ? sideboardDecision(view.decision, projection.resolutionCardChoice?.initialSelectedCardIds)
+    : null;
+  const cardChoice = sideboarding ? null : projection.resolutionCardChoice;
+  // The match score shown beside the turn, e.g. "Game 3 · 1–1", sideboarding included.
+  const matchLabel = matchScoreLabel((view as any).matchState, seatPlayerId);
   const cardNameChoice = projection.cardNameChoice;
   const dungeonChoice = projection.dungeonChoice;
   const visibleNameCards = useMemo(() => visibleCardNameChoices(projection), [projection]);
@@ -615,11 +624,11 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const visualMarker = useMemo(() => ({ view, epoch: soundEpoch, stack: activeStackPlayback }), [view, soundEpoch, activeStackPlayback]);
   const scene = useMemo(
     () => sceneWithStackPlayback(
-      { ...pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined), log: isReplay ? undefined : gameLog, subtitle: isReplay ? undefined : matchup, replay: isReplay, visualMarker },
+      { ...pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined), log: isReplay ? undefined : gameLog, subtitle: isReplay ? undefined : [matchLabel, matchup].filter(Boolean).join(" · ") || undefined, replay: isReplay, visualMarker },
       projection,
       activeStackPlayback,
     ),
-    [activeStackPlayback, gameLog, interaction, isReplay, matchup, projection, spectatorPerspective, visualMarker],
+    [activeStackPlayback, gameLog, interaction, isReplay, matchLabel, matchup, projection, spectatorPerspective, visualMarker],
   );
   const missingArtKey = JSON.stringify(missingArtworkRequests(scene));
   useEffect(() => {
@@ -1087,6 +1096,14 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       </div>}
     </div>}
     {dock && <DecisionDock host={decisionHost}>{dock}</DecisionDock>}
+    {sideboarding && <SideboardScreen
+      key={view.decision?.id}
+      cards={projection.resolutionCardChoice?.cards ?? []}
+      decision={sideboarding}
+      matchLabel={matchLabel}
+      onHover={setHoveredCard}
+      onSubmit={(actionId, cardInstanceIds) => submit(actionId, { cardInstanceIds })}
+    />}
     {cardChoice && zoneChoiceCards.length > 0 && <div
       className={`pixi-card-choice${tableChoiceCards.length ? " mixed-zone-choice" : ""}`}
       role="dialog"

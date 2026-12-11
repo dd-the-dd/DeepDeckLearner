@@ -1,0 +1,110 @@
+/* Between-games sideboarding: sideboard on top, main deck below (Arena / MTGO). */
+.sideboard-screen {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto auto minmax(6rem, auto) minmax(0, 1fr) auto;
+  gap: .6rem;
+  padding: 1rem 1.25rem;
+  overflow: hidden;
+  background: rgba(16, 24, 40, .94);
+  color: #f9fafb;
+}
+
+.sideboard-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: .75rem;
+}
+
+.sideboard-header h2 { margin: 0; font-size: 1.35rem; }
+.sideboard-header p { margin: .2rem 0 0; color: #d0d5dd; }
+
+.sideboard-counts { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+.sideboard-counts span {
+  padding: .35rem .65rem;
+  border: 1px solid #475467;
+  border-radius: 999px;
+  background: #1d2939;
+}
+
+.sideboard-counts span.invalid { border-color: #f04438; background: #55160c; }
+.sideboard-counts .sideboard-swaps { border-color: #7f56d9; }
+
+.sideboard-warning {
+  margin: 0;
+  padding: .5rem .75rem;
+  border: 1px solid #f04438;
+  border-radius: .5rem;
+  background: #55160c;
+  color: #fef3f2;
+}
+
+.sideboard-zone {
+  min-height: 0;
+  padding: .55rem .7rem;
+  overflow: auto;
+  border: 1px solid #344054;
+  border-radius: .6rem;
+  background: rgba(29, 41, 57, .85);
+}
+
+.sideboard-zone.drop-target { border-color: #9e77ed; box-shadow: inset 0 0 0 2px #9e77ed; }
+.sideboard-zone h3 { margin: 0 0 .4rem; font-size: 1rem; }
+.sideboard-zone h4 { margin: 0 0 .3rem; font-size: .85rem; color: #d0d5dd; }
+.sideboard-zone small { color: #98a2b3; font-weight: 400; }
+
+.sideboard-columns { display: flex; flex-wrap: wrap; gap: .9rem 1.2rem; }
+.sideboard-row { display: flex; flex-wrap: wrap; gap: .4rem; }
+.sideboard-empty { margin: 0; color: #98a2b3; }
+
+.sideboard-card {
+  position: relative;
+  width: 6.2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 4.75% / 3.4%;
+  background: transparent;
+  cursor: grab;
+  transition: transform 120ms ease-out;
+}
+
+.sideboard-card:hover,
+.sideboard-card:focus-visible { transform: translateY(-.25rem); outline: 2px solid #9e77ed; }
+
+.sideboard-card img,
+.sideboard-card-fallback {
+  display: block;
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  border-radius: 4.75% / 3.4%;
+  object-fit: cover;
+}
+
+.sideboard-card-fallback {
+  display: grid;
+  place-items: center;
+  padding: .3rem;
+  background: #344054;
+  color: #f9fafb;
+  font-size: .75rem;
+}
+
+.sideboard-card-count {
+  position: absolute;
+  right: .25rem;
+  bottom: .25rem;
+  min-width: 1.5rem;
+  padding: .1rem .35rem;
+  border-radius: 999px;
+  background: rgba(16, 24, 40, .9);
+  color: #fff;
+  font-size: .85rem;
+}
+
+.sideboard-footer { display: flex; justify-content: flex-end; gap: .6rem; }
+.sideboard-footer button { min-width: 8rem; }
