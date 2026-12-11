@@ -96,7 +96,14 @@ def _is_basic_land(card: Mapping[str, Any]) -> bool:
     return "basic land" in type_line or "basic snow land" in type_line
 
 
+def _is_expanded_copy(card: Mapping[str, Any]) -> bool:
+    """An Engine card is one copy; it may still carry its saved entry's quantity."""
+    return "isSideboard" in card or "isCommander" in card
+
+
 def _quantity(card: Mapping[str, Any]) -> int:
+    if _is_expanded_copy(card):
+        return 1
     return max(0, int(card.get("quantity", 1) or 0))
 
 
