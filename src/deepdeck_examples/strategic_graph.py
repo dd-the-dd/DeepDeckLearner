@@ -959,6 +959,51 @@ def _attack_trigger_value(attacker: Card) -> float:
     return min(160.0, result)
 
 
+BLOCK_EQUITY_POINTS = 240.0
+"""Score points per unit of race equity (-1..+1) when judging a block.
+
+Scaled so a chump block at a healthy life total (a few points of race equity)
+loses to the material it throws away, while a block that turns a lost race
+into a close one outweighs any single creature."""
+
+
+def _block_race_delta(
+    game: Game,
+    attacker: Card,
+    blocker: Card,
+    unblocked: int,
+    trample: int,
+    attacker_survives: bool,
+    blocker_dies: bool,
+) -> float:
+    """Race equity gained by blocking instead of taking the damage, in score points.
+
+    Each clock is the total power on its side; the race is judged at the start
+    of our next turn, as `equity.race_equity` does for card valuation.
+    """
+    from .equity import NO_CLOCK, race_equity  # equity imports this module.
+
+    def turns(life: int, damage: float) -> float:
+        return NO_CLOCK if damage <= 0 else max(1.0, math.ceil(max(1, life) / damage))
+
+    ours = sum(max(0, card.power) for card in game.me.battlefield if card.is_type("Creature"))
+    theirs = sum(
+        max(0, card.power)
+        for player in game.opponents
+        for card in player.battlefield
+        if card.is_type("Creature")
+    )
+    opponent_life = min((player.life for player in game.opponents), default=20)
+    life = game.me.life
+    take = race_equity(turns(opponent_life, ours), turns(life - unblocked, theirs), our_turn=True)
+    block = race_equity(
+        turns(opponent_life, ours - (max(0, blocker.power) if blocker_dies else 0)),
+        turns(life - trample, theirs - (0 if attacker_survives else max(0, attacker.power))),
+        our_turn=True,
+    )
+    return (block - take) * BLOCK_EQUITY_POINTS
+
+
 def _incoming_combat_damage(enemies: Sequence[Card], defenders: Sequence[Card]) -> int:
     """Conservative next-turn damage, assigning each blocker at most once."""
     available = list(defenders)
@@ -2077,21 +2122,26 @@ class WeightedDecisionGraph:
             self._add(values, "combat_survival", -500, "Combatant is unavailable.")
             return self._finish(action, values, set(), decision)
         tags = set(card_tags(blocker, self.policy.patterns))
-        kills = blocker.power >= attacker.toughness
-        survives = blocker.toughness > attacker.power
-        lethal = attacker.power >= decision.game.me.life
+        game = decision.game
+        keywords = combat_keywords(attacker)
+        unblocked = max(0, attacker.power) * (2 if "doublestrike" in keywords else 1)
+        # The same first-strike/deathtouch exchange the attack side assumes.
+        exchange, trample, attacker_survives = _combat_exchange(attacker, [blocker])
+        attacker_loss = 0.0 if attacker_survives else permanent_value(attacker)
+        blocker_dies = exchange + attacker_loss > 0
+        lethal = unblocked >= game.me.life and trample < game.me.life
         if lethal:
             self._add(values, "combat_survival", 10_000, "This block prevents lethal damage.")
         self._add(
             values,
             "combat_survival",
-            attacker.power * 12 + (48 if kills else 0) + (36 if survives else -18),
-            "Prevent damage and evaluate the combat exchange.",
+            _block_race_delta(
+                game, attacker, blocker, unblocked, trample, attacker_survives, blocker_dies
+            ),
+            "Compare the race after this block with the race after taking the damage.",
         )
-        value_delta = permanent_value(attacker) - (0 if survives else permanent_value(blocker))
-        self._add(
-            values, "card_value", value_delta, "Compare permanents gained and lost in combat."
-        )
+        # Material actually exchanged: an attacker that survives is not gained.
+        self._add(values, "card_value", -exchange, "Compare permanents gained and lost in combat.")
         if tags & {"card_draw", "tax", "token_maker"} and not lethal:
             self._add(
                 values, "resource_preservation", -30, "Avoid trading a useful engine casually."
