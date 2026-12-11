@@ -1,8 +1,8 @@
+import { lazyWithReload } from "./stale-build";
 import {
   Component,
   FormEvent,
   Suspense,
-  lazy,
   useEffect,
   useMemo,
   useRef,
@@ -68,8 +68,8 @@ import { workflowBlockers, type Workflow } from "./readiness";
 import AsyncActionButton from "./AsyncActionButton";
 import AgentStudio from "./AgentStudio";
 
-const LocalPixiTable = lazy(() => import("./LocalPixiTable"));
-const LocalPixiReplay = lazy(() => import("./LocalPixiReplay"));
+const LocalPixiTable = lazyWithReload(() => import("./LocalPixiTable"));
+const LocalPixiReplay = lazyWithReload(() => import("./LocalPixiReplay"));
 
 class PixiErrorBoundary extends Component<
   { children: ReactNode; onClose: () => void },

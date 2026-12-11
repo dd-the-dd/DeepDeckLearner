@@ -1,7 +1,8 @@
+import { lazyWithReload } from "./stale-build";
+import { startPoll } from "./request-guard";
 import {
   FormEvent,
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useRef,
@@ -50,6 +51,7 @@ import {
   loadDeckWorkspace,
   loadExperienceSettings,
   loadJobs,
+  watchRoute,
   loadLeagueAccount,
   loadLeagueConnection,
   loadLeagueCapacity,
@@ -77,7 +79,7 @@ import {
   type ProgrammaticAgent,
 } from "./api";
 
-const LocalPixiTable = lazy(() => import("./LocalPixiTable"));
+const LocalPixiTable = lazyWithReload(() => import("./LocalPixiTable"));
 const DECK_SAVE_TOOLS = new Set(['create_deck', 'import_decklist', 'import_league_deck', 'update_deck_cards', 'add_card', 'edit_card', 'move_card', 'set_card_relationship', 'update_deck_plan']);
 
 type Page = "play" | "decks" | "agents" | "league" | "replays" | "insights" | "competitions";
@@ -375,6 +377,9 @@ export function AssistantDrawer({
   const isOpen = useRef(open);
   isOpen.current = open;
   const inFlight = useRef(false);
+  // Close a running stream if this drawer unmounts: it must not keep a connection.
+  const streamAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => streamAbort.current?.abort(), []);
   useEffect(() => {
     if (!open) return;
     const target = `${context}:${window.localStorage.getItem(context === "deck" ? "deepdeck.activeDeckId" : "deepdeck.activeAgentId") ?? ""}`;
@@ -432,6 +437,7 @@ export function AssistantDrawer({
     const requestTarget = previousTarget.current;
     let partialText='';const partialEvents:AssistantToolEvent[]=[];
     setStreamStatus('Connecting to your assistant…');setStreaming(true);followStream.current=true;
+    const abort = new AbortController(); streamAbort.current = abort;
     try {
       const result = await chatWithAgentStudio(
         conversation,
@@ -448,6 +454,7 @@ export function AssistantDrawer({
           }
           if(event.type==='delta' || event.type==='tool') setMessages([...conversation,{role:'assistant',content:partialText,toolEvents:[...partialEvents]}]);
         },
+        abort.signal,
       );
       const sameTarget = previousTarget.current === requestTarget;
       let responseTarget = requestTarget;
@@ -702,23 +709,21 @@ export default function PlayerApp() {
     setLoadError(failed ? failed.reason instanceof Error ? failed.reason.message : "Local controller unavailable." : "");
   }, [refreshJobs,refreshExperience,refreshAgents]);
 
-  useEffect(() => { void refresh(); const timer = window.setInterval(() => void refresh(), 10_000); return () => window.clearInterval(timer); }, [refresh]);
+  // One refresh at a time, paused while the tab is hidden: overlapping refreshes
+  // piled up on slow League checks and exhausted the browser's connections.
+  useEffect(() => startPoll(refresh, 10_000), [refresh]);
+  // Job progress is pushed over the page's live socket (short polls if it is down).
+  useEffect(() => watchRoute('/api/v1/jobs?view=player', 2_000, () => loadJobs('player'), raw => raw as Job[], (latest) => { ++jobsRead.current; setJobs(latest); }, () => undefined), []);
   useEffect(() => { if (account?.valid) void loadCompetitions().then(setCompetitions).catch(() => undefined); }, [account?.valid]);
   useEffect(() => {
     if (!account?.valid) { setLeagueCapacity(null); return; }
     if (page !== 'league') return;
     let active = true;
-    let pending = false;
-    async function update() {
-      if (pending) return;
-      pending = true;
+    const stop = startPoll(async () => {
       try { const value = await loadLeagueCapacity(); if (active) setLeagueCapacity(value); }
       catch { if (active) setLeagueCapacity(null); }
-      finally { pending = false; }
-    }
-    void update();
-    const timer = window.setInterval(() => void update(), 10_000);
-    return () => { active = false; window.clearInterval(timer); };
+    }, 10_000);
+    return () => { active = false; stop(); };
   }, [account?.valid, page]);
   useEffect(() => { setActiveJob((current) => { const observed = current && jobs.find((job) => job.id === current.id); return current && observed ? mergeObservedJob(current, observed) : current; }); }, [jobs]);
   const observeActiveJob = useCallback((observed: Job) => setActiveJob((current) => current?.id === observed.id ? mergeObservedJob(current, observed) : current), []);

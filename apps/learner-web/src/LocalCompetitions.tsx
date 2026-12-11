@@ -6,7 +6,7 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import DeckPicker from './DeckPicker';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
-import { controlLocalCompetition, createLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus,
+import { controlLocalCompetition, createLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, watchRoute,
   type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
@@ -220,19 +220,21 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
   const mounted = useRef(false);
   useEffect(() => {mounted.current = true; return () => {mounted.current = false;};}, []);
   useEffect(() => {
-    let active = true; let timer: ReturnType<typeof setTimeout>;
+    let active = true;
     setLoading(true);
     setLoadError('');
     setActionError('');
-    async function poll() {
-      const epoch = requestEpoch.current;
-      try {
-        const [history, detail] = await Promise.all([loadLocalCompetitions(), selectedId ? loadLocalCompetition(selectedId) : Promise.resolve(null)]);
-        if (active && epoch === requestEpoch.current && !controlPending.current) { setItems(history); setSelected(detail); setLoadError(''); }
-      } catch (reason) { if (active && epoch === requestEpoch.current) setLoadError(reason instanceof Error ? reason.message : 'Could not load competitions.'); }
-      finally { if (active) {setLoading(false); timer = setTimeout(() => void poll(), 2000);} }
-    }
-    void poll(); return () => {active = false; viewEpoch.current += 1; clearTimeout(timer);};
+    const stale = new Error('stale');
+    const fail = (reason: Error) => { if (active && reason !== stale) { setLoadError(reason.message || 'Could not load competitions.'); setLoading(false); } };
+    const fresh = () => active && !controlPending.current;
+    // A read started before a pause/resume must not overwrite its confirmed answer.
+    const current = <T,>(load: () => Promise<T>) => async () => { const epoch = requestEpoch.current; const value = await load(); if (epoch !== requestEpoch.current) throw stale; return value; };
+    // Progress is pushed over the page's live socket (short polls if it is down).
+    const stopList = watchRoute('/api/v1/local-competitions', 2000, current(loadLocalCompetitions), raw => (raw as {items: LocalCompetition[]}).items,
+      history => { if (fresh()) { setItems(history); setLoadError(''); } if (active) setLoading(false); }, fail);
+    const stopDetail = selectedId ? watchRoute(`/api/v1/local-competitions/${encodeURIComponent(selectedId)}`, 2000, current(() => loadLocalCompetition(selectedId)), raw => raw as LocalCompetition,
+      detail => { if (fresh()) setSelected(detail); }, fail) : (setSelected(null), () => {});
+    return () => {active = false; viewEpoch.current += 1; stopList(); stopDetail();};
   }, [selectedId, retry]);
   async function control(action: 'pause' | 'resume') {
     if (!selected || controlPending.current) return;
