@@ -251,6 +251,42 @@ async def test_blocks_lethal_damage_even_with_an_unfavorable_trade() -> None:
     assert (await ForgeReferenceAgent().make_decision(choice)).action_id == "block"
 
 
+def _block_choice(blocker, attacker, life: int):
+    return decision(
+        "blockers",
+        [
+            {
+                "id": "block",
+                "kind": "declareBlocker",
+                "attackerId": "attacker",
+                "blockerId": "blocker",
+            },
+            {"id": "finish", "kind": "finishBlockers"},
+        ],
+        game(battlefield=[blocker], opponent_battlefield=[attacker], life=life),
+    )
+
+
+@pytest.mark.asyncio
+async def test_does_not_chump_block_at_a_healthy_life_total() -> None:
+    blocker = card("blocker", "Blocker", "Creature", power=1, toughness=1)
+    attacker = card("attacker", "Attacker", "Creature", controller="p2", power=3, toughness=3)
+
+    choice = _block_choice(blocker, attacker, life=20)
+
+    assert (await ForgeReferenceAgent().make_decision(choice)).action_id == "finish"
+
+
+@pytest.mark.asyncio
+async def test_blocks_when_the_blocker_kills_and_survives() -> None:
+    blocker = card("blocker", "Blocker", "Creature", power=3, toughness=3)
+    attacker = card("attacker", "Attacker", "Creature", controller="p2", power=2, toughness=2)
+
+    choice = _block_choice(blocker, attacker, life=20)
+
+    assert (await ForgeReferenceAgent().make_decision(choice)).action_id == "block"
+
+
 @pytest.mark.asyncio
 async def test_discards_excess_land_before_a_spell() -> None:
     lands = [card(f"land-{index}", "Mountain", "Basic Land") for index in range(5)]
