@@ -899,7 +899,7 @@ export type CompetitionStanding = { id: string; name: string; seed: number; rank
 export type LocalCompetition = {
   id: string; name: string; type: LocalCompetitionKind; status: 'running' | 'pausing' | 'paused' | 'completed';
   createdAt: string; updatedAt: string; entrants: CompetitionEntrant[]; matches: CompetitionMatch[];
-  parameters: { legs: number; rounds: number; cut: number; losses: number; playoffWins?: number; reseed?: boolean; seedAdvantage?: boolean; groups?: number; qualifiersPerGroup?: number; seasonGamesPerPlayer?: number; seasonAllowByes?: boolean; seasonScheduleVersion?: string };
+  parameters: { legs: number; rounds: number; cut: number; losses: number; playoffWins?: number; reseed?: boolean; seedAdvantage?: boolean; officialTiebreakers?: boolean; groups?: number; qualifiersPerGroup?: number; seasonGamesPerPlayer?: number; seasonAllowByes?: boolean; seasonScheduleVersion?: string };
   format?: 'legacy' | 'commander'; playoffSeeds?: string[];
   groupStandings?: Array<{id: string; name: string; standings: CompetitionStanding[]}>;
   champion: string | null; activeJobId: string | null; error: string | null;
