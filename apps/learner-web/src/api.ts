@@ -1,5 +1,6 @@
 import { assistantEvent, type AssistantReply } from './assistant-stream';
 import { LiveSocket, livePoll } from './live-socket';
+import type { MatchupAnalysis } from './matchup-analysis';
 
 export type CapabilityStatus = {
   controller: { ready: boolean; version: string };
@@ -1476,4 +1477,13 @@ export async function stopJob(jobId: string): Promise<Job> {
       method: 'POST',
     }),
   );
+}
+
+/** Effect graph of two decks plus synergies, chains, anti-synergies and interactions. */
+export async function analyzeMatchup(deckA: string, deckB: string, format = 'legacy'): Promise<MatchupAnalysis> {
+  return json(await authorizedFetch('/api/v1/analysis/matchup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deckA, deckB, format }),
+  }));
 }
