@@ -382,7 +382,6 @@ def test_standings_break_point_ties_on_game_win_percentage_first() -> None:
     import random
 
     rng = random.Random(7)
-    opponent_tiebreak_disagreed = False
     for _ in range(200):
         c = event("round_robin", 6)
         while c["status"] != "completed" and any(m["status"] == "ready" for m in c["matches"]):
@@ -406,9 +405,18 @@ def test_standings_break_point_ties_on_game_win_percentage_first() -> None:
             assert above["points"] >= below["points"]
             if above["points"] == below["points"]:
                 assert above["gwp"] >= below["gwp"]
-                if above["gwp"] > below["gwp"] and above["omw"] < below["omw"]:
-                    opponent_tiebreak_disagreed = True
-    assert opponent_tiebreak_disagreed
+
+
+@pytest.mark.parametrize("official", [False, True])
+def test_tiebreak_order_between_own_game_and_opponent_match_percentages(official: bool) -> None:
+    c = {"parameters": {"officialTiebreakers": official}}
+    strong_games = {"points": 3, "omw": 0.4, "ogw": 0.5, "seed": 1}
+    strong_opponents = {"points": 3, "omw": 0.6, "ogw": 0.5, "seed": 2}
+    ranked = sorted(
+        [(strong_games, 0.6), (strong_opponents, 0.5)],
+        key=lambda pair: competitions.tiebreak_key(c, pair[0], pair[1]),
+    )
+    assert ranked[0][0] is (strong_opponents if official else strong_games)
 
 
 def test_game_win_percentage_is_shown_as_played_without_the_floor() -> None:
@@ -425,4 +433,39 @@ def test_game_win_percentage_is_shown_as_played_without_the_floor() -> None:
     )
     rows = {row["gameLosses"]: row for row in standings(c, "round_robin")}
     assert rows[2]["gwp"] == 0.0 and rows[0]["gwp"] == 1.0
-    assert rows[0]["ogw"] == 0.33
+    assert rows[0]["ogw"] == 0.0 and rows[0]["omw"] == 0.0
+
+
+def test_official_tiebreakers_floor_percentages_and_rank_opponents_first() -> None:
+    import random
+
+    rng = random.Random(7)
+    for official in (False, True):
+        c = event("round_robin", 6, official_tiebreakers=official)
+        assert c["parameters"]["officialTiebreakers"] is official
+        while any(m["status"] == "ready" for m in c["matches"]):
+            m = next(m for m in c["matches"] if m["status"] == "ready")
+            seat = rng.choice((1, 2))
+            record_result(
+                c,
+                m["id"],
+                {
+                    "winner": f"batch-seat-{seat}",
+                    "replayId": m["id"],
+                    "winsByPlayerId": {
+                        "batch-seat-1": 2 if seat == 1 else 0,
+                        "batch-seat-2": 2 if seat == 2 else 0,
+                    },
+                },
+            )
+        rows = standings(c, "round_robin")
+        for r in rows:  # the shown game-win % is never floored
+            assert r["gwp"] == r["gameWins"] / (r["gameWins"] + r["gameLosses"])
+        floor = 0.33 if official else 0.0
+        assert all(r["omw"] >= floor and r["ogw"] >= floor for r in rows)
+        for above, below in zip(rows, rows[1:], strict=False):
+            if above["points"] == below["points"]:
+                first = "omw" if official else "gwp"
+                assert above[first] >= below[first]
+    with pytest.raises(ValueError):
+        event("round_robin", 4, official_tiebreakers="yes")

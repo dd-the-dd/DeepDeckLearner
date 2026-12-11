@@ -212,6 +212,12 @@ def round_robin(c: dict[str, Any], players: list[str], *, group: str | None = No
             ring = [ring[0], ring[-1], *ring[1:-1]]
 
 
+def tiebreak_key(c: dict[str, Any], row: dict[str, Any], gwp: float) -> tuple[Any, ...]:
+    if c.get("parameters", {}).get("officialTiebreakers", False):
+        return (-row["points"], -row["omw"], -max(0.33, gwp), -row["ogw"], row["seed"])
+    return (-row["points"], -gwp, -row["omw"], -row["ogw"], row["seed"])
+
+
 def standings(
     c: dict[str, Any], stage: str | None = None, *, group: str | None = None
 ) -> list[dict[str, Any]]:
@@ -261,22 +267,25 @@ def standings(
             if m.get("score") is not None:
                 row["gameWins"] += m["score"][index]
                 row["gameLosses"] += sum(value for i, value in enumerate(m["score"]) if i != index)
+    # Official Magic tournament rules floor every match- and game-win % at 33%
+    # in tiebreakers and rank opponents' match-win % before game-win %. By
+    # default the real percentages are used and game-win % comes first.
+    official = bool(c.get("parameters", {}).get("officialTiebreakers", False))
+    floor = 0.33 if official else 0.0
     for row in rows.values():
         played = row["played"] + row["byes"]
-        row["mwp"] = max(0.33, row["points"] / (3 * played)) if played else 0.33
+        row["mwp"] = max(floor, row["points"] / (3 * played)) if played else floor
         bye_game_wins = 1 if c["format"] == "commander" else 2
         gw, gl = row["gameWins"] + bye_game_wins * row["byes"], row["gameLosses"]
         # The entrant's own game-win % is shown and ranked as played; the 33%
         # floor only applies when it feeds an opponent's tiebreaker.
         row["gwp"] = gw / (gw + gl) if gw + gl else 0.0
-    floored_gwp = {key: max(0.33, row["gwp"]) for key, row in rows.items()}
+    ranked_gwp = {key: max(floor, row["gwp"]) for key, row in rows.items()}
     for row in rows.values():
         opponents = row.pop("opponents")
-        row["omw"] = sum(rows[p]["mwp"] for p in opponents) / len(opponents) if opponents else 0.33
-        row["ogw"] = sum(floored_gwp[p] for p in opponents) / len(opponents) if opponents else 0.33
-    ranked_rows = sorted(
-        rows.values(), key=lambda r: (-r["points"], -r["gwp"], -r["omw"], -r["ogw"], r["seed"])
-    )
+        row["omw"] = sum(rows[p]["mwp"] for p in opponents) / len(opponents) if opponents else floor
+        row["ogw"] = sum(ranked_gwp[p] for p in opponents) / len(opponents) if opponents else floor
+    ranked_rows = sorted(rows.values(), key=lambda r: tiebreak_key(c, r, ranked_gwp[r["id"]]))
     for rank, row in enumerate(ranked_rows, 1):
         row["rank"] = rank
     return ranked_rows
@@ -290,9 +299,7 @@ def qualification(c: dict[str, Any]) -> list[dict[str, Any]]:
                 : c["parameters"]["qualifiersPerGroup"]
             ]:
                 rows.append({**row, "group": group["name"], "groupRank": row["rank"]})
-        rows.sort(
-            key=lambda r: (r["groupRank"], -r["mwp"], -r["gwp"], -r["omw"], -r["ogw"], r["seed"])
-        )
+        rows.sort(key=lambda r: (r["groupRank"], -r["mwp"], *tiebreak_key(c, r, r["gwp"])[1:]))
         return [{**row, "rank": i} for i, row in enumerate(rows, 1)]
     stage = "season" if c["type"].startswith("random_season") else "round_robin"
     return standings(c, stage)[: c["parameters"]["cut"]]
@@ -436,11 +443,13 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
             payload.get("playoff_wins", 1), "Playoff match wins to advance", 1, 10
         ),
     }
-    for key in ("reseed", "seed_advantage"):
+    for key in ("reseed", "seed_advantage", "official_tiebreakers"):
         if type(payload.get(key, False)) is not bool:
             raise ValueError(f"{key} must be true or false.")
     parameters.update(
-        reseed=payload.get("reseed", False), seedAdvantage=payload.get("seed_advantage", False)
+        reseed=payload.get("reseed", False),
+        seedAdvantage=payload.get("seed_advantage", False),
+        officialTiebreakers=payload.get("official_tiebreakers", False),
     )
 
     def power_four(value: int) -> bool:
