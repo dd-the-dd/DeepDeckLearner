@@ -40,6 +40,19 @@ def _retry_delay(response: httpx.Response, attempt: int) -> float:
     return min(max(delay, MIN_INTERVAL_SECONDS), MAX_RETRY_DELAY_SECONDS)
 
 
+def get_paced(url: str, *, headers: dict[str, str], timeout: float) -> httpx.Response:
+    """GET one Scryfall resource with the shared pacing and 429 ``Retry-After`` handling."""
+    for attempt in range(MAX_ATTEMPTS):
+        _wait_for_turn()
+        response = httpx.get(url, headers=headers, follow_redirects=True, timeout=timeout)
+        if response.status_code == 429 and attempt + 1 < MAX_ATTEMPTS:
+            time.sleep(_retry_delay(response, attempt))
+            continue
+        response.raise_for_status()
+        return response
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def post_collection(
     identifiers: list[dict[str, str]], *, user_agent: str, timeout: float
 ) -> dict[str, Any]:
