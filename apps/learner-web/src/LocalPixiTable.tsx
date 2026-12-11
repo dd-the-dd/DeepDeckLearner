@@ -1,6 +1,6 @@
+import { lazyWithReload } from "./stale-build";
 import {
   Component,
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -70,7 +70,7 @@ export function matchFinished(view: EngineView | null): boolean {
   return !view.decision && (Boolean(view.state.outcome) || FINISHED_STATUSES.has(String(view.state.status ?? "")));
 }
 
-const LocalPixiRenderer = lazy(() => import("./LocalPixiRenderer"));
+const LocalPixiRenderer = lazyWithReload(() => import("./LocalPixiRenderer"));
 
 class OptionalPixiBoundary extends Component<
   { children: ReactNode },

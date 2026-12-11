@@ -87,3 +87,24 @@ test('a socket read error is sanitized and releases the stream reader',async()=>
   await expect(readAssistantStream(new Response(stream,{headers:{'Content-Type':'text/event-stream'}}),()=>undefined)).rejects.toThrow('ended early');
   expect(stream.locked).toBe(false);
 });
+
+test('a silent stream is closed instead of holding a connection forever',async()=>{
+  let cancelled=false;
+  const stream=new ReadableStream<Uint8Array>({cancel(){cancelled=true;}});
+  await expect(readAssistantStream(new Response(stream,{headers:{'Content-Type':'text/event-stream'}}),()=>undefined,20)).rejects.toThrow('stopped answering');
+  expect(cancelled).toBe(true);
+});
+
+test('unmounting the assistant aborts its stream request',async()=>{
+  const fetch=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({token:'fixture'}))).mockImplementationOnce((_input:string,init:RequestInit)=>new Promise((_resolve,reject)=>{init.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')));}));
+  vi.stubGlobal('fetch',fetch);
+  const {chatWithAgentStudio}=await import('./api');
+  const {hasActiveStream}=await import('./request-guard');
+  const owner=new AbortController();
+  const pending=chatWithAgentStudio([{role:'user',content:'Hi'}],'agent','','',()=>undefined,owner.signal);
+  await vi.waitFor(()=>expect(fetch).toHaveBeenCalledTimes(2));
+  expect(hasActiveStream()).toBe(true);
+  owner.abort();
+  await expect(pending).rejects.toThrow('aborted');
+  expect(hasActiveStream()).toBe(false);
+});

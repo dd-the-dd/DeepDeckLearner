@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
+import { lazyWithReload } from './stale-build';
 
 import AsyncActionButton from './AsyncActionButton';
 import { DeckArtwork, ManaColors } from './DeckVisuals';
@@ -13,7 +14,7 @@ import {
   type Job, type ActiveGame,
 } from './api';
 
-const LocalPixiReplay = lazy(() => import('./LocalPixiReplay'));
+const LocalPixiReplay = lazyWithReload(() => import('./LocalPixiReplay'));
 type ReplayItem = SavedReplaySummary & { modelId: string; modelName: string };
 const keyOf = (item: ReplayItem) => `${item.modelId}:${item.id}`;
 const sharedReplay = (item: ReplayItem) => item.source === 'league' || item.id.startsWith('batch-');

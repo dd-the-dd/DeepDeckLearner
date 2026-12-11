@@ -1,9 +1,11 @@
 import type { AssistantStreamEvent, AssistantToolEvent, ProgrammaticAgent } from './api';
+import { STREAM_IDLE_TIMEOUT_MS } from './request-guard';
 
 export type AssistantReply = { message: string; toolEvents: AssistantToolEvent[]; agents: ProgrammaticAgent[] };
 
 const incompatible = () => new Error('The assistant sent an incompatible stream. Completed actions were kept; review them before sending again.');
 const interrupted = () => new Error('The assistant connection ended early. Completed actions were kept; do not repeat the request blindly.');
+const silent = () => new Error('The assistant stopped answering, so its connection was closed. Completed actions were kept; do not repeat the request blindly.');
 const maxFrame = 2_000_000;
 const maxText = 100_000;
 
@@ -45,7 +47,7 @@ function eventFrom(data: string): AssistantStreamEvent {
 /** Read real SSE fragments. A closed connection is never a completed turn.
  * No automatic retry: tools may already have saved a deck or started a match.
  */
-export async function readAssistantStream(response: Response, onEvent: (event: AssistantStreamEvent) => void): Promise<AssistantReply> {
+export async function readAssistantStream(response: Response, onEvent: (event: AssistantStreamEvent) => void, idleMs = STREAM_IDLE_TIMEOUT_MS): Promise<AssistantReply> {
   if (!response.body || response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
     throw new Error('Streaming is unavailable. No request was retried; check completed actions before sending again.');
   }
@@ -54,8 +56,13 @@ export async function readAssistantStream(response: Response, onEvent: (event: A
   let buffer = '', data: string[] = [], frameLength = 0, textLength = 0;
   try {
     while (true) {
-      let part: ReadableStreamReadResult<Uint8Array>;
-      try { part = await reader.read(); } catch { throw interrupted(); }
+      // The server sends keepalives: a silent stream is hung and must not hold the connection.
+      let idle: ReturnType<typeof setTimeout> | undefined;
+      const watchdog = new Promise<'idle'>(resolve => { idle = setTimeout(() => resolve('idle'), idleMs); });
+      let next: ReadableStreamReadResult<Uint8Array> | 'idle';
+      try { next = await Promise.race([reader.read(), watchdog]); } catch { throw interrupted(); } finally { clearTimeout(idle); }
+      if (next === 'idle') throw silent();
+      const part = next;
       buffer += decoder.decode(part.value, { stream: !part.done });
       if (buffer.length + frameLength > maxFrame) throw incompatible();
       let end: number;

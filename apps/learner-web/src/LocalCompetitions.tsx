@@ -8,6 +8,7 @@ import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
 import { controlLocalCompetition, createLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus,
   type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent } from './api';
+import { startPoll } from './request-guard';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
   {id: 'single', name: 'Single elimination', description: 'One loss eliminates an entrant. Winners advance through a seeded bracket.'},
@@ -220,7 +221,7 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
   const mounted = useRef(false);
   useEffect(() => {mounted.current = true; return () => {mounted.current = false;};}, []);
   useEffect(() => {
-    let active = true; let timer: ReturnType<typeof setTimeout>;
+    let active = true;
     setLoading(true);
     setLoadError('');
     setActionError('');
@@ -230,9 +231,11 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         const [history, detail] = await Promise.all([loadLocalCompetitions(), selectedId ? loadLocalCompetition(selectedId) : Promise.resolve(null)]);
         if (active && epoch === requestEpoch.current && !controlPending.current) { setItems(history); setSelected(detail); setLoadError(''); }
       } catch (reason) { if (active && epoch === requestEpoch.current) setLoadError(reason instanceof Error ? reason.message : 'Could not load competitions.'); }
-      finally { if (active) {setLoading(false); timer = setTimeout(() => void poll(), 2000);} }
+      finally { if (active) setLoading(false); }
     }
-    void poll(); return () => {active = false; viewEpoch.current += 1; clearTimeout(timer);};
+    // Sequential and paused while the tab is hidden (see request-guard).
+    const stop = startPoll(poll, 2000);
+    return () => {active = false; viewEpoch.current += 1; stop();};
   }, [selectedId, retry]);
   async function control(action: 'pause' | 'resume') {
     if (!selected || controlPending.current) return;

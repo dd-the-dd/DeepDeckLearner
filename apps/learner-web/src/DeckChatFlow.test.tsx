@@ -50,7 +50,7 @@ test('a global chat import fills the real deck editor, then subsequent tools upd
   expect(screen.getByLabelText('Tags (comma separated)')).toHaveValue('artifact-engine');
   expect(screen.getByLabelText('Collections (comma separated)')).toHaveValue('commander-night');
   expect(api.saveDeckWorkspace).not.toHaveBeenCalled();
-  expect(api.chatWithAgentStudio).toHaveBeenLastCalledWith(expect.any(Array),'agent',imported.id,'',expect.any(Function));
+  expect(api.chatWithAgentStudio).toHaveBeenLastCalledWith(expect.any(Array),'agent',imported.id,'',expect.any(Function), expect.any(AbortSignal));
 });
 
 test('a tool save cannot silently overwrite an unsent name in the real editor',async()=>{

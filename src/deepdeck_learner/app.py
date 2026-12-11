@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -1394,7 +1395,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     frontend = source_frontend if source_frontend.is_dir() else packaged_frontend
     assets = frontend / "assets"
     if assets.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        app.mount("/assets", _BuildAssets(directory=assets), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def frontend_route(path: str) -> FileResponse:
@@ -1404,10 +1405,9 @@ def create_app(root: Path | None = None) -> FastAPI:
                 status_code=503,
                 detail="Frontend is not built. Run npm run build in apps/learner-web.",
             )
-        return FileResponse(
-            index,
-            headers={"Cache-Control": "no-store, max-age=0"},
-        )
+        # Revalidate on every load so a rebuilt frontend is picked up at once;
+        # the hashed chunks it references stay cacheable (see _BuildAssets).
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     app.add_middleware(
         LocalDiagnosticsMiddleware,
@@ -1415,6 +1415,25 @@ def create_app(root: Path | None = None) -> FastAPI:
         routes=frozenset(route.path for route in app.routes if hasattr(route, "path")),
     )
     return app
+
+
+# Vite names built chunks `name-<8 char content hash>.ext`. Files copied from
+# public/assets keep their plain names and must stay revalidated.
+_HASHED_ASSET = re.compile(r"-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf|eot|svg|png|jpe?g|webp|gif)$")
+
+
+class _BuildAssets(StaticFiles):
+    """Serve /assets with long caching for content-hashed build files only."""
+
+    def file_response(
+        self, full_path: Any, stat_result: Any, scope: Any, status_code: int = 200
+    ) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        if _HASHED_ASSET.search(str(full_path)):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 _default_app_lock = threading.Lock()

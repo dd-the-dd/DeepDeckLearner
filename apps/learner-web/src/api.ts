@@ -1,4 +1,5 @@
 import { readAssistantStream } from './assistant-stream';
+import { claimStream } from './request-guard';
 
 export type CapabilityStatus = {
   controller: { ready: boolean; version: string };
@@ -979,19 +980,25 @@ export async function chatWithAgentStudio(
   activeDeckId = '',
   activeAgentId = '',
   onEvent?: (event: AssistantStreamEvent) => void,
+  signal?: AbortSignal,
 ): Promise<{
   message: string;
   toolEvents: AssistantToolEvent[];
   agents: ProgrammaticAgent[];
 }> {
-  const response=await authorizedFetch('/api/v1/agent-studio/chat'+(onEvent?'/stream':''), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(onEvent ? { Accept: 'text/event-stream' } : {}) },
-    body: JSON.stringify({ messages: messages.map(({ role, content }) => ({ role, content })), context, activeDeckId: activeDeckId || undefined, activeAgentId: activeAgentId || undefined }),
-  });
-  if(!onEvent) return json(response);
-  if(!response.ok) return json(response);
-  return readAssistantStream(response, onEvent);
+  const body = JSON.stringify({ messages: messages.map(({ role, content }) => ({ role, content })), context, activeDeckId: activeDeckId || undefined, activeAgentId: activeAgentId || undefined });
+  if(!onEvent) return json(await authorizedFetch('/api/v1/agent-studio/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal }));
+  // The page's single long-lived connection: a new stream closes the previous one.
+  const stream = claimStream(signal);
+  try {
+    const response=await authorizedFetch('/api/v1/agent-studio/chat/stream', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body, signal: stream.signal,
+    });
+    if(!response.ok) return json(response);
+    return await readAssistantStream(response, onEvent);
+  } finally {
+    stream.release();
+  }
 }
 
 export type AssistantStreamEvent =
