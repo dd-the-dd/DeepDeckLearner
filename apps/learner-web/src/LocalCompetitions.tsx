@@ -205,9 +205,12 @@ export function RoundRobinMatrix({competition, onReplays}: {competition: LocalCo
   </section>;
 }
 
-export default function CompetitionHistory({initialId, onCreate, onWatch, onReplays}: {initialId?: string; onCreate: () => void; onWatch: (job: Job) => void; onReplays: (id?: string) => void}) {
+export default function CompetitionHistory({initialId, onCreate, onWatch, onReplays, onSelect}: {initialId?: string; onCreate: () => void; onWatch: (job: Job) => void; onReplays: (id?: string) => void; onSelect?: (id: string) => void}) {
   const [items, setItems] = useState<LocalCompetition[]>([]);
   const [selectedId, setSelectedId] = useState(initialId ?? '');
+  // The URL (initialId) can change under us: back/forward between competitions.
+  useEffect(() => { setSelectedId(current => { if (current === (initialId ?? '')) return current; setSelected(null); return initialId ?? ''; }); }, [initialId]);
+  function choose(id: string) { setSelected(null); setSelectedId(id); onSelect?.(id); }
   const [selected, setSelected] = useState<LocalCompetition | null>(null);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -275,9 +278,9 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         const matchesPlayed = c.matches.reduce((count, match) => count + (
           match.seriesGames?.length ?? (match.status === 'done' ? 1 : 0)
         ), 0);
-        return <button type="button" className="competition-history-card" key={c.id} onClick={() => {setSelected(null); setSelectedId(c.id);}}><small>{label(c.type)} · {new Date(c.createdAt).toLocaleDateString()}</small><h3>{c.name}</h3><span className={`competition-status ${c.status}`}>{c.status}</span><p>{c.entrants.length} entrants · {encounters} encounter{encounters === 1 ? '' : 's'} completed · {matchesPlayed} match{matchesPlayed === 1 ? '' : 'es'} played</p><strong>{winner ? `Winner · ${winner.name}` : c.error ? 'Needs attention' : 'Open competition →'}</strong></button>;
+        return <button type="button" className="competition-history-card" key={c.id} onClick={() => choose(c.id)}><small>{label(c.type)} · {new Date(c.createdAt).toLocaleDateString()}</small><h3>{c.name}</h3><span className={`competition-status ${c.status}`}>{c.status}</span><p>{c.entrants.length} entrants · {encounters} encounter{encounters === 1 ? '' : 's'} completed · {matchesPlayed} match{matchesPlayed === 1 ? '' : 'es'} played</p><strong>{winner ? `Winner · ${winner.name}` : c.error ? 'Needs attention' : 'Open competition →'}</strong></button>;
       })}</div></> : <>
-      <button type="button" onClick={() => {setSelectedId(''); setSelected(null);}}>← All competitions</button>
+      <button type="button" onClick={() => choose('')}>← All competitions</button>
       {!selected && <p role="status">{loadError ? 'Competition details are unavailable. You can retry or return to your history.' : 'Loading competition…'}</p>}
       {selected && <><section className="setup-card competition-summary"><div><span className="section-kicker">{label(selected.type)} · {selected.format === 'commander' ? 'Commander · four-player games' : 'Legacy · best-of-three games'}</span><h2>{selected.name}</h2><span className={`competition-status ${selected.status}`}>{selected.status}</span><p>{selected.entrants.length} entrants · {completed} encounters completed · seed {selected.playSettings.firstSeed}</p>{(selected.parameters.playoffWins ?? 1) > 1 && <p>Playoff series: first to {selected.parameters.playoffWins} match wins. Each match is recorded separately.</p>}{selected.parameters.reseed && <p>Playoff seeds are preserved; surviving entrants are reseeded each round.</p>}{selected.parameters.officialTiebreakers && <p>Official Magic tiebreakers (33% floor).</p>}{selected.champion && <h3 className="competition-champion">Winner · {people.get(selected.champion)?.name}</h3>}</div><div className="competition-actions">
         {selected.activeJobId && <button type="button" className="primary-action" onClick={() => void watch(selected.activeJobId!)}>{selected.matches.find(m => m.status === 'playing')?.players.some(p => p && people.get(p)?.kind === 'human') ? 'Play current match' : 'Watch current match'}</button>}

@@ -304,6 +304,8 @@ export default function DeckWorkshop({
   openSettings,
   onDirtyChange,
   onCreateAgent,
+  deckId,
+  onDeckChange,
 }: {
   downloaded: DeckSummary[];
   onImported: () => void | Promise<void>;
@@ -313,6 +315,9 @@ export default function DeckWorkshop({
   openSettings: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onCreateAgent?: (deck:DeckWorkspace) => void;
+  /** Deck named by the URL (/decks/:id) and the callback when the open deck changes. */
+  deckId?: string;
+  onDeckChange?: (id: string | null) => void;
 }) {
   const [format, setFormat] = useState<Format>('legacy');
   const [workspaces, setWorkspaces] = useState<DeckWorkspaceSummary[]>([]);
@@ -360,6 +365,27 @@ export default function DeckWorkshop({
     if (revisionKey > 0 && target) void loadDeckWorkspace(target).then((updated) => { if (active) setEditor(updated); }).catch(() => undefined);
     return () => { active = false; };
   }, [revisionKey]);
+
+  const reportedDeck = useRef<string | null>(null);
+  useEffect(() => {
+    const id = editor?.id ?? null;
+    if (id === reportedDeck.current) return;
+    reportedDeck.current = id;
+    onDeckChange?.(id);
+  }, [editor?.id, onDeckChange]);
+  // Back/forward or a bookmark: open the named deck, or return to the library.
+  useEffect(() => {
+    if ((deckId ?? null) === (editor?.id ?? null)) return;
+    if (!deckId) { if (!editorDirty.current) setEditor(null); return; }
+    if (editorDirty.current) return;
+    let active = true;
+    window.localStorage.setItem('deepdeck.activeDeckId', deckId);
+    void loadDeckWorkspace(deckId).then((opened) => { if (active) setEditor(opened); })
+      .catch(() => { if (active) { setError('This deck is no longer in your library.'); onDeckChange?.(null); } });
+    return () => { active = false; };
+    // Only a new URL id triggers a load; editor changes are reported above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deckId]);
 
   async function createNew() {
     setBusy('new'); setError('');

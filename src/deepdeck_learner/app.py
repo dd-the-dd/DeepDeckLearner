@@ -1412,6 +1412,12 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.get("/{path:path}", include_in_schema=False)
     def frontend_route(path: str) -> FileResponse:
+        # SPA fallback: every page URL (/decks/x, /competitions/c/matches/j, ...)
+        # loads the app, which reads its screen from the URL. Unknown API or
+        # asset paths stay real 404s instead of silently returning HTML.
+        head = path.split("/", 1)[0]
+        if head in {"api", "assets"}:
+            raise HTTPException(status_code=404, detail="Not found.")
         index = frontend / "index.html"
         if not index.is_file():
             raise HTTPException(
