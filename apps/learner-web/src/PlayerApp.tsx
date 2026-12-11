@@ -61,6 +61,7 @@ import {
   testLeagueMcp,
   startJob,
   stopJob,
+  jobResultRecorded,
   type AccountStatus,
   type AssistantToolEvent,
   type ActiveGame,
@@ -744,7 +745,7 @@ export default function PlayerApp() {
     tableView = <TableLaunch key={activeJob.id} job={activeJob} onUpdate={observeActiveJob} onClose={() => { setActiveJob(null); void refresh(); }} />;
   }
 
-  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} onClose={async () => { await stopJob(activeJob.id); setActiveJob(null); void refresh(); }} /></Suspense></div>;
+  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} onClose={async (finished) => { if (!finished && !jobResultRecorded(activeJob)) await stopJob(activeJob.id); setActiveJob(null); void refresh(); }} /></Suspense></div>;
 
   // Keep the conversation mounted, but never overlay a table or live viewer.
   // Closing its effective open state also prevents a late assistant reply from

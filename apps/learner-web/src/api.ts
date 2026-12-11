@@ -1389,6 +1389,14 @@ export async function startJob(payload: Record<string, unknown>): Promise<Job> {
   );
 }
 
+/** True once a table/batch job finished its game: stopping it then would discard the result. */
+export function jobResultRecorded(job: Job): boolean {
+  if (job.status === 'completed') return true;
+  const details = job.details ?? {};
+  return details.sessionStatus === 'finished'
+    || ['complete', 'completed', 'gameOver'].includes(String(details.recordingStatus ?? ''));
+}
+
 export async function stopJob(jobId: string): Promise<Job> {
   return json<Job>(
     await authorizedFetch(`/api/v1/jobs/${jobId}/stop`, {

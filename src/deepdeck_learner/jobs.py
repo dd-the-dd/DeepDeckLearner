@@ -46,6 +46,10 @@ from .play_settings import local_play_settings
 from .resources import active_games, find_model_run, load_resource_plan, resource_snapshot
 from .runtime import bundled_engine, frozen, hidden_process_options, local_engine_url, worker_argv
 
+# Recording statuses of a game that reached its natural end.
+FINISHED_RECORDING_STATUSES = frozenset({"complete", "completed", "gameOver"})
+# A finished game's worker still computes statistics after saving its replay.
+FINISHED_GAME_SAVE_SECONDS = 90
 MAX_LOG_LINES = 500
 PUBLIC_LOG_LINES = 20
 MAX_PUBLIC_LOG_LINE_CHARS = 2_000
@@ -943,6 +947,23 @@ class JobManager:
         threading.Thread(target=self._run, args=(job,), daemon=True).start()
         return job.public()
 
+    @staticmethod
+    def _final_game_finished(job: Job) -> bool:
+        """True once the last game of a table/batch completed and was recorded.
+
+        From then on the worker is only saving the result; stopping it would
+        discard a finished match (for example a won competition game).
+        """
+        if job.kind not in {TABLE_KIND, BATCH_KIND}:
+            return False
+        details = job.details or {}
+        total = details.get("total")
+        return (
+            details.get("recordingStatus") in FINISHED_RECORDING_STATUSES
+            and type(total) is int
+            and details.get("recordedGameIndex") == total
+        )
+
     def _request_batch_stop(self, kind: str, artifact_path: str | None) -> bool:
         if kind not in {TABLE_KIND, BATCH_KIND} or not artifact_path:
             return False
@@ -1058,6 +1079,17 @@ class JobManager:
                 "worker_slots": worker.get("workerSlots", 1),
                 "details": None,
             }
+        if job.status in {"completed", "failed", "stopped"}:
+            # Closing a finished table must never relabel its result.
+            return job.public()
+        if process and process.poll() is None and self._final_game_finished(job):
+            job.logs.append("The game already finished; waiting for its result to be saved.")
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=FINISHED_GAME_SAVE_SECONDS)
+            if process.poll() is not None:
+                # The run thread records the normal completed status and result.
+                return job.public()
+            job.logs.append("Saving the finished game's result is taking too long.")
         job.stop_requested = True
         graceful_stop = self._request_batch_stop(job.kind, job.artifact_path)
         if job.kind == "training.pool" and job.artifact_path:
@@ -2671,7 +2703,12 @@ class JobManager:
                 "interrupted",
             }:
                 return
-            job.details = {**(job.details or {}), "replayId": expected, "recordingStatus": status}
+            job.details = {
+                **(job.details or {}),
+                "replayId": expected,
+                "recordingStatus": status,
+                "recordedGameIndex": index,
+            }
             self._persist(job)
             return
         run_marker = "DEEPDECK_LEAGUE_RUN "
