@@ -22,6 +22,7 @@ import DeckPicker from "./DeckPicker";
 import SelectionFilters, { labelMatch } from './SelectionFilters';
 import { supportsEntityLabels } from './EntityLabels';
 import LocalInsights from "./LocalInsights";
+import MatchupAnalysis from "./MatchupAnalysis";
 import AssistantToolEvents from "./AssistantToolEvents";
 import AssistantMessage from './AssistantMessage';
 import { publishCardSearch } from './card-search-bridge';
@@ -860,7 +861,9 @@ export default function PlayerApp() {
         {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} agentId={route.page === 'agents' ? route.agentId : undefined} onAgentChange={showAgent} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); go({ page: 'league' }); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); go({ page: 'play' }); }} /></div>}
         {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
         {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} onSettingsSaved={acceptExperience} jobs={jobs} activeGames={games} onWatch={openWatch} initialReplayId={route.page === 'replays' ? route.replayId ?? '' : ''} onReplayChange={showReplay} openSettings={openSettings} />}
-        {page === "insights" && <LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); go({ page: 'play' }); }} onViewReplays={() => go({ page: 'replays' })} />}
+        {page === "insights" && (route.page === 'matchup'
+          ? <MatchupAnalysis decks={decks} deckA={route.deckA} deckB={route.deckB} onChange={(deckA, deckB) => go(deckA && deckB ? { page: 'matchup', deckA, deckB } : { page: 'matchup' }, { replace: true })} onBack={() => go({ page: 'insights' })} />
+          : <><div className="matchup-entry"><button type="button" onClick={() => go({ page: 'matchup' })}>Analyse de matchup</button></div><LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); go({ page: 'play' }); }} onViewReplays={() => go({ page: 'replays' })} /></>)}
       </div>
     </main>
     {games.length > 0 && <div className="game-count" title="Active game sessions"><span className="live-dot" />{games.length}</div>}

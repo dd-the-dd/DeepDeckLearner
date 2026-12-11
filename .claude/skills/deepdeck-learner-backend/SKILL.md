@@ -14,7 +14,7 @@ Second level of detail. For the whole Learner, see `deepdeck-learner-overview`.
 | Benchmarks | `benchmarks.py` |
 | Local competitions | `competitions.py`, `competition_recordings.py`, `commander_season.py` (doc `docs/local-competitions.md`) |
 | League | `league_queue.py`, `league_lifecycle.py`, `league_replays.py`, `league_connection.py`, `league_account.py`, `league_capacity.py`, `league_rotation_io.py`, `league_mcp.py` |
-| Decks | `deck_import.py`, `deck_sync.py`, `deck_workshop.py`, `deck_inspection.py`, `deck_legality.py`, `deck_edits.py`, `deck_visuals.py`, `catalogs.py`, `card_models.py` |
+| Decks | `deck_import.py`, `deck_sync.py`, `deck_workshop.py`, `deck_inspection.py`, `deck_legality.py`, `deck_edits.py`, `deck_visuals.py`, `catalogs.py`, `card_models.py`, `matchup_analysis.py` (`POST /api/v1/analysis/matchup`: effect graph of two decks) |
 | Agents in the app | `agent_studio.py`, `agent_feedback.py`, `decision_audit.py` |
 | Replays and stats | `replay_summary.py`, `replay_lock.py`, `statistics_store.py`, `statistics_metrics.py`, `local_statistics.py` |
 | Training jobs | `training_platform.py`, `experience.py`, `research.py` |

@@ -1,0 +1,27 @@
+.matchup-analysis { display: grid; gap: 16px; }
+.matchup-analysis header { display: flex; align-items: center; gap: 12px; }
+.matchup-pickers { display: flex; flex-wrap: wrap; gap: 16px; }
+.matchup-pickers label { display: grid; gap: 4px; }
+.matchup-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.matchup-list ol, .matchup-list ul { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.matchup-list h3 small { opacity: .6; font-weight: normal; }
+.matchup-list details { font-size: .85em; opacity: .8; }
+.matchup-side { font-size: .75em; text-transform: uppercase; opacity: .7; }
+.matchup-error { color: #c0392b; }
+.matchup-graph svg { width: 100%; height: auto; font-size: 11px; }
+.matchup-link { stroke: currentColor; stroke-opacity: .18; }
+.matchup-link.in { stroke-dasharray: 3 3; }
+.matchup-node circle { fill: currentColor; }
+.matchup-node.card { cursor: pointer; }
+.matchup-node.side-me circle { fill: #2e86de; }
+.matchup-node.side-opponent circle { fill: #e67e22; }
+.matchup-node text { fill: currentColor; }
+.matchup-graph .is-dim { opacity: .15; }
+.matchup-link.is-produced, .matchup-link.is-used { stroke-opacity: .9; }
+.matchup-link.is-produced, .matchup-legend .is-produced { stroke: #27ae60; color: #27ae60; }
+.matchup-link.is-feed, .matchup-legend .is-feed { stroke: #2e86de; color: #2e86de; stroke-opacity: .9; }
+.matchup-link.is-threat, .matchup-legend .is-threat { stroke: #c0392b; color: #c0392b; stroke-opacity: .9; }
+.matchup-node.is-selected text { font-weight: bold; }
+.matchup-node.is-feed text { fill: #2e86de; }
+.matchup-node.is-threat text { fill: #c0392b; }
+.matchup-node.is-produced text { fill: #27ae60; }

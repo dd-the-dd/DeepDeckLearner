@@ -101,6 +101,7 @@ from .llm_gateway import chat as agent_chat
 from .llm_gateway import llm_settings, provider_models, save_llm_settings
 from .local_diagnostics import DiagnosticStore, LocalDiagnosticsMiddleware
 from .local_statistics import local_statistics
+from .matchup_analysis import matchup_effect_graph
 from .models import deck_statistics, local_models, training_statistics
 from .replay_lock import ReplayStorageBusyError
 from .research import search_cards as research_cards
@@ -1382,6 +1383,16 @@ def create_app(root: Path | None = None) -> FastAPI:
         if not found:
             raise HTTPException(status_code=404, detail="Job not found.")
         return found
+
+    @app.post("/api/v1/analysis/matchup")
+    def matchup_analysis(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return matchup_effect_graph(manager, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.post("/api/v1/jobs", status_code=202)
     def start_job(

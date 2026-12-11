@@ -20,6 +20,8 @@ describe('route parsing', () => {
     ['/replays', { page: 'replays' }],
     ['/replays/batch-1-0001', { page: 'replays', replayId: 'batch-1-0001' }],
     ['/insights', { page: 'insights' }],
+    ['/insights/matchup', { page: 'matchup' }],
+    ['/insights/matchup/d1/d2', { page: 'matchup', deckA: 'd1', deckB: 'd2' }],
     ['/settings', { page: 'settings' }],
   ];
 
@@ -38,6 +40,7 @@ describe('route parsing', () => {
 
   it('knows which main screen a route belongs to', () => {
     expect(routeMainPage({ page: 'decks', deckId: 'x' })).toBe('decks');
+    expect(routeMainPage({ page: 'matchup', deckA: 'a', deckB: 'b' })).toBe('insights');
     expect(routeMainPage({ page: 'table', jobId: 'j', competitionId: 'c' })).toBe('competitions');
     expect(routeMainPage({ page: 'table', jobId: 'j' })).toBeNull();
     expect(routeMainPage({ page: 'settings' })).toBeNull();
