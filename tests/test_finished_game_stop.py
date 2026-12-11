@@ -154,6 +154,20 @@ def test_competition_records_a_finished_game_whose_worker_was_stopped(tmp_path: 
     assert event["status"] != "paused"
 
 
+def test_a_finished_game_is_recovered_when_the_data_folder_is_a_link(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    _, event, match, job = _competition_with_stopped_worker(real, "completed", "batch-seat-2")
+    app = tmp_path / "app"
+    app.mkdir()
+    try:
+        (app / ".deepdeck").symlink_to(real / ".deepdeck", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    result = recover_completed_result(app, event["id"], match["id"], job.public())
+    assert result and result["replayId"] == f"batch-{BATCH}-0001"
+
+
 @pytest.mark.parametrize(("status", "winner"), [("interrupted", None), ("completed", None)])
 def test_an_unfinished_recording_never_becomes_a_result(
     tmp_path: Path, status: str, winner: str | None

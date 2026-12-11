@@ -108,10 +108,11 @@ def _owned_recording(
     raw = job.get("artifact_path")
     if not isinstance(raw, str) or not raw:
         return None
-    root = root.resolve()
+    # Resolve the data folder itself: it may be a link to the real data.
+    data = (root / ".deepdeck").resolve()
     try:
         artifact = Path(raw).resolve()
-        if artifact.parent != root / ".deepdeck/batches" or not _ID.fullmatch(artifact.name):
+        if artifact.parent != data / "batches" or not _ID.fullmatch(artifact.name):
             return None
         spec_path = (artifact / "batch-spec.json").resolve()
         if spec_path.parent != artifact:
@@ -135,14 +136,14 @@ def _owned_recording(
         agents = [s.get("agentId") for s in seats if s.get("kind") != "human"]
         if any(not isinstance(key, str) or not _ID.fullmatch(key) for key in agents):
             return None
-        collections = [root / ".deepdeck/agents" / key for key in agents]
+        collections = [data / "agents" / key for key in agents]
         if not collections:
-            collections = [root / ".deepdeck/local-tables"]
+            collections = [data / "local-tables"]
         replay = f"batch-{artifact.name}-0001"
         for collection in collections:
             for directory in ("saved-replays", "replays"):
                 path = (collection / directory / f"{replay}.json").resolve()
-                if not path.is_relative_to(root / ".deepdeck") or not path.is_file():
+                if not path.is_relative_to(data) or not path.is_file():
                     continue
                 stat = path.stat()
                 metadata = _header_metadata(
