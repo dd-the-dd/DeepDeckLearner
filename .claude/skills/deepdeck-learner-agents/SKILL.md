@@ -1,0 +1,37 @@
+---
+name: deepdeck-learner-agents
+description: Second-level map of the DeepDeck playing agents (src/deepdeck_examples) - the Forge reference agent, the equity/zone valuation model, the strategic graph agent and how to test one decision. Use when a task changes how an agent chooses actions, targets, card orders, mulligans or shuffles.
+---
+
+# Playing agents
+
+Second level of detail. For the whole Learner, see `deepdeck-learner-overview`.
+
+An agent receives a **decision** from the Engine (legal actions, choices,
+the visible game state) and returns one answer. Agents use the Agent SDK
+(`external/deepdeck-agent`, package `deepdeck_agent`).
+
+| File | Role |
+|---|---|
+| `forge_reference.py` | `ForgeReferenceAgent`: the rule-based reference agent (profiles in `ForgeReferenceProfile`). One method per decision kind; large file: grep the decision kind (`"cardOrder"`, `"scry"`, `mulligan`, `attack`…) |
+| `equity.py` | Common value scale: `race_equity` (who wins the damage race), `DeckPlan`, `ZoneValuer` (`on_top`, `mean_draw`, `keep_on_top`), `DRAW_DISCOUNT` |
+| `strategic_graph.py` | Weighted decision-graph agents personalised in Agent Studio (2,400 lines) |
+| `decision_nodes.py`, `rule_language.py` | Custom decision nodes and the rule language for them |
+| `alexios.py`, `programmatic.py`, `random_baseline.py` | Other example agents |
+| `v13_agent.py`, `v15_agent.py`, `oracle_checkpoint_agent.py`, `deep_learning/` | Agents backed by trained models (see `deepdeck-learner-training`) |
+| `run.py`, `local_batch.py` | Run an agent against the Engine, local batches of games |
+| `engine_targets.py`, `configuration.py` | Target helpers, agent configuration |
+
+Docs: `docs/forge-reference-agents.md`, `docs/programmatic-agent-meta-model.md`,
+`docs/strategy-graph-changelog.md`.
+
+## Change a decision safely
+
+1. Find the branch: `grep -n '"<choiceKind>"' src/deepdeck_examples/forge_reference.py`.
+2. Prefer values from `ZoneValuer`/`race_equity` over new ad-hoc scores, so every
+   decision compares in the same unit.
+3. Unit-test with a hand-built decision: see `tests/test_forge_reference.py`
+   and `tests/test_equity.py` (helpers build `Decision` dicts). Run
+   `pytest tests/test_forge_reference.py -q -k <name>`.
+4. Measure in real games only after unit tests, with a fixed opponent and
+   50–100 matches; a handful of games says nothing about win rate.
