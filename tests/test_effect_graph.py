@@ -144,3 +144,119 @@ def test_matchup_route_compiles_both_decks(monkeypatch: pytest.MonkeyPatch, tmp_
     assert body["analysis"]["interactionCount"] > 0
     missing = client.post("/api/v1/analysis/matchup", json={"deckA": "a"}, headers={"X-DeepDeck-Token": token})
     assert missing.status_code == 422
+
+
+# -- permissions that cast nothing, and creatures that enter with counters ------------------------------
+
+
+def counted(counts: dict[str, int], filler: str = "Swamp") -> list[dict[str, Any]]:
+    cards = [CARDS[name] for name, n in counts.items() for _ in range(n)]
+    return cards + [CARDS[filler]] * (60 - len(cards))
+
+
+DUNE = {"Karn, Argent Defender": 4, "Hexing Squelcher": 4, "Moonshadow": 4, "Slumbering Trudge": 4,
+        "Phyrexian Dreadnought": 4, "Torpor Orb": 2, "Self-Destruct": 3, "Ancient Tomb": 4, "Lotus Petal": 3,
+        "Forest": 8}
+"""The Dune Bullies shape: Karn and Squelcher grant no free cast, Moonshadow and Trudge enter with counters."""
+
+
+def routes_of(graph: dict[str, Any], kind: str) -> list[dict[str, Any]]:
+    return [n for n in graph["nodes"] if n["type"] == "route" and n["routeKind"] == kind]
+
+
+def test_a_trigger_stopper_ward_or_cant_be_countered_is_no_free_cast() -> None:
+    graph = build_effect_graph(counted(DUNE), counted({"Mole Man, Moloid Master": 4}))
+    assert routes_of(graph, "permission") == []
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    # Karn still stops enter triggers on both sides; Squelcher still protects the stack and the creatures.
+    assert "perm:me:stopsEnterTriggers" in nodes and "perm:opponent:stopsEnterTriggers" in nodes
+    protects = {(e["provenance"]["card"], e["protection"]) for e in graph["edges"] if e["type"] == "protects"}
+    assert {("Hexing Squelcher", "cantBeCountered"), ("Hexing Squelcher", "ward")} <= protects
+
+
+def test_a_cast_without_paying_permission_is_still_a_route() -> None:
+    graph = build_effect_graph(counted({"Aluren": 4, "Putrid Imp": 4}))
+    route = next(r for r in routes_of(graph, "permission") if r["card"] == "Putrid Imp")
+    assert route["enabler"] == "Aluren" and route["deploy"]["total"] == 0
+
+
+def test_entering_counters_read_from_the_replacement_ir() -> None:
+    from deepdeck_examples.effect_graph.cast_profile import cast_profile
+
+    moonshadow = cast_profile(CARDS["Moonshadow"])["enters"]
+    assert moonshadow == [{"x": 0, "counters": {"-1/-1": 6}, "tapped": False, "power": -6, "delay": 0}]
+    trudge = cast_profile(CARDS["Slumbering Trudge"])["enters"]
+    # X binds the stun counters (three minus X) and the tapped condition (X <= 2); X = 4 adds nothing.
+    assert [(o["x"], o["delay"], o["tapped"]) for o in trudge] == [(0, 3, True), (1, 2, True), (2, 1, True), (3, 0, False)]
+    assert "enters" not in cast_profile(CARDS["Hexing Squelcher"])
+
+
+def test_moonshadow_is_a_one_one_that_grows_from_the_graveyard() -> None:
+    from deepdeck_examples.effect_graph.cast_report import card_effect
+
+    graph = build_effect_graph(counted(DUNE))
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    body = next(e for e in edges(graph, "Moonshadow", "produces") if e.get("printedPower"))
+    assert body["printedPower"]["value"] == 7 and body["power"]["value"] == 1
+    reads = edges(graph, "Moonshadow", "reads")
+    assert any(e["from"] == "res:me:graveyard" for e in reads)
+    effect = card_effect(graph, nodes, "me:Moonshadow")
+    # Self-Destruct bins the deck's own creatures: two counters shed while it waits, not six.
+    assert effect["growth"] == 2 and effect["power"] == 3
+    trudge = card_effect(graph, nodes, "me:Slumbering Trudge")
+    assert trudge["power"] == 6 and trudge["growth"] == 0
+
+
+def test_creatures_entering_with_counters_are_no_turn_one_clock_and_dreadnought_keeps_its_stopper() -> None:
+    from deepdeck_examples.effect_graph.analysis import GraphIndex, chains
+    from deepdeck_examples.effect_graph.lines import run_lines
+
+    graph = build_effect_graph(counted(DUNE))
+    _, lines, pruned = run_lines(graph, chains=chains(GraphIndex(graph)), horizon=6)
+    found = lines + pruned
+    moonshadow = next(line for line in found if line.goal == ("Moonshadow",))
+    trudge = next(line for line in found if line.goal == ("Slumbering Trudge",))
+    assert moonshadow.curve[0] == 0 and moonshadow.curve[1] == 0 and moonshadow.curve[2] > 0.2
+    assert moonshadow.impact < 1 and any("6 marqueur(s) -1/-1" in n for n in moonshadow.notes)
+    threat = next(g for g in trudge.groups if g.role == "threat")
+    # The best X: the stun counters and the extra mana trade off. Turn one only with X = 3 off Ancient Tomb
+    # and two Lotus Petals, not the old 31 % of a free 6/6.
+    assert trudge.curve[0] < 0.01 and threat.delay + threat.alternatives[0].cost[0] == 3
+    assert any(f"(X={threat.alternatives[0].cost[0]})" in n for n in trudge.notes)
+    assert not any(line.family == "permission" for line in found)
+    stopper = next(line for line in found if line.family == "stopper")
+    assert stopper.goal == ("Phyrexian Dreadnought",)
+    assert {"Karn, Argent Defender", "Torpor Orb"} <= {a.card for g in stopper.groups for a in g.alternatives}
+
+
+def test_a_delayed_line_is_the_undelayed_curve_shifted() -> None:
+    from deepdeck_examples.effect_graph.cast_profile import cast_profile
+    from deepdeck_examples.effect_graph.line_odds import (
+        Alternative,
+        DeckView,
+        Group,
+        LineModel,
+        exact_curve,
+        monte_carlo_curve,
+    )
+
+    cards = [{"side": "me", "name": n, "copies": k, "typeLine": c["typeLine"], "manaCost": c.get("manaCost"),
+              "profile": cast_profile(c)} for n, k, c in (("Moonshadow", 4, CARDS["Moonshadow"]),
+                                                         ("Swamp", 56, CARDS["Swamp"]))]
+    deck_view = DeckView.from_graph_cards(cards)
+    now = LineModel([Group("threat", "M", (Alternative("Moonshadow", (0, (("B", 1),))),))], deck_view, 6)
+    later = LineModel([Group("threat", "M", (Alternative("Moonshadow", (0, (("B", 1),))),), delay=2)], deck_view, 6)
+    base, shifted = exact_curve(now, 6), exact_curve(later, 6)
+    assert shifted == [0.0, 0.0, *base[:4]]
+    sampled = monte_carlo_curve(later, 6, samples=3000)
+    assert sampled[:2] == [0.0, 0.0] and all(abs(a - b) < 0.03 for a, b in zip(sampled, shifted, strict=True))
+
+
+def test_a_hand_with_a_delayed_threat_is_not_online_before_its_delay() -> None:
+    from deepdeck_examples.effect_graph.lines import evaluate_hand
+
+    # Nothing in the deck bins its own permanents: one counter shed, a turn after it lands.
+    graph = build_effect_graph(counted({"Moonshadow": 4}))
+    result = evaluate_hand(["Moonshadow", "Swamp", "Swamp", "Swamp", "Swamp", "Swamp", "Swamp"], graph)
+    assert result["method"] == "monteCarlo"
+    assert result["curve"][0] == 0.0 and result["curve"][1] == 1.0

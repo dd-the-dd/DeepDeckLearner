@@ -12,6 +12,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from .cast_profile import entering_options
 from .graph import GraphBuilder, other
 from .quantities import LAND_FILTER
 
@@ -190,8 +191,18 @@ class CardWalker:
         if "Creature" in self.type_line and "Token" not in self.type_line:
             power = self.definition.get("power")
             self.ability_node(-2, "resolve", "permanent")
-            quantity = {"kind": "integer", "value": int(str(power))} if str(power or "").isdigit() else None
-            self.emit("produces", self.ability, self.b.resource(self.side, "creatures"), "typeLine (creature)", power=quantity)
+            printed = int(str(power)) if str(power or "").isdigit() else None
+            quantity = {"kind": "integer", "value": printed} if printed is not None else None
+            entering = entering_options(self.definition)
+            extra: dict[str, Any] = {}
+            if entering and printed is not None:
+                # It enters with counters (Moonshadow's six -1/-1, Slumbering Trudge's stun): the clock is
+                # the creature as it enters, at its best X; the options stay on the card's profile.
+                best = max(entering, key=lambda o: o["power"])
+                extra = {"printedPower": quantity, "enters": {k: best[k] for k in ("counters", "tapped", "x")}}
+                quantity = {"kind": "integer", "value": max(0, printed + int(best["power"]))}
+            self.emit("produces", self.ability, self.b.resource(self.side, "creatures"), "typeLine (creature)",
+                      power=quantity, **extra)
         for i, rule in enumerate(rules):
             if isinstance(rule, Mapping):
                 self.rule(i, rule)
@@ -309,6 +320,13 @@ class CardWalker:
                 shared = ("creatureEnters", "Une créature arrive")
             elif kind == "spellCast":
                 shared = ("spellCast", "Un sort est lancé")
+            if kind == "eventPattern" and item.get("lemma") == "move" and item.get("to") == "graveyard":
+                # "Whenever cards are put into your graveyard" (Moonshadow): the ability reads that graveyard.
+                moved = (item.get("subject") or {}).get("object") or {}
+                owner = moved.get("owner")
+                for s in self.sides(owner) if owner else [self.side, other(self.side)]:
+                    self.emit("reads", self.b.resource(s, "graveyard"), self.ability, sub, expression="cardsPutInto",
+                              filter=moved.get("where"))
             if shared is not None:
                 for s in sides:
                     node = self.b.node(f"event:{s}:{shared[0]}", "event", shared[1], s, event=shared[0])
@@ -367,11 +385,14 @@ class CardWalker:
             self.emit("enables", self.ability, perm, path)
             self.emit("affects", perm, f"rule:{self.side}:handSizeCap", path)
         elif kind == "castingPermission":
-            free = "withoutPayingManaCost" if modifier.get("withoutPayingManaCost") else "castingPermission"
+            free = bool(modifier.get("withoutPayingManaCost"))
+            key = "withoutPayingManaCost" if free else "castingPermission"
+            label = "lancer sans payer" if free else "permission de lancer"
             for s in self.sides(modifier.get("players")):
+                # Only this permission is a cast route (`routes.cheat_routes`): `casts` marks it.
                 perm = self.b.node(
-                    f"perm:{s}:{free}:{self.name}", "permission", f"{self.name} : lancer sans payer", s,
-                    filter=modifier.get("where"),
+                    f"perm:{s}:{key}:{self.name}", "permission", f"{self.name} : {label}", s,
+                    filter=modifier.get("where"), casts=True, free=free,
                 )
                 self.emit("enables", self.ability, perm, path)
                 self.emit("affects", perm, self.b.resource(s, "mana"), path)
@@ -512,7 +533,8 @@ class CardWalker:
             edge = "consumes" if kind == "removeCounters" else "produces"
             ends = (res(me, "counters"), self.ability) if edge == "consumes" else (self.ability, res(me, "counters"))
             count = effect.get("count")
-            self.emit(edge, ends[0], ends[1], path, counter=effect.get("counter"),
+            own = (effect.get("permanent") or {}).get("kind") == "self" or None
+            self.emit(edge, ends[0], ends[1], path, counter=effect.get("counter"), selfTarget=own,
                       quantity=count if isinstance(count, Mapping) else {"kind": "integer", "value": int(count or 1)})
         elif kind in {"becomeCopyOfPermanent", "copyEnteringPermanent"}:
             # A permanent that becomes a copy does not enter: entering replacements (counters) skip it.

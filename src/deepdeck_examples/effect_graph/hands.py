@@ -48,6 +48,9 @@ class HandEvaluator:
             keys[tuple(line.model.class_of.get(name, -1) for line in self.lines)].append(name)
         self.union = [(key, names) for key, names in keys.items() if any(k >= 0 for k in key)]
         self.pieces = {card for line in self.lines for g in line.groups for card in g.cards()}
+        # A line online some turns after it is possible (stun counters) reads the cards seen by that earlier
+        # turn: the exact union over one draw vector cannot, the sampled one does.
+        self.delayed = any(line.model.delay for line in self.lines)
 
     # -- one line or the union ---------------------------------------------------------------
 
@@ -69,7 +72,7 @@ class HandEvaluator:
             else:
                 curve = exact_curve(line.model, self.horizon, on_the_play=self.on_the_play, known=known)
             per_line.append(curve)
-        if self.conditions or len(hand) < HAND:
+        if self.conditions or len(hand) < HAND or self.delayed:
             union, method = self._union_monte_carlo(known), "monteCarlo"
         else:
             union, method = self._union_exact(known), "exact"
@@ -134,11 +137,13 @@ class HandEvaluator:
             if turn is not None and (best is None or turn < best):
                 best = turn
         for turn in range(1, (best or self.horizon + 1)):
-            n = seen_cards(turn, self.on_the_play, hand)
-            new = Counter(cards[:n])
-            prev = Counter(cards[:n - 1])
-            if any(self._possible(i, turn, prev, new) for i in range(len(self.lines)) if i not in self.conditions):
-                return turn
+            for i, line in enumerate(self.lines):
+                possible = turn - line.model.delay
+                if i in self.conditions or possible < 1:
+                    continue
+                n = seen_cards(possible, self.on_the_play, hand)
+                if self._possible(i, possible, Counter(cards[:n - 1]), Counter(cards[:n])):
+                    return turn
         return best
 
     # -- baseline and profiles ------------------------------------------------------------

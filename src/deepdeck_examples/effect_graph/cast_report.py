@@ -62,6 +62,8 @@ def card_effect(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]]
             damage += edge.get("expected") or 0.0
         elif edge["type"] == "targets":
             answers = 1.0
+    growth = card_growth(graph, nodes, key)
+    power += growth
     rider = card_rider(nodes, key)
     lost = 0.0
     if rider is not None:
@@ -69,7 +71,55 @@ def card_effect(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]]
         # kept for the lines that stop the trigger or turn the death into damage.
         lost, power = power, 0.0
     return {"power": power, "damage": damage, "cards": cards, "answers": answers,
-            "total": power + damage + cards + answers, "riderPower": lost}
+            "total": power + damage + cards + answers, "riderPower": lost, "growth": growth}
+
+
+GROWTH_EVENTS = 2
+"""Cards put into the graveyard while a shrunken creature waits, with the deck's own ways to bin them."""
+
+
+def _fills_graveyard(graph: Mapping[str, Any], side: str) -> bool:
+    """The side puts its own cards into its graveyard with its cards (sacrifice, discard, mill, fetch)."""
+    graveyard = f"res:{side}:graveyard"
+    for edge in graph["edges"]:
+        if edge["side"] != side:
+            continue
+        if edge["type"] == "moves" and edge["to"] == graveyard and str(edge.get("via", "")).startswith("ability:"):
+            return True
+        if edge["type"] == "consumes" and edge["from"] in {f"res:{side}:creatures", f"res:{side}:permanents"}:
+            return True
+    return False
+
+
+def card_growth(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]], key: str) -> float:
+    """Power a creature that enters with -1/-1 counters gets back by removing them when cards reach a
+    graveyard (Moonshadow): an honest estimate, `GROWTH_EVENTS` such cards while it is in play when the
+    deck bins its own cards, one otherwise, never more than the counters it entered with."""
+    side, name = key.split(":", 1)
+    entered = 0
+    for edge in graph["edges"]:
+        if edge["side"] == side and (edge.get("provenance") or {}).get("card") == name and edge.get("enters"):
+            entered = int((edge["enters"].get("counters") or {}).get("-1/-1", 0))
+    if not entered:
+        return 0.0
+    readers = {e["to"] for e in graph["edges"]
+               if e["type"] == "reads" and e["side"] == side and e["from"] == f"res:{side}:graveyard"}
+    removes = any(
+        e["type"] == "consumes" and e["side"] == side and e["to"] in readers and e.get("selfTarget")
+        and e.get("counter") == "-1/-1" and (nodes.get(e["to"]) or {}).get("card") == name
+        for e in graph["edges"]
+    )
+    if not removes:
+        return 0.0
+    return float(min(entered, GROWTH_EVENTS if _fills_graveyard(graph, side) else 1))
+
+
+def enter_delay(card: Mapping[str, Any], growth: float = 0.0) -> int:
+    """Turns before the card is a clock once castable: its stun counters, each extra X mana counted as a
+    turn of mana (the best X of `cast_profile.entering_options`), and a turn per counter it is expected
+    to shed (`card_growth`)."""
+    options = (card.get("profile") or {}).get("enters") or []
+    return min((int(o["x"]) + int(o["delay"]) for o in options), default=0) + int(growth)
 
 
 def card_rider(nodes: Mapping[str, Mapping[str, Any]], key: str) -> dict[str, Any] | None:
@@ -237,6 +287,7 @@ class CastLayer:
             if turn is None or (effect["power"] <= 0 and effect["damage"] <= 0):
                 continue
             intended: dict[str, Any] = next((r for r in info["routes"] if r["id"] == info["intended"]), {})
+            turn += enter_delay(card, effect.get("growth", 0.0))
             threats.append({"card": card["name"], "turn": turn, "power": effect["power"],
                             "damage": effect["damage"], "haste": bool(intended.get("haste"))})
         threats.sort(key=lambda t: (t["turn"], -(t["power"] + t["damage"])))

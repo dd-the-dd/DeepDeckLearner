@@ -95,6 +95,109 @@ def _land_supply(definition: Mapping[str, Any], rules: list[Any]) -> dict[str, A
     return {"kind": "land", "units": units, "fetch": fetch, "tapped": tapped}
 
 
+MAX_X = 6
+"""Highest X tried for a card whose entering counters depend on X (lines look six turns ahead)."""
+X_DECISION = "xValue"
+COMPARE = {
+    "<=": lambda a, b: a <= b, "<": lambda a, b: a < b, ">=": lambda a, b: a >= b,
+    ">": lambda a, b: a > b, "==": lambda a, b: a == b, "!=": lambda a, b: a != b,
+}
+
+
+def _uses_x(value: Any) -> bool:
+    return any(n.get("kind") == "decisionResult" and n.get("decisionId") == X_DECISION for n in _walk(value))
+
+
+def _amount(expression: Any, x: int) -> int | None:
+    """An entering quantity with X bound: integers, X and their sums and differences."""
+    if isinstance(expression, bool):
+        return None
+    if isinstance(expression, int):
+        return expression
+    if not isinstance(expression, Mapping):
+        return None
+    kind = expression.get("kind")
+    if kind == "integer":
+        return int(expression.get("value", 0))
+    if kind == "decisionResult" and expression.get("decisionId") == X_DECISION:
+        return x
+    if kind in {"add", "subtract", "multiply"}:
+        left, right = _amount(expression.get("left"), x), _amount(expression.get("right"), x)
+        if left is None or right is None:
+            return None
+        return left + right if kind == "add" else left - right if kind == "subtract" else left * right
+    return None
+
+
+def _holds(condition: Any, x: int) -> bool | None:
+    if not isinstance(condition, Mapping) or condition.get("kind") != "compare":
+        return None
+    left, right = _amount(condition.get("left"), x), _amount(condition.get("right"), x)
+    test = COMPARE.get(str(condition.get("operator")))
+    return None if left is None or right is None or test is None else test(left, right)
+
+
+def _entering_state(effects: Any, x: int, state: dict[str, Any]) -> None:
+    for effect in effects or []:
+        if not isinstance(effect, Mapping):
+            continue
+        kind = effect.get("kind")
+        if kind == "putEnteringCounters":
+            count = _amount(effect.get("count"), x)
+            if count is None:
+                state["unknown"] = True
+                continue
+            counter = str(effect.get("counter"))
+            state["counters"][counter] = state["counters"].get(counter, 0) + max(0, count)
+        elif kind == "setEnteringState" and effect.get("tapped"):
+            state["tapped"] = True
+        elif kind in {"conditional", "conditionalEffect"}:
+            holds = _holds(effect.get("condition"), x)
+            if holds is None:
+                state["unknown"] = True
+            _entering_state(effect.get("then") if holds else effect.get("else"), x, state)
+
+
+def entering_options(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """How the permanent enters, from its own "enters with counters / tapped" replacement.
+
+    One option per useful X (the cheapest X for each outcome): the X paid, the counters it enters with,
+    whether it enters tapped, its power change (+1/+1 and -1/-1 counters) and its `delay`, the turns
+    before it is a clock: each stun counter is removed instead of untapping, so a tapped creature with
+    n stun counters attacks n turns later (an untapped one is counted the same: it stays tapped n
+    turns after its first attack). Empty when the card has no such replacement. A permanent put onto
+    the battlefield without being cast has X = 0, the first option.
+    """
+    rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
+    replacements = [
+        r.get("replacement") for r in rules
+        if r.get("kind") == "replacementEffect" and (r.get("event") or {}).get("kind") == "wouldEnterBattlefield"
+        and ((r.get("event") or {}).get("object") or {}).get("kind") == "self"
+    ]
+    kinds = {n.get("kind") for n in _walk(replacements)}
+    if not replacements or not kinds & {"putEnteringCounters", "setEnteringState"}:
+        return []
+    has_x = "{X}" in str(definition.get("manaCost") or "")
+    xs = range(MAX_X + 1) if has_x and _uses_x(replacements) else range(1)
+    options: list[dict[str, Any]] = []
+    for x in xs:
+        state: dict[str, Any] = {"counters": {}, "tapped": False}
+        for replacement in replacements:
+            _entering_state(replacement, x, state)
+        counters = state["counters"]
+        option = {
+            "x": x, "counters": counters, "tapped": state["tapped"],
+            "power": counters.get("+1/+1", 0) - counters.get("-1/-1", 0),
+            "delay": counters.get("stun", 0),
+            **({"unknown": True} if state.get("unknown") else {}),
+        }
+        # A higher X is only worth it if it enters bigger or sooner.
+        if any(o["power"] >= option["power"] and o["delay"] <= option["delay"] for o in options):
+            continue
+        options.append(option)
+    return options
+
+
 def cast_profile(definition: Mapping[str, Any]) -> dict[str, Any]:
     """JSON profile: cost, colours, timing, alternative costs, mana supplied."""
     rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
@@ -114,6 +217,9 @@ def cast_profile(definition: Mapping[str, Any]) -> dict[str, Any]:
         "alternativeCosts": [],
         "delve": "delve" in keywords,
     }
+    entering = entering_options(definition)
+    if entering:
+        profile["enters"] = entering
     for rule in rules:
         ability = rule.get("ability") or {}
         if rule.get("kind") == "keywordAbility" and ability.get("kind") == "alternativeCost":

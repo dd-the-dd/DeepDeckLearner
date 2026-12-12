@@ -86,6 +86,8 @@ class Group:
     """"setup": needed (and paid) on the turn before the deploy turn, or the same turn."""
     land: bool = False
     """The piece is a land that has to be played (it takes a land drop)."""
+    delay: int = 0
+    """Turns between deploying the line and its threat being a clock (stun counters it enters with)."""
 
     def cards(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(a.card for a in self.alternatives))
@@ -152,6 +154,8 @@ class LineModel:
         self.groups = tuple(groups)
         self.deck = deck
         self.horizon = horizon
+        self.delay = max((g.delay for g in self.groups), default=0)
+        """The line is online `delay` turns after it is possible: its curves are shifted by it."""
         self.staged = mana and any(g.phase == "setup" for g in self.groups)
         colors = {c for g in self.groups for a in g.alternatives for cost in (a.cost, a.then) for c, _ in cost[1]}
         # More sources of one kind than the line's whole mana never help: cap the counts there.
@@ -376,9 +380,24 @@ def _states(model: LineModel, remaining: Sequence[int], known: Sequence[int], ma
     return states
 
 
+def _delayed(curve: list[float], delay: int, horizon: int) -> list[float]:
+    """Online `delay` turns after possible: P(online by T) = P(possible by T - delay), exactly."""
+    return ([0.0] * delay + curve)[:horizon]
+
+
 def exact_curve(model: LineModel, horizon: int, *, on_the_play: bool = True,
                 known: Mapping[str, int] | None = None, hand_size: int = 7) -> list[float]:
-    """P(line possible by turn T), T = 1..horizon; `known` cards are already in hand."""
+    """P(line online by turn T), T = 1..horizon; `known` cards are already in hand."""
+    if model.delay:
+        inner = _possible_curve(model, horizon - model.delay, on_the_play, known, hand_size) \
+            if horizon > model.delay else []
+        return _delayed(inner, model.delay, horizon)
+    return _possible_curve(model, horizon, on_the_play, known, hand_size)
+
+
+def _possible_curve(model: LineModel, horizon: int, on_the_play: bool, known: Mapping[str, int] | None,
+                    hand_size: int) -> list[float]:
+    """P(line possible by turn T), T = 1..horizon."""
     known_counts = model.counts_of(known or {})
     known_total = sum((known or {}).values())
     remaining = [c.copies - k for c, k in zip(model.classes, known_counts, strict=True)]
@@ -439,4 +458,4 @@ def monte_carlo_curve(model: LineModel, horizon: int, *, on_the_play: bool = Tru
                 drawn += 1
             if model.possible(turn, prev, model.capped(counts)):
                 hits[turn - 1] += 1
-    return [round(h / samples, 4) for h in hits]
+    return _delayed([round(h / samples, 4) for h in hits], model.delay, horizon)
