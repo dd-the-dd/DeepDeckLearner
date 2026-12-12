@@ -9,6 +9,7 @@ from __future__ import annotations
 import builtins
 import copy
 import json
+import logging
 import math
 import os
 import random
@@ -42,6 +43,19 @@ PLAYOFF_STAGES = {"winners", "losers", "final"}
 # separate worker process; the Engine runs one thread per game session.
 DEFAULT_PARALLEL_MATCHES = 4
 MAX_PARALLEL_MATCHES = 8
+# Rough duration of one match when no local result has been stored yet. A
+# Legacy match is a best-of-three; a Commander match is one four-player game.
+DEFAULT_MATCH_SECONDS = {"legacy": 150, "commander": 300}
+GAMES_PER_MATCH = {"legacy": (2, 3), "commander": (1, 1)}
+RECENT_MATCHES = 50
+# Waiting for a busy database instead of failing the scheduler at once.
+DATABASE_TIMEOUT_SECONDS = 30
+
+logger = logging.getLogger(__name__)
+
+
+class CompetitionInUse(ValueError):
+    """The competition cannot be deleted now without an explicit force."""
 
 
 def machine_parallel_matches() -> int:
@@ -773,6 +787,121 @@ def record_result(c: dict[str, Any], match_id: str, result: dict[str, Any]) -> N
     advance(c)
 
 
+PLAN_KEYS = (
+    "type",
+    "format",
+    "legs",
+    "rounds",
+    "losses",
+    "cut",
+    "playoff_wins",
+    "groups",
+    "qualifiers_per_group",
+    "allow_season_byes",
+    "reseed",
+    "seed_advantage",
+    "parallel_matches",
+)
+
+
+def _play_out(c: dict[str, Any]) -> None:
+    """Finish every match with its first player winning, through the scheduler."""
+    for _ in range(100_000):
+        if c["status"] == "completed":
+            return
+        ready = [m for m in c["matches"] if m["status"] == "ready"]
+        if not ready:
+            raise ValueError("This competition setup cannot be scheduled.")
+        for m in ready:
+            players = m["players"]
+            winner = next(p for p in players if p)
+            m.update(
+                status="done",
+                winner=winner,
+                loser=next((p for p in players if p and p != winner), None)
+                if len(players) == 2
+                else None,
+                score=[int(p == winner) for p in players],
+            )
+        advance(c)
+    raise ValueError("This competition setup cannot be scheduled.")
+
+
+def competition_size(payload: dict[str, Any]) -> dict[str, Any]:
+    """How many matches and games a setup will play, from the scheduler itself.
+
+    The same create_competition() and advance() that run an event build the
+    schedule here with placeholder entrants. Adaptive formats whose rounds pair
+    by standings (Swiss, N-loss, Legacy random seasons) play exactly floor(n/2)
+    matches per round; their counts are closed forms instead of slow pairings.
+    Byes are not matches. Ranges come from results: playoff series length, a
+    double-elimination reset and the champion's losses in N-loss events.
+    """
+    raw = payload.get("entrants")
+    if not isinstance(raw, list):
+        raise ValueError("Add at least two entrants.")
+    n = len(raw)
+    humans = sum(isinstance(p, dict) and p.get("kind") == "human" for p in raw)
+    plan_payload = {key: payload[key] for key in PLAN_KEYS if key in payload}
+    plan_payload.update(
+        seed=0,
+        seeding="registration",
+        entrants=[{"agent_id": f"plan-{i}", "name": f"Entrant {i}"} for i in range(n)],
+    )
+    c = create_competition(plan_payload)
+    kind, params = c["type"], c["parameters"]
+    paired_by_round = kind in {"swiss", "loss_limit"} or (
+        kind.startswith("random_season") and params.get("seasonScheduleVersion") != SCHEDULE_VERSION
+    )
+    reset = 0
+    if paired_by_round:
+        rounds = params["rounds"]
+        if kind == "loss_limit":
+            # Every match produces one loss: all but the champion reach the
+            # limit; the champion ends with 0 to limit - 1 losses.
+            losses = params["losses"]
+            lower, upper, byes = (n - 1) * losses, n * losses - 1, None
+        else:
+            lower = upper = (n // 2) * rounds
+            byes = (n % 2) * rounds
+        playoff = 0
+        if kind == "random_season_cut":
+            bracket = create_competition(
+                {
+                    key: plan_payload[key]
+                    for key in ("format", "playoff_wins", "reseed", "seed_advantage", "seed")
+                    if key in plan_payload
+                }
+                | {"type": "single", "entrants": plan_payload["entrants"][: params["cut"]]}
+            )
+            _play_out(bracket)
+            playoff = sum(m["status"] == "done" for m in bracket["matches"])
+    else:
+        _play_out(c)
+        played = [m for m in c["matches"] if m["status"] == "done"]
+        playoff = sum(m["stage"] in PLAYOFF_STAGES for m in played)
+        lower = upper = len(played) - playoff
+        byes = sum(m["status"] == "bye" and m["stage"] not in PLAYOFF_STAGES for m in c["matches"])
+        # The favourite wins the first grand final here; an upset adds a reset.
+        reset = int(kind == "double")
+    wins = params.get("playoffWins", 1)
+    shortest, longest = GAMES_PER_MATCH[c["format"]]
+    matches = {"min": lower + playoff * wins, "max": upper + (playoff + reset) * (2 * wins - 1)}
+    return {
+        "entrants": n,
+        "format": c["format"],
+        "matches": matches,
+        "encounters": {"min": lower + playoff, "max": upper + playoff + reset},
+        "playoffMatchWins": wins,
+        "byes": byes,
+        "gamesPerMatch": {"min": shortest, "max": longest},
+        "games": {"min": matches["min"] * shortest, "max": matches["max"] * longest},
+        "parallelMatches": 1
+        if humans
+        else max(1, min(c["parallelMatches"], machine_parallel_matches())),
+    }
+
+
 class CompetitionService:
     """One serial dispatcher; state persists before and after every child job.
 
@@ -785,34 +914,39 @@ class CompetitionService:
         self.path = root / ".deepdeck" / "learner.db"
         self.lock = threading.RLock()
         self.thread: threading.Thread | None = None
-        with sqlite3.connect(self.path) as db:
+        with self._connect() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS local_competitions (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
             # Never silently relaunch a tournament on application startup.
             for key, value in db.execute("SELECT id, payload FROM local_competitions").fetchall():
                 c = json.loads(value)
-                if c["status"] in {"running", "pausing"}:
+                if c["status"] in {"running", "pausing", "deleting"}:
                     c.update(
                         status="paused",
-                        error="Application restarted. Resume to reconnect or retry the unfinished match.",
+                        error="Application restarted while deleting this competition. Delete it again to finish."
+                        if c["status"] == "deleting"
+                        else "Application restarted. Resume to reconnect or retry the unfinished match.",
                     )
                     db.execute(
                         "UPDATE local_competitions SET payload=? WHERE id=?", (json.dumps(c), key)
                     )
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, timeout=DATABASE_TIMEOUT_SECONDS)
 
     def _save(self, c: dict[str, Any]) -> None:
         c["updatedAt"] = now()
         c.pop("standings", None)
         c.pop("qualifyingStandings", None)
         c.pop("groupStandings", None)
-        with sqlite3.connect(self.path) as db:
+        with self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO local_competitions VALUES (?, ?)", (c["id"], json.dumps(c))
             )
 
     def get(self, key: str) -> dict[str, Any]:
-        with sqlite3.connect(self.path) as db:
+        with self._connect() as db:
             row = db.execute("SELECT payload FROM local_competitions WHERE id=?", (key,)).fetchone()
         if row is None:
             raise KeyError("Competition not found.")
@@ -841,7 +975,7 @@ class CompetitionService:
         return c
 
     def list(self) -> list[dict[str, Any]]:
-        with sqlite3.connect(self.path) as db:
+        with self._connect() as db:
             values = [
                 json.loads(row[0]) for row in db.execute("SELECT payload FROM local_competitions")
             ]
@@ -911,7 +1045,7 @@ class CompetitionService:
                     if m["status"] == "dispatching" and m.get("dispatchId"):
                         # Recover the narrow crash window between persisting a
                         # JobManager child and attaching its id to this event.
-                        with sqlite3.connect(self.path) as db:
+                        with self._connect() as db:
                             row = db.execute(
                                 "SELECT payload FROM jobs WHERE json_extract(payload, '$.details.competitionDispatchId')=?",
                                 (m["dispatchId"],),
@@ -931,6 +1065,140 @@ class CompetitionService:
             self._start()
             return self.get(key)
 
+    def average_match_seconds(self, game_format: str) -> tuple[float, int] | None:
+        """Mean wall-clock time of recent completed competition matches."""
+        formats = {c["id"]: c.get("format", "legacy") for c in self.list()}
+        try:
+            with self._connect() as db:
+                rows = db.execute(
+                    "SELECT payload FROM jobs WHERE kind='playtest.batch' "
+                    "AND json_extract(payload, '$.status')='completed' "
+                    "AND json_extract(payload, '$.details.competitionId') IS NOT NULL "
+                    "ORDER BY created_at DESC LIMIT 500"
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return None
+        durations: builtins.list[float] = []
+        for (value,) in rows:
+            job = json.loads(value)
+            if formats.get((job.get("details") or {}).get("competitionId")) != game_format:
+                continue
+            try:
+                seconds = (
+                    datetime.fromisoformat(job["finished_at"])
+                    - datetime.fromisoformat(job["started_at"])
+                ).total_seconds()
+            except (KeyError, TypeError, ValueError):
+                continue
+            if seconds > 0:
+                durations.append(seconds)
+            if len(durations) == RECENT_MATCHES:
+                break
+        return (sum(durations) / len(durations), len(durations)) if durations else None
+
+    def plan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        size = competition_size(payload)
+        measured = self.average_match_seconds(size["format"])
+        per_match = measured[0] if measured else DEFAULT_MATCH_SECONDS[size["format"]]
+        parallel = size["parallelMatches"]
+        size["duration"] = {
+            "secondsPerMatch": round(per_match),
+            "source": "recent" if measured else "default",
+            "sampleSize": measured[1] if measured else 0,
+            # Formats with few matches per round cannot always fill every slot.
+            "minSeconds": round(size["matches"]["min"] * per_match / parallel),
+            "maxSeconds": round(size["matches"]["max"] * per_match / parallel),
+        }
+        return size
+
+    def _raw(self, key: str) -> dict[str, Any]:
+        with self._connect() as db:
+            row = db.execute("SELECT payload FROM local_competitions WHERE id=?", (key,)).fetchone()
+        if row is None:
+            raise KeyError("Competition not found.")
+        value: dict[str, Any] = json.loads(row[0])
+        return value
+
+    def _job_ids(self, c: dict[str, Any]) -> builtins.list[str]:
+        """Every child job this competition ever dispatched, newest state first."""
+        ids = [job["jobId"] for job in active_jobs(c)]
+        for m in c["matches"]:
+            ids.append(m.get("jobId"))
+            ids.extend(attempt.get("jobId") for attempt in m.get("attempts", []))
+        try:
+            with self._connect() as db:
+                # Includes a child created just before a crash, never attached.
+                ids.extend(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT id FROM jobs WHERE json_extract(payload, '$.details.competitionId')=?",
+                        (c["id"],),
+                    )
+                )
+        except sqlite3.OperationalError:
+            pass  # No job has ever been recorded in this data folder.
+        return [str(key) for key in dict.fromkeys(ids) if key]
+
+    def delete(self, key: str, *, force: bool = False) -> dict[str, Any]:
+        """Stop the competition's matches, then remove it and its own artifacts.
+
+        Kept: replays (finished and interrupted), favourites and statistics; they
+        are stored independently of competitions. Removed: the competition record
+        (bracket, standings, attempts) and the finished child jobs that played its
+        matches, with their worker logs and batch working folders.
+        """
+        with self.lock:
+            # Holding the scheduler lock: no tick is half-way through this event.
+            c = self._raw(key)
+            if c["status"] == "deleting":
+                raise CompetitionInUse("This competition is already being deleted.")
+            job_ids = self._job_ids(c)
+            live = [
+                job_id
+                for job_id in job_ids
+                if (self.manager.get(job_id) or {}).get("status") in {"running", "queued"}
+            ]
+            humans = {p["id"] for p in c["entrants"] if p.get("kind") == "human"}
+            human_live = any(
+                m.get("jobId") in live and humans.intersection(p for p in m["players"] if p)
+                for m in c["matches"]
+            ) or any(
+                (self.manager.get(job_id) or {}).get("kind") == "playtest.table" for job_id in live
+            )
+            if human_live and not force:
+                raise CompetitionInUse(
+                    "A player is at a table in this competition. Finish or leave the match "
+                    "first, or delete with force to stop it."
+                )
+            # The scheduler skips this status: nothing is dispatched or saved for
+            # this event while its workers stop outside the lock.
+            c["status"] = "deleting"
+            self._save(c)
+        try:
+            stuck = [job_id for job_id in live if not self.manager.terminate(job_id)]
+        except Exception:
+            logger.exception("Could not stop the matches of competition %s.", key)
+            stuck = live or [key]
+        with self.lock:
+            if stuck:
+                c = self._raw(key)
+                c.update(
+                    status="paused",
+                    error="Deletion stopped: a match worker could not be terminated. Try again.",
+                )
+                self._save(c)
+                raise RuntimeError("A match worker could not be stopped. Nothing was deleted.")
+            jobs_removed = self.manager.discard_jobs(self._job_ids(self._raw(key)))
+            with self._connect() as db:
+                db.execute("DELETE FROM local_competitions WHERE id=?", (key,))
+        return {
+            "id": key,
+            "deleted": True,
+            "stoppedJobs": len(live),
+            "removedJobs": jobs_removed,
+            "kept": ["replays", "favourites", "statistics"],
+        }
+
     def _start(self) -> None:
         if self.thread is None or not self.thread.is_alive():
             self.thread = threading.Thread(target=self._run, daemon=True, name="local-competitions")
@@ -939,12 +1207,22 @@ class CompetitionService:
     def _run(self) -> None:
         while True:
             with self.lock:
-                active = [c for c in self.list() if c["status"] in {"running", "pausing"}]
-                if not active:
+                try:
+                    active = [c for c in self.list() if c["status"] in {"running", "pausing"}]
+                except Exception:
+                    # A busy database must not end scheduling for every event.
+                    logger.exception("Could not read local competitions; retrying.")
+                    active = None
+                if active == []:
                     self.thread = None
                     return
-                for c in active:
-                    self.tick(c)
+                for c in active or []:
+                    try:
+                        self.tick(c)
+                    except Exception:
+                        # tick() records its own failures; this guards the save
+                        # of that failure. The next iteration retries.
+                        logger.exception("Local competition %s could not be updated.", c.get("id"))
             threading.Event().wait(1)
 
     def tick(self, c: dict[str, Any]) -> None:
