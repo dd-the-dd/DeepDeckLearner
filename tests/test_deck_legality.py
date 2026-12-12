@@ -176,3 +176,118 @@ def test_competition_creation_refuses_unfixable_decks_and_lists_trimmed_ones(tmp
     assert [item["name"] for item in service._check_decks(competition("trimmed"))] == ["trimmed"]
     with pytest.raises(ValueError, match="cannot be made into a legal legacy deck"):
         service._check_decks(competition("short"))
+
+
+def _download(root, deck_id, name, cards, game_format="legacy"):
+    import json
+
+    folder = root / ".deepdeck" / "decks"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{deck_id}.json").write_text(
+        json.dumps({"id": deck_id, "name": name, "format": game_format, "cards": cards}),
+        encoding="utf-8",
+    )
+
+
+def test_downloaded_deck_listing_checks_each_deck_once(tmp_path, monkeypatch):
+    from deepdeck_learner import catalogs
+
+    for index in range(30):  # Three pages of twelve, in two formats.
+        _download(tmp_path, f"l{index}", f"Legacy {index}", [mountains()])
+    for index in range(5):
+        _download(tmp_path, f"c{index}", f"Commander {index}", [mountains(100)], "commander")
+    checked = []
+    real = deck_legality.check
+
+    def counting(root, deck, **kwargs):
+        checked.append(deck["id"])
+        return real(root, deck, **kwargs)
+
+    monkeypatch.setattr(deck_legality, "check", counting)
+
+    items = catalogs.downloaded_decks(tmp_path)
+
+    assert len(items) == 35
+    assert sorted(checked) == sorted(item["id"] for item in items)
+
+
+def test_a_listing_never_asks_scryfall_and_marks_unknown_cards_unchecked(tmp_path, monkeypatch):
+    from deepdeck_learner import catalogs, scryfall
+    from deepdeck_learner.deck_workshop import list_decks
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("a listing must not call Scryfall")
+
+    monkeypatch.setattr(deck_legality, "_request_collection", no_network)
+    monkeypatch.setattr(scryfall, "post_collection", no_network)
+    monkeypatch.setattr(deck_legality.httpx, "post", no_network)
+    queued = []
+    monkeypatch.setattr(deck_legality, "refresh_later", lambda root, keys: queued.append(keys))
+    _download(tmp_path, "d", "Burn", [mountains(56), entry("Lightning Bolt", 4)])
+
+    [item] = catalogs.downloaded_decks(tmp_path, "legacy")
+    page = catalogs.cached_decks(tmp_path, "", "legacy")
+    create_deck_variant(
+        tmp_path, {"base_deck_id": "d", "changes": [{"name": "Mountain", "delta": 1}]}
+    )
+    [workshop] = list_decks(tmp_path)
+
+    assert item["legality"]["unchecked"] == ["Lightning Bolt", "Mountain"]
+    assert page["items"][0]["legality"]["unchecked"] == ["Lightning Bolt", "Mountain"]
+    assert workshop["legality"]["unchecked"] == ["Lightning Bolt", "Mountain"]
+    assert ["lightning bolt", "mountain"] in [sorted(keys) for keys in queued]
+
+
+def test_cards_scryfall_does_not_know_are_not_asked_for_again(tmp_path, monkeypatch):
+    requests = []
+
+    def collection(names):
+        requests.append(names)
+        return []
+
+    monkeypatch.setattr(deck_legality, "_request_collection", collection)
+
+    for _ in range(3):
+        known = deck_legality.card_legalities(tmp_path, ["Not A Real Card"])
+
+    assert known == {}
+    assert requests == [["not a real card"]]
+    deck_legality._memory.clear()  # Survives a restart: the miss is in the cache file.
+    deck_legality.card_legalities(tmp_path, ["Not A Real Card"])
+    assert len(requests) == 1
+
+
+def test_an_answer_under_another_name_is_cached_under_the_asked_name(tmp_path, monkeypatch):
+    requests = []
+
+    def collection(names):
+        requests.append(names)
+        return [
+            {
+                "name": "Snake // Zombie",
+                "card_faces": [{"name": "Snake"}, {"name": "Zombie"}],
+                "legalities": {"legacy": "not_legal"},
+            },
+            {"name": "Lim-Dûl's Vault", "legalities": {"legacy": "legal"}},
+        ]
+
+    monkeypatch.setattr(deck_legality, "_request_collection", collection)
+
+    for _ in range(2):
+        known = deck_legality.card_legalities(tmp_path, ["Zombie", "Lim-Dul's Vault"])
+
+    assert known["zombie"]["legacy"] == "not_legal"
+    assert known["lim-dul's vault"]["legacy"] == "legal"
+    assert len(requests) == 1
+
+
+def test_tokens_in_a_deck_list_are_not_looked_up(tmp_path, monkeypatch):
+    requests = []
+    monkeypatch.setattr(
+        deck_legality, "_request_collection", lambda names: requests.append(names) or []
+    )
+    token = {**entry("Zombie", 1, "sideboard"), "typeLine": "Token Creature — Zombie"}
+
+    deck_legality.check(tmp_path, {"format": "legacy", "cards": [mountains(), token]})
+
+    assert requests == [["mountain"]]
