@@ -213,6 +213,7 @@ class CardWalker:
                 "zone": candidates.get("zone"), "where": candidates.get("where"),
                 "targets": candidates.get("kind"),
                 "count": {"kind": "integer", "value": decision.get("maximum", 1)},
+                "chosen": True,
             }
         for c, cost in enumerate(rule.get("costs") or []):
             self.cost(cost, f"{path}.costs[{c}]")
@@ -265,7 +266,10 @@ class CardWalker:
         if kind == "sacrificePermanent" and (cost.get("permanent") or {}).get("kind") == "self":
             return  # the source pays for itself
         if kind in resources:
-            self.emit("consumes", self.b.resource(self.side, resources[str(kind)]), self.ability, path)
+            self.emit(
+                "consumes", self.b.resource(self.side, resources[str(kind)]), self.ability, path,
+                manaCost=cost.get("manaCost"),
+            )
         elif kind == "discardCard":
             self.emit("moves", self.b.resource(self.side, "hand"), self.b.resource(self.side, "graveyard"), path, via=self.ability)
         elif kind == "tapPermanentsWithTotalPower":
@@ -336,7 +340,11 @@ class CardWalker:
             count = effect.get("count") or effect.get("maximum") or source.get("count")
             if isinstance(count, int):
                 count = {"kind": "integer", "value": count}
-            self.bindings[str(effect.get("id", ""))] = {**source, "count": count}
+            raw = effect.get("from") or effect.get("candidates") or {}
+            # Picking any matching card of a zone (a search, a hand choice) versus
+            # picking among cards already looked at (surveil, Brainstorm).
+            chosen = True if raw.get("kind") in {"cards", "cardsInZone"} else source.get("chosen")
+            self.bindings[str(effect.get("id", ""))] = {**source, "count": count, "chosen": chosen}
         elif kind == "chooseOrder":
             bound = self.bound(effect.get("objects") or {})
             if bound is not None:
@@ -369,7 +377,7 @@ class CardWalker:
             target = self.bindings.get(str((effect.get("permanent") or effect.get("object") or {}).get("id", "")), {})
             name = battlefield_resource(target.get("where"))
             for s in (other(me), me) if target else (other(me),):
-                self.emit("targets", self.ability, res(s, name), path, effect=kind)
+                self.emit("targets", self.ability, res(s, name), path, effect=kind, filter=target.get("where"))
         elif kind in COUNTERS:
             self.emit("targets", self.ability, res(other(me), "stack"), path, effect=kind)
         elif kind == "exileTargetCards":
@@ -474,7 +482,10 @@ class CardWalker:
             for target in targets:
                 if origin == target:
                     continue
-                self.emit("moves", origin, target, path, via=self.ability, quantity=quantity, filter=filter_, optional=optional)
+                self.emit(
+                    "moves", origin, target, path, via=self.ability, quantity=quantity,
+                    filter=filter_, optional=optional, chosen=source.get("chosen"),
+                )
 
 
 def walk_card(builder: GraphBuilder, side: str, definition: Mapping[str, Any]) -> None:

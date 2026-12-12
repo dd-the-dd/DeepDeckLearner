@@ -17,6 +17,8 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
+from .cast_report import CastLayer
+from .castability import SAMPLES
 from .graph import OPPONENT_WIN_RESOURCES, WIN_RESOURCES
 
 MAX_HOPS = 5
@@ -289,7 +291,7 @@ def coverage(graph: Mapping[str, Any]) -> dict[str, Any]:
     return {"bySide": by_side, "unmappedKinds": dict(sorted(kinds.items(), key=lambda kv: -kv[1]))}
 
 
-def analyze_effect_graph(graph: Mapping[str, Any], *, limit: int = 30) -> dict[str, Any]:
+def analyze_effect_graph(graph: Mapping[str, Any], *, limit: int = 30, samples: int = SAMPLES) -> dict[str, Any]:
     """Synergies, chains, anti-synergies, interactions and coverage of a graph."""
     index = GraphIndex(graph)
     found_chains = chains(index)
@@ -303,7 +305,20 @@ def analyze_effect_graph(graph: Mapping[str, Any], *, limit: int = 30) -> dict[s
     pairs.sort(key=lambda s: (-s["weight"], s["text"]))
     found_interactions = _merge(interactions(index, chain_cards))
     anti = _merge(anti_synergies(index))
+    cast = CastLayer(graph, samples=samples)
+    for chain in found_chains:
+        turns = [cast.card(f"{chain['side']}:{c}")["turn80"] for c in chain["cards"]]
+        chain["achievableTurn"] = None if any(t is None for t in turns) else max(turns)
+    layer = cast.report({"allInteractions": found_interactions})
+    weights = {(c["card"], c["side"], c["interaction"]): c for c in layer["routeCuts"]}
+    for item in found_interactions:
+        cut = weights.get((item["card"], item["side"], item["text"]))
+        if cut is not None:
+            item["routeCut"] = {k: cut[k] for k in ("mode", "weight", "text", "effects")}
+            item["weight"] = cut["weight"]
+    found_interactions.sort(key=lambda i: (-i.get("weight", 0), -len(i["threatensPlan"]), i["text"]))
     return {
+        "castLayer": layer,
         "synergies": pairs[:limit],
         "synergyCount": len(pairs),
         "chains": found_chains,
