@@ -14,7 +14,7 @@ Every item keeps the provenance of the edges it rests on, and a French label.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .cast_report import CastLayer
@@ -160,6 +160,8 @@ def chains(index: GraphIndex) -> list[dict[str, Any]]:
                     "cards": list(key),
                     "abilities": list(path),
                     "steps": list(steps),
+                    # Same shape as the other analysis items, which the UI lists alike.
+                    "provenance": _unique_refs(ref for s in steps for ref in s["provenance"]),
                     "text": " → ".join(
                         [index.label(path[0])]
                         + [f"{index.label(s['resource'])} → {index.label(s['to'])}" for s in steps]
@@ -182,6 +184,13 @@ def chains(index: GraphIndex) -> list[dict[str, Any]]:
         if index.card(ability) is not None:
             walk([ability], [])
     return _diverse(sorted(found.values(), key=lambda c: (-len(c["cards"]), len(c["steps"]), c["text"])))
+
+
+def _unique_refs(refs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: dict[Any, dict[str, Any]] = {}
+    for ref in refs:
+        seen.setdefault(ref.get("edge"), ref)
+    return list(seen.values())
 
 
 def _diverse(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
