@@ -16,6 +16,9 @@ from deepdeck_examples.effect_graph.interaction import (
     denials_of,
     exchange,
     invested,
+    pitch_fodder,
+    pitch_note,
+    pitch_odds,
     taxes_of,
     use_of,
 )
@@ -201,3 +204,46 @@ def test_an_exchange_counts_what_the_line_spent_minus_what_it_banked() -> None:
     assert worse.cards < trade.cards - 2 and worse.factor() < trade.factor()
     countered, _ = invested(them, index, "Show and Tell", "counter")
     assert countered == 1
+
+
+# -- pitch costs ---------------------------------------------------------------------------------------------
+
+
+def copies(**counts: int) -> dict[str, dict[str, Any]]:
+    return {n.replace("_", " "): {**CARDS[n.replace("_", " ")], "copies": k} for n, k in counts.items()}
+
+
+def test_the_pitch_needs_another_matching_card_than_the_copy_cast() -> None:
+    blue = {"kind": "colorContains", "value": "Blue"}
+    deck = copies(Force_of_Will=4, Brainstorm=8, Lightning_Bolt=20, Island=28)
+    assert pitch_fodder(deck, "Force of Will", blue) == 11  # the other three Forces count, not the one cast
+    lone = copies(Force_of_Will=1, Lightning_Bolt=31, Island=28)
+    assert pitch_fodder(lone, "Force of Will", blue) == 0
+    assert pitch_odds(0, 60, 3, True) == 0.0
+    # A couple of other blue cards rarely meet it; most of the deck blue almost always does.
+    few, many = pitch_odds(3, 60, 2, True), pitch_odds(23, 60, 2, True)
+    assert few < 0.35 and many > 0.9
+    # The hand of turn T: seen cards but the Force, minus one spent a turn from T2.
+    assert pitch_odds(11, 60, 1, True) == pitch_odds(11, 60, 3, True)  # 6 others on the play
+    assert pitch_odds(11, 60, 0, False) < pitch_odds(11, 60, 1, False)  # their T1 on the draw: 6 others, then 7
+
+
+@pytest.fixture(scope="module")
+def pitch_sides() -> dict[str, Side]:
+    return {"many": side("me", {"Force of Will": 4, "Brainstorm": 20}, "Island", True),
+            "few": side("me", {"Force of Will": 4, "Lightning Bolt": 20}, "Island", True),
+            "draw": side("me", {"Force of Will": 4, "Brainstorm": 20}, "Island", False),
+            "them": side("opponent", SNT, "Island", False)}
+
+
+def test_a_pitch_counter_needs_a_deck_of_its_colour(pitch_sides: dict[str, Side]) -> None:
+    many, few, them = pitch_sides["many"], pitch_sides["few"], pitch_sides["them"]
+    ready_many = answering(many, them)["Force of Will"].ready
+    ready_few = answering(few, them)["Force of Will"].ready
+    assert ready_many[0] > 0.35 and ready_few[0] < 0.15  # T1: no mana, the pitch is the only way
+    assert all(f <= m for f, m in zip(ready_few, ready_many, strict=True))
+    assert value(result(few, them, "Force of Will", "counter")) < value(result(many, them, "Force of Will", "counter"))
+    use = answering(many, them)["Force of Will"].use
+    assert pitch_note(many, use, 2) == "Force of Will: 23 other blue cards, pitch available 96% of the time by T2"
+    # On the draw it is castable on their turn 1, before my first draw.
+    assert answering(pitch_sides["draw"], them)["Force of Will"].ready[0] > 0.35

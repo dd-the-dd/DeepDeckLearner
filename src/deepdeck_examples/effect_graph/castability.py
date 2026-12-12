@@ -7,6 +7,11 @@ Petal, Simian Spirit Guide) and rituals (Dark Ritual: B -> BBB) seen so far
 add to that turn's pool. A route is ready on turn T when its pieces have been
 seen and the pools pay it: all on turn T, or its setup (bin the card, cast the
 enabler permanent) on T-1 and the rest on T.
+
+A pitch cost (Force of Will: exile a blue card from your hand) needs another
+matching card still in hand: the cards seen but the routed copy and its pieces,
+minus `spent_by(T)` of them cast before (one a turn from T2; the first ones seen,
+which is a uniform pick by exchangeability).
 """
 
 from __future__ import annotations
@@ -26,6 +31,11 @@ RELIABLE = 0.8
 ANY = "WUBRG"
 
 
+def spent_by(turn: int) -> int:
+    """Cards I cast from hand before my turn `turn`: one a turn from turn 2 (the land drop aside)."""
+    return max(0, turn - 1)
+
+
 @dataclass
 class TurnState:
     seen: Counter[str]
@@ -37,6 +47,10 @@ class TurnState:
 @dataclass
 class Sample:
     turns: list[TurnState] = field(default_factory=list)
+    order: list[str] = field(default_factory=list)
+    """The library order the sample draws from."""
+    given: Counter[str] = field(default_factory=Counter)
+    """Cards put in hand on top of the draws (castability given the pieces)."""
 
 
 def can_pay(cost: Mapping[str, Any], units: Sequence[str], rituals: int = 0, extra_generic: int = 0) -> bool:
@@ -119,7 +133,7 @@ class Simulator:
     def _sample(self, rng: random.Random) -> Sample:
         order = list(self.deck)
         rng.shuffle(order)
-        sample = Sample()
+        sample = Sample(order=order)
         played: list[tuple[str, int]] = []
         hand_lands: list[str] = []
         for turn in range(1, self.turns + 1):
@@ -171,6 +185,20 @@ class Simulator:
     def _pieces_ok(self, state: TurnState, needed: Counter[str]) -> bool:
         return all(state.seen[name] >= n for name, n in needed.items())
 
+    def pitch_in_hand(self, where: Mapping[str, Any], sample: Sample, turn: int, card: str,
+                      needed: Counter[str]) -> bool:
+        """Another card matching `where` still in hand on `turn`: the cards seen but the ones the route
+        uses (the routed copy, its pieces), the first `spent_by(turn)` of the rest cast before."""
+        uses = needed | Counter({card: 1})
+        given = sample.given - uses
+        uses -= sample.given
+        others = list(sample.order[: min(len(sample.order), 6 + turn)])
+        for name in uses.elements():
+            if name in others:
+                others.remove(name)
+        hand = others[spent_by(turn):] + list(given.elements())
+        return any(matches(self.by_name[name], where) for name in set(hand))
+
     def ready(self, route: Mapping[str, Any], sample: Sample, turn: int, start: str, tax: int = 0) -> bool:
         state = sample.turns[turn - 1]
         card = str(route["card"])
@@ -185,11 +213,8 @@ class Simulator:
         units, rituals = self._extras(state, needed)
         pool = state.units + units
         deploy = route["deploy"]
-        if route.get("pitch") is not None:
-            # Another card to exile: the routed copy itself does not count.
-            matching = sum(n for name, n in state.seen.items() if matches(self.by_name[name], route["pitch"]))
-            if matching - (needed[card] if matches(self.by_name[card], route["pitch"]) else 0) < 1:
-                return False
+        if route.get("pitch") is not None and not self.pitch_in_hand(route["pitch"], sample, turn, card, needed):
+            return False
         if route.get("returnLand") is not None and not any(
             matches(self.by_name[n], route["returnLand"]) or (n in self.fetch_colors and "U" in self.fetch_colors[n])
             for n in state.lands
@@ -257,7 +282,12 @@ class Simulator:
             start = "hand"
         for sample in self.samples:
             if pieces:
-                sample = Sample([TurnState(t.seen + pieces, t.units, t.lands, t.fetches) for t in sample.turns])
+                order = list(sample.order)
+                for name in pieces.elements():
+                    if name in order:
+                        order.remove(name)  # the given copies come out of the library
+                sample = Sample([TurnState(t.seen + pieces, t.units, t.lands, t.fetches) for t in sample.turns],
+                                order, pieces)
             for turn in range(1, self.turns + 1):
                 if self.ready(route, sample, turn, start, tax):
                     for t in range(turn - 1, self.turns):

@@ -71,6 +71,22 @@ def test_force_of_will_pitch_route() -> None:
     assert force["intended"] == pitch["id"]
 
 
+def test_the_pitch_route_needs_another_blue_card_in_hand() -> None:
+    from deepdeck_examples.effect_graph.castability import Simulator
+    from deepdeck_examples.effect_graph.routes import find_routes
+
+    def given(deck: list[dict[str, Any]]) -> list[float]:
+        graph = build_effect_graph(deck)
+        sim = Simulator([c for c in graph["cards"] if c["side"] == "me"], samples=SAMPLES)
+        pitch = next(r for r in find_routes(graph)["me:Force of Will"] if r.get("pitch"))
+        return sim.curve(pitch, start="given")
+
+    assert given(cards(Force_of_Will=1, Island=59)) == [0.0] * 10  # never itself
+    alone = given(cards(Force_of_Will=4, Lightning_Bolt=20, Island=36))  # three other Forces
+    blue = given(cards(Force_of_Will=4, Brainstorm=20, Island=36))
+    assert 0.1 < alone[0] < 0.5 and blue[0] > 0.9
+
+
 def test_daze_returns_an_island_instead_of_paying() -> None:
     analysis = analyze_effect_graph(build_effect_graph(deck("Izzet Delver")), samples=SAMPLES)
     daze = card(analysis, "me", "Daze")
