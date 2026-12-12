@@ -92,6 +92,14 @@ def test_treasure_hunt_manabond_field_chain_reaches_the_clock() -> None:
     assert any(c["cards"] == ["Treasure Hunt", "Manabond", "Field of the Dead"] for c in chains)
 
 
+def test_every_listed_item_carries_its_provenance() -> None:
+    # The matchup page lists chains like the other items; a chain without provenance crashed it.
+    analysis = analyze_effect_graph(build_effect_graph(lands_deck(), deck("Reanimator")))
+    for key in ("synergies", "chains", "antiSynergies", "interactions"):
+        for item in analysis[key]:
+            assert isinstance(item["provenance"], list) and item["provenance"], (key, item["text"])
+
+
 def test_graveyard_hate_against_reanimate_is_an_interaction() -> None:
     analysis = analyze_effect_graph(build_effect_graph(deck("Izzet Delver"), deck("Reanimator")))
     hate = [
