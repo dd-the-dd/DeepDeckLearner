@@ -44,17 +44,19 @@ export type Verdict = {
 export type CardTone = 'good' | 'neutral' | 'bad';
 /** One way a card removes the opponent's win chance; `value` is already in the card's `cutValue`. */
 export type InteractionKind = 'removal' | 'denial' | 'tax' | 'counter' | 'lock';
-export type Interaction = { kind: InteractionKind; value: number; dropMid: number | null; dropEnd: number | null; text: string };
+/** `dropEarly`: points of their P(plan online by T) it removes, per `earlyTurns` (null: it only slows their damage). */
+export type Interaction = { kind: InteractionKind; value: number; dropEarly: number[] | null; text: string };
 /** The card's average exchange in this matchup: cards and mana up (+) or down (−) vs the pieces it removes. */
 export type Exchange = { cards: number; mana: number; against: string };
-/** `dropMid` / `dropEnd`: points of P(opponent dead by the mid turn / the horizon) lost without its copies;
- * `turnShift`: how many turns later the lethal turn comes on average without them. */
+/** `dropEarly`: points of P(the deck's plan is online by T) lost without its copies, one per `earlyTurns` (T2, T3, T4);
+ * `turnShift`: how many turns later the lethal turn comes on average without them; `cutValue`: the opponent's
+ * win chance it removes; `cutEarly`: points of their plan by each early turn it answers in time. */
 export type CardValue = {
-  card: string; copies: number; dropMid: number; dropEnd: number; turnShift: number; cutValue: number;
+  card: string; copies: number; dropEarly: number[]; turnShift: number; cutValue: number; cutEarly?: number[];
   lines: string[]; cuts: string[]; cutBy: string[]; tone: CardTone; reason: string;
   interactions?: Interaction[]; exchange?: Exchange | null;
 };
-export type Slot = { cards: string[]; dropMid: number; dropEnd: number; lines: string[] };
+export type Slot = { cards: string[]; dropEarly: number[]; lines: string[] };
 export type Cut = {
   side: Side; card: string; line: string; lineLabel: string; pieces: string[]; target: string; effect: string;
   weight: number; text: string; castTurn: number | null; lineTurn: number | null; inTime: boolean;
@@ -62,9 +64,9 @@ export type Cut = {
 export type MatchupReport = {
   decks: Record<Side, { id: string; name: string }>;
   onThePlay: boolean;
-  /** The lethal horizon (turn 10); `midTurn` the earlier checkpoint; `deployHorizon` the line search's. */
+  /** The lethal horizon (turn 10); `earlyTurns` the turns card values read (2, 3, 4); `deployHorizon` the line search's. */
   horizon: number;
-  midTurn: number;
+  earlyTurns: number[];
   deployHorizon: number;
   verdict: Record<Side, Verdict>;
   plans: Record<Side, Plan[]>;
@@ -114,6 +116,15 @@ export function interactionTags(row: CardValue): string[] {
     .filter(i => i.value >= 0.005)
     .sort((a, b) => b.value - a.value)
     .map(i => `${INTERACTION_LABEL[i.kind]} ${dropText(i.value)}`);
+}
+
+/** "their T4 plan −12 pts": the most of the opponent's early plan a card answers in time, or null. */
+export function earlyCutTag(row: CardValue, earlyTurns: number[]): string | null {
+  const early = row.cutEarly ?? [];
+  if (early.length === 0) return null;
+  let best = 0;
+  early.forEach((v, i) => { if (v > early[best]) best = i; });
+  return early[best] >= 0.005 ? `their T${earlyTurns[best]} plan ${dropText(early[best])}` : null;
 }
 
 /** "+1 card, −2 mana": a signed exchange, one decimal at most. */

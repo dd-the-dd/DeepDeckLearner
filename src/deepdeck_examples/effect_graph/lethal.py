@@ -46,7 +46,9 @@ LIFE = 20
 LETHAL_HORIZON = 10
 """Lethal turns are followed to turn 10 so clocks installed in the first turns can finish."""
 MID_TURN = 6
-"""The checkpoint before the horizon (card values and the verdict report P(dead by T6) and by T10)."""
+"""The checkpoint before the horizon (interaction values report P(dead by T6) and by T10)."""
+EARLY_TURNS = (2, 3, 4)
+"""The turns an opening hand roughly foresees: card values read P(the plan is online by T2, T3, T4)."""
 NON_COMBAT = {"deathTrigger", "fling", "pumpToDamage"}
 ADVANTAGE = {"powerToCards"}
 EVASION = ("flying", "trample", "menace", "unblockable", "shadow", "horsemanship")

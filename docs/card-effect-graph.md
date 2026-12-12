@@ -619,7 +619,7 @@ Life from the Loam / Crop Rotation are not simulated.
 ## Matchup interaction values
 
 `effect_graph/interaction.py`, used by `matchup_report.card_values` (the Cards tab). An answer's value is
-the opponent's win chance it removes — the drop of their P(any line by T4 / T6) — and that depends on how
+the opponent's win chance it removes — the drop of their P(dead by T6 / T10) — and that depends on how
 their plan is built. Every family replays the opponent's lines on the sampled library orders of their
 `UnionOdds` (common random numbers) with a changed predicate, then weights the drop by my odds of having
 the answer in time. All of it is read from the Rule IR, never from card names.
@@ -647,7 +647,20 @@ hand; minus cards its leaving gives back) is no longer theirs to lose. The card'
 its cuts by line odds, and scales its removal and counter value by `1 + 0.1 × (cards + mana / 2)`, clamped
 to [0.5, 1.5] (`EXCHANGE_WEIGHT`): win chance removed stays the main metric.
 
-Rows carry `interactions` (`removal`, `denial`, `tax`, `counter`: value, drops, sentence) and `exchange`
+**Early turns.** The Cards tab reads a card's own value where an opening hand can foresee the game: T2, T3
+and T4 (`lethal.EARLY_TURNS`). `dropEarly` is the drop of P(the plan is online by T) — some line assembled,
+land-engine play-outs included (`UnionOdds.online`) — with the card's copies blanked, on the same shuffles
+(`UnionOdds.blank`); the interchangeable-cards table uses the same three turns. The long-term effect stays a
+tag: `turnShift`, how much later the mean lethal turn comes without its copies. Answers add `cutEarly`, the
+points of the opponent's plan by T2–T4 they stop in time: removal counts the samples whose plan is online by T
+only through the cut lines, when the answer is usable by the turn the first one comes (`timed_early`); land
+denial and counters replay the online turns with the answer (`Replay.union_online`); an attack tax has none (it
+slows their damage, not their plan). Labels: **good** from 3 points of the early plan carried, or 3 points of
+`cutValue` or `cutEarly`; **bad** when under 1.5 points of all of them, out of the lines or under half a point
+of the plan, and moving the lethal turn by less than a quarter turn (`LATE`; a card that only matters late is
+neutral and says so). Rows sort by the best early drop plus the larger of `cutValue` and the best `cutEarly`.
+
+Rows carry `interactions` (`removal`, `denial`, `tax`, `counter`: value, `dropEarly`, sentence) and `exchange`
 (`cards`, `mana`, `against`); `cutValue` is their sum. Approximate: one counter per card, my own land lost
 to Wasteland is not charged, a pitch card is assumed available, condition lines (Field of the Dead) lose the
 destroyed land but not the land drop, and the verdict's interaction share is still untimed.

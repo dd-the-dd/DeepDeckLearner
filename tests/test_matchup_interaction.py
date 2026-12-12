@@ -22,6 +22,7 @@ from deepdeck_examples.effect_graph.interaction import (
     taxes_of,
     use_of,
 )
+from deepdeck_examples.effect_graph.lethal import EARLY_TURNS
 from deepdeck_examples.effect_graph.line_odds import ZERO
 from deepdeck_examples.effect_graph.lines import run_lines
 from deepdeck_examples.effect_graph.matchup_report import Side, answering, build_side, timed_removed
@@ -115,6 +116,10 @@ def test_land_denial_is_worth_more_against_few_nonbasic_lands(denial_sides: dict
     assert "they fetch a basic back" in quarter.text
     assert value(quarter) <= value(basics) + 0.01
     assert "no basic to fetch back" in result(me, denial_sides["few"], "Ghost Quarter", "denial").text
+    # Denial on T2 delays their plan by the early turns too, and more against few nonbasic lands.
+    early_few, early_basics = few.as_dict()["dropEarly"], basics.as_dict()["dropEarly"]
+    assert len(early_few) == len(EARLY_TURNS) and max(early_few) > max(early_basics)
+    assert f"their plan by T{EARLY_TURNS[-1]}" in few.text
 
 
 LANDS = {"Dark Depths": 4, "Thespian's Stage": 4, "Breeding Pool": 4}
@@ -137,6 +142,7 @@ def test_an_attack_tax_neutralises_few_big_threats_more_than_many_small_ones(tax
     assert share_big > 0.3 and share_big > share_small
     assert "neutralises their biggest attacker" in vs_big.text
     assert "neutralises Marit Lage" in vs_big.text and "without killing it" in vs_big.text
+    assert vs_big.as_dict()["dropEarly"] is None  # a tax slows their damage, not their plan
 
 
 SNT = {"Show and Tell": 4, "Griselbrand": 4, "Lotus Petal": 4}
@@ -157,6 +163,9 @@ def test_a_counter_stops_a_stack_combo_but_not_a_land_combo(counter_sides: dict[
     assert "Show and Tell" in stack.text
     assert "can't stop Thespian's Stage → Dark Depths" in lands.text and "don't use the stack" in lands.text
     assert "Griselbrand" not in stack.pieces.get(0, [])  # put onto the battlefield, never cast
+    # Countering Show and Tell in time keeps their plan offline by the early turns; the land combo never.
+    assert max(stack.as_dict()["dropEarly"]) > 0.05 and max(lands.as_dict()["dropEarly"]) < 0.01
+    assert f"their plan by T{EARLY_TURNS[-1]}" in stack.text
 
 
 # -- timing and exchanges -------------------------------------------------------------------------------------
