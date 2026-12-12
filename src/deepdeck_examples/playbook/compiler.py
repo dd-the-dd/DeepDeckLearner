@@ -337,7 +337,7 @@ def roles(sides: Sequence[Mapping[str, Any]], my_rows: Mapping[str, Mapping[str,
         for cut in report.get("cuts") or []:
             if cut.get("side") == "opponent" and cut.get("card"):
                 theirs.setdefault(str(cut["card"]), set()).add("cut")
-    for name in _win_model_names(reports, "locks"):
+    for name in lock_pieces(reports):
         theirs.setdefault(name, set()).add("lock_piece")
     return {"mine": {k: sorted(v) for k, v in sorted(mine.items())},
             "theirs": {k: sorted(v) for k, v in sorted(theirs.items()) if v}}
@@ -459,23 +459,67 @@ def tracked_stats(*, choices: Mapping[str, Mapping[str, Any]], sequencing_lines:
 # -- the win model (placeholders) ------------------------------------------------------------------
 
 
-def _win_model_names(reports: Sequence[Mapping[str, Any]], field: str) -> list[str]:
-    names: list[str] = []
-    for report in reports:
-        for item in report.get(field) or []:
-            if isinstance(item, Mapping):
-                names.extend(str(c) for c in item.get("cards") or [] if isinstance(c, str))
-    return sorted(set(names))
+def _plan_cards(plan: Mapping[str, Any]) -> list[str]:
+    """The cards of a report plan (`matchup_report` plans: `cards`, else the pieces' alternatives)."""
+    cards = [str(c) for c in plan.get("cards") or [] if isinstance(c, str)]
+    for piece in plan.get("pieces") or []:
+        if isinstance(piece, Mapping):
+            cards.extend(str(a["card"]) for a in piece.get("alternatives") or []
+                         if isinstance(a, Mapping) and isinstance(a.get("card"), str))
+    return sorted(set(cards))
 
 
-def win_model_fields(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """TODO(win-model): the matchup report is gaining locks (a permanent that stops a side's
-    lines), outs (the cards that break a lock, with their odds by the horizon) and the lethal
-    turn. Until its fields are final, the playbook keeps the structured entries it finds
-    (dicts only) and leaves the concession rule off; `runtime.PlaybookView.should_concede`
-    is the hook that will read them."""
-    locks = [dict(item) for r in reports for item in r.get("locks") or [] if isinstance(item, Mapping)]
-    outs = [dict(item) for r in reports for item in r.get("outs") or [] if isinstance(item, Mapping)]
+def _lock_entries(report: Mapping[str, Any], seat: str, side: str) -> list[dict[str, Any]]:
+    """`verdict[side].locks` (`matchup_report.opposed`): the locks and engines `side` faces. `side` "me":
+    their locks against my plan; "opponent": mine against theirs."""
+    owner = "opponent" if side == "me" else "me"
+    plans = {str(p.get("id")): p for p in (report.get("plans") or {}).get(owner) or [] if isinstance(p, Mapping)}
+    out = []
+    for item in ((report.get("verdict") or {}).get(side) or {}).get("locks") or []:
+        if not isinstance(item, Mapping):
+            continue
+        line = str(item.get("line"))
+        out.append({
+            "seat": seat, "owner": "theirs" if side == "me" else "mine", "line": line,
+            "label": item.get("label"), "kind": item.get("kind"), "effects": list(item.get("effects") or []),
+            "pieces": _plan_cards(plans.get(line) or {}), "assembled": item.get("assembled"),
+            "wins": _num(item.get("wins")), "outs": item.get("outs"), "hurt": item.get("hurt"),
+        })
+    return out
+
+
+def _out_entries(report: Mapping[str, Any], seat: str) -> list[dict[str, Any]]:
+    """My outs to their locks (`outLines`): a clock line searched under the lock or an answer line that
+    removes a piece, with P(by the horizon)."""
+    out = []
+    for item in ((report.get("verdict") or {}).get("me") or {}).get("locks") or []:
+        if not isinstance(item, Mapping):
+            continue
+        for line in item.get("outLines") or []:
+            if not isinstance(line, Mapping):
+                continue
+            curve = [_num(v) for v in line.get("curve") or []]
+            lethal = line.get("lethal") if isinstance(line.get("lethal"), Mapping) else {}
+            lethal_curve = [_num(v) for v in (lethal or {}).get("curve") or []]
+            out.append({"seat": seat, "lock": str(item.get("line")), "kind": line.get("out"),
+                        "card": line.get("card"), "cards": _plan_cards(line), "label": line.get("label"),
+                        "p": round((lethal_curve or curve or [0.0])[-1], 4)})
+    return out
+
+
+def lock_pieces(reports: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Their lock and engine pieces that win games against me."""
+    return sorted({c for seat, r in enumerate(reports) for lock in _lock_entries(r, str(seat), "me")
+                   if lock["wins"] > 0 for c in lock["pieces"]})
+
+
+def win_model_fields(reports: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Locks and outs per seat from the matchup report (`effect_graph.locks` via `verdict.*.locks`):
+    `locks` their locks and engines against me and mine against them; `outs` my out lines to theirs.
+    TODO(concession): `runtime.PlaybookView.should_concede` stays off until the runtime tracks which lock
+    is assembled on the battlefield and the outs left (concede when outs < 2% by the horizon)."""
+    locks = [lock for seat, r in reports.items() for side in ("me", "opponent") for lock in _lock_entries(r, seat, side)]
+    outs = [entry for seat, r in reports.items() for entry in _out_entries(r, seat)]
     return {"locks": locks, "outs": outs, "concession": None}
 
 
@@ -523,5 +567,5 @@ def compile_playbook(*, key: Mapping[str, Any], my_deck: Mapping[str, Any], my_s
         "mulligan": {**mulligan, "cutValues": cut_values},
         "roles": roles(list(seats.values()), my_rows, targets, cuts, report_list),
         "verdict": verdict_summary(report_by_seat),
-        **win_model_fields(report_list),
+        **win_model_fields(report_by_seat),
     }

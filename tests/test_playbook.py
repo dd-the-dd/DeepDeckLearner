@@ -94,6 +94,23 @@ def report(*, opponent_cards: list[dict[str, Any]] | None = None) -> dict[str, A
     }
 
 
+def locked_report() -> dict[str, Any]:
+    """`report()` with their lock line (`effect_graph.locks` through `verdict.me.locks`) and my outs."""
+    base = report()
+    lock_plan = {"id": "line-2", "label": "Blood Moon", "pieces": [
+        {"role": "lock", "alternatives": [{"card": "Blood Moon"}, {"card": "Magus of the Moon"}]}]}
+    base["plans"]["opponent"].append(lock_plan)
+    base["verdict"]["me"]["locks"] = [{
+        "line": "line-2", "label": "Blood Moon", "kind": "lock", "effects": ["nonbasic lands are Mountains"],
+        "assembled": 0.4, "wins": 0.25, "outs": 0.375, "hurt": 0.8, "text": "...",
+        "outLines": [{"id": "answer-1", "out": "answer", "card": "Otawara", "label": "Island + Otawara",
+                      "pieces": [{"role": "answer", "alternatives": [{"card": "Otawara"}]}], "curve": [0.1, 0.35]},
+                     {"id": "line-1", "out": "clock", "pieces": [{"alternatives": [{"card": "Giant"}]}],
+                      "curve": [0.2, 0.5], "lethal": {"curve": [0.0, 0.3]}}]}]
+    base["verdict"]["opponent"]["locks"] = []
+    return base
+
+
 def compiled(opponent: str | None = "opp-a", *, reports: dict[str, Any] | None = None,
              opponent_main: dict[str, int] | None = None, extra_cards: list[dict[str, Any]] | None = None
              ) -> dict[str, Any]:
@@ -152,6 +169,18 @@ def test_compiler_builds_every_table_and_tolerates_new_fields() -> None:
     assert book["mulligan"]["play"]["baseline"]["7"] >= book["mulligan"]["play"]["baseline"]["5"]
     assert book["mulligan"]["cutValues"] == {"Bolt": 0.08}
     assert book["locks"] == [] and book["outs"] == [] and book["concession"] is None
+
+
+def test_locks_and_outs_come_from_the_report() -> None:
+    book = compiled(reports={"play": locked_report(), "draw": report()})
+
+    assert book["locks"] == [{"seat": "play", "owner": "theirs", "line": "line-2", "label": "Blood Moon",
+                              "kind": "lock", "effects": ["nonbasic lands are Mountains"],
+                              "pieces": ["Blood Moon", "Magus of the Moon"], "assembled": 0.4, "wins": 0.25,
+                              "outs": 0.375, "hurt": 0.8}]
+    assert [(o["kind"], o["card"], o["cards"], o["p"]) for o in book["outs"]] == [
+        ("answer", "Otawara", ["Otawara"], 0.35), ("clock", None, ["Giant"], 0.3)]
+    assert "lock_piece" in book["roles"]["theirs"]["Magus of the Moon"]
     assert {s["id"] for s in book["stats"]} == {"opponent.family", "lines.progress", "opponent.linePieces"}
 
 

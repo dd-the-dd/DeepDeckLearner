@@ -346,9 +346,9 @@ class PlaybookView:
         return base[0], c * cut
 
     def should_concede(self, game: Game) -> bool:
-        """TODO(win-model): concede when a lock holds and the outs left are below 2% by the
-        horizon (`locks`/`outs` of the playbook, `opponent lock pieces in play`, `my outs
-        remaining`). Off until the win model's fields are final."""
+        """TODO(concession): concede when one of their `locks` (playbook, with its `pieces`) is
+        assembled on the battlefield and the `outs` to it left in my library are below 2% by the
+        horizon. Off until the runtime tracks assembled locks and the outs left."""
         return False
 
 
