@@ -116,7 +116,7 @@ def test_surgical_extraction_cuts_the_reanimation_route() -> None:
     effect = next(e for e in surgical["effects"] if e["card"] == "Griselbrand")
     assert effect["from"] is not None and effect["from"] <= 2
     assert effect["to"] is None or effect["to"] >= 8
-    assert "coupe la route de" in surgical["text"]
+    assert "cuts the route of" in surgical["text"]
     interaction = next(i for i in analysis["interactions"] if i["card"] == "Surgical Extraction")
     assert interaction["weight"] == surgical["weight"] > 0
 

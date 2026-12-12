@@ -86,16 +86,16 @@ class RouteFinder:
         result: list[dict[str, Any]] = []
         if profile["isLand"]:
             return [{
-                "routeKind": "landDrop", "label": "Jouer le terrain", "start": "hand", "deploy": ZERO,
+                "routeKind": "landDrop", "label": "Play the land", "start": "hand", "deploy": ZERO,
                 "pieces": [], "tags": ["landDrop"], "card": name, "side": side,
             }]
         result.append({
-            "routeKind": "hardCast", "label": "Lancer normalement", "start": "hand", "deploy": profile["cost"],
+            "routeKind": "hardCast", "label": "Cast normally", "start": "hand", "deploy": profile["cost"],
             "pieces": [], "timing": profile["timing"], "tags": [f"spell:{name}"],
         })
         if profile.get("delve"):
             result.append({
-                "routeKind": "delve", "label": "Lancer avec delve", "start": "hand", "deploy": profile["cost"],
+                "routeKind": "delve", "label": "Cast with delve", "start": "hand", "deploy": profile["cost"],
                 "pieces": [], "delve": True, "timing": profile["timing"], "tags": [f"spell:{name}", "zone:graveyard"],
             })
         for alt in profile["alternativeCosts"]:
@@ -103,11 +103,11 @@ class RouteFinder:
             if alt.get("exileFromHand"):
                 extra.append("exiler une carte")
             if alt.get("returnLand"):
-                extra.append("renvoyer un terrain")
+                extra.append("return a land")
             if alt.get("life"):
                 extra.append(f"{alt['life']} PV")
             result.append({
-                "routeKind": "alternativeCost", "label": "Coût alternatif : " + (", ".join(extra) or "gratuit"),
+                "routeKind": "alternativeCost", "label": "Alternative cost: " + (", ".join(extra) or "free"),
                 "start": "hand", "deploy": alt["mana"], "pieces": [], "pitch": alt.get("exileFromHand"),
                 "returnLand": alt.get("returnLand"), "life": alt.get("life", 0), "condition": alt.get("condition"),
                 "timing": profile["timing"], "tags": [f"spell:{name}"],
@@ -144,7 +144,7 @@ class RouteFinder:
             }
             if r_from == "graveyard":
                 usable = [b for b in binners if matches(definition, b.get("filter")) and b["card"] != name]
-                route.update(routeKind="reanimation", label=f"Réanimer avec {enabler}", start="graveyard",
+                route.update(routeKind="reanimation", label=f"Reanimate with {enabler}", start="graveyard",
                              binners=usable, tags=["zone:graveyard", f"spell:{enabler}"])
             else:
                 route.update(routeKind="fromHand", label=f"Mettre en jeu depuis la main avec {enabler}", start="hand",
@@ -166,7 +166,7 @@ class RouteFinder:
                 continue
             _, setup = self.enabler_cost(source)
             result.append({
-                "routeKind": "permission", "label": f"Lancer sans payer grâce à {enabler}", "enabler": enabler,
+                "routeKind": "permission", "label": f"Cast for free thanks to {enabler}", "enabler": enabler,
                 "start": "hand", "deploy": ZERO, "pieces": [enabler], "setup": setup, "tags": [f"spell:{enabler}"],
             })
         return result

@@ -162,4 +162,4 @@ def test_dune_bullies_draws_twelve_with_lifes_legacy() -> None:
     line = next(line for line in lines if line.family == "powerToCards")
     assert {"Life's Legacy", "Momentous Fall"} <= {a.card for g in line.groups for a in g.alternatives}
     assert line.impact <= 0.5  # card advantage, not a win
-    assert any("pioche 12" in note for note in line.notes) and line.curve[1] > 0.01
+    assert any("draws 12" in note for note in line.notes) and line.curve[1] > 0.01

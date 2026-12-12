@@ -65,7 +65,7 @@ def test_quantities_never_guess() -> None:
 def test_a_hand_reader_makes_a_synergy_with_treasure_hunt() -> None:
     analysis = analyze_effect_graph(build_effect_graph(lands_deck()))
     texts = [s["text"] for s in analysis["synergies"]]
-    assert any(t.startswith("Treasure Hunt → Main → Brainstorm") for t in texts)
+    assert any(t.startswith("Treasure Hunt → Hand → Brainstorm") for t in texts)
 
 
 def test_manabond_moves_lands_and_discards_the_rest() -> None:
@@ -217,7 +217,7 @@ def test_creatures_entering_with_counters_are_no_turn_one_clock_and_dreadnought_
     moonshadow = next(line for line in found if line.goal == ("Moonshadow",))
     trudge = next(line for line in found if line.goal == ("Slumbering Trudge",))
     assert moonshadow.curve[0] == 0 and moonshadow.curve[1] == 0 and moonshadow.curve[2] > 0.2
-    assert moonshadow.impact < 1 and any("6 marqueur(s) -1/-1" in n for n in moonshadow.notes)
+    assert moonshadow.impact < 1 and any("6 -1/-1 counters" in n for n in moonshadow.notes)
     threat = next(g for g in trudge.groups if g.role == "threat")
     # The best X: the stun counters and the extra mana trade off. Turn one only with X = 3 off Ancient Tomb
     # and two Lotus Petals, not the old 31 % of a free 6/6.

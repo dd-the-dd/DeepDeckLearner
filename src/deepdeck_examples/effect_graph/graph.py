@@ -24,19 +24,19 @@ SCHEMA = "deepdeck-effect-graph/v1"
 
 # Resources per side. `lands` has a distinct-names facet read by conditions.
 RESOURCES = {
-    "hand": "Main",
-    "library": "Bibliothèque",
-    "graveyard": "Cimetière",
-    "exile": "Exil",
-    "lands": "Terrains en jeu",
-    "creatures": "Créatures (horloge)",
+    "hand": "Hand",
+    "library": "Library",
+    "graveyard": "Graveyard",
+    "exile": "Exile",
+    "lands": "Lands in play",
+    "creatures": "Creatures (clock)",
     "permanents": "Permanents",
-    "artifacts": "Artefacts",
+    "artifacts": "Artifacts",
     "mana": "Mana",
-    "life": "Vie",
-    "counters": "Marqueurs",
-    "stack": "Sorts sur la pile",
-    "landDrops": "Terrains supplémentaires",
+    "life": "Life",
+    "counters": "Counters",
+    "stack": "Spells on the stack",
+    "landDrops": "Extra land drops",
 }
 WIN_RESOURCES = {"creatures"}
 """Producing these for a side advances its clock."""
@@ -119,10 +119,10 @@ def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
 def _add_rules_level(builder: GraphBuilder, side: str) -> None:
     """Game rules no card states: draw step, land drop, cleanup discard to seven."""
     rules = {
-        "manaPool": "Le mana se vide à chaque étape",
-        "drawStep": "Pioche du tour",
-        "landDrop": "Un terrain par tour",
-        "handSizeCap": "Main maximale de 7",
+        "manaPool": "Mana empties at each step",
+        "drawStep": "Draw step",
+        "landDrop": "One land per turn",
+        "handSizeCap": "Maximum hand size of 7",
     }
     for key, label in rules.items():
         builder.node(f"rule:{side}:{key}", "rule", label, side, rule=key)
@@ -140,9 +140,9 @@ def _add_rules_level(builder: GraphBuilder, side: str) -> None:
         quantity={"kind": "excessOver", "value": 7},
     )
     # Resources that announce events abilities trigger on.
-    builder.node(f"event:{side}:landEnters", "event", "Un terrain arrive", side, event="landEnters")
-    builder.node(f"event:{side}:creatureEnters", "event", "Une créature arrive", side, event="creatureEnters")
-    builder.node(f"event:{side}:spellCast", "event", "Un sort est lancé", side, event="spellCast")
+    builder.node(f"event:{side}:landEnters", "event", "A land enters", side, event="landEnters")
+    builder.node(f"event:{side}:creatureEnters", "event", "A creature enters", side, event="creatureEnters")
+    builder.node(f"event:{side}:spellCast", "event", "A spell is cast", side, event="spellCast")
     builder.edge("signals", lands, f"event:{side}:landEnters", side, origin)
     builder.edge("affects", f"rule:{side}:manaPool", builder.resource(side, "mana"), side, origin)
     builder.edge("signals", builder.resource(side, "creatures"), f"event:{side}:creatureEnters", side, origin)
@@ -205,7 +205,7 @@ def _add_cast_layer(builder: GraphBuilder, graph: dict[str, Any]) -> None:
 
     for key, routes in find_routes(graph).items():
         side, name = key.split(":", 1)
-        cast = builder.node(f"cast:{key}", "cast", f"{name} · en jeu / résolu", side, card=name)
+        cast = builder.node(f"cast:{key}", "cast", f"{name} · in play / resolved", side, card=name)
         origin = {"card": name, "ability": None, "path": "manaCost"}
         builder.edge("has", f"card:{key}", cast, side, origin)
         for i, route in enumerate(routes):

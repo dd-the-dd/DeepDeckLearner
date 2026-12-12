@@ -27,11 +27,11 @@ MAX_FOUND = 20000
 QUIET = {"mana", "library"}
 """Resources too common to make a chain or an anti-synergy interesting."""
 RELATION_LABELS = {
-    "consumes": "consomme",
-    "reads": "lit",
-    "moves": "déplace",
+    "consumes": "consumes",
+    "reads": "reads",
+    "moves": "moves",
     "condition": "condition",
-    "trigger": "déclencheur",
+    "trigger": "trigger",
 }
 
 
@@ -238,7 +238,7 @@ def anti_synergies(index: GraphIndex) -> list[dict[str, Any]]:
                         "reader": reader,
                         "resource": resource,
                         "cards": [index.card(taker), index.card(reader)],
-                        "text": f"{index.card(taker)} vide {index.label(resource)}, que {index.card(reader)} lit",
+                        "text": f"{index.card(taker)} empties {index.label(resource)}, which {index.card(reader)} reads",
                         "provenance": [_edge_ref(taken), _edge_ref(read)],
                     }
                 )
@@ -248,7 +248,7 @@ def anti_synergies(index: GraphIndex) -> list[dict[str, Any]]:
 def interactions(index: GraphIndex, chain_cards: Mapping[str, set[str]]) -> list[dict[str, Any]]:
     """Cross-side edges: one side targets or takes a resource the other side uses."""
     result = []
-    for edge, verb in [*((e, "cible") for e in index.targets), *((e, "puise dans") for e in index.takes)]:
+    for edge, verb in [*((e, "targets") for e in index.targets), *((e, "takes from") for e in index.takes)]:
         actor = edge["from"] if edge["type"] == "targets" else edge.get("via", "")
         resource = edge["to"] if edge["type"] == "targets" else edge["from"]
         side, victim = index.side(actor), index.side(resource)
@@ -276,7 +276,7 @@ def interactions(index: GraphIndex, chain_cards: Mapping[str, set[str]]) -> list
                 "threatened": threatened,
                 "threatensPlan": in_plan,
                 "text": f"{index.card(actor)} {verb} {index.label(resource)} ({victim})"
-                + (f" : menace {', '.join(threatened[:4])}" if threatened else ""),
+                + (f": threatens {', '.join(threatened[:4])}" if threatened else ""),
                 "provenance": [_edge_ref(edge)],
             }
         )

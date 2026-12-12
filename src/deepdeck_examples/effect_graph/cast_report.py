@@ -41,7 +41,7 @@ def _turn(value: int | None) -> int:
 
 
 def _label(turn: int | None) -> str:
-    return f"tour {turn}" if turn is not None else f"après le tour {TURNS}"
+    return f"turn {turn}" if turn is not None else f"after turn {TURNS}"
 
 
 def card_effect(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]], key: str) -> dict[str, float]:
@@ -404,8 +404,8 @@ class CastLayer:
         top = effects[0] if effects else None
         if top is None:
             return None
-        text = (f"{interaction['card']} coupe la route de {top['card']} : {_label(top['from'])} → {_label(top['to'])}"
-                f" ({top['route']}, +{top['meanDelay']} tour en moyenne)") if top["meanDelay"] > 0 else f"{interaction['card']} ne retarde pas les menaces clés"
+        text = (f"{interaction['card']} cuts the route of {top['card']} : {_label(top['from'])} → {_label(top['to'])}"
+                f" ({top['route']}, +{top['meanDelay']} turn on average)") if top["meanDelay"] > 0 else f"{interaction['card']} does not delay the key threats"
         return {"mode": mode, "weight": top["meanDelay"], "effects": effects, "text": text}
 
     def report(self, analysis: Mapping[str, Any]) -> dict[str, Any]:

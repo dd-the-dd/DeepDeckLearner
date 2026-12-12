@@ -863,7 +863,7 @@ export default function PlayerApp() {
         {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} onSettingsSaved={acceptExperience} jobs={jobs} activeGames={games} onWatch={openWatch} initialReplayId={route.page === 'replays' ? route.replayId ?? '' : ''} onReplayChange={showReplay} openSettings={openSettings} />}
         {page === "insights" && (route.page === 'matchup'
           ? <MatchupAnalysis decks={decks} deckA={route.deckA} deckB={route.deckB} onChange={(deckA, deckB) => go(deckA && deckB ? { page: 'matchup', deckA, deckB } : { page: 'matchup' }, { replace: true })} onBack={() => go({ page: 'insights' })} />
-          : <><div className="matchup-entry"><button type="button" onClick={() => go({ page: 'matchup' })}>Analyse de matchup</button></div><LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); go({ page: 'play' }); }} onViewReplays={() => go({ page: 'replays' })} /></>)}
+          : <><div className="matchup-entry"><button type="button" onClick={() => go({ page: 'matchup' })}>Matchup analysis</button></div><LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); go({ page: 'play' }); }} onViewReplays={() => go({ page: 'replays' })} /></>)}
       </div>
     </main>
     {games.length > 0 && <div className="game-count" title="Active game sessions"><span className="live-dot" />{games.length}</div>}
