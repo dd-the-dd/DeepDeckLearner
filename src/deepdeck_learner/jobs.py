@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -76,6 +77,13 @@ SUPPORTED_KINDS = (
     | {PLAYTEST_KIND, BATCH_KIND, TABLE_KIND, MATCHMAKING_KIND, REPLAY_COLLECTION_KIND}
     | DEPENDENCY_KINDS
 )
+
+
+def _running(process: psutil.Process) -> bool:
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
 
 
 def utc_now() -> str:
@@ -1129,6 +1137,87 @@ class JobManager:
                     httpx.delete(f"{engine_url.rstrip('/')}/game/sessions/{session_id}", timeout=5)
         self._persist(job)
         return job.public()
+
+    def terminate(self, job_id: str, *, timeout: float = 15.0) -> bool:
+        """Stop a job and make sure its worker process tree has really exited.
+
+        ``stop`` asks a worker to finish its recording first and, on POSIX, only
+        signals the direct child. Snapshot the descendants before stopping so a
+        grandchild cannot outlive its parent as an orphan, then kill whatever is
+        still alive. A queued job can spawn its process while it is being stopped;
+        keep watching briefly so that late process is killed too.
+        Returns False only if a process of this job is still alive afterwards.
+        """
+
+        def tree() -> list[psutil.Process]:
+            with self._lock:
+                job = self._jobs.get(job_id)
+                process = job.process if job else None
+            if process is None or process.poll() is not None:
+                return []
+            try:
+                parent = psutil.Process(process.pid)
+                return [*parent.children(recursive=True), parent]
+            except psutil.Error:
+                return []
+
+        known = {proc.pid: proc for proc in tree()}
+        self.stop(job_id)
+        deadline = time.monotonic() + timeout
+        quiet_since: float | None = None
+        while True:
+            known.update((proc.pid, proc) for proc in tree())
+            alive = [proc for proc in known.values() if _running(proc)]
+            if alive:
+                quiet_since = None
+                for proc in alive:
+                    with contextlib.suppress(psutil.Error, OSError):
+                        proc.terminate()
+                _, still = psutil.wait_procs(alive, timeout=3)
+                for proc in still:
+                    with contextlib.suppress(psutil.Error, OSError):
+                        proc.kill()
+                psutil.wait_procs(still, timeout=3)
+            else:
+                quiet_since = quiet_since or time.monotonic()
+                if time.monotonic() - quiet_since >= 1.0:
+                    return True
+            if time.monotonic() > deadline:
+                return not any(_running(proc) for proc in known.values())
+            time.sleep(0.2)
+
+    def discard_jobs(self, job_ids: list[str]) -> int:
+        """Forget finished jobs with their worker logs and batch working folders.
+
+        Replays and statistics live elsewhere and are never touched here. Running
+        jobs are skipped: stop them first.
+        """
+        batches = (self.root / ".deepdeck" / "batches").resolve()
+        logs = self.root / ".deepdeck" / "worker-logs"
+        removed = 0
+        for job_id in dict.fromkeys(job_ids):
+            job = self.get(job_id)
+            if job is None:
+                continue
+            if job.get("status") not in {"completed", "failed", "stopped"}:
+                continue
+            with self._lock:
+                attached = self._jobs.get(job_id)
+                if attached and attached.process and attached.process.poll() is None:
+                    continue
+                self._jobs.pop(job_id, None)
+            artifact = job.get("artifact_path")
+            if job.get("kind") in {TABLE_KIND, BATCH_KIND} and isinstance(artifact, str):
+                folder = Path(artifact).resolve()
+                if folder.parent == batches and re.fullmatch(r"[a-f0-9]{16}", folder.name):
+                    shutil.rmtree(folder, ignore_errors=True)
+            if re.fullmatch(r"[A-Za-z0-9-]{1,64}", job_id):
+                with contextlib.suppress(OSError):
+                    (logs / f"{job_id}.log").unlink(missing_ok=True)
+            with sqlite3.connect(self.database_path, timeout=30) as db:
+                db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+            removed += 1
+        return removed
 
     def cancel_game(self, game_id: str) -> dict[str, Any] | None:
         game = next((item for item in self.games() if item.get("id") == game_id), None)
@@ -2805,6 +2894,9 @@ class JobManager:
                 **hidden_process_options(),
             )
             job.process = process
+            if job.stop_requested and process.poll() is None:
+                # A stop that raced the launch found no process to signal.
+                process.terminate()
             while True:
                 try:
                     exit_code = process.wait(timeout=0.5)

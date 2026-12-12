@@ -4,14 +4,18 @@ import CompetitionHistory, { CompetitionBuilder, RoundRobinMatrix } from './Loca
 import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 
-vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn()}));
+vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn()}));
 const agents = [{id: 'pilot-a', name: 'Tempo pilot', format: 'legacy', deckVersionIds: ['deck-a'], decks: [{id: 'deck-a', name: 'Delver', format: 'legacy', version: 1}]}, {id: 'pilot-b', name: 'Combo pilot', format: 'legacy', deckVersionIds: ['deck-b'], decks: [{id: 'deck-b', name: 'Sneak', format: 'legacy', version: 1}]}] as ProgrammaticAgent[];
 const competition = {id: 'c1', name: 'My tournament', type: 'double', status: 'running', createdAt: '2026-10-19T00:00:00Z', entrants: [{id: 'p1', name: 'Tempo pilot', seed: 1}, {id: 'p2', name: 'Combo pilot', seed: 2}], matches: [{id: 'm1', stage: 'winners', round: 1, players: ['p1', 'p2'], status: 'playing', winner: null, score: null, jobId: 'j1', attempts: []}], activeJobId: 'j1', playSettings: {firstSeed: 0}, standings: [], parameters: {}, error: null} as unknown as LocalCompetition;
+const plan: api.CompetitionPlan = {entrants: 13, format: 'legacy', matches: {min: 397, max: 397}, encounters: {min: 397, max: 397}, playoffMatchWins: 1, byes: 65,
+  gamesPerMatch: {min: 2, max: 3}, games: {min: 794, max: 1191}, parallelMatches: 4,
+  duration: {secondsPerMatch: 178, source: 'recent', sampleSize: 50, minSeconds: 17666, maxSeconds: 17666}};
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.createLocalCompetition).mockResolvedValue(competition);
   vi.mocked(api.loadLocalCompetitions).mockResolvedValue([competition]);
   vi.mocked(api.loadLocalCompetition).mockResolvedValue(competition);
+  vi.mocked(api.planLocalCompetition).mockResolvedValue(plan);
 });
 
 test('group playoffs explain first-to-four and submit reseeding and opening advantage', async () => {
@@ -418,4 +422,52 @@ test.each([
   expect(screen.getByRole('alert')).toBeVisible();
   expect(screen.getByRole('alert')).toHaveFocus();
   expect(api.createLocalCompetition).not.toHaveBeenCalled();
+});
+
+test('the form shows the size the backend computes before starting', async () => {
+  render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: 'round_robin_cut'}});
+  fireEvent.change(screen.getByLabelText('Round-robin legs'), {target: {value: '5'}});
+  const size = await screen.findByLabelText('Competition size');
+  expect(size).toHaveTextContent('397 matches · 794–1,191 games (best of 3) · about 4 h 54 min');
+  expect(size).toHaveTextContent('average of your last 50 competition matches (178 s each), with 4 matches at a time');
+  expect(size).toHaveTextContent('65 byes are not played.');
+  await waitFor(() => expect(vi.mocked(api.planLocalCompetition).mock.calls.at(-1)?.[0]).toMatchObject({type: 'round_robin_cut', legs: 5, cut: 2, entrants: [{}, {}]}));
+});
+
+test('the size estimate labels its default duration', async () => {
+  vi.mocked(api.planLocalCompetition).mockResolvedValue({...plan, byes: 0, duration: {...plan.duration, source: 'default', sampleSize: 0, secondsPerMatch: 150}});
+  render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  expect(await screen.findByLabelText('Competition size')).toHaveTextContent('Default estimate of 150 s per match');
+});
+
+test('Supprimer asks for confirmation in French, then returns to the list', async () => {
+  const select = vi.fn();
+  vi.mocked(api.deleteLocalCompetition).mockResolvedValue({id: 'c1', deleted: true, kept: ['replays', 'statistics']});
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} onSelect={select} />);
+  fireEvent.click(await screen.findByRole('button', {name: 'Supprimer'}));
+  const dialog = screen.getByRole('alertdialog', {name: 'Supprimer « My tournament » ?'});
+  expect(dialog).toHaveTextContent('irréversible');
+  expect(dialog).toHaveTextContent('Les replays des parties terminées, les favoris et les statistiques sont conservés.');
+  expect(dialog).toHaveTextContent('les matchs en cours seront arrêtés');
+  fireEvent.click(screen.getByRole('button', {name: 'Annuler'}));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(api.deleteLocalCompetition).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: 'Supprimer'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Supprimer définitivement'}));
+  await waitFor(() => expect(api.deleteLocalCompetition).toHaveBeenCalledWith('c1', false));
+  await waitFor(() => expect(select).toHaveBeenCalledWith(''));
+  expect(await screen.findByText('Competition history')).toBeInTheDocument();
+});
+
+test('a live human match needs an explicit stop before deleting', async () => {
+  vi.mocked(api.deleteLocalCompetition).mockRejectedValueOnce(new api.ApiError('A player is at a table.', 409)).mockResolvedValue({id: 'c1', deleted: true, kept: []});
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', {name: 'Supprimer'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Supprimer définitivement'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Un joueur est en train de jouer');
+  fireEvent.click(screen.getByRole('button', {name: 'Arrêter le match et supprimer'}));
+  await waitFor(() => expect(api.deleteLocalCompetition).toHaveBeenLastCalledWith('c1', true));
 });

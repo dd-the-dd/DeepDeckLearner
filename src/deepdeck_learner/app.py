@@ -462,6 +462,32 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (ValueError, FileNotFoundError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    @app.post("/api/v1/local-competitions/plan")
+    def plan_local_competition(payload: dict[str, Any]) -> dict[str, Any]:
+        # Read-only: the size and rough duration a setup would have.
+        try:
+            return local_competitions.plan(payload)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.delete("/api/v1/local-competitions/{competition_id}")
+    def delete_local_competition(
+        competition_id: str,
+        force: bool = False,
+        x_deepdeck_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        from .competitions import CompetitionInUse
+
+        try:
+            return local_competitions.delete(competition_id, force=force)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Competition not found.") from error
+        except CompetitionInUse as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=500, detail=str(error)) from error
+
     @app.post("/api/v1/local-competitions/{competition_id}/{action}")
     def control_local_competition(
         competition_id: str, action: str, x_deepdeck_token: str | None = Header(default=None)

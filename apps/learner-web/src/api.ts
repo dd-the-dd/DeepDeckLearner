@@ -932,7 +932,7 @@ export type CompetitionMatch = {
 };
 export type CompetitionStanding = { id: string; name: string; seed: number; rank: number; played: number; wins: number; losses: number; draws: number; byes: number; points: number; gameWins: number; gameLosses: number; omw: number; gwp: number; ogw: number };
 export type LocalCompetition = {
-  id: string; name: string; type: LocalCompetitionKind; status: 'running' | 'pausing' | 'paused' | 'completed';
+  id: string; name: string; type: LocalCompetitionKind; status: 'running' | 'pausing' | 'paused' | 'completed' | 'deleting';
   createdAt: string; updatedAt: string; entrants: CompetitionEntrant[]; matches: CompetitionMatch[];
   parameters: { legs: number; rounds: number; cut: number; losses: number; playoffWins?: number; reseed?: boolean; seedAdvantage?: boolean; officialTiebreakers?: boolean; groups?: number; qualifiersPerGroup?: number; seasonGamesPerPlayer?: number; seasonAllowByes?: boolean; seasonScheduleVersion?: string };
   format?: 'legacy' | 'commander'; playoffSeeds?: string[];
@@ -949,6 +949,19 @@ export async function loadLocalCompetition(id: string): Promise<LocalCompetition
 }
 export async function createLocalCompetition(payload: Record<string, unknown>): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch('/api/v1/local-competitions', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) }));
+}
+export type Range = { min: number; max: number };
+/** The size of a competition setup, computed by the backend scheduler. */
+export type CompetitionPlan = {
+  entrants: number; format: 'legacy' | 'commander'; matches: Range; encounters: Range; playoffMatchWins: number;
+  byes: number | null; gamesPerMatch: Range; games: Range; parallelMatches: number;
+  duration: { secondsPerMatch: number; source: 'recent' | 'default'; sampleSize: number; minSeconds: number; maxSeconds: number };
+};
+export async function planLocalCompetition(payload: Record<string, unknown>, signal?: AbortSignal): Promise<CompetitionPlan> {
+  return json<CompetitionPlan>(await fetch('/api/v1/local-competitions/plan', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload), signal }));
+}
+export async function deleteLocalCompetition(id: string, force = false): Promise<{ id: string; deleted: boolean; kept: string[] }> {
+  return json(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}${force ? '?force=true' : ''}`, { method: 'DELETE' }));
 }
 export async function controlLocalCompetition(id: string, action: 'pause' | 'resume'): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/${action}`, { method: 'POST' }));

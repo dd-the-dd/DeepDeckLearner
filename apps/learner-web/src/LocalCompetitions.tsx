@@ -6,8 +6,8 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import DeckPicker from './DeckPicker';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
-import { controlLocalCompetition, createLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, watchRoute,
-  type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent } from './api';
+import { ApiError, controlLocalCompetition, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
+  type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
   {id: 'single', name: 'Single elimination', description: 'One loss eliminates an entrant. Winners advance through a seeded bracket.'},
@@ -23,6 +23,29 @@ export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string;
 const label = (kind: LocalCompetitionKind) => COMPETITION_FORMATS.find(f => f.id === kind)?.name ?? kind;
 const stageLabel: Record<string, string> = { winners: 'Winners bracket', losers: 'Losers bracket', final: 'Grand final', round_robin: 'Round robin', swiss: 'Swiss rounds', loss_limit: 'Survival rounds', groups: 'Group matches', season: 'Season matches' };
 type DraftEntrant = { key: number; agent_id: string; deck_id: string; name: string; kind?: 'human' | 'agent' };
+
+const span = (range: Range) => range.min === range.max ? range.min.toLocaleString('en') : `${range.min.toLocaleString('en')}–${range.max.toLocaleString('en')}`;
+function formatDuration(seconds: number): string {
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 1) return 'under a minute';
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+}
+
+/** The backend's count of what a setup will play, shown before it starts. */
+export function CompetitionSize({plan}: {plan: CompetitionPlan}) {
+  const {duration} = plan;
+  const time = duration.minSeconds === duration.maxSeconds ? formatDuration(duration.minSeconds) : `${formatDuration(duration.minSeconds)} to ${formatDuration(duration.maxSeconds)}`;
+  const bestOf = plan.gamesPerMatch.max > 1 ? ` (best of ${plan.gamesPerMatch.max})` : '';
+  return <div className="competition-size" aria-label="Competition size">
+    <strong>{span(plan.matches)} match{plan.matches.max === 1 ? '' : 'es'} · {span(plan.games)} game{plan.games.max === 1 ? '' : 's'}{bestOf} · about {time}</strong>
+    <small>{duration.source === 'recent'
+      ? `Estimated from the average of your last ${duration.sampleSize} competition match${duration.sampleSize === 1 ? '' : 'es'} (${duration.secondsPerMatch} s each), with ${plan.parallelMatches} match${plan.parallelMatches === 1 ? '' : 'es'} at a time.`
+      : `Default estimate of ${duration.secondsPerMatch} s per match: no competition match has finished on this computer yet. ${plan.parallelMatches} match${plan.parallelMatches === 1 ? '' : 'es'} at a time.`}
+      {plan.byes ? ` ${plan.byes} bye${plan.byes === 1 ? ' is' : 's are'} not played.` : ''}{plan.matches.min !== plan.matches.max ? ' The exact number depends on results.' : ''}</small>
+  </div>;
+}
 
 export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl, ready, onCreated, onStartEngine, enginePreparing = false, engineError }: { agents: ProgrammaticAgent[]; decks?: DeckSummary[]; refreshDecks?: () => void | Promise<void>; engineUrl: string; ready: boolean; onCreated: (competition: LocalCompetition) => void; onStartEngine?: () => Promise<void>; enginePreparing?: boolean; engineError?: string }) {
   const [format, setFormat] = useState<'legacy' | 'commander'>('legacy');
@@ -102,6 +125,26 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     : playoffs && !whole(playoffWins, 1, 10) ? 'Choose 1 to 10 match wins to advance.'
     : kind === 'swiss' && !whole(swissRounds, 1, n) ? `Choose a whole number of Swiss rounds from 1 to ${n}.`
     : kind === 'loss_limit' && !whole(losses, 1, 100) ? 'Choose a whole number of losses from 1 to 100.' : '';
+  const structure = { type: kind, format,
+    ...(rr ? {legs} : {}), ...(kind === 'swiss' || season ? {rounds: swissRounds} : {}), ...(kind === 'loss_limit' ? {losses} : {}), ...(cutField ? {cut: playoffCut} : {}),
+    ...(kind === 'groups_cut' ? {groups, qualifiers_per_group: qualifiers} : {}),
+    ...(commanderSeason ? {allow_season_byes: allowSeasonByes} : {}),
+    ...(playoffs ? {playoff_wins: playoffWins, reseed: kind !== 'double' && reseed, seed_advantage: seedAdvantage} : {}) };
+  // The backend counts matches with its own scheduler; the form only shows it.
+  const planKey = validation ? '' : JSON.stringify({...structure, entrants: entrants.map(p => p.kind === 'human' ? {kind: 'human'} : {})});
+  const [plan, setPlan] = useState<CompetitionPlan | null>(null);
+  const [planError, setPlanError] = useState('');
+  useEffect(() => {
+    setPlan(null); setPlanError('');
+    if (!planKey) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      planLocalCompetition(JSON.parse(planKey) as Record<string, unknown>, controller.signal)
+        .then(value => { if (!controller.signal.aborted) setPlan(value); })
+        .catch((reason: unknown) => { if (!controller.signal.aborted) setPlanError(reason instanceof Error ? reason.message : 'Could not estimate the competition size.'); });
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [planKey]);
   const expected = validation || `${n} entrants · ${format === 'legacy' ? 'duels' : 'four-player tables'}${playoffs ? ` · first to ${playoffWins} playoff match win${playoffWins > 1 ? 's' : ''}` : ''}`;
   async function launch() {
     setBusy(true); setError('');
@@ -115,12 +158,8 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
           throw new Error('The local Engine is not ready yet. Start it above, wait for preparation to finish, then try again. No competition was created.');
         }
       }
-      const competition = await createLocalCompetition({ name, type: kind, format, seeding,
+      const competition = await createLocalCompetition({ ...structure, name, seeding,
         entrants: entrants.map(({agent_id, deck_id, name: entrantName, kind: participantKind}) => ({agent_id, deck_id, name: entrantName, ...(participantKind === 'human' ? {kind: 'human'} : {})})),
-        ...(rr ? {legs} : {}), ...(kind === 'swiss' || season ? {rounds: swissRounds} : {}), ...(kind === 'loss_limit' ? {losses} : {}), ...(cutField ? {cut: playoffCut} : {}),
-        ...(kind === 'groups_cut' ? {groups, qualifiers_per_group: qualifiers} : {}),
-        ...(commanderSeason ? {allow_season_byes: allowSeasonByes} : {}),
-        ...(playoffs ? {playoff_wins: playoffWins, reseed: kind !== 'double' && reseed, seed_advantage: seedAdvantage} : {}),
         official_tiebreakers: officialTiebreakers,
         engine_url: engineUrl, ...playSettingsPayload(settings, hasHuman, format === 'legacy' ? 2 : 4),
       });
@@ -165,7 +204,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     {deckPicker !== null && <DeckPicker decks={decks} format={format} onImported={refreshDecks ?? (() => {})} onClose={() => setDeckPicker(null)} onPick={id => {update(deckPicker, {deck_id: id}); setDeckPicker(null);}} />}
     {checkedDecks.map(deck => <DeckLegalityNotice key={deck.id} legality={deck.legality} name={deck.name} />)}
     {validation && <p id="competition-start-validation" className="competition-validation" role="status">{validation}</p>}
-    <section className="launch-bar"><div><strong>{expected}</strong><small>{ready ? 'Engine ready' : 'Engine status will be checked before starting'} · matches run sequentially on this computer</small><small>Keep the app open. Errors pause the competition; completed results remain saved.</small></div><AsyncActionButton className="launch-button" loading={busy} loadingLabel="Creating competition…" aria-describedby={validation ? 'competition-start-validation' : undefined} onClick={() => void launch()}>Start competition</AsyncActionButton></section>
+    <section className="launch-bar"><div><strong>{expected}</strong>{plan && <CompetitionSize plan={plan} />}{planError && <small role="status">Size estimate unavailable: {planError}</small>}<small>{ready ? 'Engine ready' : 'Engine status will be checked before starting'}</small><small>Keep the app open. Errors pause the competition; completed results remain saved.</small></div><AsyncActionButton className="launch-button" loading={busy} loadingLabel="Creating competition…" aria-describedby={validation ? 'competition-start-validation' : undefined} onClick={() => void launch()}>Start competition</AsyncActionButton></section>
     {error && <p ref={errorNotice} tabIndex={-1} className="inline-error" role="alert">{error}</p>}
   </div>;
 }
@@ -217,6 +256,11 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [needsForce, setNeedsForce] = useState(false);
+  useEffect(() => { setConfirmDelete(false); setDeleteError(''); setNeedsForce(false); }, [selectedId]);
   const requestEpoch = useRef(0);
   const viewEpoch = useRef(0);
   const controlPending = useRef(false);
@@ -258,6 +302,24 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
       if (mounted.current) setBusy(false);
     }
   }
+  async function remove(force: boolean) {
+    if (!selected) return;
+    const id = selected.id;
+    setDeleting(true); setDeleteError('');
+    try {
+      await deleteLocalCompetition(id, force);
+      if (!mounted.current) return;
+      setItems(current => current.filter(c => c.id !== id));
+      setConfirmDelete(false);
+      choose('');
+    } catch (reason) {
+      if (!mounted.current) return;
+      if (reason instanceof ApiError && reason.status === 409) {
+        setNeedsForce(true);
+        setDeleteError('Un joueur est en train de jouer un match de cette compétition. Terminez ou quittez ce match, ou arrêtez-le pour supprimer quand même.');
+      } else setDeleteError(`${reason instanceof Error ? reason.message : 'La compétition n’a pas pu être supprimée.'} Rien n’a été supprimé si la compétition est toujours affichée.`);
+    } finally { if (mounted.current) setDeleting(false); }
+  }
   async function watch(id: string) {
     const view = viewEpoch.current;
     try {const job = await loadJob(id); if (view === viewEpoch.current) onWatch(job);}
@@ -287,7 +349,15 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         {selected.status === 'running' && <AsyncActionButton loading={busy} loadingLabel="Pausing…" onClick={() => void control('pause')}>Pause after this match</AsyncActionButton>}
         {selected.status === 'pausing' && <span>Finishing the current match before pausing…</span>}
         {selected.status === 'paused' && <AsyncActionButton loading={busy} loadingLabel="Resuming…" onClick={() => void control('resume')}>Resume competition</AsyncActionButton>}
-        <button type="button" onClick={() => onReplays()}>Open saved replays</button></div></section>
+        <button type="button" onClick={() => onReplays()}>Open saved replays</button>
+        {!confirmDelete && selected.status !== 'deleting' && <button type="button" className="danger subtle" onClick={() => {setConfirmDelete(true); setDeleteError(''); setNeedsForce(false);}}>Supprimer</button>}</div></section>
+        {confirmDelete && <section className="setup-card competition-delete-confirm" role="alertdialog" aria-labelledby="competition-delete-title" aria-describedby="competition-delete-text">
+          <strong id="competition-delete-title">Supprimer « {selected.name} » ?</strong>
+          <p id="competition-delete-text">Cette action est irréversible. La compétition, son tableau, son classement et l’historique de ses matchs seront supprimés{selected.status === 'running' || selected.status === 'pausing' ? ' ; les matchs en cours seront arrêtés' : ''}. Les replays des parties terminées, les favoris et les statistiques sont conservés.</p>
+          {deleteError && <p className="inline-error" role="alert">{deleteError}</p>}
+          <div><button type="button" disabled={deleting} onClick={() => {setConfirmDelete(false); setDeleteError(''); setNeedsForce(false);}}>Annuler</button>
+            <AsyncActionButton className="danger" loading={deleting} loadingLabel="Suppression…" onClick={() => void remove(needsForce)}>{needsForce ? 'Arrêter le match et supprimer' : 'Supprimer définitivement'}</AsyncActionButton></div>
+        </section>}
         {selected.error && <p role="alert" className="inline-error">Competition paused: {selected.error} Completed matches are preserved. Resume retries only an unfinished match.</p>}
         {selected.type.includes('round_robin') && <RoundRobinMatrix competition={selected} onReplays={onReplays} />}
         {selected.groupStandings?.map(group => <section className="setup-card" key={group.id}><h3>{group.name} standings</h3><Standings rows={group.standings} /></section>)}
