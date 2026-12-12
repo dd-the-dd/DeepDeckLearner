@@ -73,6 +73,9 @@ ROLE_TEXT = {
 }
 
 
+COUNTER_NAMES = {"stun": "étourdissement"}
+
+
 def percent(p: float) -> str:
     """French percentage: 0,3 %, 12 %."""
     value = p * 100
@@ -91,6 +94,7 @@ class Node:
     impact: float = field(compare=False)
     condition: dict[str, Any] | None = field(compare=False, default=None)
     supports: tuple[str, ...] = field(compare=False, default=())
+    notes: list[str] = field(compare=False, default_factory=list)
 
 
 @dataclass
@@ -112,7 +116,7 @@ class FoundLine:
         return self.impact * sum(self.curve) / len(self.curve)
 
     def signature(self) -> tuple[Any, ...]:
-        groups = sorted((g.phase, g.land, tuple(sorted((a.card, a.cost, a.then) for a in g.alternatives)))
+        groups = sorted((g.phase, g.land, g.delay, tuple(sorted((a.card, a.cost, a.then) for a in g.alternatives)))
                         for g in self.groups)
         return tuple(groups), str(self.condition), self.supports
 
@@ -143,7 +147,6 @@ class LineSearch:
             + 2 * sum(self.deck.copies[n] for n in self.deck.rituals)
         self.expanded = 0
         self.seconds = 0.0
-        self._notes: dict[int, list[str]] = {}
 
     # -- goals and first steps ---------------------------------------------------------
 
@@ -205,7 +208,7 @@ class LineSearch:
                 node = self._node((name,), family, (group, threat), (), weight)
                 nodes.append(node)
                 if family == "powerToCards":
-                    self._notes[id(node)] = [
+                    node.notes = [
                         f"Sacrifié en coût additionnel, déclencheur sur la pile : pioche {value:g} cartes"
                         " (avantage de cartes, pas une victoire)."]
         return nodes
@@ -256,7 +259,7 @@ class LineSearch:
             )
             node = self._node(creatures, "pumpToDamage", groups, (), impact)
             nodes.append(node)
-            self._notes[id(node)] = [
+            node.notes = [
                 f"{pump} exile une carte de la main (valeur de mana X) pour +X : {value} ou plus"
                 f" ({', '.join(f'{n} {v}' for n, v in sorted(chosen.items()))}).",
                 f"{' / '.join(creatures)} doit mourir pour infliger sa force : sacrifice, blocage ou effet du deck.",
@@ -299,7 +302,7 @@ class LineSearch:
         top = max((c["power"] + c["damage"] for c in clocks.values()), default=0.0)
         nodes: list[Node] = self.rider_lines(top) + self.copy_lines(threats) + self.pump_lines(top)
         open_items: tuple[tuple[str, Any], ...]
-        families: dict[tuple[str, str], dict[str, Any]] = {}
+        families: dict[tuple[str, str, int], dict[str, Any]] = {}
         for threat, impact in threats.items():
             for route in self.routes.get(threat, []):
                 kind = route["routeKind"]
@@ -307,8 +310,7 @@ class LineSearch:
                 if kind in {"hardCast", "delve"} or (kind == "alternativeCost" and not route.get("pitch")):
                     if kind == "delve":
                         deploy = (max(0, deploy[0] - (self.horizon - 1)), deploy[1])
-                    group = Group("threat", threat, (Alternative(threat, deploy),))
-                    nodes.append(self._node((threat,), kind, (group,), (), impact))
+                    nodes.append(self.cast_node(threat, kind, deploy, impact))
                 elif kind == "landDrop":
                     group = Group("land", threat, (Alternative(threat),), land=True)
                     condition = card_condition(self.graph, f"{self.side}:{threat}")
@@ -317,13 +319,17 @@ class LineSearch:
                     open_items = (("condition", condition),) if condition else ()
                     nodes.append(self._node((threat,), kind, (group,), open_items, impact, condition=condition))
                 elif kind in CHEAT_KINDS and route.get("enabler"):
-                    family = families.setdefault((kind, str(route["enabler"])), {"threats": {}, "routes": []})
+                    # Put onto the battlefield or cast for free: X is 0, it enters with its most counters.
+                    options = self.enter_options(threat)
+                    delay = self.enter_delay(threat, options[0]) if options else 0
+                    family = families.setdefault((kind, str(route["enabler"]), delay),
+                                                 {"threats": {}, "routes": []})
                     family["threats"][threat] = impact
                     family["routes"].append(route)
-        merged: dict[tuple[str, frozenset[str]], list[dict[str, Any]]] = {}
-        for (kind, _enabler), family in families.items():
-            merged.setdefault((kind, frozenset(family["threats"])), []).append(family)
-        for (kind, goal_set), parts in merged.items():
+        merged: dict[tuple[str, frozenset[str], int], list[dict[str, Any]]] = {}
+        for (kind, _enabler, delay), family in families.items():
+            merged.setdefault((kind, frozenset(family["threats"]), delay), []).append(family)
+        for (kind, goal_set, delay), parts in merged.items():
             goal = tuple(sorted(goal_set))
             impact = max(i for p in parts for i in p["threats"].values())
             alternatives = []
@@ -336,7 +342,7 @@ class LineSearch:
                 else:
                     alternatives.append(Alternative(str(route["enabler"]), cost_key(route.get("deploy"))))
             phase = "setup" if kind == "permission" else "deploy"
-            enabler = Group(kind, kind, tuple(alternatives), phase=phase)
+            enabler = Group(kind, kind, tuple(alternatives), phase=phase, delay=delay)
             groups: tuple[Group, ...] = (enabler,)
             open_items = ()
             if kind == "reanimation":
@@ -344,8 +350,68 @@ class LineSearch:
                 open_items = (("bin", tuple(binners.values())),)
             else:
                 groups += (self._in_hand(goal, "deploy"),)
-            nodes.append(self._node(goal, kind, groups, open_items, impact))
+            node = self._node(goal, kind, groups, open_items, impact)
+            notes = [n for t in goal for o in self.enter_options(t)[:1] for n in [self.enter_note(t, o)] if n]
+            if notes:
+                node.notes = notes
+            nodes.append(node)
         return nodes
+
+    def enter_options(self, name: str) -> list[dict[str, Any]]:
+        """How the threat enters (`cast_profile.entering_options`): counters, tapped, X."""
+        return list(self.cards[name]["profile"].get("enters") or []) if name in self.cards else []
+
+    def enter_delay(self, name: str, option: Mapping[str, Any]) -> int:
+        """Turns after it enters before it is the clock counted for it: its stun counters, plus one turn
+        per counter it is expected to shed (`card_growth`: about one card to the graveyard a turn)."""
+        growth = card_effect(self.graph, self.nodes, f"{self.side}:{name}").get("growth", 0.0)
+        return int(option.get("delay", 0)) + int(growth)
+
+    def enter_note(self, name: str, option: Mapping[str, Any]) -> str | None:
+        counters = ", ".join(f"{n} marqueur(s) {COUNTER_NAMES.get(c, c)}"
+                             for c, n in sorted((option.get("counters") or {}).items()) if n)
+        x = f" (X={option['x']})" if len(self.enter_options(name)) > 1 else ""
+        if not counters and not option.get("tapped"):
+            # The X that skips the counters (Slumbering Trudge with X = 3): say which X the line pays.
+            return f"{name}{x} arrive sans marqueur." if x else None
+        effect = card_effect(self.graph, self.nodes, f"{self.side}:{name}")
+        printed = str(self.cards[name].get("power") or "")
+        parts = [f"{name}{x} arrive avec {counters or 'aucun marqueur'}" + (", engagé" if option.get("tapped") else "")]
+        if printed.isdigit() and option.get("power"):
+            parts.append(f"force {max(0, int(printed) + int(option['power']))} au lieu de {printed}")
+        if effect.get("growth"):
+            parts.append(f"compté +{effect['growth']:g} : il retire un marqueur quand des cartes vont au cimetière"
+                         " (estimation : une par tour)")
+        delay = self.enter_delay(name, option)
+        if delay:
+            parts.append(f"menace {delay} tour(s) après sa mise en jeu")
+        return " ; ".join(parts) + "."
+
+    def cast_node(self, threat: str, kind: str, deploy: Cost, impact: float) -> Node:
+        """Cast the threat itself; with entering counters that depend on X, the X whose line scores best
+        (a bigger X costs more mana and enters with fewer stun counters)."""
+        options = self.enter_options(threat)
+        if not options:
+            return self._node((threat,), kind, (Group("threat", threat, (Alternative(threat, deploy),)),), (), impact)
+        best_power = max(int(o["power"]) for o in options)
+        printed = str(self.cards[threat].get("power") or "")
+        base = int(printed) if printed.isdigit() else 0
+        best: tuple[float, Node, dict[str, Any]] | None = None
+        for option in options:
+            cost = add_costs([deploy, (int(option["x"]), ())])
+            group = Group("threat", threat, (Alternative(threat, cost),), delay=self.enter_delay(threat, option))
+            size = max(0, base + int(option["power"]))
+            top = max(0, base + best_power)
+            weight = impact * (size / top if top else 1.0)
+            node = self._node((threat,), kind, (group,), (), weight)
+            score = weight * sum(self.curve((group,))) / self.horizon
+            if best is None or score > best[0]:
+                best = (score, node, option)
+        assert best is not None
+        note = self.enter_note(threat, best[2])
+        if note:
+            best[1].notes = [note]
+        return best[1]
 
     def _in_hand(self, goal: tuple[str, ...], phase: str) -> Group:
         return Group("inHand", "menace en main", tuple(Alternative(t) for t in goal), phase=phase)
@@ -398,8 +464,10 @@ class LineSearch:
 
     def _child(self, node: Node, groups: tuple[Group, ...], open_items: tuple[tuple[str, Any], ...],
                supports: tuple[str, ...] = ()) -> Node:
-        return self._node(node.goal, node.family, groups, open_items, node.impact, condition=node.condition,
-                          supports=supports or node.supports)
+        child = self._node(node.goal, node.family, groups, open_items, node.impact, condition=node.condition,
+                           supports=supports or node.supports)
+        child.notes = list(node.notes)
+        return child
 
     # -- odds ----------------------------------------------------------------------------
 
@@ -418,13 +486,14 @@ class LineSearch:
     def earliest_turn(self, node: Node) -> int:
         """Lower bound on the turn: all the line's mana, with every land the best and all fast mana."""
         need = sum(min(cost_total(a.cost) + cost_total(a.then) for a in g.alternatives) for g in node.groups)
+        delay = max((g.delay for g in node.groups), default=0)
         for kind, payload in node.open:
             if kind == "bin":
                 need += min((cost_total(cost_key(b["mana"])) for b in payload), default=0)
         turn = 1
         while turn < self.horizon and turn * self.max_land_mana + self.fast_mana < need:
             turn += 1
-        return turn
+        return min(self.horizon, turn + delay)
 
     def piece_curve(self, groups: Sequence[Group]) -> list[float]:
         """Exact odds of holding the pieces, every cost waived: an upper bound of the line's odds."""
@@ -448,7 +517,7 @@ class LineSearch:
 
     def finish(self, node: Node) -> FoundLine:
         model = self.model(node.groups)
-        method, notes = "exact", list(self._notes.get(id(node), []))
+        method, notes = "exact", list(node.notes)
         if node.family == "copy":
             notes.append("Un terrain par tour ici ; avec les terrains supplémentaires, voir « Départs explosifs ».")
         if node.family in {"stopper", "deathTrigger", "fling"}:
@@ -760,6 +829,11 @@ APPROXIMATIONS = [
     "Un terrain arrivant engagé coûte son mana seulement si tous les terrains choisis arrivent engagés.",
     "Le mana rapide (Lotus Petal, rituels) est réparti au mieux entre le tour de préparation et le tour de déploiement.",
     "Delve : le cimetière est estimé à un objet par tour écoulé.",
+    "Une créature qui arrive avec des marqueurs étourdissement n'est une menace qu'après les avoir retirés"
+    " (un par tour) ; avec un X qui fixe ces marqueurs, la ligne garde le X de meilleur score.",
+    "Une créature qui arrive avec des marqueurs -1/-1 et en retire quand des cartes vont au cimetière"
+    " (Moonshadow) est comptée avec deux marqueurs retirés, un par tour (un seul si le deck ne met pas"
+    " lui-même de permanents au cimetière).",
     "Pas d'interaction adverse, pas de mulligan dans les courbes de ligne ; le mulligan à 6 n'apparaît que dans la base "
     "de comparaison des mains.",
 ]

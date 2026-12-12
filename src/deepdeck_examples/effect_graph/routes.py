@@ -151,7 +151,10 @@ class RouteFinder:
                              tags=[f"spell:{enabler}"])
             result.append(route)
         for node in self.nodes.values():
-            if node["type"] != "permission" or node["side"] != side or not node.get("filter"):
+            # Only a "cast without paying" permission is a route (Aluren); the other permissions with a
+            # filter (enter-trigger stoppers, can't-be-countered, ward) protect or hose, they cast nothing.
+            if node["type"] != "permission" or node["side"] != side or not node.get("filter") \
+                    or not node.get("casts") or not node.get("free"):
                 continue
             if not matches(definition, node["filter"]):
                 continue
