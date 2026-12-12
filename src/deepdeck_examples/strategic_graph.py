@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
-from typing import Any
+from typing import Any, Protocol
 
 from deepdeck_agent import Action, Card, Decision, Game
 
@@ -393,6 +393,22 @@ class PolicyPattern:
 
 
 @dataclass(frozen=True)
+class CardRoleTable(PolicyPattern):
+    """Card roles read from the effect-graph IR by a playbook (`line_setup`, `must_answer`...):
+    a name lookup instead of a text pattern. `card_tags` adds its roles; it never matches as a
+    pattern, so it adjusts no node by itself."""
+
+    roles: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    """Casefolded card name -> roles."""
+
+    def matches(self, value: Card | Mapping[str, Any], tags: set[str]) -> bool:
+        return False
+
+    def roles_of(self, value: Card | Mapping[str, Any]) -> frozenset[str]:
+        return self.roles.get(card_name(value).casefold(), frozenset())
+
+
+@dataclass(frozen=True)
 class StrategyPolicy:
     version: str = STRATEGY_GRAPH_VERSION
     archetype_mix: Mapping[str, float] = field(default_factory=lambda: PROFILE_MIXES["balanced"])
@@ -613,6 +629,9 @@ def card_tags(
     value: Card | Mapping[str, Any], patterns: Sequence[PolicyPattern] = ()
 ) -> frozenset[str]:
     tags = _base_card_tags(value)
+    for pattern in patterns:
+        if isinstance(pattern, CardRoleTable):
+            tags.update(pattern.roles_of(value))
     # Patterns can depend on built-in tags; iterate once more for derived custom tags.
     for _ in range(2):
         for pattern in patterns:
@@ -1232,9 +1251,28 @@ class ActionScore:
         }
 
 
+class GraphAdvisor(Protocol):
+    """Matchup knowledge the graph consults when given one (`playbook.runtime.PlaybookAdvisor`)."""
+
+    def target_value(self, target: Card, source: Card | None) -> float | None:
+        """The value of removing an opposing permanent; None keeps `permanent_value`."""
+
+    def priority_contributions(
+        self, decision: Decision, action: Action, source: Card | None, tags: set[str]
+    ) -> list[ScoreContribution]:
+        """Extra contributions for a castSpell, activateAbility or playLand action."""
+
+    def mulligan_contribution(self, hand: Sequence[Card], taken: int) -> ScoreContribution | None:
+        """A vote on keeping `hand` after `taken` mulligans (positive: keep)."""
+
+    def bottom_value(self, card: Card, hand: Sequence[Card]) -> float:
+        """What keeping `card` adds to the hand (bottomed last when high)."""
+
+
 class WeightedDecisionGraph:
-    def __init__(self, policy: StrategyPolicy):
+    def __init__(self, policy: StrategyPolicy, advisor: GraphAdvisor | None = None):
         self.policy = policy
+        self.advisor = advisor
         self._assessment_cache: BoardAssessment | None = None
 
     def _assessment(self, game: Game) -> BoardAssessment:
@@ -1436,9 +1474,16 @@ class WeightedDecisionGraph:
                     weight_adjustment=adjustments.get("card_value", 0.0),
                 )
 
-    @staticmethod
-    def _target_value(targets: Sequence[Card]) -> float:
-        return sum(permanent_value(target) for target in targets)
+    def _target_value(self, targets: Sequence[Card], source: Card | None = None) -> float:
+        """The value of the targets; for opposing targets, the advisor's matchup value when it
+        has one (`source` is the card that would remove them)."""
+        if self.advisor is None:
+            return sum(permanent_value(target) for target in targets)
+        total = 0.0
+        for target in targets:
+            value = self.advisor.target_value(target, source)
+            total += permanent_value(target) if value is None else value
+        return total
 
     def _score_land_denial(
         self,
@@ -1692,6 +1737,8 @@ class WeightedDecisionGraph:
                     -32,
                     "A tapped land delays this turn's mana.",
                 )
+            if self.advisor is not None:
+                values.extend(self.advisor.priority_contributions(decision, action, land, tags))
             return self._finish(action, values, tags, decision)
         if action.kind not in {"castSpell", "activateAbility", "specialAction"}:
             self._add(values, "card_value", -500, "This action does not advance the current plan.")
@@ -1858,8 +1905,8 @@ class WeightedDecisionGraph:
                 weight_adjustment=adjustments.get("clock_pressure", 0.0),
             )
 
-        opposing_value = self._target_value(opposing_targets)
-        friendly_value = self._target_value(friendly_targets)
+        opposing_value = self._target_value(opposing_targets, source)
+        friendly_value = sum(permanent_value(target) for target in friendly_targets)
         if tags & {"removal", "interaction"} and opposing_targets:
             self._add(
                 values,
@@ -1971,6 +2018,8 @@ class WeightedDecisionGraph:
                             f"Deck pattern {pattern.id!r} applies.",
                             weight_adjustment=adjustment,
                         )
+        if self.advisor is not None:
+            values.extend(self.advisor.priority_contributions(decision, action, source, tags))
         return self._finish(action, values, tags, decision)
 
     def score_attack(self, decision: Decision, action: Action) -> ActionScore:
@@ -2262,7 +2311,12 @@ class WeightedDecisionGraph:
 
 
 def opening_hand_score(
-    hand: Sequence[Card], policy: StrategyPolicy, *, cards_after_keep: int | None = None
+    hand: Sequence[Card],
+    policy: StrategyPolicy,
+    *,
+    cards_after_keep: int | None = None,
+    advisor: GraphAdvisor | None = None,
+    mulligans_taken: int = 0,
 ) -> tuple[float, tuple[ScoreContribution, ...]]:
     lands = [card for card in hand if card.is_type("Land")]
     spells = [card for card in hand if not card.is_type("Land")]
@@ -2370,10 +2424,27 @@ def opening_hand_score(
                 "A further mulligan loses additional cards.",
             )
         )
+    if advisor is not None:
+        # The matchup's line odds of this hand against a mulligan, counting the card it loses;
+        # silent unless they clearly disagree (the reference's own terms stay its vote).
+        vote = advisor.mulligan_contribution(hand, mulligans_taken)
+        if vote is not None:
+            contributions.append(vote)
     return sum(item.score for item in contributions), tuple(contributions)
 
 
-def mulligan_bottom_value(card: Card, hand: Sequence[Card], policy: StrategyPolicy) -> float:
+def mulligan_bottom_value(
+    card: Card,
+    hand: Sequence[Card],
+    policy: StrategyPolicy,
+    advisor: GraphAdvisor | None = None,
+) -> float:
+    if advisor is not None:
+        return _mulligan_bottom_value(card, hand, policy) + advisor.bottom_value(card, hand)
+    return _mulligan_bottom_value(card, hand, policy)
+
+
+def _mulligan_bottom_value(card: Card, hand: Sequence[Card], policy: StrategyPolicy) -> float:
     tags = card_tags(card, policy.patterns)
     lands = sum(item.is_type("Land") for item in hand)
     value = 8.0 + 6.0 * mana_value(card)

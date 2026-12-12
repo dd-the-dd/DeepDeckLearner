@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
@@ -28,6 +29,9 @@ from .strategic_graph import (
     opening_hand_score,
     permanent_value,
 )
+
+if TYPE_CHECKING:
+    from .playbook.runtime import PlaybookAdvisor, PlaybookLibrary, PlaybookState, PlaybookStats
 
 
 class ForgeReferenceProfile(str, Enum):
@@ -172,6 +176,8 @@ class ForgeReferenceAgent(Agent):
         avoid_cards: Sequence[str] = (),
         hold_for_interaction: Sequence[str] = (),
         strategy_graph: Mapping[str, object] | None = None,
+        playbook: PlaybookLibrary | None = None,
+        playbook_diagnostics: bool = False,
     ):
         self.profile = ForgeReferenceProfile(profile)
         self._legacy_weights = dict(weights or {})
@@ -189,6 +195,21 @@ class ForgeReferenceAgent(Agent):
         self._avoid_cards = {name.casefold() for name in avoid_cards}
         self._hold_for_interaction = {name.casefold() for name in hold_for_interaction}
         self.last_decision_explanation: dict[str, object] | None = None
+        # The matchup playbook (`deepdeck_examples.playbook`): None plays the reference alone.
+        self._playbook: PlaybookLibrary | None = None
+        self._playbook_states: dict[str, PlaybookState] = {}
+        self._playbook_diagnostics = playbook_diagnostics
+        self._diagnostic_seconds = 0.0
+        self.playbook_stats: PlaybookStats | None = None
+        if playbook is not None:
+            self.attach_playbook(playbook)
+
+    def attach_playbook(self, library: PlaybookLibrary) -> None:
+        """Steer this agent with compiled matchup playbooks (see `deepdeck_examples.playbook`)."""
+        from .playbook.runtime import PlaybookStats
+
+        self._playbook = library
+        self.playbook_stats = PlaybookStats()
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         policy = self._base_policy
@@ -200,9 +221,47 @@ class ForgeReferenceAgent(Agent):
         self._plans_by_player_id[game.player_id] = DeckPlan.from_known_deck(
             known_deck, policy.patterns
         )
+        if self._playbook is not None and self.playbook_stats is not None:
+            state = self._playbook.start(known_deck)
+            if state is not None:
+                self._playbook_states[game.player_id] = state
+                self.playbook_stats.counters["games.withPlaybook"] += 1
+            else:
+                self.playbook_stats.counters["games.withoutPlaybook"] += 1
+
+    async def on_observation(self, game: Game) -> None:
+        await super().on_observation(game)
+        state = self._playbook_states.get(game.player_id)
+        if state is not None:
+            state.observe(game)
+
+    def _base_policy_for(self, decision: Decision) -> StrategyPolicy:
+        return self._policies_by_player_id.get(decision.player_id, self._base_policy)
 
     def _policy_for(self, decision: Decision) -> StrategyPolicy:
-        return self._policies_by_player_id.get(decision.player_id, self._base_policy)
+        base = self._base_policy_for(decision)
+        state = self._playbook_states.get(decision.player_id)
+        return base if state is None else state.policy(base)
+
+    def _advisor(self, decision: Decision) -> PlaybookAdvisor | None:
+        state = self._playbook_states.get(decision.player_id)
+        if state is None:
+            return None
+        from .playbook.runtime import PlaybookAdvisor
+
+        return PlaybookAdvisor(state, decision.game)
+
+    def _note_override(self, lever: str, decision: Decision, advisor: PlaybookAdvisor | None,
+                       detail: Mapping[str, Any]) -> None:
+        if self.playbook_stats is None:
+            return
+        self.playbook_stats.counters[f"override.{lever}"] += 1
+        state = self._playbook_states.get(decision.player_id)
+        view = advisor.view if advisor is not None else None
+        self.playbook_stats.record({
+            "lever": lever, "kind": decision.kind, "turn": decision.game.turn, **detail,
+            "stats": state.stats.snapshot(view) if state is not None else {},
+        })
 
     def _valuer(self, decision: Decision) -> ZoneValuer:
         return ZoneValuer(
@@ -213,6 +272,19 @@ class ForgeReferenceAgent(Agent):
         )
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        if self.playbook_stats is None:
+            return await self._make_decision(decision)
+        started = time.perf_counter()
+        diagnostics = self._diagnostic_seconds
+        try:
+            return await self._make_decision(decision)
+        finally:
+            elapsed = time.perf_counter() - started - (self._diagnostic_seconds - diagnostics)
+            self.playbook_stats.decisions += 1
+            self.playbook_stats.decision_seconds += elapsed
+            self.playbook_stats.diagnostic_seconds = self._diagnostic_seconds
+
+    async def _make_decision(self, decision: Decision) -> DecisionResponse:
         # Every decision records its own explanation; never leave the previous one.
         self.last_decision_explanation = None
         if (loop_answer := loop_shortcut_response(decision)) is not None:
@@ -234,8 +306,12 @@ class ForgeReferenceAgent(Agent):
             return 0
 
     async def choose_mulligan(self, decision: Decision) -> DecisionResult:
-        policy = self._policy_for(decision)
         mulligans_taken = self._mulligan_count(decision)
+        state = self._playbook_states.get(decision.player_id)
+        if state is not None and mulligans_taken == 0:
+            state.new_game(decision.game)
+        policy = self._policy_for(decision)
+        advisor = self._advisor(decision)
         free_mulligans = (
             1
             if str(decision.game.raw.get("gameMode", "")).casefold()
@@ -245,6 +321,8 @@ class ForgeReferenceAgent(Agent):
         score, contributions = opening_hand_score(
             decision.game.me.hand,
             policy,
+            advisor=advisor,
+            mulligans_taken=mulligans_taken,
         )
         graph = WeightedDecisionGraph(policy)
         custom: list[ScoreContribution] = []
@@ -263,6 +341,11 @@ class ForgeReferenceAgent(Agent):
         # almost never worth another attempt and made linear decks over-mulligan.
         keep = paid_mulligans >= 3 or score >= threshold
         preferred = "keepHand" if keep else "takeMulligan"
+        playbook_vote = sum(c.score for c in contributions if c.reason.startswith("Playbook:"))
+        if playbook_vote and (paid_mulligans >= 3 or score - playbook_vote >= threshold) != keep:
+            self._note_override("mulligan", decision, advisor, {
+                "choice": preferred, "vote": round(playbook_vote, 2),
+                "hand": [card.name for card in decision.game.me.hand]})
         self.last_decision_explanation = {
             "modelVersion": policy.version,
             "kind": "mulligan",
@@ -286,9 +369,10 @@ class ForgeReferenceAgent(Agent):
         if not candidates:
             return self._safe_default(decision)
         graph = WeightedDecisionGraph(policy)
+        advisor = self._advisor(decision)
         ranked = [
             (
-                mulligan_bottom_value(card, decision.game.me.hand, policy)
+                mulligan_bottom_value(card, decision.game.me.hand, policy, advisor)
                 if (card := decision.card_for(action)) is not None
                 else 0.0,
                 action,
@@ -300,6 +384,23 @@ class ForgeReferenceAgent(Agent):
             for value, action in ranked
         ]
         value, selected = min(ranked, key=lambda item: (item[0], item[1].id))
+        if advisor is not None and advisor.used and self._playbook_diagnostics:
+            started = time.perf_counter()
+            base = self._base_policy_for(decision)
+            reference = min(
+                (
+                    (
+                        mulligan_bottom_value(card, decision.game.me.hand, base)
+                        if (card := decision.card_for(action)) is not None
+                        else 0.0,
+                        action.id,
+                    )
+                    for action in candidates
+                ),
+            )[1]
+            self._diagnostic_seconds += time.perf_counter() - started
+            if reference != selected.id:
+                self._note_override("bottom", decision, advisor, {"choice": selected.id})
         self.last_decision_explanation = {
             "modelVersion": policy.version,
             "kind": "mulliganBottom",
@@ -407,14 +508,32 @@ class ForgeReferenceAgent(Agent):
         return action
 
     async def choose_priority(self, decision: Decision) -> DecisionResult:
-        graph = WeightedDecisionGraph(self._policy_for(decision))
+        advisor = self._advisor(decision)
+        graph = WeightedDecisionGraph(self._policy_for(decision), advisor)
+        actions = self._strategic_actions(decision)
         scores = [
             self._apply_preferences(decision, graph.score_priority(decision, action))
-            for action in self._strategic_actions(decision)
+            for action in actions
         ]
         if not scores:
             return self._safe_default(decision)
-        return self._choose_scored(decision, scores, kind="priority")
+        selected = self._choose_scored(decision, scores, kind="priority")
+        if advisor is not None and self._playbook_diagnostics:
+            # What the reference alone would play, timed apart from the decision.
+            started = time.perf_counter()
+            reference_graph = WeightedDecisionGraph(self._base_policy_for(decision))
+            reference = reference_graph.choose(decision, [
+                self._apply_preferences(decision, reference_graph.score_priority(decision, action))
+                for action in actions
+            ])
+            self._diagnostic_seconds += time.perf_counter() - started
+            if reference.action_id != selected.id:
+                from .playbook.runtime import lever_of
+
+                self._note_override(f"priority.{lever_of(advisor.used)}", decision, advisor, {
+                    "choice": selected.label or selected.id, "reference": reference.action_id,
+                    "levers": dict(advisor.used)})
+        return selected
 
     async def choose_attackers(self, decision: Decision) -> DecisionResult:
         graph = WeightedDecisionGraph(self._policy_for(decision))
@@ -436,6 +555,22 @@ class ForgeReferenceAgent(Agent):
     async def choose_resolution(self, decision: Decision) -> DecisionResult:
         choice = decision.choice or {}
         choice_kind = choice.get("kind")
+        if choice_kind == "optionSelection" and (advisor := self._advisor(decision)) is not None:
+            settled = advisor.choose_option(decision)
+            if settled is not None:
+                action, values = settled
+                self.last_decision_explanation = {
+                    "kind": decision.kind, "choice": action.id, "lever": "playbook.choices",
+                    "expectedCards": {k: round(v, 3) for k, v in values.items()},
+                    "reason": "The option bringing the most cards from our library composition.",
+                }
+                reference = self._choose_option(decision) or self._safe_default(decision)
+                reference_id = getattr(reference, "id", getattr(reference, "action_id", None))
+                if reference_id != action.id:
+                    self._note_override("choices", decision, advisor, {
+                        "choice": action.label or action.id,
+                        "expectedCards": {k: round(v, 3) for k, v in values.items()}})
+                return action
         if choice_kind not in {"cardSelection", "cardOrder"}:
             option = self._choose_option(decision)
             if option is not None:
@@ -695,6 +830,18 @@ class ForgeReferenceAgent(Agent):
                 item[0],
             ),
         )
+        advisor = self._advisor(decision)
+        if advisor is not None and len(opposing) > 1:
+            # The matchup's target values: feasible cuts of their line pieces first.
+            parts = str(choice.get("decisionId", "")).split(":")
+            source = decision.game.card(parts[1]) if len(parts) > 1 else None
+            values = dict(zip((i for i, _ in opposing),
+                              advisor.target_order([c for _, c in opposing], source), strict=True))
+            reference_first = opposing[0][0]
+            opposing = sorted(opposing, key=lambda item: (-values[item[0]], opposing.index(item)))
+            if advisor.used and opposing[0][0] != reference_first and minimum <= 1:
+                self._note_override("castingTargets", decision, advisor, {
+                    "choice": opposing[0][1].name})
         own = sorted(
             (item for item in cards if not theirs(item[1])),
             key=lambda item: (graveyard_keep_value(item[1]), item[0]),

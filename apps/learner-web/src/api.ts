@@ -1004,6 +1004,31 @@ export async function loadAgentRevisions(agentId: string): Promise<AgentRevision
   return (await json<Page<AgentRevision>>(await fetch(`/api/v1/agent-studio/agents/${encodeURIComponent(agentId)}/revisions`))).items;
 }
 
+export interface PlaybookStat { id: string; definition: string; readBy: string[]; [key: string]: unknown }
+export interface PlaybookSummary {
+  myDeck: { id: string; name?: string };
+  opponent: { id: string; name?: string } | null;
+  key: Record<string, string | null>;
+  stale: boolean;
+  weights: Record<string, number>;
+  cards: Record<string, { lineValue?: number; cutValue?: number; exchange?: { cards: number; mana: number } }>;
+  targets: Record<string, { threat?: number; lineValue?: number; cutValue?: number; lineTurn?: number | null }>;
+  cuts: Record<string, Record<string, { ok?: boolean; weight?: number; inTime?: boolean }>>;
+  choices: Record<string, { decision: string; kind: string; options: string[]; count?: number }>;
+  roles: { mine?: Record<string, string[]>; theirs?: Record<string, string[]> };
+  stats: PlaybookStat[];
+}
+export interface AgentPlaybooks {
+  agentId: string;
+  config: { enabled: boolean; levers?: string[] };
+  items: PlaybookSummary[];
+  overlays: Record<string, unknown>;
+}
+
+export async function loadAgentPlaybooks(agentId: string): Promise<AgentPlaybooks> {
+  return json<AgentPlaybooks>(await fetch(`/api/v1/agent-studio/agents/${encodeURIComponent(agentId)}/playbook`));
+}
+
 export async function restoreAgentRevision(agentId: string, revision: number, expectedRevision: number): Promise<ProgrammaticAgent> {
   return json(await authorizedFetch(`/api/v1/agent-studio/agents/${encodeURIComponent(agentId)}/revisions/${revision}/restore`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision }),
