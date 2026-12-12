@@ -48,7 +48,29 @@ export type MatchupAnalysis = {
     interactions: Interaction[];
     interactionCount: number;
     coverage: { bySide: Partial<Record<Side, { cards: number; mapped: number; unmapped: number; noRules: string[] }>> };
+    castLayer?: CastLayer;
   };
+};
+
+export type CastRoute = {
+  id: string; routeKind: string; label: string; enabler?: string; turn80: number | null; meanTurn: number;
+  mana: number; tempo: number; free: boolean; castableCurve: number[]; piecesCurve: number[];
+};
+export type CastCard = {
+  card: string; side: Side; routes: CastRoute[]; intended: string | null; fallback: string | null;
+  turn80: number | null; redundancy?: number; onlineTurn80?: number | null;
+};
+export type DeckCast = {
+  side: Side; earliestWinTurn: number | null; plan: Array<{ card: string; turn: number }>;
+  meanMana: number; meanTempo: number; freeSpells: number; curve: Record<string, number>;
+};
+export type RouteCut = { card: string; side: Side; mode: string; weight: number; text: string };
+export type CastLayer = {
+  cards: CastCard[];
+  decks: Partial<Record<Side, DeckCast>>;
+  keyThreats: Record<string, { card: string; side: Side; turn80: number | null; redundancy: number;
+    zones: Record<'hand' | 'graveyard' | 'library', { meanTurn: number; value: number }> }>;
+  routeCuts: RouteCut[];
 };
 
 /** One link of the folded view: a card gives to (out) or takes from (in) a resource. */

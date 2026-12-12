@@ -4,6 +4,7 @@ import {
   foldLinks, layout, LINK_LABEL, neighbourhood, provenanceText, SIDE_LABEL,
   type AnalysisItem, type MatchupAnalysis as Analysis, type Side,
 } from './matchup-analysis';
+import MatchupCastLayer from './MatchupCastLayer';
 import './matchup-analysis.css';
 
 type Props = {
@@ -142,6 +143,7 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
             <Items title="Anti-synergies" items={result.analysis.antiSynergies} total={result.analysis.antiSynergyCount} empty="Aucune anti-synergie trouvée." />
             <Items title="Interactions" items={result.analysis.interactions} total={result.analysis.interactionCount} empty="Aucune interaction trouvée." />
           </div>
+          {result.analysis.castLayer && <MatchupCastLayer layer={result.analysis.castLayer} />}
           <GraphView result={result} />
           <section className="matchup-list">
             <h3>Non lu <small>{result.graph.unmapped.length}</small></h3>
