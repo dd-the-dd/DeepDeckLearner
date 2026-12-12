@@ -8,8 +8,11 @@ removal can make the deck legal). The size and copy rules mirror the Engine's
 
 from __future__ import annotations
 
+import contextlib
 import json
+import threading
 import time
+import unicodedata
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -32,6 +35,50 @@ def _key(name: Any) -> str:
     return str(name or "").split(" // ")[0].strip().casefold()
 
 
+def _folded(key: str) -> str:
+    """A key without accents, so ``Lim-Dul`` and ``Lim-Dûl`` find each other."""
+    return "".join(c for c in unicodedata.normalize("NFKD", key) if not unicodedata.combining(c))
+
+
+def _cache_path(root: Path) -> Path:
+    return root / ".deepdeck" / "card-legalities.json"
+
+
+_cache_lock = threading.Lock()
+_memory: dict[Path, tuple[tuple[int, int], dict[str, Any]]] = {}
+
+
+def _load_cache(path: Path) -> dict[str, Any]:
+    """The cache file, parsed once per change: a listing reads it for every deck."""
+    try:
+        stat = path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        remembered = _memory.get(path)
+        if remembered and remembered[0] == stamp:
+            return remembered[1]
+        cache = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(cache, dict):
+        return {}
+    _memory[path] = (stamp, cache)
+    return cache
+
+
+def _save_cache(path: Path, cache: dict[str, Any]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pending = path.with_suffix(".pending")
+        pending.write_text(json.dumps(cache, sort_keys=True), encoding="utf-8")
+        pending.replace(path)
+    except OSError:
+        pass  # A missed cache write only means fetching again later.
+
+
+def _is_fresh(entry: Any, now: float) -> bool:
+    return isinstance(entry, dict) and now - float(entry.get("fetchedAt", 0) or 0) <= CACHE_SECONDS
+
+
 def _request_collection(names: list[str]) -> list[dict[str, Any]]:
     body = scryfall.post_collection(
         [{"name": name} for name in names],
@@ -42,43 +89,103 @@ def _request_collection(names: list[str]) -> list[dict[str, Any]]:
     return [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
 
 
-def card_legalities(root: Path, names: Iterable[str]) -> dict[str, dict[str, str]]:
-    """Known legalities by card key. Unreachable or unknown cards are omitted."""
-    path = root / ".deepdeck" / "card-legalities.json"
-    try:
-        cache = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(cache, dict):
-            cache = {}
-    except (OSError, ValueError):
-        cache = {}
-    wanted = sorted({_key(name) for name in names if _key(name)})
-    now = time.time()
-    stale = [key for key in wanted if now - cache.get(key, {}).get("fetchedAt", 0) > CACHE_SECONDS]
-    changed = False
-    for start in range(0, len(stale), 75):
-        batch = stale[start : start + 75]
-        try:
-            found = _request_collection(batch)
-        except (httpx.HTTPError, ValueError):
-            break  # Offline: keep whatever the cache already knows.
-        for card in found:
-            legalities = card.get("legalities")
-            if isinstance(legalities, dict):
-                cache[_key(card.get("name"))] = {
+def _fetch(root: Path, keys: Iterable[str]) -> None:
+    """Ask Scryfall for every stale key and remember the answer, found or not.
+
+    A card is stored under the key that was asked for: Scryfall may answer a
+    back-face or accent-free name with another printed name. A key Scryfall
+    does not know is cached as ``missing`` so it is not asked for again until
+    the entry expires.
+    """
+    path = _cache_path(root)
+    with _cache_lock:
+        cache = dict(_load_cache(path))
+        now = time.time()
+        stale = sorted({key for key in keys if key and not _is_fresh(cache.get(key), now)})
+        changed = False
+        for start in range(0, len(stale), 75):
+            batch = stale[start : start + 75]
+            try:
+                found = _request_collection(batch)
+            except (httpx.HTTPError, ValueError):
+                break  # Offline: keep whatever the cache already knows.
+            by_name: dict[str, dict[str, Any]] = {}
+            for card in found:
+                legalities = card.get("legalities")
+                if not isinstance(legalities, dict):
+                    continue
+                entry = {
                     "fetchedAt": now,
                     "legacy": legalities.get("legacy"),
                     "commander": legalities.get("commander"),
                 }
-                changed = True
-    if changed:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            pending = path.with_suffix(".pending")
-            pending.write_text(json.dumps(cache, sort_keys=True), encoding="utf-8")
-            pending.replace(path)
-        except OSError:
-            pass  # A missed cache write only means fetching again later.
-    return {key: cache[key] for key in wanted if key in cache}
+                faces = [card.get("name")] + [
+                    face.get("name")
+                    for face in card.get("card_faces") or []
+                    if isinstance(face, dict)
+                ]
+                for name in faces:
+                    if _key(name):
+                        by_name.setdefault(_folded(_key(name)), entry)
+                cache[_key(card.get("name"))] = entry
+            for key in batch:
+                cache[key] = by_name.get(_folded(key), {"fetchedAt": now, "missing": True})
+            changed = True
+        if changed:
+            _save_cache(path, cache)
+            _memory.pop(path, None)
+
+
+def card_legalities(
+    root: Path, names: Iterable[str], *, fetch: bool = True
+) -> dict[str, dict[str, Any]]:
+    """Known legalities by card key. Unreachable or unknown cards are omitted.
+
+    ``fetch=False`` never touches the network: stale or unknown cards are
+    queued for a background refresh and answered from the cache meanwhile.
+    """
+    wanted = sorted({_key(name) for name in names if _key(name)})
+    if fetch:
+        _fetch(root, wanted)
+    cache = _load_cache(_cache_path(root))
+    if not fetch:
+        now = time.time()
+        refresh_later(root, [key for key in wanted if not _is_fresh(cache.get(key), now)])
+    return {
+        key: cache[key]
+        for key in wanted
+        if isinstance(cache.get(key), dict) and not cache[key].get("missing")
+    }
+
+
+_queue_lock = threading.Lock()
+_queued: dict[Path, set[str]] = {}
+_worker: threading.Thread | None = None
+
+
+def _drain() -> None:
+    global _worker
+    while True:
+        with _queue_lock:
+            if not _queued:
+                _worker = None
+                return
+            root, keys = _queued.popitem()
+        with contextlib.suppress(Exception):  # A background refresh must never kill the server.
+            _fetch(root, keys)
+
+
+def refresh_later(root: Path, keys: Iterable[str]) -> None:
+    """Fetch these card keys on one background thread, outside any request."""
+    global _worker
+    keys = {key for key in keys if key}
+    if not keys:
+        return
+    with _queue_lock:
+        _queued.setdefault(root, set()).update(keys)
+        if _worker is None:
+            _worker = threading.Thread(target=_drain, name="card-legalities", daemon=True)
+            _worker.start()
 
 
 def _section(card: Mapping[str, Any]) -> str:
@@ -87,6 +194,11 @@ def _section(card: Mapping[str, Any]) -> str:
     if card.get("isCommander"):
         return "commander"
     return "sideboard" if card.get("isSideboard") else "main"
+
+
+def _is_ignored(card: dict[str, Any]) -> bool:
+    """Considered cards, tokens and game pieces never count toward legality."""
+    return _section(card) == "considering" or auxiliary_flags(card)[1] or bool(card.get("isToken"))
 
 
 def _is_basic_land(card: Mapping[str, Any]) -> bool:
@@ -118,10 +230,7 @@ def apply_rules(
     kept = [dict(card) for card in cards]
     changes: dict[tuple[str, str, str], int] = {}
     problems: list[str] = []
-    ignored = [
-        _section(card) == "considering" or auxiliary_flags(card)[1] or bool(card.get("isToken"))
-        for card in kept
-    ]
+    ignored = [_is_ignored(card) for card in kept]
     sections = [_section(card) for card in kept]
     counts = [0 if ignored[i] else _quantity(card) for i, card in enumerate(kept)]
     removed = [0] * len(kept)
@@ -238,11 +347,21 @@ def apply_rules(
 
 
 def enforce(
-    root: Path, cards: list[dict[str, Any]], game_format: str
+    root: Path, cards: list[dict[str, Any]], game_format: str, *, fetch: bool = True
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """``apply_rules`` with the current banned list."""
-    legalities = card_legalities(root, [str(card.get("name", "")) for card in cards])
-    return apply_rules(cards, game_format, legalities)
+    """``apply_rules`` with the current banned list.
+
+    ``fetch=False`` uses the cached list only (see ``card_legalities``); the
+    report then names the cards whose legality is not known yet in ``unchecked``.
+    """
+    names = [str(card.get("name", "")) for card in cards if not _is_ignored(card)]
+    legalities = card_legalities(root, names, fetch=fetch)
+    trimmed, report = apply_rules(cards, game_format, legalities)
+    report["unchecked"] = sorted(
+        {name for name in names if _key(name) and _key(name) not in legalities},
+        key=str.casefold,
+    )
+    return trimmed, report
 
 
 def playable(root: Path, cards: list[dict[str, Any]], game_format: str) -> list[dict[str, Any]]:
@@ -251,10 +370,10 @@ def playable(root: Path, cards: list[dict[str, Any]], game_format: str) -> list[
     return trimmed if report["status"] == "adjusted" else cards
 
 
-def check(root: Path, deck: Mapping[str, Any]) -> dict[str, Any]:
-    """The report for a saved deck."""
+def check(root: Path, deck: Mapping[str, Any], *, fetch: bool = True) -> dict[str, Any]:
+    """The report for a saved deck. Interactive requests pass ``fetch=False``."""
     cards = [card for card in deck.get("cards", []) if isinstance(card, dict)]
-    return enforce(root, cards, str(deck.get("format", "legacy")))[1]
+    return enforce(root, cards, str(deck.get("format", "legacy")), fetch=fetch)[1]
 
 
 _REASONS = {

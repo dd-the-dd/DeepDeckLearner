@@ -79,47 +79,62 @@ def platform_decks(search: str, game_format: str, page: int = 1) -> dict[str, An
     return data
 
 
-def cached_decks(root: Path, search: str, game_format: str, page: int = 1) -> dict[str, Any]:
-    """List downloaded deck snapshots when the hosted catalog is unavailable."""
-    if game_format not in {"legacy", "commander"}:
-        raise CatalogError("Format must be legacy or commander.")
+def _snapshot_items(
+    root: Path, formats: tuple[str, ...], search: str = ""
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Read each downloaded snapshot once: (summary without legality, deck), sorted."""
     normalized = search.strip().casefold()
-    items: list[dict[str, Any]] = []
+    items: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for path in (root / ".deepdeck" / "decks").glob("*.json"):
         try:
             deck = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(deck, dict) or str(deck.get("format", "")).casefold() != game_format:
+        if not isinstance(deck, dict):
+            continue
+        game_format = str(deck.get("format", "")).casefold()
+        if game_format not in formats:
             continue
         name = str(deck.get("name", "Local deck"))
         if normalized and normalized not in name.casefold():
             continue
         cards = deck.get("cards", [])
-        items.append(
-            {
-                "id": str(deck.get("id") or path.stem),
-                "deckId": deck.get("deckId"),
-                "name": name,
-                "tags": deck.get("tags", []),
-                "collections": deck.get("collections", []),
-                "creator": deck.get("creator"),
-                "version": int(deck.get("version", 1) or 1),
-                "format": game_format,
-                "colors": deck.get("colors", []),
-                "playableCardCount": _playable_card_count(cards) if isinstance(cards, list) else 0,
-                "cached": True,
-                "coverCard": deck_cover(deck),
-                "legality": deck_legality.check(root, deck),
-            }
-        )
-    items.sort(key=lambda item: (str(item["name"]).casefold(), -int(item["version"])))
+        summary = {
+            "id": str(deck.get("id") or path.stem),
+            "deckId": deck.get("deckId"),
+            "name": name,
+            "tags": deck.get("tags", []),
+            "collections": deck.get("collections", []),
+            "creator": deck.get("creator"),
+            "version": int(deck.get("version", 1) or 1),
+            "format": game_format,
+            "colors": deck.get("colors", []),
+            "playableCardCount": _playable_card_count(cards) if isinstance(cards, list) else 0,
+            "cached": True,
+            "coverCard": deck_cover(deck),
+        }
+        items.append((summary, deck))
+    items.sort(key=lambda item: (str(item[0]["name"]).casefold(), -int(item[0]["version"])))
+    return items
+
+
+def _with_legality(root: Path, summary: dict[str, Any], deck: dict[str, Any]) -> dict[str, Any]:
+    # A listing never waits on Scryfall: unknown cards come back as ``unchecked``
+    # and are fetched in the background for the next listing.
+    return {**summary, "legality": deck_legality.check(root, deck, fetch=False)}
+
+
+def cached_decks(root: Path, search: str, game_format: str, page: int = 1) -> dict[str, Any]:
+    """List downloaded deck snapshots when the hosted catalog is unavailable."""
+    if game_format not in {"legacy", "commander"}:
+        raise CatalogError("Format must be legacy or commander.")
+    items = _snapshot_items(root, (game_format,), search)
     page_size = 12
     current_page = max(1, int(page))
     start = (current_page - 1) * page_size
     total_pages = max(1, (len(items) + page_size - 1) // page_size)
     return {
-        "items": items[start : start + page_size],
+        "items": [_with_legality(root, *item) for item in items[start : start + page_size]],
         "pagination": {
             "page": current_page,
             "totalPages": total_pages,
@@ -133,19 +148,7 @@ def downloaded_decks(root: Path, game_format: str = "") -> list[dict[str, Any]]:
     if game_format and game_format not in {"legacy", "commander"}:
         raise CatalogError("Format must be legacy or commander.")
     formats = (game_format,) if game_format else ("legacy", "commander")
-    result: list[dict[str, Any]] = []
-    for current_format in formats:
-        page = 1
-        while True:
-            batch = cached_decks(root, "", current_format, page)
-            result.extend(batch["items"])
-            if not batch["pagination"]["hasNextPage"]:
-                break
-            page += 1
-    return sorted(
-        result,
-        key=lambda item: (str(item.get("name", "")).casefold(), -int(item.get("version", 1))),
-    )
+    return [_with_legality(root, *item) for item in _snapshot_items(root, formats)]
 
 
 @lru_cache(maxsize=256)

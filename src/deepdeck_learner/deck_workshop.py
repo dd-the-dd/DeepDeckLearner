@@ -291,7 +291,9 @@ def list_decks(root: Path) -> list[dict[str, Any]]:
     for path in sorted(_workspace_root(root).glob("localdeck-*.json")):
         try:
             deck = _load(path)
-            result.append({**_summary(deck), "legality": deck_legality.check(root, deck)})
+            # Cached legality only: a listing must not wait on Scryfall.
+            legality = deck_legality.check(root, deck, fetch=False)
+            result.append({**_summary(deck), "legality": legality})
         except ValueError:
             continue
     return sorted(result, key=lambda item: str(item.get("updatedAt", "")), reverse=True)
@@ -311,7 +313,7 @@ def find_deck(root: Path, deck_id: str) -> dict[str, Any]:
         "collections": deck.get("collections", []),
         "cards": cards,
         "syncStatus": sync_summary(deck),
-        "legality": deck_legality.check(root, {**deck, "cards": cards}),
+        "legality": deck_legality.check(root, {**deck, "cards": cards}, fetch=False),
     }
 
 
