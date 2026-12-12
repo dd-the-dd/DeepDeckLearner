@@ -25,6 +25,12 @@ built, not on the answer alone:
 Every family replays the opponent's lines on the sampled library orders of their `UnionOdds` (common
 random numbers), so a drop is a difference of the same samples, then weights it by my odds of holding the
 answer in time.
+
+**Land engines** (`land_play`): a deck with extra land drops, lands put from hand or digs for lands has a
+trace per library order. Their lines survive an answer when either the one-land-a-turn play or the engine
+play still assembles them (a destroyed land costs the engine play one land in play); my answers are ready
+when drawn or dug (`availability`), my attack taxes count the copies drawn or dug, and a utility land of
+mine is noted when the extra drops leave room for it without costing the plan its land drop.
 """
 
 from __future__ import annotations
@@ -221,6 +227,23 @@ def _blank_first(order: Sequence[str], cards: Iterable[str], swap: Sequence[str]
     return out
 
 
+def _class_counts(model: LineModel, cards: Mapping[str, int], minus: Sequence[str], plus: Sequence[str]) -> list[int]:
+    """`model.counts_of(cards - minus + plus)` without building the counters (`-` stops at zero per card)."""
+    counts = model.counts_of(cards)
+    removed: Counter[str] = Counter()
+    for card in minus:
+        if cards.get(card, 0) > removed[card]:
+            removed[card] += 1
+            k = model.class_of.get(card)
+            if k is not None:
+                counts[k] -= 1
+    for card in plus:
+        k = model.class_of.get(card)
+        if k is not None:
+            counts[k] += 1
+    return counts
+
+
 def curve_of(turns: Sequence[int | None], horizon: int) -> list[float]:
     if not turns:
         return [0.0] * horizon
@@ -251,14 +274,34 @@ class Replay:
                 n = seen_cards(turn, self.play)
                 rows.append((Counter(order[:n - 1]), Counter(order[:n])))
             self.seen.append(rows)
+        engine = side.search.land_engine()
+        self.engine = engine if engine.active else None
+        self.traces = [engine.trace(order) for order in self.orders] if self.engine else []
 
     def possible(self, model: LineModel, turn: int, prev: Counter[str], new: Counter[str]) -> bool:
         if turn < 1:
             return False
         return model.possible(turn, model.capped(model.counts_of(prev)), model.capped(model.counts_of(new)))
 
+    def engine_possible(self, o: int, model: LineModel, turn: int, minus: Iterable[str] = (),
+                        plus: Iterable[str] = (), lost: int = 0) -> bool:
+        """The line on turn `turn` of order `o`'s land-engine trace, `minus` cards gone (`plus` back) and
+        `lost` lands fewer in play."""
+        if self.engine is None or turn < 1 or turn > len(self.traces[o].caps):
+            return False
+        trace = self.traces[o]
+        minus, plus = list(minus), list(plus)
+        new = _class_counts(model, trace.visible[turn - 1], minus, plus)
+        prev = _class_counts(model, trace.visible[turn - 2], minus, plus) if turn > 1 else [0] * len(model.classes)
+        caps = (max(0, trace.caps[turn - 2] - lost) if turn > 1 else 0, max(0, trace.caps[turn - 1] - lost))
+        return model.possible(turn, model.capped(prev), model.capped(new), caps)
+
     def condition_by(self, i: int, order: Sequence[str], turn: int) -> bool:
-        first = self.conditions[i].first_turn(order, self.horizon, self.play, 7)
+        if self.engine is not None:
+            trace = self.engine.trace(order, temporary=True)
+            first = self.engine.names_first(trace, self.lines[i].goal[0], self.horizon)
+        else:
+            first = self.conditions[i].first_turn(order, self.horizon, self.play, 7)
         return first is not None and first <= turn
 
     def union(self, first: Callable[[int, int], int | None], lines: Iterable[int] | None = None) -> list[int | None]:
@@ -386,6 +429,8 @@ def denial_value(replay: Replay, denial: Denial, copies: int, my_size: int, read
             p2, n2 = _plus(_minus(prev, combo), fetched), _plus(_minus(new, combo), fetched)
             if replay.possible(model, turn - lost, p2, n2):
                 return True
+            if replay.engine_possible(o, model, turn, combo, fetched, lost):
+                return True
         return False
 
     curves = []
@@ -465,7 +510,30 @@ def _legendary_threat(card: Mapping[str, Any]) -> bool:
     return bool(tokens) and all(isinstance(t, Mapping) and "Legendary" in (t.get("supertypes") or []) for t in tokens)
 
 
-def tax_value(replay: Replay, tax: Tax, copies: int, my_size: int) -> Result:
+def copies_in_play(mine: Side, card: str, top: int, horizon: int) -> list[list[float]] | None:
+    """With my land engines: per their turn T, P(n copies of `card` drawn or dug by then), n = 0..top (top:
+    `top` or more), over my sampled orders; None without engines."""
+    engine = mine.search.land_engine()
+    if not engine.active:
+        return None
+    play = mine.search.on_the_play
+    out = []
+    orders = mine.odds.orders
+    traces = [engine.trace(order) for order in orders]
+    for t in range(1, horizon + 1):
+        mine_turn = t if play else t - 1
+        counts = [0.0] * (top + 1)
+        for order, trace in zip(orders, traces, strict=True):
+            natural = order[:mine_seen(t)].count(card)
+            dug = trace.after[mine_turn - 1][card] if 1 <= mine_turn <= len(trace.after) else 0
+            counts[min(top, max(natural, dug))] += 1
+        out.append([c / max(1, len(orders)) for c in counts])
+    return out
+
+
+def tax_value(replay: Replay, tax: Tax, copies: int, my_size: int, mine: Side | None = None,
+              card: str | None = None) -> Result:
+    """`mine`, `card`: my side and the tax card, for my land engines (more copies dug)."""
     side = replay.side
     taxed: dict[int, list[str]] = {}
     neutralised: set[str] = set()
@@ -502,15 +570,19 @@ def tax_value(replay: Replay, tax: Tax, copies: int, my_size: int) -> Result:
 
     top = min(copies, MAX_TAX)
     by_n = {n: taxed_union(n) for n in range(1, top + 1)} if taxed else {}
+    dug = copies_in_play(mine, card, top, replay.horizon) if mine is not None and card else None
     curve = []
     for t in range(1, replay.horizon + 1):
         seen = mine_seen(t)
-        p_none = 1.0 - sum(exactly(copies, my_size, seen, n) for n in range(1, top + 1)) \
-            - (at_least(copies, my_size, seen, top + 1) if copies > top else 0.0)
-        value = p_none * replay.base[t - 1]
+        if dug is not None:
+            probs = dug[t - 1]
+        else:
+            probs = [0.0] + [exactly(copies, my_size, seen, n) + (at_least(copies, my_size, seen, top + 1) if n == top else 0.0)
+                             for n in range(1, top + 1)]
+            probs[0] = 1.0 - sum(probs[1:])
+        value = probs[0] * replay.base[t - 1]
         for n in range(1, top + 1):
-            p = exactly(copies, my_size, seen, n) + (at_least(copies, my_size, seen, top + 1) if n == top else 0.0)
-            value += p * by_n[n][t - 1] if by_n else p * replay.base[t - 1]
+            value += probs[n] * by_n[n][t - 1] if by_n else probs[n] * replay.base[t - 1]
         curve.append(round(value, 4))
     result = Result("tax", curve, "", replay.base)
     if not taxed:
@@ -613,7 +685,8 @@ def _survives(replay: Replay, o: int, i: int, model: LineModel, turn: int, prev:
               lost: str) -> bool:
     if i in replay.conditions:
         return replay.condition_by(i, _blank_first(replay.orders[o], [lost]), turn)
-    return replay.possible(model, turn, _minus(prev, [lost]), _minus(new, [lost]))
+    return replay.possible(model, turn, _minus(prev, [lost]), _minus(new, [lost])) \
+        or replay.engine_possible(o, model, turn, [lost])
 
 
 def counters_of(card: Mapping[str, Any]) -> list[Any]:
@@ -762,9 +835,15 @@ def availability(side: Side, use: Use, horizon: int) -> list[float]:
     if use.from_hand:
         deck = replace(deck, lands={k: v for k, v in deck.lands.items() if k != use.card})
 
+    engine = side.search.land_engine()
+
     def curve(alternatives: tuple[Alternative, ...]) -> list[float]:
         model = LineModel((Group("answer", use.card, alternatives, land=use.land),), deck, horizon)
-        return exact_curve(model, horizon, on_the_play=play)
+        exact = exact_curve(model, horizon, on_the_play=play)
+        if engine.active and not use.from_hand:
+            # Drawn or dug, its mana from the lands the engine put in play: the engine's gain (`land_play`).
+            return engine.curve(model, horizon, side.search.samples, exact=exact)
+        return exact
 
     mine = curve(use.alternatives)
     if use.pitch is not None:
@@ -779,6 +858,21 @@ def availability(side: Side, use: Use, horizon: int) -> list[float]:
         fodder = pitch_fodder(side.cards, use.card, use.pitch)
         first = round(at_least(deck.copies.get(use.card, 0), deck.size, 7) * pitch_odds(fodder, deck.size, 0, False), 6)
     return [first, *mine[:-1]]
+
+
+def spare_drop(side: Side, card: str, turn: int) -> float | None:
+    """With my land engines: P(this land drawn or dug by my turn `turn` with more lands in play than one a
+    turn), i.e. playing it costs the plan no land drop; None without engines."""
+    engine = side.search.land_engine()
+    if not engine.active or card not in side.search.deck.lands:
+        return None
+    orders = engine.orders(side.search.samples)
+    hits = 0
+    for order in orders:
+        trace = engine.trace(order)
+        if trace.after[turn - 1][card] > 0 and trace.lands[turn - 1] >= turn + 1:
+            hits += 1
+    return round(hits / max(1, len(orders)), 4)
 
 
 def first_ready(curve: Sequence[float], share: float = 0.5) -> int | None:

@@ -138,7 +138,8 @@ def first_turn(order: Sequence[str], deck: DeckView, supports: Mapping[str, Grou
                     card_seen = order[top]
                     top += 1
                     hand[card_seen] += 1
-                    if matches(deck.cards[card_seen], effect.get("stop")):
+                    known = deck.cards.get(card_seen)  # a blanked copy is a nonland that stops the reveal
+                    if known is None or matches(known, effect.get("stop")):
                         found += 1
             elif effect["kind"] == "draw":
                 for _ in range(effect["count"]):

@@ -427,7 +427,8 @@ The search is cached per deck and parameters. The matchup page shows the lines o
 - fast mana is split greedily between the setup and the deploy turn;
 - Reanimate's life loss is ignored;
 - an Entomb route assumes a copy of the creature is still in the library;
-- combos the IR does not map (Dark Depths with Thespian's Stage) are absent.
+- with land engines (extra drops, lands put from hand, digs, rebuys), lines are simulated: see "Land engines in
+  every line".
 
 ### Later phases: design hooks
 
@@ -554,9 +555,59 @@ labelled `monteCarlo`): lands and distinct names per turn, P(≥ 6 lands by T3),
 P(Marit Lage by T2 / T3). Final land decks on the play: 30.0 %, 16.8 %, 0.17 %, 1.8 %; on the draw: 37.3 %,
 22.2 %, 0.33 %, 2.3 %. The line search also runs both on the play and on the draw (horizon 6 by default).
 
-Still approximate: the explosive play-out (Monte Carlo, greedy policy); line odds ignore extra cards seen by digs
-and draws (they count only the natural draws); Field of the Dead's names condition (Monte Carlo); the death of the
-`pumpToDamage` creature is assumed.
+Still approximate: the explosive play-out (Monte Carlo, greedy policy); Field of the Dead's names condition (Monte
+Carlo); the death of the `pumpToDamage` creature is assumed. Line odds of decks *without* land engines ignore the
+extra cards seen by draws (they count only the natural draws); with land engines, see below.
+
+### Land engines in every line
+
+The explosive starts used to be a side report: the lines kept one land a turn, so Final land decks' Stage → Depths
+line showed 0 % by T3 even though Forest, Manabond with Depths and Stage in hand makes Marit Lage on turn 2.
+`land_play.LandEngine` now applies the deck's land engines to **every** line, read from the graph's primitives:
+
+| Primitive (graph) | Cards | In the play-out |
+|---|---|---|
+| `produces → landDrops`, `perTurn` | Exploration | one more land drop each turn from the next turn (and this turn) |
+| `produces → landDrops` | Summer Bloom | extra drops this turn |
+| triggered `moves hand → lands` | Manabond | end step: every land in hand onto the battlefield, the rest discarded |
+| `produces → hand`, `revealUntil` (others to hand) | Treasure Hunt | reveal until a nonland, all to hand; a reveal whose other cards go to exile (Spoils of the Vault) is a tutor, not a dig |
+| `produces → hand`, `revealTake` | Mulch, Winding Way | take the matching ones, the rest milled |
+| `moves graveyard → library`, `position: top` | Mystic Sanctuary | puts the best engine spell back on top (a dig first), drawn next turn; only when it enters untapped if its trigger says so (`entersUntapped` on the ability node), untapped when its replacement's condition holds (`untappedWith`: three other Islands) |
+| non-entering `copies` + counter gate | Thespian's Stage + Dark Depths | the copy combo as soon as {2} and the Stage are free |
+
+**Trace.** `LandPlay.play(order)` plays one library order out turn by turn (fixed greedy policy, see the module) and
+returns, per turn, the cards usable (seen, drawn or dug, minus discarded or milled), `caps` (lands that can be in play:
+on the battlefield at the start of the turn plus the turn's land drops), lands and names on the battlefield, and the
+copy combo's and names payoff's turns. A land that lets an uncast extra-drop or dump spell be cast is played first
+(Forest before Stage when Manabond waits).
+
+**Lines.** `LineModel.possible(turn, prev, new, lands=(cap T-1, cap T))` is the exact predicate with the land count
+given; the engine play evaluates it on the trace's cards and caps (the engine's own spells are paid on earlier turns,
+nothing dug this turn counts until next turn; the copy combo and the names payoff also take the trace's own turns).
+A line's first turn in an order is the **better of one land a turn and the engine play** (the pilot chooses: Manabond's
+discard or Mulch's mill never makes a line slower). One trace per order, shared by every line (common random
+numbers): the line search (2000 shuffles, seed `SEED`), the matchup's `UnionOdds` (1500), the lethal clock, the
+card values (a blanked card that is neither a land nor an engine spell reuses the order's trace), the opponent's
+replays (a destroyed land is one land fewer in play for the engine play) and my answers' timing. A line's curve is
+its exact one-land-a-turn curve **plus the engine's gain** measured on the shared shuffles (P(better of the two by T)
+− P(one land a turn by T), same samples: a control variate, so only the gain carries sampling noise); it is
+labelled `monteCarlo`, keeps the exact curve as `exactCurve` and says so in a note. A names condition (Field of the
+Dead) is the trace's own turn. With engines, a condition's support chains all reach that same turn, so one line per
+condition is kept (the others named in its notes). Decks without these primitives (a plain draw, a creature's
+trigger or a tutor's reveal do not count) are unchanged and exact.
+
+**Interaction.** `availability` of my answers uses the engine (dug Wastelands and Mazes count, their mana from the
+engine's lands); an attack tax counts the copies drawn or dug by each of their turns (`copies_in_play`); a utility
+land's row says how often the extra drops leave room for it by my turn 2 without costing the plan its land drop
+(`spare_drop`).
+
+**Explosive starts** now read the same traces and add P(≥ 4 lands by T2) and the rebuy rate.
+
+Still approximate: a greedy policy (no sequencing search, Winding Way always names lands and creatures together),
+the dump discards the rest of the hand whenever two lands or more wait, the engine's own mana is not shared with the
+line on the turn it is cast, Sanctuary's Islands are counted from type lines (a fetch land is not an Island), hand
+evaluation per line (`known` hand) stays exact, Mole Man's and Field's token rates do not grow with extra lands, and
+Life from the Loam / Crop Rotation are not simulated.
 
 ### Engine parser gaps found
 

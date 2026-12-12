@@ -100,7 +100,7 @@ def test_marit_lage_needs_the_copy_and_shows_explosive_starts() -> None:
     explosive = report["explosive"]
     assert explosive["method"] == "monteCarlo"
     ids = {m["id"]: m["p"] for m in explosive["metrics"]}
-    assert set(ids) == {"lands6T3", "namesPayoffT4", "copyComboT2", "copyComboT3"}
+    assert set(ids) == {"lands4T2", "lands6T3", "namesPayoffT4", "copyComboT2", "copyComboT3"}
     assert 0 < ids["lands6T3"] < 1 and ids["copyComboT2"] <= ids["copyComboT3"]
     assert any("Marit Lage" in m["label"] for m in explosive["metrics"])
     assert explosive["cards"]["drops"] == ["Exploration"] and explosive["cards"]["dump"] == ["Manabond"]

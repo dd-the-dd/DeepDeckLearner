@@ -35,6 +35,7 @@ from .interaction import (
     invested,
     mine_seen,
     pitch_note,
+    spare_drop,
     tax_value,
     taxes_of,
     use_of,
@@ -62,6 +63,8 @@ GOOD = 0.03
 """A card is good here from 3 points of P(any line), or of the opponent's win chance it removes."""
 TINY = 0.005
 SIDES = ("me", "opponent")
+SPARE_TURN = 2
+"""A utility land's spare land drop is reported by my turn 2."""
 VERB = {"damage": "kills", "shrink": "kills", "destroy": "destroys", "exile": "exiles", "bounce": "bounces",
         "counter": "counters", "stopper": "stops"}
 
@@ -111,6 +114,10 @@ class UnionOdds:
             rng.shuffle(library)
             self.orders.append(list(library))
         self.clock = Clock(search, self.lines, horizon=horizon)
+        engine = search.land_engine()
+        if engine.active:
+            for order in self.orders:
+                engine.trace(order)  # kept: every card value and replay reads these orders again
         self.turns = [self.clock.row(order) for order in self.orders]
         self.lethal_turns = [self.clock.lethal(row, order).turn for row, order in zip(self.turns, self.orders, strict=True)]
         self.base = self.curve(self.lethal_turns)
@@ -147,13 +154,25 @@ class UnionOdds:
             return list(self.lethal_turns)
         models = {i: LineModel(self.lines[i].groups, deck, self.search.horizon) for i in touched}
         conditions = {i: c for i, c in self._conditions(deck).items() if i in models}
+        engine = self.search.land_engine()
+        # Blanking a card the land play-out never uses keeps each order's trace, minus that card.
+        replay = engine.active and engine.relevant(cards)
         out: list[int | None] = []
         for base, order in zip(self.turns, self.orders, strict=True):
             o = [BLANK if c in cards else c for c in order]
             row = list(base)
+            trace = None
+            if engine.active:
+                trace = engine.trace(o, cache=False) if replay else engine.trace(order).without(cards)
             for i, model in models.items():
-                row[i] = (conditions[i].first_turn(o, self.clock.horizon, self.search.on_the_play) if i in conditions
-                          else self.clock.first(model, o, self.clock.horizon))
+                goal = self.lines[i].goal
+                if i in conditions:
+                    turn = None if trace else conditions[i].first_turn(o, self.clock.horizon, self.search.on_the_play)
+                    boosted = engine.names_first(trace, goal[0], self.clock.horizon) if trace else None
+                else:
+                    turn = self.clock.first(model, o, self.clock.horizon)
+                    boosted = engine.first(model, trace, self.clock.horizon, goal) if trace else None
+                row[i] = min((t for t in (turn, boosted) if t is not None), default=None)
             out.append(self.clock.lethal(row, o).turn)
         return out
 
@@ -354,9 +373,13 @@ def answering(me: Side, them: Side) -> dict[str, Answering]:
             if denials:
                 results.append(denial_value(replay, denials[0], copies, size, ready))
             if taxes:
-                results.append(tax_value(replay, taxes[0], copies, size))
+                results.append(tax_value(replay, taxes[0], copies, size, mine=me, card=name))
             if counters:
                 results.append(counter_value(replay, counters[0], int(profile.get("counterTax") or 0), ready))
+            spare = spare_drop(me, name, SPARE_TURN) if use.land else None
+            if spare is not None and results:
+                results[-1].text += (f"; extra land drops leave room for it by my turn {SPARE_TURN} without"
+                                     f" costing the plan its land drop: {round(spare * 100)}%")
         out[name] = Answering(use, ready, results)
     return out
 
