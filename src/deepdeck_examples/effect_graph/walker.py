@@ -42,12 +42,12 @@ COUNT_KINDS = {
 BASIC_TYPES = ("Plains", "Island", "Swamp", "Mountain", "Forest")
 ZONES = {"hand", "library", "graveyard", "exile", "battlefield", "anyGraveyard"}
 TRIGGER_LABELS = {
-    "spellAbility": "Sort",
-    "activatedAbility": "Capacité activée",
-    "triggeredAbility": "Capacité déclenchée",
-    "staticAbility": "Capacité statique",
-    "manaAbility": "Capacité de mana",
-    "replacementEffect": "Remplacement",
+    "spellAbility": "Spell",
+    "activatedAbility": "Activated ability",
+    "triggeredAbility": "Triggered ability",
+    "staticAbility": "Static ability",
+    "manaAbility": "Mana ability",
+    "replacementEffect": "Replacement",
 }
 
 
@@ -315,11 +315,11 @@ class CardWalker:
             sides = self.sides(item.get("player"))
             shared = None
             if kind == "landPlayed" or (kind == "permanentEntered" and "Land" in _types_in(item.get("where"))):
-                shared = ("landEnters", "Un terrain arrive")
+                shared = ("landEnters", "A land enters")
             elif kind == "permanentEntered" and "Creature" in _types_in(item.get("where")):
-                shared = ("creatureEnters", "Une créature arrive")
+                shared = ("creatureEnters", "A creature enters")
             elif kind == "spellCast":
-                shared = ("spellCast", "Un sort est lancé")
+                shared = ("spellCast", "A spell is cast")
             if kind == "eventPattern" and item.get("lemma") == "move" and item.get("to") == "graveyard":
                 # "Whenever cards are put into your graveyard" (Moonshadow): the ability reads that graveyard.
                 moved = (item.get("subject") or {}).get("object") or {}
@@ -381,17 +381,17 @@ class CardWalker:
     def modifier(self, modifier: Mapping[str, Any], path: str) -> None:
         kind = str(modifier.get("kind", ""))
         if kind == "noMaximumHandSize":
-            perm = self.b.node(f"perm:{self.side}:noMaximumHandSize", "permission", "Pas de taille de main maximale", self.side)
+            perm = self.b.node(f"perm:{self.side}:noMaximumHandSize", "permission", "No maximum hand size", self.side)
             self.emit("enables", self.ability, perm, path)
             self.emit("affects", perm, f"rule:{self.side}:handSizeCap", path)
         elif kind == "castingPermission":
             free = bool(modifier.get("withoutPayingManaCost"))
             key = "withoutPayingManaCost" if free else "castingPermission"
-            label = "lancer sans payer" if free else "permission de lancer"
+            label = "cast for free" if free else "casting permission"
             for s in self.sides(modifier.get("players")):
                 # Only this permission is a cast route (`routes.cheat_routes`): `casts` marks it.
                 perm = self.b.node(
-                    f"perm:{s}:{key}:{self.name}", "permission", f"{self.name} : {label}", s,
+                    f"perm:{s}:{key}:{self.name}", "permission", f"{self.name}: {label}", s,
                     filter=modifier.get("where"), casts=True, free=free,
                 )
                 self.emit("enables", self.ability, perm, path)
@@ -405,7 +405,7 @@ class CardWalker:
         elif kind == "playLandsFromGraveyard":
             # The land drop may come from the graveyard (Mole Man, Crucible of Worlds).
             perm = self.b.node(f"perm:{self.side}:playLandsFromGraveyard", "permission",
-                               "Jouer des terrains depuis le cimetière", self.side)
+                               "Play lands from the graveyard", self.side)
             self.emit("enables", self.ability, perm, path)
             self.emit("moves", self.b.resource(self.side, "graveyard"), self.b.resource(self.side, "lands"), path,
                       via=self.ability, filter=LAND_FILTER, quantity={"kind": "integer", "value": 1}, landDrop=True)
@@ -423,7 +423,7 @@ class CardWalker:
             where = ((modifier.get("causedBy") or {}).get("object") or {}).get("where")
             for s in (self.side, other(self.side)):
                 perm = self.b.node(f"perm:{s}:stopsEnterTriggers", "permission",
-                                   "Les arrivées ne déclenchent rien", s, stops="enterTriggers", filter=where)
+                                   "Entering triggers nothing", s, stops="enterTriggers", filter=where)
                 self.emit("enables", self.ability, perm, path, stops="enterTriggers")
             self.emit("targets", self.ability, self.b.resource(other(self.side), "permanents"), path, effect=kind)
         elif kind in {"suppressTriggerCreation", "prohibitCast", "castLimitPerTurn", "permanentsEnterTapped"}:
@@ -443,7 +443,7 @@ class CardWalker:
     def land_plays(self, count: Any, path: str, *, per_turn: bool) -> None:
         """Extra land drops (Exploration each turn, Summer Bloom this turn): the landDrops resource."""
         quantity = count if isinstance(count, Mapping) else {"kind": "integer", "value": int(count or 1)}
-        perm = self.b.node(f"perm:{self.side}:additionalLandPlay", "permission", "Terrains supplémentaires", self.side)
+        perm = self.b.node(f"perm:{self.side}:additionalLandPlay", "permission", "Extra land drops", self.side)
         self.emit("enables", self.ability, perm, path)
         self.emit("affects", perm, f"rule:{self.side}:landDrop", path)
         self.emit("produces", self.ability, self.b.resource(self.side, "landDrops"), path, quantity=quantity,
@@ -451,8 +451,8 @@ class CardWalker:
 
     def protection(self, kind: str, where: Any, path: str, *, target: str = "stack") -> None:
         """A permission that keeps the side's spells or permanents from the opponent's answers."""
-        labels = {"cantBeCountered": "Ne peut pas être contré", "ward": "Protection (ward)"}
-        perm = self.b.node(f"perm:{self.side}:{kind}:{self.name}", "permission", f"{self.name} : {labels[kind]}",
+        labels = {"cantBeCountered": "Can't be countered", "ward": "Protection (ward)"}
+        perm = self.b.node(f"perm:{self.side}:{kind}:{self.name}", "permission", f"{self.name}: {labels[kind]}",
                            self.side, protection=kind, filter=where)
         self.emit("enables", self.ability, perm, path)
         self.emit("protects", perm, self.b.resource(self.side, target), path, protection=kind, filter=where)

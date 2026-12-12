@@ -60,10 +60,10 @@ class HandEvaluator:
 
     def evaluate(self, hand: Sequence[str]) -> dict[str, Any]:
         known = Counter(hand)
-        problems = [f"{name} : {n} exemplaire(s) en main, {self.deck.copies.get(name, 0)} dans le deck"
+        problems = [f"{name}: {n} in hand, {self.deck.copies.get(name, 0)} in the deck"
                     for name, n in known.items() if n > self.deck.copies.get(name, 0)]
         if problems:
-            raise ValueError("Main impossible : " + " ; ".join(problems))
+            raise ValueError("Impossible hand: " + "; ".join(problems))
         per_line = []
         for i, line in enumerate(self.lines):
             if i in self.conditions:
@@ -219,9 +219,9 @@ def keep_profile(evaluator: HandEvaluator, index: int) -> dict[str, Any] | None:
     (turn, _), k, curve = best
     cards = ([f"{land} ×{k}"] if land and k else []) + pieces
     if turn <= evaluator.horizon:
-        outcome = f"ligne au tour {turn}, {percent(curve[turn - 1])}"
+        outcome = f"line on turn {turn}, {percent(curve[turn - 1])}"
     else:
-        outcome = f"{percent(curve[-1])} d'ici le tour {evaluator.horizon}"
+        outcome = f"{percent(curve[-1])} by turn {evaluator.horizon}"
     return {"line": line_label(line), "cards": cards, "lands": k, "curve": curve,
             "turn": turn if turn <= evaluator.horizon else None, "text": " + ".join(cards) + f" → {outcome}"}
 
@@ -251,21 +251,21 @@ def hand_profiles(search: LineSearch, lines: Sequence[FoundLine]) -> dict[str, A
     spells = _filler(evaluator, evaluator.pieces, lands=False)
     lands = _filler(evaluator, evaluator.pieces, lands=True)
     best = _representatives(evaluator.lines[0], evaluator.deck)
-    candidates = [("Aucune pièce de ligne, trois terrains", lands[:3] + spells[:4])]
+    candidates = [("No line piece, three lands", lands[:3] + spells[:4])]
     if not any(c in evaluator.deck.lands for c in best):
-        candidates.append(("Les pièces de la meilleure ligne sans terrain", best + spells[:HAND - len(best)]))
-    candidates.append(("Un seul terrain, aucune pièce", lands[:1] + spells[:6]))
+        candidates.append(("The best line's pieces, no land", best + spells[:HAND - len(best)]))
+    candidates.append(("One land, no piece", lands[:1] + spells[:6]))
     for label, hand in candidates:
         if len(hand) != HAND:
             continue
         result = evaluator.evaluate(hand)
         p = result["curve"][-1]
         mulligan.append({"label": label, "hand": hand, "curve": result["curve"], "method": result["method"],
-                         "verdict": "garder" if p >= target else "mulligan",
-                         "text": f"{label} : {percent(p)} d'ici le tour {search.horizon}"
-                                 f" (mulligan à 6 : {percent(target)})"})
+                         "verdict": "keep" if p >= target else "mulligan",
+                         "text": f"{label}: {percent(p)} by turn {search.horizon}"
+                                 f" (mulligan to 6: {percent(target)})"})
     return {"keep": keep, "mulligan": mulligan, "baseline": baseline}
 
 
 def verdict(curve: Sequence[float], baseline: Mapping[str, Any]) -> str:
-    return "garder" if curve[-1] >= baseline["mulligan6"][-1] else "mulligan"
+    return "keep" if curve[-1] >= baseline["mulligan6"][-1] else "mulligan"

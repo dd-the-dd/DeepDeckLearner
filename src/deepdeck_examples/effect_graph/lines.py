@@ -52,35 +52,34 @@ MAX_PRUNED = 12
 MAX_SUPPORTS = 6
 CHEAT_KINDS = ("reanimation", "fromHand", "permission")
 ROLE_TEXT = {
-    "threat": "Lancer {alts}",
-    "land": "Jouer {alts}",
-    "binner": "Mettre {goal} au cimetière avec {alts}",
-    "outlet": "Défausser {goal} avec {alts}",
-    "inHand": "Avoir {alts} en main",
-    "reanimation": "Réanimer {goal} avec {alts}",
-    "fromHand": "Mettre {goal} en jeu depuis la main avec {alts}",
-    "permission": "Poser {alts}, puis lancer {goal} sans payer",
-    "stopper": "Poser {alts} : les arrivées ne déclenchent plus rien",
-    "deathTrigger": "Poser {alts} : une créature qui meurt inflige sa force",
-    "fling": "En réponse au déclencheur, sacrifier {goal} avec {alts} : dégâts égaux à sa force",
-    "powerToCards": "En réponse au déclencheur, sacrifier {goal} pour {alts} : piocher autant que sa force",
-    "copy": "Jouer {alts} et copier {goal} (la copie n'arrive pas : pas de marqueurs)",
-    "dyingCreature": "Poser {alts}, qui inflige sa force en mourant",
-    "pump": "Lancer {alts} en exilant une carte : +X où X est sa valeur de mana",
-    "pitch": "Avoir {alts} en main à exiler",
-    "support": "Lancer {alts}",
-    "supportLand": "Jouer {alts}",
+    "threat": "Cast {alts}",
+    "land": "Play {alts}",
+    "binner": "Put {goal} into the graveyard with {alts}",
+    "outlet": "Discard {goal} with {alts}",
+    "inHand": "Have {alts} in hand",
+    "reanimation": "Reanimate {goal} with {alts}",
+    "fromHand": "Put {goal} into play from hand with {alts}",
+    "permission": "Play {alts}, then cast {goal} for free",
+    "stopper": "Play {alts}: entering triggers nothing",
+    "deathTrigger": "Play {alts}: a dying creature deals its power",
+    "fling": "In response to the trigger, sacrifice {goal} with {alts}: damage equal to its power",
+    "powerToCards": "In response to the trigger, sacrifice {goal} to {alts}: draw cards equal to its power",
+    "copy": "Play {alts} and copy {goal} (the copy does not enter: no counters)",
+    "dyingCreature": "Play {alts}, which deals its power when it dies",
+    "pump": "Cast {alts} exiling a card: +X where X is its mana value",
+    "pitch": "Have {alts} in hand to exile",
+    "support": "Cast {alts}",
+    "supportLand": "Play {alts}",
 }
 
 
-COUNTER_NAMES = {"stun": "étourdissement"}
 
 
 def percent(p: float) -> str:
-    """French percentage: 0,3 %, 12 %."""
+    """Percentage: 0.3%, 12%."""
     value = p * 100
     text = f"{value:.1f}" if value < 10 else f"{value:.0f}"
-    return text.replace(".", ",") + " %"
+    return text + "%"
 
 
 @dataclass(order=True)
@@ -209,8 +208,8 @@ class LineSearch:
                 nodes.append(node)
                 if family == "powerToCards":
                     node.notes = [
-                        f"Sacrifié en coût additionnel, déclencheur sur la pile : pioche {value:g} cartes"
-                        " (avantage de cartes, pas une victoire)."]
+                        f"Sacrificed as an additional cost, trigger on the stack: draws {value:g} cards"
+                        " (card advantage, not a win)."]
         return nodes
 
     def pump_lines(self, top: float) -> list[Node]:
@@ -253,16 +252,16 @@ class LineSearch:
             impact = 0.5 + 0.5 * min(1.0, (value + max(power(c) for c in dying)) / top) if top > 0 else 1.0
             creatures = tuple(sorted(dying))
             groups = (
-                Group("dyingCreature", "créature", tuple(Alternative(c, dying[c]) for c in creatures), phase="setup"),
+                Group("dyingCreature", "creature", tuple(Alternative(c, dying[c]) for c in creatures), phase="setup"),
                 Group("pump", pump, (Alternative(pump),)),
-                Group("pitch", "carte à exiler", tuple(Alternative(n) for n in sorted(chosen))),
+                Group("pitch", "card to exile", tuple(Alternative(n) for n in sorted(chosen))),
             )
             node = self._node(creatures, "pumpToDamage", groups, (), impact)
             nodes.append(node)
             node.notes = [
-                f"{pump} exile une carte de la main (valeur de mana X) pour +X : {value} ou plus"
+                f"{pump} exiles a card from hand (mana value X) for +X: {value} or more"
                 f" ({', '.join(f'{n} {v}' for n, v in sorted(chosen.items()))}).",
-                f"{' / '.join(creatures)} doit mourir pour infliger sa force : sacrifice, blocage ou effet du deck.",
+                f"{' / '.join(creatures)} must die to deal its power: sacrifice, block or a deck effect.",
             ]
         return nodes
 
@@ -368,24 +367,24 @@ class LineSearch:
         return int(option.get("delay", 0)) + int(growth)
 
     def enter_note(self, name: str, option: Mapping[str, Any]) -> str | None:
-        counters = ", ".join(f"{n} marqueur(s) {COUNTER_NAMES.get(c, c)}"
+        counters = ", ".join(f"{n} {c} counter{'s' if n > 1 else ''}"
                              for c, n in sorted((option.get("counters") or {}).items()) if n)
         x = f" (X={option['x']})" if len(self.enter_options(name)) > 1 else ""
         if not counters and not option.get("tapped"):
             # The X that skips the counters (Slumbering Trudge with X = 3): say which X the line pays.
-            return f"{name}{x} arrive sans marqueur." if x else None
+            return f"{name}{x} enters with no counter." if x else None
         effect = card_effect(self.graph, self.nodes, f"{self.side}:{name}")
         printed = str(self.cards[name].get("power") or "")
-        parts = [f"{name}{x} arrive avec {counters or 'aucun marqueur'}" + (", engagé" if option.get("tapped") else "")]
+        parts = [f"{name}{x} enters with {counters or 'no counter'}" + (", tapped" if option.get("tapped") else "")]
         if printed.isdigit() and option.get("power"):
-            parts.append(f"force {max(0, int(printed) + int(option['power']))} au lieu de {printed}")
+            parts.append(f"power {max(0, int(printed) + int(option['power']))} instead of {printed}")
         if effect.get("growth"):
-            parts.append(f"compté +{effect['growth']:g} : il retire un marqueur quand des cartes vont au cimetière"
-                         " (estimation : une par tour)")
+            parts.append(f"counted +{effect['growth']:g}: it removes a counter when cards go to the graveyard"
+                         " (estimate: one per turn)")
         delay = self.enter_delay(name, option)
         if delay:
-            parts.append(f"menace {delay} tour(s) après sa mise en jeu")
-        return " ; ".join(parts) + "."
+            parts.append(f"a threat {delay} turn{'s' if delay > 1 else ''} after it enters")
+        return "; ".join(parts) + "."
 
     def cast_node(self, threat: str, kind: str, deploy: Cost, impact: float) -> Node:
         """Cast the threat itself; with entering counters that depend on X, the X whose line scores best
@@ -414,7 +413,7 @@ class LineSearch:
         return best[1]
 
     def _in_hand(self, goal: tuple[str, ...], phase: str) -> Group:
-        return Group("inHand", "menace en main", tuple(Alternative(t) for t in goal), phase=phase)
+        return Group("inHand", "threat in hand", tuple(Alternative(t) for t in goal), phase=phase)
 
     # -- expansion ---------------------------------------------------------------------
 
@@ -426,10 +425,10 @@ class LineSearch:
             search = tuple(Alternative(b["card"], cost_key(b["mana"])) for b in usable if b["kind"] == "search")
             outlet = tuple(Alternative(b["card"], cost_key(b["mana"])) for b in usable if b["kind"] == "outlet")
             if search:
-                group = Group("binner", "carte qui met au cimetière", search, phase="setup")
+                group = Group("binner", "card that fills the graveyard", search, phase="setup")
                 children.append(self._child(node, (*node.groups, group), rest))
             if outlet:
-                group = Group("outlet", "défausse", outlet, phase="setup")
+                group = Group("outlet", "discard outlet", outlet, phase="setup")
                 children.append(self._child(node, (*node.groups, group, self._in_hand(node.goal, "setup")), rest))
         elif kind == "condition":
             children.append(self._child(node, node.groups, rest))
@@ -519,20 +518,20 @@ class LineSearch:
         model = self.model(node.groups)
         method, notes = "exact", list(node.notes)
         if node.family == "copy":
-            notes.append("Un terrain par tour ici ; avec les terrains supplémentaires, voir « Départs explosifs ».")
+            notes.append("One land per turn here; with extra land drops, see \"Explosive starts\".")
         if node.family in {"stopper", "deathTrigger", "fling"}:
-            notes.append(f"{node.goal[0]} se perd en arrivant : jamais une menace seule.")
+            notes.append(f"{node.goal[0]} is lost as it enters: never a threat on its own.")
         if not node.condition:
             curve = self.curve(node.groups)
         else:
             curve = condition_curve(self.graph, self.side, self.deck, node.groups, node.condition, node.goal[0],
                                     horizon=self.horizon, on_the_play=self.on_the_play, samples=self.samples)
             method = "monteCarlo"
-            notes.append(f"Condition « {node.condition['atLeast']} noms de terrains différents » simulée par Monte Carlo"
-                         f" ({self.samples} tirages).")
+            notes.append(f"Condition \"{node.condition['atLeast']} different land names\" simulated by Monte Carlo"
+                         f" ({self.samples} samples).")
             for card in node.supports:
                 if support_effect(self.graph, self.side, card)["kind"] == "none":
-                    notes.append(f"L'effet de {card} n'est pas simulé : seule sa présence compte.")
+                    notes.append(f"The effect of {card} is not simulated: only its presence counts.")
         return FoundLine(node.goal, node.family, node.groups, node.impact, curve, method, model,
                          node.condition, node.supports, notes)
 
@@ -591,14 +590,14 @@ class LineSearch:
         groups = [g for g in line.groups]
         singles = sum(1 for g in groups if sum(self.deck.copies.get(c, 0) for c in g.cards()) == 1)
         if pieces < self.threshold:
-            detail = f", dont {singles} à un seul exemplaire" if singles else ""
-            return f"{len(groups)} pièce(s){detail} : {percent(pieces)} d'ici le tour {horizon}"
+            detail = f", {singles} of them single copies" if singles else ""
+            return f"{len(groups)} piece(s){detail}: {percent(pieces)} by turn {horizon}"
         if line.condition and line.method == "monteCarlo":
-            return (f"condition « {line.condition['atLeast']} noms de terrains différents » : "
-                    f"{percent(line.curve[-1])} d'ici le tour {horizon}")
+            return (f"condition \"{line.condition['atLeast']} different land names\": "
+                    f"{percent(line.curve[-1])} by turn {horizon}")
         mana = cost_text(add_costs([g.alternatives[0].cost for g in groups] + [g.alternatives[0].then for g in groups]))
-        return (f"mana : {mana} — {percent(line.curve[-1])} d'ici le tour {horizon}"
-                f" (pièces réunies {percent(pieces)})")
+        return (f"mana: {mana} — {percent(line.curve[-1])} by turn {horizon}"
+                f" (pieces assembled {percent(pieces)})")
 
 
 # -- report -------------------------------------------------------------------------------------
@@ -626,8 +625,8 @@ def _steps(line: FoundLine) -> list[dict[str, Any]]:
         steps.append({"phase": group.phase, "text": ROLE_TEXT.get(group.role, "{alts}").format(alts=alts, goal=goal),
                       "committed": {"cards": cards, "mana": mana}, "reveals": []})
     if line.condition:
-        steps.append({"phase": "deploy", "text": f"Atteindre {line.condition['atLeast']} noms de terrains différents"
-                                                 f" avec {goal} en jeu, puis faire arriver un terrain",
+        steps.append({"phase": "deploy", "text": f"Reach {line.condition['atLeast']} different land names"
+                                                 f" with {goal} in play, then have a land enter",
                       "committed": {"cards": cards, "mana": mana}, "reveals": []})
     return steps
 
@@ -643,9 +642,9 @@ def line_dict(line: FoundLine, deck: DeckView, index: int) -> dict[str, Any]:
     setup = add_costs(a.cost for g in line.groups if g.phase == "setup" for a in g.alternatives[:1])
     deploy = add_costs([a.cost for g in line.groups if g.phase == "deploy" for a in g.alternatives[:1]]
                        + [a.then for g in line.groups for a in g.alternatives[:1]])
-    mana = f"Déploiement : {cost_text(deploy)}"
+    mana = f"Deploy: {cost_text(deploy)}"
     if cost_total(setup):
-        mana = f"Préparation : {cost_text(setup)} · " + mana
+        mana = f"Setup: {cost_text(setup)} · " + mana
     first = next((t for t, p in enumerate(line.curve, start=1) if p > 0), None)
     return {
         "id": f"line-{index}",
@@ -669,7 +668,7 @@ def _token_name(graph: Mapping[str, Any], side: str, card: str) -> str:
     for edge in graph["edges"]:
         if edge["side"] == side and edge.get("tokenName") and (edge.get("provenance") or {}).get("card") == card:
             return str(edge["tokenName"])
-    return f"La menace de {card}"
+    return f"The threat of {card}"
 
 
 def explosive(search: LineSearch) -> dict[str, Any] | None:
@@ -683,24 +682,24 @@ def explosive(search: LineSearch) -> dict[str, Any] | None:
     lands, horizon = result["lands"], search.horizon
     metrics = []
     if horizon >= 3:
-        metrics.append({"id": "lands6T3", "label": "Au moins 6 terrains en jeu au tour 3",
+        metrics.append({"id": "lands6T3", "label": "At least 6 lands in play on turn 3",
                         "p": round(at_least(lands[2], 6), 4)})
     if result["field"] and horizon >= 4:
         name = sorted(play.fields)[0]
-        metrics.append({"id": "namesPayoffT4", "label": f"{name} actif au tour 4 ({play.fields[name]} noms)",
+        metrics.append({"id": "namesPayoffT4", "label": f"{name} active on turn 4 ({play.fields[name]} names)",
                         "p": result["field"][3]})
     if result["maritLage"]:
         token = _token_name(search.graph, search.side, sorted(play.gates)[0])
         for turn in (2, 3):
             if horizon >= turn:
-                metrics.append({"id": f"copyComboT{turn}", "label": f"{token} au tour {turn}",
+                metrics.append({"id": f"copyComboT{turn}", "label": f"{token} on turn {turn}",
                                 "p": result["maritLage"][turn - 1]})
     return {
         "method": "monteCarlo", "samples": result["samples"], "metrics": metrics,
         "lands": [rounded(law) for law in lands], "names": [rounded(law) for law in result["names"]],
         "comboCurve": result["maritLage"], "namesPayoffCurve": result["field"], "cards": used,
-        "note": "Partie jouée sans adversaire ni mulligan, politique gloutonne fixe ; chaque fouille a sa loi"
-                " exacte ci-dessous, leur enchaînement est échantillonné.",
+        "note": "Played with no opponent and no mulligan, a fixed greedy policy; each dig has its exact law"
+                " below, their sequence is sampled.",
     }
 
 
@@ -785,7 +784,7 @@ def evaluate_hand(hand: Sequence[str], graph: Mapping[str, Any] | None = None, s
     from .hands import HAND, HandEvaluator, verdict
 
     if len(hand) != HAND:
-        raise ValueError(f"Une main de départ compte {HAND} cartes ({len(hand)} reçue(s)).")
+        raise ValueError(f"An opening hand has {HAND} cards ({len(hand)} received).")
     if found is None:
         if graph is None:
             raise ValueError("evaluate_hand needs a graph or a run_lines result")
@@ -795,10 +794,10 @@ def evaluate_hand(hand: Sequence[str], graph: Mapping[str, Any] | None = None, s
         search, lines = found
     unknown = sorted({c for c in hand if c not in search.deck.copies})
     if unknown:
-        raise ValueError("Cartes absentes du deck : " + ", ".join(unknown))
+        raise ValueError("Cards not in the deck: " + ", ".join(unknown))
     if not lines:
         return {"hand": list(hand), "curve": [0.0] * search.horizon, "method": "exact", "lines": [], "best": None,
-                "verdict": "mulligan", "baseline": None, "text": "Aucune ligne viable dans ce deck."}
+                "verdict": "mulligan", "baseline": None, "text": "No viable line in this deck."}
     evaluator = HandEvaluator(search, lines[:8])
     result = evaluator.evaluate(hand)
     baseline = evaluator.baseline()
@@ -813,27 +812,26 @@ def evaluate_hand(hand: Sequence[str], graph: Mapping[str, Any] | None = None, s
         "best": per_line[0] if per_line and per_line[0]["curve"][-1] > 0 else None,
         "verdict": decision,
         "baseline": baseline,
-        "text": f"{percent(p)} d'avoir une ligne d'ici le tour {search.horizon}, contre {percent(base)} après un"
-                f" mulligan à 6 : {decision}.",
+        "text": f"{percent(p)} to have a line by turn {search.horizon}, against {percent(base)} after a"
+                f" mulligan to 6: {decision}.",
     }
 
 
 APPROXIMATIONS = [
-    "Partie explosive (terrains en jeu, noms de terrains, combo de copie, condition de noms) : Monte Carlo"
-    " étiqueté, politique gloutonne fixe, sans mulligan ; une chaîne exacte a été essayée et abandonnée"
-    " (explosion d'états).",
-    "Les lignes de pièces ne comptent pas les cartes vues en plus grâce aux sorts de pioche ou de fouille ;"
-    " ces sorts ont chacun leur loi exacte (section « fouilles »).",
-    "Les probabilités sont exactes (hypergéométrique multivariée) pour les pièces et le mana ; "
-    "une condition de noms de terrains (Field of the Dead) est simulée par Monte Carlo.",
-    "Un terrain arrivant engagé coûte son mana seulement si tous les terrains choisis arrivent engagés.",
-    "Le mana rapide (Lotus Petal, rituels) est réparti au mieux entre le tour de préparation et le tour de déploiement.",
-    "Delve : le cimetière est estimé à un objet par tour écoulé.",
-    "Une créature qui arrive avec des marqueurs étourdissement n'est une menace qu'après les avoir retirés"
-    " (un par tour) ; avec un X qui fixe ces marqueurs, la ligne garde le X de meilleur score.",
-    "Une créature qui arrive avec des marqueurs -1/-1 et en retire quand des cartes vont au cimetière"
-    " (Moonshadow) est comptée avec deux marqueurs retirés, un par tour (un seul si le deck ne met pas"
-    " lui-même de permanents au cimetière).",
-    "Pas d'interaction adverse, pas de mulligan dans les courbes de ligne ; le mulligan à 6 n'apparaît que dans la base "
-    "de comparaison des mains.",
+    "Explosive starts (lands in play, land names, copy combo, names condition): labelled Monte Carlo,"
+    " a fixed greedy policy, no mulligan; an exact chain was tried and dropped (state explosion).",
+    "Piece lines do not count the extra cards seen through draw or dig spells;"
+    " each of those spells has its own exact law (\"digs\" section).",
+    "Odds are exact (multivariate hypergeometric) for pieces and mana; "
+    "a land-names condition (Field of the Dead) is simulated by Monte Carlo.",
+    "A land entering tapped costs its mana only if every chosen land enters tapped.",
+    "Fast mana (Lotus Petal, rituals) is split at best between the setup turn and the deploy turn.",
+    "Delve: the graveyard is estimated at one object per elapsed turn.",
+    "A creature entering with stun counters is a threat only after removing them"
+    " (one per turn); with an X that sets those counters, the line keeps the best-scoring X.",
+    "A creature entering with -1/-1 counters that removes them when cards go to the graveyard"
+    " (Moonshadow) is counted with two counters removed, one per turn (only one if the deck does not"
+    " put its own permanents into the graveyard).",
+    "No opponent interaction and no mulligan in the line curves; the mulligan to 6 only appears in the"
+    " hand comparison baseline.",
 ]

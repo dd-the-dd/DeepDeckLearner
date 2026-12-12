@@ -12,9 +12,13 @@ graph reads the IR the agents will play with.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from deepdeck_examples.effect_graph import analyze_effect_graph, build_effect_graph
 from deepdeck_examples.effect_graph.analysis import GraphIndex, chains
@@ -27,7 +31,14 @@ from deepdeck_examples.effect_graph.lines import (
     evaluate_hand,
     run_lines,
 )
+from deepdeck_examples.effect_graph.matchup_report import (
+    build_side,
+    detail_groups,
+    graph_view,
+    matchup_report,
+)
 
+from .catalogs import CatalogError, local_deck_presentation
 from .jobs import JobManager, JobValidationError, is_loopback_url
 
 GRAPH_FIELDS = ("name", "typeLine", "manaCost", "power", "toughness", "rules", "isSideboard")
@@ -46,12 +57,137 @@ def matchup_effect_graph(
     if not is_loopback_url(engine_url):
         raise JobValidationError("The matchup analysis requires a loopback Engine URL.")
     decks = [(version_id, *_compiled_deck(manager, version_id, game_format, engine_url)) for version_id in (deck_a, deck_b)]
-    graph = build_effect_graph(decks[0][2], decks[1][2])
+    graph, analysis = _matchup_graph(decks[0][2], decks[1][2])
     return {
         "decks": [{"id": version_id, "name": name, "side": side} for (version_id, name, _), side in zip(decks, ("me", "opponent"), strict=True)],
         "graph": graph,
-        "analysis": analyze_effect_graph(graph),
+        "analysis": analysis,
+        "view": {
+            "graph": graph_view(graph),
+            "details": detail_groups(graph),
+            "images": {**card_images(manager.root, deck_a), **card_images(manager.root, deck_b)},
+        },
     }
+
+
+def card_images(root: Path, version_id: str) -> dict[str, str]:
+    """Card name -> the Learner's cached Scryfall image path, from the downloaded deck snapshot."""
+    try:
+        cards = local_deck_presentation(root, version_id).get("cards", [])
+    except CatalogError:
+        return {}
+    images: dict[str, str] = {}
+    for card in cards:
+        url = urlparse(str(card.get("imageUrl") or ""))
+        if url.netloc.endswith("scryfall.io") and url.path:
+            images.setdefault(str(card.get("name")), "/api/scryfall-images" + url.path + (f"?{url.query}" if url.query else ""))
+    return images
+
+
+def _source_digest() -> str:
+    """The code version of the report: the effect-graph sources and this module."""
+    digest = hashlib.sha256()
+    package = Path(build_effect_graph.__code__.co_filename).parent
+    for path in sorted([*package.glob("*.py"), Path(__file__)]):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+CODE_VERSION = _source_digest()
+_graphs: OrderedDict[str, tuple[dict[str, Any], dict[str, Any]]] = OrderedDict()
+_reports: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+
+
+def _rules_digest(*decks: list[dict[str, Any]]) -> str:
+    """The compiled rules of both decks: a new Engine build or rule fix changes it."""
+    text = json.dumps(decks, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _remember(cache: OrderedDict[Any, Any], key: Any, value: Any) -> None:
+    with _cache_lock:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > _CACHE_SIZE:
+            cache.popitem(last=False)
+
+
+_computing: dict[Any, threading.Lock] = {}
+
+
+def _cached(cache: OrderedDict[Any, Any], key: Any) -> Any:
+    with _cache_lock:
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+    return None
+
+
+def _computing_lock(key: Any) -> threading.Lock:
+    """One computation per key: a second identical request waits for the first and reads its result."""
+    with _cache_lock:
+        return _computing.setdefault(key, threading.Lock())
+
+
+def _matchup_graph(cards_a: list[dict[str, Any]], cards_b: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    key = _rules_digest(cards_a, cards_b)
+    with _computing_lock(("graph", key)):
+        found: tuple[dict[str, Any], dict[str, Any]] | None = _cached(_graphs, key)
+        if found is None:
+            graph = build_effect_graph(cards_a, cards_b)
+            found = (graph, analyze_effect_graph(graph))
+            _remember(_graphs, key, found)
+    return found
+
+
+def matchup_lines_report(manager: JobManager, payload: dict[str, Any], default_engine_url: str) -> dict[str, Any]:
+    """`payload`: `deckA` (me), `deckB` (opponent), optional `format`, `onThePlay` (mine; the opponent is
+    then on the draw) and `engineUrl`. Verdict, plans, card values, slots and cuts of both decks' lines.
+
+    Cached in memory (LRU) by both deck versions, play or draw, the compiled rules digest (Engine build
+    and rule fixes) and the code version; nothing is written to disk.
+    """
+    deck_a = str(payload.get("deckA", "")).strip()
+    deck_b = str(payload.get("deckB", "")).strip()
+    if not deck_a or not deck_b:
+        raise JobValidationError("Choose two decks to analyse.")
+    game_format = str(payload.get("format", "legacy")).casefold()
+    engine_url = str(payload.get("engineUrl") or default_engine_url)
+    if not is_loopback_url(engine_url):
+        raise JobValidationError("The matchup analysis requires a loopback Engine URL.")
+    on_the_play = bool(payload.get("onThePlay", True))
+    (name_a, cards_a), (name_b, cards_b) = (_compiled_deck(manager, d, game_format, engine_url) for d in (deck_a, deck_b))
+    key = (deck_a, deck_b, game_format, on_the_play, _rules_digest(cards_a, cards_b), CODE_VERSION)
+    with _computing_lock(("report", key)):
+        done = _cached(_reports, key)
+        if done is not None:
+            return {**done, "cached": True}
+        report = _build_report(manager, payload, default_engine_url, key, (name_a, cards_a), (name_b, cards_b))
+        _remember(_reports, key, report)
+    return {**report, "cached": False}
+
+
+def _build_report(
+    manager: JobManager,
+    payload: dict[str, Any],
+    default_engine_url: str,
+    key: tuple[Any, ...],
+    a: tuple[str, list[dict[str, Any]]],
+    b: tuple[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    deck_a, deck_b, _, on_the_play = key[:4]
+    (name_a, cards_a), (name_b, cards_b) = a, b
+    _, analysis = _matchup_graph(cards_a, cards_b)
+    sides = {}
+    for side, deck, cards, play in (("me", deck_a, cards_a, on_the_play), ("opponent", deck_b, cards_b, not on_the_play)):
+        _, _, search, lines, _ = _searched(manager, {**payload, "deck": deck, "onThePlay": play}, default_engine_url)
+        sides[side] = build_side(side, search, lines, cards)
+    report = {
+        "decks": {"me": {"id": deck_a, "name": name_a}, "opponent": {"id": deck_b, "name": name_b}},
+        **matchup_report(sides, analysis),
+        "key": {"rules": key[4], "code": CODE_VERSION},
+    }
+    return report
 
 
 def _compiled_deck(

@@ -1,6 +1,6 @@
 import { assistantEvent, type AssistantReply } from './assistant-stream';
 import { LiveSocket, livePoll } from './live-socket';
-import type { MatchupAnalysis } from './matchup-analysis';
+import type { MatchupGraph, MatchupReport } from './matchup-report';
 import type { HandReport, LineReport } from './matchup-lines';
 
 export type CapabilityStatus = {
@@ -1493,12 +1493,21 @@ export async function stopJob(jobId: string): Promise<Job> {
   );
 }
 
-/** Effect graph of two decks plus synergies, chains, anti-synergies and interactions. */
-export async function analyzeMatchup(deckA: string, deckB: string, format = 'legacy'): Promise<MatchupAnalysis> {
+/** Both decks compiled into one effect graph, folded for the page (graph, synergies, card images). */
+export async function analyzeMatchup(deckA: string, deckB: string, format = 'legacy'): Promise<MatchupGraph> {
   return json(await authorizedFetch('/api/v1/analysis/matchup', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ deckA, deckB, format }),
+  }));
+}
+
+/** Both decks' lines on one side of the coin: verdict, card values, plans and cuts (cached server-side). */
+export async function analyzeMatchupReport(deckA: string, deckB: string, format = 'legacy', onThePlay = true): Promise<MatchupReport> {
+  return json(await authorizedFetch('/api/v1/analysis/matchup/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deckA, deckB, format, onThePlay }),
   }));
 }
 

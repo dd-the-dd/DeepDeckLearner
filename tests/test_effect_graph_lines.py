@@ -96,7 +96,7 @@ def test_two_card_combo_beats_four_one_ofs_and_the_one_ofs_are_pruned() -> None:
     lines, pruned = Fixed(graph, horizon=4).run()
     assert [line.goal for line in lines] == [("A",)]
     assert [line.goal for line in pruned] == [("W",)]
-    assert pruned[0].reason == "4 pièce(s), dont 4 à un seul exemplaire : 0,0 % d'ici le tour 4"
+    assert pruned[0].reason == "4 piece(s), 4 of them single copies: 0.0% by turn 4"
 
 
 def test_two_mana_on_turn_one_with_ancient_tomb_or_turn_two_with_two_lands() -> None:
@@ -186,7 +186,7 @@ def test_reanimator_search_finds_entomb_then_reanimate_first(reanimator_lines: t
     assert exact_curve(reanimate_only, 4)[3] < top.curve[3]
     assert any("Show and Tell" in g.cards() for line in lines for g in line.groups)
     hard = next(line for line in pruned if line.goal == ("Griselbrand",))
-    assert hard.reason.startswith("mana : {4}{B}{B}{B}{B}")
+    assert hard.reason.startswith("mana: {4}{B}{B}{B}{B}")
     assert search.expanded < 50
 
 
@@ -196,7 +196,7 @@ def test_known_hands_against_the_reanimator_lines(reanimator_lines: tuple[Any, l
     # Entomb on turn 1 with the Sea, Reanimate on turn 2 with the same Sea.
     result = evaluate_hand(["Underground Sea", "Entomb", "Reanimate", *blanks], found=(search, lines))
     assert result["method"] == "exact" and result["curve"] == [0.0, 1.0, 1.0, 1.0]
-    assert result["verdict"] == "garder"
+    assert result["verdict"] == "keep"
     # A Dark Ritual makes it a turn-1 line.
     ritual = evaluate_hand(["Underground Sea", "Entomb", "Reanimate", "Dark Ritual", *blanks[:3]], found=(search, lines))
     assert ritual["curve"][0] == 1.0
@@ -205,7 +205,7 @@ def test_known_hands_against_the_reanimator_lines(reanimator_lines: tuple[Any, l
     exact = evaluator.evaluate(weak)["curve"]
     assert exact[0] == 0.0 and 0.0 < exact[3] < 0.5
     assert evaluator._union_monte_carlo(Counter(weak)) == pytest.approx(exact, abs=0.03)
-    with pytest.raises(ValueError, match="absentes"):
+    with pytest.raises(ValueError, match="not in the deck"):
         evaluate_hand(["Island", *blanks, "Swamp", "Swamp"], found=(search, lines))
 
 
@@ -213,7 +213,7 @@ def test_report_lists_lines_pruned_lines_and_hand_profiles(reanimator_lines: tup
     report = analyze_lines(found=reanimator_lines)
     json.dumps(report)
     first = report["lines"][0]
-    assert first["mana"]["text"] == "Préparation : {B} · Déploiement : {B}"
+    assert first["mana"]["text"] == "Setup: {B} · Deploy: {B}"
     assert first["pieces"][0]["alternatives"][0]["copies"] > 0 and len(first["curve"]) == 4
     assert report["pruned"] and all(p["reason"] for p in report["pruned"])
     keep = report["profiles"]["keep"][0]
@@ -229,7 +229,7 @@ def test_field_of_the_dead_condition_is_simulated_and_islands_never_reach_seven_
     report = analyze_lines(graph, chains=chains(GraphIndex(graph)), samples=400)
     field = [p for p in report["pruned"] if "Field of the Dead" in p["goal"]]
     assert field and all(p["method"] == "monteCarlo" for p in field)
-    assert any("noms de terrains" in p["reason"] for p in field)
+    assert any("different land names" in p["reason"] for p in field)
 
 
 # -- endpoints ------------------------------------------------------------------------------------
@@ -250,7 +250,7 @@ def test_lines_and_hand_routes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     hand = ["Underground Sea", "Entomb", "Reanimate", "Spoils of the Vault", "Spoils of the Vault", "Unmask", "Unmask"]
     response = client.post("/api/v1/analysis/hand", json={"deck": "r", "hand": hand, "horizon": 4}, headers=headers)
     assert response.status_code == 200
-    assert response.json()["curve"][1] == 1.0 and response.json()["verdict"] == "garder"
+    assert response.json()["curve"][1] == 1.0 and response.json()["verdict"] == "keep"
     short = client.post("/api/v1/analysis/hand", json={"deck": "r", "hand": hand[:3]}, headers=headers)
     assert short.status_code == 422
     bad = client.post("/api/v1/analysis/lines", json={"deck": "r", "horizon": 12}, headers=headers)

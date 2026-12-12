@@ -1,21 +1,12 @@
 /**
- * Types and pure helpers for the line analysis (POST /api/v1/analysis/lines and
- * /analysis/hand). The backend computes every number; these only format them.
+ * Types and pure helpers for one deck's line analysis (POST /api/v1/analysis/lines and
+ * /analysis/hand), shown in the Hands tab. The backend computes every number; these only format them.
  */
 
-export type LineAlternative = { card: string; copies: number; cost: string };
-export type LinePiece = { role: string; label: string; phase: 'setup' | 'deploy'; land: boolean; copies: number; alternatives: LineAlternative[] };
-export type LineStep = { phase: 'setup' | 'deploy'; text: string; committed: { cards: number; mana: number } };
-export type Line = {
-  id: string; label: string; goal: string[]; family: string; impact: number;
-  steps: LineStep[]; pieces: LinePiece[]; mana: { setup: string; deploy: string; text: string };
-  curve: number[]; earliestTurn: number | null; score: number; method: 'exact' | 'monteCarlo';
-  notes: string[]; reason?: string;
-};
+export type Verdict = 'keep' | 'mulligan';
 export type KeepProfile = { line: string; cards: string[]; lands: number; curve: number[]; turn: number | null; text: string };
 export type MulliganProfile = { label: string; hand: string[]; curve: number[]; method: string; verdict: Verdict; text: string };
 export type Baseline = { random7: number[]; mulligan6: number[]; method: string; samples: number };
-export type Verdict = 'garder' | 'mulligan';
 export type ExplosiveMetric = { id: string; label: string; p: number };
 export type Explosive = {
   method: string; samples: number; metrics: ExplosiveMetric[];
@@ -25,8 +16,6 @@ export type Explosive = {
 export type DigLaw = { card: string; kind: string; law: number[]; mean: number; atLeast: Record<string, number>; method: string };
 export type LineAnalysis = {
   params: { horizon: number; threshold: number; onThePlay: boolean };
-  lines: Line[];
-  pruned: Line[];
   profiles: { keep: KeepProfile[]; mulligan: MulliganProfile[]; baseline: Baseline | null };
   seconds: number;
   approximations: string[];
@@ -41,21 +30,6 @@ export type HandReport = {
   best: { id: string; label: string; curve: number[] } | null;
   baseline: Baseline | null;
 };
-
-/** 0.0034 -> "0,3 %", 0.68 -> "68 %". */
-export function percentText(p: number): string {
-  const value = p * 100;
-  const text = value < 10 ? value.toFixed(1) : Math.round(value).toString();
-  return `${text.replace('.', ',')} %`;
-}
-
-/** One bar per turn, width in percent of the track. */
-export function turnBars(curve: number[]): Array<{ turn: number; width: number; label: string }> {
-  return curve.map((p, i) => ({ turn: i + 1, width: Math.max(0, Math.min(100, p * 100)), label: percentText(p) }));
-}
-
-export const METHOD_LABEL: Record<string, string> = { exact: 'exact', monteCarlo: 'Monte Carlo' };
-export const PHASE_LABEL: Record<string, string> = { setup: 'préparation', deploy: 'déploiement' };
 
 /**
  * A hand typed by the user: one card per line or comma-separated, with an
@@ -74,13 +48,7 @@ export function parseHand(text: string): string[] {
   return cards;
 }
 
-/** "Préparation" / "Déploiement" groups of a line's pieces, as a sentence of alternatives. */
-export function pieceText(piece: LinePiece): string {
-  const copies = piece.alternatives.map(a => `${a.card} ×${a.copies}`).join(' ou ');
-  return `${copies} (${piece.copies} exemplaire${piece.copies > 1 ? 's' : ''})`;
-}
-
-/** "P(≥k)" cells of a law: k = 1.. while the tail is at least 0,05 %. */
+/** "P(≥k)" cells of a law: k = 1.. while the tail is at least 0.05%. */
 export function atLeastRows(law: number[]): Array<{ k: number; p: number }> {
   const rows: Array<{ k: number; p: number }> = [];
   for (let k = 1; k < law.length; k += 1) {
@@ -97,7 +65,7 @@ export function lawMean(law: number[]): number {
 }
 
 export const ROLE_TITLE: Record<string, string> = {
-  drops: 'Terrains supplémentaires', bloom: 'Terrains supplémentaires ce tour', dump: 'Terrains depuis la main en fin de tour',
-  reveal: 'Révéler jusqu’à', take: 'Regarder N, prendre les terrains', draw: 'Pioche', gate: 'Menace bloquée par ses marqueurs',
-  copyEnabler: 'Copie sans arriver', copier: 'Arrive en copie', namesPayoff: 'Condition de noms de terrains',
+  drops: 'Extra land drops', bloom: 'Extra land drops this turn', dump: 'Lands from hand at end of turn',
+  reveal: 'Reveal until', take: 'Look at N, take the lands', draw: 'Draw', gate: 'Threat held back by its counters',
+  copyEnabler: 'Copy without entering', copier: 'Enters as a copy', namesPayoff: 'Land-names condition',
 };
