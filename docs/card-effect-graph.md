@@ -564,3 +564,39 @@ and draws (they count only the natural draws); Field of the Dead's names conditi
 - 16 cards fail to compile (all modal double-faced or split cards: Brazen Borrower, Tamiyo, Expansion // Explosion,
   Give // Take, Sea Gate Restoration…), and 95 compile to no rules.
 - Slumbering Trudge with X = 0 is a castable 6/6 on turn 1: stun counters do not appear in the IR as a gate.
+
+## Matchup interaction values
+
+`effect_graph/interaction.py`, used by `matchup_report.card_values` (the Cards tab). An answer's value is
+the opponent's win chance it removes — the drop of their P(any line by T4 / T6) — and that depends on how
+their plan is built. Every family replays the opponent's lines on the sampled library orders of their
+`UnionOdds` (common random numbers) with a changed predicate, then weights the drop by my odds of having
+the answer in time. All of it is read from the Rule IR, never from card names.
+
+| Family | Read from the IR | Model |
+|---|---|---|
+| Land denial (Wasteland, Ghost Quarter, Boseiju) | targeted `destroyPermanent`/`exile*` whose filter names `Land`; a `chooseCards` in the target controller's library + `moveCards` to their battlefield is a replacement | from T2 (or when a paid one is ready), I destroy the legal land among the ones they have seen that hurts most (`∀` targets): the land is removed *and* a land drop is lost, i.e. `LineModel.possible(T − 1, counts − land)`; a replacement gives them a land of the filter back while their library holds one (deck thinning). Two copies: a second land at T3. Weighted by P(I can use it by then). |
+| Attack tax (Maze of Ith) | a non-sacrificing activated/triggered ability on a permanent whose target filter has `isAttacking` and that prevents the target's combat damage (`recipientAlsoSource`) or removes it from combat | with N in play their creature lines need N + 1 attackers before the clock starts (legendary threats count once, repeated token makers one per turn online, other creatures per copy seen). Non-combat families (`fling`, `pumpToDamage`, …) and hexproof/shroud/protection threats are untaxed; indestructible or huge ones are taxed (it does not kill). Mixed over P(N = n in play by their turn T). |
+| Counter | `counterSpell`/`counterStackObject`; `counterTax` (Daze) is a soft counter | a line is stopped only on a group every alternative of which is cast as a spell the counter can target (roles `inHand`, `pitch`, `land`, `supportLand`, `copy` are not cast); they then need a second copy of that piece. Lands, abilities, put-onto-the-battlefield routes keep their odds ("can't stop … don't use the stack"). A soft counter delays a line one turn at most. Per sample, weighted by P(I can cast it at their first line's turn). |
+
+**Timing.** `use_of` reads how the answer is used (spell: its cost or a free alternative cost; land
+ability: a land drop + activation; channel: from hand, so that copy is no mana) and `availability` gives
+P(I can use it during their turn T) from the exact line odds of a one-piece "line". A removal cut now
+counts a sample only when the answer is usable by the turn their first line comes
+(`matchup_report.timed_removed`); when that keeps less than half of the untimed value the reason says so
+("mostly a land: bounces at 4 mana (rarely ready by T6) comes after their T3 lines"), and a land with an
+answer is never shown as a bad card for it: it is a mana source first.
+
+**Exchanges.** For each cut, cards and mana I spend (`Use`: Force of Will = 2 cards, 0 mana; a permanent
+that repeats it = 0 cards) against what the opponent loses (`invested`): the removed goal takes with it the
+spells the line spent on it (Show and Tell + Griselbrand = 2 cards, 3 mana), another piece only itself, a
+bounce gives the card back, a counter takes the spell only. Value already banked on entering or casting
+(`banked`: draws, cards put into hand — a choice among cards looked at counts half — cards taken from my
+hand; minus cards its leaving gives back) is no longer theirs to lose. The card's exchange is averaged over
+its cuts by line odds, and scales its removal and counter value by `1 + 0.1 × (cards + mana / 2)`, clamped
+to [0.5, 1.5] (`EXCHANGE_WEIGHT`): win chance removed stays the main metric.
+
+Rows carry `interactions` (`removal`, `denial`, `tax`, `counter`: value, drops, sentence) and `exchange`
+(`cards`, `mana`, `against`); `cutValue` is their sum. Approximate: one counter per card, my own land lost
+to Wasteland is not charged, a pitch card is assumed available, condition lines (Field of the Dead) lose the
+destroyed land but not the land drop, and the verdict's interaction share is still untimed.

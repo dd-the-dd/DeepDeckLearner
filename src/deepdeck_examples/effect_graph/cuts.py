@@ -233,7 +233,7 @@ def answers_of(card: Mapping[str, Any]) -> list[Answer]:
                 targeted, where = _candidates_where(effect.get("permanent"), decisions)
                 if targeted:
                     found.append(Answer(name, "destroy", None, where, own, theirs))
-            elif kind in {"exile", "exileCard"}:
+            elif kind in {"exile", "exileCard", "exilePermanent"}:
                 ref = effect.get("object") or effect.get("permanent") or effect.get("card")
                 targeted, where = _candidates_where(ref, decisions)
                 if targeted:

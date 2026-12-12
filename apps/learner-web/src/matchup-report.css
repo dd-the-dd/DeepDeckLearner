@@ -55,6 +55,7 @@
 .cards-table td:first-child { white-space: nowrap; }
 .cards-copies { color: var(--muted); font-variant-numeric: tabular-nums; }
 .cards-reason { color: #4b4743; }
+.cards-tag { display: block; font-size: 0.78em; color: #6b6560; white-space: nowrap; }
 .drop-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .drop-track { width: 48px; height: 6px; background: color-mix(in srgb, var(--line) 60%, transparent); border-radius: 3px; overflow: hidden; }
 .drop-fill { display: block; height: 100%; background: var(--side, #555); }

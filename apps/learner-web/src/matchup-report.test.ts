@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cutsOn, dropText, labelParts, leader, percent, reachText, turnText, type Cut, type MatchupReport } from './matchup-report';
+import { cutsOn, dropText, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
 
 const cut = (side: Cut['side'], card: string, line: string, weight: number): Cut => ({
   side, card, line, lineLabel: line, pieces: [], target: 'x', effect: 'damage', weight, text: '', castTurn: 2, lineTurn: 3, inTime: true,
@@ -37,5 +37,20 @@ describe('matchup report helpers', () => {
       { text: 'Dark Depths', card: true }, { text: ' → ', card: false }, { text: "Thespian's Stage", card: true },
       { text: ' / ', card: false }, { text: 'Lotus Petal', card: true },
     ]);
+  });
+
+  it('names the interactions of a card value and its exchange', () => {
+    const row = {
+      interactions: [
+        { kind: 'removal', value: 0.002, drop4: null, drop6: null, text: '' },
+        { kind: 'tax', value: 0.05, drop4: 0.05, drop6: 0.03, text: 'x' },
+        { kind: 'denial', value: 0.1, drop4: 0.1, drop6: 0.07, text: 'y' },
+      ],
+    } as CardValue;
+    expect(interactionTags(row)).toEqual(['land denial −10 pts', 'attack tax −5 pts']);
+    expect(interactionTags({} as CardValue)).toEqual([]);
+    expect(exchangeText({ cards: 1, mana: 2, against: 'L' })).toBe('+1 card, +2 mana');
+    expect(exchangeText({ cards: -0.64, mana: -2.4, against: 'L' })).toBe('−0.6 cards, −2.4 mana');
+    expect(exchangeText(null)).toBe('');
   });
 });
