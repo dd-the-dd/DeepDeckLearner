@@ -114,6 +114,7 @@ def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
 def _add_rules_level(builder: GraphBuilder, side: str) -> None:
     """Game rules no card states: draw step, land drop, cleanup discard to seven."""
     rules = {
+        "manaPool": "Le mana se vide à chaque étape",
         "drawStep": "Pioche du tour",
         "landDrop": "Un terrain par tour",
         "handSizeCap": "Main maximale de 7",
@@ -138,6 +139,7 @@ def _add_rules_level(builder: GraphBuilder, side: str) -> None:
     builder.node(f"event:{side}:creatureEnters", "event", "Une créature arrive", side, event="creatureEnters")
     builder.node(f"event:{side}:spellCast", "event", "Un sort est lancé", side, event="spellCast")
     builder.edge("signals", lands, f"event:{side}:landEnters", side, origin)
+    builder.edge("affects", f"rule:{side}:manaPool", builder.resource(side, "mana"), side, origin)
     builder.edge("signals", builder.resource(side, "creatures"), f"event:{side}:creatureEnters", side, origin)
     builder.edge("signals", builder.resource(side, "stack"), f"event:{side}:spellCast", side, origin)
 
@@ -150,6 +152,7 @@ def build_effect_graph(
     `deck_a` is side "me", `deck_b` side "opponent". Quantities on produce
     edges are also evaluated against their side's decklist (`expected`).
     """
+    from .cast_profile import cast_profile
     from .walker import walk_card
 
     builder = GraphBuilder()
@@ -167,7 +170,11 @@ def build_effect_graph(
                 builder.cards[f"{side}:{name}"]["copies"] += 1
                 continue
             seen.add(name)
-            builder.cards[f"{side}:{name}"] = {"side": side, "name": name, "copies": 1}
+            builder.cards[f"{side}:{name}"] = {
+                "side": side, "name": name, "copies": 1,
+                "typeLine": definition.get("typeLine"), "manaCost": definition.get("manaCost"),
+                "power": definition.get("power"), "profile": cast_profile(definition),
+            }
             walk_card(builder, side, definition)
     for edge in builder.edges:
         quantity = edge.get("quantity")
@@ -182,4 +189,25 @@ def build_effect_graph(
         card["status"] = (
             "noRules" if node.get("noRules") else "unmapped" if problems else "mapped"
         )
+    graph = builder.to_dict()
+    _add_cast_layer(builder, graph)
     return builder.to_dict()
+
+
+def _add_cast_layer(builder: GraphBuilder, graph: dict[str, Any]) -> None:
+    """A cast node per card, fed by one route node per way to deploy it."""
+    from .routes import find_routes
+
+    for key, routes in find_routes(graph).items():
+        side, name = key.split(":", 1)
+        cast = builder.node(f"cast:{key}", "cast", f"{name} · en jeu / résolu", side, card=name)
+        origin = {"card": name, "ability": None, "path": "manaCost"}
+        builder.edge("has", f"card:{key}", cast, side, origin)
+        for i, route in enumerate(routes):
+            route_id = f"route:{key}:{i}"
+            builder.node(route_id, "route", route["label"], side, **{k: v for k, v in route.items() if k not in {"label", "side"}})
+            builder.nodes[route_id]["id"] = route_id
+            builder.edge("resolves", route_id, cast, side, (route.get("provenance") or [origin])[0])
+            if route.get("enabler"):
+                builder.edge("enables", f"card:{side}:{route['enabler']}", route_id, side,
+                             (route.get("provenance") or [origin])[0])

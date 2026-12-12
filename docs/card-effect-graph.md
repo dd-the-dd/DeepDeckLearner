@@ -283,3 +283,53 @@ Reanimator 16/27. Most of the gaps are `moveCards` whose cards come from a
 
 The Learner serves it at `POST /api/v1/analysis/matchup` (`deckA`, `deckB`: deck version
 ids) and shows it under Insights, "Analyse de matchup".
+
+## Cast layer
+
+Every card gets a `cast` node fed by `route` nodes, one per way to deploy it:
+
+- **The card's own cost.** The hard cast uses `manaCost` (amount and colours) and the
+  timing (instant or flash, else sorcery speed). Alternative costs come from the IR's
+  `alternativeCost` keyword: pitch (`exileCard` from hand, life), Daze's
+  `returnPermanentToOwnersHand`, and delve.
+- **Routes through other cards of the same side.** These are found in the graph:
+  - reanimation (`moves` graveyard → battlefield, with the card's filter), plus the
+    ways to bin the card first: a chosen search to the graveyard (Entomb) or a discard
+    outlet;
+  - "put from hand onto the battlefield" (Show and Tell, Sneak Attack);
+  - casting permissions (Aluren).
+
+`castability.py` simulates the decklist with a seeded Monte Carlo and no Engine:
+
+- seven cards on the play, then one draw and one land drop per turn;
+- land colours come from basic types, the IR's `addMana`, and fetch targets;
+- one-shot mana (Lotus Petal, Simian Spirit Guide) and rituals (Dark Ritual);
+- the mana pool is per turn, and land accelerators (Manabond) bypass the land drop.
+
+**Per route:**
+- `turn80` is the turn by which it can be cast 80% of the time, given its pieces;
+- `readyCurve` and `piecesCurve` give the natural odds;
+- `tempo` is the effect per mana.
+
+**Per card:**
+- the intended route is the most reliable route whose pieces show up by turn 4 at least
+  25% of the time;
+- the hard cast is the fallback;
+- zone values follow the routes;
+- redundancy counts the cheap routes.
+
+**Per deck:** a curve and tempo summary, and an earliest win turn from a simple clock.
+Chains get `achievableTurn`.
+
+**Interactions** are weighted by route cutting:
+- graveyard hate removes graveyard routes;
+- a counter removes the intended route's spell;
+- Daze taxes;
+- Wasteland and Stifle deny lands.
+
+The weight is the mean delay, in turns, of the opponent's key threats.
+
+**Limits:**
+- Animate Dead's IR has no reanimation, so it is not a route.
+- Random mill (Stitcher's Supplier, surveil) does not count as binning.
+- The clock is deterministic and optimistic: one threat a turn, with no blockers or removal.

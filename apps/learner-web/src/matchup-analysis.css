@@ -25,3 +25,9 @@
 .matchup-node.is-feed text { fill: #2e86de; }
 .matchup-node.is-threat text { fill: #c0392b; }
 .matchup-node.is-produced text { fill: #27ae60; }
+.matchup-cast table { border-collapse: collapse; width: 100%; font-size: .9em; }
+.matchup-cast th, .matchup-cast td { text-align: left; padding: 2px 6px; border-bottom: 1px solid rgba(127,127,127,.2); }
+.matchup-cast .is-intended { font-weight: bold; background: rgba(39,174,96,.12); }
+.matchup-cast .is-fallback { opacity: .7; }
+.matchup-cast-tabs { display: flex; gap: 8px; margin-bottom: 8px; }
+.matchup-cast-tabs [aria-selected="true"] { font-weight: bold; }

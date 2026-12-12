@@ -19,7 +19,7 @@ its test in `*.test.ts(x)` next to it.
 | Play and table | `PlayHub`, `PlaySettings`, `TableLaunch`, `PlayPoolPreview` (+ `play-pool.ts`, `play-preparation.ts`, `readiness.ts`), `LocalPixiTable`, `LocalPixiRenderer`, `pixiInteraction.ts`, `pixiLabels.ts`, `gameLog.ts` |
 | Replays | `ReplayLibrary`, `ReplayPlayback`, `ReplayInbox`, `ReplayMatchFacts`, `LocalPixiReplay`, `LiveMatchViewer`, `SpectatorPerspective`, `ReplayStorage*` |
 | Competitions and League | `LocalCompetitions`, `ParticipantPicker`, `League*` components, `RecentLeagueRuns`, `league-agent-grid.ts` |
-| Insights | `LocalInsights`, `AdvancedInsights`, `InsightsGuide`, `LocalDiagnostics`, `MatchupAnalysis` (+ `matchup-analysis.ts`, route `/insights/matchup/:a/:b`) |
+| Insights | `LocalInsights`, `AdvancedInsights`, `InsightsGuide`, `LocalDiagnostics`, `MatchupAnalysis` (+ `matchup-analysis.ts`, `MatchupCastLayer` + `matchup-cast.ts`, route `/insights/matchup/:a/:b`) |
 | Assistant (LLM chat) | `Assistant`, `AssistantMessage`, `AssistantToolEvents`, `assistant-stream.ts`, `assistant-rich-content.ts`, `global-copilot.ts`, `DeckChatFlow` |
 
 The board renderer comes from `external/deepdeck-pixi` (`@deepdeck/pixi`);
