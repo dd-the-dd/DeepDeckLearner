@@ -27,7 +27,7 @@ const verdictOf = (speed: number | null, curve: number[], bestLine: MatchupRepor
 });
 function report(onThePlay: boolean): MatchupReport {
   return {
-    decks: { me: { id: 'a', name: 'Dune Bullies' }, opponent: { id: 'b', name: 'Lands' } }, onThePlay, horizon: 10, midTurn: 6, deployHorizon: 6,
+    decks: { me: { id: 'a', name: 'Dune Bullies' }, opponent: { id: 'b', name: 'Lands' } }, onThePlay, horizon: 10, earlyTurns: [2, 3, 4], deployHorizon: 6,
     verdict: {
       me: verdictOf(4, [0, 0, 0.2, 0.6, 0.8, 0.9, 0.93, 0.95, 0.96, 0.97], { id: 'm1', label: 'Dreadnought / Torpor Orb', kind: 'clock', p: 0.8, turn50: 4, text: '' }, 0.61, 0.2, {
         advantages: [{ kind: 'clock', line: 'm1', turn: 2, p: 0.9, text: 'clock installed T2: Phyrexian Dreadnought, 12 dmg/turn → lethal T4 unopposed (2 hits)' }],
@@ -38,12 +38,12 @@ function report(onThePlay: boolean): MatchupReport {
     plans: { me: [plan('m1', 'Dreadnought / Torpor Orb')], opponent: [plan('o1', 'Mole Man, Moloid Master')] },
     cards: {
       me: [
-        { card: 'Self-Destruct', copies: 3, dropMid: 0, dropEnd: 0, turnShift: 0, cutValue: 0.06, lines: [], cuts: ['o1'], cutBy: [], tone: 'good', reason: 'kills Mole Man: −6 pts of their win chance by T10' },
-        { card: 'Orcish Bowmasters', copies: 1, dropMid: 0, dropEnd: 0, turnShift: 0, cutValue: 0.01, lines: [], cuts: ['o1'], cutBy: [], tone: 'bad', reason: 'kills Mole Man, Moloid Master (1 copy) only' },
+        { card: 'Self-Destruct', copies: 3, dropEarly: [0, 0, 0], turnShift: 0, cutValue: 0.06, cutEarly: [0, 0.04, 0.05], lines: [], cuts: ['o1'], cutBy: [], tone: 'good', reason: 'kills Mole Man: −6 pts of their win chance by T10' },
+        { card: 'Orcish Bowmasters', copies: 1, dropEarly: [0, 0, 0], turnShift: 0.5, cutValue: 0.01, lines: [], cuts: ['o1'], cutBy: [], tone: 'bad', reason: 'kills Mole Man, Moloid Master (1 copy) only' },
       ],
       opponent: [],
     },
-    slots: { me: [{ cards: ['Karn, Argent Defender', 'Torpor Orb'], dropMid: 0.02, dropEnd: 0.02, lines: ['m1'] }], opponent: [] },
+    slots: { me: [{ cards: ['Karn, Argent Defender', 'Torpor Orb'], dropEarly: [0.01, 0.02, 0.03], lines: ['m1'] }], opponent: [] },
     cuts: [{ side: 'me', card: 'Self-Destruct', line: 'o1', lineLabel: 'Mole Man, Moloid Master', pieces: ['Mole Man, Moloid Master'], target: 'Mole Man', effect: 'damage', weight: 1, text: 'deals 2 damage to Mole Man', castTurn: 2, lineTurn: 3, inTime: true }],
   };
 }
@@ -71,6 +71,10 @@ test('shows the side-by-side verdict and the server-computed card values', async
   expect(api.analyzeMatchupReport).toHaveBeenCalledWith('a', 'b', 'legacy', true);
   expect(screen.getAllByText('kills Mole Man, Moloid Master (1 copy) only').length).toBeGreaterThan(0);
   expect(screen.getByText(/Interchangeable cards/)).toBeInTheDocument();
+  expect(screen.getAllByRole('columnheader', { name: 'T4' }).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/Lethal T/)).toBeNull();
+  expect(screen.getAllByText('their T4 plan −5 pts').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('+0.5 turns').length).toBeGreaterThan(0);
 });
 
 test('the play / draw toggle refetches the report and the tabs switch views', async () => {

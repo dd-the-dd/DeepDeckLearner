@@ -55,7 +55,7 @@ from .cuts import (
     matches,
     targets_of,
 )
-from .lethal import MID_TURN
+from .lethal import EARLY_TURNS, MID_TURN
 from .line_odds import (
     ZERO,
     Alternative,
@@ -264,6 +264,7 @@ class Replay:
         self.play = side.search.on_the_play
         self.base_turns = odds.turns
         self.base = odds.base
+        self.base_online = odds.online
         deck = blanked(side.search.deck, ())
         self.conditions = {i: ConditionLine(side.search.graph, side.search.side, deck, line.groups, line.condition,
                                             line.goal[0]) for i, line in enumerate(self.lines) if line.condition}
@@ -307,16 +308,23 @@ class Replay:
     def union(self, first: Callable[[int, int], int | None], lines: Iterable[int] | None = None) -> list[int | None]:
         """Per order, the turn their cumulative clock kills (`lethal.Clock`) with the changed online turns:
         `first(order index, line index)` for the changed lines, the base turn for the others."""
+        return self.union_online(first, lines)[0]
+
+    def union_online(self, first: Callable[[int, int], int | None],
+                     lines: Iterable[int] | None = None) -> tuple[list[int | None], list[int | None]]:
+        """`union`, and per order the first turn their plan is online (some line assembled)."""
         changed = set(range(len(self.lines)) if lines is None else lines)
         clock = self.side.odds.clock
         out = []
+        online = []
         for o, row in enumerate(self.base_turns):
             turns = [first(o, i) if i in changed else row[i] for i in range(len(self.lines))]
             if turns == list(row):
                 out.append(self.side.odds.lethal_turns[o])
             else:
                 out.append(clock.lethal(turns, self.orders[o]).turn)
-        return out
+            online.append(min((t for t in turns if t is not None), default=None))
+        return out, online
 
 
 def at_least(copies: int, size: int, seen: int, n: int = 1) -> float:
@@ -361,17 +369,25 @@ class Result:
     base: list[float]
     pieces: dict[int, list[str]] = field(default_factory=dict)
     """Counter: the pieces it can counter, by line index."""
+    early: list[float] | None = None
+    """Their P(plan online by T) with the answer (same weighting as `curve`); None when it does not delay
+    their lines (an attack tax only slows their damage)."""
+    early_base: list[float] | None = None
 
     def drops(self) -> tuple[float, float]:
         """Points of their P(dead by MID_TURN) and P(dead by the horizon) removed."""
-        from .lethal import MID_TURN
-
         return (round(max(0.0, _at(self.base, MID_TURN) - _at(self.curve, MID_TURN)), 4),
                 round(max(0.0, self.base[-1] - self.curve[-1]), 4) if self.base else 0.0)
 
+    def early_drops(self) -> list[float] | None:
+        """Points of their P(plan online by T) removed, for T in `EARLY_TURNS`."""
+        if self.early is None or self.early_base is None:
+            return None
+        return [round(max(0.0, _at(self.early_base, t) - _at(self.early, t)), 4) for t in EARLY_TURNS]
+
     def as_dict(self) -> dict[str, Any]:
-        mid, end = self.drops()
-        return {"kind": self.kind, "value": max(mid, end), "dropMid": mid, "dropEnd": end, "text": self.text}
+        """`value`: their win chance removed (the most of by T6 and by T10); `dropEarly`: their early plan."""
+        return {"kind": self.kind, "value": max(self.drops()), "dropEarly": self.early_drops(), "text": self.text}
 
 
 def _mix(base: Sequence[float], curves: Sequence[tuple[Sequence[float], Sequence[float]]]) -> list[float]:
@@ -434,27 +450,34 @@ def denial_value(replay: Replay, denial: Denial, copies: int, my_size: int, read
         return False
 
     curves = []
-    one = curve_of(replay.union(first(1)), replay.horizon)
+    early_curves = []
+    lethal1, online1 = replay.union_online(first(1))
+    one, early1 = curve_of(lethal1, replay.horizon), curve_of(online1, replay.horizon)
     p1 = [_at(ready, k) if t >= k else 0.0 for t in range(1, replay.horizon + 1)]
     curves.append((p1, one))
-    two = None
+    early_curves.append((p1, early1))
+    two = early2 = None
     if copies >= 2:
-        two = curve_of(replay.union(first(2)), replay.horizon)
+        lethal2, online2 = replay.union_online(first(2))
+        two, early2 = curve_of(lethal2, replay.horizon), curve_of(online2, replay.horizon)
         held = at_least(copies, my_size, mine_seen(k + 1))
         usable = _at(ready, k + 1) / held if held else 0.0
         p2 = [at_least(copies, my_size, mine_seen(k + 1), 2) * usable if t >= k + 1 else 0.0
               for t in range(1, replay.horizon + 1)]
         curves.append((p2, two))
-    result = Result("denial", _mix(replay.base, curves), "", replay.base)
+        early_curves.append((p2, early2))
+    base_early = curve_of(replay.base_online, replay.horizon)
+    result = Result("denial", _mix(replay.base, curves), "", replay.base,
+                    early=_mix(base_early, early_curves), early_base=base_early)
     available = at_least(target_copies, deck.size, seen_cards(k, replay.play))
-    drop4 = _at(replay.base, MID_TURN) - _at(one, MID_TURN)
-    drop6 = replay.base[-1] - one[-1]
+    by = EARLY_TURNS[-1]
     parts = [f"{target_copies} of their {land_total} lands are legal targets"
              f" ({_pct(available)} they have one by T{k})"]
-    loss = (f"losing one on T{k} drops their P(lethal) by {_pts(drop4)} by T{MID_TURN},"
-            f" {_pts(drop6)} by T{replay.horizon}")
-    if two is not None:
-        loss += f" (two: {_pts(_at(replay.base, MID_TURN) - _at(two, MID_TURN))} / {_pts(replay.base[-1] - two[-1])})"
+    loss = (f"losing one on T{k} drops their plan by T{by} by {_pts(_at(base_early, by) - _at(early1, by))}"
+            f" and their P(lethal) by T{replay.horizon} by {_pts(replay.base[-1] - one[-1])}")
+    if two is not None and early2 is not None:
+        loss += (f" (two: {_pts(_at(base_early, by) - _at(early2, by))}"
+                 f" / {_pts(replay.base[-1] - two[-1])})")
     parts.append(loss)
     if denial.replacement is not None:
         parts.append(f"they fetch a basic back ({basic_copies} in their deck): mostly deck thinning" if basic_copies
@@ -648,28 +671,35 @@ def counter_value(replay: Replay, where: Any, soft: int, ready: Sequence[float])
                 return turn
         return None
 
-    countered = replay.union(first, stack)
+    countered, delayed = replay.union_online(first, stack)
     hits = []
     for o, row in enumerate(replay.base_turns):
         u0 = min((t for t in row if t is not None), default=None)
-        hits.append((u0, countered[o]))
+        hits.append((u0, countered[o], delayed[o]))
     curve = []
+    early = []
     for t in range(1, replay.horizon + 1):
-        total = 0.0
-        for u0, u1 in hits:
+        total = online = 0.0
+        for u0, u1, d1 in hits:
             if u0 is None or u0 > t:
                 continue
             w = _at(ready, u0)
             total += (1 - w) + w * (1.0 if u1 is not None and u1 <= t else 0.0)
+            online += (1 - w) + w * (1.0 if d1 is not None and d1 <= t else 0.0)
         curve.append(round(total / len(hits), 4) if hits else 0.0)
+        early.append(round(online / len(hits), 4) if hits else 0.0)
+    base_early = curve_of(replay.base_online, replay.horizon)
     result = Result("counter", curve, "", replay.base,
-                    {i: sorted({c for g in groups for c in g}) for i, groups in stack.items()})
+                    {i: sorted({c for g in groups for c in g}) for i, groups in stack.items()},
+                    early=early, early_base=base_early)
     full = curve_of(countered, replay.horizon)
     if stack:
         pieces = sorted({c for groups in stack.values() for g in groups for c in g})
         listed = ", ".join(pieces[:3]) + (f" and {len(pieces) - 3} more" if len(pieces) > 3 else "")
+        by = EARLY_TURNS[-1]
         text = (f"counters {listed} in {len(stack)} of their {len(replay.lines)} lines — held in time, their"
-                f" P(lethal by T{MID_TURN}) {_pct(_at(replay.base, MID_TURN))} → {_pct(_at(full, MID_TURN))}")
+                f" plan by T{by} {_pct(_at(base_early, by))} → {_pct(_at(curve_of(delayed, replay.horizon), by))},"
+                f" their P(lethal by T{replay.horizon}) {_pct(replay.base[-1])} → {_pct(full[-1])}")
     else:
         text = "counters nothing their lines cast"
     parts = [text]

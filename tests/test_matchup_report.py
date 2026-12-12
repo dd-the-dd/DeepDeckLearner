@@ -16,6 +16,7 @@ from deepdeck_examples.effect_graph.cuts import (
     feasible,
     targets_of,
 )
+from deepdeck_examples.effect_graph.lethal import EARLY_TURNS
 from deepdeck_examples.effect_graph.lines import run_lines
 from deepdeck_examples.effect_graph.matchup_report import (
     GOOD,
@@ -25,6 +26,7 @@ from deepdeck_examples.effect_graph.matchup_report import (
     graph_view,
     matchup_report,
     slots,
+    timed_early,
 )
 from deepdeck_learner import matchup_analysis
 from deepdeck_learner.app import create_app
@@ -145,8 +147,36 @@ def test_slots_come_from_line_alternatives_and_cost_more_than_one_card() -> None
     graph = build_effect_graph(counted(dune, "Swamp"), counted(LANDS, "Forest"))
     report = matchup_report(built, analyze_effect_graph(graph, samples=200))
     slot = next(s for s in report["slots"]["me"] if s["cards"] == ["Karn, Argent Defender", "Torpor Orb"])
-    singles = {r["card"]: r["dropEnd"] for r in report["cards"]["me"]}
-    assert slot["dropEnd"] >= max(singles["Karn, Argent Defender"], singles["Torpor Orb"]) and slot["dropEnd"] > 0
+    singles = {r["card"]: max(r["dropEarly"]) for r in report["cards"]["me"]}
+    assert max(slot["dropEarly"]) >= max(singles["Karn, Argent Defender"], singles["Torpor Orb"]) and max(slot["dropEarly"]) > 0
+    assert report["earlyTurns"] == list(EARLY_TURNS) and len(slot["dropEarly"]) == len(EARLY_TURNS)
+
+
+def test_card_values_read_the_plan_by_the_early_turns(bowmasters_vs_lands: dict[str, Any]) -> None:
+    graph = build_effect_graph(counted(BOWMASTERS, "Swamp"), counted(LANDS, "Forest"))
+    report = matchup_report(bowmasters_vs_lands, analyze_effect_graph(graph, samples=200))
+    rows = {r["card"]: r for r in report["cards"]["opponent"]}
+    depths, stage = rows["Dark Depths"], rows["Thespian's Stage"]
+    # The Depths combo is the plan by T2-T4: blanking either half costs many points of it, on shared shuffles.
+    assert max(depths["dropEarly"]) >= GOOD and max(stage["dropEarly"]) >= GOOD
+    assert depths["tone"] == "good" and "without it the plan is online by T" in depths["reason"]
+    assert all(0 <= d <= 1 for d in depths["dropEarly"]) and len(depths["dropEarly"]) == len(EARLY_TURNS)
+    odds = bowmasters_vs_lands["opponent"].odds
+    assert odds.early(odds.online) == odds.early(odds.blank(set())[1])  # nothing blanked: no drop
+    # The one-copy Mole Man line comes late: its card barely moves the early plan.
+    assert max(rows["Mole Man, Moloid Master"]["dropEarly"]) < max(depths["dropEarly"])
+    for row in report["cards"]["me"] + report["cards"]["opponent"]:
+        assert "dropMid" not in row and "dropEnd" not in row and len(row["cutEarly"]) == len(EARLY_TURNS)
+
+
+def test_a_cut_answers_the_victims_early_plan_only_when_ready_in_time(bowmasters_vs_lands: dict[str, Any]) -> None:
+    me, them = bowmasters_vs_lands["me"], bowmasters_vs_lands["opponent"]
+    cuts = [c for c in find_cuts(me, them)[0] if c.card == "Orcish Bowmasters"]
+    always = timed_early(them, cuts, None)
+    never = timed_early(them, cuts, [0.0] * them.odds.horizon)
+    assert len(always) == len(EARLY_TURNS) and all(v >= 0 for v in always)
+    assert never == [0.0] * len(EARLY_TURNS)
+    assert timed_early(them, [], None) == [0.0] * len(EARLY_TURNS)
 
 
 # -- graph view and details ------------------------------------------------------------------------------

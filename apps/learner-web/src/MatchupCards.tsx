@@ -1,5 +1,5 @@
 import CardName from './MatchupCardName';
-import { dropText, exchangeText, interactionTags, SIDES, type CardValue, type MatchupReport, type Side, type Slot } from './matchup-report';
+import { dropText, earlyCutTag, exchangeText, interactionTags, SIDES, type CardValue, type MatchupReport, type Side, type Slot } from './matchup-report';
 
 function DropBar({ value }: { value: number }) {
   return (
@@ -10,51 +10,66 @@ function DropBar({ value }: { value: number }) {
   );
 }
 
-function CardTable({ rows, horizon, mid }: { rows: CardValue[]; horizon: number; mid: number }) {
+function EarlyHeaders({ turns }: { turns: number[] }) {
+  return (
+    <>
+      {turns.map(turn => (
+        <th key={turn} title={`Drop of P(the plan is online by turn ${turn}: a line assembled) if these copies were blanks, on the same shuffles`}>T{turn}</th>
+      ))}
+    </>
+  );
+}
+
+function CardTable({ rows, horizon, turns }: { rows: CardValue[]; horizon: number; turns: number[] }) {
   if (rows.length === 0) return <p className="matchup-empty">None.</p>;
+  const last = turns.length - 1;
   return (
     <table className="cards-table">
       <thead>
         <tr>
           <th>Card</th>
-          <th title={`Drop of P(opponent dead by turn ${mid}) if these copies were blanks`}>Lethal T{mid}</th>
-          <th title={`Drop of P(opponent dead by turn ${horizon}) if these copies were blanks; the tag says how much later the lethal turn comes`}>Lethal T{horizon}</th>
-          <th title={`Points of the opponent's win chance by turn ${horizon} this card removes, weighted by the odds of having it in time: removal, land denial, attack tax, counters, locks`}>Cuts</th>
+          <EarlyHeaders turns={turns} />
+          <th title={`Points of the opponent's win chance by turn ${horizon} this card removes, weighted by the odds of having it in time: removal, land denial, attack tax, counters, locks; the tag says how much of their plan by turn ${turns[last]} it answers in time`}>Cuts</th>
           <th>Why</th>
         </tr>
       </thead>
       <tbody>
-        {rows.map(row => (
-          <tr key={row.card} className={`tone-${row.tone}`}>
-            <td><span className="cards-copies">{row.copies}×</span> <CardName name={row.card} /></td>
-            <td><DropBar value={row.dropMid} /></td>
-            <td><DropBar value={row.dropEnd} />{row.turnShift >= 0.05 && <span className="cards-tag" title="Mean lethal turn without its copies">+{row.turnShift} turn{row.turnShift === 1 ? '' : 's'}</span>}</td>
-            <td>
-              <DropBar value={row.cutValue} />
-              {interactionTags(row).map(tag => <span key={tag} className="cards-tag">{tag}</span>)}
-              {row.exchange && <span className="cards-tag" title={`Average exchange vs ${row.exchange.against}`}>{exchangeText(row.exchange)}</span>}
-            </td>
-            <td className="cards-reason">{row.reason || '—'}</td>
-          </tr>
-        ))}
+        {rows.map(row => {
+          const early = earlyCutTag(row, turns);
+          return (
+            <tr key={row.card} className={`tone-${row.tone}`}>
+              <td>
+                <span className="cards-copies">{row.copies}×</span> <CardName name={row.card} />
+                {row.turnShift >= 0.05 && <span className="cards-tag" title={`Mean lethal turn without its copies (followed to turn ${horizon})`}>+{row.turnShift} turn{row.turnShift === 1 ? '' : 's'}</span>}
+              </td>
+              {turns.map((turn, i) => <td key={turn}><DropBar value={row.dropEarly[i] ?? 0} /></td>)}
+              <td>
+                <DropBar value={row.cutValue} />
+                {early && <span className="cards-tag" title="Points of their P(plan online by that turn) it answers in time">{early}</span>}
+                {interactionTags(row).map(tag => <span key={tag} className="cards-tag">{tag}</span>)}
+                {row.exchange && <span className="cards-tag" title={`Average exchange vs ${row.exchange.against}`}>{exchangeText(row.exchange)}</span>}
+              </td>
+              <td className="cards-reason">{row.reason || '—'}</td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
 }
 
-function Slots({ slots, horizon, mid }: { slots: Slot[]; horizon: number; mid: number }) {
+function Slots({ slots, turns }: { slots: Slot[]; turns: number[] }) {
   if (slots.length === 0) return null;
   return (
     <>
       <h4 className="cards-subtitle">Interchangeable cards <small>cards that fill the same piece of a line, removed together</small></h4>
       <table className="cards-table">
-        <thead><tr><th>Cards</th><th>Lethal T{mid}</th><th>Lethal T{horizon}</th></tr></thead>
+        <thead><tr><th>Cards</th><EarlyHeaders turns={turns} /></tr></thead>
         <tbody>
           {slots.map(slot => (
             <tr key={slot.cards.join('|')}>
               <td>Without {slot.cards.map((c, i) => <span key={c}>{i > 0 && ' and '}<CardName name={c} /></span>)}</td>
-              <td><DropBar value={slot.dropMid} /></td>
-              <td><DropBar value={slot.dropEnd} /></td>
+              {turns.map((turn, i) => <td key={turn}><DropBar value={slot.dropEarly[i] ?? 0} /></td>)}
             </tr>
           ))}
         </tbody>
@@ -70,7 +85,7 @@ const TITLES: Record<Side, { good: string; bad: string }> = {
 
 export default function MatchupCards({ report }: { report: MatchupReport }) {
   const h = report.horizon;
-  const mid = report.midTurn;
+  const turns = report.earlyTurns ?? [2, 3, 4];
   return (
     <div className="matchup-cards">
       {SIDES.map(side => {
@@ -78,13 +93,13 @@ export default function MatchupCards({ report }: { report: MatchupReport }) {
         return (
           <section key={side} className={`cards-side side-${side}`}>
             <h3>{TITLES[side].good} <small>{rows.filter(r => r.tone === 'good').length}</small></h3>
-            <CardTable rows={rows.filter(r => r.tone === 'good')} horizon={h} mid={mid} />
+            <CardTable rows={rows.filter(r => r.tone === 'good')} horizon={h} turns={turns} />
             <h3>{TITLES[side].bad} <small>{rows.filter(r => r.tone === 'bad').length}</small></h3>
-            <CardTable rows={rows.filter(r => r.tone === 'bad')} horizon={h} mid={mid} />
-            <Slots slots={report.slots[side]} horizon={h} mid={mid} />
+            <CardTable rows={rows.filter(r => r.tone === 'bad')} horizon={h} turns={turns} />
+            <Slots slots={report.slots[side]} turns={turns} />
             <details>
               <summary>All {rows.length} cards</summary>
-              <CardTable rows={rows} horizon={h} mid={mid} />
+              <CardTable rows={rows} horizon={h} turns={turns} />
             </details>
           </section>
         );

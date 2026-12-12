@@ -4,7 +4,9 @@ Everything the matchup page shows is computed here; the page only formats it.
 
 - `UnionOdds`: P(at least one of a side's lines is online by turn T), sampled over shared library
   orders (common random numbers), for the real deck, the deck with some cards blanked, or a subset of
-  the lines. Blanking keeps the deck size, so a card's *drop* is what its copies are worth.
+  the lines. Blanking keeps the deck size, so a card's *drop* is what its copies are worth: read on
+  P(the plan is online by T2, T3, T4) (`EARLY_TURNS`, what an opening hand foresees), its long-term
+  effect as the mean lethal-turn shift.
 - `matchup_report`: both sides' searches (`LineSearch` + its lines, me on the play means the opponent
   on the draw), the compiled cards (for the IR answers of `cuts`) and the matchup analysis.
 - `graph_view`, `detail_groups`: the effect graph folded into cards <-> resources for the Graph tab,
@@ -41,8 +43,8 @@ from .interaction import (
     use_of,
 )
 from .lethal import (
+    EARLY_TURNS,
     LETHAL_HORIZON,
-    MID_TURN,
     Clock,
     Removal,
     defense_for,
@@ -60,8 +62,11 @@ BLANK = "(blank)"
 SAMPLES = 1500
 TOP_LINES = 8
 GOOD = 0.03
-"""A card is good here from 3 points of P(any line), or of the opponent's win chance it removes."""
+"""A card is good here from 3 points of P(its plan online by T2, T3 or T4) its copies carry (the early
+turns an opening hand foresees, `EARLY_TURNS`), or of the opponent's win chance or early plan it removes."""
 TINY = 0.005
+LATE = 0.25
+"""A card that moves the mean lethal turn by a quarter turn or more is never 'bad': it matters late."""
 SIDES = ("me", "opponent")
 SPARE_TURN = 2
 """A utility land's spare land drop is reported by my turn 2."""
@@ -121,7 +126,9 @@ class UnionOdds:
         self.turns = [self.clock.row(order) for order in self.orders]
         self.lethal_turns = [self.clock.lethal(row, order).turn for row, order in zip(self.turns, self.orders, strict=True)]
         self.base = self.curve(self.lethal_turns)
-        self.deploy = self.curve(self._union(set(range(len(self.lines)))))[:self.deploy_horizon]
+        self.online = self._union(set(range(len(self.lines))))
+        """Per order, the first turn the plan is online: some line assembled (a threat installed or a lock)."""
+        self.deploy = self.curve(self.online)[:self.deploy_horizon]
 
     def _conditions(self, deck: DeckView) -> dict[int, ConditionLine]:
         return {i: ConditionLine(self.search.graph, self.search.side, deck, line.groups, line.condition, line.goal[0])
@@ -142,22 +149,34 @@ class UnionOdds:
     def without_lines(self, cut: set[int]) -> list[float]:
         return self.curve(self.lethal_of(set(range(len(self.lines))) - cut))
 
+    def early(self, online: Sequence[int | None]) -> list[float]:
+        """P(the plan is online by T) for T in `EARLY_TURNS`, from per-order online turns."""
+        n = len(online)
+        return [round(sum(1 for t in online if t is not None and t <= turn) / n, 4) if n else 0.0
+                for turn in EARLY_TURNS]
+
     def turns_without_cards(self, cards: set[str]) -> list[int | None]:
         """Lethal turns with these cards' copies blanked (the lines stay those of the real deck)."""
+        return self.blank(cards)[0]
+
+    def blank(self, cards: set[str]) -> tuple[list[int | None], list[int | None]]:
+        """Per order, (the lethal turn, the plan's online turn) with these cards' copies blanked, on the same
+        shuffles as the real deck (the lines stay those of the real deck)."""
         if not self.lines:
-            return [None] * len(self.orders)
+            return [None] * len(self.orders), [None] * len(self.orders)
         deck = blanked(self.search.deck, cards)
         # Only the lines that use one of these cards move; the others keep their online turns.
         touched = [i for i, line in enumerate(self.lines)
                    if line.condition or any(c in line.model.class_of for c in cards)]
         if not touched:
-            return list(self.lethal_turns)
+            return list(self.lethal_turns), list(self.online)
         models = {i: LineModel(self.lines[i].groups, deck, self.search.horizon) for i in touched}
         conditions = {i: c for i, c in self._conditions(deck).items() if i in models}
         engine = self.search.land_engine()
         # Blanking a card the land play-out never uses keeps each order's trace, minus that card.
         replay = engine.active and engine.relevant(cards)
         out: list[int | None] = []
+        online: list[int | None] = []
         for base, order in zip(self.turns, self.orders, strict=True):
             o = [BLANK if c in cards else c for c in order]
             row = list(base)
@@ -174,7 +193,8 @@ class UnionOdds:
                     boosted = engine.first(model, trace, self.clock.horizon, goal) if trace else None
                 row[i] = min((t for t in (turn, boosted) if t is not None), default=None)
             out.append(self.clock.lethal(row, o).turn)
-        return out
+            online.append(min((t for t in row if t is not None), default=None))
+        return out, online
 
     def without_cards(self, cards: set[str]) -> list[float]:
         return self.curve(self.turns_without_cards(cards))
@@ -328,10 +348,18 @@ def slots(side: Side) -> list[tuple[str, ...]]:
     return list(found)
 
 
-def _drop(base: Sequence[float], curve: Sequence[float], turn: int) -> float:
-    """Points of P(opponent dead by `turn`) lost."""
-    i = min(turn, len(base)) - 1
-    return round(max(0.0, base[i] - curve[i]), 4) if base else 0.0
+def _drops(base: Sequence[float], early: Sequence[float]) -> list[float]:
+    """Points of P(plan online by T) lost, per early turn."""
+    return [round(max(0.0, b - e), 4) for b, e in zip(base, early, strict=True)]
+
+
+def score(row: Mapping[str, Any]) -> float:
+    """What sorts the Cards tab: the early plan its copies carry plus the most it removes from the opponent."""
+    return float(max(row["dropEarly"], default=0.0) + max(row["cutValue"], max(row.get("cutEarly") or [0.0])))
+
+
+def _sort(rows: list[dict[str, Any]]) -> None:
+    rows.sort(key=lambda r: (-score(r), -r["turnShift"], r["card"]))
 
 
 def _pts(p: float) -> str:
@@ -409,6 +437,32 @@ def timed_removed(victim: Side, cuts: Sequence[Cut], ready: Sequence[float] | No
     return round(removed / len(before), 4) if before else 0.0
 
 
+def timed_early(victim: Side, cuts: Sequence[Cut], ready: Sequence[float] | None) -> list[float]:
+    """Per early turn T, points of the victim's P(plan online by T) the cuts answer in time: the samples whose
+    plan is online by T only through cut lines, counted when the answer is usable by the turn the first cut
+    line comes (`ready`; None: always), times how reliable the cuts are."""
+    if not cuts or not victim.lines or not victim.odds.orders:
+        return [0.0] * len(EARLY_TURNS)
+    weights: dict[int, float] = {}
+    for cut in cuts:
+        weights[cut.line] = max(weights.get(cut.line, 0.0), cut.weight)
+    mass = {i: victim.plans[i]["curve"][-1] for i in weights}
+    total = sum(mass.values())
+    reliable = sum(weights[i] * mass[i] for i in weights) / total if total else 0.0
+    out = [0.0] * len(EARLY_TURNS)
+    for row in victim.odds.turns:
+        cut_turn = min((t for i, t in enumerate(row) if i in weights and t is not None), default=None)
+        if cut_turn is None:
+            continue
+        rest = min((t for i, t in enumerate(row) if i not in weights and t is not None), default=None)
+        w = 1.0 if ready is None else ready[min(cut_turn, len(ready)) - 1]
+        for k, turn in enumerate(EARLY_TURNS):
+            if cut_turn <= turn and (rest is None or rest > turn):
+                out[k] += w * reliable
+    n = len(victim.odds.turns)
+    return [round(v / n, 4) for v in out]
+
+
 def superseded(cut: Cut, answers: Mapping[str, Answering]) -> bool:
     """A cut valued by the interaction model instead: a counter, or a land destroyed by a land-denial card."""
     answer = answers.get(cut.card)
@@ -430,25 +484,29 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
                 anti: Mapping[str, Sequence[str]], cast_turns: Mapping[str, int | None],
                 answers: Mapping[str, Answering] | None = None,
                 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Per card: `dropEarly` (points of P(its plan online by T) lost if its copies were blanks, for T in
+    `EARLY_TURNS`, on the shared shuffles), `turnShift` (how much later the mean lethal turn comes without them),
+    `cutValue` (the opponent's win chance it removes) and `cutEarly` (their early plan it answers in time)."""
     answers = answers or {}
-    base = me.odds.base
+    early = me.odds.early(me.odds.online)
+    last = len(EARLY_TURNS) - 1
     slot_rows: list[dict[str, Any]] = []
-    slot_drop: dict[str, tuple[tuple[str, ...], float, float]] = {}
+    slot_drop: dict[str, tuple[tuple[str, ...], list[float]]] = {}
     for cards in slots(me):
-        curve = me.odds.without_cards(set(cards))
-        drop4, drop6 = _drop(base, curve, MID_TURN), _drop(base, curve, len(base))
-        slot_rows.append({"cards": list(cards), "dropMid": drop4, "dropEnd": drop6,
+        drops = _drops(early, me.odds.early(me.odds.blank(set(cards))[1]))
+        slot_rows.append({"cards": list(cards), "dropEarly": drops,
                           "lines": [p["id"] for p in me.plans if set(cards) <= set(p["cards"])]})
         for card in cards:
-            if card not in slot_drop or drop6 > slot_drop[card][2]:
-                slot_drop[card] = (cards, drop4, drop6)
+            if card not in slot_drop or max(drops) > max(slot_drop[card][1]):
+                slot_drop[card] = (cards, drops)
     rows: list[dict[str, Any]] = []
     # Pitch odds are shown by the turn their fastest line usually comes.
     pitch_turn = min((p["typicalTurn"] for p in them.plans if p["typicalTurn"]), default=2)
+    by = EARLY_TURNS[last]
     for name, copies in me.search.deck.copies.items():
-        turns = me.odds.turns_without_cards({name})
-        curve = me.odds.curve(turns)
-        drop4, drop6 = _drop(base, curve, MID_TURN), _drop(base, curve, len(base))
+        turns, online = me.odds.blank({name})
+        drops = _drops(early, me.odds.early(online))
+        top = max(drops)
         # How far its copies move the lethal turn (a miss counted as the turn after the horizon).
         shift = round(mean_turn(turns, me.odds.horizon) - mean_turn(me.odds.lethal_turns, me.odds.horizon), 2)
         in_lines = [p for p in me.plans if name in p["cards"]]
@@ -486,29 +544,42 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
         for value in values:
             if value["kind"] == "counter":
                 value["value"] = round(value["value"] * factor, 4)
+                if value.get("dropEarly"):
+                    value["dropEarly"] = [round(v * factor, 4) for v in value["dropEarly"]]
         cut_points = round(cut_points * factor, 4)
-        interactions = ([{"kind": "removal", "value": cut_points, "dropMid": None, "dropEnd": None, "text": ""}] if mine else []) \
+        removal_early = [round(v * factor, 4) for v in timed_early(them, mine, ready)]
+        interactions = ([{"kind": "removal", "value": cut_points, "dropEarly": removal_early, "text": ""}] if mine else []) \
             + values
         cut_points = round(cut_points + sum(v["value"] for v in values), 4)
+        cut_early = [round(min(1.0, sum((i.get("dropEarly") or [0.0] * len(EARLY_TURNS))[k] for i in interactions)), 4)
+                     for k in range(len(EARLY_TURNS))]
+        cut = max(cut_points, max(cut_early))
         exposed = sorted({c.card for c in their_cuts if c.target.card == name})
         reasons: list[str] = []
-        good = max(drop4, drop6) >= GOOD or cut_points >= GOOD
-        if max(drop4, drop6) >= GOOD:
+        good = top >= GOOD or cut >= GOOD
+        turns_text = f"{shift:g} turn{'s' if shift != 1 else ''}"
+        if top >= GOOD:
             reasons.append(f"carries lines {', '.join('#' + str(p['rank']) for p in in_lines)}" if in_lines
                            else "mana for the lines")
-            if shift >= 0.05:
-                reasons.append(f"without it the lethal turn comes {shift:g} turn{'s' if shift != 1 else ''} later on average")
+            peak = drops.index(top)
+            reasons.append(f"without it the plan is online by T{EARLY_TURNS[peak]} {_pts(top)}"
+                           + (f" and the lethal turn comes {turns_text} later on average" if shift >= 0.05 else ""))
         clocks_only = bool(in_lines) and all(p.get("kind") == "clock" for p in in_lines)
-        if clocks_only and max(drop4, drop6) < GOOD:
-            reasons.append(f"only adds a clock: moves the lethal turn by {shift:g} turn{'s' if shift != 1 else ''}")
+        if clocks_only and top < GOOD:
+            reasons.append(f"only adds a clock: moves the lethal turn by {turns_text}")
+        elif in_lines and top < GOOD and shift >= LATE:
+            reasons.append(f"matters late: barely moves the plan by T{by}, but the lethal turn comes {turns_text} later without it")
         if mine:
             names = sorted({c.target.name for c in mine})
             targets = names[:3] + ([f"{len(names) - 3} more"] if len(names) > 3 else [])
             verbs = sorted({VERB[c.answer.effect] for c in mine})
             piece_copies = sum({c.target.card: them.search.deck.copies.get(c.target.card, 0) for c in mine}.values())
-            only = " only" if in_time < GOOD else ""
+            early_peak = removal_early.index(max(removal_early))
+            only = " only" if max(in_time, removal_early[early_peak]) < GOOD else ""
             reasons.append(f"{'/'.join(verbs)} {', '.join(targets)} ({piece_copies} cop{'y' if piece_copies == 1 else 'ies'})"
-                           f"{only}: {_pts(in_time)} of their win chance by T{them.odds.horizon}, in time")
+                           f"{only}: {_pts(removal_early[early_peak])} of their plan by T{EARLY_TURNS[early_peak]}"
+                           f" and {_pts(in_time)} of their"
+                           f" win chance by T{them.odds.horizon}, in time")
             if any(c.weight < 1 for c in mine):
                 reasons.append(sources.text())
         if late_note:
@@ -519,10 +590,11 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
         reasons += [v["text"] for v in values if v["text"]]
         if trade:
             reasons.append(trade.text())
-        if in_lines and drop6 < TINY and name in slot_drop:
-            cards, _, slot6 = slot_drop[name]
+        if in_lines and top < TINY and name in slot_drop:
+            cards, slot = slot_drop[name]
             others = [c for c in cards if c != name]
-            reasons.append(f"redundant with {', '.join(others)}; without all of them {_pts(slot6)} by T{me.odds.horizon}")
+            reasons.append(f"redundant with {', '.join(others)}; without all of them {_pts(max(slot))} of the plan"
+                           f" by T{EARLY_TURNS[slot.index(max(slot))]}")
         for why in list(misses.get(name, []))[:2]:
             if not mine or why not in reasons:
                 reasons.append(why)
@@ -531,29 +603,29 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
         reasons += [f"⚠ {text}" for text in anti.get(name, [])]
         if exposed:
             reasons.append("⚠ cut by " + ", ".join(exposed))
-        good = good or cut_points >= GOOD
         land_answer = answer is not None and bool(((me.search.cards.get(name) or {}).get("profile") or {}).get("isLand"))
         if good:
             tone = "good"
         elif land_answer and not anti.get(name):
             tone = "neutral"  # a land first: a mana source with an option, not a bad removal
-        elif (not in_lines or drop6 < TINY) and max(drop4, drop6) < GOOD / 2 and cut_points < GOOD / 2:
+        elif (not in_lines or top < TINY) and top < GOOD / 2 and cut < GOOD / 2 and shift < LATE:
             tone = "bad"
             if not reasons or all(r.startswith("⚠") or r in misses.get(name, []) or r == sources.text() for r in reasons):
-                reasons.insert(0, f"moves no lethal turn by T{me.odds.horizon}" + (" and cuts nothing" if misses.get(name) else ""))
+                reasons.insert(0, f"moves neither the plan by T{by} nor the lethal turn"
+                               + (" and cuts nothing" if misses.get(name) else ""))
         elif anti.get(name):
             tone = "bad"
         else:
             tone = "neutral"
-        rows.append({"card": name, "copies": copies, "dropMid": drop4, "dropEnd": drop6, "turnShift": shift,
-                     "cutValue": cut_points,
+        rows.append({"card": name, "copies": copies, "dropEarly": drops, "turnShift": shift,
+                     "cutValue": cut_points, "cutEarly": cut_early,
                      "lines": [p["id"] for p in in_lines], "cuts": sorted({them.plans[c.line]["id"] for c in mine}),
                      "cutBy": exposed, "tone": tone, "reason": "; ".join(reasons),
                      "interactions": interactions,
                      "exchange": trade and {"cards": round(trade.cards, 2), "mana": round(trade.mana, 2),
                                             "against": trade.against}})
-    rows.sort(key=lambda r: (-(max(r["dropMid"], r["dropEnd"]) + r["cutValue"]), -r["turnShift"], r["card"]))
-    slot_rows.sort(key=lambda r: -r["dropEnd"])
+    _sort(rows)
+    slot_rows.sort(key=lambda r: -max(r["dropEarly"]))
     return rows, slot_rows
 
 
@@ -801,7 +873,7 @@ def matchup_report(sides: Mapping[str, Side], analysis: Mapping[str, Any]) -> di
     return {
         "onThePlay": me.search.on_the_play,
         "horizon": me.odds.horizon,
-        "midTurn": MID_TURN,
+        "earlyTurns": list(EARLY_TURNS),
         "deployHorizon": me.search.horizon,
         "verdict": {s.key: verdict(s, cuts[s.key], cuts[other(s.key)], sides[other(s.key)], attacks[s.key],
                                    attacks[other(s.key)]) for s in (me, them)},
@@ -824,8 +896,8 @@ def _lock_values(cards: dict[str, list[dict[str, Any]]], side: Side, victim: Sid
         for row in cards[side.key]:
             if row["card"] in pieces:
                 value = lock["wins"]
-                row["interactions"] = [*(row.get("interactions") or []), {"kind": "lock", "value": value, "dropMid": None,
-                                                                        "dropEnd": None, "text": lock["text"]}]
+                row["interactions"] = [*(row.get("interactions") or []),
+                                       {"kind": "lock", "value": value, "dropEarly": None, "text": lock["text"]}]
                 row["cutValue"] = round(row["cutValue"] + value, 4)
                 row["tone"] = "good"
                 row["reason"] = f"lock piece — {lock['text']}; wins {round(100 * value)}% of games" + (
@@ -833,15 +905,15 @@ def _lock_values(cards: dict[str, list[dict[str, Any]]], side: Side, victim: Sid
     for card, value in attack.answers.items():
         for row in cards[victim.key]:
             if row["card"] == card and value > 0:
-                row["interactions"] = [*(row.get("interactions") or []), {"kind": "lock", "value": value, "dropMid": None,
-                                                                        "dropEnd": None, "text": "breaks their lock"}]
+                row["interactions"] = [*(row.get("interactions") or []),
+                                       {"kind": "lock", "value": value, "dropEarly": None, "text": "breaks their lock"}]
                 row["cutValue"] = round(row["cutValue"] + value, 4)
                 row["reason"] = f"out to their lock: breaks it in {round(100 * value)}% of games" + (
                     f"; {row['reason']}" if row["reason"] else "")
                 if row["cutValue"] >= GOOD:
                     row["tone"] = "good"
     for rows in cards.values():
-        rows.sort(key=lambda r: (-(max(r["dropMid"], r["dropEnd"]) + r["cutValue"]), -r["turnShift"], r["card"]))
+        _sort(rows)
 
 
 # -- graph view and details -------------------------------------------------------------------------

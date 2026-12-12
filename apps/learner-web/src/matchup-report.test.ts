@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cutsOn, dropText, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
+import { cutsOn, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
 
 const cut = (side: Cut['side'], card: string, line: string, weight: number): Cut => ({
   side, card, line, lineLabel: line, pieces: [], target: 'x', effect: 'damage', weight, text: '', castTurn: 2, lineTurn: 3, inTime: true,
@@ -42,14 +42,17 @@ describe('matchup report helpers', () => {
   it('names the interactions of a card value and its exchange', () => {
     const row = {
       interactions: [
-        { kind: 'removal', value: 0.002, dropMid: null, dropEnd: null, text: '' },
-        { kind: 'tax', value: 0.05, dropMid: 0.05, dropEnd: 0.03, text: 'x' },
-        { kind: 'denial', value: 0.1, dropMid: 0.1, dropEnd: 0.07, text: 'y' },
-        { kind: 'lock', value: 0.2, dropMid: null, dropEnd: null, text: 'z' },
+        { kind: 'removal', value: 0.002, dropEarly: [0.01, 0.02, 0.03], text: '' },
+        { kind: 'tax', value: 0.05, dropEarly: null, text: 'x' },
+        { kind: 'denial', value: 0.1, dropEarly: [0, 0.04, 0.08], text: 'y' },
+        { kind: 'lock', value: 0.2, dropEarly: null, text: 'z' },
       ],
     } as CardValue;
     expect(interactionTags(row)).toEqual(['lock −20 pts', 'land denial −10 pts', 'attack tax −5 pts']);
     expect(interactionTags({} as CardValue)).toEqual([]);
+    expect(earlyCutTag({ cutEarly: [0.02, 0.12, 0.09] } as CardValue, [2, 3, 4])).toBe('their T3 plan −12 pts');
+    expect(earlyCutTag({ cutEarly: [0, 0.001, 0.002] } as CardValue, [2, 3, 4])).toBeNull();
+    expect(earlyCutTag({} as CardValue, [2, 3, 4])).toBeNull();
     expect(exchangeText({ cards: 1, mana: 2, against: 'L' })).toBe('+1 card, +2 mana');
     expect(exchangeText({ cards: -0.64, mana: -2.4, against: 'L' })).toBe('−0.6 cards, −2.4 mana');
     expect(exchangeText(null)).toBe('');
