@@ -21,9 +21,15 @@ export type Verdict = {
   interaction: Reach; vulnerability: Reach;
 };
 export type CardTone = 'good' | 'neutral' | 'bad';
+/** One way a card removes the opponent's win chance; `value` is already in the card's `cutValue`. */
+export type InteractionKind = 'removal' | 'denial' | 'tax' | 'counter';
+export type Interaction = { kind: InteractionKind; value: number; drop4: number | null; drop6: number | null; text: string };
+/** The card's average exchange in this matchup: cards and mana up (+) or down (−) vs the pieces it removes. */
+export type Exchange = { cards: number; mana: number; against: string };
 export type CardValue = {
   card: string; copies: number; drop4: number; drop6: number; cutValue: number;
   lines: string[]; cuts: string[]; cutBy: string[]; tone: CardTone; reason: string;
+  interactions?: Interaction[]; exchange?: Exchange | null;
 };
 export type Slot = { cards: string[]; drop4: number; drop6: number; lines: string[] };
 export type Cut = {
@@ -66,6 +72,29 @@ export function dropText(p: number): string {
   if (p < 0.005) return '—';
   const points = Math.round(p * 100);
   return `−${points} pt${points === 1 ? '' : 's'}`;
+}
+
+export const INTERACTION_LABEL: Record<InteractionKind, string> = {
+  removal: 'removal', denial: 'land denial', tax: 'attack tax', counter: 'counter',
+};
+
+/** The parts of a card's cut value worth naming: "land denial −10 pts", largest first. */
+export function interactionTags(row: CardValue): string[] {
+  return (row.interactions ?? [])
+    .filter(i => i.value >= 0.005)
+    .sort((a, b) => b.value - a.value)
+    .map(i => `${INTERACTION_LABEL[i.kind]} ${dropText(i.value)}`);
+}
+
+/** "+1 card, −2 mana": a signed exchange, one decimal at most. */
+export function exchangeText(exchange: Exchange | null | undefined): string {
+  if (!exchange) return '';
+  const signed = (v: number, unit: string) => {
+    const r = Math.round(v * 10) / 10;
+    const sign = r > 0 ? '+' : r < 0 ? '−' : '±';
+    return `${sign}${Math.abs(r)} ${unit}${unit === 'card' && Math.abs(r) !== 1 ? 's' : ''}`;
+  };
+  return `${signed(exchange.cards, 'card')}, ${signed(exchange.mana, 'mana')}`;
 }
 
 export function turnText(turn: number | null | undefined, horizon = 6): string {

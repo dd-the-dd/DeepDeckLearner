@@ -21,6 +21,23 @@ from math import comb
 from typing import Any
 
 from .cuts import Answer, EventSources, Target, answers_of, draw_sources, feasible, targets_of
+from .interaction import (
+    Exchange,
+    Replay,
+    at_least,
+    availability,
+    counter_value,
+    counters_of,
+    denial_value,
+    denials_of,
+    exchange,
+    first_ready,
+    invested,
+    mine_seen,
+    tax_value,
+    taxes_of,
+    use_of,
+)
 from .line_odds import DeckView, LineModel, seen_cards
 from .line_sim import ConditionLine
 from .lines import FoundLine, LineSearch, line_dict
@@ -290,9 +307,92 @@ def _pts(p: float) -> str:
     return "−<1 pt" if points < 1 else f"−{points} pt{'s' if points != 1 else ''}"
 
 
+@dataclass
+class Answering:
+    """How one of my cards answers the opponent: when it is usable, what it costs, its interaction values."""
+
+    use: Any
+    """`interaction.Use`, or None when the card has no interacting rule."""
+    ready: list[float]
+    """P(I can use it during their turn T)."""
+    results: list[Any]
+    """`interaction.Result` of its land denial, attack tax and counter."""
+
+
+def answering(me: Side, them: Side) -> dict[str, Answering]:
+    """My answers: their timing (`interaction.availability`) and their denial, tax and counter values."""
+    out: dict[str, Answering] = {}
+    replay: Replay | None = None
+    size = me.search.deck.size
+    horizon = them.search.horizon
+    for name, copies in sorted(me.search.deck.copies.items()):
+        card = me.cards.get(name)
+        profile = (me.search.cards.get(name) or {}).get("profile") or {}
+        if card is None:
+            continue
+        use = use_of(card, profile)
+        if use is None:
+            continue
+        ready = availability(me, use, horizon)
+        results = []
+        denials, taxes, counters = denials_of(card), taxes_of(card), counters_of(card)
+        if them.lines and (denials or taxes or counters):
+            replay = replay or Replay(them)
+            if denials:
+                results.append(denial_value(replay, denials[0], copies, size, ready))
+            if taxes:
+                results.append(tax_value(replay, taxes[0], copies, size))
+            if counters:
+                results.append(counter_value(replay, counters[0], int(profile.get("counterTax") or 0), ready))
+        out[name] = Answering(use, ready, results)
+    return out
+
+
+def timed_removed(victim: Side, cuts: Sequence[Cut], ready: Sequence[float] | None) -> float:
+    """Points of the victim's P(any line by the horizon) the cuts remove (`removed_share`), counting a
+    sample only when the answer is usable by the turn their first line comes (`ready`: P(usable during
+    their turn T); None: always in time), times how reliable the cuts are."""
+    if not cuts or not victim.lines:
+        return 0.0
+    weights: dict[int, float] = {}
+    for cut in cuts:
+        weights[cut.line] = max(weights.get(cut.line, 0.0), cut.weight)
+    mass = {i: victim.plans[i]["curve"][-1] for i in weights}
+    total = sum(mass.values())
+    reliable = sum(weights[i] * mass[i] for i in weights) / total if total else 0.0
+    every = set(range(len(victim.lines)))
+    before, after = victim.odds._union(every), victim.odds._union(every - set(weights))
+    removed = 0.0
+    for u0, u1 in zip(before, after, strict=True):
+        if u0 is None or u1 is not None:
+            continue  # no line by the horizon, or another line still comes by then
+        w = 1.0 if ready is None else ready[min(u0, len(ready)) - 1]
+        removed += w * reliable
+    return round(removed / len(before), 4) if before else 0.0
+
+
+def superseded(cut: Cut, answers: Mapping[str, Answering]) -> bool:
+    """A cut valued by the interaction model instead: a counter, or a land destroyed by a land-denial card."""
+    answer = answers.get(cut.card)
+    kinds = {r.kind for r in answer.results} if answer else set()
+    return (cut.answer.effect == "counter" and "counter" in kinds) or ("Land" in cut.target.types and "denial" in kinds)
+
+
+def average_exchange(trades: Sequence[tuple[Exchange, float]]) -> Exchange | None:
+    """The exchanges of a card's cuts, averaged by the odds of the lines they cut; named after the likeliest."""
+    total = sum(w for _, w in trades)
+    if not trades or total <= 0:
+        return None
+    best = max(trades, key=lambda t: t[1])[0]
+    return Exchange(sum(e.cards * w for e, w in trades) / total, sum(e.mana * w for e, w in trades) / total, best.against)
+
+
 def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequence[Cut],
                 misses: Mapping[str, Sequence[str]], sources: EventSources,
-                anti: Mapping[str, Sequence[str]], cast_turns: Mapping[str, int | None]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                anti: Mapping[str, Sequence[str]], cast_turns: Mapping[str, int | None],
+                answers: Mapping[str, Answering] | None = None,
+                ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    answers = answers or {}
     base = me.odds.base
     slot_rows: list[dict[str, Any]] = []
     slot_drop: dict[str, tuple[tuple[str, ...], float, float]] = {}
@@ -305,22 +405,49 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
             if card not in slot_drop or drop6 > slot_drop[card][2]:
                 slot_drop[card] = (cards, drop4, drop6)
     rows: list[dict[str, Any]] = []
-    on_the_play = me.search.on_the_play
-    size = me.search.deck.size
     for name, copies in me.search.deck.copies.items():
         curve = me.odds.without_cards({name})
         drop4 = round(base[min(3, len(base) - 1)] - curve[min(3, len(curve) - 1)], 4)
         drop6 = round(base[-1] - curve[-1], 4)
         in_lines = [p for p in me.plans if name in p["cards"]]
-        mine = [c for c in my_cuts if c.card == name]
-        cut_points, _ = removed_share(them, mine)
-        if mine:
-            turn = min((them.plans[c.line]["typicalTurn"] or them.search.horizon) for c in mine)
-            cast = cast_turns.get(name)
-            available = at_least_one(copies, size, seen_cards(turn, on_the_play))
-            if cast is not None and cast > turn:
-                available *= 0.5
-            cut_points = round(cut_points * available, 4)
+        answer = answers.get(name)
+        mine = [c for c in my_cuts if c.card == name and not superseded(c, answers)]
+        ready = answer.ready if answer else None
+        cut_points = timed_removed(them, mine, ready)
+        in_time = cut_points
+        late_note = None
+        if mine and answer is not None:
+            # Held but not yet castable: the timing note is about mana and routes, not about drawing it.
+            held = [at_least(copies, me.search.deck.size, mine_seen(t)) for t in range(1, them.search.horizon + 1)]
+            anytime = timed_removed(them, mine, held)
+            land = bool(((me.search.cards.get(name) or {}).get("profile") or {}).get("isLand"))
+            if anytime >= TINY and cut_points < anytime / 2:
+                turns = sorted({them.plans[c.line]["typicalTurn"] or them.search.horizon for c in mine})
+                span = f"T{turns[0]}" + (f"–T{turns[-1]}" if turns[-1] != turns[0] else "")
+                ready_turn = first_ready(answer.ready)
+                when = f"ready by T{ready_turn}" if ready_turn else f"rarely ready by T{them.search.horizon}"
+                verb = "/".join(sorted({VERB[c.answer.effect] for c in mine}))
+                late_note = (f"{'mostly a land: ' if land else ''}{verb} at {answer.use.mana_total} mana ({when})"
+                             f" comes after their {span} lines: {_pts(cut_points)} instead of {_pts(anytime)} if castable on time")
+        trades: list[tuple[Exchange, float]] = []
+        results = answer.results if answer else []
+        if answer is not None:
+            trades = [(exchange(answer.use, them, c.line, c.target.card, c.answer.effect),
+                       them.plans[c.line]["curve"][-1] * c.weight) for c in mine]
+            for result in results:
+                for line, pieces in result.pieces.items():
+                    piece = min(pieces, key=lambda p: invested(them, line, p, "counter")[1])  # noqa: B023
+                    trades.append((exchange(answer.use, them, line, piece, "counter"), them.plans[line]["curve"][-1]))
+        trade = average_exchange(trades)
+        factor = trade.factor() if trade else 1.0
+        values = [r.as_dict() for r in results]
+        for value in values:
+            if value["kind"] == "counter":
+                value["value"] = round(value["value"] * factor, 4)
+        cut_points = round(cut_points * factor, 4)
+        interactions = ([{"kind": "removal", "value": cut_points, "drop4": None, "drop6": None, "text": ""}] if mine else []) \
+            + values
+        cut_points = round(cut_points + sum(v["value"] for v in values), 4)
         exposed = sorted({c.card for c in their_cuts if c.target.card == name})
         reasons: list[str] = []
         good = max(drop4, drop6) >= GOOD or cut_points >= GOOD
@@ -332,11 +459,16 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
             targets = names[:3] + ([f"{len(names) - 3} more"] if len(names) > 3 else [])
             verbs = sorted({VERB[c.answer.effect] for c in mine})
             piece_copies = sum({c.target.card: them.search.deck.copies.get(c.target.card, 0) for c in mine}.values())
-            only = " only" if cut_points < GOOD else ""
+            only = " only" if in_time < GOOD else ""
             reasons.append(f"{'/'.join(verbs)} {', '.join(targets)} ({piece_copies} cop{'y' if piece_copies == 1 else 'ies'})"
-                           f"{only}: {_pts(cut_points)} of their win chance by T{them.search.horizon}")
+                           f"{only}: {_pts(in_time)} of their win chance by T{them.search.horizon}, in time")
             if any(c.weight < 1 for c in mine):
                 reasons.append(sources.text())
+        if late_note:
+            reasons.append(late_note)
+        reasons += [v["text"] for v in values if v["text"]]
+        if trade:
+            reasons.append(trade.text())
         if in_lines and drop6 < TINY and name in slot_drop:
             cards, _, slot6 = slot_drop[name]
             others = [c for c in cards if c != name]
@@ -349,8 +481,12 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
         reasons += [f"⚠ {text}" for text in anti.get(name, [])]
         if exposed:
             reasons.append("⚠ cut by " + ", ".join(exposed))
+        good = good or cut_points >= GOOD
+        land_answer = answer is not None and bool(((me.search.cards.get(name) or {}).get("profile") or {}).get("isLand"))
         if good:
             tone = "good"
+        elif land_answer and not anti.get(name):
+            tone = "neutral"  # a land first: a mana source with an option, not a bad removal
         elif (not in_lines or drop6 < TINY) and max(drop4, drop6) < GOOD / 2 and cut_points < GOOD / 2:
             tone = "bad"
             if not reasons or all(r.startswith("⚠") or r in misses.get(name, []) or r == sources.text() for r in reasons):
@@ -361,7 +497,10 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
             tone = "neutral"
         rows.append({"card": name, "copies": copies, "drop4": drop4, "drop6": drop6, "cutValue": cut_points,
                      "lines": [p["id"] for p in in_lines], "cuts": sorted({them.plans[c.line]["id"] for c in mine}),
-                     "cutBy": exposed, "tone": tone, "reason": "; ".join(reasons)})
+                     "cutBy": exposed, "tone": tone, "reason": "; ".join(reasons),
+                     "interactions": interactions,
+                     "exchange": trade and {"cards": round(trade.cards, 2), "mana": round(trade.mana, 2),
+                                            "against": trade.against}})
     rows.sort(key=lambda r: (-(max(r["drop4"], r["drop6"]) + r["cutValue"]), r["card"]))
     slot_rows.sort(key=lambda r: -r["drop6"])
     return rows, slot_rows
@@ -414,7 +553,7 @@ def matchup_report(sides: Mapping[str, Side], analysis: Mapping[str, Any]) -> di
     for actor, victim in ((me, them), (them, me)):
         cards[actor.key], slot_rows[actor.key] = card_values(
             actor, victim, cuts[actor.key], cuts[victim.key], misses[actor.key], sources[actor.key],
-            anti[actor.key], turns[actor.key])
+            anti[actor.key], turns[actor.key], answering(actor, victim))
     return {
         "onThePlay": me.search.on_the_play,
         "horizon": me.search.horizon,

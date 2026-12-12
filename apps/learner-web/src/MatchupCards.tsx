@@ -1,5 +1,5 @@
 import CardName from './MatchupCardName';
-import { dropText, SIDES, type CardValue, type MatchupReport, type Side, type Slot } from './matchup-report';
+import { dropText, exchangeText, interactionTags, SIDES, type CardValue, type MatchupReport, type Side, type Slot } from './matchup-report';
 
 function DropBar({ value }: { value: number }) {
   return (
@@ -19,7 +19,7 @@ function CardTable({ rows, horizon }: { rows: CardValue[]; horizon: number }) {
           <th>Card</th>
           <th title="Drop of P(some line by turn 4) if these copies were blanks">Lines T4</th>
           <th title={`Drop of P(some line by turn ${horizon}) if these copies were blanks`}>Lines T{horizon}</th>
-          <th title={`Points of the opponent's win chance by turn ${horizon} this card removes, weighted by the odds of having it in time`}>Cuts</th>
+          <th title={`Points of the opponent's win chance by turn ${horizon} this card removes, weighted by the odds of having it in time: removal, land denial, attack tax and counters`}>Cuts</th>
           <th>Why</th>
         </tr>
       </thead>
@@ -29,7 +29,11 @@ function CardTable({ rows, horizon }: { rows: CardValue[]; horizon: number }) {
             <td><span className="cards-copies">{row.copies}×</span> <CardName name={row.card} /></td>
             <td><DropBar value={row.drop4} /></td>
             <td><DropBar value={row.drop6} /></td>
-            <td><DropBar value={row.cutValue} /></td>
+            <td>
+              <DropBar value={row.cutValue} />
+              {interactionTags(row).map(tag => <span key={tag} className="cards-tag">{tag}</span>)}
+              {row.exchange && <span className="cards-tag" title={`Average exchange vs ${row.exchange.against}`}>{exchangeText(row.exchange)}</span>}
+            </td>
             <td className="cards-reason">{row.reason || '—'}</td>
           </tr>
         ))}
