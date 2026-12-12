@@ -333,3 +333,234 @@ The weight is the mean delay, in turns, of the opponent's key threats.
 - Animate Dead's IR has no reanimation, so it is not a route.
 - Random mill (Stitcher's Supplier, surveil) does not count as binning.
 - The clock is deterministic and optimistic: one threat a turn, with no blockers or removal.
+
+## Line analysis
+
+`lines.py`, `line_odds.py`, `line_sim.py` and `hands.py` answer "which lines does this deck
+have in the first turns, how likely is each, and which opening hands should it keep?".
+
+**A line** is a goal plus the steps that reach it, read from the graph:
+
+- **The goal.** A threat that advances the clock (power or damage at least 30% of the deck's best
+  threat). Its impact is between 0.5 and 1, scaled by that clock.
+- **The steps.**
+  - the threat's cast routes: hard cast, alternative cost (no pitch), delve, land drop;
+  - reanimation, followed by a way to bin the creature: a search (Entomb) or an outlet, with the
+    creature in hand;
+  - "put from hand" (Show and Tell);
+  - casting permissions (Aluren);
+  - for a condition (Field of the Dead's seven land names), the analysis chains that feed it.
+- **Piece groups.** Each step is a piece group: any one of its alternatives, each with its own
+  mana. Enablers that reach the same threats share a group, so "a reanimation spell" is Reanimate
+  or Goryo's Vengeance.
+- **Setup steps.** Binning, or an enabler permanent cast earlier, are paid on the turn before the
+  deploy turn, or on the same turn.
+
+**Exact odds** (`line_odds.py`). P(line possible by turn T) is a sum over the capped count vectors
+of the cards seen by T: 7 + T - 1 on the play, 7 + T on the draw.
+
+- **Weights.** The weights are the multivariate hypergeometric. A dynamic programme over the
+  classes computes them. The classes are:
+  - one per piece card (interchangeable alternatives share one);
+  - one per kind of land, by the colours it gives the line and whether it enters tapped;
+  - one per kind of one-shot mana;
+  - rituals;
+  - "other".
+- **Mana.** With L lands seen by T, min(T, L) are in play: one drop a turn, and at most one new card
+  a turn. So the mana on turn T is the best set of those lands plus the fast mana seen. The OR over
+  mana plans needs no special case: Ancient Tomb on turn 1, or two lands on turn 2 with one more
+  card seen, both fall out of the same sum.
+- **Setup turn.** A line with a setup turn also needs the cards seen by T - 1. The last card seen is
+  uniform among the n seen (exchangeability), so P(first n - 1 = a, n-th = j) =
+  P(n seen = a + e_j) * (a_j + 1) / n. Each designated class is one more pass of the programme.
+- **Cross-check.** `monte_carlo_curve` samples the same predicate.
+
+**Monte Carlo, flagged as such** (`method: "monteCarlo"`):
+
+- **Land-name condition.** A distinct-land-names condition depends on which lands are seen, not on
+  how many, so `line_sim.py` plays it out turn by turn. It uses one land a turn and the supports'
+  effects from the graph: an accelerator (Manabond), a reveal-until (Treasure Hunt) or a draw. An
+  effect it does not know is noted, and only the card's presence counts.
+- **Union over lines with such a condition.** The union over lines in a hand, when one of them has
+  such a condition.
+- **Baselines.** The baselines: a random seven, and a London mulligan to six that bottoms a card no
+  line uses.
+
+**The search** (`LineSearch`) is a best-first (A*) search:
+
+- **Nodes.** A node is a partial line: its goal, the groups chosen so far, and the open
+  requirements ("bin the creature", "meet the condition"). Each open requirement branches on the
+  graph's options.
+- **Priority.** The priority is impact × mean P(by turn 1..H) of the committed groups. This is an
+  upper bound, because adding a piece or mana can only lower the odds. Turns before the earliest
+  turn the line's mana allows (best lands plus all the fast mana) count as zero.
+- **Pruning.**
+  - A node below the threshold by the horizon (default 2% by turn 4) is pruned. Its reason says
+    whether the pieces ("4 pièce(s), dont 4 à un seul exemplaire : 0,0 %"), the mana or the
+    condition kill it.
+  - Lines with the same pieces and mana are merged.
+  - The search stops after 12 lines, 400 nodes or 20 seconds.
+
+**Hands** (`hands.py`):
+
+- **Evaluate a hand.** `HandEvaluator.evaluate(hand)` gives P(some line by T | these seven cards).
+  It enumerates every multiset of the few remaining draws over "union classes": cards no line tells
+  apart are merged.
+- **Keep profiles.** A keep profile is the smallest set of pieces plus k lands that gives a line its
+  earliest turn at 50%.
+- **Mulligan profiles.** These are typical hands with no line, compared with the mulligan-to-six
+  baseline.
+
+**Endpoints.** The Learner serves the analysis at two endpoints:
+
+- `POST /api/v1/analysis/lines` takes `deck`, plus optional `format`, `horizon`, `threshold` and
+  `onThePlay`.
+- `POST /api/v1/analysis/hand` takes `deck` and `hand` (seven names).
+
+The search is cached per deck and parameters. The matchup page shows the lines of both decks in
+"Lignes de jeu".
+
+**Approximate:**
+- no opponent and no mulligan inside the line curves;
+- delve counts one graveyard card per turn;
+- tapped lands: only an all-tapped set of lands loses one land's mana;
+- fast mana is split greedily between the setup and the deploy turn;
+- Reanimate's life loss is ignored;
+- an Entomb route assumes a copy of the creature is still in the library;
+- combos the IR does not map (Dark Depths with Thespian's Stage) are absent.
+
+### Later phases: design hooks
+
+- **Lethal interaction and commitment.**
+  - Every step already carries `committed`: the cards and mana spent up to it.
+  - The weight of an opponent's answer at a step will be P(opponent has it by then) × the committed
+    value. For example, Echoes of Eternity countered after Lion's Eye Diamond emptied the hand.
+  - The opponent's odds come from the matchup graph's interactions and their own exact odds:
+    the same `LineModel` with the answer as a piece.
+  - Ordering the steps to test the opponent first means comparing the committed value at each
+    vulnerable step across the orderings the setup/deploy phases allow.
+- **Information leaked.**
+  - Every step carries `reveals` (empty for now).
+  - It will list what the step shows: a fetched basic type, a searched card (Entomb), a revealed
+    hand (Manabond's `revealCards`), a cast spell.
+  - The graph already has these as `revealCards`, `recordLibrarySearch` and `chooseCards` from a
+    library. A line's leak is the union of its steps' reveals, with the turn.
+- **Protection.**
+  - A protection piece (Force of Will, Veil of Summer, Duress) is one more optional group on a line.
+  - P(line survives) = Σ over the opponent's interaction count × P(our protection covers it).
+  - Both sides' counts come from the exact hypergeometric over the two decklists. The matchup
+    graph's interactions say which answer hits which step.
+
+## Engine primitives across our decks (iteration 2)
+
+Measured read-only over the 30 distinct main decks stored in the Learner (2002 card copies), each card compiled by
+the Engine (`canonical-rule-ir/v1`). "Copies" weights a primitive by how many cards use it in the main decks;
+"decks" counts the decks it appears in. A primitive is any `kind` inside rules, effects, costs, modifiers or events.
+
+| Primitive | Copies | Decks | Cards |
+|---|---:|---:|---:|
+| `cost:tap` | 561 | 28 | 129 |
+| `rule:triggeredAbility` | 546 | 29 | 199 |
+| `effect:moveCards` | 515 | 29 | 148 |
+| `rule:spellAbility` | 468 | 27 | 148 |
+| `effect:addMana` | 439 | 28 | 107 |
+| `effect:chooseCards` | 423 | 28 | 107 |
+| `rule:keywordAbility` | 408 | 29 | 150 |
+| `rule:manaAbility` | 373 | 28 | 84 |
+| `rule:activatedAbility` | 355 | 28 | 104 |
+| `rule:staticAbility` | 293 | 26 | 122 |
+| `cost:sacrificePermanent` | 269 | 28 | 52 |
+| `event:enterBattlefield` | 249 | 28 | 85 |
+| `cost:payMana` | 237 | 25 | 103 |
+| `effect:shuffleZone` | 231 | 25 | 63 |
+| `effect:dealDamage` | 174 | 23 | 46 |
+| `effect:drawCards` | 161 | 24 | 62 |
+| `effect:lookAtTopCards` | 137 | 26 | 27 |
+| `keyword:alternativeCost` | 100 | 19 | 13 |
+
+Unmapped primitives before this iteration (copies / decks): `castAnyNumber` 59/12, `suppressTriggerCreation` 43/6,
+`grantAbility` 39/13, `reduceOwnGenericCastingCost` 37/11, `installDelayedStepTrigger` 31/10,
+`installDelayedZoneChangeTrigger` 25/4, `removeCounters` 22/6, `untapPermanent` 21/10, `copyStackItem` 20/7,
+`addPlayerCounters` 19/3, `becomeCreature` 17/2, `additionalLandPlay` 10/5. All are now mapped. What is left:
+`moveCards:boundObjects` 9/2 (Flickerwisp, Shallow Grave), `modifySubtypeSet` 9/3, `exileFromTopUntil` 8/2,
+`takeInitiative`, `grantPermission` (Ragavan), `chooseOneEffect`, `ceaseToExist`, `ventureDungeon`, `goadPermanents`,
+`cost:payLoyalty`.
+
+### Coverage per deck (copies whose card maps with no unmapped primitive)
+
+| Deck | Before | After |
+|---|---|---|
+| Final land decks | 38/61 (62 %) | 61/61 (100 %) |
+| Mono-Green Lands | 28/60 (47 %) | 60/60 (100 %) |
+| Mono red bullies | 26/60 (43 %) | 60/60 (100 %) |
+| Mono red Blazing scamp | 25/61 (41 %) | 55/61 (90 %) |
+| Dune Bullies | 37/60 (62 %) | 60/60 (100 %) |
+| Power creep | 40/72 (56 %) | 72/72 (100 %) |
+| Izzet | 32/60 (53 %) | 45/60 (75 %) |
+| Toph (commander) | 61/100 (61 %) | 87/100 (87 %) |
+| Reanimator | 56/61 (92 %) | 61/61 (100 %) |
+| All 30 decks | 1431/2002 (71 %) | 1833/2002 (92 %) |
+
+### New mappings (generic, by primitive)
+
+- `additionalLandPlay` (Exploration, per turn) and `grantAdditionalLandPlays` (Summer Bloom, once) → resource
+  `landDrops`, edge attributes `perTurn`, `landDrop`.
+- `bind libraryTopCards` + `chooseCards` (Mulch, Winding Way, Malevolent Rumble) → quantity
+  `{"kind": "revealTake", "count", "take", "atMost"}`; the rest moves as `revealRest`.
+- `playLandsFromGraveyard`, graveyard→hand/library moves (Life from the Loam, Mystic Sanctuary) → `recurs` edges
+  (with `position`).
+- `cantBeCountered` (static, one-shot or mana spend restriction: Boseiju, Mistrise Village), `grantWard`,
+  `preventDamage` → `protects` edges.
+- `becomeCopyOfPermanent` / `copyEnteringPermanent` (Thespian's Stage / Vesuva) → `copies` with `entering`.
+  Dark Depths: `countCounters(self) == 0` is a `counterGate` condition, so Depths is never online by itself; the
+  `copy` line family plays a copier that does not enter (Stage) on it.
+- `suppressTriggerCreation` caused by `enterBattlefield` (Torpor Orb, Karn) → `perm:{side}:stopsEnterTriggers`
+  with `enables … stops="enterTriggers"`.
+- `dealDamage` / `drawCards` amounts read from a power: `powerOf` = `triggering` (Stalking Vengeance), `self`
+  (Heartfire Hero, Cacophony Scamp), `ownCreature` (Self-Destruct), `sacrificed` (a sacrifice paid as an additional
+  cost that binds `bindPowerAs`: Life's Legacy, Momentous Fall, Fling-likes).
+- Alternative cost "exile a card from hand, X = its mana value" (Blazing Shoal) → `alternativeCosts[].pitchX`.
+
+### Power that does not stay (Phyrexian Dreadnought)
+
+A triggered ability on entering (or upkeep) that sacrifices its own card unless a cost is paid is a **rider**
+(`loseSelf`): the card's power is kept as `riderPower` and its clock power is 0. A lone Dreadnought is never a
+threat, and the cast layer never plans it. Lines convert the 12 power instead:
+
+- `stopper`: Torpor Orb / Karn stop the trigger → a 12/12 (Mono red bullies: 14.6 % T2, 44.7 % T6 on the play);
+- `deathTrigger`: Stalking Vengeance converts the death into 12 damage;
+- `fling`: Self-Destruct sacrifices it in response, damage = power;
+- `powerToCards`: Life's Legacy / Momentous Fall sacrifice it in response, draw 12. Weighted as card advantage
+  (half the weight of a clock), never as a win. Dune Bullies: 4.9 % T2, 8.5 % T3, 21.7 % T6 on the play.
+- `pumpToDamage`: a creature dealing its own power when it dies (Scamp, Hero) + Blazing Shoal pitching a red card.
+  **Shoal cannot pitch Dreadnought**: it is colourless and Shoal exiles a red card. In Mono red bullies the real
+  fodder is Blood for the Blood God! (MV 11, red) and Volcanic Salvo (MV 12). 10.5 % T2, 31.2 % T6 on the play.
+  The death itself (sacrifice, block) is assumed, as noted on the line.
+
+Why Scamp and Heartfire Hero appeared in a "Power creep" plan: they were the opponent row (Mono red Blazing scamp)
+of that matchup; the cast layer lists both sides.
+
+### Exact laws and explosive starts
+
+`distributions.py` gives exact laws: draw N (hypergeometric), reveal until a stop card (negative hypergeometric,
+P(X ≥ k) = C(M, k) / C(M + K, k)), reveal N and take the matching ones (with a cap). Treasure Hunt with 40 lands and
+20 nonlands: P(≥ 2, 3, 4, 5, 6 lands) = 44.1 / 28.9 / 18.7 / 12.0 / 7.7 %. The report shows, per draw or dig card,
+the exact law of lands it brings (`digs`).
+
+The whole land engine (extra land drops, Manabond dumping the hand, digs, Stage on Depths, Field of the Dead names)
+is a joint state over hand, library and battlefield. The exact Markov chain lost 43 % of its mass by turn 4 at
+ε = 1e-5 and took minutes at 1e-7, so `land_play.py` plays it out by **Monte Carlo** (3000 games, fixed seed,
+labelled `monteCarlo`): lands and distinct names per turn, P(≥ 6 lands by T3), P(Field active by T4),
+P(Marit Lage by T2 / T3). Final land decks on the play: 30.0 %, 16.8 %, 0.17 %, 1.8 %; on the draw: 37.3 %,
+22.2 %, 0.33 %, 2.3 %. The line search also runs both on the play and on the draw (horizon 6 by default).
+
+Still approximate: the explosive play-out (Monte Carlo, greedy policy); line odds ignore extra cards seen by digs
+and draws (they count only the natural draws); Field of the Dead's names condition (Monte Carlo); the death of the
+`pumpToDamage` creature is assumed.
+
+### Engine parser gaps found
+
+- The Tabernacle at Pendrell Vale: the upkeep tax is granted to *creatures* instead of lands.
+- 16 cards fail to compile (all modal double-faced or split cards: Brazen Borrower, Tamiyo, Expansion // Explosion,
+  Give // Take, Sea Gate Restoration…), and 95 compile to no rules.
+- Slumbering Trudge with X = 0 is a castable 6/6 on turn 1: stun counters do not appear in the IR as a gate.

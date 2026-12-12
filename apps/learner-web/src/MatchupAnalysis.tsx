@@ -5,6 +5,7 @@ import {
   type AnalysisItem, type MatchupAnalysis as Analysis, type Side,
 } from './matchup-analysis';
 import MatchupCastLayer from './MatchupCastLayer';
+import MatchupLines from './MatchupLines';
 import './matchup-analysis.css';
 
 type Props = {
@@ -144,6 +145,7 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
             <Items title="Interactions" items={result.analysis.interactions} total={result.analysis.interactionCount} empty="Aucune interaction trouvée." />
           </div>
           {result.analysis.castLayer && <MatchupCastLayer layer={result.analysis.castLayer} />}
+          <MatchupLines decks={result.decks} format={decks.find(d => d.id === deckA)?.format ?? 'legacy'} />
           <GraphView result={result} />
           <section className="matchup-list">
             <h3>Non lu <small>{result.graph.unmapped.length}</small></h3>

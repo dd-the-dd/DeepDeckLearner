@@ -1,6 +1,7 @@
 import { assistantEvent, type AssistantReply } from './assistant-stream';
 import { LiveSocket, livePoll } from './live-socket';
 import type { MatchupAnalysis } from './matchup-analysis';
+import type { HandReport, LineReport } from './matchup-lines';
 
 export type CapabilityStatus = {
   controller: { ready: boolean; version: string };
@@ -1498,5 +1499,23 @@ export async function analyzeMatchup(deckA: string, deckB: string, format = 'leg
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ deckA, deckB, format }),
+  }));
+}
+
+/** The deck's winning lines in the first turns, with their exact odds and hand profiles. */
+export async function analyzeLines(deck: string, format = 'legacy'): Promise<LineReport> {
+  return json(await authorizedFetch('/api/v1/analysis/lines', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deck, format }),
+  }));
+}
+
+/** P(at least one line by turn T | this opening hand), with a keep or mulligan verdict. */
+export async function analyzeHand(deck: string, hand: string[], format = 'legacy', onThePlay = true): Promise<HandReport> {
+  return json(await authorizedFetch('/api/v1/analysis/hand', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deck, hand, format, onThePlay }),
   }));
 }

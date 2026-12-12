@@ -67,6 +67,18 @@ def _add(a: Mapping[str, Any], b: Mapping[str, Any] | None) -> dict[str, Any]:
     return {"generic": a["generic"] + b["generic"], "pips": pips, "total": a["total"] + b["total"]}
 
 
+def fetch_colors(cards: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """Fetch land name -> the colours of the deck's lands it can find ("" for none)."""
+    land_types = {
+        t: "".join(sorted({LAND_COLORS[x] for x in subtypes(str(c.get("typeLine") or "")) if x in LAND_COLORS}))
+        for c in cards for t in subtypes(str(c.get("typeLine") or "")) if c["profile"]["isLand"]
+    }
+    return {
+        c["name"]: "".join(sorted({ch for t in c["profile"]["mana"]["fetch"] for ch in land_types.get(t, "")}))
+        for c in cards if c["profile"]["isLand"] and c["profile"]["mana"].get("fetch")
+    }
+
+
 class Simulator:
     def __init__(
         self,
@@ -86,14 +98,7 @@ class Simulator:
         self.deny_land = deny_land
         self.accelerators = list(land_accelerators)
         self.assume_accelerators = assume_accelerators
-        land_types = {
-            t: "".join(sorted({LAND_COLORS[x] for x in subtypes(str(c.get("typeLine") or "")) if x in LAND_COLORS}))
-            for c in cards for t in subtypes(str(c.get("typeLine") or "")) if c["profile"]["isLand"]
-        }
-        self.fetch_colors = {
-            c["name"]: "".join(sorted({ch for t in c["profile"]["mana"]["fetch"] for ch in land_types.get(t, "")}))
-            for c in cards if c["profile"]["isLand"] and c["profile"]["mana"].get("fetch")
-        }
+        self.fetch_colors = fetch_colors(cards)
         self.spell_mana = {
             c["name"]: c["profile"]["mana"] for c in cards
             if not c["profile"]["isLand"] and c["profile"].get("mana")

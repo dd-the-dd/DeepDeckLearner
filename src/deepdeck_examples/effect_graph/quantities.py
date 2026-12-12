@@ -32,6 +32,18 @@ def evaluate_quantity(
         return float(quantity.get("value", 0))
     if kind == "revealUntil":
         return reveal_until(quantity, library)
+    if kind == "revealTake":
+        # Top N looked at, the matching ones taken: N x the matching share (at most `atMost`).
+        if not library:
+            return 0.0
+        count = evaluate_quantity(quantity.get("count"), library, resources=resources)
+        if count is None:
+            return None
+        from .cast_profile import matches
+
+        share = sum(matches(c, quantity.get("take")) for c in library) / len(library)
+        cap = evaluate_quantity(quantity.get("atMost"), library, resources=resources)
+        return min(count * share, cap) if cap is not None else count * share
     if kind == "all":
         if resources is None:
             return None

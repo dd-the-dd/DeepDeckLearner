@@ -123,6 +123,8 @@ def cast_profile(definition: Mapping[str, Any]) -> dict[str, Any]:
                     alt["life"] += int((c.get("amount") or {}).get("value", 0))
                 elif c.get("kind") == "exileCard" and (c.get("zone") or {}).get("kind") == "hand":
                     alt["exileFromHand"] = c.get("where") or {"kind": "any"}
+                    if c.get("declaresX"):
+                        alt["pitchX"] = str(c["declaresX"])  # X is the exiled card's mana value (Blazing Shoal)
                 elif c.get("kind") == "returnPermanentToOwnersHand":
                     alt["returnLand"] = c.get("where") or {"kind": "any"}
                 elif c.get("kind") == "payMana":
@@ -182,6 +184,11 @@ def matches(card: Mapping[str, Any], where: Mapping[str, Any] | None) -> bool:
     if not where:
         return True
     kind = where.get("kind")
+    if kind == "any":
+        return True
+    if kind == "isPermanentCard":
+        type_line = str(card.get("typeLine", ""))
+        return "Instant" not in type_line and "Sorcery" not in type_line
     if kind == "colorContains":
         return COLOR_NAMES.get(str(where.get("value")), "") in card_colors(card)
     if kind == "and":
