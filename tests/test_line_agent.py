@@ -27,7 +27,10 @@ from deepdeck_examples.line_agent import (
     SideAnalysis,
     cut_feasible,
     deck_counts,
+    deck_families,
+    keep_margin,
     line_card_weights,
+    line_odds,
     mulligan_baseline,
 )
 from deepdeck_examples.strategic_graph import ActionScore, WeightedDecisionGraph
@@ -130,6 +133,21 @@ def test_a_card_outside_a_list_rules_it_out_softly() -> None:
     assert sum(posterior.probabilities().values()) == pytest.approx(1.0)
 
 
+def test_saved_copies_are_one_family_sharing_its_prior() -> None:
+    copy = dict(OPPONENT)
+    near = {**OPPONENT, "Forest": 47, "Grizzly Bears": 5}
+    pool = {"depths": OPPONENT, "depths-copy": copy, "depths-near": near, "burn": OTHER}
+    families = deck_families(pool)
+    assert families == {"depths": "depths", "depths-copy": "depths", "depths-near": "depths", "burn": "burn"}
+    posterior = DeckPosterior(pool, families=families)
+    # Uniform over families, not over saved lists: three copies of Depths do not outweigh Burn.
+    assert posterior.family_probabilities() == pytest.approx({"depths": 0.5, "burn": 0.5})
+    posterior.observe({"Thespian's Stage": 1})
+    assert posterior.top_family(1)[0][0] == "depths" and posterior.top_family(1)[0][1] > 0.97
+    lib = library()
+    assert lib.posterior().families == lib.families() == {"rean": "rean", "depths": "depths", "burn": "burn"}
+
+
 def test_identify_own_deck_and_line_weights(side: SideAnalysis) -> None:
     lib = library(side)
     assert lib.identify(deck_counts([{"name": n, "quantity": k} for n, k in REANIMATOR.items()])) == "rean"
@@ -146,15 +164,68 @@ def test_identify_own_deck_and_line_weights(side: SideAnalysis) -> None:
 MULLIGAN = [{"id": "keep", "kind": "keepHand"}, {"id": "mull", "kind": "takeMulligan"}]
 
 
+def reference_mulligan(monkeypatch: pytest.MonkeyPatch, keep: bool, score: float = 50.0) -> None:
+    """The reference's mulligan verdict, set by hand, with the score it explains."""
+    async def choose(self: ForgeReferenceAgent, decision: Decision) -> Action:
+        self.last_decision_explanation = {"kind": "mulligan", "score": score, "threshold": 45.0}
+        found = decision.first("keepHand" if keep else "takeMulligan")
+        assert found is not None
+        return found
+
+    monkeypatch.setattr(ForgeReferenceAgent, "choose_mulligan", choose)
+
+
+def test_keep_value_counts_the_card_and_the_reference_vote() -> None:
+    # Slightly worse line odds than a mulligan: the card it would cost keeps the hand.
+    assert keep_margin(0.80, 0.84, True) > 0
+    assert keep_margin(0.80, 0.84, False) < 0  # ... and the reference's mulligan is not overridden
+    # Clearly worse: mulligan, even against the reference's keep.
+    assert keep_margin(0.20, 0.84, True) < 0
+    # Clearly better: keep, even against the reference's mulligan.
+    assert keep_margin(0.95, 0.70, False) > 0
+    # The more confident the reference, the larger the disagreement needed.
+    assert keep_margin(0.40, 0.84, True, 46, 45) < keep_margin(0.40, 0.84, True, 90, 45)
+    assert line_odds([0.1, 0.2, 0.3, 0.4, 0.5, 0.6]) == pytest.approx((0.4 + 0.6) / 2)
+    assert line_odds([0.1, 0.2, 0.3, 0.4]) == pytest.approx(0.4)  # a shorter horizon: its last turn
+
+
 @pytest.mark.asyncio
-async def test_keeps_a_line_hand_and_mulligans_a_hand_without_one(side: SideAnalysis) -> None:
+async def test_mulligans_only_a_clearly_worse_hand_than_the_reference_keeps(
+        side: SideAnalysis, monkeypatch: pytest.MonkeyPatch) -> None:
+    reference_mulligan(monkeypatch, keep=True)
     good = game(hand=hand_of(["Underground Sea", "Entomb", "Reanimate", *BLANKS]), step="untap", turn=1)
     agent = await started(LineAgent(library(side)), good)
     assert (await agent.make_decision(decision("mulligan", MULLIGAN, good, request_id="mulligan:p1:0"))).action_id == "keep"
+    assert agent.stats.counters["mulligan.override"] == 0
     bad = game(hand=hand_of(["Swamp", "Unmask", "Unmask", "Unmask", *BLANKS[:3]]), step="untap", turn=1)
     assert (await agent.make_decision(decision("mulligan", MULLIGAN, bad, request_id="mulligan:p1:0"))).action_id == "mull"
+    assert agent.stats.counters["mulligan.override.mulligan"] == 1
     record = agent.stats.mulligans[-1]
-    assert record["size"] == 7 and record["p"] < record["next"] == side.baselines[6][3]
+    assert record["size"] == 7 and record["referenceKeep"] and record["margin"] < 0
+    assert record["next"] == pytest.approx(line_odds(side.baselines[6]), abs=1e-4)
+
+
+@pytest.mark.asyncio
+async def test_keeps_a_line_hand_the_reference_would_mulligan(side: SideAnalysis, monkeypatch: pytest.MonkeyPatch) -> None:
+    reference_mulligan(monkeypatch, keep=False, score=44.0)
+    good = game(hand=hand_of(["Underground Sea", "Entomb", "Reanimate", *BLANKS]), step="untap", turn=1)
+    agent = await started(LineAgent(library(side)), good)
+    record_p = line_odds(side.evaluator.evaluate([c.name for c in good.me.hand])["curve"])
+    chosen = (await agent.make_decision(decision("mulligan", MULLIGAN, good, request_id="mulligan:p1:0"))).action_id
+    expected = "keep" if keep_margin(record_p, line_odds(side.baselines[6]), False, 44.0, 45.0) >= 0 else "mull"
+    assert chosen == expected == "keep"
+    assert agent.stats.counters["mulligan.override.keep"] == 1
+
+
+@pytest.mark.asyncio
+async def test_each_lever_can_be_switched_off(side: SideAnalysis, monkeypatch: pytest.MonkeyPatch) -> None:
+    reference_mulligan(monkeypatch, keep=True)
+    bad = game(hand=hand_of(["Swamp", "Unmask", "Unmask", "Unmask", *BLANKS[:3]]), step="untap", turn=1)
+    agent = await started(LineAgent(library(side), levers=("play", "target")), bad)
+    assert (await agent.make_decision(decision("mulligan", MULLIGAN, bad, request_id="mulligan:p1:0"))).action_id == "keep"
+    assert not agent.stats.counters
+    with pytest.raises(ValueError):
+        LineAgent(library(side), levers=("mulligan", "colour"))
 
 
 @pytest.mark.asyncio
@@ -328,4 +399,4 @@ async def test_staged_targets_and_hand_discard_take_the_line_card() -> None:
 
 
 def test_module_constants_are_consistent() -> None:
-    assert module.KEEP_TURN <= 4 and module.SETUP > module.DEPLOY > 1
+    assert max(module.KEEP_TURNS) <= 6 and 0 < module.CARD_VALUE < module.REFERENCE_VOTE[0] + module.REFERENCE_VOTE[1] and module.SETUP > module.DEPLOY > 1

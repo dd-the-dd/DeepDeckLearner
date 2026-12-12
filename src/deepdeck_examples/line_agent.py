@@ -4,15 +4,19 @@
 every other decision, and every lever whose analysis is missing, is the
 reference's own:
 
-1. Mulligan: keep iff P(some line by turn 4 | this hand), from
-   `effect_graph.hands`, is at least the same odds after one more mulligan
-   (sampled baselines cached with the analysis). The card to bottom keeps the
-   pieces of the hand's best line; the reference ranks the rest.
+1. Mulligan: one value per choice, in line-odds units: keeping is worth the
+   hand's P(some line by turns 4 and 6) (from `effect_graph.hands`) plus the
+   card a mulligan loses; mulliganing is worth the same odds after one more
+   mulligan (sampled baselines cached with the analysis). The reference's own
+   verdict votes, by its confidence, so the lever overrides it only when the
+   lines clearly disagree. The card to bottom keeps the pieces of the hand's
+   best line; the reference ranks the rest.
 2. Play order: among the legal actions the reference scores, prefer the one
    that advances the best still-reachable line (a setup piece before a deploy
    piece, the land the line needs), within a margin of the reference's score,
    and never spend a piece of that line as a cost or in a lesser role.
-3. Opponent adaptation: a posterior over the deck pool (uniform prior,
+3. Opponent adaptation: a posterior over the deck families of the pool (saved
+   copies and near-identical lists are one family; uniform prior over families,
    hypergeometric likelihood of the opponent's revealed cards, cards outside a
    list rule it out softly) weights each pool deck's line-card weights; the
    targets of removal, land destruction, counters and hand discard go to the
@@ -45,8 +49,17 @@ if TYPE_CHECKING:
     from .effect_graph.hands import HandEvaluator
     from .effect_graph.lines import FoundLine, LineSearch
 
-KEEP_TURN = 4
-"""The keep rule compares P(some line by this turn)."""
+KEEP_TURNS = (4, 6)
+"""The keep rule compares the mean of P(some line by these turns)."""
+CARD_VALUE = 0.12
+"""What the card a mulligan loses is worth, in line-odds units. A London mulligan sees seven
+cards, so the line odds of a six barely drop: without this, lines alone over-mulligan."""
+REFERENCE_VOTE = (0.10, 0.15, 100.0)
+"""The reference's verdict counts base + up to extra (by |score - threshold| / scale) in
+line-odds units: overriding it takes a clear disagreement."""
+FAMILY_SIMILARITY = 0.8
+"""Lists this close (Jaccard on main-deck copies) are one family: saved copies of a deck."""
+LEVERS = frozenset({"mulligan", "play", "target"})
 LINES_USED = 8
 """As `effect_graph.hands`: the union of the best eight lines."""
 MULLIGAN_SAMPLES = 600
@@ -143,14 +156,20 @@ def kept_hand_curve(evaluator: HandEvaluator, kept: Sequence[str], seen: Sequenc
 class DeckPosterior:
     """P(opponent plays deck d | the cards they revealed), over a pool of lists.
 
-    Uniform prior; the likelihood of the revealed multiset is hypergeometric,
+    Uniform prior over families (`families`: deck id -> family id; a family's lists
+    share its prior), so three saved copies of one deck do not outweigh another
+    deck. The likelihood of the revealed multiset is hypergeometric,
     prod_n C(c_n, k_n) / C(N, K); a revealed card beyond a list's copies counts
     `OUTSIDE_LIST` instead of zero, so a misread or a sideboard card does not
     rule a deck out for good. Cards no pool deck holds (tokens) are ignored.
     """
 
-    def __init__(self, pool: Mapping[str, Mapping[str, int]], *, outside: float = OUTSIDE_LIST) -> None:
+    def __init__(self, pool: Mapping[str, Mapping[str, int]], *, outside: float = OUTSIDE_LIST,
+                 families: Mapping[str, str] | None = None) -> None:
         self.pool = {deck_id: dict(counts) for deck_id, counts in pool.items() if counts}
+        self.families = {deck_id: (families or {}).get(deck_id, deck_id) for deck_id in self.pool}
+        sizes = Counter(self.families.values())
+        self.prior = {deck_id: -math.log(sizes[family]) for deck_id, family in self.families.items()}
         self.known = {name for counts in self.pool.values() for name in counts}
         self.outside = math.log(outside)
         self.revealed: Counter[str] = Counter()
@@ -177,7 +196,7 @@ class DeckPosterior:
     def probabilities(self) -> dict[str, float]:
         if not self.pool:
             return {}
-        logs = {deck_id: self.log_likelihood(deck_id) for deck_id in self.pool}
+        logs = {deck_id: self.log_likelihood(deck_id) + self.prior[deck_id] for deck_id in self.pool}
         top = max(logs.values())
         weights = {deck_id: math.exp(value - top) for deck_id, value in logs.items()}
         total = sum(weights.values())
@@ -186,6 +205,43 @@ class DeckPosterior:
     def top(self, count: int = 1) -> list[tuple[str, float]]:
         ranked = sorted(self.probabilities().items(), key=lambda item: (-item[1], item[0]))
         return ranked[:count]
+
+    def family_probabilities(self) -> dict[str, float]:
+        totals: dict[str, float] = defaultdict(float)
+        for deck_id, p in self.probabilities().items():
+            totals[self.families[deck_id]] += p
+        return dict(totals)
+
+    def top_family(self, count: int = 1) -> list[tuple[str, float]]:
+        ranked = sorted(self.family_probabilities().items(), key=lambda item: (-item[1], item[0]))
+        return ranked[:count]
+
+
+def deck_families(pool: Mapping[str, Mapping[str, int]], *,
+                  similarity: float = FAMILY_SIMILARITY) -> dict[str, str]:
+    """Deck id -> family id (the family's smallest deck id): lists linked by a chain of
+    pairs at least `similarity` alike (Jaccard on copies) are one family."""
+    ids = sorted(deck_id for deck_id, counts in pool.items() if counts)
+    parent = {deck_id: deck_id for deck_id in ids}
+
+    def root(deck_id: str) -> str:
+        while parent[deck_id] != deck_id:
+            parent[deck_id] = parent[parent[deck_id]]
+            deck_id = parent[deck_id]
+        return deck_id
+
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            if list_similarity(pool[a], pool[b]) >= similarity:
+                ra, rb = root(a), root(b)
+                parent[max(ra, rb)] = min(ra, rb)
+    return {deck_id: root(deck_id) for deck_id in ids}
+
+
+def list_similarity(a: Mapping[str, int], b: Mapping[str, int]) -> float:
+    shared = sum(min(n, b.get(name, 0)) for name, n in a.items())
+    union = sum(a.values()) + sum(b.values()) - shared
+    return shared / union if union else 0.0
 
 
 # -- cached analyses ---------------------------------------------------------------------------
@@ -222,9 +278,18 @@ class LineLibrary:
             pool = json.loads(path.read_text("utf-8")) if path and path.is_file() else {}
         self.pool: dict[str, Mapping[str, Any]] = dict(pool)
         self._sides: dict[tuple[str, bool], SideAnalysis | None] = {}
+        self._families: dict[str, str] | None = None
 
     def lists(self) -> dict[str, dict[str, int]]:
         return {deck_id: dict(entry.get("main") or {}) for deck_id, entry in self.pool.items()}
+
+    def families(self) -> dict[str, str]:
+        if self._families is None:
+            self._families = deck_families(self.lists())
+        return self._families
+
+    def posterior(self) -> DeckPosterior:
+        return DeckPosterior(self.lists(), families=self.families())
 
     def weights(self, deck_id: str) -> Mapping[str, float]:
         return dict((self.pool.get(deck_id) or {}).get("lineWeights") or {})
@@ -234,10 +299,7 @@ class LineLibrary:
         identical lists (saved copies of one deck), one whose analysis is cached."""
         best: tuple[float, bool, str] | None = None
         for deck_id, entry in self.pool.items():
-            main: Mapping[str, int] = entry.get("main") or {}
-            shared = sum(min(n, main.get(name, 0)) for name, n in counts.items())
-            union = sum(counts.values()) + sum(main.values()) - shared
-            score = shared / union if union else 0.0
+            score = list_similarity(counts, entry.get("main") or {})
             key = (score, self.analysed(deck_id), deck_id)
             if best is None or key > best:
                 best = key
@@ -352,9 +414,13 @@ class LineAgent(ForgeReferenceAgent):
     """`ForgeReferenceAgent` with line-driven mulligans, play order and targets."""
 
     def __init__(self, library: LineLibrary, profile: ForgeReferenceProfile | str = ForgeReferenceProfile.BALANCED,
-                 **kwargs: Any) -> None:
+                 *, levers: Sequence[str] = tuple(LEVERS), **kwargs: Any) -> None:
         super().__init__(profile, **kwargs)
+        unknown = set(levers) - LEVERS
+        if unknown:
+            raise ValueError(f"unknown levers: {sorted(unknown)}")
         self.library = library
+        self.levers = frozenset(levers)
         self.stats = LineStats()
         self._games: dict[str, _GameState] = {}
 
@@ -363,8 +429,7 @@ class LineAgent(ForgeReferenceAgent):
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         await super().on_game_start(game, known_deck)
         counts = deck_counts(known_deck)
-        state = _GameState(self.library.identify(counts) if counts else None,
-                           DeckPosterior(self.library.lists()), [])
+        state = _GameState(self.library.identify(counts) if counts else None, self.library.posterior(), [])
         self._games[game.player_id] = state
         self.stats.inference.append({"myDeck": state.deck_id, "game": 1, "history": state.history})
 
@@ -377,7 +442,7 @@ class LineAgent(ForgeReferenceAgent):
         if state is None:
             return
         if state.posterior.observe(_opponent_visible(game)):
-            top = state.posterior.top(1)
+            top = state.posterior.top_family(1)
             if top and (not state.history or state.history[-1]["top"] != top[0][0]):
                 state.history.append({"turn": game.turn, "top": top[0][0], "p": round(top[0][1], 3),
                                       "revealed": sum(state.posterior.revealed.values())})
@@ -392,7 +457,7 @@ class LineAgent(ForgeReferenceAgent):
         state.games += 1
         if state.games > 1:
             state.history = []
-            top = state.posterior.top(1) if state.posterior.revealed else []
+            top = state.posterior.top_family(1) if state.posterior.revealed else []
             if top:
                 state.history.append({"turn": 0, "top": top[0][0], "p": round(top[0][1], 3),
                                       "revealed": sum(state.posterior.revealed.values())})
@@ -410,8 +475,11 @@ class LineAgent(ForgeReferenceAgent):
 
     async def choose_mulligan(self, decision: Decision) -> DecisionResult:
         reference = await super().choose_mulligan(decision)
+        explained = dict(self.last_decision_explanation or {})
         if self._mulligan_count(decision) == 0:
             self._new_game(decision.game)
+        if "mulligan" not in self.levers:
+            return reference
         side = self._side(decision)
         hand = [card.name for card in decision.game.me.hand]
         keep_action, mull_action = decision.first("keepHand"), decision.first("takeMulligan")
@@ -436,18 +504,22 @@ class LineAgent(ForgeReferenceAgent):
         if not target:
             self.stats.counters["mulligan.fallback"] += 1
             return reference
-        index = min(KEEP_TURN, len(curve)) - 1
-        keep = curve[index] >= target[index]
-        chosen = keep_action if keep else mull_action
         reference_id = reference.id if isinstance(reference, Action) else str(getattr(reference, "action_id", reference))
+        reference_keeps = reference_id == keep_action.id
+        p_keep, p_next = line_odds(curve), line_odds(target)
+        margin = keep_margin(p_keep, p_next, reference_keeps, explained.get("score"), explained.get("threshold"))
+        keep = margin >= 0
+        chosen = keep_action if keep else mull_action
         self.stats.counters["mulligan.decisions"] += 1
         if chosen.id != reference_id:
             self.stats.counters["mulligan.override"] += 1
-        self.stats.mulligans.append({"size": size, "p": curve[index], "next": target[index], "keep": keep,
-                                     "referenceKeep": reference_id == keep_action.id})
+            self.stats.counters["mulligan.override." + ("keep" if keep else "mulligan")] += 1
+        self.stats.mulligans.append({"size": size, "p": round(p_keep, 4), "next": round(p_next, 4),
+                                     "margin": round(margin, 4), "keep": keep, "referenceKeep": reference_keeps})
         self.last_decision_explanation = {
-            "kind": "mulligan", "lever": "lines", "handSize": size, "pLineByT4": curve[index],
-            "afterMulligan": target[index], "choice": chosen.kind,
+            "kind": "mulligan", "lever": "lines", "handSize": size, "pLine": round(p_keep, 4),
+            "afterMulligan": round(p_next, 4), "cardValue": CARD_VALUE, "margin": round(margin, 4),
+            "referenceKeeps": reference_keeps, "choice": chosen.kind,
         }
         return chosen
 
@@ -464,7 +536,7 @@ class LineAgent(ForgeReferenceAgent):
 
     async def choose_mulligan_bottom(self, decision: Decision) -> DecisionResult:
         reference = await super().choose_mulligan_bottom(decision)
-        side = self._side(decision)
+        side = self._side(decision) if "mulligan" in self.levers else None
         candidates = decision.actions_of("bottomCard")
         if side is None or not candidates:
             return reference
@@ -502,8 +574,10 @@ class LineAgent(ForgeReferenceAgent):
         reference = self._choose_scored(decision, scores, kind="priority")
         by_id = {s.action_id: s for s in scores}
         actions = {a.id: a for a in decision.actions}
-        selected = self._target_lever(decision, reference, scores, actions)
-        if selected is reference:
+        selected = reference
+        if "target" in self.levers:
+            selected = self._target_lever(decision, reference, scores, actions)
+        if selected is reference and "play" in self.levers:
             selected = self._line_lever(decision, reference, by_id, actions)
         return selected
 
@@ -628,6 +702,8 @@ class LineAgent(ForgeReferenceAgent):
     def _choose_casting_targets(self, decision: Decision, choice: dict[str, Any],
                                 cards: list[tuple[str, Card]]) -> DecisionResult:
         reference = super()._choose_casting_targets(decision, choice, cards)
+        if "target" not in self.levers:
+            return reference
         return self._reorder_targets(decision, choice, cards, reference, self._threats(decision.game))
 
     def _reorder_targets(self, decision: Decision, choice: Mapping[str, Any], cards: list[tuple[str, Card]],
@@ -660,7 +736,7 @@ class LineAgent(ForgeReferenceAgent):
     async def choose_resolution(self, decision: Decision) -> DecisionResult:
         reference = await super().choose_resolution(decision)
         choice = decision.choice or {}
-        if choice.get("kind") != "cardSelection" or str(choice.get("decisionId", "")).startswith("castingTargets:"):
+        if "target" not in self.levers or choice.get("kind") != "cardSelection" or str(choice.get("decisionId", "")).startswith("castingTargets:"):
             return reference
         threat = self._threats(decision.game)
         ids = [str(v) for v in choice.get("candidateCardInstanceIds", []) or []]
@@ -696,13 +772,37 @@ class LineAgent(ForgeReferenceAgent):
         if state is None or not state.posterior.revealed:
             return {}
         threat: dict[str, float] = defaultdict(float)
-        for deck_id, p in state.posterior.top(5):
+        for deck_id, p in state.posterior.probabilities().items():
+            if p < 0.01:
+                continue
             for card, weight in self.library.weights(deck_id).items():
                 threat[card] += p * weight
         return dict(threat)
 
 
 # -- helpers ----------------------------------------------------------------------------------------
+
+
+def line_odds(curve: Sequence[float]) -> float:
+    """Mean P(some line by turn T) over `KEEP_TURNS` (the curve's last turn when shorter)."""
+    if not curve:
+        return 0.0
+    return sum(curve[min(turn, len(curve)) - 1] for turn in KEEP_TURNS) / len(KEEP_TURNS)
+
+
+def keep_margin(p_keep: float, p_next: float, reference_keeps: bool,
+                score: object = None, threshold: object = None) -> float:
+    """Value of keeping minus value of mulliganing, in line-odds units; keep iff >= 0.
+
+    Keeping is worth the hand's line odds plus the card a mulligan loses; mulliganing,
+    the odds after it. The reference's verdict adds its vote for its side, larger the
+    further its hand score is from its threshold."""
+    base, extra, scale = REFERENCE_VOTE
+    confidence = 0.0
+    if isinstance(score, (int, float)) and isinstance(threshold, (int, float)):
+        confidence = min(extra, abs(float(score) - float(threshold)) / scale)
+    vote = base + confidence
+    return p_keep + CARD_VALUE - p_next + (vote if reference_keeps else -vote)
 
 
 def _on_the_play(game: Game) -> bool:

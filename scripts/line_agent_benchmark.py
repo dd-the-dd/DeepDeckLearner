@@ -50,6 +50,7 @@ from deepdeck_agent.protocol import DecisionResolvedRequest
 from deepdeck_examples.configuration import forge_reference_config
 from deepdeck_examples.forge_reference import ForgeReferenceAgent
 from deepdeck_examples.line_agent import (
+    LEVERS,
     LineAgent,
     LineLibrary,
     deck_counts,
@@ -204,8 +205,10 @@ def _runner(agent: Agent, engine_url: str, name: str) -> AgentRunner:
 async def _play(spec: dict[str, Any]) -> dict[str, Any]:
     cache = Path(spec["cache"])
     library = LineLibrary(cache)
-    subject: Agent = LineAgent(library) if spec["mode"] == "line" else ForgeReferenceAgent()
-    if spec["mode"] == "line":
+    line_mode = spec["mode"] != "control"
+    subject: Agent = LineAgent(library, levers=spec.get("levers") or tuple(LEVERS)) if line_mode \
+        else ForgeReferenceAgent()
+    if line_mode:
         # The analysis is computed before the match (prepare); load it before the clock starts.
         for on_the_play in (True, False):
             side = library.side(spec["subjectDeck"], on_the_play)
@@ -303,15 +306,25 @@ def _play_sync(spec: dict[str, Any]) -> dict[str, Any]:
                 "error": f"{type(error).__name__}: {error}"[:500]}
 
 
+def mode_name(mode: str, levers: list[str] | None) -> str:
+    """`line` with every lever on, `line:<lever>+...` with some only, `control`."""
+    if mode == "control" or not levers or set(levers) == LEVERS:
+        return mode
+    return "line:" + "+".join(sorted(levers))
+
+
 def match_specs(matchups: list[tuple[str, str]], matches: int, seed: int, mode: str,
-                cache: Path, engine_url: str, timeout: float) -> list[dict[str, Any]]:
-    """Half the matches with the subject on deck A, half on deck B; the starter alternates."""
+                cache: Path, engine_url: str, timeout: float,
+                levers: list[str] | None = None) -> list[dict[str, Any]]:
+    """Half the matches with the subject on deck A, half on deck B; the starter alternates.
+    The seeds depend on the index only: every mode plays the same deals."""
     specs = []
     for a, b in matchups:
         for index in range(matches):
             on_a = index < matches // 2
             specs.append({
-                "matchup": f"{a}:{b}", "index": index, "mode": mode,
+                "matchup": f"{a}:{b}", "index": index, "mode": mode_name(mode, levers),
+                "levers": sorted(levers) if levers and mode != "control" else None,
                 "subjectDeck": a if on_a else b, "opponentDeck": b if on_a else a,
                 "subjectStarts": index % 2 == 0, "seed": seed + 1000 * index,
                 "cache": str(cache), "engineUrl": engine_url, "timeout": timeout,
@@ -321,16 +334,17 @@ def match_specs(matchups: list[tuple[str, str]], matches: int, seed: int, mode: 
 
 def run(arguments: argparse.Namespace) -> None:
     matchups = [tuple(item.split(":")) for item in arguments.matchup]
+    levers = [x for x in arguments.levers.split(",") if x] if arguments.levers else None
     specs = match_specs(matchups, arguments.matches, arguments.seed, arguments.mode,  # type: ignore[arg-type]
-                        arguments.cache.resolve(), arguments.engine_url, arguments.timeout)
+                        arguments.cache.resolve(), arguments.engine_url, arguments.timeout, levers)
     out: Path = arguments.out
     done = set()
     if out.is_file():
         for line in out.read_text("utf-8").splitlines():
             row = json.loads(line)
             if "error" not in row:
-                done.add((row["matchup"], row["index"]))
-    specs = [s for s in specs if (s["matchup"], s["index"]) not in done]
+                done.add((row["mode"], row["matchup"], row["index"]))
+    specs = [s for s in specs if (s["mode"], s["matchup"], s["index"]) not in done]
     print(f"{len(specs)} matches to play ({len(done)} already done)", flush=True)
     with ProcessPoolExecutor(arguments.parallel) as pool, out.open("a", encoding="utf-8") as handle:
         for row in pool.map(_play_sync, specs):
@@ -353,7 +367,7 @@ def wilson(wins: float, total: int, z: float = 1.96) -> tuple[float, float]:
     return max(0.0, centre - margin), min(1.0, centre + margin)
 
 
-def _summary(rows: list[dict[str, Any]], pool: dict[str, Any]) -> dict[str, Any]:
+def _summary(rows: list[dict[str, Any]], families: dict[str, str]) -> dict[str, Any]:
     ok = [r for r in rows if "error" not in r]
     wins = sum(r["subjectWon"] for r in ok)
     low, high = wilson(wins, len(ok))
@@ -368,10 +382,13 @@ def _summary(rows: list[dict[str, Any]], pool: dict[str, Any]) -> dict[str, Any]
         return 1000 * total / count if count else 0.0
 
     levers: Counter[str] = Counter()
-    # Inference, per match: the deck on top at the end, and the game-1 turn it first became
-    # the true list (exactly, or a saved copy with the same name).
-    inference: dict[str, Any] = {"matches": 0, "trueTop": 0, "familyTop": 0, "firstTurns": [],
-                                 "familyFirstTurns": [], "neverRight": 0}
+    # Inference, per match, by family (saved copies and near-identical lists are one deck): the
+    # family on top at the end, and the game-1 turn it first became the opponent's.
+    inference: dict[str, Any] = {"matches": 0, "familyTop": 0, "familyFirstTurns": [], "neverRight": 0}
+
+    def family(deck_id: str | None) -> str | None:
+        return families.get(deck_id, deck_id) if deck_id else None
+
     for r in ok:
         stats = r.get("lineStats") or {}
         levers.update(stats.get("counters", {}))
@@ -379,16 +396,11 @@ def _summary(rows: list[dict[str, Any]], pool: dict[str, Any]) -> dict[str, Any]
         if not stats:
             continue
         inference["matches"] += 1
-        truth = r["opponentDeck"]
-        family = pool.get(truth, {}).get("name")
+        truth = family(r["opponentDeck"])
         final = histories[-1][-1]["top"] if histories else None
-        inference["trueTop"] += final == truth
-        inference["familyTop"] += bool(final) and pool.get(final, {}).get("name") == family
+        inference["familyTop"] += bool(final) and family(final) == truth
         game1 = (stats.get("inference") or [{}])[0].get("history") or []
-        first = next((h["turn"] for h in game1 if h["top"] == truth), None)
-        first_family = next((h["turn"] for h in game1 if pool.get(h["top"], {}).get("name") == family), None)
-        if first is not None:
-            inference["firstTurns"].append(first)
+        first_family = next((h["turn"] for h in game1 if family(h["top"]) == truth), None)
         if first_family is not None:
             inference["familyFirstTurns"].append(first_family)
         else:
@@ -408,6 +420,7 @@ def _summary(rows: list[dict[str, Any]], pool: dict[str, Any]) -> dict[str, Any]
 
 def report(arguments: argparse.Namespace) -> None:
     pool = json.loads((arguments.cache / "pool.json").read_text("utf-8"))
+    families = LineLibrary(pool=pool).families()
     out: dict[str, Any] = {}
     for path in arguments.results:
         rows = [json.loads(line) for line in Path(path).read_text("utf-8").splitlines() if line.strip()]
@@ -417,7 +430,7 @@ def report(arguments: argparse.Namespace) -> None:
             groups[(row["mode"], row["matchup"], "*")].append(row)
         for (mode, matchup, deck), items in sorted(groups.items()):
             label = pool.get(deck, {}).get("name", "all seats") if deck != "*" else "both seats"
-            out[f"{mode}|{matchup}|{deck}"] = {"label": label, **_summary(items, pool)}
+            out[f"{mode}|{matchup}|{deck}"] = {"label": label, **_summary(items, families)}
     text = json.dumps(out, indent=1, default=str)
     if arguments.json:
         Path(arguments.json).write_text(text, "utf-8")
@@ -426,41 +439,49 @@ def report(arguments: argparse.Namespace) -> None:
         a, b = matchup.split(":")
         names = f"{pool.get(a, {}).get('name', a)[:22]} vs {pool.get(b, {}).get('name', b)[:22]}"
         avg = f"{s['avgWinTurn']:.1f}" if s["avgWinTurn"] else "-"
-        print(f"{mode:7} {names:47} {s['label'][:24]:24} {s['wins']:2}/{s['matches']:2}"
+        print(f"{mode:20} {names:47} {s['label'][:24]:24} {s['wins']:2}/{s['matches']:2}"
               f" [{s['ci'][0]:.2f},{s['ci'][1]:.2f}] mull {s['mulliganRate']:.2f} winT {avg}"
               f" ms {s['subjectMs']:.1f}/{s['referenceMs']:.1f} err {s['errors']}")
     print(markdown(out, pool))
 
 
 def markdown(out: dict[str, Any], pool: dict[str, Any]) -> str:
-    """One row per matchup and seat: the line agent next to the reference on the same deck,
-    seeds and starts (the control), when both runs are given."""
+    """One row per mode, matchup and seat, next to the reference-vs-reference control on the
+    same deck, seeds and starts when that run is given."""
 
     def cell(s: dict[str, Any] | None) -> str:
         if not s:
             return "-"
         return f"{s['wins']}/{s['matches']} ({100 * s['winRate']:.0f}%, {100 * s['ci'][0]:.0f}-{100 * s['ci'][1]:.0f})"
 
-    def pair(line: dict[str, Any] | None, control: dict[str, Any] | None, key: str, fmt: str) -> str:
-        values = [format(s[key], fmt) if s and s.get(key) is not None else "-" for s in (line, control)]
-        return " / ".join(values)
+    def value(s: dict[str, Any] | None, key: str, fmt: str) -> str:
+        return format(s[key], fmt) if s and s.get(key) is not None else "-"
 
-    lines = ["| Matchup | Line agent pilots | Line agent: matches won (95% CI) | Reference on that seat (control)"
-             " | Mulligan rate line / control | Avg winning turn line / control"
-             " | ms per decision line / control | Errors line / control |",
-             "|---|---|---|---|---|---|---|---|"]
-    keys = sorted({tuple(k.split("|")[1:]) for k in out})
-    for matchup, deck in keys:
-        line, control = out.get(f"line|{matchup}|{deck}"), out.get(f"control|{matchup}|{deck}")
+    def overrides(s: dict[str, Any]) -> str:
+        levers = s.get("levers") or {}
+        parts = [f"mull {levers.get('mulligan.override', 0)}/{levers.get('mulligan.decisions', 0)}"
+                 f" (keep {levers.get('mulligan.override.keep', 0)}, mull {levers.get('mulligan.override.mulligan', 0)})",
+                 f"bottom {levers.get('bottom.override', 0)}",
+                 f"play {levers.get('play.override', 0) + levers.get('play.keepPiece', 0)}",
+                 f"target {levers.get('target.override', 0) + levers.get('target.infeasibleSkipped', 0)}"]
+        return ", ".join(parts)
+
+    rows = ["| Mode | Matchup | Subject pilots | Subject won (95% CI) | Control won (95% CI)"
+            " | Mulligan rate subject / control | Overrides | ms/decision subject / control | Errors |",
+            "|---|---|---|---|---|---|---|---|---|"]
+    for key in sorted(out, key=lambda k: (k.split("|")[1], k.split("|")[2], k.split("|")[0])):
+        mode, matchup, deck = key.split("|")
+        if mode == "control":
+            continue
+        s, control = out[key], out.get(f"control|{matchup}|{deck}")
         a, b = matchup.split(":")
         names = f"{pool.get(a, {}).get('name', a)} vs {pool.get(b, {}).get('name', b)}"
-        label = (line or control or {}).get("label", "")
-        lines.append(f"| {names} | {label} | {cell(line)} | {cell(control)}"
-                     f" | {pair(line, control, 'mulliganRate', '.0%')}"
-                     f" | {pair(line, control, 'avgWinTurn', '.1f')}"
-                     f" | {pair(line, control, 'subjectMs', '.1f')}"
-                     f" | {pair(line, control, 'errors', 'd')} |")
-    return "\n".join(lines)
+        rows.append(f"| {mode} | {names} | {s['label']} | {cell(s)} | {cell(control)}"
+                    f" | {value(s, 'mulliganRate', '.0%')} / {value(control, 'mulliganRate', '.0%')}"
+                    f" | {overrides(s)}"
+                    f" | {value(s, 'subjectMs', '.1f')} / {value(control, 'subjectMs', '.1f')}"
+                    f" | {s['errors']} |")
+    return "\n".join(rows)
 
 
 def main() -> None:
@@ -478,6 +499,7 @@ def main() -> None:
     r.add_argument("--matchup", action="append", required=True, help="deckA:deckB")
     r.add_argument("--matches", type=int, default=20)
     r.add_argument("--mode", choices=("line", "control"), default="line")
+    r.add_argument("--levers", help=f"comma-separated subset of {sorted(LEVERS)} (default: all)")
     r.add_argument("--seed", type=int, default=20261212)
     r.add_argument("--parallel", type=int, default=4)
     r.add_argument("--timeout", type=float, default=1500)
