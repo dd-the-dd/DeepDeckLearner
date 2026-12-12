@@ -44,6 +44,40 @@ def _label(turn: int | None) -> str:
     return f"tour {turn}" if turn is not None else f"après le tour {TURNS}"
 
 
+def card_effect(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]], key: str) -> dict[str, float]:
+    """What `side:name` does to the clock and the cards: power, damage, cards drawn, answers."""
+    side, name = key.split(":", 1)
+    power = damage = cards = answers = 0.0
+    for edge in graph["edges"]:
+        if edge["provenance"].get("card") != name or edge["side"] != side:
+            continue
+        target = nodes.get(edge["to"], {})
+        resource = target.get("resource")
+        if edge["type"] == "produces" and resource == "creatures":
+            value = _number(edge.get("power")) or 0.0
+            power += value * (_number(edge.get("expected")) or 1.0 if edge.get("token") else 1.0)
+        elif edge["type"] == "produces" and resource == "hand":
+            cards += edge.get("expected") or 0.0 if "filter" not in edge else 0.0
+        elif edge["type"] == "targets" and resource == "life" and target.get("side") != side:
+            damage += edge.get("expected") or 0.0
+        elif edge["type"] == "targets":
+            answers = 1.0
+    return {"power": power, "damage": damage, "cards": cards, "answers": answers,
+            "total": power + damage + cards + answers}
+
+
+def card_condition(graph: Mapping[str, Any], key: str) -> dict[str, Any] | None:
+    """A distinct-land-names threshold on the card's clock ability (Field of the Dead)."""
+    side, name = key.split(":", 1)
+    for node in graph["nodes"]:
+        if node["type"] == "condition" and node["side"] == side and node.get("card") == name:
+            expr = node.get("expression") or {}
+            left, right = expr.get("left") or {}, expr.get("right") or {}
+            if left.get("kind") == "countDistinctPermanentNames" and right.get("kind") == "integer":
+                return {"kind": "distinctLandNames", "atLeast": int(right["value"])}
+    return None
+
+
 class CastLayer:
     def __init__(self, graph: Mapping[str, Any], *, samples: int = SAMPLES) -> None:
         self.graph = graph
@@ -74,35 +108,10 @@ class CastLayer:
         return list(found.values())
 
     def effect(self, key: str) -> dict[str, float]:
-        side, name = key.split(":", 1)
-        power = damage = cards = answers = 0.0
-        for edge in self.graph["edges"]:
-            if edge["provenance"].get("card") != name or edge["side"] != side:
-                continue
-            target = self.nodes.get(edge["to"], {})
-            resource = target.get("resource")
-            if edge["type"] == "produces" and resource == "creatures":
-                value = _number(edge.get("power")) or 0.0
-                power += value * (_number(edge.get("expected")) or 1.0 if edge.get("token") else 1.0)
-            elif edge["type"] == "produces" and resource == "hand":
-                cards += edge.get("expected") or 0.0 if "filter" not in edge else 0.0
-            elif edge["type"] == "targets" and resource == "life" and target.get("side") != side:
-                damage += edge.get("expected") or 0.0
-            elif edge["type"] == "targets":
-                answers = 1.0
-        return {"power": power, "damage": damage, "cards": cards, "answers": answers,
-                "total": power + damage + cards + answers}
+        return card_effect(self.graph, self.nodes, key)
 
     def condition(self, key: str) -> dict[str, Any] | None:
-        """A distinct-land-names threshold on the card's clock ability (Field of the Dead)."""
-        side, name = key.split(":", 1)
-        for node in self.graph["nodes"]:
-            if node["type"] == "condition" and node["side"] == side and node.get("card") == name:
-                expr = node.get("expression") or {}
-                left, right = expr.get("left") or {}, expr.get("right") or {}
-                if left.get("kind") == "countDistinctPermanentNames" and right.get("kind") == "integer":
-                    return {"kind": "distinctLandNames", "atLeast": int(right["value"])}
-        return None
+        return card_condition(self.graph, key)
 
     # -- metrics --------------------------------------------------------------------
 
