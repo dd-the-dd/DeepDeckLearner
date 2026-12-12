@@ -145,8 +145,8 @@ def test_slots_come_from_line_alternatives_and_cost_more_than_one_card() -> None
     graph = build_effect_graph(counted(dune, "Swamp"), counted(LANDS, "Forest"))
     report = matchup_report(built, analyze_effect_graph(graph, samples=200))
     slot = next(s for s in report["slots"]["me"] if s["cards"] == ["Karn, Argent Defender", "Torpor Orb"])
-    singles = {r["card"]: r["drop6"] for r in report["cards"]["me"]}
-    assert slot["drop6"] >= max(singles["Karn, Argent Defender"], singles["Torpor Orb"]) and slot["drop6"] > 0
+    singles = {r["card"]: r["dropEnd"] for r in report["cards"]["me"]}
+    assert slot["dropEnd"] >= max(singles["Karn, Argent Defender"], singles["Torpor Orb"]) and slot["dropEnd"] > 0
 
 
 # -- graph view and details ------------------------------------------------------------------------------

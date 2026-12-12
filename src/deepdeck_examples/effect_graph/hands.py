@@ -1,26 +1,22 @@
-"""Which opening hands to keep: the lines, conditioned on a hand.
+"""Which opening hands to keep: P(the opponent is dead by turn T | these seven cards).
 
-- `HandEvaluator.evaluate(hand)`: P(at least one line by turn T | these seven
-  cards), from the remaining library. With seven known cards only a few draws
-  remain, so the union over lines is exact: every multiset of draws is
-  enumerated over "union classes" (cards no line tells apart are merged), and
-  the last draw is weighted by exchangeability for lines with a setup turn.
-  A line with a land-name condition makes the union a seeded Monte Carlo.
-- `hand_profiles`: the smallest piece sets that make a line likely (keep), the
-  hands that have no line (mulligan), against a baseline: a random seven and
-  a London mulligan to six, sampled.
+- `HandEvaluator.evaluate(hand)`: per line, P(this line alone has killed by T | hand), exact (its online
+  curve given the hand, shifted by its lethal offset, `lethal.alone_curve`); for the deck, the cumulative
+  clock (`lethal.Clock`: every line's threat adding its damage) played out on sampled library orders
+  completing the hand (Monte Carlo, labelled). Deploying a threat is a clock installed, not a win.
+- `hand_profiles`: the smallest piece sets that make a line lethal early (keep), the hands that have no
+  line (mulligan), against a baseline: a random seven and a London mulligan to six, sampled.
 """
 
 from __future__ import annotations
 
 import random
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Mapping, Sequence
-from math import comb
 from typing import TYPE_CHECKING, Any
 
-from .line_odds import SEED, LineModel, exact_curve, seen_cards
-from .line_sim import ConditionLine
+from .lethal import LETHAL_HORIZON, Clock, alone_curve
+from .line_odds import SEED
 
 if TYPE_CHECKING:
     from .lines import FoundLine, LineSearch
@@ -32,31 +28,17 @@ KEEP_PROFILES = 4
 
 
 class HandEvaluator:
-    def __init__(self, search: LineSearch, lines: Sequence[FoundLine], *, samples: int = HAND_SAMPLES) -> None:
+    def __init__(self, search: LineSearch, lines: Sequence[FoundLine], *, samples: int = HAND_SAMPLES,
+                 horizon: int = LETHAL_HORIZON) -> None:
         self.search = search
         self.lines = list(lines)
         self.deck = search.deck
-        self.horizon = search.horizon
+        self.horizon = horizon
         self.on_the_play = search.on_the_play
         self.samples = samples
-        self.conditions = {
-            i: ConditionLine(search.graph, search.side, self.deck, line.groups, line.condition, line.goal[0])
-            for i, line in enumerate(self.lines) if line.condition
-        }
-        keys: dict[tuple[int, ...], list[str]] = defaultdict(list)
-        for name in self.deck.copies:
-            keys[tuple(line.model.class_of.get(name, -1) for line in self.lines)].append(name)
-        self.union = [(key, names) for key, names in keys.items() if any(k >= 0 for k in key)]
+        self.clock = Clock(search, self.lines, horizon=horizon)
+        self.conditions = self.clock.conditions
         self.pieces = {card for line in self.lines for g in line.groups for card in g.cards()}
-        # A line online some turns after it is possible (stun counters) reads the cards seen by that earlier
-        # turn: the exact union over one draw vector cannot, the sampled one does.
-        self.delayed = any(line.model.delay for line in self.lines)
-
-    # -- one line or the union ---------------------------------------------------------------
-
-    def _possible(self, index: int, turn: int, prev: Mapping[str, int], new: Mapping[str, int]) -> bool:
-        model: LineModel = self.lines[index].model
-        return model.possible(turn, model.capped(model.counts_of(prev)), model.capped(model.counts_of(new)))
 
     def evaluate(self, hand: Sequence[str]) -> dict[str, Any]:
         known = Counter(hand)
@@ -64,55 +46,10 @@ class HandEvaluator:
                     for name, n in known.items() if n > self.deck.copies.get(name, 0)]
         if problems:
             raise ValueError("Impossible hand: " + "; ".join(problems))
-        per_line = []
-        for i, line in enumerate(self.lines):
-            if i in self.conditions:
-                curve = self.conditions[i].curve(horizon=self.horizon, on_the_play=self.on_the_play,
-                                                 samples=self.samples, known=known)
-            else:
-                curve = exact_curve(line.model, self.horizon, on_the_play=self.on_the_play, known=known)
-            per_line.append(curve)
-        if self.conditions or len(hand) < HAND or self.delayed:
-            union, method = self._union_monte_carlo(known), "monteCarlo"
-        else:
-            union, method = self._union_exact(known), "exact"
-        return {"hand": list(hand), "curve": union, "method": method, "lines": per_line}
-
-    def _union_exact(self, known: Counter[str]) -> list[float]:
-        library = self.deck.size - sum(known.values())
-        remaining = [(key, names, sum(self.deck.copies[n] - known[n] for n in names)) for key, names in self.union]
-        other = library - sum(r for _, _, r in remaining)
-        draws = [seen_cards(t, self.on_the_play) - HAND for t in range(1, self.horizon + 1)]
-        top = max(draws)
-        states: dict[tuple[int, tuple[int, ...]], float] = {(0, ()): 1.0}
-        for _, _, copies in remaining:
-            nxt: dict[tuple[int, tuple[int, ...]], float] = defaultdict(float)
-            for (drawn, vec), w in states.items():
-                for a in range(min(copies, top - drawn) + 1):
-                    nxt[(drawn + a, (*vec, a))] += w * comb(copies, a)
-            states = nxt
-        representative = [names[0] for _, names, _ in remaining]
-        curve = []
-        for turn, n in enumerate(draws, start=1):
-            total = comb(library, n)
-            p = 0.0
-            for (drawn, vec), w in states.items():
-                if not 0 <= n - drawn <= other:
-                    continue
-                weight = w * comb(other, n - drawn) / total
-                new = known + Counter({representative[j]: a for j, a in enumerate(vec) if a})
-                lasts: list[tuple[float, Counter[str]]] = [(1.0, new)] if n == 0 else []
-                if n:
-                    if n - drawn:
-                        lasts.append(((n - drawn) / n, new))
-                    for j, a in enumerate(vec):
-                        if a:
-                            lasts.append((a / n, new - Counter({representative[j]: 1})))
-                for share, prev in lasts:
-                    if any(self._possible(i, turn, prev, new) for i in range(len(self.lines))):
-                        p += weight * share
-            curve.append(round(min(1.0, p), 4))
-        return curve
+        per_line = [alone_curve(self.search, line, self.clock.threats[i], self.horizon, known=known)
+                    for i, line in enumerate(self.lines)]
+        return {"hand": list(hand), "curve": self._union_monte_carlo(known), "method": "monteCarlo",
+                "lines": per_line, "lineMethod": "exact"}
 
     def _union_monte_carlo(self, known: Counter[str]) -> list[float]:
         fixed = list(known.elements())
@@ -121,35 +58,23 @@ class HandEvaluator:
         hits = [0] * self.horizon
         for _ in range(self.samples):
             rng.shuffle(library)
-            turn = self.first_turn(fixed + library)
+            turn = self.first_turn(fixed + library, len(fixed) or HAND)
             if turn is not None:
                 for t in range(turn - 1, self.horizon):
                     hits[t] += 1
         return [round(h / self.samples, 4) for h in hits]
 
     def first_turn(self, order: Sequence[str], hand_size: int = HAND, skip: int | None = None) -> int | None:
-        """First turn some line is online for this library order (`skip`: a card bottomed by a mulligan)."""
+        """The turn the opponent is dead for this library order (`skip`: a card bottomed by a mulligan)."""
         cards = [c for i, c in enumerate(order) if i != skip]
         hand = hand_size if skip is None else hand_size - 1
-        best: int | None = None
-        for i in self.conditions:
-            turn = self.conditions[i].first_turn(cards, self.horizon, self.on_the_play, hand)
-            if turn is not None and (best is None or turn < best):
-                best = turn
-        for turn in range(1, (best or self.horizon + 1)):
-            for i, line in enumerate(self.lines):
-                possible = turn - line.model.delay
-                if i in self.conditions or possible < 1:
-                    continue
-                n = seen_cards(possible, self.on_the_play, hand)
-                if self._possible(i, possible, Counter(cards[:n - 1]), Counter(cards[:n])):
-                    return turn
-        return best
+        row = self.clock.row(cards, hand)
+        return self.clock.lethal(row, cards, hand_size=hand).turn
 
     # -- baseline and profiles ------------------------------------------------------------
 
     def baseline(self, samples: int = BASELINE_SAMPLES) -> dict[str, Any]:
-        """P(some line by T) for a random seven and after a London mulligan to six (sampled)."""
+        """P(opponent dead by T) for a random seven and after a London mulligan to six (sampled)."""
         library = [n for n, k in self.deck.copies.items() for _ in range(k)]
         rng = random.Random(SEED + 1)
         seven = [0] * self.horizon
@@ -205,11 +130,7 @@ def keep_profile(evaluator: HandEvaluator, index: int) -> dict[str, Any] | None:
             known[land] += k
         if any(n > deck.copies.get(c, 0) for c, n in known.items()) or sum(known.values()) > HAND:
             break
-        if index in evaluator.conditions:
-            curve = evaluator.conditions[index].curve(horizon=evaluator.horizon, on_the_play=evaluator.on_the_play,
-                                                      samples=600, known=known)
-        else:
-            curve = exact_curve(line.model, evaluator.horizon, on_the_play=evaluator.on_the_play, known=known)
+        curve = alone_curve(evaluator.search, line, evaluator.clock.threats[index], evaluator.horizon, known=known)
         turn = next((t for t, p in enumerate(curve, start=1) if p >= 0.5), evaluator.horizon + 1)
         rank = (turn, -round(curve[-1], 2))
         if best is None or rank < best[0]:
@@ -219,10 +140,10 @@ def keep_profile(evaluator: HandEvaluator, index: int) -> dict[str, Any] | None:
     (turn, _), k, curve = best
     cards = ([f"{land} ×{k}"] if land and k else []) + pieces
     if turn <= evaluator.horizon:
-        outcome = f"line on turn {turn}, {percent(curve[turn - 1])}"
+        outcome = f"lethal on turn {turn} alone, {percent(curve[turn - 1])}"
     else:
-        outcome = f"{percent(curve[-1])} by turn {evaluator.horizon}"
-    return {"line": line_label(line), "cards": cards, "lands": k, "curve": curve,
+        outcome = f"lethal alone {percent(curve[-1])} by turn {evaluator.horizon}"
+    return {"line": line_label(line), "kind": evaluator.clock.threats[index].kind, "cards": cards, "lands": k, "curve": curve,
             "turn": turn if turn <= evaluator.horizon else None, "text": " + ".join(cards) + f" → {outcome}"}
 
 
@@ -262,9 +183,9 @@ def hand_profiles(search: LineSearch, lines: Sequence[FoundLine]) -> dict[str, A
         p = result["curve"][-1]
         mulligan.append({"label": label, "hand": hand, "curve": result["curve"], "method": result["method"],
                          "verdict": "keep" if p >= target else "mulligan",
-                         "text": f"{label}: {percent(p)} by turn {search.horizon}"
+                         "text": f"{label}: lethal {percent(p)} by turn {evaluator.horizon}"
                                  f" (mulligan to 6: {percent(target)})"})
-    return {"keep": keep, "mulligan": mulligan, "baseline": baseline}
+    return {"keep": keep, "mulligan": mulligan, "baseline": baseline, "horizon": evaluator.horizon}
 
 
 def verdict(curve: Sequence[float], baseline: Mapping[str, Any]) -> str:

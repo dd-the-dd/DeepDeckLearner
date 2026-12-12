@@ -12,26 +12,38 @@ const decks = [
   { id: 'b', name: 'Lands', version: 2, format: 'legacy' },
 ] as unknown as api.DeckSummary[];
 const reach = (share: number) => ({ share, points: share / 2, cut: 1, of: 4 });
+const lethalCurve = [0, 0, 0, 0.3, 0.6, 0.7, 0.8, 0.85, 0.9, 0.9];
 const plan = (id: string, label: string) => ({
   id, rank: 1, label, curve: [0, 0.3, 0.6, 0.7, 0.8, 0.9], firstTurn: 2, turn50: 3, typicalTurn: 3, method: 'exact', cards: [],
-  steps: [{ phase: 'deploy' as const, text: 'cast it' }], mana: { setup: '', deploy: '{B}' }, notes: [],
+  steps: [{ phase: 'deploy' as const, text: 'cast it' }], mana: { setup: '', deploy: '{B}' }, notes: [], kind: 'clock' as const,
+  lethal: { kind: 'clock' as const, goal: label, bodies: [], perTurn: 12, burn: 0, cards: 0, firstHit: 1, offset: 2, curve: lethalCurve,
+            method: 'exact', turn50: 5, typicalTurn: 5, text: `${label}, 12 dmg/turn → lethal T5 unopposed (2 hits)` },
+});
+const verdictOf = (speed: number | null, curve: number[], bestLine: MatchupReport['verdict']['me']['bestLine'], share: number, exposed: number,
+                   extra: Partial<MatchupReport['verdict']['me']> = {}) => ({
+  speed, lethalCurve: curve, consistency: curve[curve.length - 1], goldfish: { speed, curve, method: 'monteCarlo' },
+  deploy: { speed: 2, curve: [0, 0.6, 0.8, 0.9, 0.95, 0.97] }, bestLine, advantages: [], locks: [],
+  interaction: reach(share), vulnerability: reach(exposed), ...extra,
 });
 function report(onThePlay: boolean): MatchupReport {
   return {
-    decks: { me: { id: 'a', name: 'Dune Bullies' }, opponent: { id: 'b', name: 'Lands' } }, onThePlay, horizon: 6,
+    decks: { me: { id: 'a', name: 'Dune Bullies' }, opponent: { id: 'b', name: 'Lands' } }, onThePlay, horizon: 10, midTurn: 6, deployHorizon: 6,
     verdict: {
-      me: { speed: 2, anyCurve: [0, 0.6, 0.8, 0.9, 0.95, 0.97], consistency: 0.97, bestLine: { id: 'm1', label: 'Dreadnought / Torpor Orb', p6: 0.8, turn50: 2 }, interaction: reach(0.61), vulnerability: reach(0.2) },
-      opponent: { speed: null, anyCurve: [0, 0, 0.1, 0.2, 0.3, 0.5], consistency: 0.5, bestLine: null, interaction: reach(0.2), vulnerability: reach(0.61) },
+      me: verdictOf(4, [0, 0, 0.2, 0.6, 0.8, 0.9, 0.93, 0.95, 0.96, 0.97], { id: 'm1', label: 'Dreadnought / Torpor Orb', kind: 'clock', p: 0.8, turn50: 4, text: '' }, 0.61, 0.2, {
+        advantages: [{ kind: 'clock', line: 'm1', turn: 2, p: 0.9, text: 'clock installed T2: Phyrexian Dreadnought, 12 dmg/turn → lethal T4 unopposed (2 hits)' }],
+        locks: [{ line: 'o9', label: 'Blood Moon', kind: 'lock', assembled: 0.3, wins: 0.12, outs: 0.4, outLines: [], text: 'Blood Moon: 4 of your 20 lands only make {R} — outs: Karn (40% still kill by T10)' }],
+      }),
+      opponent: verdictOf(null, [0, 0, 0.1, 0.2, 0.3, 0.35, 0.4, 0.42, 0.45, 0.48], null, 0.2, 0.61),
     },
     plans: { me: [plan('m1', 'Dreadnought / Torpor Orb')], opponent: [plan('o1', 'Mole Man, Moloid Master')] },
     cards: {
       me: [
-        { card: 'Self-Destruct', copies: 3, drop4: 0, drop6: 0, cutValue: 0.06, lines: [], cuts: ['o1'], cutBy: [], tone: 'good', reason: 'kills Mole Man: −6 pts of their win chance by T6' },
-        { card: 'Orcish Bowmasters', copies: 1, drop4: 0, drop6: 0, cutValue: 0.01, lines: [], cuts: ['o1'], cutBy: [], tone: 'bad', reason: 'kills Mole Man, Moloid Master (1 copy) only' },
+        { card: 'Self-Destruct', copies: 3, dropMid: 0, dropEnd: 0, turnShift: 0, cutValue: 0.06, lines: [], cuts: ['o1'], cutBy: [], tone: 'good', reason: 'kills Mole Man: −6 pts of their win chance by T10' },
+        { card: 'Orcish Bowmasters', copies: 1, dropMid: 0, dropEnd: 0, turnShift: 0, cutValue: 0.01, lines: [], cuts: ['o1'], cutBy: [], tone: 'bad', reason: 'kills Mole Man, Moloid Master (1 copy) only' },
       ],
       opponent: [],
     },
-    slots: { me: [{ cards: ['Karn, Argent Defender', 'Torpor Orb'], drop4: 0.02, drop6: 0.02, lines: ['m1'] }], opponent: [] },
+    slots: { me: [{ cards: ['Karn, Argent Defender', 'Torpor Orb'], dropMid: 0.02, dropEnd: 0.02, lines: ['m1'] }], opponent: [] },
     cuts: [{ side: 'me', card: 'Self-Destruct', line: 'o1', lineLabel: 'Mole Man, Moloid Master', pieces: ['Mole Man, Moloid Master'], target: 'Mole Man', effect: 'damage', weight: 1, text: 'deals 2 damage to Mole Man', castTurn: 2, lineTurn: 3, inTime: true }],
   };
 }
@@ -51,8 +63,10 @@ afterEach(cleanup);
 test('shows the side-by-side verdict and the server-computed card values', async () => {
   render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
   const verdict = await screen.findByRole('region', { name: 'Verdict' });
-  expect(within(verdict).getByText('T2')).toBeInTheDocument();
-  expect(within(verdict).getByText('not by T6')).toBeInTheDocument();
+  expect(within(verdict).getByText('T4')).toBeInTheDocument();
+  expect(within(verdict).getByText('not by T10')).toBeInTheDocument();
+  expect(within(verdict).getByText(/clock installed T2: Phyrexian Dreadnought/)).toBeInTheDocument();
+  expect(within(verdict).getByText(/Blood Moon: 4 of your 20 lands only make/)).toBeInTheDocument();
   expect(within(verdict).getAllByText('61%')).toHaveLength(2);
   expect(api.analyzeMatchupReport).toHaveBeenCalledWith('a', 'b', 'legacy', true);
   expect(screen.getAllByText('kills Mole Man, Moloid Master (1 copy) only').length).toBeGreaterThan(0);

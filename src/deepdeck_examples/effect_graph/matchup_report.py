@@ -14,7 +14,7 @@ Everything the matchup page shows is computed here; the page only formats it.
 from __future__ import annotations
 
 import random
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from math import comb
@@ -39,9 +39,21 @@ from .interaction import (
     taxes_of,
     use_of,
 )
+from .lethal import (
+    LETHAL_HORIZON,
+    MID_TURN,
+    Clock,
+    Removal,
+    defense_for,
+    first_at,
+    lethal_curve,
+    line_lethal,
+    mean_turn,
+)
 from .line_odds import DeckView, LineModel, seen_cards
 from .line_sim import ConditionLine
 from .lines import FoundLine, LineSearch, line_dict
+from .locks import LockPlan, engine_lines, lock_lines, plan_lock
 
 BLANK = "(blank)"
 SAMPLES = 1500
@@ -56,10 +68,6 @@ VERB = {"damage": "kills", "shrink": "kills", "destroy": "destroys", "exile": "e
 
 def other(side: str) -> str:
     return "opponent" if side == "me" else "me"
-
-
-def first_at(curve: Sequence[float], p: float) -> int | None:
-    return next((t for t, v in enumerate(curve, start=1) if v >= p), None)
 
 
 def typical_turn(curve: Sequence[float]) -> int | None:
@@ -83,83 +91,74 @@ def at_least_one(copies: int, deck_size: int, seen: int) -> float:
 
 
 class UnionOdds:
-    """P(some line online by turn T) for one side, sampled over shared library orders."""
+    """One side's lines over shared library orders: when each line is online, and when the opponent is dead.
 
-    def __init__(self, search: LineSearch, lines: Sequence[FoundLine], *, samples: int = SAMPLES, seed: int = 7) -> None:
+    `turns[o][i]`: the first turn line `i` is online in order `o` (its threat installed: a clock, not a win),
+    followed to the lethal horizon. `lethal_turns[o]`: the turn the deck's cumulative clock (`lethal.Clock`)
+    has dealt 20, unopposed. `base` is P(opponent dead by T) (Monte Carlo); `deploy` P(some threat online by T).
+    """
+
+    def __init__(self, search: LineSearch, lines: Sequence[FoundLine], *, samples: int = SAMPLES, seed: int = 7,
+                 horizon: int = LETHAL_HORIZON) -> None:
         self.search = search
         self.lines = list(lines)
-        self.horizon = search.horizon
+        self.horizon = horizon
+        self.deploy_horizon = search.horizon
         rng = random.Random(seed)
         library = [n for n, k in search.deck.copies.items() for _ in range(k)]
         self.orders: list[list[str]] = []
-        for _ in range(samples if self.lines else 0):
+        for _ in range(samples):
             rng.shuffle(library)
             self.orders.append(list(library))
-        self.turns = self._line_turns()
-        self.base = self.curve(self._union(set(range(len(self.lines)))))
+        self.clock = Clock(search, self.lines, horizon=horizon)
+        self.turns = [self.clock.row(order) for order in self.orders]
+        self.lethal_turns = [self.clock.lethal(row, order).turn for row, order in zip(self.turns, self.orders, strict=True)]
+        self.base = self.curve(self.lethal_turns)
+        self.deploy = self.curve(self._union(set(range(len(self.lines)))))[:self.deploy_horizon]
 
     def _conditions(self, deck: DeckView) -> dict[int, ConditionLine]:
         return {i: ConditionLine(self.search.graph, self.search.side, deck, line.groups, line.condition, line.goal[0])
                 for i, line in enumerate(self.lines) if line.condition}
 
-    def _line_first(self, model: LineModel, order: Sequence[str], until: int) -> int | None:
-        for turn in range(1, until + 1):
-            n = seen_cards(turn, self.search.on_the_play)
-            new, prev = Counter(order[:n]), Counter(order[:n - 1])
-            if model.possible(turn, model.capped(model.counts_of(prev)), model.capped(model.counts_of(new))):
-                return turn
-        return None
-
-    def _line_turns(self) -> list[list[int | None]]:
-        """Per order, the first turn of each line (the real deck)."""
-        conditions = self._conditions(self.search.deck)
-        out = []
-        for order in self.orders:
-            row: list[int | None] = []
-            for i, line in enumerate(self.lines):
-                if i in conditions:
-                    row.append(conditions[i].first_turn(order, self.horizon, self.search.on_the_play, 7))
-                else:
-                    row.append(self._line_first(line.model, order, self.horizon))
-            out.append(row)
-        return out
-
     def _union(self, keep: set[int]) -> list[int | None]:
+        """Per order, the first turn some kept line is online (a threat installed)."""
         return [min((t for i, t in enumerate(row) if i in keep and t is not None), default=None) for row in self.turns]
 
+    def lethal_of(self, keep: set[int]) -> list[int | None]:
+        """Per order, the lethal turn with only the kept lines."""
+        return [self.clock.lethal([t if i in keep else None for i, t in enumerate(row)], order).turn
+                for row, order in zip(self.turns, self.orders, strict=True)]
+
     def curve(self, turns: Sequence[int | None]) -> list[float]:
-        if not turns:
-            return [0.0] * self.horizon
-        return [round(sum(1 for t in turns if t is not None and t <= h) / len(turns), 4)
-                for h in range(1, self.horizon + 1)]
+        return lethal_curve(turns, self.horizon)
 
     def without_lines(self, cut: set[int]) -> list[float]:
-        return self.curve(self._union(set(range(len(self.lines))) - cut))
+        return self.curve(self.lethal_of(set(range(len(self.lines))) - cut))
+
+    def turns_without_cards(self, cards: set[str]) -> list[int | None]:
+        """Lethal turns with these cards' copies blanked (the lines stay those of the real deck)."""
+        if not self.lines:
+            return [None] * len(self.orders)
+        deck = blanked(self.search.deck, cards)
+        # Only the lines that use one of these cards move; the others keep their online turns.
+        touched = [i for i, line in enumerate(self.lines)
+                   if line.condition or any(c in line.model.class_of for c in cards)]
+        if not touched:
+            return list(self.lethal_turns)
+        models = {i: LineModel(self.lines[i].groups, deck, self.search.horizon) for i in touched}
+        conditions = {i: c for i, c in self._conditions(deck).items() if i in models}
+        out: list[int | None] = []
+        for base, order in zip(self.turns, self.orders, strict=True):
+            o = [BLANK if c in cards else c for c in order]
+            row = list(base)
+            for i, model in models.items():
+                row[i] = (conditions[i].first_turn(o, self.clock.horizon, self.search.on_the_play) if i in conditions
+                          else self.clock.first(model, o, self.clock.horizon))
+            out.append(self.clock.lethal(row, o).turn)
+        return out
 
     def without_cards(self, cards: set[str]) -> list[float]:
-        """The union with these cards' copies blanked (the lines stay those of the real deck)."""
-        if not self.lines:
-            return [0.0] * self.horizon
-        deck = blanked(self.search.deck, cards)
-        models = [LineModel(line.groups, deck, self.horizon) for line in self.lines]
-        conditions = self._conditions(deck)
-        turns: list[int | None] = []
-        for order in self.orders:
-            o = [BLANK if c in cards else c for c in order]
-            best = None
-            for cond in conditions.values():
-                t = cond.first_turn(o, self.horizon, self.search.on_the_play, 7)
-                if t is not None and (best is None or t < best):
-                    best = t
-            until = (best - 1) if best is not None else self.horizon
-            for i, model in enumerate(models):
-                if i in conditions or until < 1:
-                    continue
-                t = self._line_first(model, o, until)
-                if t is not None:
-                    until, best = t - 1, t
-            turns.append(best)
-        return self.curve(turns)
+        return self.curve(self.turns_without_cards(cards))
 
 
 # -- one side's lines ------------------------------------------------------------------------
@@ -189,8 +188,9 @@ def main_deck(compiled: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]
     return out
 
 
-def plan(line: FoundLine, deck: DeckView, rank: int) -> dict[str, Any]:
-    data = line_dict(line, deck, rank)
+def plan(line: FoundLine, deck: DeckView, rank: int, lethal: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """`curve`: P(online by T), the threat installed; `lethal`: P(this line alone has killed by T), unopposed."""
+    data = line_dict(line, deck, rank, lethal)
     steps = []
     for group, step in zip(sorted(line.groups, key=lambda g: g.phase != "setup"), data["steps"], strict=False):
         steps.append({**step, "cards": list(group.cards())})
@@ -201,14 +201,20 @@ def plan(line: FoundLine, deck: DeckView, rank: int) -> dict[str, Any]:
         "typicalTurn": typical_turn(data["curve"]), "method": data["method"],
         "cards": sorted({c for g in line.groups for c in g.cards()}), "steps": steps,
         "mana": {"setup": data["mana"]["setup"], "deploy": data["mana"]["deploy"]}, "notes": data["notes"],
+        **({"kind": lethal["kind"], "lethal": data["lethal"]} if lethal is not None else {}),
     }
 
 
 def build_side(key: str, search: LineSearch, lines: Sequence[FoundLine], compiled: Sequence[Mapping[str, Any]],
                *, samples: int = SAMPLES) -> Side:
-    top = list(lines[:TOP_LINES])
-    return Side(key, search, top, main_deck(compiled), UnionOdds(search, top, samples=samples),
-                [plan(line, search.deck, i) for i, line in enumerate(top, start=1)])
+    search.set_definitions(compiled)
+    # Lock lines (Blood Moon, Lattice + Ouphe) do not kill: they ride along, and the matchup decides
+    # whether they stop the other deck (`locks.plan_lock`).
+    top = list(lines[:TOP_LINES]) + [line for line in lock_lines(search, compiled) if line.curve[-1] > 0]
+    odds = UnionOdds(search, top, samples=samples)
+    lethal = [line_lethal(search, line, odds.clock.threats[i]) for i, line in enumerate(top)]
+    return Side(key, search, top, main_deck(compiled), odds,
+                [plan(line, search.deck, i, lethal[i - 1]) for i, line in enumerate(top, start=1)])
 
 
 # -- cuts ------------------------------------------------------------------------------------------
@@ -303,6 +309,12 @@ def slots(side: Side) -> list[tuple[str, ...]]:
     return list(found)
 
 
+def _drop(base: Sequence[float], curve: Sequence[float], turn: int) -> float:
+    """Points of P(opponent dead by `turn`) lost."""
+    i = min(turn, len(base)) - 1
+    return round(max(0.0, base[i] - curve[i]), 4) if base else 0.0
+
+
 def _pts(p: float) -> str:
     points = round(p * 100)
     return "−<1 pt" if points < 1 else f"−{points} pt{'s' if points != 1 else ''}"
@@ -325,7 +337,7 @@ def answering(me: Side, them: Side) -> dict[str, Answering]:
     out: dict[str, Answering] = {}
     replay: Replay | None = None
     size = me.search.deck.size
-    horizon = them.search.horizon
+    horizon = them.odds.horizon
     for name, copies in sorted(me.search.deck.copies.items()):
         card = me.cards.get(name)
         profile = (me.search.cards.get(name) or {}).get("profile") or {}
@@ -362,12 +374,14 @@ def timed_removed(victim: Side, cuts: Sequence[Cut], ready: Sequence[float] | No
     total = sum(mass.values())
     reliable = sum(weights[i] * mass[i] for i in weights) / total if total else 0.0
     every = set(range(len(victim.lines)))
-    before, after = victim.odds._union(every), victim.odds._union(every - set(weights))
+    before, after = victim.odds.lethal_turns, victim.odds.lethal_of(every - set(weights))
     removed = 0.0
-    for u0, u1 in zip(before, after, strict=True):
+    for row, u0, u1 in zip(victim.odds.turns, before, after, strict=True):
         if u0 is None or u1 is not None:
-            continue  # no line by the horizon, or another line still comes by then
-        w = 1.0 if ready is None else ready[min(u0, len(ready)) - 1]
+            continue  # not dead by the horizon, or the rest of their clock still kills by then
+        # In time: usable by the turn the first cut line comes online.
+        online = min((t for t in (row[i] for i in weights) if t is not None), default=u0)
+        w = 1.0 if ready is None else ready[min(online, len(ready)) - 1]
         removed += w * reliable
     return round(removed / len(before), 4) if before else 0.0
 
@@ -399,8 +413,8 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
     slot_drop: dict[str, tuple[tuple[str, ...], float, float]] = {}
     for cards in slots(me):
         curve = me.odds.without_cards(set(cards))
-        drop4, drop6 = round(base[min(3, len(base) - 1)] - curve[min(3, len(curve) - 1)], 4), round(base[-1] - curve[-1], 4)
-        slot_rows.append({"cards": list(cards), "drop4": drop4, "drop6": drop6,
+        drop4, drop6 = _drop(base, curve, MID_TURN), _drop(base, curve, len(base))
+        slot_rows.append({"cards": list(cards), "dropMid": drop4, "dropEnd": drop6,
                           "lines": [p["id"] for p in me.plans if set(cards) <= set(p["cards"])]})
         for card in cards:
             if card not in slot_drop or drop6 > slot_drop[card][2]:
@@ -409,9 +423,11 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
     # Pitch odds are shown by the turn their fastest line usually comes.
     pitch_turn = min((p["typicalTurn"] for p in them.plans if p["typicalTurn"]), default=2)
     for name, copies in me.search.deck.copies.items():
-        curve = me.odds.without_cards({name})
-        drop4 = round(base[min(3, len(base) - 1)] - curve[min(3, len(curve) - 1)], 4)
-        drop6 = round(base[-1] - curve[-1], 4)
+        turns = me.odds.turns_without_cards({name})
+        curve = me.odds.curve(turns)
+        drop4, drop6 = _drop(base, curve, MID_TURN), _drop(base, curve, len(base))
+        # How far its copies move the lethal turn (a miss counted as the turn after the horizon).
+        shift = round(mean_turn(turns, me.odds.horizon) - mean_turn(me.odds.lethal_turns, me.odds.horizon), 2)
         in_lines = [p for p in me.plans if name in p["cards"]]
         answer = answers.get(name)
         mine = [c for c in my_cuts if c.card == name and not superseded(c, answers)]
@@ -421,14 +437,14 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
         late_note = None
         if mine and answer is not None:
             # Held but not yet castable: the timing note is about mana and routes, not about drawing it.
-            held = [at_least(copies, me.search.deck.size, mine_seen(t)) for t in range(1, them.search.horizon + 1)]
+            held = [at_least(copies, me.search.deck.size, mine_seen(t)) for t in range(1, them.odds.horizon + 1)]
             anytime = timed_removed(them, mine, held)
             land = bool(((me.search.cards.get(name) or {}).get("profile") or {}).get("isLand"))
             if anytime >= TINY and cut_points < anytime / 2:
-                turns = sorted({them.plans[c.line]["typicalTurn"] or them.search.horizon for c in mine})
-                span = f"T{turns[0]}" + (f"–T{turns[-1]}" if turns[-1] != turns[0] else "")
+                spans = sorted({them.plans[c.line]["typicalTurn"] or them.search.horizon for c in mine})
+                span = f"T{spans[0]}" + (f"–T{spans[-1]}" if spans[-1] != spans[0] else "")
                 ready_turn = first_ready(answer.ready)
-                when = f"ready by T{ready_turn}" if ready_turn else f"rarely ready by T{them.search.horizon}"
+                when = f"ready by T{ready_turn}" if ready_turn else f"rarely ready by T{them.odds.horizon}"
                 verb = "/".join(sorted({VERB[c.answer.effect] for c in mine}))
                 late_note = (f"{'mostly a land: ' if land else ''}{verb} at {answer.use.mana_total} mana ({when})"
                              f" comes after their {span} lines: {_pts(cut_points)} instead of {_pts(anytime)} if castable on time")
@@ -448,7 +464,7 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
             if value["kind"] == "counter":
                 value["value"] = round(value["value"] * factor, 4)
         cut_points = round(cut_points * factor, 4)
-        interactions = ([{"kind": "removal", "value": cut_points, "drop4": None, "drop6": None, "text": ""}] if mine else []) \
+        interactions = ([{"kind": "removal", "value": cut_points, "dropMid": None, "dropEnd": None, "text": ""}] if mine else []) \
             + values
         cut_points = round(cut_points + sum(v["value"] for v in values), 4)
         exposed = sorted({c.card for c in their_cuts if c.target.card == name})
@@ -457,6 +473,11 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
         if max(drop4, drop6) >= GOOD:
             reasons.append(f"carries lines {', '.join('#' + str(p['rank']) for p in in_lines)}" if in_lines
                            else "mana for the lines")
+            if shift >= 0.05:
+                reasons.append(f"without it the lethal turn comes {shift:g} turn{'s' if shift != 1 else ''} later on average")
+        clocks_only = bool(in_lines) and all(p.get("kind") == "clock" for p in in_lines)
+        if clocks_only and max(drop4, drop6) < GOOD:
+            reasons.append(f"only adds a clock: moves the lethal turn by {shift:g} turn{'s' if shift != 1 else ''}")
         if mine:
             names = sorted({c.target.name for c in mine})
             targets = names[:3] + ([f"{len(names) - 3} more"] if len(names) > 3 else [])
@@ -464,7 +485,7 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
             piece_copies = sum({c.target.card: them.search.deck.copies.get(c.target.card, 0) for c in mine}.values())
             only = " only" if in_time < GOOD else ""
             reasons.append(f"{'/'.join(verbs)} {', '.join(targets)} ({piece_copies} cop{'y' if piece_copies == 1 else 'ies'})"
-                           f"{only}: {_pts(in_time)} of their win chance by T{them.search.horizon}, in time")
+                           f"{only}: {_pts(in_time)} of their win chance by T{them.odds.horizon}, in time")
             if any(c.weight < 1 for c in mine):
                 reasons.append(sources.text())
         if late_note:
@@ -478,7 +499,7 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
         if in_lines and drop6 < TINY and name in slot_drop:
             cards, _, slot6 = slot_drop[name]
             others = [c for c in cards if c != name]
-            reasons.append(f"redundant with {', '.join(others)}; without all of them {_pts(slot6)} by T{me.search.horizon}")
+            reasons.append(f"redundant with {', '.join(others)}; without all of them {_pts(slot6)} by T{me.odds.horizon}")
         for why in list(misses.get(name, []))[:2]:
             if not mine or why not in reasons:
                 reasons.append(why)
@@ -496,33 +517,222 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
         elif (not in_lines or drop6 < TINY) and max(drop4, drop6) < GOOD / 2 and cut_points < GOOD / 2:
             tone = "bad"
             if not reasons or all(r.startswith("⚠") or r in misses.get(name, []) or r == sources.text() for r in reasons):
-                reasons.insert(0, f"in no line by T{me.search.horizon}" + (" and cuts nothing" if misses.get(name) else ""))
+                reasons.insert(0, f"moves no lethal turn by T{me.odds.horizon}" + (" and cuts nothing" if misses.get(name) else ""))
         elif anti.get(name):
             tone = "bad"
         else:
             tone = "neutral"
-        rows.append({"card": name, "copies": copies, "drop4": drop4, "drop6": drop6, "cutValue": cut_points,
+        rows.append({"card": name, "copies": copies, "dropMid": drop4, "dropEnd": drop6, "turnShift": shift,
+                     "cutValue": cut_points,
                      "lines": [p["id"] for p in in_lines], "cuts": sorted({them.plans[c.line]["id"] for c in mine}),
                      "cutBy": exposed, "tone": tone, "reason": "; ".join(reasons),
                      "interactions": interactions,
                      "exchange": trade and {"cards": round(trade.cards, 2), "mana": round(trade.mana, 2),
                                             "against": trade.against}})
-    rows.sort(key=lambda r: (-(max(r["drop4"], r["drop6"]) + r["cutValue"]), r["card"]))
-    slot_rows.sort(key=lambda r: -r["drop6"])
+    rows.sort(key=lambda r: (-(max(r["dropMid"], r["dropEnd"]) + r["cutValue"]), -r["turnShift"], r["card"]))
+    slot_rows.sort(key=lambda r: -r["dropEnd"])
     return rows, slot_rows
 
 
 # -- the report ----------------------------------------------------------------------------------------
 
 
-def verdict(side: Side, cuts_by: Sequence[Cut], cuts_on: Sequence[Cut], victim: Side) -> dict[str, Any]:
-    base = side.odds.base
-    best = max(side.plans, key=lambda p: p["curve"][-1], default=None)
+@dataclass
+class Opposed:
+    """One side attacking the other: its lethal turns with the defender's blockers, removal, counters and
+    taxes, and the turns the defender's locks or uninteractable engines win instead."""
+
+    turns: list[int | None]
+    """Per sample, the turn the attacker kills (None: not by the horizon)."""
+    lost: list[int | None]
+    """Per sample, the turn a lock or engine of the defender wins against the attacker (None: never)."""
+    locks: list[dict[str, Any]]
+    answers: dict[str, float]
+    """My answer card -> points of the defender's lock wins it prevents."""
+
+
+def removals_from(cuts: Sequence[Cut], actor: Side, victim: Side, answers: Mapping[str, Answering]) -> list[Removal]:
+    """The actor's cuts on the victim's lines as removal in combat: per card, the goals it can hit."""
+    by_card: dict[str, Removal] = {}
+    for cut in cuts:
+        line = victim.lines[cut.line]
+        if line.family == "lock":
+            continue
+        goals = frozenset({*line.goal, cut.target.card, cut.target.name})
+        answer = answers.get(cut.card)
+        ready = (first_ready(answer.ready) if answer is not None else None) or 1
+        seen = by_card.get(cut.card)
+        if seen is None:
+            by_card[cut.card] = Removal(cut.card, cut.answer.effect, goals, cut.weight, ready)
+        else:
+            seen.goals = seen.goals | goals
+            seen.weight = max(seen.weight, cut.weight)
+    return list(by_card.values())
+
+
+def _first_seen(order: Sequence[str], cards: set[str], play: bool, horizon: int) -> int | None:
+    for turn in range(1, horizon + 1):
+        if any(c in cards for c in order[:seen_cards(turn, play)]):
+            return turn
+    return None
+
+
+def opposed(me: Side, them: Side, their_cuts: Sequence[Cut], my_cuts: Sequence[Cut],
+            their_answers: Mapping[str, Answering], my_answers: Mapping[str, Answering]) -> Opposed:
+    """My clock against their defense, and their locks and engines against my plan."""
+    removals = removals_from(their_cuts, them, me, their_answers)
+    taxes = [(name, tax.where) for name, card in them.cards.items() for tax in taxes_of(card)[:1]]
+    plans: list[LockPlan] = [p for i, line in enumerate(them.lines) if line.family == "lock"
+                             for p in [plan_lock(me, them, i)] if p is not None]
+    engines = engine_lines(them)
+    engine_answers = {e: {c.card for c in my_cuts if c.line == e} for e in engines}
+    play = me.search.on_the_play
+    horizon = me.odds.horizon
+    clock = me.odds.clock
+    turns: list[int | None] = []
+    lost: list[int | None] = []
+    lock_stats = {p.index: {"assembled": 0, "won": 0, "answered": 0} for p in plans}
+    answer_value: dict[str, float] = defaultdict(float)
+    for o, (row, order) in enumerate(zip(me.odds.turns, me.odds.orders, strict=True)):
+        theirs = them.odds.turns[o] if o < len(them.odds.turns) else [None] * len(them.lines)
+        their_order = them.odds.orders[o] if o < len(them.odds.orders) else []
+        defense = defense_for(clock, them.odds.clock, theirs, their_order, removals, taxes, seed=o)
+        outcome = clock.lethal(row, order, defense=defense)
+        mine, win = outcome.turn, None
+        active = [(t, p) for p in plans for t in [theirs[p.index]] if t is not None]
+        if active:
+            k, plan = min(active, key=lambda a: a[0])
+            start = k + 1 if play else k
+
+            mine, answered = _under_lock(clock, plan, row, order, defense, start, None)
+            stats = lock_stats[plan.index]
+            stats["assembled"] += 1
+            stats["answered"] += int(answered)
+            if mine is None:
+                win = k
+                stats["won"] += 1
+            else:
+                for card, _, _ in plan.answers:
+                    if _under_lock(clock, plan, row, order, defense, start, card)[0] is None:
+                        answer_value[card] += 1
+        for e in engines:
+            t = theirs[e] if e < len(theirs) else None
+            if t is None:
+                continue
+            mine_by = t if play else t - 1
+            seen = _first_seen(order, engine_answers[e], play, horizon) if engine_answers[e] else None
+            if (seen is None or seen > mine_by) and (mine is None or mine > t):
+                win = t if win is None else min(win, t)
+                mine = None if mine is not None and mine > t else mine
+        turns.append(mine)
+        lost.append(win)
+    n = max(1, len(me.odds.orders))
+    reports = [_lock_report(p, them, lock_stats[p.index], n) for p in plans]
+    for e in engines:
+        line = them.plans[e]
+        wins = sum(1 for o, w in enumerate(lost) if w is not None and them.odds.turns[o][e] == w)
+        if wins:
+            answers = sorted(engine_answers[e])
+            reports.append({"line": line["id"], "label": line["label"], "kind": "engine", "assembled": None,
+                            "wins": round(wins / n, 4), "outs": None, "outLines": [],
+                            "text": f"{line['label']}: free casting engine — "
+                                    + (f"your answers in time: {', '.join(answers)}" if answers
+                                       else "you have no answer to it in time") + f"; wins {round(100 * wins / n)}% of games"})
+    return Opposed(turns, lost, reports, {c: round(v / n, 4) for c, v in answer_value.items()})
+
+
+def _under_lock(clock: Clock, plan: LockPlan, row: Sequence[int | None], order: Sequence[str], defense: Any,
+                start: int, exclude: str | None) -> tuple[int | None, bool]:
+    """My lethal turn with their lock from my turn `start` until one of my answer lines breaks it (my
+    deployed creatures keep attacking; new threats come from the lines searched under the lock)."""
+    from .lethal import Phase
+
+    horizon = clock.horizon
+    breaks = [plan.clock.first(model, order, horizon) for card, model, _ in plan.answers if card != exclude]
+    b = min((t for t in breaks if t is not None), default=None)
+    phases = [Phase(1, clock.threats, row)]
+    if b is None or b > start:
+        phases.append(Phase(start, plan.clock.threats, plan.clock.row(order)))
+        if b is not None:
+            phases.append(Phase(b, clock.threats, row))
+    return clock.lethal(row, order, defense=defense, phases=phases).turn, b is not None and b <= horizon
+
+
+def _lock_report(plan: LockPlan, them: Side, stats: Mapping[str, int], n: int) -> dict[str, Any]:
+    line = them.plans[plan.index]
+    assembled = stats["assembled"] / n
+    outs = 1 - stats["won"] / stats["assembled"] if stats["assembled"] else None
+    names = sorted({card for card, _, _ in plan.answers}
+                   | {g for ln in plan.lines for g in ln.goal})
+    if outs is None:
+        out_text = "never assembled here"
+    else:
+        listed = ", ".join(names[:4]) + ("…" if len(names) > 4 else "")
+        out_text = (f"outs: {listed}{' only' if len(names) <= 2 else ''}" if names else "no out once it is in play")
+        out_text += (f" — you still kill by T{LETHAL_HORIZON} in {round(100 * outs)}% of the games it lands"
+                     " (threats already in play count)")
+    return {
+        "line": line["id"], "label": plan.label, "kind": "lock", "effects": plan.locked.words,
+        "assembled": round(assembled, 4), "wins": round(stats["won"] / n, 4),
+        "outs": None if outs is None else round(outs, 4), "hurt": plan.hurt,
+        "outLines": plan.out_lines,
+        "text": f"{plan.label}: {'; '.join(plan.locked.words) or 'your plan stops'} — {out_text}",
+    }
+
+
+def advantages(side: Side) -> list[dict[str, Any]]:
+    """What the side gets ahead in without winning yet: clocks installed, cards, mana."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line, plan_ in zip(side.lines, side.plans, strict=True):
+        threat = side.odds.clock.threats[side.lines.index(line)]
+        kind = threat.kind
+        if kind not in {"clock", "advantage"} or threat.goal in seen:
+            continue
+        seen.add(threat.goal)
+        turn = plan_["typicalTurn"]
+        p = plan_["curve"][-1]
+        if kind == "clock":
+            text = f"clock installed T{turn}: {threat.text(turn)}" if turn else f"clock: {threat.text()}"
+            out.append({"kind": "clock", "line": plan_["id"], "turn": turn, "p": p, "text": text})
+        else:
+            out.append({"kind": "cards", "line": plan_["id"], "turn": turn, "p": p,
+                        "text": f"card advantage T{turn}: {threat.text()}"})
+    deck = side.search.deck
+    fast = sorted(n for n in deck.copies if len(deck.lands.get(n, ())) > 1 or n in deck.oneshot or n in deck.rituals)
+    if fast:
+        copies = sum(deck.copies[n] for n in fast)
+        p = at_least_one(copies, deck.size, seen_cards(1, side.search.on_the_play))
+        out.append({"kind": "mana", "line": None, "turn": 1, "p": round(p, 4),
+                    "text": f"mana advantage: {', '.join(fast[:4])}{'…' if len(fast) > 4 else ''}"
+                            f" ({copies} copies) — one in the opening hand {round(100 * p)}%"})
+    out.sort(key=lambda a: (a["kind"] != "clock", a["turn"] or 99))
+    return out
+
+
+def verdict(side: Side, cuts_by: Sequence[Cut], cuts_on: Sequence[Cut], victim: Side,
+            attack: Opposed | None = None, defend: Opposed | None = None) -> dict[str, Any]:
+    """`attack`: this side's clock against the victim's defense, with the victim's locks and engines this side
+    faces (`locks`); `defend`: the victim's attack, whose `lost` turns are this side's lock or engine wins."""
+    goldfish = side.odds.base
+    turns = list(attack.turns) if attack else list(side.odds.lethal_turns)
+    if defend is not None:
+        turns = [min((t for t in (a, w) if t is not None), default=None) for a, w in zip(turns, defend.lost, strict=True)]
+    real = lethal_curve(turns, side.odds.horizon)
+    lethal = [p.get("lethal") or {} for p in side.plans]
+    best_i = max(range(len(side.plans)), key=lambda i: (lethal[i].get("curve") or [0])[-1], default=-1)
+    best = side.plans[best_i] if best_i >= 0 else None
     points, share = removed_share(victim, cuts_by)
     exposed_points, exposed_share = removed_share(side, cuts_on)
     return {
-        "speed": first_at(base, 0.5), "anyCurve": base, "consistency": base[-1] if base else 0.0,
-        "bestLine": best and {"id": best["id"], "label": best["label"], "p6": best["curve"][-1], "turn50": best["turn50"]},
+        "speed": first_at(real, 0.5), "lethalCurve": real, "consistency": real[-1] if real else 0.0,
+        "goldfish": {"speed": first_at(goldfish, 0.5), "curve": goldfish, "method": "monteCarlo"},
+        "deploy": {"speed": first_at(side.odds.deploy, 0.5), "curve": side.odds.deploy},
+        "bestLine": best and {"id": best["id"], "label": best["label"], "kind": best.get("kind"),
+                              "p": (lethal[best_i].get("curve") or [0.0])[-1], "turn50": lethal[best_i].get("turn50"),
+                              "text": lethal[best_i].get("text", "")},
+        "advantages": advantages(side),
+        "locks": attack.locks if attack is not None else [],
         "interaction": {"share": share, "points": points, "cut": len({c.line for c in cuts_by}), "of": len(victim.lines)},
         "vulnerability": {"share": exposed_share, "points": exposed_points, "cut": len({c.line for c in cuts_on}),
                           "of": len(side.lines)},
@@ -555,21 +765,60 @@ def matchup_report(sides: Mapping[str, Side], analysis: Mapping[str, Any]) -> di
     cuts, misses, sources = {}, {}, {}
     for actor, victim in ((me, them), (them, me)):
         cuts[actor.key], misses[actor.key], sources[actor.key] = find_cuts(actor, victim)
-    cards, slot_rows = {}, {}
+    cards, slot_rows, answers = {}, {}, {}
     for actor, victim in ((me, them), (them, me)):
+        answers[actor.key] = answering(actor, victim)
         cards[actor.key], slot_rows[actor.key] = card_values(
             actor, victim, cuts[actor.key], cuts[victim.key], misses[actor.key], sources[actor.key],
-            anti[actor.key], turns[actor.key], answering(actor, victim))
+            anti[actor.key], turns[actor.key], answers[actor.key])
+    attacks = {actor.key: opposed(actor, victim, cuts[victim.key], cuts[actor.key], answers[victim.key], answers[actor.key])
+               for actor, victim in ((me, them), (them, me))}
+    for actor, victim in ((me, them), (them, me)):
+        _lock_values(cards, actor, victim, attacks[victim.key])
     return {
         "onThePlay": me.search.on_the_play,
-        "horizon": me.search.horizon,
-        "verdict": {s.key: verdict(s, cuts[s.key], cuts[other(s.key)], sides[other(s.key)]) for s in (me, them)},
+        "horizon": me.odds.horizon,
+        "midTurn": MID_TURN,
+        "deployHorizon": me.search.horizon,
+        "verdict": {s.key: verdict(s, cuts[s.key], cuts[other(s.key)], sides[other(s.key)], attacks[s.key],
+                                   attacks[other(s.key)]) for s in (me, them)},
         "plans": {s.key: s.plans for s in (me, them)},
         "cards": cards,
         "slots": slot_rows,
         "cuts": [*cut_rows(cuts["me"], me, them, turns["me"]), *cut_rows(cuts["opponent"], them, me, turns["opponent"])],
         "samples": len(me.odds.orders),
     }
+
+
+def _lock_values(cards: dict[str, list[dict[str, Any]]], side: Side, victim: Side, attack: Opposed) -> None:
+    """`side`'s locks and engines against `victim` (`attack`: the victim attacking): their pieces are the cards
+    that hurt most; the victim's answers to them are worth the lock wins they prevent."""
+    for lock in attack.locks:
+        if not lock["wins"]:
+            continue
+        line = next((ln for ln, p in zip(side.lines, side.plans, strict=True) if p["id"] == lock["line"]), None)
+        pieces = {c for g in line.groups for c in g.cards()} if line is not None else set()
+        for row in cards[side.key]:
+            if row["card"] in pieces:
+                value = lock["wins"]
+                row["interactions"] = [*(row.get("interactions") or []), {"kind": "lock", "value": value, "dropMid": None,
+                                                                        "dropEnd": None, "text": lock["text"]}]
+                row["cutValue"] = round(row["cutValue"] + value, 4)
+                row["tone"] = "good"
+                row["reason"] = f"lock piece — {lock['text']}; wins {round(100 * value)}% of games" + (
+                    f"; {row['reason']}" if row["reason"] else "")
+    for card, value in attack.answers.items():
+        for row in cards[victim.key]:
+            if row["card"] == card and value > 0:
+                row["interactions"] = [*(row.get("interactions") or []), {"kind": "lock", "value": value, "dropMid": None,
+                                                                        "dropEnd": None, "text": "breaks their lock"}]
+                row["cutValue"] = round(row["cutValue"] + value, 4)
+                row["reason"] = f"out to their lock: breaks it in {round(100 * value)}% of games" + (
+                    f"; {row['reason']}" if row["reason"] else "")
+                if row["cutValue"] >= GOOD:
+                    row["tone"] = "good"
+    for rows in cards.values():
+        rows.sort(key=lambda r: (-(max(r["dropMid"], r["dropEnd"]) + r["cutValue"]), -r["turnShift"], r["card"]))
 
 
 # -- graph view and details -------------------------------------------------------------------------

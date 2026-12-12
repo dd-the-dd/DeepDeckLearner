@@ -42,12 +42,13 @@ describe('matchup report helpers', () => {
   it('names the interactions of a card value and its exchange', () => {
     const row = {
       interactions: [
-        { kind: 'removal', value: 0.002, drop4: null, drop6: null, text: '' },
-        { kind: 'tax', value: 0.05, drop4: 0.05, drop6: 0.03, text: 'x' },
-        { kind: 'denial', value: 0.1, drop4: 0.1, drop6: 0.07, text: 'y' },
+        { kind: 'removal', value: 0.002, dropMid: null, dropEnd: null, text: '' },
+        { kind: 'tax', value: 0.05, dropMid: 0.05, dropEnd: 0.03, text: 'x' },
+        { kind: 'denial', value: 0.1, dropMid: 0.1, dropEnd: 0.07, text: 'y' },
+        { kind: 'lock', value: 0.2, dropMid: null, dropEnd: null, text: 'z' },
       ],
     } as CardValue;
-    expect(interactionTags(row)).toEqual(['land denial −10 pts', 'attack tax −5 pts']);
+    expect(interactionTags(row)).toEqual(['lock −20 pts', 'land denial −10 pts', 'attack tax −5 pts']);
     expect(interactionTags({} as CardValue)).toEqual([]);
     expect(exchangeText({ cards: 1, mana: 2, against: 'L' })).toBe('+1 card, +2 mana');
     expect(exchangeText({ cards: -0.64, mana: -2.4, against: 'L' })).toBe('−0.6 cards, −2.4 mana');

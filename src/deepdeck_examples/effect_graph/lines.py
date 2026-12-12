@@ -96,6 +96,8 @@ class Node:
     condition: dict[str, Any] | None = field(compare=False, default=None)
     supports: tuple[str, ...] = field(compare=False, default=())
     notes: list[str] = field(compare=False, default_factory=list)
+    damage: float = field(compare=False, default=0.0)
+    """Non-combat damage (a fling) or cards drawn (`powerToCards`) the family converts the goal into."""
 
 
 @dataclass
@@ -111,6 +113,10 @@ class FoundLine:
     supports: tuple[str, ...] = ()
     notes: list[str] = field(default_factory=list)
     reason: str = ""
+    damage: float = 0.0
+    """Non-combat damage (a fling) or cards drawn (`powerToCards`): see `Node.damage`."""
+    lock: tuple[Any, ...] = ()
+    """A lock line's effects (`locks.LockEffect`)."""
 
     @property
     def score(self) -> float:
@@ -125,7 +131,11 @@ class FoundLine:
 class LineSearch:
     def __init__(self, graph: Mapping[str, Any], side: str = "me", *, chains: Sequence[Mapping[str, Any]] | None = None,
                  horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
-                 samples: int = 2000, max_nodes: int = MAX_NODES) -> None:
+                 samples: int = 2000, max_nodes: int = MAX_NODES,
+                 definitions: Sequence[Mapping[str, Any]] | Mapping[str, Mapping[str, Any]] | None = None,
+                 deck: DeckView | None = None) -> None:
+        """`definitions`: the compiled cards (with `rules`) of this side, for the lethal layer (tokens,
+        keywords); `deck`: a changed decklist view (an opponent's lock applied to my mana)."""
         self.graph = graph
         self.side = side
         self.horizon = horizon
@@ -135,7 +145,9 @@ class LineSearch:
         self.max_nodes = max_nodes
         self.nodes = {n["id"]: n for n in graph["nodes"]}
         self.cards = {c["name"]: c for c in graph["cards"] if c["side"] == side}
-        self.deck = DeckView.from_graph_cards(list(self.cards.values()))
+        self.deck = deck or DeckView.from_graph_cards(list(self.cards.values()))
+        self.definitions: dict[str, Mapping[str, Any]] = {}
+        self.set_definitions(definitions)
         self.routes: dict[str, list[dict[str, Any]]] = {}
         for node in graph["nodes"]:
             if node["type"] == "route" and node["side"] == side:
@@ -148,6 +160,14 @@ class LineSearch:
             + 2 * sum(self.deck.copies[n] for n in self.deck.rituals)
         self.expanded = 0
         self.seconds = 0.0
+
+    def set_definitions(self, definitions: Sequence[Mapping[str, Any]] | Mapping[str, Mapping[str, Any]] | None) -> None:
+        if not definitions:
+            return
+        items = definitions.values() if isinstance(definitions, Mapping) else definitions
+        for card in items:
+            if not card.get("isSideboard") and str(card.get("name")) in self.cards:
+                self.definitions.setdefault(str(card["name"]), card)
 
     # -- goals and first steps ---------------------------------------------------------
 
@@ -207,6 +227,7 @@ class LineSearch:
                 # Cards are an advantage, not a win: half the weight of a clock of the same size.
                 weight = 0.5 * min(1.0, value / 12) if family == "powerToCards" else impact
                 node = self._node((name,), family, (group, threat), (), weight)
+                node.damage = value
                 nodes.append(node)
                 if family == "powerToCards":
                     node.notes = [
@@ -259,6 +280,7 @@ class LineSearch:
                 Group("pitch", "card to exile", tuple(Alternative(n) for n in sorted(chosen))),
             )
             node = self._node(creatures, "pumpToDamage", groups, (), impact)
+            node.damage = value + max(power(c) for c in dying)
             nodes.append(node)
             # The pitch group above needs the fodder seen; a pilot keeps it for the line (and the big
             # fodder worth pitching can rarely be cast first). Shown: the plain hand odds of `pitch_odds`.
@@ -478,6 +500,7 @@ class LineSearch:
         child = self._node(node.goal, node.family, groups, open_items, node.impact, condition=node.condition,
                            supports=supports or node.supports)
         child.notes = list(node.notes)
+        child.damage = node.damage
         return child
 
     # -- odds ----------------------------------------------------------------------------
@@ -545,7 +568,7 @@ class LineSearch:
                 if support_effect(self.graph, self.side, card)["kind"] == "none":
                     notes.append(f"The effect of {card} is not simulated: only its presence counts.")
         return FoundLine(node.goal, node.family, node.groups, node.impact, curve, method, model,
-                         node.condition, node.supports, notes)
+                         node.condition, node.supports, notes, damage=node.damage)
 
     # -- the search ---------------------------------------------------------------------------
 
@@ -644,13 +667,17 @@ def _steps(line: FoundLine) -> list[dict[str, Any]]:
 
 
 def line_label(line: FoundLine) -> str:
+    if line.family == "lock":
+        return " + ".join(" / ".join(g.cards()) for g in line.groups) + " (lock)"
     parts = [" / ".join(g.cards()) for g in sorted(line.groups, key=lambda g: g.phase != "setup")
              if g.role not in {"threat", "land", "inHand"}]
     goal = " / ".join(line.goal)
     return (" → ".join(parts) + f" → {goal}") if parts else goal
 
 
-def line_dict(line: FoundLine, deck: DeckView, index: int) -> dict[str, Any]:
+def line_dict(line: FoundLine, deck: DeckView, index: int, lethal: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """`curve` is P(the line is online by T): its threat installed, not the opponent dead; `lethal` (when
+    given) is what the threat does to their life (`lethal.line_lethal`)."""
     setup = add_costs(a.cost for g in line.groups if g.phase == "setup" for a in g.alternatives[:1])
     deploy = add_costs([a.cost for g in line.groups if g.phase == "deploy" for a in g.alternatives[:1]]
                        + [a.then for g in line.groups for a in g.alternatives[:1]])
@@ -672,6 +699,7 @@ def line_dict(line: FoundLine, deck: DeckView, index: int) -> dict[str, Any]:
         "score": round(line.score, 4),
         "method": line.method,
         "notes": line.notes,
+        **({"lethal": dict(lethal)} if lethal is not None else {}),
         **({"reason": line.reason} if line.reason else {}),
     }
 
@@ -694,18 +722,20 @@ def explosive(search: LineSearch) -> dict[str, Any] | None:
     lands, horizon = result["lands"], search.horizon
     metrics = []
     if horizon >= 3:
-        metrics.append({"id": "lands6T3", "label": "At least 6 lands in play on turn 3",
-                        "p": round(at_least(lands[2], 6), 4)})
+        metrics.append({"id": "lands6T3", "label": "At least 6 lands in play on turn 3 (mana advantage)",
+                        "p": round(at_least(lands[2], 6), 4), "kind": "advantage"})
     if result["field"] and horizon >= 4:
         name = sorted(play.fields)[0]
-        metrics.append({"id": "namesPayoffT4", "label": f"{name} active on turn 4 ({play.fields[name]} names)",
-                        "p": result["field"][3]})
+        metrics.append({"id": "namesPayoffT4", "label": f"{name} active on turn 4 ({play.fields[name]} names):"
+                        " a clock installed, one token a land", "p": result["field"][3], "kind": "clock"})
     if result["maritLage"]:
         token = _token_name(search.graph, search.side, sorted(play.gates)[0])
         for turn in (2, 3):
             if horizon >= turn:
-                metrics.append({"id": f"copyComboT{turn}", "label": f"{token} on turn {turn}",
-                                "p": result["maritLage"][turn - 1]})
+                # The token is made on turn T (or at their end step): it attacks, and kills, on turn T + 1.
+                metrics.append({"id": f"copyComboT{turn}",
+                                "label": f"{token} on turn {turn}: lethal attack on turn {turn + 1}",
+                                "p": result["maritLage"][turn - 1], "kind": "kill", "lethalTurn": turn + 1})
     return {
         "method": "monteCarlo", "samples": result["samples"], "metrics": metrics,
         "lands": [rounded(law) for law in lands], "names": [rounded(law) for law in result["names"]],
@@ -744,9 +774,11 @@ def dig_laws(search: LineSearch) -> list[dict[str, Any]]:
 
 def run_lines(graph: Mapping[str, Any], side: str = "me", *, chains: Sequence[Mapping[str, Any]] | None = None,
               horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
-              samples: int = 2000) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
+              samples: int = 2000, definitions: Sequence[Mapping[str, Any]] | None = None,
+              ) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
+    """`definitions`: the side's compiled cards (with `rules`): tokens and keywords for the lethal layer."""
     search = LineSearch(graph, side, chains=chains, horizon=horizon, threshold=threshold,
-                        on_the_play=on_the_play, samples=samples)
+                        on_the_play=on_the_play, samples=samples, definitions=definitions)
     if not search.cards:
         return search, [], []
     lines, pruned = search.run()
@@ -770,10 +802,14 @@ def analyze_lines(graph: Mapping[str, Any] | None = None, side: str = "me", *,
         found = run_lines(graph, side, chains=chains, horizon=horizon, threshold=threshold,
                           on_the_play=on_the_play, samples=samples)
     search, lines, pruned = found
+    from .lethal import LETHAL_HORIZON, line_lethal, threat_of
+
+    lethal = [line_lethal(search, line, threat_of(search, line, i)) for i, line in enumerate(lines)]
     return {
         "side": search.side,
-        "params": {"horizon": search.horizon, "threshold": search.threshold, "onThePlay": search.on_the_play},
-        "lines": [line_dict(line, search.deck, i) for i, line in enumerate(lines, start=1)],
+        "params": {"horizon": search.horizon, "threshold": search.threshold, "onThePlay": search.on_the_play,
+                   "lethalHorizon": LETHAL_HORIZON},
+        "lines": [line_dict(line, search.deck, i, lethal[i - 1]) for i, line in enumerate(lines, start=1)],
         "pruned": [line_dict(line, search.deck, i) for i, line in enumerate(pruned, start=1)],
         "expanded": search.expanded,
         "searchSeconds": round(search.seconds, 3),
@@ -789,7 +825,8 @@ def evaluate_hand(hand: Sequence[str], graph: Mapping[str, Any] | None = None, s
                   chains: Sequence[Mapping[str, Any]] | None = None, horizon: int = HORIZON,
                   threshold: float = THRESHOLD, on_the_play: bool = True, samples: int = 2000,
                   found: tuple[LineSearch, list[FoundLine]] | None = None) -> dict[str, Any]:
-    """P(at least one line by turn T | this opening hand), per line and overall, with a keep verdict.
+    """P(the opponent is dead by turn T | this opening hand), per line alone (exact) and for the deck's
+    cumulative clock (Monte Carlo), with a keep verdict.
 
     Raises ValueError when the hand is not seven cards of the deck.
     """
@@ -808,7 +845,9 @@ def evaluate_hand(hand: Sequence[str], graph: Mapping[str, Any] | None = None, s
     if unknown:
         raise ValueError("Cards not in the deck: " + ", ".join(unknown))
     if not lines:
-        return {"hand": list(hand), "curve": [0.0] * search.horizon, "method": "exact", "lines": [], "best": None,
+        from .lethal import LETHAL_HORIZON
+
+        return {"hand": list(hand), "curve": [0.0] * LETHAL_HORIZON, "method": "exact", "lines": [], "best": None,
                 "verdict": "mulligan", "baseline": None, "text": "No viable line in this deck."}
     evaluator = HandEvaluator(search, lines[:8])
     result = evaluator.evaluate(hand)
@@ -824,7 +863,8 @@ def evaluate_hand(hand: Sequence[str], graph: Mapping[str, Any] | None = None, s
         "best": per_line[0] if per_line and per_line[0]["curve"][-1] > 0 else None,
         "verdict": decision,
         "baseline": baseline,
-        "text": f"{percent(p)} to have a line by turn {search.horizon}, against {percent(base)} after a"
+        "horizon": evaluator.horizon,
+        "text": f"{percent(p)} to have killed by turn {evaluator.horizon}, against {percent(base)} after a"
                 f" mulligan to 6: {decision}.",
     }
 
@@ -846,4 +886,7 @@ APPROXIMATIONS = [
     " put its own permanents into the graveyard).",
     "No opponent interaction and no mulligan in the line curves; the mulligan to 6 only appears in the"
     " hand comparison baseline.",
+    "A line's curve is the turn its threat is online (a clock installed), not a win; the lethal layer"
+    " (lethal.py) turns it into the turn the opponent is dead: exact for one line alone (its curve shifted by"
+    " the hits it needs), Monte Carlo for the deck's cumulative clock (one new threat a turn).",
 ]

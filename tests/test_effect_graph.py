@@ -258,5 +258,7 @@ def test_a_hand_with_a_delayed_threat_is_not_online_before_its_delay() -> None:
     # Nothing in the deck bins its own permanents: one counter shed, a turn after it lands.
     graph = build_effect_graph(counted({"Moonshadow": 4}))
     result = evaluate_hand(["Moonshadow", "Swamp", "Swamp", "Swamp", "Swamp", "Swamp", "Swamp"], graph)
-    assert result["method"] == "monteCarlo"
-    assert result["curve"][0] == 0.0 and result["curve"][1] == 1.0
+    # Lethal turns now: online on turn 2 (cast turn 1, a counter shed), then it attacks until 20 is dealt.
+    assert result["method"] == "monteCarlo" and result["lineMethod"] == "exact"
+    best = result["best"]["curve"]
+    assert best[:2] == [0.0, 0.0] and best[-1] == 1.0 and result["curve"][1] == 0.0

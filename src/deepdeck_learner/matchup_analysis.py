@@ -235,7 +235,7 @@ def _searched(manager: JobManager, payload: dict[str, Any], default_engine_url: 
     name, cards = _compiled_deck(manager, version_id, game_format, engine_url)
     graph = build_effect_graph(cards)
     search, lines, pruned = run_lines(graph, chains=chains(GraphIndex(graph)), horizon=horizon,
-                                      threshold=threshold, on_the_play=on_the_play)
+                                      threshold=threshold, on_the_play=on_the_play, definitions=cards)
     with _cache_lock:
         _searches[key] = (name, search, lines, pruned)
         while len(_searches) > _CACHE_SIZE:

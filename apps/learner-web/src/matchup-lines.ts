@@ -7,7 +7,7 @@ export type Verdict = 'keep' | 'mulligan';
 export type KeepProfile = { line: string; cards: string[]; lands: number; curve: number[]; turn: number | null; text: string };
 export type MulliganProfile = { label: string; hand: string[]; curve: number[]; method: string; verdict: Verdict; text: string };
 export type Baseline = { random7: number[]; mulligan6: number[]; method: string; samples: number };
-export type ExplosiveMetric = { id: string; label: string; p: number };
+export type ExplosiveMetric = { id: string; label: string; p: number; kind?: 'kill' | 'clock' | 'advantage'; lethalTurn?: number };
 export type Explosive = {
   method: string; samples: number; metrics: ExplosiveMetric[];
   lands: number[][]; names: number[][]; comboCurve: number[] | null; namesPayoffCurve: number[] | null;
@@ -15,7 +15,7 @@ export type Explosive = {
 };
 export type DigLaw = { card: string; kind: string; law: number[]; mean: number; atLeast: Record<string, number>; method: string };
 export type LineAnalysis = {
-  params: { horizon: number; threshold: number; onThePlay: boolean };
+  params: { horizon: number; threshold: number; onThePlay: boolean; lethalHorizon?: number };
   profiles: { keep: KeepProfile[]; mulligan: MulliganProfile[]; baseline: Baseline | null };
   seconds: number;
   approximations: string[];

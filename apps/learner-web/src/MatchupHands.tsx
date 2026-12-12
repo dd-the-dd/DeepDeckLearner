@@ -51,7 +51,7 @@ function HandTester({ deck, format, horizon, onThePlay }: { deck: string; format
       {result && (
         <div className={`hands-verdict is-${result.verdict}`}>
           <p><strong>{result.verdict === 'keep' ? 'Keep' : 'Mulligan'}</strong>: {result.text}</p>
-          <p>Some line by turn {horizon}:</p>
+          <p>Opponent dead by turn {horizon}:</p>
           <TurnBars curve={result.curve} />
           {result.best && <p>Best line: <LineLabel label={result.best.label} /></p>}
         </div>
@@ -61,13 +61,14 @@ function HandTester({ deck, format, horizon, onThePlay }: { deck: string; format
 }
 
 function Profiles({ analysis, deck, format }: { analysis: LineAnalysis; deck: string; format: string }) {
-  const { horizon, onThePlay } = analysis.params;
+  const { onThePlay } = analysis.params;
+  const horizon = analysis.params.lethalHorizon ?? analysis.params.horizon;
   const base = analysis.profiles.baseline;
   return (
     <>
       {base && (
         <p className="matchup-empty">
-          Some line by turn {horizon}: {percent(base.random7[horizon - 1] ?? 0)} from a random seven,
+          Opponent dead by turn {horizon}: {percent(base.random7[horizon - 1] ?? 0)} from a random seven,
           {' '}{percent(base.mulligan6[horizon - 1] ?? 0)} after a mulligan to six.
         </p>
       )}

@@ -600,3 +600,50 @@ Rows carry `interactions` (`removal`, `denial`, `tax`, `counter`: value, drops, 
 (`cards`, `mana`, `against`); `cutValue` is their sum. Approximate: one counter per card, my own land lost
 to Wasteland is not charged, a pitch card is assumed available, condition lines (Field of the Dead) lose the
 destroyed land but not the land drop, and the verdict's interaction share is still untimed.
+
+## Lethal turn, clocks and locks
+
+A line coming online is not a win: it installs a threat. The verdict, the plans, the card values and the
+hands now use the turn the opponent is dead (`lethal.py`), on a 10-turn horizon (`LETHAL_HORIZON`); the line
+search keeps its 6-turn deploy horizon.
+
+**Threats.** Each line's goal is read from the IR (`threat_of`): its bodies (power, toughness, keywords from
+`keywordAbility` and `keywordAbilityGroup`, tokens), a token it keeps making (Field of the Dead, Mole Man), damage
+on arrival (`fling`, death triggers: `burn`), cards drawn (`powerToCards`: an `advantage`, no damage), or a lock
+piece. The first hit comes the turn after it is online unless it has haste (its own or an enabler's), plus the
+stun delay. `offset` = turns from online to 20 damage; a `kill` is lethal on its first hit (Marit Lage: made on
+turn T, lethal T+1), a `clock` needs several (Phyrexian Dreadnought: 2 hits; Wastescape Battlemage: 10).
+
+**Exact and simulated.** One line alone, unopposed: its exact online curve shifted by its offset
+(`alone_curve`). The deck: Monte Carlo over shared library orders (`Clock.lethal`), one new threat a turn (the
+one that adds most damage by the horizon; a kill first), copies counted only as seen, legendary and token makers
+once, then combat. The goldfish curve (unopposed) is the upper bound.
+
+**Opposed.** `defense_for` gives the opponent, per sample, their own creatures as blockers on the turns their
+lines put them in play (all held back to block: pessimistic for the attacker), their removal and counters from
+the cut layer on the turn each is ready (weighted by its odds), and their attack taxes (Maze of Ith: the biggest
+attacker it can target). Blocks: fliers only by flying/reach, menace needs two, trample carries the excess,
+chump blockers die. That is the `speed` and `consistency` of the verdict.
+
+**Advantages.** A clock is reported with card and mana advantage: "clock installed T2: Thought-Knot Seer, 4
+dmg/turn → lethal T7 unopposed (5 hits)".
+
+**Locks.** `locks.py` reads static abilities: activation prohibitions by type (Collector Ouphe, Stony Silence,
+Null Rod), type changes (Mycosynth Lattice), land subtype setting (Blood Moon), minimum and extra costs
+(Trinisphere, Thorn of Amethyst). A lock line is a piece class alone, or a type change with the prohibition it
+extends. `plan_lock` applies the lock to my deck (`locked_view`: dead lands, Moon lands make only {R}, mana from
+permanents stops, from hand does not), searches my lines again under it (same A*, exact odds) and my answer lines
+(a card of mine that removes a piece and can still be paid for under the lock, exact). In each sample, from the
+turn the lock is in play my new threats come only from those out lines, my creatures already in play keep
+attacking, and an answer ends the lock. If I am not dead-ahead by the horizon, the lock wins on its assembly
+turn. Out lines are structured (`outLines`: groups, costs, curve) so an agent can recompute them from a game
+state. A free-casting engine (Aluren: static `castingPermission` without paying mana) wins on assembly unless I
+see an answer in time.
+
+**Cost.** Validation pairs on 1500 samples: a matchup report went from 35–72 s to 100–156 s (lethal rows over 10
+turns, opposed simulation, lock searches of ~10 s each at most).
+
+**Approximate.** Blockers always block (no racing decisions); removal hits the biggest legal target; one new
+threat a turn; pump spells and equipment are not added to the clock (except a line's own rider); life gain,
+poison and mill are not modelled; locks are read only from compiled statics (Karn, the Great Creator's static
+does not compile yet).
