@@ -429,6 +429,38 @@ def report(arguments: argparse.Namespace) -> None:
         print(f"{mode:7} {names:47} {s['label'][:24]:24} {s['wins']:2}/{s['matches']:2}"
               f" [{s['ci'][0]:.2f},{s['ci'][1]:.2f}] mull {s['mulliganRate']:.2f} winT {avg}"
               f" ms {s['subjectMs']:.1f}/{s['referenceMs']:.1f} err {s['errors']}")
+    print(markdown(out, pool))
+
+
+def markdown(out: dict[str, Any], pool: dict[str, Any]) -> str:
+    """One row per matchup and seat: the line agent next to the reference on the same deck,
+    seeds and starts (the control), when both runs are given."""
+
+    def cell(s: dict[str, Any] | None) -> str:
+        if not s:
+            return "-"
+        return f"{s['wins']}/{s['matches']} ({100 * s['winRate']:.0f}%, {100 * s['ci'][0]:.0f}-{100 * s['ci'][1]:.0f})"
+
+    def pair(line: dict[str, Any] | None, control: dict[str, Any] | None, key: str, fmt: str) -> str:
+        values = [format(s[key], fmt) if s and s.get(key) is not None else "-" for s in (line, control)]
+        return " / ".join(values)
+
+    lines = ["| Matchup | Line agent pilots | Line agent: matches won (95% CI) | Reference on that seat (control)"
+             " | Mulligan rate line / control | Avg winning turn line / control"
+             " | ms per decision line / control | Errors line / control |",
+             "|---|---|---|---|---|---|---|---|"]
+    keys = sorted({tuple(k.split("|")[1:]) for k in out})
+    for matchup, deck in keys:
+        line, control = out.get(f"line|{matchup}|{deck}"), out.get(f"control|{matchup}|{deck}")
+        a, b = matchup.split(":")
+        names = f"{pool.get(a, {}).get('name', a)} vs {pool.get(b, {}).get('name', b)}"
+        label = (line or control or {}).get("label", "")
+        lines.append(f"| {names} | {label} | {cell(line)} | {cell(control)}"
+                     f" | {pair(line, control, 'mulliganRate', '.0%')}"
+                     f" | {pair(line, control, 'avgWinTurn', '.1f')}"
+                     f" | {pair(line, control, 'subjectMs', '.1f')}"
+                     f" | {pair(line, control, 'errors', 'd')} |")
+    return "\n".join(lines)
 
 
 def main() -> None:
