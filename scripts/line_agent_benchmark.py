@@ -61,6 +61,9 @@ from deepdeck_examples.line_agent import (
 FORMAT = "legacy"
 GRAPH_FIELDS = ("name", "typeLine", "manaCost", "power", "toughness", "rules", "isSideboard")
 POLL_SECONDS = 0.25
+MAX_TURNS = 25
+"""A game reaching this turn ends as a draw (the Engine's `maxTurns`): boards past it stall the
+Engine for seconds per decision and decide little the levers are about."""
 
 
 # -- prepare ---------------------------------------------------------------------------------
@@ -229,7 +232,8 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
         payload = {
             "setup": {"openingHandSize": 7, "startingPlayer": 0 if spec["subjectStarts"] else 1,
                       "players": players},
-            "seed": spec["seed"], "gameMode": FORMAT, "maxTurns": 200, "humanPlayerIds": [],
+            "seed": spec["seed"], "gameMode": FORMAT, "maxTurns": int(spec.get("maxTurns") or 200),
+            "humanPlayerIds": [],
             "aiControllerByPlayerId": {f"batch-seat-{i}": r.controller_id
                                        for i, r in enumerate(runners, start=1)},
             "recordAnalytics": False, "mulliganEnabled": True, "freeMulligans": 0,
@@ -267,6 +271,12 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
                     note(view)
                 winner = _winner(view)
                 games = rounds.finish(view)
+                # The Engine's turn limit ends the session, not just the game: the capped game is
+                # a draw and the match is scored on the games played.
+                state = view.get("state") or {}
+                number = int((view.get("matchState") or {}).get("gameNumber") or 1)
+                if state.get("status") == "turnLimitReached" and len(games) < number:
+                    games.append({"gameNumber": number, "winnerPlayerId": None, "turnLimit": True})
                 for game in games:
                     # The session view's turn number is not live; the agents' observations are.
                     index = game["gameNumber"] - 1
@@ -287,7 +297,7 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
     return {
         **{k: v for k, v in spec.items() if k not in {"cache", "engineUrl"}},
         "winner": winner,
-        "subjectWon": winner == "batch-seat-1",
+        **match_result(games),
         "rounds": games,
         "trace": trace[-12:],
         "seconds": round(time.monotonic() - started, 1),
@@ -296,6 +306,14 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
                    for p in probes],
         "lineStats": line_stats.as_dict() if line_stats is not None else None,
     }
+
+
+def match_result(games: list[dict[str, Any]]) -> dict[str, Any]:
+    """Scored by games won (a drawn game counts for neither); equal = a drawn match."""
+    mine = sum(g["winnerPlayerId"] == "batch-seat-1" for g in games)
+    theirs = sum(g["winnerPlayerId"] == "batch-seat-2" for g in games)
+    return {"subjectWon": mine > theirs, "subjectDrew": mine == theirs,
+            "drawnGames": sum(g["winnerPlayerId"] is None for g in games)}
 
 
 def _play_sync(spec: dict[str, Any]) -> dict[str, Any]:
@@ -315,7 +333,7 @@ def mode_name(mode: str, levers: list[str] | None) -> str:
 
 def match_specs(matchups: list[tuple[str, str]], matches: int, seed: int, mode: str,
                 cache: Path, engine_url: str, timeout: float,
-                levers: list[str] | None = None) -> list[dict[str, Any]]:
+                levers: list[str] | None = None, max_turns: int = MAX_TURNS) -> list[dict[str, Any]]:
     """Half the matches with the subject on deck A, half on deck B; the starter alternates.
     The seeds depend on the index only: every mode plays the same deals."""
     specs = []
@@ -327,7 +345,7 @@ def match_specs(matchups: list[tuple[str, str]], matches: int, seed: int, mode: 
                 "levers": sorted(levers) if levers and mode != "control" else None,
                 "subjectDeck": a if on_a else b, "opponentDeck": b if on_a else a,
                 "subjectStarts": index % 2 == 0, "seed": seed + 1000 * index,
-                "cache": str(cache), "engineUrl": engine_url, "timeout": timeout,
+                "cache": str(cache), "engineUrl": engine_url, "timeout": timeout, "maxTurns": max_turns,
             })
     return specs
 
@@ -336,7 +354,8 @@ def run(arguments: argparse.Namespace) -> None:
     matchups = [tuple(item.split(":")) for item in arguments.matchup]
     levers = [x for x in arguments.levers.split(",") if x] if arguments.levers else None
     specs = match_specs(matchups, arguments.matches, arguments.seed, arguments.mode,  # type: ignore[arg-type]
-                        arguments.cache.resolve(), arguments.engine_url, arguments.timeout, levers)
+                        arguments.cache.resolve(), arguments.engine_url, arguments.timeout, levers,
+                        arguments.max_turns)
     out: Path = arguments.out
     done = set()
     if out.is_file():
@@ -350,7 +369,8 @@ def run(arguments: argparse.Namespace) -> None:
         for row in pool.map(_play_sync, specs):
             handle.write(json.dumps(row) + "\n")
             handle.flush()
-            status = row.get("error") or ("win" if row["subjectWon"] else "loss")
+            status = row.get("error") or ("win" if row["subjectWon"] else "draw" if row.get("subjectDrew")
+                                          else "loss")
             print(f"{row['matchup'][:17]} #{row['index']} {row['mode']} {status}"
                   f" {row.get('seconds', '')}s", flush=True)
 
@@ -370,6 +390,7 @@ def wilson(wins: float, total: int, z: float = 1.96) -> tuple[float, float]:
 def _summary(rows: list[dict[str, Any]], families: dict[str, str]) -> dict[str, Any]:
     ok = [r for r in rows if "error" not in r]
     wins = sum(r["subjectWon"] for r in ok)
+    draws = sum(bool(r.get("subjectDrew")) for r in ok)
     low, high = wilson(wins, len(ok))
     games = [(r, g) for r in ok for g in r["rounds"]]
     mulls = [g["mulligans1"] for _, g in games if g.get("mulligans1") is not None]
@@ -406,7 +427,8 @@ def _summary(rows: list[dict[str, Any]], families: dict[str, str]) -> dict[str, 
         else:
             inference["neverRight"] += 1
     return {
-        "matches": len(ok), "errors": len(rows) - len(ok), "wins": wins,
+        "matches": len(ok), "errors": len(rows) - len(ok), "wins": wins, "draws": draws,
+        "drawnGames": sum(g["winnerPlayerId"] is None for _, g in games),
         "winRate": wins / len(ok) if ok else 0.0, "ci": (low, high),
         "games": len(games), "gameWins": game_wins,
         "mulliganRate": sum(m > 0 for m in mulls) / len(mulls) if mulls else 0.0,
@@ -452,7 +474,9 @@ def markdown(out: dict[str, Any], pool: dict[str, Any]) -> str:
     def cell(s: dict[str, Any] | None) -> str:
         if not s:
             return "-"
-        return f"{s['wins']}/{s['matches']} ({100 * s['winRate']:.0f}%, {100 * s['ci'][0]:.0f}-{100 * s['ci'][1]:.0f})"
+        drawn = f", {s['draws']} drawn" if s.get("draws") else ""
+        return (f"{s['wins']}/{s['matches']} ({100 * s['winRate']:.0f}%, {100 * s['ci'][0]:.0f}-{100 * s['ci'][1]:.0f}"
+                f"{drawn})")
 
     def value(s: dict[str, Any] | None, key: str, fmt: str) -> str:
         return format(s[key], fmt) if s and s.get(key) is not None else "-"
@@ -502,7 +526,8 @@ def main() -> None:
     r.add_argument("--levers", help=f"comma-separated subset of {sorted(LEVERS)} (default: all)")
     r.add_argument("--seed", type=int, default=20261212)
     r.add_argument("--parallel", type=int, default=4)
-    r.add_argument("--timeout", type=float, default=1500)
+    r.add_argument("--timeout", type=float, default=600)
+    r.add_argument("--max-turns", type=int, default=MAX_TURNS)
     r.add_argument("--out", type=Path, required=True)
     s = sub.add_parser("report")
     s.add_argument("results", nargs="+")
