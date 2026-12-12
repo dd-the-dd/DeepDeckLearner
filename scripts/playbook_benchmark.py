@@ -392,6 +392,60 @@ def markdown(out: dict[str, Any], names: dict[str, str]) -> str:
     return "\n".join(rows)
 
 
+def per_match(arguments: argparse.Namespace) -> None:
+    """One row per match, playbook and control side by side on the same seed."""
+    names = _names(arguments.cache)
+    rows: dict[tuple[str, int], dict[str, dict[str, Any]]] = defaultdict(dict)
+    for path in arguments.results:
+        for line in Path(path).read_text("utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                rows[(row["matchup"], row["index"])][row["mode"]] = row
+
+    def ms(row: dict[str, Any], seat: int) -> str:
+        times = row["probes"][seat]["times"].values()
+        total, count = sum(v[0] for v in times), sum(v[1] for v in times)
+        if seat == 0 and row.get("playbookStats"):
+            total -= float(row["playbookStats"].get("diagnosticSeconds", 0.0))
+        return f"{1000 * total / count:.1f}" if count else "-"
+
+    def result(row: dict[str, Any] | None) -> str:
+        if row is None:
+            return "-"
+        if "error" in row:
+            return f"error: {row['error'][:60]}"
+        games = row["rounds"]
+        score = "".join("W" if g["winnerPlayerId"] == "batch-seat-1" else "L" if g["winnerPlayerId"] else "D"
+                        for g in games)
+        verdict = "win" if row["subjectWon"] else "draw" if row["subjectDrew"] else "loss"
+        turns = "/".join(str(g.get("turn") or "?") for g in games)
+        mulls = "/".join(str(g.get("mulligans1")) for g in games)
+        return f"{verdict} {score} (turns {turns}; mulligans {mulls}; {ms(row, 0)} vs {ms(row, 1)} ms)"
+
+    out = ["| Match | Pilot (starts) | Opponent | Playbook | Control | Overrides | Stats at last override |",
+           "|---|---|---|---|---|---|---|"]
+    for (_matchup, index), modes in sorted(rows.items()):
+        any_row = next(iter(modes.values()))
+        play = modes.get("playbook")
+        counters = (play or {}).get("playbookStats", {}) or {}
+        overrides = ", ".join(f"{k.removeprefix('override.')} {v}" for k, v in sorted(
+            (counters.get("counters") or {}).items()) if k.startswith("override.")) or "-"
+        trace = counters.get("trace") or []
+        stats = json.dumps(trace[-1]["stats"]) if trace else "-"
+        out.append(f"| {index} | {names.get(any_row['subjectDeck'], any_row['subjectDeck'][:8])}"
+                   f" ({'yes' if any_row['subjectStarts'] else 'no'})"
+                   f" | {names.get(any_row['opponentDeck'], any_row['opponentDeck'][:8])}"
+                   f" | {result(play)} | {result(modes.get('control'))} | {overrides} | {stats} |")
+    print("\n".join(out))
+    print()
+    decks = sorted({r["subjectDeck"] for m in rows.values() for r in m.values()})
+    for deck in decks:
+        path = arguments.cache / "playbooks" / deck / f"{deck}__generic.json"
+        book = json.loads(path.read_text("utf-8")) if path.is_file() else {}
+        stats = [s["id"] + " -> " + ",".join(s.get("readBy") or []) for s in book.get("stats") or []]
+        print(f"- {names.get(deck, deck)}: generic stats {stats}; choices {sorted(book.get('choices') or {})}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -413,8 +467,11 @@ def main() -> None:
     s.add_argument("results", nargs="+")
     s.add_argument("--cache", type=Path, required=True)
     s.add_argument("--json")
+    m = sub.add_parser("matches")
+    m.add_argument("results", nargs="+")
+    m.add_argument("--cache", type=Path, required=True)
     arguments = parser.parse_args()
-    {"prepare": prepare, "run": run, "report": report}[arguments.command](arguments)
+    {"prepare": prepare, "run": run, "report": report, "matches": per_match}[arguments.command](arguments)
 
 
 if __name__ == "__main__":
