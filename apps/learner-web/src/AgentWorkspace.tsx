@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 
 import AgentHistory from './AgentHistory';
 import AgentPatterns from './AgentPatterns';
+import AgentPlaybook from './AgentPlaybook';
 import AgentDecisionNodes from './AgentDecisionNodes';
 import AsyncActionButton from './AsyncActionButton';
 import DeckPicker from './DeckPicker';
@@ -209,6 +210,7 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
           <details className="agent-advanced"><summary><span>Card preferences & reproducibility</span></summary><p>One exact card name per line, including any commas in its name. Preferences influence scores; the Engine still determines legality.</p><div className="agent-preferences"><label>Prefer playing<textarea rows={3} value={draft.prefer} onChange={(event) => patch({ prefer: event.target.value })} /></label><label>Avoid playing<textarea rows={3} value={draft.avoid} onChange={(event) => patch({ avoid: event.target.value })} /></label><label>Keep for interaction<textarea rows={3} value={draft.hold} onChange={(event) => patch({ hold: event.target.value })} /></label><label>Reproducible decision seed<input type="number" min="0" max="2147483647" value={draft.seed} onChange={(event) => patch({ seed: Number(event.target.value) })} /></label></div></details>
           <label className="agent-copilot-notes">Notes for the copilot<textarea rows={3} value={draft.notes} maxLength={4000} onChange={(event) => patch({ notes: event.target.value })} placeholder="How should this deck feel to play?" /><small>Notes guide chat edits. Weights and card rules control actual decisions.</small></label>
         </fieldset>
+        <AgentPlaybook key={`playbook:${selected.id}`} agent={selected} />
         <AgentHistory key={selected.id} agent={selected} dirty={editorDirty || saving} onRestored={(agent) => accepted(agent, `Restored as version ${agent.revision}. Your current Python source was kept.`)} />
         {hasRuleDraft && <p className="inline-notice">Apply or cancel the open card rule before saving the strategy.</p>}
         {hasNodeDraft && <p className="inline-notice">Apply or cancel the open decision node before saving the strategy.</p>}

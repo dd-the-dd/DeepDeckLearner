@@ -355,6 +355,7 @@ def _strategy_graph(
         maximum=1.0,
     )
     seed = _bounded_float(seed_value, field="Decision seed", minimum=0, maximum=2**31 - 1)
+    playbook = _playbook_config(raw.get("playbook", previous.get("playbook")))
     return {
         "version": version,
         "archetypeMix": _archetype_mix(mix_value, PROFILE_MIXES[profile]),
@@ -372,7 +373,24 @@ def _strategy_graph(
         "customNodes": normalize_custom_nodes(
             raw.get("customNodes", previous.get("customNodes", [])), NODE_IDS
         ),
+        # Optional: v1 agents without it keep playing the reference alone.
+        **({"playbook": playbook} if playbook is not None else {}),
     }
+
+
+def _playbook_config(value: Any) -> dict[str, Any] | None:
+    """`strategyGraph.playbook`: `{"enabled": bool, "levers": [...]}`. The compiled playbooks live
+    in the agent's `playbook/` folder (`deepdeck_learner.playbooks`), next to `agent.json`."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("strategyGraph.playbook must be an object.")
+    from deepdeck_examples.playbook.runtime import LEVERS
+
+    levers = value.get("levers", sorted(LEVERS))
+    if not isinstance(levers, list) or not set(map(str, levers)) <= LEVERS:
+        raise ValueError(f"Playbook levers must be among {', '.join(sorted(LEVERS))}.")
+    return {"enabled": bool(value.get("enabled", False)), "levers": sorted({str(item) for item in levers})}
 
 
 def _card_names(value: Any, *, field: str) -> list[str]:

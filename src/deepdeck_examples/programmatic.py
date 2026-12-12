@@ -30,6 +30,22 @@ def build_agent(policy):
 '''
 
 
+def attach_playbook(agent: Agent, policy: dict[str, Any], directory: Path) -> Agent:
+    """Steer a strategy-graph agent with the playbooks compiled into `<agent>/playbook/` when
+    `strategyGraph.playbook.enabled`; any other agent, or a missing folder, is left as it is."""
+    graph = policy.get("strategyGraph")
+    config = graph.get("playbook") if isinstance(graph, dict) else None
+    attach = getattr(agent, "attach_playbook", None)
+    if not isinstance(config, dict) or not config.get("enabled") or not callable(attach):
+        return agent
+    from .playbook.runtime import LEVERS, PlaybookLibrary
+
+    chosen = config.get("levers")
+    levers = [str(item) for item in chosen] if isinstance(chosen, list) else sorted(LEVERS)
+    attach(PlaybookLibrary.load(directory / "playbook", levers=levers))
+    return agent
+
+
 def load_programmatic_agent(policy_path: Path) -> tuple[Agent, dict[str, Any]]:
     if policy_path.is_dir():
         policy_path = policy_path / "agent.json"
@@ -54,14 +70,15 @@ def load_programmatic_agent(policy_path: Path) -> tuple[Agent, dict[str, Any]]:
         agent = factory(policy)
         if not callable(getattr(agent, "make_decision", None)):
             raise ValueError("The Python factory must return a DeepDeck Agent SDK agent.")
-        return cast(Agent, agent), policy
+        return attach_playbook(cast(Agent, agent), policy, policy_path.parent), policy
     # Policies created before editable Python agents keep their original behavior.
     cards = policy.get("cardPreferences", {})
-    return build_forge_reference_agent(
+    agent = build_forge_reference_agent(
         str(policy.get("profile", "balanced")),
         weights=policy.get("heuristics", {}),
         prefer_cards=cards.get("prefer", []),
         avoid_cards=cards.get("avoid", []),
         hold_for_interaction=cards.get("holdForInteraction", []),
         strategy_graph=policy.get("strategyGraph", {}),
-    ), policy
+    )
+    return attach_playbook(agent, policy, policy_path.parent), policy

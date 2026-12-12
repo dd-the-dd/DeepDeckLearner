@@ -103,6 +103,7 @@ from .local_diagnostics import DiagnosticStore, LocalDiagnosticsMiddleware
 from .local_statistics import local_statistics
 from .matchup_analysis import deck_lines, hand_analysis, matchup_effect_graph, matchup_lines_report
 from .models import deck_statistics, local_models, training_statistics
+from .playbooks import agent_playbooks, compile_agent_playbooks, save_playbook_overlay
 from .replay_lock import ReplayStorageBusyError
 from .research import search_cards as research_cards
 from .research import search_decks as research_decks
@@ -623,6 +624,35 @@ def create_app(root: Path | None = None) -> FastAPI:
     def assert_agent_editable(agent_id: str) -> None:
         if manager.model_has_active_workers(agent_id):
             raise AgentRevisionConflict("Stop this agent before editing or restoring its strategy.")
+
+    @app.get("/api/v1/agent-studio/agents/{agent_id}/playbook")
+    def programmatic_agent_playbook(agent_id: str) -> dict[str, Any]:
+        try:
+            return agent_playbooks(resolved_root, agent_id)
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/api/v1/agent-studio/agents/{agent_id}/playbook/compile")
+    def compile_programmatic_agent_playbook(
+        agent_id: str, payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return compile_agent_playbooks(manager, agent_id, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.put("/api/v1/agent-studio/agents/{agent_id}/playbook/overlays")
+    def save_programmatic_agent_playbook_overlay(
+        agent_id: str, payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return save_playbook_overlay(resolved_root, agent_id, payload)
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.get("/api/v1/agent-studio/agents/{agent_id}/revisions")
     def programmatic_agent_revisions(agent_id: str) -> dict[str, Any]:
