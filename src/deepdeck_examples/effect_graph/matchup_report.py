@@ -34,6 +34,7 @@ from .interaction import (
     first_ready,
     invested,
     mine_seen,
+    pitch_note,
     tax_value,
     taxes_of,
     use_of,
@@ -405,6 +406,8 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
             if card not in slot_drop or drop6 > slot_drop[card][2]:
                 slot_drop[card] = (cards, drop4, drop6)
     rows: list[dict[str, Any]] = []
+    # Pitch odds are shown by the turn their fastest line usually comes.
+    pitch_turn = min((p["typicalTurn"] for p in them.plans if p["typicalTurn"]), default=2)
     for name, copies in me.search.deck.copies.items():
         curve = me.odds.without_cards({name})
         drop4 = round(base[min(3, len(base) - 1)] - curve[min(3, len(curve) - 1)], 4)
@@ -466,6 +469,9 @@ def card_values(me: Side, them: Side, my_cuts: Sequence[Cut], their_cuts: Sequen
                 reasons.append(sources.text())
         if late_note:
             reasons.append(late_note)
+        pitch = pitch_note(me, answer.use, pitch_turn) if answer is not None and (mine or results) else None
+        if pitch:
+            reasons.append(pitch)
         reasons += [v["text"] for v in values if v["text"]]
         if trade:
             reasons.append(trade.text())

@@ -51,6 +51,8 @@ MAX_LINES = 12
 MAX_PRUNED = 12
 MAX_SUPPORTS = 6
 CHEAT_KINDS = ("reanimation", "fromHand", "permission")
+PITCH_TURN = 4
+"""The turn a pitch line's note gives the odds of holding its fodder by."""
 ROLE_TEXT = {
     "threat": "Cast {alts}",
     "land": "Play {alts}",
@@ -258,9 +260,19 @@ class LineSearch:
             )
             node = self._node(creatures, "pumpToDamage", groups, (), impact)
             nodes.append(node)
+            # The pitch group above needs the fodder seen; a pilot keeps it for the line (and the big
+            # fodder worth pitching can rarely be cast first). Shown: the plain hand odds of `pitch_odds`.
+            from .interaction import describe_filter, pitch_fodder, pitch_odds
+
+            where = alts[0]["exileFromHand"]
+            copies = sum(self.deck.copies.get(n, 0) for n in chosen) - (1 if pump in chosen else 0)
+            any_fodder = pitch_fodder(self.cards, pump, where)
+            in_hand = pitch_odds(copies, self.deck.size, PITCH_TURN, self.on_the_play)
             node.notes = [
                 f"{pump} exiles a card from hand (mana value X) for +X: {value} or more"
                 f" ({', '.join(f'{n} {v}' for n, v in sorted(chosen.items()))}).",
+                f"{pump}: {any_fodder} other {describe_filter(where)} cards, {copies} worth {value} or more —"
+                f" one in hand {round(in_hand * 100)}% of the time by T{PITCH_TURN}.",
                 f"{' / '.join(creatures)} must die to deal its power: sacrifice, block or a deck effect.",
             ]
         return nodes

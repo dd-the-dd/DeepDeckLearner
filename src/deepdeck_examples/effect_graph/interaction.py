@@ -17,6 +17,11 @@ built, not on the answer alone:
   line with such a route keeps its odds. Countering one copy means they need a second copy of that piece.
   A soft counter ("unless its controller pays {N}") delays the line one turn at most.
 
+- **Pitch costs** (Force of Will, Solitude: exile a blue / white card from your hand): the free way needs
+  another matching card in hand. `pitch_odds` is a hypergeometric over the deck's other matching copies
+  (the copy cast excluded, its other copies count when they match) with the hand of turn T: the cards seen
+  but the answer, minus `spent_by(T)` cast before. A deck with few matching cards rarely casts it free.
+
 Every family replays the opponent's lines on the sampled library orders of their `UnionOdds` (common
 random numbers), so a drop is a difference of the same samples, then weights it by my odds of holding the
 answer in time.
@@ -32,6 +37,7 @@ from dataclasses import dataclass, field
 from math import comb
 from typing import TYPE_CHECKING, Any
 
+from .castability import spent_by
 from .cuts import (
     DENY,
     PERMANENT_TYPES,
@@ -639,6 +645,8 @@ class Use:
     """The answer is a land in play (Wasteland, Karakas): it takes a land drop."""
     from_hand: bool = False
     """Activated from hand by discarding it (channel): that copy is no mana source."""
+    pitch: Any = None
+    """The filter of the card its free alternative cost exiles from hand (Force of Will: a blue card)."""
 
     @property
     def mana_total(self) -> int:
@@ -681,31 +689,100 @@ def use_of(card: Mapping[str, Any], profile: Mapping[str, Any]) -> Use | None:
         total = add_costs([own, activation])
         return Use(name, total, 1.0 if spends else 0.0, (Alternative(name, own, activation),))
     alternatives = [Alternative(name, own)]
-    best, cards = own, 1.0
+    best, cards, pitch = own, 1.0, None
     for alt in profile.get("alternativeCosts") or []:
         mana = cost_key(alt.get("mana"))
         if cost_total(mana) == 0:
-            alternatives.append(Alternative(name, ZERO))
             best, cards = ZERO, 1.0 + (1.0 if alt.get("exileFromHand") else 0.0)
+            if alt.get("exileFromHand"):
+                pitch = alt["exileFromHand"]  # free only with another card to exile: see `availability`
+            else:
+                alternatives.append(Alternative(name, ZERO))
     if kind == "triggeredAbility" and profile.get("permanent") and cards == 1.0:
         cards = 0.0  # an enter trigger: the body stays
-    return Use(name, best, cards, tuple(alternatives))
+    return Use(name, best, cards, tuple(alternatives), pitch=pitch)
+
+
+def pitch_fodder(cards: Mapping[str, Mapping[str, Any]], name: str, where: Any) -> int:
+    """Copies the pitch cost of `name` can exile: every matching card of the deck but the copy being cast
+    (its other copies count when they match: a blue Force of Will pitches another one)."""
+    from .cast_profile import matches as card_matches
+
+    total = sum(int(card.get("copies", 1)) for card in cards.values() if card_matches(card, where))
+    own = cards.get(name)
+    return max(0, total - (1 if own is not None and card_matches(own, where) else 0))
+
+
+def pitch_odds(fodder: int, size: int, turn: int, on_the_play: bool) -> float:
+    """P(another card the pitch cost accepts is in my hand on my turn `turn`), the pitch spell in hand.
+
+    The hand besides it: the other cards seen by then (`seen_cards - 1`) minus the `spent_by(turn)` cast
+    before (one a turn from T2, any of them): a hypergeometric over the `fodder` copies left in the
+    `size - 1` other cards of the deck. Turn 0 is the opening hand on the draw (their turn 1)."""
+    hand = seen_cards(turn, on_the_play) - 1 - spent_by(turn)
+    return at_least(fodder, size - 1, max(0, hand))
+
+
+def describe_filter(where: Any) -> str:
+    """"blue", "red creature"...: the words of a card filter, for the reasons."""
+    if not isinstance(where, Mapping):
+        return ""
+    kind = where.get("kind")
+    if kind == "and":
+        return " ".join(w for w in (describe_filter(o) for o in where.get("operands") or []) if w)
+    if kind == "or":
+        return " or ".join(w for w in (describe_filter(o) for o in where.get("operands") or []) if w)
+    if kind == "not":
+        inner = describe_filter(where.get("operand"))
+        return f"non-{inner}" if inner else ""
+    if kind in {"colorContains", "cardTypeContains", "subtypeContains"}:
+        return str(where.get("value") or "").lower()
+    return "" if kind == "any" else "matching"
+
+
+def pitch_note(side: Side, use: Use, turn: int) -> str | None:
+    """"Force of Will: 18 other blue cards, pitch available 93% of the time by T2" (their turn `turn`)."""
+    if use.pitch is None:
+        return None
+    deck = side.search.deck
+    play = side.search.on_the_play
+    fodder = pitch_fodder(side.cards, use.card, use.pitch)
+    p = pitch_odds(fodder, deck.size, turn if play else turn - 1, play)
+    words = describe_filter(use.pitch)
+    return (f"{use.card}: {fodder} other {words + ' ' if words else ''}card{'' if fodder == 1 else 's'},"
+            f" pitch available {_pct(p)} of the time by T{turn}")
 
 
 def availability(side: Side, use: Use, horizon: int) -> list[float]:
     """P(I can use the answer during the opponent's turn T), T = 1..horizon: drawn, and its mana paid.
 
-    Their turn T comes after my turn T on the play, after my turn T - 1 on the draw."""
+    Their turn T comes after my turn T on the play, after my turn T - 1 on the draw. A pitch cost adds
+    P(drawn, not castable with mana) x P(another matching card in hand) (`pitch_odds`, taken as
+    independent of the mana); on the draw it is the only way on their turn 1."""
     from dataclasses import replace
 
     deck = side.search.deck
+    play = side.search.on_the_play
     if use.from_hand:
         deck = replace(deck, lands={k: v for k, v in deck.lands.items() if k != use.card})
-    model = LineModel((Group("answer", use.card, use.alternatives, land=use.land),), deck, horizon)
-    mine = exact_curve(model, horizon, on_the_play=side.search.on_the_play)
-    if side.search.on_the_play:
+
+    def curve(alternatives: tuple[Alternative, ...]) -> list[float]:
+        model = LineModel((Group("answer", use.card, alternatives, land=use.land),), deck, horizon)
+        return exact_curve(model, horizon, on_the_play=play)
+
+    mine = curve(use.alternatives)
+    if use.pitch is not None:
+        fodder = pitch_fodder(side.cards, use.card, use.pitch)
+        drawn = curve((Alternative(use.card, ZERO),))
+        mine = [round(h + max(0.0, d - h) * pitch_odds(fodder, deck.size, t, play), 6)
+                for t, (h, d) in enumerate(zip(mine, drawn, strict=True), start=1)]
+    if play:
         return mine
-    return [0.0, *mine[:-1]]
+    first = 0.0
+    if use.pitch is not None:
+        fodder = pitch_fodder(side.cards, use.card, use.pitch)
+        first = round(at_least(deck.copies.get(use.card, 0), deck.size, 7) * pitch_odds(fodder, deck.size, 0, False), 6)
+    return [first, *mine[:-1]]
 
 
 def first_ready(curve: Sequence[float], share: float = 0.5) -> int | None:
