@@ -1,5 +1,5 @@
 import CardName from './MatchupCardName';
-import { cutsOn, labelParts, percent, SIDE_TITLE, SIDES, turnText, type Cut, type MatchupReport, type Plan } from './matchup-report';
+import { cutsOn, KIND_LABEL, labelParts, percent, SIDE_TITLE, SIDES, turnText, type Cut, type MatchupReport, type Plan } from './matchup-report';
 
 export function TurnBars({ curve }: { curve: number[] }) {
   return (
@@ -29,19 +29,24 @@ function CutChip({ cut, horizon }: { cut: Cut; horizon: number }) {
   );
 }
 
-function PlanCard({ plan, cuts, horizon }: { plan: Plan; cuts: Cut[]; horizon: number }) {
+function PlanCard({ plan, cuts, horizon, deployHorizon }: { plan: Plan; cuts: Cut[]; horizon: number; deployHorizon: number }) {
+  const lethal = plan.lethal;
+  const online = `${percent(plan.curve[plan.curve.length - 1] ?? 0)} online by T${deployHorizon} (typical ${turnText(plan.typicalTurn, deployHorizon)})`;
+  const kills = lethal && (lethal.kind === 'kill' || lethal.kind === 'clock' || lethal.kind === 'burn');
   return (
-    <li className="plan">
+    <li className={`plan kind-${plan.kind ?? 'clock'}`}>
       <div className="plan-head">
         <span className="plan-rank">#{plan.rank}</span>
         <div>
           <strong className="plan-label"><LineLabel label={plan.label} /></strong>
+          {plan.kind && <span className={`plan-kind kind-${plan.kind}`}>{KIND_LABEL[plan.kind]}</span>}
           <small className="plan-meta">
-            {percent(plan.curve[plan.curve.length - 1] ?? 0)} by T{horizon} · typical turn {turnText(plan.typicalTurn, horizon)} · {plan.method === 'exact' ? 'exact odds' : 'Monte Carlo'}
+            {kills ? `lethal alone ${percent(lethal.curve[lethal.curve.length - 1] ?? 0)} by T${horizon} · ` : ''}{online} · {plan.method === 'exact' ? 'exact odds' : 'Monte Carlo'}
           </small>
+          {lethal && <small className="plan-meta">{lethal.text}</small>}
         </div>
       </div>
-      <TurnBars curve={plan.curve} />
+      <TurnBars curve={kills ? lethal.curve : plan.curve} />
       {cuts.length > 0 && <p className="plan-cuts">Cut by {cuts.map(c => <CutChip key={c.card} cut={c} horizon={horizon} />)}</p>}
       <details>
         <summary>Steps</summary>
@@ -63,7 +68,7 @@ export default function MatchupPlans({ report }: { report: MatchupReport }) {
           <h3>{SIDE_TITLE[side]} · {report.decks[side].name} <small>{report.plans[side].length} lines</small></h3>
           {report.plans[side].length === 0 ? <p className="matchup-empty">No line above the threshold by turn {report.horizon}.</p> : (
             <ol className="plan-list">
-              {report.plans[side].map(plan => <PlanCard key={plan.id} plan={plan} cuts={cutsOn(report, side, plan.id)} horizon={report.horizon} />)}
+              {report.plans[side].map(plan => <PlanCard key={plan.id} plan={plan} cuts={cutsOn(report, side, plan.id)} horizon={report.horizon} deployHorizon={report.deployHorizon} />)}
             </ol>
           )}
         </section>

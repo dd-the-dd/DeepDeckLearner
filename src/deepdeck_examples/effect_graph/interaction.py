@@ -49,6 +49,7 @@ from .cuts import (
     matches,
     targets_of,
 )
+from .lethal import MID_TURN
 from .line_odds import (
     ZERO,
     Alternative,
@@ -261,13 +262,17 @@ class Replay:
         return first is not None and first <= turn
 
     def union(self, first: Callable[[int, int], int | None], lines: Iterable[int] | None = None) -> list[int | None]:
-        """Per order, the first turn of any line; `first(order index, line index)` for the changed lines,
-        the base turn for the others."""
+        """Per order, the turn their cumulative clock kills (`lethal.Clock`) with the changed online turns:
+        `first(order index, line index)` for the changed lines, the base turn for the others."""
         changed = set(range(len(self.lines)) if lines is None else lines)
+        clock = self.side.odds.clock
         out = []
         for o, row in enumerate(self.base_turns):
             turns = [first(o, i) if i in changed else row[i] for i in range(len(self.lines))]
-            out.append(min((t for t in turns if t is not None), default=None))
+            if turns == list(row):
+                out.append(self.side.odds.lethal_turns[o])
+            else:
+                out.append(clock.lethal(turns, self.orders[o]).turn)
         return out
 
 
@@ -315,12 +320,15 @@ class Result:
     """Counter: the pieces it can counter, by line index."""
 
     def drops(self) -> tuple[float, float]:
-        return (round(max(0.0, _at(self.base, 4) - _at(self.curve, 4)), 4),
+        """Points of their P(dead by MID_TURN) and P(dead by the horizon) removed."""
+        from .lethal import MID_TURN
+
+        return (round(max(0.0, _at(self.base, MID_TURN) - _at(self.curve, MID_TURN)), 4),
                 round(max(0.0, self.base[-1] - self.curve[-1]), 4) if self.base else 0.0)
 
     def as_dict(self) -> dict[str, Any]:
-        drop4, drop6 = self.drops()
-        return {"kind": self.kind, "value": max(drop4, drop6), "drop4": drop4, "drop6": drop6, "text": self.text}
+        mid, end = self.drops()
+        return {"kind": self.kind, "value": max(mid, end), "dropMid": mid, "dropEnd": end, "text": self.text}
 
 
 def _mix(base: Sequence[float], curves: Sequence[tuple[Sequence[float], Sequence[float]]]) -> list[float]:
@@ -394,13 +402,14 @@ def denial_value(replay: Replay, denial: Denial, copies: int, my_size: int, read
         curves.append((p2, two))
     result = Result("denial", _mix(replay.base, curves), "", replay.base)
     available = at_least(target_copies, deck.size, seen_cards(k, replay.play))
-    drop4 = _at(replay.base, 4) - _at(one, 4)
+    drop4 = _at(replay.base, MID_TURN) - _at(one, MID_TURN)
     drop6 = replay.base[-1] - one[-1]
     parts = [f"{target_copies} of their {land_total} lands are legal targets"
              f" ({_pct(available)} they have one by T{k})"]
-    loss = f"losing one on T{k} drops their lines by {_pts(drop4)} by T4, {_pts(drop6)} by T{replay.horizon}"
+    loss = (f"losing one on T{k} drops their P(lethal) by {_pts(drop4)} by T{MID_TURN},"
+            f" {_pts(drop6)} by T{replay.horizon}")
     if two is not None:
-        loss += f" (two: {_pts(_at(replay.base, 4) - _at(two, 4))} / {_pts(replay.base[-1] - two[-1])})"
+        loss += f" (two: {_pts(_at(replay.base, MID_TURN) - _at(two, MID_TURN))} / {_pts(replay.base[-1] - two[-1])})"
     parts.append(loss)
     if denial.replacement is not None:
         parts.append(f"they fetch a basic back ({basic_copies} in their deck): mostly deck thinning" if basic_copies
@@ -478,30 +487,17 @@ def tax_value(replay: Replay, tax: Tax, copies: int, my_size: int) -> Result:
                 shielded |= {t.describe() for t in creatures}
         if goals:
             taxed[i] = goals
-    repeats = {g: _repeats_tokens(side.cards[g]) for goals in taxed.values() for g in goals}
-    legendary = {g: _legendary_threat(side.cards[g]) for goals in taxed.values() for g in goals}
-
-    def clock(o: int, need: int) -> int | None:
-        for turn in range(1, replay.horizon + 1):
-            _, new = replay.seen[o][turn - 1]
-            attackers: dict[str, int] = {}
-            for i, goals in taxed.items():
-                first = replay.base_turns[o][i]
-                if first is None or first > turn:
-                    continue
-                for g in goals:
-                    count = turn - first + 1 if repeats[g] else 1 if legendary[g] else max(1, new[g])
-                    attackers[g] = max(attackers.get(g, 0), count)
-            if sum(attackers.values()) >= need:
-                return turn
-        return None
 
     def taxed_union(n: int) -> list[float]:
+        """Their lethal turns with `n` of my taxes in play from turn 1 (`lethal.Defense`: each neutralises
+        their biggest attacker it can target)."""
+        from .lethal import Defense
+
+        clock = side.odds.clock
         turns = []
         for o, row in enumerate(replay.base_turns):
-            free = [t for i, t in enumerate(row) if i not in taxed and t is not None]
-            c = clock(o, n + 1)
-            turns.append(min([*free, *([c] if c is not None else [])], default=None))
+            defense = Defense(taxes=[(0, tax.where)] * n, me_on_the_play=side.search.on_the_play, seed=o)
+            turns.append(clock.lethal(row, replay.orders[o], defense=defense).turn)
         return curve_of(turns, replay.horizon)
 
     top = min(copies, MAX_TAX)
@@ -522,11 +518,11 @@ def tax_value(replay: Replay, tax: Tax, copies: int, my_size: int) -> Result:
             f" ({', '.join(sorted(shielded))} can't be targeted)" if shielded else "")
         return result
     one = by_n[1]
-    parts = [f"attack tax: their clock needs 2 creatures with one in play — P(any line by T4)"
-             f" {_pct(_at(replay.base, 4))} → {_pct(_at(one, 4))}, by T{replay.horizon}"
+    parts = [f"attack tax: one in play neutralises their biggest attacker each turn — P(lethal by T{MID_TURN})"
+             f" {_pct(_at(replay.base, MID_TURN))} → {_pct(_at(one, MID_TURN))}, by T{replay.horizon}"
              f" {_pct(replay.base[-1])} → {_pct(one[-1])}"]
     if 2 in by_n:
-        parts.append(f"with two: {_pct(_at(by_n[2], 4))} by T4")
+        parts.append(f"with two: {_pct(_at(by_n[2], MID_TURN))} by T{MID_TURN}")
     if neutralised:
         parts.append(f"neutralises {', '.join(sorted(neutralised))} without killing it")
     if shielded:
@@ -601,7 +597,7 @@ def counter_value(replay: Replay, where: Any, soft: int, ready: Sequence[float])
         pieces = sorted({c for groups in stack.values() for g in groups for c in g})
         listed = ", ".join(pieces[:3]) + (f" and {len(pieces) - 3} more" if len(pieces) > 3 else "")
         text = (f"counters {listed} in {len(stack)} of their {len(replay.lines)} lines — held in time, their"
-                f" P(any line by T4) {_pct(_at(replay.base, 4))} → {_pct(_at(full, 4))}")
+                f" P(lethal by T{MID_TURN}) {_pct(_at(replay.base, MID_TURN))} → {_pct(_at(full, MID_TURN))}")
     else:
         text = "counters nothing their lines cast"
     parts = [text]

@@ -9,29 +9,52 @@ export const SIDES: Side[] = ['me', 'opponent'];
 export const SIDE_TITLE: Record<Side, string> = { me: 'Me', opponent: 'Opponent' };
 
 export type PlanStep = { phase: 'setup' | 'deploy'; text: string; cards?: string[] };
+/** What a line's threat does: `kill` (the first hit is lethal), `clock` (an advantage that kills in n turns),
+ * `burn`, `advantage` (cards, no damage) or `lock` (stops the other deck's plan). */
+export type ThreatKind = 'kill' | 'clock' | 'burn' | 'advantage' | 'lock';
+/** The line alone, unopposed: `curve` is P(it has killed by T) (its online curve shifted by the hits it needs). */
+export type PlanLethal = {
+  kind: ThreatKind; goal: string; bodies: string[]; perTurn: number; burn: number; cards: number; firstHit: number;
+  offset: number | null; curve: number[]; method: string; turn50: number | null; typicalTurn: number | null; text: string;
+};
 export type Plan = {
   id: string; rank: number; label: string; curve: number[]; firstTurn: number | null; turn50: number | null;
   typicalTurn: number | null; method: string; cards: string[]; steps: PlanStep[];
   mana: { setup: string; deploy: string }; notes: string[];
+  kind?: ThreatKind; lethal?: PlanLethal;
 };
 export type Reach = { share: number; points: number; cut: number; of: number };
+export type Advantage = { kind: 'clock' | 'cards' | 'mana'; line: string | null; turn: number | null; p: number; text: string };
+export type OutLine = { id: string; out: 'clock' | 'answer'; label: string; curve: number[]; method: string };
+export type Lock = {
+  line: string; label: string; kind: 'lock' | 'engine'; effects?: string[]; assembled: number | null; wins: number;
+  outs: number | null; hurt?: number; outLines: OutLine[]; text: string;
+};
 export type Verdict = {
-  speed: number | null; anyCurve: number[]; consistency: number;
-  bestLine: { id: string; label: string; p6: number; turn50: number | null } | null;
+  /** First turn the opponent is dead half of the time, opposed (blockers, removal, taxes; locks count). */
+  speed: number | null; lethalCurve: number[]; consistency: number;
+  goldfish: { speed: number | null; curve: number[]; method: string };
+  deploy: { speed: number | null; curve: number[] };
+  bestLine: { id: string; label: string; kind?: ThreatKind; p: number; turn50: number | null; text: string } | null;
+  advantages: Advantage[];
+  /** The other side's locks and engines against this side (`wins`: share of games they win that way). */
+  locks: Lock[];
   interaction: Reach; vulnerability: Reach;
 };
 export type CardTone = 'good' | 'neutral' | 'bad';
 /** One way a card removes the opponent's win chance; `value` is already in the card's `cutValue`. */
-export type InteractionKind = 'removal' | 'denial' | 'tax' | 'counter';
-export type Interaction = { kind: InteractionKind; value: number; drop4: number | null; drop6: number | null; text: string };
+export type InteractionKind = 'removal' | 'denial' | 'tax' | 'counter' | 'lock';
+export type Interaction = { kind: InteractionKind; value: number; dropMid: number | null; dropEnd: number | null; text: string };
 /** The card's average exchange in this matchup: cards and mana up (+) or down (−) vs the pieces it removes. */
 export type Exchange = { cards: number; mana: number; against: string };
+/** `dropMid` / `dropEnd`: points of P(opponent dead by the mid turn / the horizon) lost without its copies;
+ * `turnShift`: how many turns later the lethal turn comes on average without them. */
 export type CardValue = {
-  card: string; copies: number; drop4: number; drop6: number; cutValue: number;
+  card: string; copies: number; dropMid: number; dropEnd: number; turnShift: number; cutValue: number;
   lines: string[]; cuts: string[]; cutBy: string[]; tone: CardTone; reason: string;
   interactions?: Interaction[]; exchange?: Exchange | null;
 };
-export type Slot = { cards: string[]; drop4: number; drop6: number; lines: string[] };
+export type Slot = { cards: string[]; dropMid: number; dropEnd: number; lines: string[] };
 export type Cut = {
   side: Side; card: string; line: string; lineLabel: string; pieces: string[]; target: string; effect: string;
   weight: number; text: string; castTurn: number | null; lineTurn: number | null; inTime: boolean;
@@ -39,7 +62,10 @@ export type Cut = {
 export type MatchupReport = {
   decks: Record<Side, { id: string; name: string }>;
   onThePlay: boolean;
+  /** The lethal horizon (turn 10); `midTurn` the earlier checkpoint; `deployHorizon` the line search's. */
   horizon: number;
+  midTurn: number;
+  deployHorizon: number;
   verdict: Record<Side, Verdict>;
   plans: Record<Side, Plan[]>;
   cards: Record<Side, CardValue[]>;
@@ -75,7 +101,11 @@ export function dropText(p: number): string {
 }
 
 export const INTERACTION_LABEL: Record<InteractionKind, string> = {
-  removal: 'removal', denial: 'land denial', tax: 'attack tax', counter: 'counter',
+  removal: 'removal', denial: 'land denial', tax: 'attack tax', counter: 'counter', lock: 'lock',
+};
+
+export const KIND_LABEL: Record<ThreatKind, string> = {
+  kill: 'kill', clock: 'clock', burn: 'burn', advantage: 'advantage', lock: 'lock',
 };
 
 /** The parts of a card's cut value worth naming: "land denial −10 pts", largest first. */

@@ -193,17 +193,20 @@ def test_reanimator_search_finds_entomb_then_reanimate_first(reanimator_lines: t
 def test_known_hands_against_the_reanimator_lines(reanimator_lines: tuple[Any, list[Any], list[Any]]) -> None:
     search, lines, _ = reanimator_lines
     blanks = ["Spoils of the Vault", "Spoils of the Vault", "Stitcher's Supplier", "Stitcher's Supplier"]
-    # Entomb on turn 1 with the Sea, Reanimate on turn 2 with the same Sea.
+    # Entomb on turn 1 with the Sea, Reanimate on turn 2 with the same Sea: the fatty attacks from turn 3
+    # until the opponent is dead (lethal turns now, to turn 10).
     result = evaluate_hand(["Underground Sea", "Entomb", "Reanimate", *blanks], found=(search, lines))
-    assert result["method"] == "exact" and result["curve"] == [0.0, 1.0, 1.0, 1.0]
+    assert result["lineMethod"] == "exact" and len(result["curve"]) == 10
+    first = result["curve"].index(1.0)
+    assert result["curve"][:first] == [0.0] * first and first >= 3
     assert result["verdict"] == "keep"
-    # A Dark Ritual makes it a turn-1 line.
+    # A Dark Ritual makes it a turn-1 line: lethal a turn earlier.
     ritual = evaluate_hand(["Underground Sea", "Entomb", "Reanimate", "Dark Ritual", *blanks[:3]], found=(search, lines))
-    assert ritual["curve"][0] == 1.0
+    assert ritual["curve"][first - 1] == 1.0
     evaluator = HandEvaluator(search, lines[:8], samples=4000)
     weak = ["Underground Sea", "Swamp", "Bayou", *blanks]
     exact = evaluator.evaluate(weak)["curve"]
-    assert exact[0] == 0.0 and 0.0 < exact[3] < 0.5
+    assert exact[:3] == [0.0] * 3 and 0.0 < exact[-1] < 0.8
     assert evaluator._union_monte_carlo(Counter(weak)) == pytest.approx(exact, abs=0.03)
     with pytest.raises(ValueError, match="not in the deck"):
         evaluate_hand(["Island", *blanks, "Swamp", "Swamp"], found=(search, lines))
@@ -217,7 +220,7 @@ def test_report_lists_lines_pruned_lines_and_hand_profiles(reanimator_lines: tup
     assert first["pieces"][0]["alternatives"][0]["copies"] > 0 and len(first["curve"]) == 4
     assert report["pruned"] and all(p["reason"] for p in report["pruned"])
     keep = report["profiles"]["keep"][0]
-    assert "Entomb" in keep["cards"] and keep["turn"] == 2
+    assert "Entomb" in keep["cards"] and keep["turn"] is not None and keep["turn"] >= 3  # its lethal turn
     assert any(m["verdict"] == "mulligan" for m in report["profiles"]["mulligan"])
     assert report["profiles"]["baseline"]["mulligan6"][-1] <= report["profiles"]["baseline"]["random7"][-1] + 0.03
 
@@ -250,7 +253,7 @@ def test_lines_and_hand_routes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     hand = ["Underground Sea", "Entomb", "Reanimate", "Spoils of the Vault", "Spoils of the Vault", "Unmask", "Unmask"]
     response = client.post("/api/v1/analysis/hand", json={"deck": "r", "hand": hand, "horizon": 4}, headers=headers)
     assert response.status_code == 200
-    assert response.json()["curve"][1] == 1.0 and response.json()["verdict"] == "keep"
+    assert response.json()["curve"][-1] == 1.0 and response.json()["verdict"] == "keep"
     short = client.post("/api/v1/analysis/hand", json={"deck": "r", "hand": hand[:3]}, headers=headers)
     assert short.status_code == 422
     bad = client.post("/api/v1/analysis/lines", json={"deck": "r", "horizon": 12}, headers=headers)

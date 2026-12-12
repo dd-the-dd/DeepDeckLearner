@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { leader, percent, reachText, SIDE_TITLE, SIDES, turnText, type MatchupReport, type Side } from './matchup-report';
+import { KIND_LABEL, leader, percent, reachText, SIDE_TITLE, SIDES, turnText, type MatchupReport, type Side } from './matchup-report';
 
 function Sparkline({ curve }: { curve: number[] }) {
   return (
@@ -20,22 +20,42 @@ export default function MatchupVerdict({ report }: { report: MatchupReport }) {
   };
   const rows: Row[] = [
     {
-      label: 'Speed', hint: 'First turn with a better than even chance of having some winning line online.',
-      value: side => <><strong>{turnText(v[side].speed, h)}</strong><Sparkline curve={v[side].anyCurve} /></>,
+      label: 'Speed',
+      hint: 'First turn the opponent is dead half of the time: their blockers, removal and attack taxes counted, and their locks. The goldfish turn (unopposed) is the upper bound.',
+      value: side => (
+        <>
+          <strong>{turnText(v[side].speed, h)}</strong><Sparkline curve={v[side].lethalCurve} />
+          {' '}<span className="verdict-line">goldfish {turnText(v[side].goldfish.speed, h)}</span>
+        </>
+      ),
       win: leader(v.me.speed, v.opponent.speed, true),
     },
     {
-      label: 'Best line', hint: `The single most likely line, with its odds by turn ${h}.`,
+      label: 'Best line', hint: `The line that kills best on its own, unopposed: P(opponent dead by turn ${h}).`,
       value: side => {
         const best = v[side].bestLine;
-        return best ? <><strong>{percent(best.p6)}</strong> <span className="verdict-line">{best.label}</span></> : '—';
+        return best ? <><strong>{percent(best.p)}</strong> <span className="verdict-line" title={best.text}>{best.label}{best.kind ? ` · ${KIND_LABEL[best.kind]}` : ''}</span></> : '—';
       },
-      win: leader(v.me.bestLine?.p6 ?? null, v.opponent.bestLine?.p6 ?? null),
+      win: leader(v.me.bestLine?.p ?? null, v.opponent.bestLine?.p ?? null),
     },
     {
-      label: 'Consistency', hint: `P(at least one line by turn ${h}) from a random seven.`,
+      label: 'Consistency', hint: `P(opponent dead by turn ${h}) from a random seven, opposed.`,
       value: side => <strong>{percent(v[side].consistency)}</strong>,
       win: leader(v.me.consistency, v.opponent.consistency),
+    },
+    {
+      label: 'Advantages', hint: 'What puts the deck ahead without winning yet: clocks installed, cards, mana.',
+      value: side => v[side].advantages.length === 0 ? '—' : (
+        <ul className="verdict-list">{v[side].advantages.slice(0, 4).map((a, i) => <li key={i}>{a.text}</li>)}</ul>
+      ),
+      win: null,
+    },
+    {
+      label: 'Locked by', hint: "The other deck's locks and free-casting engines against this deck, with this deck's outs.",
+      value: side => v[side].locks.length === 0 ? '—' : (
+        <ul className="verdict-list">{v[side].locks.map((l, i) => <li key={i}><strong>{percent(l.wins)}</strong> {l.text}</li>)}</ul>
+      ),
+      win: null,
     },
     {
       label: 'Interaction', hint: `Share of the opponent's win chance by turn ${h} that lies in lines your cards can really cut.`,

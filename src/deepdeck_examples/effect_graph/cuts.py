@@ -120,6 +120,8 @@ def _keywords(rules: Sequence[Any]) -> tuple[frozenset[str], bool]:
             continue
         if rule.get("kind") == "keywordAbility":
             keywords.add(str((rule.get("ability") or {}).get("kind", "")))
+        elif rule.get("kind") == "keywordAbilityGroup":  # Reality Smasher: trample and haste in one rule
+            keywords |= {str(a.get("kind")) for a in rule.get("abilities") or [] if isinstance(a, Mapping)}
         for modifier in rule.get("modifiers") or []:
             if isinstance(modifier, Mapping) and modifier.get("kind") == "cantBeCountered":
                 obj = modifier.get("object") or {}

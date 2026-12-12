@@ -112,3 +112,8 @@
 .hands-verdict.is-keep strong { color: #2f7a46; }
 .hands-verdict.is-mulligan strong { color: #c0392b; }
 .hands-extra summary { cursor: pointer; font-weight: 600; }
+.verdict-list { margin: 0; padding-left: 1.1rem; font-size: .85rem; }
+.verdict-list li { margin: .1rem 0; }
+.plan-kind { display: inline-block; margin-left: .4rem; padding: 0 .35rem; border-radius: 4px; font-size: .72rem; border: 1px solid var(--muted); color: var(--muted); text-transform: uppercase; }
+.plan-kind.kind-kill { color: var(--danger, #b3261e); border-color: currentColor; }
+.plan-kind.kind-lock { color: var(--warning, #9a6700); border-color: currentColor; }
