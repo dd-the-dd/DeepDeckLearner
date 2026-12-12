@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { analyzeHand, analyzeLines } from './api';
 import { SIDE_LABEL, type Side } from './matchup-analysis';
 import {
-  METHOD_LABEL, parseHand, PHASE_LABEL, percentText, pieceText, turnBars,
-  type HandReport, type Line, type LineReport,
+  atLeastRows, lawMean, METHOD_LABEL, parseHand, PHASE_LABEL, percentText, pieceText, ROLE_TITLE, turnBars,
+  type DigLaw, type Explosive, type HandReport, type Line, type LineAnalysis, type LineReport,
 } from './matchup-lines';
 
 type Props = { decks: Array<{ id: string; name: string; side: Side }>; format: string };
@@ -39,7 +39,57 @@ function LineItem({ line }: { line: Line }) {
   );
 }
 
-function HandTester({ deck, format, horizon }: { deck: string; format: string; horizon: number }) {
+function ExplosiveStarts({ explosive }: { explosive: Explosive }) {
+  return (
+    <section className="lines-explosive">
+      <h4>Départs explosifs <small className="lines-method">{METHOD_LABEL[explosive.method] ?? explosive.method} · {explosive.samples} parties</small></h4>
+      <p className="lines-note">Calculés quel que soit l'élagage. {explosive.note}</p>
+      <ul className="lines-metrics">
+        {explosive.metrics.map(m => <li key={m.id}><strong>{percentText(m.p)}</strong> {m.label}</li>)}
+      </ul>
+      <table className="lines-laws">
+        <thead><tr><th>Tour</th><th>Terrains en jeu (moyenne)</th><th>≥ 4</th><th>≥ 6</th><th>≥ 8</th><th>Noms différents (moyenne)</th><th>≥ 7 noms</th></tr></thead>
+        <tbody>
+          {explosive.lands.map((law, i) => {
+            const rows = atLeastRows(law);
+            const names = atLeastRows(explosive.names[i] ?? [1]);
+            const cell = (list: Array<{ k: number; p: number }>, k: number) => percentText(list.find(r => r.k === k)?.p ?? 0);
+            return (
+              <tr key={i}>
+                <th>T{i + 1}</th>
+                <td>{lawMean(law).toFixed(1).replace('.', ',')}</td>
+                <td>{cell(rows, 4)}</td><td>{cell(rows, 6)}</td><td>{cell(rows, 8)}</td>
+                <td>{lawMean(explosive.names[i] ?? [1]).toFixed(1).replace('.', ',')}</td>
+                <td>{cell(names, 7)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <ul className="lines-roles">
+        {Object.entries(explosive.cards).map(([role, cards]) => <li key={role}>{ROLE_TITLE[role] ?? role} : {cards.join(', ')}</li>)}
+      </ul>
+    </section>
+  );
+}
+
+function DigLaws({ digs }: { digs: DigLaw[] }) {
+  return (
+    <details className="lines-digs">
+      <summary>Fouilles et pioches : loi exacte des terrains obtenus ({digs.length})</summary>
+      <ul>
+        {digs.map(dig => (
+          <li key={dig.card}>
+            <strong>{dig.card}</strong> : {dig.mean.toLocaleString('fr-FR')} terrain(s) en moyenne ·{' '}
+            {Object.entries(dig.atLeast).map(([k, p]) => `≥ ${k} : ${percentText(p)}`).join(' · ')}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function HandTester({ deck, format, horizon, onThePlay }: { deck: string; format: string; horizon: number; onThePlay: boolean }) {
   const [text, setText] = useState('');
   const [result, setResult] = useState<HandReport | null>(null);
   const [error, setError] = useState('');
@@ -47,7 +97,7 @@ function HandTester({ deck, format, horizon }: { deck: string; format: string; h
   const hand = parseHand(text);
   const submit = () => {
     setBusy(true); setError('');
-    analyzeHand(deck, hand, format)
+    analyzeHand(deck, hand, format, onThePlay)
       .then(setResult)
       .catch((reason: unknown) => { setResult(null); setError(reason instanceof Error ? reason.message : 'Évaluation impossible.'); })
       .finally(() => setBusy(false));
@@ -74,19 +124,7 @@ function HandTester({ deck, format, horizon }: { deck: string; format: string; h
   );
 }
 
-function DeckLines({ deck, format }: { deck: string; format: string }) {
-  const [report, setReport] = useState<LineReport | null>(null);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let live = true;
-    setReport(null); setError('');
-    analyzeLines(deck, format)
-      .then(value => { if (live) setReport(value); })
-      .catch((reason: unknown) => { if (live) setError(reason instanceof Error ? reason.message : 'Analyse impossible.'); });
-    return () => { live = false; };
-  }, [deck, format]);
-  if (error) return <p role="alert" className="matchup-error">{error}</p>;
-  if (!report) return <p role="status">Recherche des lignes…</p>;
+function Analysis({ report, deck, format }: { report: LineAnalysis; deck: string; format: string }) {
   const { horizon, threshold } = report.params;
   const baseline = report.profiles.baseline;
   return (
@@ -96,6 +134,7 @@ function DeckLines({ deck, format }: { deck: string; format: string }) {
         {baseline && <> · une ligne d'ici le tour {horizon} : {percentText(baseline.random7[horizon - 1])} sur 7 cartes, {percentText(baseline.mulligan6[horizon - 1])} après un mulligan à 6</>}
         {' '}· calcul {report.seconds.toLocaleString('fr-FR')} s
       </p>
+      {report.explosive && <ExplosiveStarts explosive={report.explosive} />}
       {report.lines.length === 0 ? <p className="matchup-empty">Aucune ligne au-dessus du seuil.</p> : (
         <ol className="lines-list">{report.lines.map(line => <LineItem key={line.id} line={line} />)}</ol>
       )}
@@ -105,6 +144,7 @@ function DeckLines({ deck, format }: { deck: string; format: string }) {
           <ol className="lines-list">{report.pruned.map(line => <LineItem key={line.id} line={line} />)}</ol>
         </details>
       )}
+      {report.digs.length > 0 && <DigLaws digs={report.digs} />}
       <div className="lines-profiles">
         <section>
           <h4>Mains à garder</h4>
@@ -115,11 +155,36 @@ function DeckLines({ deck, format }: { deck: string; format: string }) {
           <ul>{report.profiles.mulligan.map((p, i) => <li key={i} className={`is-${p.verdict}`}>{p.text}</li>)}</ul>
         </section>
       </div>
-      <HandTester deck={deck} format={format} horizon={horizon} />
+      <HandTester deck={deck} format={format} horizon={horizon} onThePlay={report.params.onThePlay} />
       <details>
         <summary>Ce qui est approché</summary>
         <ul>{report.approximations.map((a, i) => <li key={i}>{a}</li>)}</ul>
       </details>
+    </>
+  );
+}
+
+function DeckLines({ deck, format }: { deck: string; format: string }) {
+  const [report, setReport] = useState<LineReport | null>(null);
+  const [error, setError] = useState('');
+  const [play, setPlay] = useState(true);
+  useEffect(() => {
+    let live = true;
+    setReport(null); setError('');
+    analyzeLines(deck, format)
+      .then(value => { if (live) setReport(value); })
+      .catch((reason: unknown) => { if (live) setError(reason instanceof Error ? reason.message : 'Analyse impossible.'); });
+    return () => { live = false; };
+  }, [deck, format]);
+  if (error) return <p role="alert" className="matchup-error">{error}</p>;
+  if (!report) return <p role="status">Recherche des lignes…</p>;
+  return (
+    <>
+      <div role="tablist" className="matchup-cast-tabs">
+        <button type="button" role="tab" aria-selected={play} onClick={() => setPlay(true)}>Je commence</button>
+        <button type="button" role="tab" aria-selected={!play} onClick={() => setPlay(false)}>Je pioche</button>
+      </div>
+      <Analysis report={play ? report.onThePlay : report.onTheDraw} deck={deck} format={format} />
     </>
   );
 }

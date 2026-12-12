@@ -3,7 +3,11 @@
 Node types: card, ability, resource (per side and zone), event, condition,
 permission and rule (the game rules that come from no card: the hand-size cap
 and the land drop). Edge types: has, produces, consumes, moves, reads,
-triggersOn, requires, enables, affects, targets, signals. Every node and edge
+triggersOn, requires, enables, affects, targets, signals, plus three that
+mark a line's resilience: protects (a permission that keeps spells from being
+countered, or damage from landing), recurs (cards got back from the
+graveyard) and copies (a permanent that becomes a copy of another; when it
+does not enter, entering replacements such as counters do not apply). Every node and edge
 carries its side ("me" or "opponent") and the provenance of the IR it came
 from, so a user can check it against the card.
 """
@@ -32,6 +36,7 @@ RESOURCES = {
     "life": "Vie",
     "counters": "Marqueurs",
     "stack": "Sorts sur la pile",
+    "landDrops": "Terrains supplémentaires",
 }
 WIN_RESOURCES = {"creatures"}
 """Producing these for a side advances its clock."""

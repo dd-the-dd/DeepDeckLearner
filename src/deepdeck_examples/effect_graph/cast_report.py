@@ -62,8 +62,24 @@ def card_effect(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]]
             damage += edge.get("expected") or 0.0
         elif edge["type"] == "targets":
             answers = 1.0
+    rider = card_rider(nodes, key)
+    lost = 0.0
+    if rider is not None:
+        # It is sacrificed or exiled as it enters (or each upkeep): no clock by itself. The power is
+        # kept for the lines that stop the trigger or turn the death into damage.
+        lost, power = power, 0.0
     return {"power": power, "damage": damage, "cards": cards, "answers": answers,
-            "total": power + damage + cards + answers}
+            "total": power + damage + cards + answers, "riderPower": lost}
+
+
+def card_rider(nodes: Mapping[str, Mapping[str, Any]], key: str) -> dict[str, Any] | None:
+    """The card's self-loss drawback (`walker.rider`), if any."""
+    side, name = key.split(":", 1)
+    for node in nodes.values():
+        if node.get("type") == "ability" and node.get("side") == side and node.get("card") == name \
+                and node.get("rider"):
+            return dict(node["rider"])
+    return None
 
 
 def card_condition(graph: Mapping[str, Any], key: str) -> dict[str, Any] | None:
@@ -75,6 +91,10 @@ def card_condition(graph: Mapping[str, Any], key: str) -> dict[str, Any] | None:
             left, right = expr.get("left") or {}, expr.get("right") or {}
             if left.get("kind") == "countDistinctPermanentNames" and right.get("kind") == "integer":
                 return {"kind": "distinctLandNames", "atLeast": int(right["value"])}
+            if left.get("kind") == "countCounters" and (left.get("object") or {}).get("kind") == "self" \
+                    and expr.get("operator") == "==" and right.get("value") == 0:
+                # Online once its own counters are gone (Dark Depths): a copy that does not enter has none.
+                return {"kind": "counterGate", "counter": left.get("counter")}
     return None
 
 
@@ -150,7 +170,10 @@ class CastLayer:
         hard = next((r for r in routes if r["routeKind"] == "hardCast"), None)
         condition = self.condition(key)
         online = None
-        if intended is not None and condition is not None:
+        if intended is not None and condition is not None and condition["kind"] == "counterGate":
+            # Never online by itself (ten ice counters); the copy line of the line analysis is the route.
+            online = [0.0] * len(intended["castableCurve"])
+        elif intended is not None and condition is not None:
             # Given its pieces: with a land accelerator (Manabond) in hand when the deck has one.
             accelerators = self.accelerators(side)
             given = Simulator([c for c in self.graph["cards"] if c["side"] == side], samples=self.samples,

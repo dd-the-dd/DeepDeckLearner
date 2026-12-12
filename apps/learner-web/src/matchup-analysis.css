@@ -43,3 +43,8 @@
 .lines-hand textarea { width: 100%; max-width: 520px; display: block; }
 .lines-verdict.is-garder strong, .lines-profiles .is-garder { color: #27ae60; }
 .lines-verdict.is-mulligan strong, .lines-profiles .is-mulligan { color: #c0392b; }
+.lines-explosive { display: grid; gap: 6px; }
+.lines-metrics { margin: 0; padding-left: 18px; }
+.lines-laws { border-collapse: collapse; font-size: .85em; }
+.lines-laws th, .lines-laws td { padding: 2px 8px; text-align: right; }
+.lines-roles { margin: 0; padding-left: 18px; font-size: .85em; opacity: .8; }

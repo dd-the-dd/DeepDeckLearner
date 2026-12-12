@@ -25,7 +25,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .cast_report import card_condition, card_effect
+from .cast_profile import parse_cost
+from .cast_report import card_condition, card_effect, card_rider
+from .distributions import at_least, mean, quantity_distribution, rounded
+from .land_play import LandPlay
 from .line_odds import (
     ZERO,
     Alternative,
@@ -41,7 +44,7 @@ from .line_odds import (
 )
 from .line_sim import condition_curve, support_effect
 
-HORIZON = 4
+HORIZON = 6
 THRESHOLD = 0.02
 MAX_NODES = 400
 MAX_LINES = 12
@@ -57,6 +60,14 @@ ROLE_TEXT = {
     "reanimation": "Réanimer {goal} avec {alts}",
     "fromHand": "Mettre {goal} en jeu depuis la main avec {alts}",
     "permission": "Poser {alts}, puis lancer {goal} sans payer",
+    "stopper": "Poser {alts} : les arrivées ne déclenchent plus rien",
+    "deathTrigger": "Poser {alts} : une créature qui meurt inflige sa force",
+    "fling": "En réponse au déclencheur, sacrifier {goal} avec {alts} : dégâts égaux à sa force",
+    "powerToCards": "En réponse au déclencheur, sacrifier {goal} pour {alts} : piocher autant que sa force",
+    "copy": "Jouer {alts} et copier {goal} (la copie n'arrive pas : pas de marqueurs)",
+    "dyingCreature": "Poser {alts}, qui inflige sa force en mourant",
+    "pump": "Lancer {alts} en exilant une carte : +X où X est sa valeur de mana",
+    "pitch": "Avoir {alts} en main à exiler",
     "support": "Lancer {alts}",
     "supportLand": "Jouer {alts}",
 }
@@ -132,6 +143,7 @@ class LineSearch:
             + 2 * sum(self.deck.copies[n] for n in self.deck.rituals)
         self.expanded = 0
         self.seconds = 0.0
+        self._notes: dict[int, list[str]] = {}
 
     # -- goals and first steps ---------------------------------------------------------
 
@@ -140,16 +152,152 @@ class LineSearch:
         for name in self.cards:
             effect = card_effect(self.graph, self.nodes, f"{self.side}:{name}")
             clocks[name] = effect["power"] + effect["damage"]
-        top = max(clocks.values(), default=0.0)
+        # A combo threat (Marit Lage's 20 power behind a copy) sets no floor for the fair ones.
+        fair = [v for n, v in clocks.items()
+                if (card_condition(self.graph, f"{self.side}:{n}") or {}).get("kind") != "counterGate"]
+        top = max(fair, default=0.0)
         floor = max(1.0, 0.3 * top)
-        return {n: 0.5 + 0.5 * v / top for n, v in clocks.items() if v >= floor and top > 0}
+        return {n: 0.5 + 0.5 * min(1.0, v / top) for n, v in clocks.items() if v >= floor and top > 0}
+
+    def rider_lines(self, top: float) -> list[Node]:
+        """Lines for a creature that loses itself as it enters (Phyrexian Dreadnought): never a threat
+        alone, but one with a piece that stops enter triggers (Torpor Orb), turns its death into damage
+        (Stalking Vengeance) or flings it in response to the trigger (Self-Destruct)."""
+        side = self.side
+        stoppers: dict[str, Cost] = {}
+        converters: dict[str, Cost] = {}
+        flings: dict[str, Cost] = {}
+        drawers: dict[str, Cost] = {}
+        died = f"event:{side}:permanentDied"
+        converting = {e["to"] for e in self.graph["edges"] if e["type"] == "triggersOn" and e["from"] == died}
+        for edge in self.graph["edges"]:
+            card = str((edge.get("provenance") or {}).get("card") or "")
+            if edge["side"] != side or card not in self.cards:
+                continue
+            if edge["type"] == "enables" and edge.get("stops") == "enterTriggers" and edge["to"] == f"perm:{side}:stopsEnterTriggers":
+                stoppers[card] = self.cost(card)
+            elif edge["type"] == "targets" and edge.get("powerOf") == "triggering" and edge["from"] in converting:
+                converters[card] = self.cost(card)
+            elif edge["type"] == "targets" and edge.get("powerOf") in {"ownCreature", "sacrificed"}:
+                flings[card] = self.cost(card)
+            elif edge["type"] == "produces" and edge["to"] == f"res:{side}:hand" and edge.get("powerOf") == "sacrificed":
+                drawers[card] = self.cost(card)
+        nodes: list[Node] = []
+        for name in self.cards:
+            effect = card_effect(self.graph, self.nodes, f"{side}:{name}")
+            rider = card_rider(self.nodes, f"{side}:{name}")
+            value = effect.get("riderPower", 0.0)
+            if rider is None or value <= 0:
+                continue
+            impact = 0.5 + 0.5 * min(1.0, value / top) if top > 0 else 1.0
+            threat = Group("threat", name, (Alternative(name, self.cost(name)),))
+            options = [("stopper", stoppers if rider["when"] == "enters" else {}, "setup"),
+                       ("deathTrigger", converters, "setup"), ("fling", flings, "deploy"),
+                       ("powerToCards", drawers, "deploy")]
+            for family, pieces, phase in options:
+                pieces = {c: cost for c, cost in pieces.items() if c != name}
+                if not pieces:
+                    continue
+                group = Group(family, family, tuple(Alternative(c, cost) for c, cost in sorted(pieces.items())),
+                              phase=phase)
+                # Cards are an advantage, not a win: half the weight of a clock of the same size.
+                weight = 0.5 * min(1.0, value / 12) if family == "powerToCards" else impact
+                node = self._node((name,), family, (group, threat), (), weight)
+                nodes.append(node)
+                if family == "powerToCards":
+                    self._notes[id(node)] = [
+                        f"Sacrifié en coût additionnel, déclencheur sur la pile : pioche {value:g} cartes"
+                        " (avantage de cartes, pas une victoire)."]
+        return nodes
+
+    def pump_lines(self, top: float) -> list[Node]:
+        """A creature that deals its power as damage when it dies (Heartfire Hero, Cacophony Scamp) plus a
+        pump whose X is the mana value of a card exiled from hand (Blazing Shoal): the pitched card's mana
+        value becomes damage. The fodder is whatever matches the pitch filter (a red card for Shoal)."""
+        from .cast_profile import matches
+
+        side = self.side
+        dying: dict[str, Cost] = {}
+        for edge in self.graph["edges"]:
+            card = str((edge.get("provenance") or {}).get("card") or "")
+            if edge["side"] == side and edge["type"] == "targets" and edge.get("powerOf") == "self"                     and card in self.cards and "Creature" in str(self.cards[card].get("typeLine")):
+                dying[card] = self.cost(card)
+        nodes: list[Node] = []
+        if not dying:
+            return nodes
+        for pump, info in self.cards.items():
+            pumps = any(e["side"] == side and e["type"] == "produces" and e["to"] == f"res:{side}:creatures"
+                        and (e.get("provenance") or {}).get("card") == pump
+                        and (e.get("quantity") or {}).get("kind") == "decisionResult" for e in self.graph["edges"])
+            alts = [a for a in info["profile"].get("alternativeCosts") or [] if a.get("pitchX") == "manaValue"]
+            if not pumps or not alts:
+                continue
+            fodder = {}
+            for name, card in self.cards.items():
+                value = int(parse_cost(card.get("manaCost"))["total"])
+                if value > 0 and matches(card, alts[0]["exileFromHand"]) and (name != pump or self.deck.copies[name] > 1):
+                    fodder[name] = value
+            if not fodder:
+                continue
+            best = max(fodder.values())
+            # The pitch worth making: within half of the biggest one.
+            chosen = {n: v for n, v in fodder.items() if v * 2 >= best}
+            value = min(chosen.values())
+            def power(name: str) -> float:
+                text = str(self.cards[name].get("power") or "")
+                return float(text) if text.isdigit() else 0.0
+
+            impact = 0.5 + 0.5 * min(1.0, (value + max(power(c) for c in dying)) / top) if top > 0 else 1.0
+            creatures = tuple(sorted(dying))
+            groups = (
+                Group("dyingCreature", "créature", tuple(Alternative(c, dying[c]) for c in creatures), phase="setup"),
+                Group("pump", pump, (Alternative(pump),)),
+                Group("pitch", "carte à exiler", tuple(Alternative(n) for n in sorted(chosen))),
+            )
+            node = self._node(creatures, "pumpToDamage", groups, (), impact)
+            nodes.append(node)
+            self._notes[id(node)] = [
+                f"{pump} exile une carte de la main (valeur de mana X) pour +X : {value} ou plus"
+                f" ({', '.join(f'{n} {v}' for n, v in sorted(chosen.items()))}).",
+                f"{' / '.join(creatures)} doit mourir pour infliger sa force : sacrifice, blocage ou effet du deck.",
+            ]
+        return nodes
+
+    def copy_lines(self, threats: Mapping[str, float]) -> list[Node]:
+        """A land whose threat waits for its own counters to go (Dark Depths) with a land that becomes a
+        copy of it without entering (Thespian's Stage): the copy has no counters."""
+        side = self.side
+        enablers: dict[str, Cost] = {}
+        costs: dict[str, int] = {}
+        for edge in self.graph["edges"]:
+            if edge["side"] == side and edge["type"] == "consumes" and edge["from"] == f"res:{side}:mana"                     and edge.get("manaCost"):
+                costs[edge["to"]] = cost_total(cost_key(parse_cost(edge["manaCost"])))
+        for edge in self.graph["edges"]:
+            card = str((edge.get("provenance") or {}).get("card") or "")
+            if edge["side"] == side and edge["type"] == "copies" and not edge.get("entering")                     and card in self.cards and self.cards[card]["profile"]["isLand"]:
+                # Its activation, plus the copy land's own mana (it taps itself).
+                enablers[card] = (costs.get(edge["from"], 0) + 1, ())
+        nodes: list[Node] = []
+        for name in self.cards:
+            condition = card_condition(self.graph, f"{side}:{name}")
+            if not condition or condition["kind"] != "counterGate" or not enablers:
+                continue
+            power = card_effect(self.graph, self.nodes, f"{side}:{name}")["power"]
+            top = max(threats.values(), default=0.0)
+            impact = threats.get(name, 0.5 + 0.5 * min(1.0, power / top) if top else 1.0)
+            gate = Group("land", name, (Alternative(name),), land=True)
+            copy = Group("copy", "copy", tuple(Alternative(c, cost) for c, cost in sorted(enablers.items())), land=True)
+            nodes.append(self._node((name,), "copy", (gate, copy), (), impact))
+        return nodes
 
     def cost(self, name: str) -> Cost:
         return cost_key(self.cards[name]["profile"]["cost"]) if name in self.cards else ZERO
 
     def starts(self) -> list[Node]:
         threats = self.threats()
-        nodes: list[Node] = []
+        clocks = {n: card_effect(self.graph, self.nodes, f"{self.side}:{n}") for n in self.cards}
+        top = max((c["power"] + c["damage"] for c in clocks.values()), default=0.0)
+        nodes: list[Node] = self.rider_lines(top) + self.copy_lines(threats) + self.pump_lines(top)
         open_items: tuple[tuple[str, Any], ...]
         families: dict[tuple[str, str], dict[str, Any]] = {}
         for threat, impact in threats.items():
@@ -164,6 +312,8 @@ class LineSearch:
                 elif kind == "landDrop":
                     group = Group("land", threat, (Alternative(threat),), land=True)
                     condition = card_condition(self.graph, f"{self.side}:{threat}")
+                    if condition and condition["kind"] == "counterGate":
+                        continue  # never online by itself: see copy_lines
                     open_items = (("condition", condition),) if condition else ()
                     nodes.append(self._node((threat,), kind, (group,), open_items, impact, condition=condition))
                 elif kind in CHEAT_KINDS and route.get("enabler"):
@@ -276,11 +426,19 @@ class LineSearch:
             turn += 1
         return turn
 
+    def piece_curve(self, groups: Sequence[Group]) -> list[float]:
+        """Exact odds of holding the pieces, every cost waived: an upper bound of the line's odds."""
+        key = ("pieces", *groups)
+        if key not in self._curves:
+            self._curves[key] = exact_curve(self.model(groups).pieces_only(), self.horizon,
+                                            on_the_play=self.on_the_play)
+        return self._curves[key]
+
     def bound_curve(self, node: Node) -> list[float]:
-        """Exact odds of the committed groups; a condition line's supports are left to its Monte Carlo."""
+        """Odds of the committed pieces (cheap, admissible); a condition line's supports are left out."""
         if node.condition:
-            return self.curve([g for g in node.groups if g.role not in {"support", "supportLand"}])
-        return self.curve(node.groups)
+            return self.piece_curve([g for g in node.groups if g.role not in {"support", "supportLand"}])
+        return self.piece_curve(node.groups)
 
     def bound(self, node: Node) -> float:
         curve = self.bound_curve(node)
@@ -290,7 +448,11 @@ class LineSearch:
 
     def finish(self, node: Node) -> FoundLine:
         model = self.model(node.groups)
-        method, notes = "exact", []
+        method, notes = "exact", list(self._notes.get(id(node), []))
+        if node.family == "copy":
+            notes.append("Un terrain par tour ici ; avec les terrains supplémentaires, voir « Départs explosifs ».")
+        if node.family in {"stopper", "deathTrigger", "fling"}:
+            notes.append(f"{node.goal[0]} se perd en arrivant : jamais une menace seule.")
         if not node.condition:
             curve = self.curve(node.groups)
         else:
@@ -434,6 +596,72 @@ def line_dict(line: FoundLine, deck: DeckView, index: int) -> dict[str, Any]:
     }
 
 
+def _token_name(graph: Mapping[str, Any], side: str, card: str) -> str:
+    for edge in graph["edges"]:
+        if edge["side"] == side and edge.get("tokenName") and (edge.get("provenance") or {}).get("card") == card:
+            return str(edge["tokenName"])
+    return f"La menace de {card}"
+
+
+def explosive(search: LineSearch) -> dict[str, Any] | None:
+    """The lucky starts of a land deck, whatever the pruning: lands in play, land names, the copy combo
+    and the land-names payoff by turn (the land play-out of `land_play`, a labelled Monte Carlo)."""
+    play = LandPlay(search.graph, search.side, search.deck)
+    used = play.used_cards()
+    if not any(k in used for k in ("drops", "bloom", "dump", "reveal", "take", "gate", "namesPayoff")):
+        return None
+    result = play.run(search.horizon, search.on_the_play)
+    lands, horizon = result["lands"], search.horizon
+    metrics = []
+    if horizon >= 3:
+        metrics.append({"id": "lands6T3", "label": "Au moins 6 terrains en jeu au tour 3",
+                        "p": round(at_least(lands[2], 6), 4)})
+    if result["field"] and horizon >= 4:
+        name = sorted(play.fields)[0]
+        metrics.append({"id": "namesPayoffT4", "label": f"{name} actif au tour 4 ({play.fields[name]} noms)",
+                        "p": result["field"][3]})
+    if result["maritLage"]:
+        token = _token_name(search.graph, search.side, sorted(play.gates)[0])
+        for turn in (2, 3):
+            if horizon >= turn:
+                metrics.append({"id": f"copyComboT{turn}", "label": f"{token} au tour {turn}",
+                                "p": result["maritLage"][turn - 1]})
+    return {
+        "method": "monteCarlo", "samples": result["samples"], "metrics": metrics,
+        "lands": [rounded(law) for law in lands], "names": [rounded(law) for law in result["names"]],
+        "comboCurve": result["maritLage"], "namesPayoffCurve": result["field"], "cards": used,
+        "note": "Partie jouée sans adversaire ni mulligan, politique gloutonne fixe ; chaque fouille a sa loi"
+                " exacte ci-dessous, leur enchaînement est échantillonné.",
+    }
+
+
+def dig_laws(search: LineSearch) -> list[dict[str, Any]]:
+    """Exact laws of the lands each draw or dig card puts in hand, from the decklist (minus that card)."""
+    from .quantities import LAND_FILTER
+
+    hand = f"res:{search.side}:hand"
+    library_of = {name: dict(card) for name, card in search.deck.cards.items()}
+    out: dict[str, dict[str, Any]] = {}
+    for edge in search.graph["edges"]:
+        card = str((edge.get("provenance") or {}).get("card") or "")
+        quantity = edge.get("quantity") or {}
+        if edge["side"] != search.side or edge["type"] != "produces" or edge["to"] != hand or card in out                 or card not in search.deck.copies or search.cards[card]["profile"]["isLand"]:
+            continue
+        kind = quantity.get("kind")
+        if kind not in {"revealUntil", "revealTake"} and not (kind == "integer" and "filter" not in edge):
+            continue
+        if kind == "revealUntil" and "track" in quantity:
+            continue
+        library = [library_of[n] for n, k in search.deck.copies.items() for _ in range(k - (1 if n == card else 0))]
+        law = quantity_distribution(quantity, library, LAND_FILTER)
+        if law is None:
+            continue
+        out[card] = {"card": card, "kind": kind, "law": rounded(law), "mean": round(mean(law), 2),
+                     "atLeast": {str(k): round(at_least(law, k), 4) for k in range(1, 7) if at_least(law, k) >= 0.0005},
+                     "method": "exact"}
+    return sorted(out.values(), key=lambda d: -d["mean"])
+
+
 def run_lines(graph: Mapping[str, Any], side: str = "me", *, chains: Sequence[Mapping[str, Any]] | None = None,
               horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
               samples: int = 2000) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
@@ -470,6 +698,8 @@ def analyze_lines(graph: Mapping[str, Any] | None = None, side: str = "me", *,
         "expanded": search.expanded,
         "searchSeconds": round(search.seconds, 3),
         "profiles": hand_profiles(search, lines),
+        "explosive": explosive(search),
+        "digs": dig_laws(search),
         "seconds": round(time.monotonic() - started + search.seconds, 3),
         "approximations": APPROXIMATIONS,
     }
@@ -520,6 +750,11 @@ def evaluate_hand(hand: Sequence[str], graph: Mapping[str, Any] | None = None, s
 
 
 APPROXIMATIONS = [
+    "Partie explosive (terrains en jeu, noms de terrains, combo de copie, condition de noms) : Monte Carlo"
+    " étiqueté, politique gloutonne fixe, sans mulligan ; une chaîne exacte a été essayée et abandonnée"
+    " (explosion d'états).",
+    "Les lignes de pièces ne comptent pas les cartes vues en plus grâce aux sorts de pioche ou de fouille ;"
+    " ces sorts ont chacun leur loi exacte (section « fouilles »).",
     "Les probabilités sont exactes (hypergéométrique multivariée) pour les pièces et le mana ; "
     "une condition de noms de terrains (Field of the Dead) est simulée par Monte Carlo.",
     "Un terrain arrivant engagé coûte son mana seulement si tous les terrains choisis arrivent engagés.",

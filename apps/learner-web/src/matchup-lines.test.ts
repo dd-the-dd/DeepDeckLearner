@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseHand, percentText, pieceText, turnBars } from './matchup-lines';
+import { atLeastRows, lawMean, parseHand, percentText, pieceText, turnBars } from './matchup-lines';
 
 describe('line analysis helpers', () => {
   it('formats probabilities in French', () => {
@@ -26,5 +26,12 @@ describe('line analysis helpers', () => {
     const piece = { role: 'reanimation', label: '', phase: 'deploy' as const, land: false, copies: 6,
       alternatives: [{ card: 'Reanimate', copies: 4, cost: '{B}' }, { card: "Goryo's Vengeance", copies: 2, cost: '{1}{B}' }] };
     expect(pieceText(piece)).toBe("Reanimate ×4 ou Goryo's Vengeance ×2 (6 exemplaires)");
+  });
+
+  it('reads a law as its tail probabilities and its mean', () => {
+    const law = [0.5, 0.25, 0.25];
+    expect(atLeastRows(law)).toEqual([{ k: 1, p: 0.5 }, { k: 2, p: 0.25 }]);
+    expect(lawMean(law)).toBeCloseTo(0.75);
+    expect(atLeastRows([1])).toEqual([]);
   });
 });

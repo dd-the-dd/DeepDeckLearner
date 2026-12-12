@@ -16,15 +16,24 @@ export type KeepProfile = { line: string; cards: string[]; lands: number; curve:
 export type MulliganProfile = { label: string; hand: string[]; curve: number[]; method: string; verdict: Verdict; text: string };
 export type Baseline = { random7: number[]; mulligan6: number[]; method: string; samples: number };
 export type Verdict = 'garder' | 'mulligan';
-export type LineReport = {
-  deck: { id: string; name: string };
+export type ExplosiveMetric = { id: string; label: string; p: number };
+export type Explosive = {
+  method: string; samples: number; metrics: ExplosiveMetric[];
+  lands: number[][]; names: number[][]; comboCurve: number[] | null; namesPayoffCurve: number[] | null;
+  cards: Record<string, string[]>; note: string;
+};
+export type DigLaw = { card: string; kind: string; law: number[]; mean: number; atLeast: Record<string, number>; method: string };
+export type LineAnalysis = {
   params: { horizon: number; threshold: number; onThePlay: boolean };
   lines: Line[];
   pruned: Line[];
   profiles: { keep: KeepProfile[]; mulligan: MulliganProfile[]; baseline: Baseline | null };
   seconds: number;
   approximations: string[];
+  explosive: Explosive | null;
+  digs: DigLaw[];
 };
+export type LineReport = { deck: { id: string; name: string }; onThePlay: LineAnalysis; onTheDraw: LineAnalysis };
 export type HandReport = {
   deck: { id: string; name: string };
   hand: string[]; curve: number[]; method: string; verdict: Verdict; text: string;
@@ -70,3 +79,25 @@ export function pieceText(piece: LinePiece): string {
   const copies = piece.alternatives.map(a => `${a.card} ×${a.copies}`).join(' ou ');
   return `${copies} (${piece.copies} exemplaire${piece.copies > 1 ? 's' : ''})`;
 }
+
+/** "P(≥k)" cells of a law: k = 1.. while the tail is at least 0,05 %. */
+export function atLeastRows(law: number[]): Array<{ k: number; p: number }> {
+  const rows: Array<{ k: number; p: number }> = [];
+  for (let k = 1; k < law.length; k += 1) {
+    const p = law.slice(k).reduce((a, b) => a + b, 0);
+    if (p < 0.0005) break;
+    rows.push({ k, p });
+  }
+  return rows;
+}
+
+/** Mean of a law given as P(0), P(1), ... */
+export function lawMean(law: number[]): number {
+  return law.reduce((sum, p, k) => sum + p * k, 0);
+}
+
+export const ROLE_TITLE: Record<string, string> = {
+  drops: 'Terrains supplémentaires', bloom: 'Terrains supplémentaires ce tour', dump: 'Terrains depuis la main en fin de tour',
+  reveal: 'Révéler jusqu’à', take: 'Regarder N, prendre les terrains', draw: 'Pioche', gate: 'Menace bloquée par ses marqueurs',
+  copyEnabler: 'Copie sans arriver', copier: 'Arrive en copie', namesPayoff: 'Condition de noms de terrains',
+};

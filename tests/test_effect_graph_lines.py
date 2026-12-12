@@ -93,7 +93,7 @@ def test_two_card_combo_beats_four_one_ofs_and_the_one_ofs_are_pruned() -> None:
                     self._node(("W",), "test", tuple(piece(c) for c in "WXYZ"), (), 1.0)]
 
     graph = {"nodes": [], "edges": [], "cards": cards}
-    lines, pruned = Fixed(graph).run()
+    lines, pruned = Fixed(graph, horizon=4).run()
     assert [line.goal for line in lines] == [("A",)]
     assert [line.goal for line in pruned] == [("W",)]
     assert pruned[0].reason == "4 pièce(s), dont 4 à un seul exemplaire : 0,0 % d'ici le tour 4"
@@ -167,7 +167,7 @@ def test_a_setup_turn_matches_its_monte_carlo() -> None:
 def reanimator_lines() -> tuple[Any, list[Any], list[Any]]:
     graph = build_effect_graph(reanimator())
     started = time.monotonic()
-    found = run_lines(graph, chains=chains(GraphIndex(graph)))
+    found = run_lines(graph, chains=chains(GraphIndex(graph)), horizon=4)
     assert time.monotonic() - started < 30
     return found
 
@@ -242,11 +242,13 @@ def test_lines_and_hand_routes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     token = client.get("/api/v1/session").json()["token"]
     headers = {"X-DeepDeck-Token": token}
     assert client.post("/api/v1/analysis/lines", json={"deck": "r"}).status_code == 403
-    lines = client.post("/api/v1/analysis/lines", json={"deck": "r"}, headers=headers)
+    lines = client.post("/api/v1/analysis/lines", json={"deck": "r", "horizon": 4}, headers=headers)
     assert lines.status_code == 200
-    assert lines.json()["deck"]["name"] == "R" and lines.json()["lines"]
+    assert lines.json()["deck"]["name"] == "R" and lines.json()["onThePlay"]["lines"]
+    assert lines.json()["onTheDraw"]["params"]["onThePlay"] is False
+    assert lines.json()["onTheDraw"]["lines"][0]["curve"][0] >= lines.json()["onThePlay"]["lines"][0]["curve"][0]
     hand = ["Underground Sea", "Entomb", "Reanimate", "Spoils of the Vault", "Spoils of the Vault", "Unmask", "Unmask"]
-    response = client.post("/api/v1/analysis/hand", json={"deck": "r", "hand": hand}, headers=headers)
+    response = client.post("/api/v1/analysis/hand", json={"deck": "r", "hand": hand, "horizon": 4}, headers=headers)
     assert response.status_code == 200
     assert response.json()["curve"][1] == 1.0 and response.json()["verdict"] == "garder"
     short = client.post("/api/v1/analysis/hand", json={"deck": "r", "hand": hand[:3]}, headers=headers)

@@ -108,9 +108,17 @@ def _searched(manager: JobManager, payload: dict[str, Any], default_engine_url: 
 
 
 def deck_lines(manager: JobManager, payload: dict[str, Any], default_engine_url: str) -> dict[str, Any]:
-    """`payload`: `deck` (version id), optional `format`, `horizon`, `threshold`, `onThePlay`."""
-    version_id, name, search, lines, pruned = _searched(manager, payload, default_engine_url)
-    return {"deck": {"id": version_id, "name": name}, **analyze_lines(found=(search, lines, pruned))}
+    """`payload`: `deck` (version id), optional `format`, `horizon`, `threshold`.
+
+    Both sides of the coin: `onThePlay` and `onTheDraw` each hold a full line analysis.
+    """
+    result: dict[str, Any] = {}
+    for key, play in (("onThePlay", True), ("onTheDraw", False)):
+        version_id, name, search, lines, pruned = _searched(manager, {**payload, "onThePlay": play},
+                                                            default_engine_url)
+        result["deck"] = {"id": version_id, "name": name}
+        result[key] = analyze_lines(found=(search, lines, pruned))
+    return result
 
 
 def hand_analysis(manager: JobManager, payload: dict[str, Any], default_engine_url: str) -> dict[str, Any]:

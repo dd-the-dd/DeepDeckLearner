@@ -1512,10 +1512,10 @@ export async function analyzeLines(deck: string, format = 'legacy'): Promise<Lin
 }
 
 /** P(at least one line by turn T | this opening hand), with a keep or mulligan verdict. */
-export async function analyzeHand(deck: string, hand: string[], format = 'legacy'): Promise<HandReport> {
+export async function analyzeHand(deck: string, hand: string[], format = 'legacy', onThePlay = true): Promise<HandReport> {
   return json(await authorizedFetch('/api/v1/analysis/hand', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ deck, hand, format }),
+    body: JSON.stringify({ deck, hand, format, onThePlay }),
   }));
 }
