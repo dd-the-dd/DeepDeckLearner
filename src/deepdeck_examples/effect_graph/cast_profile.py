@@ -66,6 +66,7 @@ def _land_supply(definition: Mapping[str, Any], rules: list[Any]) -> dict[str, A
     options: list[list[str]] = []
     fetch: list[str] = []
     tapped = False
+    untapped_with: dict[str, Any] | None = None
     for rule in rules:
         if not isinstance(rule, Mapping):
             continue
@@ -74,7 +75,10 @@ def _land_supply(definition: Mapping[str, Any], rules: list[Any]) -> dict[str, A
                 if node.get("kind") == "addMana":
                     options.append(_mana_units(node.get("mana")))
         if rule.get("kind") == "replacementEffect":
-            tapped = tapped or any(n.get("kind") == "setEnteringState" and n.get("tapped") for n in _walk(rule))
+            enters_tapped = any(n.get("kind") == "setEnteringState" and n.get("tapped") for n in _walk(rule))
+            tapped = tapped or enters_tapped
+            if enters_tapped:
+                untapped_with = _untapped_with(rule.get("condition")) or untapped_with
         if rule.get("kind") == "activatedAbility":
             for node in _walk(rule.get("effects")):
                 if node.get("kind") == "chooseCards" and ((node.get("candidates") or {}).get("zone") or {}).get("kind") == "library":
@@ -92,7 +96,20 @@ def _land_supply(definition: Mapping[str, Any], rules: list[Any]) -> dict[str, A
             units = [colors or "C"]
         else:
             units = best
-    return {"kind": "land", "units": units, "fetch": fetch, "tapped": tapped}
+    return {"kind": "land", "units": units, "fetch": fetch, "tapped": tapped,
+            **({"untappedWith": untapped_with} if untapped_with else {})}
+
+
+def _untapped_with(condition: Any) -> dict[str, Any] | None:
+    """"Enters tapped unless you control N or more <filter>" (Mystic Sanctuary: three other Islands): the
+    replacement's condition `not (countPermanents(where) >= N)`, as `{"where", "atLeast"}`."""
+    if not isinstance(condition, Mapping) or condition.get("kind") != "not":
+        return None
+    inner = condition.get("operand") or {}
+    left, right = inner.get("left") or {}, inner.get("right") or {}
+    if inner.get("kind") != "compare" or inner.get("operator") != ">=" or left.get("kind") != "countPermanents"             or right.get("kind") != "integer":
+        return None
+    return {"where": left.get("where"), "atLeast": int(right.get("value", 0))}
 
 
 MAX_X = 6

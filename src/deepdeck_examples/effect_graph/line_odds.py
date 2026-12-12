@@ -222,17 +222,21 @@ class LineModel:
 
     # -- the predicate ---------------------------------------------------------------
 
-    def possible(self, turn: int, prev: tuple[int, ...], new: tuple[int, ...]) -> bool:
-        key = (turn, new)
+    def possible(self, turn: int, prev: tuple[int, ...], new: tuple[int, ...],
+                 lands: tuple[int, int] | None = None) -> bool:
+        """`lands`: how many lands can be in play on turn - 1 and on turn (default: one drop a turn,
+        `(turn - 1, turn)`); a land engine (extra drops, lands put from hand) raises them."""
+        caps = lands if lands is not None else (turn - 1, turn)
+        key = (caps[1], new)
         single = self._memo.get(key)
         if single is None:
-            single = self._memo[key] = self._single(turn, new)
+            single = self._memo[key] = self._single(caps[1], new)
         if single or not self.staged or turn == 1:
             return single
-        staged_key = (turn, prev, new)
+        staged_key = (caps, prev, new)
         found = self._staged_memo.get(staged_key)
         if found is None:
-            found = self._staged_memo[staged_key] = self._staged(turn, prev, new)
+            found = self._staged_memo[staged_key] = self._staged(caps, prev, new)
         return found
 
     def _choices(self, counts: tuple[int, ...], phases: set[str]) -> Iterable[tuple[tuple[int, Alternative], ...]]:
@@ -249,18 +253,18 @@ class LineModel:
             if all(counts[i] >= n for i, n in used.items()):
                 yield choice
 
-    def _single(self, turn: int, counts: tuple[int, ...]) -> bool:
+    def _single(self, cap: int, counts: tuple[int, ...]) -> bool:
         for choice in self._choices(counts, {"setup", "deploy"}):
             if self.ignore_mana:
                 return True
             used = Counter(i for i, _ in choice)
             cost = add_costs([a.cost for _, a in choice] + [a.then for _, a in choice])
-            lands, oneshots, rituals = self._mana(counts, used, turn)
+            lands, oneshots, rituals = self._mana(counts, used, cap)
             if any(can_pay(_as_dict(cost), units + oneshots, rituals) for units in lands):
                 return True
         return False
 
-    def _staged(self, turn: int, prev: tuple[int, ...], new: tuple[int, ...]) -> bool:
+    def _staged(self, caps: tuple[int, int], prev: tuple[int, ...], new: tuple[int, ...]) -> bool:
         setups = list(self._choices(prev, {"setup"}))
         if not setups:
             return False
@@ -273,14 +277,14 @@ class LineModel:
                 return True
             first = add_costs(a.cost for _, a in setup)
             second = add_costs([a.cost for _, a in deploy] + [a.then for _, a in setup])
-            if self._pays_both(turn, prev, new, used, first, second):
+            if self._pays_both(caps, prev, new, used, first, second):
                 return True
         return False
 
-    def _pays_both(self, turn: int, prev: tuple[int, ...], new: tuple[int, ...], used: Counter[int],
+    def _pays_both(self, caps: tuple[int, int], prev: tuple[int, ...], new: tuple[int, ...], used: Counter[int],
                    first: Cost, second: Cost) -> bool:
-        before, fast_before, rituals_before = self._mana(prev, used, turn - 1)
-        after, fast_after, rituals_after = self._mana(new, used, turn)
+        before, fast_before, rituals_before = self._mana(prev, used, caps[0])
+        after, fast_after, rituals_after = self._mana(new, used, caps[1])
         fast_before = sorted(fast_before, key=lambda u: -len(u))
         for k in range(len(fast_before) + 1):
             spent = Counter(fast_before[:k])
@@ -292,14 +296,14 @@ class LineModel:
                     return True
         return False
 
-    def _mana(self, counts: tuple[int, ...], used: Counter[int], turn: int) -> tuple[list[list[str]], list[str], int]:
-        """(possible land units in play this turn, one-shot units, rituals)."""
-        key = (counts, tuple(sorted(used.items())), turn)
+    def _mana(self, counts: tuple[int, ...], used: Counter[int], cap: int) -> tuple[list[list[str]], list[str], int]:
+        """(possible land units in play this turn, one-shot units, rituals); at most `cap` lands in play."""
+        key = (counts, tuple(sorted(used.items())), cap)
         if key not in self._mana_memo:
-            self._mana_memo[key] = self._compute_mana(counts, used, turn)
+            self._mana_memo[key] = self._compute_mana(counts, used, cap)
         return self._mana_memo[key]
 
-    def _compute_mana(self, counts: tuple[int, ...], used: Counter[int], turn: int) -> tuple[list[list[str]], list[str], int]:
+    def _compute_mana(self, counts: tuple[int, ...], used: Counter[int], cap: int) -> tuple[list[list[str]], list[str], int]:
         lands = []
         for i, c in enumerate(self.classes):
             if c.land is not None and counts[i]:
@@ -315,7 +319,7 @@ class LineModel:
                 oneshots += list(c.oneshot) * spare
             if c.ritual:
                 rituals += spare
-        played = min(turn, sum(n for _, n, _ in lands))
+        played = min(max(0, cap), sum(n for _, n, _ in lands))
         if sum(f for _, _, f in lands) > played:
             return [], oneshots, rituals
         options: set[tuple[str, ...]] = set()
@@ -359,6 +363,31 @@ class LineModel:
 def seen_cards(turn: int, on_the_play: bool, hand_size: int = 7) -> int:
     """Cards seen by `turn`: the opening hand plus one draw a turn (none on turn 1 on the play)."""
     return hand_size + turn - (1 if on_the_play else 0)
+
+
+def first_possible(model: LineModel, order: Sequence[str], until: int, on_the_play: bool,
+                   hand_size: int = 7) -> int | None:
+    """First turn the line is online (its stun delay included) for this library order, one land a turn."""
+    delay = model.delay
+    class_of = model.class_of
+    counts = [0] * len(model.classes)
+    seen = 0
+    for turn in range(1, until - delay + 1):
+        n = min(seen_cards(turn, on_the_play, hand_size), len(order))
+        while seen < n - 1:
+            k = class_of.get(order[seen])
+            if k is not None:
+                counts[k] += 1
+            seen += 1
+        prev = model.capped(counts)
+        if seen < n:
+            k = class_of.get(order[seen])
+            if k is not None:
+                counts[k] += 1
+            seen += 1
+        if model.possible(turn, prev, model.capped(counts)):
+            return turn + delay
+    return None
 
 
 def _states(model: LineModel, remaining: Sequence[int], known: Sequence[int], max_draw: int,

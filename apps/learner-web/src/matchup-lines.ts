@@ -68,4 +68,5 @@ export const ROLE_TITLE: Record<string, string> = {
   drops: 'Extra land drops', bloom: 'Extra land drops this turn', dump: 'Lands from hand at end of turn',
   reveal: 'Reveal until', take: 'Look at N, take the lands', draw: 'Draw', gate: 'Threat held back by its counters',
   copyEnabler: 'Copy without entering', copier: 'Enters as a copy', namesPayoff: 'Land-names condition',
+  rebuy: 'Puts a spell back on top of the library',
 };

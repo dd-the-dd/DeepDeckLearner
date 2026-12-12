@@ -35,10 +35,11 @@ from typing import TYPE_CHECKING, Any
 
 from .cast_report import card_effect
 from .cuts import DENY, Target, matches, targets_of
-from .line_odds import LineModel, exact_curve, seen_cards
+from .line_odds import LineModel, exact_curve, first_possible, seen_cards
 from .line_sim import ConditionLine, condition_curve
 
 if TYPE_CHECKING:
+    from .land_play import LandEngine
     from .lines import FoundLine, LineSearch
 
 LIFE = 20
@@ -271,9 +272,12 @@ def _grants_haste(search: LineSearch, line: FoundLine) -> bool:
 
 def online_curve(search: LineSearch, line: FoundLine, horizon: int, *, known: Mapping[str, int] | None = None,
                  samples: int | None = None) -> list[float]:
-    """P(line online by T), T = 1..horizon (exact; Monte Carlo for a land-names condition)."""
+    """P(line online by T), T = 1..horizon (exact; Monte Carlo for a land-names condition, and with the
+    deck's land engines unless the hand is known)."""
     if horizon <= 0:
         return []
+    if known is None and search.land_engine().active:
+        return search.engine_curve(line, horizon)
     if line.condition:
         return condition_curve(search.graph, search.side, search.deck, line.groups, line.condition, line.goal[0],
                                horizon=horizon, on_the_play=search.on_the_play,
@@ -355,38 +359,32 @@ class Clock:
     # -- online turns ---------------------------------------------------------------------------------
 
     def first(self, model: LineModel, order: Sequence[str], until: int, hand_size: int = 7) -> int | None:
-        """First turn the line is online (its stun delay included) for this order."""
-        delay = model.delay
-        class_of = model.class_of
-        counts = [0] * len(model.classes)
-        seen = 0
-        for turn in range(1, until - delay + 1):
-            n = min(seen_cards(turn, self.search.on_the_play, hand_size), len(order))
-            while seen < n - 1:
-                k = class_of.get(order[seen])
-                if k is not None:
-                    counts[k] += 1
-                seen += 1
-            prev = model.capped(counts)
-            if seen < n:
-                k = class_of.get(order[seen])
-                if k is not None:
-                    counts[k] += 1
-                seen += 1
-            if model.possible(turn, prev, model.capped(counts)):
-                return turn + delay
-        return None
+        """First turn the line is online (its stun delay included) for this order, one land a turn."""
+        return first_possible(model, order, until, self.search.on_the_play, hand_size)
 
     def row(self, order: Sequence[str], hand_size: int = 7, models: Sequence[LineModel] | None = None,
-            conditions: Mapping[int, ConditionLine] | None = None) -> list[int | None]:
+            conditions: Mapping[int, ConditionLine] | None = None, trace: Any = None) -> list[int | None]:
+        """Per line, its first online turn in this order: with the deck's land engines (`trace`: the order's
+        `land_play.Trace`, played out when not given), the better of one land a turn and the engine play."""
         models = models or [line.model for line in self.lines]
         conditions = self.conditions if conditions is None else conditions
+        engine: LandEngine | None = self.search.land_engine()
+        if engine is None or not engine.active:
+            engine = None
+        elif trace is None:
+            trace = engine.trace(order, hand_size=hand_size, temporary=True)
         out: list[int | None] = []
         for i, model in enumerate(models):
+            goal = self.lines[i].goal if i < len(self.lines) else ()
             if i in conditions:
-                out.append(conditions[i].first_turn(order, self.horizon, self.search.on_the_play, hand_size))
+                # With land engines the names condition is the trace's own (every engine plays for it).
+                turn = None if engine else conditions[i].first_turn(order, self.horizon, self.search.on_the_play,
+                                                                    hand_size)
+                boosted = engine.names_first(trace, goal[0], self.horizon) if engine and goal else None
             else:
-                out.append(self.first(model, order, self.horizon, hand_size))
+                turn = self.first(model, order, self.horizon, hand_size)
+                boosted = engine.first(model, trace, self.horizon, goal) if engine else None
+            out.append(min((t for t in (turn, boosted) if t is not None), default=None))
         return out
 
     # -- the simulation -------------------------------------------------------------------------------------
@@ -613,7 +611,7 @@ def line_lethal(search: LineSearch, line: FoundLine, threat: Threat, horizon: in
         "firstHit": threat.hit,
         "offset": offset,
         "curve": curve,
-        "method": "exact" if not line.condition else "monteCarlo",
+        "method": "monteCarlo" if line.condition or search.land_engine().active else "exact",
         "turn50": first_at(curve, 0.5),
         "typicalTurn": typical(curve),
         "text": threat.text(deploy),

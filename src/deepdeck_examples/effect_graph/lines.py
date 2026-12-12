@@ -28,7 +28,7 @@ from typing import Any
 from .cast_profile import parse_cost
 from .cast_report import card_condition, card_effect, card_rider
 from .distributions import at_least, mean, quantity_distribution, rounded
-from .land_play import LandPlay
+from .land_play import LandEngine
 from .line_odds import (
     ZERO,
     Alternative,
@@ -117,6 +117,8 @@ class FoundLine:
     """Non-combat damage (a fling) or cards drawn (`powerToCards`): see `Node.damage`."""
     lock: tuple[Any, ...] = ()
     """A lock line's effects (`locks.LockEffect`)."""
+    exact: list[float] | None = None
+    """With land engines: the one-land-a-turn curve (exact, or the names condition's own simulation)."""
 
     @property
     def score(self) -> float:
@@ -160,6 +162,23 @@ class LineSearch:
             + 2 * sum(self.deck.copies[n] for n in self.deck.rituals)
         self.expanded = 0
         self.seconds = 0.0
+        self._engine: LandEngine | None = None
+
+    def land_engine(self) -> LandEngine:
+        """The deck's land engines (`land_play.LandEngine`), built once; `.active` says whether it has any."""
+        if self._engine is None:
+            self._engine = LandEngine(self.graph, self.side, self.deck, self.on_the_play)
+        return self._engine
+
+    def engine_curve(self, line: FoundLine, horizon: int) -> list[float]:
+        """P(line online by T), T = 1..horizon, with the deck's land engines: the exact one-land-a-turn curve
+        plus the engine's gain over the shared orders (a names condition: the play-out's own turn)."""
+        engine = self.land_engine()
+        model = line.model if line.model.horizon >= horizon else LineModel(line.groups, self.deck, horizon)
+        if line.condition:
+            return engine.curve(model, horizon, self.samples, line.goal, names=True)
+        exact = line.exact if line.exact is not None and len(line.exact) == horizon else             exact_curve(model, horizon, on_the_play=self.on_the_play)
+        return engine.curve(model, horizon, self.samples, line.goal, exact=exact)
 
     def set_definitions(self, definitions: Sequence[Mapping[str, Any]] | Mapping[str, Mapping[str, Any]] | None) -> None:
         if not definitions:
@@ -552,8 +571,6 @@ class LineSearch:
     def finish(self, node: Node) -> FoundLine:
         model = self.model(node.groups)
         method, notes = "exact", list(node.notes)
-        if node.family == "copy":
-            notes.append("One land per turn here; with extra land drops, see \"Explosive starts\".")
         if node.family in {"stopper", "deathTrigger", "fling"}:
             notes.append(f"{node.goal[0]} is lost as it enters: never a threat on its own.")
         if not node.condition:
@@ -567,8 +584,20 @@ class LineSearch:
             for card in node.supports:
                 if support_effect(self.graph, self.side, card)["kind"] == "none":
                     notes.append(f"The effect of {card} is not simulated: only its presence counts.")
-        return FoundLine(node.goal, node.family, node.groups, node.impact, curve, method, model,
-                         node.condition, node.supports, notes, damage=node.damage)
+        found = FoundLine(node.goal, node.family, node.groups, node.impact, curve, method, model,
+                          node.condition, node.supports, notes, damage=node.damage)
+        engine = self.land_engine()
+        if engine.active:
+            found.exact = curve
+            found.curve = self.engine_curve(found, self.horizon)
+            found.method = "monteCarlo"
+            gain = found.curve[-1] - curve[-1]
+            notes.append(f"With the deck's land engines ({', '.join(engine.cards[:4])}"
+                         f"{'…' if len(engine.cards) > 4 else ''}): simulated over {self.samples} shuffles"
+                         f" (fixed seed), the better of one land a turn and the engine play; one land a turn:"
+                         f" {percent(curve[-1])} by turn {self.horizon}"
+                         + (f" (+{percent(gain)})." if gain > 0.0005 else "."))
+        return found
 
     # -- the search ---------------------------------------------------------------------------
 
@@ -607,7 +636,33 @@ class LineSearch:
                 else:
                     heapq.heappush(heap, child)
         ordered = sorted(lines.values(), key=lambda f: -f.score)
+        if self.land_engine().active:
+            ordered = self._one_per_condition(ordered)
         return ordered, sorted(pruned.values(), key=lambda f: -f.curve[-1])[:MAX_PRUNED]
+
+    @staticmethod
+    def _one_per_condition(ordered: Sequence[FoundLine]) -> list[FoundLine]:
+        """With land engines, a condition's support chains all reach the engine's own names turn: keep the best
+        line per condition, the others named in its notes."""
+        best: dict[tuple[Any, ...], FoundLine] = {}
+        others: dict[tuple[Any, ...], list[str]] = {}
+        out = []
+        for line in ordered:
+            if not line.condition:
+                out.append(line)
+                continue
+            key = (line.goal, str(line.condition))
+            if key in best:
+                others[key].append(line_label(line))
+                continue
+            best[key] = line
+            others[key] = []
+            out.append(line)
+        for key, labels in others.items():
+            if labels:
+                shown = "; ".join(labels[:3]) + (f" and {len(labels) - 3} more" if len(labels) > 3 else "")
+                best[key].notes.append(f"Same goal through other supports, merged (the land engines dominate): {shown}.")
+        return out
 
     def _merge(self, found: dict[tuple[Any, ...], FoundLine], line: FoundLine) -> None:
         key = line.signature()
@@ -698,6 +753,7 @@ def line_dict(line: FoundLine, deck: DeckView, index: int, lethal: Mapping[str, 
         "earliestTurn": first,
         "score": round(line.score, 4),
         "method": line.method,
+        **({"exactCurve": [round(p, 4) for p in line.exact]} if line.exact is not None else {}),
         "notes": line.notes,
         **({"lethal": dict(lethal)} if lethal is not None else {}),
         **({"reason": line.reason} if line.reason else {}),
@@ -713,14 +769,20 @@ def _token_name(graph: Mapping[str, Any], side: str, card: str) -> str:
 
 def explosive(search: LineSearch) -> dict[str, Any] | None:
     """The lucky starts of a land deck, whatever the pruning: lands in play, land names, the copy combo
-    and the land-names payoff by turn (the land play-out of `land_play`, a labelled Monte Carlo)."""
-    play = LandPlay(search.graph, search.side, search.deck)
+    and the land-names payoff by turn (the land play-out of `land_play`, a labelled Monte Carlo over the
+    same shuffles as the lines)."""
+    engine = search.land_engine()
+    play = engine.play_out
     used = play.used_cards()
     if not any(k in used for k in ("drops", "bloom", "dump", "reveal", "take", "gate", "namesPayoff")):
         return None
-    result = play.run(search.horizon, search.on_the_play)
+    traces = [engine.trace(order) for order in engine.orders(search.samples)]
+    result = play.run(search.horizon, search.on_the_play, traces=traces)
     lands, horizon = result["lands"], search.horizon
     metrics = []
+    if horizon >= 2:
+        metrics.append({"id": "lands4T2", "label": "At least 4 lands in play on turn 2 (extra drops, lands put from hand)",
+                        "p": round(at_least(lands[1], 4), 4), "kind": "advantage"})
     if horizon >= 3:
         metrics.append({"id": "lands6T3", "label": "At least 6 lands in play on turn 3 (mana advantage)",
                         "p": round(at_least(lands[2], 6), 4), "kind": "advantage"})
@@ -736,12 +798,15 @@ def explosive(search: LineSearch) -> dict[str, Any] | None:
                 metrics.append({"id": f"copyComboT{turn}",
                                 "label": f"{token} on turn {turn}: lethal attack on turn {turn + 1}",
                                 "p": result["maritLage"][turn - 1], "kind": "kill", "lethalTurn": turn + 1})
+    if result.get("rebuys"):
+        metrics.append({"id": "rebuy", "label": f"{', '.join(used['rebuy'])} puts a dig back on top by turn"
+                        f" {horizon} (drawn again next turn)", "p": result["rebuys"], "kind": "advantage"})
     return {
         "method": "monteCarlo", "samples": result["samples"], "metrics": metrics,
         "lands": [rounded(law) for law in lands], "names": [rounded(law) for law in result["names"]],
         "comboCurve": result["maritLage"], "namesPayoffCurve": result["field"], "cards": used,
         "note": "Played with no opponent and no mulligan, a fixed greedy policy; each dig has its exact law"
-                " below, their sequence is sampled.",
+                " below, their sequence is sampled. The lines above use the same shuffles.",
     }
 
 
@@ -872,8 +937,11 @@ def evaluate_hand(hand: Sequence[str], graph: Mapping[str, Any] | None = None, s
 APPROXIMATIONS = [
     "Explosive starts (lands in play, land names, copy combo, names condition): labelled Monte Carlo,"
     " a fixed greedy policy, no mulligan; an exact chain was tried and dropped (state explosion).",
-    "Piece lines do not count the extra cards seen through draw or dig spells;"
-    " each of those spells has its own exact law (\"digs\" section).",
+    "With land engines (extra land drops, lands put from hand, digs for lands, a rebuy on top of the"
+    " library) every line is simulated over the same shuffles: the better of one land a turn and the"
+    " engine play, the engine's own spells paid on earlier turns; the one-land-a-turn curve stays as"
+    " `exactCurve`. Without engines, piece lines do not count the extra cards seen through draw or dig"
+    " spells; each of those spells has its own exact law (\"digs\" section).",
     "Odds are exact (multivariate hypergeometric) for pieces and mana; "
     "a land-names condition (Field of the Dead) is simulated by Monte Carlo.",
     "A land entering tapped costs its mana only if every chosen land enters tapped.",

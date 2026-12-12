@@ -207,11 +207,12 @@ class CardWalker:
             if isinstance(rule, Mapping):
                 self.rule(i, rule)
 
-    def ability_node(self, index: int, kind: str, trigger: str) -> None:
+    def ability_node(self, index: int, kind: str, trigger: str, **extra: Any) -> None:
         self.index = index
         self.ability = f"ability:{self.side}:{self.name}:{index}"
         label = f"{self.name} · {TRIGGER_LABELS.get(kind, kind)}"
-        self.b.node(self.ability, "ability", label, self.side, card=self.name, abilityType=kind, trigger=trigger, index=index)
+        self.b.node(self.ability, "ability", label, self.side, card=self.name, abilityType=kind, trigger=trigger, index=index,
+                    **extra)
         self.b.edge("has", self.card, self.ability, self.side, self.origin(f"rules[{index}]"))
 
     def rule(self, i: int, rule: Mapping[str, Any]) -> None:
@@ -224,7 +225,9 @@ class CardWalker:
             self.missing(f"rule:{kind}", path)
             return
         self.bindings = {}
-        self.ability_node(i, kind, kind)
+        # "When it enters untapped" (Mystic Sanctuary): the trigger needs the card to enter untapped.
+        entry = ((rule.get("event") or {}).get("entryState") or {}) if kind == "triggeredAbility" else {}
+        self.ability_node(i, kind, kind, **({"entersUntapped": True} if entry.get("tapped") is False else {}))
         if kind == "triggeredAbility":
             self.trigger(rule.get("event") or {}, f"{path}.event")
         condition = rule.get("condition")
