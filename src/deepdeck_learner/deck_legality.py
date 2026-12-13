@@ -207,8 +207,14 @@ def _is_basic_land(card: Mapping[str, Any]) -> bool:
 
 
 def _is_expanded_copy(card: Mapping[str, Any]) -> bool:
-    """An Engine card is one copy; it may still carry its saved entry's quantity."""
-    return "isSideboard" in card or "isCommander" in card
+    """An Engine card is one copy; it may still carry its saved entry's quantity.
+
+    Every Engine copy names its ``sourceSessionId``. A saved entry may also carry
+    ``isSideboard``/``isCommander`` (decks synced from the League do), so those flags
+    only mark a copy when the card has no ``quantity`` of its own."""
+    if "sourceSessionId" in card:
+        return True
+    return ("isSideboard" in card or "isCommander" in card) and "quantity" not in card
 
 
 def _quantity(card: Mapping[str, Any]) -> int:
