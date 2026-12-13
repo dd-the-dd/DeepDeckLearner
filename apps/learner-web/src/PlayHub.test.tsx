@@ -85,7 +85,7 @@ test('each seat can independently become human without replacing another player'
 test('choosing a Commander agent switches the table and clears a human deck that cannot play it', async () => {
   render(<PlayHub {...props()} />); pickHumanDeck();
   const aiSeat = document.querySelector('.seat-card.agent')!;
-  expect(within(aiSeat as HTMLElement).getByRole('option', { name: /Commander pilot.*Switches to a Commander table \(4 seats\)/ })).toBeInTheDocument();
+  expect(within(aiSeat as HTMLElement).getByRole('option', { name: /^Commander pilot(?! · Playbook).*Switches to a Commander table \(4 seats\)/ })).toBeInTheDocument();
   chooseAgent(aiSeat, commanderAgent.id);
   await waitFor(() => expect(document.querySelectorAll('.seat-card')).toHaveLength(4));
   expect(deckField(document.querySelector('.seat-card.human')!)).toHaveValue('');

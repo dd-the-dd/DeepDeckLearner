@@ -79,13 +79,14 @@ test('several decks are deleted after a confirmation that names them and keeps t
   expect(await within(dialog).findByText(/Local Burn kept: Unlink this deck/)).toBeInTheDocument();
 });
 
-test('every Legacy deck shows a Playbook marker and Commander says it is not offered yet', async () => {
+test('every Legacy and Commander deck shows its Playbook status', async () => {
   render(<DeckFolderBrowser decks={decks} busyId="" onOpen={vi.fn()} onCreate={vi.fn()} onDelete={vi.fn()} />);
   const tree = screen.getByRole('navigation', { name: 'Deck folders' });
   expect(within(tree).getAllByText('Playbook')).toHaveLength(2);
   cleanup();
   render(<DeckPlaybookPanel deckId="localdeck-dddddddddddd" format="commander" />);
-  expect(screen.getByText('Playbook not offered for Commander yet.')).toBeInTheDocument();
+  expect(await screen.findByLabelText('Deck playbook')).toBeInTheDocument();
+  expect(api.loadDeckPlaybookStatus).toHaveBeenCalledWith('localdeck-dddddddddddd');
   cleanup();
   render(<DeckPlaybookPanel deckId="localdeck-aaaaaaaaaaaa" format="Legacy" />);
   expect(await screen.findByLabelText('Deck playbook')).toBeInTheDocument();
