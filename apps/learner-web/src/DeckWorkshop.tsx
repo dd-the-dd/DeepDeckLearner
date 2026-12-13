@@ -28,7 +28,7 @@ import {
   type DeckWorkspace,
   type DeckWorkspaceCard,
   type DeckWorkspaceSummary,
-  type LeagueAccount,
+  type AccountStatus,
   type ServerDeckWorkspace,
 } from './api';
 
@@ -62,7 +62,8 @@ function DeckEditor({
   onBack: () => void;
   onChanged: () => void | Promise<void>;
   openAssistant: () => void;
-  account: LeagueAccount | null;
+  /** The account deck sync goes through (see DeckWorkshop). */
+  account: AccountStatus | null;
   openSettings: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onCreateAgent?: (deck:DeckWorkspace) => void;
@@ -307,7 +308,9 @@ export default function DeckWorkshop({
   onImported: () => void | Promise<void>;
   openAssistant: () => void;
   revisionKey?: number;
-  account: LeagueAccount | null;
+  /** The account deck sync goes through: the League API key account, else the website session.
+   * Sync controls show when it is valid. */
+  account: AccountStatus | null;
   openSettings: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onCreateAgent?: (deck:DeckWorkspace) => void;
@@ -425,9 +428,9 @@ export default function DeckWorkshop({
   }
 
   /** Called once the player confirmed the deletion dialog; the server refuses decks still in use. */
-  async function removeWorkspaces(deckIds: string[]) {
+  async function removeWorkspaces(deckIds: string[], options?: { deleteSiteDrafts?: boolean }) {
     setBusy('delete');
-    try { return await deleteDeckWorkspaces(deckIds); }
+    try { return await deleteDeckWorkspaces(deckIds, options); }
     finally { await refresh().catch(() => undefined); setBusy(''); }
   }
 
@@ -446,7 +449,7 @@ export default function DeckWorkshop({
     </section>
     <section className="feature-card deck-library-card">
       <header className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Your deck workshop</h2><p>Create a list without code, fork a League deck, then teach an agent to pilot it. Alike lists are filed together as variants of one common deck.</p></div><div className="deck-library-actions">{account?.valid && <DeckSyncAll onSynced={async () => { await refresh(); await refreshServer(); }} />}<AsyncActionButton className="primary-action" loading={busy === 'new'} loadingLabel="Creating…" onClick={() => void createNew()}>＋ New deck</AsyncActionButton></div></header>
-      {library.length ? <DeckFolderBrowser decks={library} busyId={busy} onOpen={(deck) => void openDeck(deck)} onCreate={(format) => void createNew(format)} onChangeFormat={changeFormat} linkedIds={linkedIds} onDelete={removeWorkspaces} /> : <div className="zone-empty"><span>◇</span><h3>Start with an idea</h3><p>Create a blank deck or import one from Deep Deck League.</p><button className="primary-action" type="button" onClick={() => void createNew()}>Create my first deck</button></div>}
+      {library.length ? <DeckFolderBrowser decks={library} busyId={busy} onOpen={(deck) => void openDeck(deck)} onCreate={(format) => void createNew(format)} onChangeFormat={changeFormat} linkedIds={linkedIds} siteSyncAvailable={Boolean(account?.valid)} onDelete={removeWorkspaces} /> : <div className="zone-empty"><span>◇</span><h3>Start with an idea</h3><p>Create a blank deck or import one from Deep Deck League.</p><button className="primary-action" type="button" onClick={() => void createNew()}>Create my first deck</button></div>}
     </section>
     <details className="feature-card owned-site-decks deck-workshop-strip"><summary><span className="section-kicker">Your League account</span><strong>My site decks</strong><small>{account?.valid ? `${serverDecks.length} on the site` : 'Not connected'}</small></summary><section>
       <header className="feature-heading"><div><span className="section-kicker">Your League account</span><h2>My site decks</h2><p>Continue a deck you started on the site, with its tags and sideboard.</p></div>{account?.valid ? <button type="button" disabled={serverLoading} onClick={() => void refreshServer()}>{serverLoading ? 'Refreshing…' : 'Refresh'}</button> : <button className="secondary-action" type="button" onClick={openSettings}>Connect my account</button>}</header>

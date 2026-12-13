@@ -3,7 +3,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import AsyncActionButton from './AsyncActionButton';
 import { DeckPlaybookBadge, DeckPlaybookPanel } from './DeckPlaybookStatus';
 import { DeckArtwork, ManaColors } from './DeckVisuals';
-import { correctDeckFolders, type DeckDeleteResult, type DeckFolderCard, type DeckFolderCorrection, type DeckFolderGroup, type DeckSummary } from './api';
+import { correctDeckFolders, type DeckDeleteResult, type SiteDraftDeletion, type DeckFolderCard, type DeckFolderCorrection, type DeckFolderGroup, type DeckSummary } from './api';
 import { FORMAT_LABELS, folderIndex, publishDeckFolders, useDeckFolders, type DeckFormat } from './deck-search';
 import './deck-folders.css';
 
@@ -36,14 +36,16 @@ const diffLabel = (added: number, removed: number) => [added ? `+${added}` : '',
 
 /** The Decks page library: Format › Common deck › Variant, inspired by Moxfield folders.
  * Grouping comes from the server; the player can rename, move and split. */
-export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onCreate, onChangeFormat, linkedIds }: {
+export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onCreate, onChangeFormat, linkedIds, siteSyncAvailable = false }: {
   decks: DeckSummary[]; busyId: string;
   onOpen: (deck: DeckSummary) => void; onCreate: (format: DeckFormat) => void;
   /** Delete local decks once the player confirmed; the server reports the decks it refused. */
-  onDelete: (deckIds: string[]) => Promise<DeckDeleteResult>;
+  onDelete: (deckIds: string[], options?: { deleteSiteDrafts?: boolean }) => Promise<DeckDeleteResult>;
   onChangeFormat?: (deckIds: string[], format: DeckFormat) => Promise<void>;
   /** Local decks linked to a League site deck. */
   linkedIds?: Set<string>;
+  /** Deck sync can reach the League (API key or website session): offers deleting site drafts too. */
+  siteSyncAvailable?: boolean;
 }) {
   const revision = useMemo(() => decks.map((deck) => `${deck.id}:${deck.version}`).sort().join('|'), [decks]);
   const folders = useDeckFolders(revision);
@@ -135,7 +137,7 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
     </nav>
     <section className="deck-folder-detail" aria-live="polite">
       {error && <p className="inline-error" role="alert">{error}</p>}
-      {confirming && <DeleteDecksDialog decks={confirming} linkedIds={linkedIds} onCancel={() => setConfirming(null)} onDelete={onDelete} onDone={(deleted) => { setPicked((current) => new Set([...current].filter((id) => !deleted.includes(id)))); }} />}
+      {confirming && <DeleteDecksDialog decks={confirming} linkedIds={linkedIds} siteSyncAvailable={siteSyncAvailable} onCancel={() => setConfirming(null)} onDelete={onDelete} onDone={(deleted) => { setPicked((current) => new Set([...current].filter((id) => !deleted.includes(id)))); }} />}
       {current?.kind === 'group' && selectedGroup && <GroupDetail key={selectedGroup.id} group={selectedGroup} saving={saving || busyId === 'format'} onChangeFormat={onChangeFormat && selectedGroup.deckIds.every(isLocal) ? onChangeFormat : undefined} onRename={(name) => void correct({ action: 'rename', groupId: selectedGroup.id, name })} onSelect={(id) => setSelection({ kind: 'deck', id })} />}
       {selectedDeck && <DeckDetail key={selectedDeck.id} deck={selectedDeck} group={selectedGroup && selectedGroup.deckIds.length > 1 ? selectedGroup : undefined} manual={Boolean(selectedGroup?.manual)}
         cards={selectedGroup?.variants.find((item) => item.deckId === selectedDeck.id)?.cards ?? []}
@@ -196,21 +198,26 @@ function DeckDetail({ deck, group, manual, cards, moveTargets, busy, saving, onO
   </article>;
 }
 
+const siteOutcome: Record<SiteDraftDeletion['status'], string> = {
+  deleted: 'site draft deleted', kept: 'site draft kept', failed: 'site draft not deleted', notLinked: 'not linked to a site draft',
+};
+
 /** Confirms the deletion of one or several local decks and reports what the server refused (a deck an
- * agent masters or an unfinished competition uses). The League API has no deck deletion, so a linked
- * deck's site copy is always kept. */
-function DeleteDecksDialog({ decks, linkedIds, onCancel, onDelete, onDone }: {
-  decks: DeckSummary[]; linkedIds?: Set<string>; onCancel: () => void;
-  onDelete: (deckIds: string[]) => Promise<DeckDeleteResult>; onDone: (deletedIds: string[]) => void;
+ * agent masters or an unfinished competition uses). Deleting the linked League site drafts too is an
+ * explicit, unchecked-by-default choice; each deck then reports what happened to its site draft. */
+function DeleteDecksDialog({ decks, linkedIds, siteSyncAvailable, onCancel, onDelete, onDone }: {
+  decks: DeckSummary[]; linkedIds?: Set<string>; siteSyncAvailable?: boolean; onCancel: () => void;
+  onDelete: (deckIds: string[], options?: { deleteSiteDrafts?: boolean }) => Promise<DeckDeleteResult>; onDone: (deletedIds: string[]) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [deleteSiteDrafts, setDeleteSiteDrafts] = useState(false);
   const [result, setResult] = useState<DeckDeleteResult | null>(null);
   const [error, setError] = useState('');
   const names = new Map(decks.map((deck) => [deck.id, deck.name]));
   const linked = decks.filter((deck) => linkedIds?.has(deck.id));
   async function confirm() {
     setBusy(true); setError('');
-    try { const value = await onDelete(decks.map((deck) => deck.id)); setResult(value); onDone(value.deleted.map((item) => item.id)); }
+    try { const value = await onDelete(decks.map((deck) => deck.id), { deleteSiteDrafts: deleteSiteDrafts && linked.length > 0 && Boolean(siteSyncAvailable) }); setResult(value); onDone(value.deleted.map((item) => item.id)); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The decks could not be deleted.'); }
     finally { setBusy(false); }
   }
@@ -218,7 +225,10 @@ function DeleteDecksDialog({ decks, linkedIds, onCancel, onDelete, onDone }: {
     {!result ? <>
       <strong>Delete {decks.length === 1 ? 'this local deck' : `${decks.length} local decks`}?</strong>
       <ul>{decks.map((deck) => <li key={deck.id}>{deck.name}{linkedIds?.has(deck.id) ? <small> · linked to a League site deck</small> : null}</li>)}</ul>
-      {linked.length > 0 && <p className="muted">The copy on the League site is kept: the League does not offer deck deletion. Delete it on the site if you want it gone.</p>}
+      {linked.length > 0 && (siteSyncAvailable ? <>
+        <label className="deck-delete-site"><input type="checkbox" checked={deleteSiteDrafts} onChange={(event) => setDeleteSiteDrafts(event.target.checked)} /> Also delete the draft on the League site</label>
+        <p className="muted">{deleteSiteDrafts ? 'After each local deck is deleted, its site draft is deleted too. A published deck stays published on the League: its site draft is kept, because League matches play from it.' : 'The League site draft is kept unless you tick this box.'}</p>
+      </> : <p className="muted">The copy on the League site is kept. Connect your League account to delete site drafts from here.</p>)}
       <p className="muted">A deck an agent masters, or one an unfinished competition uses, is kept and listed below.</p>
       <div className="deck-folder-actions">
         <AsyncActionButton type="button" className="primary-action" loading={busy} loadingLabel="Deleting…" onClick={() => void confirm()}>Delete</AsyncActionButton>
@@ -226,6 +236,7 @@ function DeleteDecksDialog({ decks, linkedIds, onCancel, onDelete, onDone }: {
       </div>
     </> : <>
       <strong>{result.deleted.length} deck{result.deleted.length === 1 ? '' : 's'} deleted</strong>
+      {result.deleted.some((item) => item.site) && <ul className="deck-delete-site-report">{result.deleted.filter((item) => item.site).map((item) => <li key={item.id}>{names.get(item.id) ?? item.name}: {siteOutcome[item.site!.status]}{item.site!.reason && item.site!.status !== 'notLinked' ? ` (${item.site!.reason})` : ''}</li>)}</ul>}
       {result.refused.length > 0 && <ul>{result.refused.map((item) => <li key={item.id}>{names.get(item.id) ?? item.id} kept: {item.reason}</li>)}</ul>}
       <button type="button" className="secondary-action" onClick={onCancel}>Close</button>
     </>}
