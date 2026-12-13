@@ -229,3 +229,26 @@ def test_routes_attach_a_filled_local_deck_and_deleting_it_drops_it(
     removed = client.delete(f"/api/v1/deck-workshop/decks/{created['id']}", headers=headers)
     assert removed.status_code == 200, removed.text
     assert find_agent(tmp_path, pilot["id"])[1]["deckVersionIds"] == ["league-v1"]
+
+
+def test_the_backlog_waits_while_games_play_but_imports_do_not(tmp_path: Path) -> None:
+    compiled: list[str] = []
+    answers = iter([True, True, False])  # The competition ends after two checks.
+    checks: list[bool] = []
+
+    def busy() -> bool:
+        checks.append(next(answers))
+        return checks[-1]
+
+    precompiler = PlaybookPrecompiler(
+        SimpleNamespace(root=tmp_path),
+        lambda: "http://127.0.0.1:8787",
+        compile_playbook=lambda manager, deck_id, url: compiled.append(deck_id),
+        pause=0.01,
+        busy=busy,
+    )
+    precompiler._urgent.append("imported")
+    precompiler._backlog.append("old")
+    precompiler._drain()
+    assert compiled == ["imported", "old"]
+    assert checks == [True, True, False]  # Only the backlog deck asked, and waited.
