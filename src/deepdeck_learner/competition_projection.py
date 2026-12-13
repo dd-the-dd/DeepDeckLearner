@@ -66,9 +66,8 @@ def projected_bracket(c: dict[str, Any]) -> list[dict[str, Any]]:
                 else "open"
                 for p in players
             ]
+        # Every box of a later round is shown, empty until someone wins their way into it.
         players = [p if state != "open" else None for p, state in zip(players, states, strict=False)]
-        if not any(players):
-            continue
         projected.append(
             {
                 "id": m["id"],

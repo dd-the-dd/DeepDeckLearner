@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from deepdeck_learner.competition_projection import clinched_entrants, projected_bracket
@@ -88,3 +89,13 @@ def test_a_reseeded_round_names_only_winners_and_flags_a_table_that_can_still_mo
     # Seed 1 stays first whatever happens; seed 3 drops to second if seed 2 loses.
     assert slots[top] == "qualified"
     assert slots[third] == "projected"
+
+
+def test_a_reseeded_next_round_shows_every_box_even_before_anyone_wins() -> None:
+    c = event("round_robin_cut", 8, cut=8, reseed=True)
+    while not any(m["stage"] == "winners" for m in c["matches"]):
+        win(c, next(m for m in c["matches"] if m["status"] == "ready"))
+    rounds = Counter(m["round"] for m in projected_bracket(c))
+    # Four quarter-finals are playing: two semi-final boxes and the final, all still empty.
+    assert rounds == {2: 2, 3: 1}
+    assert all(p is None for m in projected_bracket(c) for p in m["players"])
