@@ -1,0 +1,151 @@
+"""Projected bracket: who should fill the playoff slots that are not decided yet.
+
+The rest of the event is simulated on a copy with the competition's own rules (`advance`),
+each open match going to the better-placed entrant (the playoff seed in playoffs, the
+current rank before). The simulation never touches the stored competition.
+
+Every projected slot says how sure it is:
+
+- `locked`: the entrant cannot leave this slot (its feeder match is decided);
+- `qualified`: the entrant is certain to play this round, but not yet against whom
+  (a winner waiting for a reseeded round, or a season leader who clinched the cut);
+- `projected`: an estimate from the current results, subject to change.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+from .competitions import PLAYOFF_STAGES, advance, playoff_seed, standings
+
+OPEN = {"ready", "playing", "dispatching", "error"}
+DECIDED = {"done", "bye"}
+# Formats whose later rounds depend on the results only through a bracket or a cut.
+PROJECTED_TYPES = {"single", "double", "round_robin_cut", "groups_cut", "random_season_cut"}
+CLINCH_TYPES = {"round_robin_cut", "random_season_cut"}
+MAX_STEPS = 256
+
+
+def projected_bracket(c: dict[str, Any]) -> list[dict[str, Any]]:
+    """The playoff matches whose entrants are not all known yet, with projected entrants."""
+    if c.get("status") == "completed" or c.get("type") not in PROJECTED_TYPES:
+        return []
+    real = {m["id"]: m for m in c["matches"]}
+    simulated = _simulate(c)
+    if simulated is None:
+        return []
+    clinched = clinched_entrants(c)
+    projected = []
+    for m in simulated["matches"]:
+        if m["stage"] not in PLAYOFF_STAGES or m["status"] == "skipped":
+            continue
+        known = real.get(m["id"])
+        if known is not None and known["status"] != "pending":
+            continue
+        players = list(m["players"])
+        if not any(players):
+            continue
+        if known is not None:
+            states = [_source_state(c, real, source) for source in known.get("sources", [])]
+        else:
+            states = [
+                "qualified" if p and (_won_previous_round(c, m, p) or p in clinched) else "projected"
+                for p in players
+            ]
+        projected.append(
+            {
+                "id": m["id"],
+                "stage": m["stage"],
+                "round": m["round"],
+                "sources": m.get("sources", []),
+                "resetAfter": m.get("resetAfter"),
+                "players": players,
+                "slotStates": states[: len(players)]
+                + ["projected"] * (len(players) - len(states)),
+                "status": "bye" if m["status"] == "bye" else "pending",
+                "projected": True,
+            }
+        )
+    return projected
+
+
+def _simulate(c: dict[str, Any]) -> dict[str, Any] | None:
+    sim = copy.deepcopy(c)
+    for _ in range(MAX_STEPS):
+        open_matches = [m for m in sim["matches"] if m["status"] in OPEN]
+        if not open_matches or sim.get("status") == "completed":
+            return sim
+        rank = {row["id"]: row["rank"] for row in standings(sim)}
+        for m in open_matches:
+            players = [p for p in m["players"] if p]
+            if not players:
+                m["status"] = "bye"
+                continue
+            playoff = m["stage"] in PLAYOFF_STAGES
+            winner = min(
+                players,
+                key=lambda p: (playoff_seed(sim, p) if playoff else rank.get(p, 10**6)),
+            )
+            m.update(
+                status="done",
+                winner=winner,
+                loser=next((p for p in players if p != winner), None)
+                if len(players) == 2
+                else None,
+                score=[1 if p == winner else 0 for p in m["players"]],
+            )
+        try:
+            advance(sim)
+        except Exception:
+            return None
+    return sim
+
+
+def _source_state(c: dict[str, Any], real: dict[str, dict[str, Any]], source: Any) -> str:
+    if not isinstance(source, dict):
+        return "locked"
+    feeder = real.get(str(source.get("match")))
+    return "locked" if feeder is not None and feeder["status"] in DECIDED else "projected"
+
+
+def _won_previous_round(c: dict[str, Any], match: dict[str, Any], player: str) -> bool:
+    """A reseeded round: the entrant already won its match of the round before."""
+    return any(
+        m["stage"] == match["stage"]
+        and m["round"] == match["round"] - 1
+        and m["status"] in DECIDED
+        and m.get("winner") == player
+        for m in c["matches"]
+    )
+
+
+def clinched_entrants(c: dict[str, Any]) -> set[str]:
+    """Season entrants sure to make the cut whatever the remaining matches give.
+
+    An entrant clinches when fewer than `cut` others can still reach its points; a tie
+    counts as a threat, since a tiebreaker could go either way.
+    """
+    if c.get("type") not in CLINCH_TYPES or c.get("playoffSeeds"):
+        return set()
+    stage = "season" if c["type"].startswith("random_season") else "round_robin"
+    cut = int(c["parameters"]["cut"])
+    rows = standings(c, stage)
+    remaining = {row["id"]: 0 for row in rows}
+    for m in c["matches"]:
+        if m["stage"] == stage and m["status"] not in DECIDED | {"skipped"}:
+            for p in m["players"]:
+                if p in remaining:
+                    remaining[p] += 1
+    if c["type"].startswith("random_season"):
+        played_rounds = max((m["round"] for m in c["matches"] if m["stage"] == stage), default=0)
+        future = max(0, int(c["parameters"].get("rounds", played_rounds)) - played_rounds)
+        for key in remaining:
+            remaining[key] += future
+    best = {row["id"]: row["points"] + 3 * remaining[row["id"]] for row in rows}
+    return {
+        row["id"]
+        for row in rows
+        if sum(1 for other in rows if other["id"] != row["id"] and best[other["id"]] >= row["points"])
+        < cut
+    }

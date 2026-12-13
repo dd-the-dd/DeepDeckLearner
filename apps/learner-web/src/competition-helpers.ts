@@ -63,12 +63,16 @@ export function bracketLayout(matches: CompetitionMatch[], {tableSize = 2, exten
     columns.push(next);
   }
   let cursor = 0;
+  // A first-appearance bye draws nothing, so it takes no row: its entrant's next match
+  // sits in its place instead of beside an empty gap.
+  const hidden = (node: BracketNode) => node.match?.status === 'bye' && !node.children.length;
   const place = (node: BracketNode) => {
-    if (!node.children.length) { node.start = cursor; cursor += 1; node.end = cursor; return; }
-    node.children.sort((a, b) => a.index - b.index).forEach(place);
-    node.start = Math.min(...node.children.map(c => c.start));
-    node.end = Math.max(...node.children.map(c => c.end));
+    const shown = node.children.filter(child => !hidden(child));
+    if (!shown.length) { node.start = cursor; cursor += 1; node.end = cursor; return; }
+    shown.sort((a, b) => a.index - b.index).forEach(place);
+    node.start = Math.min(...shown.map(c => c.start));
+    node.end = Math.max(...shown.map(c => c.end));
   };
-  columns.flat().filter(node => !node.parent).sort((a, b) => b.column - a.column || a.index - b.index).forEach(place);
+  columns.flat().filter(node => !node.parent && !hidden(node)).sort((a, b) => b.column - a.column || a.index - b.index).forEach(place);
   return {columns, rounds: columns.map((_, i) => rounds[i] ?? (rounds[rounds.length - 1] ?? 0) + i - rounds.length + 1), rows: cursor};
 }
