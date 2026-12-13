@@ -612,6 +612,35 @@ test('a bracket joins each pair of feeders to the match they feed, midway, with 
   expect(slot('m1').querySelector('svg')).toBeNull();
 });
 
+test('a bracket draws no box or line for a bye: the entrant appears in the next match', async () => {
+  const three = {...competition, type: 'single', entrants: [1, 2, 3].map(i => ({id: `p${i}`, name: `Pilot ${i}`, seed: i})), matches: [
+    bracketMatch('m1', 1, {sources: ['p1', null], players: ['p1', null], status: 'bye', winner: 'p1'}),
+    bracketMatch('m2', 1, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'done', winner: 'p2', loser: 'p3'}),
+    bracketMatch('m3', 2, {sources: [{match: 'm1', outcome: 'winner'}, {match: 'm2', outcome: 'winner'}], players: ['p1', 'p2'], status: 'ready'}),
+  ]} as unknown as LocalCompetition;
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(three);
+  const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  await screen.findByText('Winners bracket');
+  const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
+  expect(slot('m1')).toBeNull();
+  expect(screen.queryByText('Bye')).not.toBeInTheDocument();
+  expect(slot('m2')!.style.gridRow).toBe('3 / 4');
+  expect(slot('m3')!.style.gridRow).toBe('2 / 4');
+  expect(within(slot('m3')!).getByText('Pilot 1')).toBeInTheDocument();
+  expect([...slot('m3')!.querySelectorAll('svg.bracket-connector path')].map(p => p.getAttribute('data-from'))).toEqual(['m2']);
+  // A bye fed by an earlier match (reseeded or losers bracket) keeps a straight line through its slot.
+  const later = render(<BracketStage matches={[
+    bracketMatch('a1', 1, {players: ['p1', 'p4'], status: 'done', winner: 'p4'}), bracketMatch('a2', 1, {players: ['p2', 'p3'], status: 'done', winner: 'p2'}),
+    bracketMatch('a3', 2, {players: ['p4', null], status: 'bye', winner: 'p4'}), bracketMatch('a4', 2, {players: ['p2', null], status: 'bye', winner: 'p2'}),
+    bracketMatch('a5', 3, {players: ['p4', 'p2'], status: 'ready'}),
+  ]} title={round => `Round ${round}`} renderMatch={m => <article key={m.id}>{m.id}</article>} />);
+  const pass = later.container.querySelector('.bracket-slot[data-match="a3"]') as HTMLElement;
+  expect(pass.textContent).toBe('');
+  expect(pass.querySelector('path[data-through="a3"]')?.getAttribute('class')).toBe('is-advanced');
+  expect(pass.querySelector('path[data-from="a1"]')).not.toBeNull();
+  expect([...later.container.querySelectorAll('.bracket-slot[data-match="a5"] path')].map(p => p.getAttribute('data-from'))).toEqual(['a3', 'a4']);
+});
+
 test('reseeded and Commander playoffs show the rounds to come, fed by their tables', () => {
   const tables = [1, 2, 3, 4].map(i => bracketMatch(`m${i}`, 1, {players: [`a${i}`, `b${i}`, `c${i}`, `d${i}`], status: i === 1 ? 'done' : 'ready', winner: i === 1 ? 'a1' : null}));
   const {container} = render(<BracketStage matches={tables} tableSize={4} extend title={round => `Round ${round}`} renderMatch={m => <article key={m.id}>{m.id}</article>} />);
