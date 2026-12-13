@@ -636,3 +636,20 @@ test('standings show the agent and deck drawn at random', async () => {
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   expect(await screen.findByText('Random agent: Tempo pilot · random deck: Delver')).toBeInTheDocument();
 });
+
+test('A deck with legality issues shows an icon on its entrant row that expands and collapses the details', () => {
+  const adjusted = {id: 'deck-a', name: 'Delver', format: 'legacy', version: 1, legality: {status: 'adjusted', problems: [], changes: [{name: 'Brainstorm', section: 'main', reason: 'copy_limit', quantity: 1}]}} as DeckSummary;
+  render(<CompetitionBuilder agents={agents} decks={[adjusted, agents[1].decks[0] as DeckSummary]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  addTwo();
+  expect(screen.getByText('1 deck with warnings: open the icon on an entrant to see details.')).toBeInTheDocument();
+  expect(screen.queryByText(/Brainstorm left out/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: /for Sneak/})).not.toBeInTheDocument();
+  const toggle = screen.getByRole('button', {name: 'Show warnings for Delver'});
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(toggle).toHaveAccessibleName('Hide warnings for Delver');
+  expect(screen.getByText(/1× Brainstorm left out of the main/)).toBeInTheDocument();
+  fireEvent.click(toggle);
+  expect(screen.queryByText(/Brainstorm left out/)).not.toBeInTheDocument();
+});

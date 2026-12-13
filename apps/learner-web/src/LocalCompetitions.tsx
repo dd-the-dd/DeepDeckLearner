@@ -171,11 +171,16 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const whole = (value: number, low: number, high: number) => Number.isInteger(value) && value >= low && value <= high;
   const powerFour = (value: number): boolean => value >= 4 && Number.isInteger(Math.log(value) / Math.log(4));
   // Every deck an entrant could play, so a random pick cannot surprise anyone.
-  const checkedDecks = [...new Map(entrants.flatMap(p => {
+  const entrantDecks = (p: DraftEntrant) => {
     const pool = p.kind === 'human' ? decks : p.agent_id === 'random' ? available.flatMap(a => a.decks) : available.find(a => a.id === p.agent_id)?.decks ?? [];
     return pool.filter(d => d.id === p.deck_id || (p.kind !== 'human' && p.deck_id === 'random'))
       .map(d => decks.find(known => known.id === d.id) ?? d);
-  }).map(d => [d.id, d])).values()];
+  };
+  const checkedDecks = [...new Map(entrants.flatMap(entrantDecks).map(d => [d.id, d])).values()];
+  const flaggedDecks = checkedDecks.filter(d => d.legality && d.legality.status !== 'ok');
+  // Deck warnings sit on each entrant row, folded behind an icon; the keys of the open rows.
+  const [openIssues, setOpenIssues] = useState<Set<number>>(new Set());
+  const toggleIssues = (key: number) => setOpenIssues(current => { const next = new Set(current); if (!next.delete(key)) next.add(key); return next; });
   const validation = n < 2 ? 'Add at least two entrants.'
     : checkedDecks.some(d => d.legality?.status === 'illegal') ? 'A selected deck cannot be made legal. Fix it or choose another deck.'
     : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !(p.agent_id === 'random' ? available.length > 0 && p.deck_id === 'random' : available.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable))))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
@@ -273,10 +278,19 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
         <span className="entrant-seed">{index + 1}</span>{deck && <DeckArtwork deck={deck} className="entrant-art" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => update(p.key, {kind: next, playbook: false, agent_id: next === 'human' ? '' : available[0]?.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : entrantName(available[0])})} />
         <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Multiple entries may use the same AI with different decks.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : p.agent_id === 'random' ? 'Agent and deck drawn when the competition starts' : agent ? `${entrantName(agent, p.playbook)}${p.deck_id === 'random' ? ' · deck drawn at start' : ''}` : 'Unavailable agent'}</small></label>
         <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={eligible} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : agent?.decks.filter(d => !d.unavailable) ?? []} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : update(p.key, {deck_id: id})} onImported={refreshDecks ?? (() => {})} />
-        <button type="button" aria-label={`Remove entrant ${index + 1}`} onClick={() => setEntrants(current => current.filter(item => item.key !== p.key))}>Remove</button></li>;})}</ol>
+        {(() => {
+          const issues = entrantDecks(p).filter(d => d.legality && d.legality.status !== 'ok');
+          if (!issues.length) return null;
+          const illegal = issues.some(d => d.legality?.status === 'illegal');
+          const open = openIssues.has(p.key);
+          const subject = issues.length === 1 ? issues[0].name : `${issues.length} decks of entrant ${index + 1}`;
+          return <button type="button" className={`entrant-issue-toggle ${illegal ? 'illegal' : 'adjusted'}`} aria-expanded={open} aria-controls={`entrant-issues-${p.key}`} aria-label={`${open ? 'Hide' : 'Show'} ${illegal ? 'errors' : 'warnings'} for ${subject}`} title={illegal ? 'This deck cannot be made legal' : 'Matches will play an adjusted copy'} onClick={() => toggleIssues(p.key)}>{illegal ? '⛔' : '⚠'}</button>;
+        })()}
+        <button type="button" aria-label={`Remove entrant ${index + 1}`} onClick={() => setEntrants(current => current.filter(item => item.key !== p.key))}>Remove</button>
+        {openIssues.has(p.key) && <div className="entrant-issues" id={`entrant-issues-${p.key}`}>{entrantDecks(p).map(deck => <DeckLegalityNotice key={deck.id} legality={deck.legality} name={deck.name} />)}</div>}</li>;})}</ol>
     </section>
     <PlaySettings value={settings} onChange={next=>{if(next.matchLimit!==settings.matchLimit)chosenMatchLimit.current=next.matchLimit;setSettings(next);}} hasHuman={hasHuman} seats={format === 'legacy' ? 2 : 4} />
-    {checkedDecks.map(deck => <DeckLegalityNotice key={deck.id} legality={deck.legality} name={deck.name} />)}
+    {flaggedDecks.length > 0 && <p className="muted entrant-issue-count" role="status">{flaggedDecks.length} deck{flaggedDecks.length === 1 ? '' : 's'} with {flaggedDecks.some(d => d.legality?.status === 'illegal') ? 'errors or warnings' : 'warnings'}: open the icon on an entrant to see details.</p>}
     {validation && <p id="competition-start-validation" className="competition-validation" role="status">{validation}</p>}
     <section className="launch-bar"><div><strong>{expected}</strong>{plan && <CompetitionSize plan={plan} />}{planError && <small role="status">Size estimate unavailable: {planError}</small>}<small>{ready ? 'Engine ready' : 'Engine status will be checked before starting'}</small><small>Keep the app open. Errors pause the competition; completed results remain saved.</small></div><AsyncActionButton className="launch-button" loading={busy} loadingLabel="Creating competition…" aria-describedby={validation ? 'competition-start-validation' : undefined} onClick={() => void launch()}>Start competition</AsyncActionButton></section>
     {error && <p ref={errorNotice} tabIndex={-1} className="inline-error" role="alert">{error}</p>}
