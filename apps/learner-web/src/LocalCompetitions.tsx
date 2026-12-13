@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import AgentPicker from './AgentPicker';
 import AsyncActionButton from './AsyncActionButton';
-import { agentUnavailable, formatAgents, supportsPlaybookVariant } from './playbook-variant';
+import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, supportsPlaybookVariant } from './playbook-variant';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
@@ -28,6 +28,11 @@ type DraftEntrant = { key: number; agent_id: string; deck_id: string; name: stri
 
 const entrantName = (agent: ProgrammaticAgent | undefined, playbook = false) => agent ? `${agent.name}${playbook ? ' · Playbook' : ''}` : 'AI';
 const RANDOM_AGENT_NAME = 'Random agent';
+/** The "Default agent" of Add all decks, per game format, remembered for the browser session. */
+const DEFAULT_AGENT_KEY = 'deepdeck.competition.defaultAgent';
+function readDefaultAgents(): Record<string, string> {
+  try { const value: unknown = JSON.parse(sessionStorage.getItem(DEFAULT_AGENT_KEY) ?? '{}'); return value && typeof value === 'object' ? value as Record<string, string> : {}; } catch { return {}; }
+}
 
 
 const span = (range: Range) => range.min === range.max ? range.min.toLocaleString('en') : `${range.min.toLocaleString('en')}–${range.max.toLocaleString('en')}`;
@@ -86,6 +91,13 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   }, [error]);
   const [randomCount, setRandomCount] = useState(2);
   const [fieldNote, setFieldNote] = useState('');
+  const [defaultAgents, setDefaultAgents] = useState(readDefaultAgents);
+  const defaultChoice = parseAgentOption(defaultAgents[format] ?? '');
+  function chooseDefaultAgent(value: string) {
+    const next = {...defaultAgents, [format]: value};
+    setDefaultAgents(next);
+    try { sessionStorage.setItem(DEFAULT_AGENT_KEY, JSON.stringify(next)); } catch { /* storage unavailable: keep it for this page only */ }
+  }
   const options = agentOptions(available);
   const unavailableAgents = eligible.filter(agentUnavailable);
   const toEntrant = ({agent, playbook, deck}: EntrantOption, key: number): DraftEntrant => ({key, agent_id: agent.id, deck_id: deck?.id ?? 'random', name: `${entrantName(agent, playbook)}${deck ? ` · ${deck.name}` : ''}`, ...(playbook ? {playbook} : {})});
@@ -110,13 +122,21 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     const pool = new Map<string, DeckSummary>();
     for (const deck of decks) if (deck.format === format && !deck.unavailable) pool.set(deck.id, deck);
     for (const agent of available) for (const deck of agent.decks) if (!deck.unavailable && !pool.has(deck.id)) pool.set(deck.id, deck);
-    const chosen: EntrantOption[] = []; const orphans: string[] = [];
+    // The chosen default agent pilots every deck it masters; other decks keep the first agent that masters them.
+    const preferred = available.find(a => a.id === defaultChoice.agentId);
+    const preferredPlaybook = !!preferred && defaultChoice.playbook && supportsPlaybookVariant(preferred);
+    const masters = (agent: ProgrammaticAgent, deck: DeckSummary) => agent.decks.some(d => d.id === deck.id && !d.unavailable);
+    const chosen: EntrantOption[] = []; const orphans: string[] = []; const fallbacks: string[] = [];
     for (const deck of pool.values()) {
-      const agent = available.find(a => a.decks.some(d => d.id === deck.id && !d.unavailable));
-      if (agent) chosen.push({agent, playbook: false, deck}); else orphans.push(deck.name);
+      if (preferred && masters(preferred, deck)) { chosen.push({agent: preferred, playbook: preferredPlaybook, deck}); continue; }
+      const agent = available.find(a => masters(a, deck));
+      if (agent) { chosen.push({agent, playbook: false, deck}); if (preferred) fallbacks.push(deck.name); } else orphans.push(deck.name);
     }
     addMany(chosen);
-    setFieldNote(orphans.length ? `Not added, no agent masters: ${orphans.join(', ')}.` : '');
+    setFieldNote([
+      orphans.length ? `Not added, no agent masters: ${orphans.join(', ')}.` : '',
+      preferred && fallbacks.length ? `${entrantName(preferred, preferredPlaybook)} does not master ${fallbacks.join(', ')}: automatic agent used.` : '',
+    ].filter(Boolean).join(' '));
   }
   /** "Every deck": one entrant per mastered deck of this pilot, in place of the entrant. */
   function expandDecks(entrant: DraftEntrant) {
@@ -242,6 +262,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       <div className="entrant-bulk" role="group" aria-label="Add several entrants">
         <button type="button" disabled={!options.length} onClick={addAllAgents}>Add all agents</button>
         <button type="button" disabled={!options.length} onClick={addAllDecks}>Add all decks</button>
+        <AgentPicker label="Default agent" ariaLabel="Default agent" help="The agent that pilots every deck it masters when you use Add all decks, for example a Playbook variant to test it on the whole collection. Decks it does not master keep the first agent that masters them." placeholder="Automatic (first agent that masters the deck)" agents={eligible} agentId={defaultChoice.agentId} playbook={defaultChoice.playbook} onChange={({agentId, playbook}) => chooseDefaultAgent(agentOptionValue(agentId, playbook))} />
         <span className="entrant-random"><input aria-label="Number of random agents" type="number" min={1} max={Math.max(1, options.length)} value={randomCount} onChange={e => setRandomCount(Number(e.target.value))} /><button type="button" disabled={!options.length || !(randomCount >= 1)} onClick={addRandomAgents}>Add {Number.isFinite(randomCount) && randomCount >= 1 ? Math.floor(randomCount) : 'N'} random agent{randomCount === 1 ? '' : 's'}</button></span>
       </div>
       {fieldNote && <p className="muted entrant-bulk-note" role="status">{fieldNote}</p>}

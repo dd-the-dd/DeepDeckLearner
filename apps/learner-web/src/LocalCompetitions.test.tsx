@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import CompetitionHistory, { BracketStage, CompetitionBuilder, RoundRobinMatrix } from './LocalCompetitions';
 import { bracketLayout } from './competition-helpers';
@@ -485,7 +485,7 @@ test('entrants use the shared agent picker: a pilot and its Playbook variant can
   ] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   const add = screen.getByLabelText('Add an entrant');
-  expect(screen.getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
+  expect(within(add).getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
   expect(screen.getAllByRole('option', {name: 'Lost pilot · r1 · unavailable'})[0]).toBeDisabled();
   fireEvent.change(add, {target: {value: 'pilot-a'}});
   fireEvent.change(add, {target: {value: 'pilot-a::playbook'}});
@@ -567,6 +567,25 @@ test('Every deck expands an entrant into one per mastered deck; Add all decks pi
     {agent_id: 'pilot-a', deck_id: 'deck-c', name: 'Tempo pilot · Reanimator'},
     {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Sneak'},
   ]);
+});
+
+test('Add all decks gives each deck the default agent when it masters it, the automatic agent otherwise', async () => {
+  sessionStorage.clear();
+  const deckC = {id: 'deck-c', name: 'Reanimator', format: 'legacy', version: 1};
+  const field = [agents[0], {...agents[1], decks: [...agents[1].decks, deckC]}] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} decks={field.flatMap(a => a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.getByText('Combo pilot · Playbook does not master Delver: automatic agent used.')).toBeInTheDocument();
+  expect(JSON.parse(sessionStorage.getItem('deepdeck.competition.defaultAgent') ?? '{}')).toEqual({legacy: 'pilot-b::playbook'});
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
+    {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Playbook · Sneak', playbook: true},
+    {agent_id: 'pilot-b', deck_id: 'deck-c', name: 'Combo pilot · Playbook · Reanimator', playbook: true},
+  ]);
+  sessionStorage.clear();
 });
 
 const bracketMatch = (id: string, round: number, extra: Partial<api.CompetitionMatch> = {}): api.CompetitionMatch => ({id, stage: 'winners', round, players: [], status: 'pending', winner: null, loser: null, score: null, replayId: null, attempts: [], ...extra});
