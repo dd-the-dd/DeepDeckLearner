@@ -261,11 +261,15 @@ class PlaybookPrecompiler:
         compile_playbook: Callable[[Any, str, str], Any] = compile_deck_playbook,
         delay: float | None = None,
         pause: float | None = None,
+        busy: Callable[[], bool] | None = None,
     ) -> None:
         self.manager, self.root = manager, Path(manager.root).resolve()
         self.engine_url, self.compile_playbook = engine_url, compile_playbook
         self.delay = BACKFILL_DELAY_SECONDS if delay is None else delay
         self.pause = BACKFILL_PAUSE_SECONDS if pause is None else pause
+        # The backlog waits while games play: each match compiles the playbook it needs, and
+        # compiling beside a large competition would only compete with it for memory.
+        self.busy = busy or getattr(manager, "games_running", None) or (lambda: False)
         self._lock = threading.Lock()
         self._urgent: deque[str] = deque()
         self._backlog: deque[str] = deque()
@@ -297,8 +301,11 @@ class PlaybookPrecompiler:
     def _drain(self) -> None:
         while (item := self._next()) is not None:
             deck_id, backlog = item
-            if backlog and self.pause:
-                time.sleep(self.pause)
+            if backlog:
+                if self.pause:
+                    time.sleep(self.pause)
+                while self.busy():
+                    time.sleep(self.pause or 1)
             try:
                 self.compile_one(deck_id)
             finally:
