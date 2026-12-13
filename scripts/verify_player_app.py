@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import shutil
@@ -18,7 +19,10 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
+import psutil
 import websockets
+
+from deepdeck_learner.job_objects import kill_process_tree, popen_bound_to_this_process
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_URL = os.environ.get("DEEPDECK_QA_APP_URL", "http://127.0.0.1:8765").rstrip("/")
@@ -4724,6 +4728,67 @@ async def verify(browser_url: str) -> None:
         print(f"No browser exceptions. Desktop and mobile screenshots: {output}")
 
 
+PROFILE_PREFIX = "deepdeck-ui-"
+
+
+def _profile_of(process: psutil.Process, profile_root: Path) -> Path | None:
+    """The task-owned profile a browser process runs in, if it runs in one."""
+    try:
+        if not process.name().lower().startswith("msedge"):
+            return None
+        arguments = process.cmdline()
+    except psutil.Error:
+        return None
+    for argument in arguments:
+        if argument.startswith("--user-data-dir="):
+            profile = Path(argument.split("=", 1)[1].strip('"'))
+            if profile.parent == profile_root and profile.name.startswith(PROFILE_PREFIX):
+                return profile
+    return None
+
+
+def _outlived_its_launcher(process: psutil.Process) -> bool:
+    """A browser process whose parent is gone (a reused parent PID is younger than it).
+
+    The browser process outlived the script that launched it; a helper outlived its browser.
+    """
+    try:
+        parent = psutil.Process(process.ppid())
+        return parent.create_time() > process.create_time()
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.Error:
+        return False
+
+
+def sweep_orphaned_browsers(profile_root: Path) -> None:
+    """Kill headless browsers an interrupted earlier run left behind; drop dead profiles.
+
+    Browsers launched by this script die with it (a kill-on-close job on Windows), so this
+    only cleans up after runs from before that guard, or a SIGKILL elsewhere. Browsers of
+    another run still in progress keep their launcher and their profile.
+    """
+    in_use: set[Path] = set()
+    stopped = False
+    for process in psutil.process_iter():
+        profile = _profile_of(process, profile_root)
+        if profile is None:
+            continue
+        if _outlived_its_launcher(process):
+            print(f"Stopping an orphaned headless browser (pid {process.pid}).", flush=True)
+            for member in [*process.children(recursive=True), process]:
+                with contextlib.suppress(psutil.Error):
+                    member.kill()
+            stopped = True
+        else:
+            in_use.add(profile)
+    if stopped:
+        time.sleep(0.5)  # Helpers of a killed browser may hold profile files a moment.
+    for profile in profile_root.glob(f"{PROFILE_PREFIX}*"):
+        if profile.is_dir() and profile not in in_use:
+            shutil.rmtree(profile, ignore_errors=True)
+
+
 def main() -> None:
     edge = (
         Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)"))
@@ -4736,11 +4801,13 @@ def main() -> None:
         raise SystemExit("Microsoft Edge is not installed.")
     profile_root = (ROOT / ".deepdeck" / "ui-preview" / "browser-profiles").resolve()
     profile_root.mkdir(parents=True, exist_ok=True)
-    profile = Path(tempfile.mkdtemp(prefix="deepdeck-ui-", dir=profile_root)).resolve()
+    sweep_orphaned_browsers(profile_root)
+    profile = Path(tempfile.mkdtemp(prefix=PROFILE_PREFIX, dir=profile_root)).resolve()
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         debug_port = listener.getsockname()[1]
-    process = subprocess.Popen(
+    # Bound to this script: the browser tree dies with it, even when it is killed.
+    process = popen_bound_to_this_process(
         [
             str(edge),
             "--headless",
@@ -4773,9 +4840,12 @@ def main() -> None:
         asyncio.run(verify(page["webSocketDebuggerUrl"]))
     finally:
         process.terminate()
-        process.wait(timeout=10)
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            kill_process_tree(process)
         # This is the fresh task-owned browser profile, never the user's profile.
-        if profile.parent == profile_root and profile.name.startswith("deepdeck-ui-"):
+        if profile.parent == profile_root and profile.name.startswith(PROFILE_PREFIX):
             shutil.rmtree(profile, ignore_errors=True)
 
 
