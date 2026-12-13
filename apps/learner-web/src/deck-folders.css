@@ -35,3 +35,26 @@ button.deck-folder-row, .deck-folder-name { display: flex; align-items: center; 
 .deck-folder-format-toggle { cursor: pointer; }
 .deck-folder-format-toggle .chevron { display: inline-block; width: 1em; color: var(--dd-muted); }
 .deck-folder-format-change { border-top: 1px solid var(--dd-line); padding-top: 10px; }
+/* Select mode and deletion. */
+.deck-folder-select-bar { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.deck-folder-list li:has(> .deck-folder-pick) { display: flex; align-items: center; gap: 4px; }
+.deck-folder-list li > .deck-folder-pick + button { flex: 1; min-width: 0; }
+.deck-delete-dialog, .deck-sync-all-plan, .deck-sync-all-report { border: 1px solid var(--dd-burgundy); border-radius: 8px; background: var(--dd-card); padding: 12px 14px; display: grid; gap: 8px; margin-bottom: 12px; }
+.deck-delete-dialog ul, .deck-sync-all-plan ul { margin: 0; padding-left: 18px; }
+/* Playbook marker in the tree. */
+.deck-playbook-badge { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; border: 1px dashed var(--dd-line); border-radius: 4px; padding: 0 4px; color: var(--dd-muted); white-space: nowrap; }
+.deck-playbook-badge.compiled { border-style: solid; border-color: var(--dd-burgundy); color: var(--dd-ink); }
+/* Sync all. */
+.deck-library-actions { display: flex; gap: 8px; align-items: start; flex-wrap: wrap; justify-content: end; }
+.deck-sync-all { display: grid; gap: 8px; }
+.deck-sync-all-plan h4 { margin: 4px 0; font-size: 13px; }
+.deck-sync-all-plan li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.deck-sync-all-actions { display: flex; gap: 8px; }
+.deck-sync-all-report small { display: block; }
+/* The select bar sits inside the tree <nav>: keep its buttons readable on the light panel. */
+.deck-folders-tree .deck-folder-select-bar button { color: var(--dd-burgundy); padding: 6px 10px; }
+/* The workshop's delete link is absolutely placed in its card; here it flows with the other actions. */
+.deck-folders .delete-workspace { position: static; font-size: 12px; text-decoration: underline; padding: 4px 0; }
+.deck-folders .delete-workspace:disabled { opacity: .5; cursor: default; }
+/* App-wide inputs are full width with padding: keep the selection checkbox a checkbox. */
+.deck-folders-tree input.deck-folder-pick { flex: 0 0 auto; width: 16px; height: 16px; min-width: 0; margin: 0 4px 0 6px; padding: 0; accent-color: var(--dd-burgundy); }
