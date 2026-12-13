@@ -500,3 +500,108 @@ def test_official_tiebreakers_floor_percentages_and_rank_opponents_first() -> No
                 assert above[first] >= below[first]
     with pytest.raises(ValueError):
         event("round_robin", 4, official_tiebreakers="yes")
+
+
+def _agents_with_decks(root: Path) -> None:
+    """Two Legacy pilots, each mastering two downloaded decks, as Agent Studio stores them."""
+    decks = root / ".deepdeck" / "decks"
+    decks.mkdir(parents=True, exist_ok=True)
+    for index, (agent_id, deck_ids) in enumerate(
+        [
+            ("programmatic-aaaaaaaaaaaa", ["deck-a1", "deck-a2"]),
+            ("programmatic-bbbbbbbbbbbb", ["deck-b1", "deck-b2"]),
+        ]
+    ):
+        for deck_id in deck_ids:
+            (decks / f"{deck_id}.json").write_text(
+                json.dumps({"id": deck_id, "name": f"Deck {deck_id}", "format": "legacy"}),
+                encoding="utf-8",
+            )
+        directory = root / ".deepdeck" / "agents" / agent_id
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "agent.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": "deepdeck-programmatic-agent/v1",
+                    "id": agent_id,
+                    "name": f"Pilot {index}",
+                    "format": "legacy",
+                    "deckVersionIds": deck_ids,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+
+def test_random_agents_and_decks_are_drawn_once_at_start_from_the_seed(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(competitions.deck_legality, "check", lambda root, deck: {"status": "legal"})
+    _agents_with_decks(tmp_path)
+    payload = {
+        "type": "round_robin",
+        "seed": 42,
+        "legs": 3,
+        "parallel_matches": 1,
+        "entrants": [
+            {"agent_id": "random", "deck_id": "random", "name": "Random agent"},
+            {"agent_id": "random", "name": "Random agent"},
+            {"agent_id": "programmatic-aaaaaaaaaaaa", "deck_id": "random", "name": "Mine"},
+        ],
+    }
+    store, manager = service(tmp_path)
+    monkeypatch.setattr(store, "_start", lambda: None)
+    c = store.create(payload)
+    drawn = {p["id"]: p for p in c["entrants"]}
+    for p in drawn.values():
+        assert p["agent_id"] != "random" and p["deck_id"] != "random"
+        assert p["randomDeck"] is True and p["deckName"] == f"Deck {p['deck_id']}"
+    assert drawn["p1"]["randomAgent"] and drawn["p2"]["randomAgent"]
+    assert "randomAgent" not in drawn["p3"]
+    assert drawn["p3"]["agent_id"] == "programmatic-aaaaaaaaaaaa"
+    assert drawn["p3"]["deck_id"] in {"deck-a1", "deck-a2"}
+    # The default name becomes the drawn pilot (or its Playbook variant).
+    assert drawn["p1"]["name"].startswith("Pilot ")
+    assert drawn["p1"].get("playbook", False) == drawn["p1"]["name"].endswith("· Playbook")
+    # Same seed, same draws; the draws are kept for every match of the event.
+    _agents_with_decks(tmp_path / "again")
+    again, _ = service(tmp_path / "again")
+    monkeypatch.setattr(again, "_start", lambda: None)
+    assert [
+        (p["id"], p["agent_id"], p["deck_id"], p.get("playbook"))
+        for p in again.create(payload)["entrants"]
+    ] == [(p["id"], p["agent_id"], p["deck_id"], p.get("playbook")) for p in c["entrants"]]
+    c["status"] = "running"
+    for _ in range(9):
+        store.tick(c)
+        manager.jobs[str(len(manager.requests))].update(
+            status="completed", details={"completed": 1, "winner": "batch-seat-1"}
+        )
+    store.tick(c)
+    assert len(manager.requests) == 9
+    seen: dict[tuple[str, str], set[str]] = {}
+    for index, request in enumerate(manager.requests, 1):
+        match = next(m for m in c["matches"] if m.get("jobId") == str(index))
+        for seat, player in zip(request["seats"], match["players"], strict=True):
+            seen.setdefault((player, seat["agent_id"]), set()).add(seat["deck_id"])
+    for (player, agent_id), deck_ids in seen.items():
+        assert agent_id == drawn[player]["agent_id"]
+        assert deck_ids == {drawn[player]["deck_id"]}
+
+
+def test_random_agent_is_accepted_but_not_with_a_chosen_deck() -> None:
+    c = create_competition(
+        {
+            "type": "single",
+            "entrants": [{"agent_id": "random"}, {"agent_id": "random", "playbook": True}],
+        }
+    )
+    assert [p["agent_id"] for p in c["entrants"]] == ["random", "random"]
+    assert not any(p.get("playbook") for p in c["entrants"])
+    with pytest.raises(ValueError, match="random deck"):
+        create_competition(
+            {
+                "type": "single",
+                "entrants": [{"agent_id": "random", "deck_id": "x"}, {"agent_id": "a"}],
+            }
+        )

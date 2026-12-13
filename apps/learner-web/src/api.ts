@@ -925,13 +925,17 @@ export async function loadJobs(view: 'all' | 'player' = 'all'): Promise<Job[]> {
 }
 
 export type LocalCompetitionKind = 'single' | 'double' | 'round_robin' | 'round_robin_cut' | 'swiss' | 'loss_limit' | 'groups_cut' | 'random_season' | 'random_season_cut';
-export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; kind?: 'human' | 'agent'; playbook?: boolean };
+export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; kind?: 'human' | 'agent'; playbook?: boolean;
+  /** Drawn once from the tournament seed when the competition started. */
+  randomAgent?: boolean; randomDeck?: boolean; deckName?: string };
 export type CompetitionMatch = {
   id: string; stage: string; round: number; players: Array<string | null>;
   status: 'pending' | 'ready' | 'dispatching' | 'playing' | 'done' | 'bye' | 'skipped' | 'error';
   winner: string | null; loser: string | null; score: number[] | null; replayId: string | null;
   jobId?: string; rematch?: boolean; attempts: Array<{ replayId?: string; error?: string }>;
   deckNames?: string[];
+  /** Bracket feeders: a player id, null (empty slot) or the outcome of an earlier match. */
+  sources?: Array<string | null | {match: string; outcome: 'winner' | 'loser'}>; resetAfter?: string;
   group?: string; seriesWins?: number[]; seriesGames?: Array<{winner: string; score: number[] | null; replayId?: string | null}>;
 };
 export type CompetitionStanding = { id: string; name: string; seed: number; rank: number; played: number; wins: number; losses: number; draws: number; byes: number; points: number; gameWins: number; gameLosses: number; omw: number; gwp: number; ogw: number };

@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import AgentPicker from './AgentPicker';
 import AsyncActionButton from './AsyncActionButton';
 import { agentUnavailable, formatAgents, supportsPlaybookVariant } from './playbook-variant';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
+import { agentOptions, bracketLayout, drawDistinct, seededRandom, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
 import { ApiError, controlLocalCompetition, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
-  type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
+  type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
   {id: 'single', name: 'Single elimination', description: 'One loss eliminates an entrant. Winners advance through a seeded bracket.'},
@@ -26,6 +27,8 @@ const stageLabel: Record<string, string> = { winners: 'Winners bracket', losers:
 type DraftEntrant = { key: number; agent_id: string; deck_id: string; name: string; kind?: 'human' | 'agent'; playbook?: boolean };
 
 const entrantName = (agent: ProgrammaticAgent | undefined, playbook = false) => agent ? `${agent.name}${playbook ? ' · Playbook' : ''}` : 'AI';
+const RANDOM_AGENT_NAME = 'Random agent';
+
 
 const span = (range: Range) => range.min === range.max ? range.min.toLocaleString('en') : `${range.min.toLocaleString('en')}–${range.max.toLocaleString('en')}`;
 function formatDuration(seconds: number): string {
@@ -81,8 +84,49 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       errorNotice.current?.scrollIntoView?.({block: 'nearest'});
     }
   }, [error]);
-  function add(agent: ProgrammaticAgent, playbook = false) {
-    setEntrants(current => [...current, { key: Math.max(0, ...current.map(p => p.key)) + 1, agent_id: agent.id, deck_id: 'random', name: entrantName(agent, playbook), ...(playbook ? {playbook} : {}) }]);
+  const [randomCount, setRandomCount] = useState(2);
+  const [fieldNote, setFieldNote] = useState('');
+  const options = agentOptions(available);
+  const unavailableAgents = eligible.filter(agentUnavailable);
+  const toEntrant = ({agent, playbook, deck}: EntrantOption, key: number): DraftEntrant => ({key, agent_id: agent.id, deck_id: deck?.id ?? 'random', name: `${entrantName(agent, playbook)}${deck ? ` · ${deck.name}` : ''}`, ...(playbook ? {playbook} : {})});
+  function addMany(chosen: EntrantOption[]) {
+    setEntrants(current => {const base = Math.max(0, ...current.map(p => p.key)); return [...current, ...chosen.map((option, i) => toEntrant(option, base + i + 1))];});
+  }
+  function add(agent: ProgrammaticAgent, playbook = false) { setFieldNote(''); addMany([{agent, playbook}]); }
+  function addAllAgents() {
+    addMany(options);
+    setFieldNote(unavailableAgents.length ? `Not added, no available deck: ${unavailableAgents.map(a => a.name).join(', ')}.` : '');
+  }
+  function addRandomAgents() {
+    const remaining = options.filter(o => !entrants.some(p => p.kind !== 'human' && p.agent_id === o.agent.id && !!p.playbook === o.playbook));
+    const count = Math.max(0, Math.floor(randomCount) || 0);
+    const seed = settings.seed.trim() && Number.isInteger(Number(settings.seed)) ? Number(settings.seed) + entrants.length : Math.floor(Math.random() * 2 ** 31);
+    const chosen = drawDistinct(remaining, count, seededRandom(seed));
+    addMany(chosen);
+    setFieldNote(chosen.length < count ? `Only ${chosen.length} agent${chosen.length === 1 ? ' was' : 's were'} not entered yet.` : '');
+  }
+  function addAllDecks() {
+    // Every available deck of the format, each with the pilot whose mastered decks include it.
+    const pool = new Map<string, DeckSummary>();
+    for (const deck of decks) if (deck.format === format && !deck.unavailable) pool.set(deck.id, deck);
+    for (const agent of available) for (const deck of agent.decks) if (!deck.unavailable && !pool.has(deck.id)) pool.set(deck.id, deck);
+    const chosen: EntrantOption[] = []; const orphans: string[] = [];
+    for (const deck of pool.values()) {
+      const agent = available.find(a => a.decks.some(d => d.id === deck.id && !d.unavailable));
+      if (agent) chosen.push({agent, playbook: false, deck}); else orphans.push(deck.name);
+    }
+    addMany(chosen);
+    setFieldNote(orphans.length ? `Not added, no agent masters: ${orphans.join(', ')}.` : '');
+  }
+  /** "Every deck": one entrant per mastered deck of this pilot, in place of the entrant. */
+  function expandDecks(entrant: DraftEntrant) {
+    const agent = available.find(a => a.id === entrant.agent_id);
+    if (!agent) return;
+    const agentDecks = agent.decks.filter(d => !d.unavailable);
+    setEntrants(current => {
+      const base = Math.max(0, ...current.map(p => p.key));
+      return current.flatMap(p => p.key !== entrant.key ? [p] : agentDecks.map((deck, i) => toEntrant({agent, playbook: !!entrant.playbook, deck}, base + i + 1)));
+    });
   }
   function update(key: number, patch: Partial<DraftEntrant>) { setEntrants(current => current.map(p => p.key === key ? {...p, ...patch} : p)); }
   const n = entrants.length;
@@ -108,13 +152,13 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const powerFour = (value: number): boolean => value >= 4 && Number.isInteger(Math.log(value) / Math.log(4));
   // Every deck an entrant could play, so a random pick cannot surprise anyone.
   const checkedDecks = [...new Map(entrants.flatMap(p => {
-    const pool = p.kind === 'human' ? decks : available.find(a => a.id === p.agent_id)?.decks ?? [];
+    const pool = p.kind === 'human' ? decks : p.agent_id === 'random' ? available.flatMap(a => a.decks) : available.find(a => a.id === p.agent_id)?.decks ?? [];
     return pool.filter(d => d.id === p.deck_id || (p.kind !== 'human' && p.deck_id === 'random'))
       .map(d => decks.find(known => known.id === d.id) ?? d);
   }).map(d => [d.id, d])).values()];
   const validation = n < 2 ? 'Add at least two entrants.'
     : checkedDecks.some(d => d.legality?.status === 'illegal') ? 'A selected deck cannot be made legal. Fix it or choose another deck.'
-    : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !available.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable)))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
+    : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !(p.agent_id === 'random' ? available.length > 0 && p.deck_id === 'random' : available.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable))))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
     : entrants.some(p => p.kind !== 'human' && p.playbook && !available.some(a => a.id === p.agent_id && supportsPlaybookVariant(a))) ? 'A Playbook entrant needs a Legacy pilot that supports the Playbook variant.'
     : rr && !whole(legs, 1, 10) ? 'Choose a whole number of round-robin legs from 1 to 10.'
     : cutField && !whole(playoffCut, 2, n) ? `Choose between 2 and ${n} playoff qualifiers.`
@@ -194,14 +238,20 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       {commanderSeason && n >= 4 && whole(swissRounds, 1, 100) && (allowSeasonByes || n * swissRounds % 4 === 0) && <p className="competition-explainer" aria-label="Commander season plan">{n} entrants · {swissRounds} {allowSeasonByes ? 'match-or-bye opportunities' : 'real matches'} per player · {Math.floor(n * swissRounds / 4)} four-player matches · {allowSeasonByes ? n * swissRounds % 4 : 0} awarded byes. Each bye awards 3 standings points, not a played win.</p>}
       <p className="muted">{format === 'legacy' ? 'Odd fields receive byes. Elimination brackets accept non-power-of-two fields.' : 'Every Commander table has four players. Seasons accept any field of at least four entrants. Equal real-match counts require entrants × matches per player divisible by four; optional byes allow other quotas. Elimination fields and playoff cuts still need 4, 16, 64… entrants.'} Initial seed is the final tie-breaker; shuffled seeding makes that order reproducible from the experiment seed.</p>
     </section>
-    <section className="setup-card"><header className="feature-heading"><div><span className="section-kicker">Entrants · {n}</span><h2>Build your field</h2><p>Each entrant is a player or AI with its deck choice. Human matches use shared-screen handovers on this computer; AI entries can reuse an agent with different decks or strategies.</p></div><button type="button" disabled={!available.length} onClick={() => setEntrants(current => [...current, ...available.map((a, i) => ({key: Math.max(0, ...current.map(p => p.key)) + i + 1, agent_id: a.id, deck_id: 'random', name: a.name}))])}>Add all agents</button></header>
-      <div className="entrant-add"><AgentPicker label="Add an entrant" ariaLabel="Add an entrant" help="Add any number of local players or AIs allowed by this competition format. Humans pass the screen before revealing their hands; this does not invite online players. An AI uses only its mastered decks; its Playbook variant is steered by the deck's shared playbook and may enter next to the plain pilot. Players can import local or League decks." placeholder="Choose a player or AI…" agents={eligible} agentId="" onChange={({agentId, playbook}) => {if (agentId === 'human') setEntrants(current => {const key=Math.max(0, ...current.map(p=>p.key))+1; return [...current, {key, kind: 'human', agent_id: '', deck_id: '', name: current.some(p=>p.kind==='human') ? `Player ${key}` : 'You'}];}); else {const agent = available.find(a => a.id === agentId); if (agent) add(agent, playbook);}}}><option value="human">Local player</option></AgentPicker></div>
+    <section className="setup-card"><header className="feature-heading"><div><span className="section-kicker">Entrants · {n}</span><h2>Build your field</h2><p>Each entrant is a player or AI with its deck choice. Human matches use shared-screen handovers on this computer; AI entries can reuse an agent with different decks or strategies. Random agents and decks are drawn once, from the tournament seed, when the competition starts.</p></div></header>
+      <div className="entrant-bulk" role="group" aria-label="Add several entrants">
+        <button type="button" disabled={!options.length} onClick={addAllAgents}>Add all agents</button>
+        <button type="button" disabled={!options.length} onClick={addAllDecks}>Add all decks</button>
+        <span className="entrant-random"><input aria-label="Number of random agents" type="number" min={1} max={Math.max(1, options.length)} value={randomCount} onChange={e => setRandomCount(Number(e.target.value))} /><button type="button" disabled={!options.length || !(randomCount >= 1)} onClick={addRandomAgents}>Add {Number.isFinite(randomCount) && randomCount >= 1 ? Math.floor(randomCount) : 'N'} random agent{randomCount === 1 ? '' : 's'}</button></span>
+      </div>
+      {fieldNote && <p className="muted entrant-bulk-note" role="status">{fieldNote}</p>}
+      <div className="entrant-add"><AgentPicker label="Add an entrant" ariaLabel="Add an entrant" help="Add any number of local players or AIs allowed by this competition format. Humans pass the screen before revealing their hands; this does not invite online players. An AI uses only its mastered decks; its Playbook variant is steered by the deck's shared playbook and may enter next to the plain pilot. Players can import local or League decks." placeholder="Choose a player or AI…" agents={eligible} agentId="" onChange={({agentId, playbook}) => {if (agentId === 'human') setEntrants(current => {const key=Math.max(0, ...current.map(p=>p.key))+1; return [...current, {key, kind: 'human', agent_id: '', deck_id: '', name: current.some(p=>p.kind==='human') ? `Player ${key}` : 'You'}];}); else if (agentId === 'random') setEntrants(current => [...current, {key: Math.max(0, ...current.map(p => p.key)) + 1, agent_id: 'random', deck_id: 'random', name: RANDOM_AGENT_NAME}]); else {const agent = available.find(a => a.id === agentId); if (agent) add(agent, playbook);}}}><option value="human">Local player</option>{available.length > 0 && <option value="random">Random agent · drawn at start</option>}</AgentPicker></div>
       {!eligible.length && <p>Add local players, or create a {format === 'legacy' ? 'Legacy' : 'Commander'} agent in Agents if you want AI entrants.</p>}
       {!n && <div className="competition-empty">Your competition starts here. Add players or agents individually, or bring in your entire agent collection.</div>}
       <ol className="competition-entrants">{entrants.map((p, index) => {const agent = available.find(a => a.id === p.agent_id); const deck = p.kind==='human' ? decks.find(d=>d.id===p.deck_id) : agent?.decks.find(d => d.id === p.deck_id) ?? agent?.decks[0]; return <li key={p.key}>
         <span className="entrant-seed">{index + 1}</span>{deck && <DeckArtwork deck={deck} className="entrant-art" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => update(p.key, {kind: next, playbook: false, agent_id: next === 'human' ? '' : available[0]?.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : entrantName(available[0])})} />
-        <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Multiple entries may use the same AI with different decks.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : agent ? entrantName(agent, p.playbook) : 'Unavailable agent'}</small></label>
-        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={eligible} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : agent?.decks.filter(d => !d.unavailable) ?? []} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) ? {name: entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => update(p.key, {deck_id: id})} onImported={refreshDecks ?? (() => {})} />
+        <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Multiple entries may use the same AI with different decks.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : p.agent_id === 'random' ? 'Agent and deck drawn when the competition starts' : agent ? `${entrantName(agent, p.playbook)}${p.deck_id === 'random' ? ' · deck drawn at start' : ''}` : 'Unavailable agent'}</small></label>
+        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={eligible} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : agent?.decks.filter(d => !d.unavailable) ?? []} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : update(p.key, {deck_id: id})} onImported={refreshDecks ?? (() => {})} />
         <button type="button" aria-label={`Remove entrant ${index + 1}`} onClick={() => setEntrants(current => current.filter(item => item.key !== p.key))}>Remove</button></li>;})}</ol>
     </section>
     <PlaySettings value={settings} onChange={next=>{if(next.matchLimit!==settings.matchLimit)chosenMatchLimit.current=next.matchLimit;setSettings(next);}} hasHuman={hasHuman} seats={format === 'legacy' ? 2 : 4} />
@@ -212,8 +262,41 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   </div>;
 }
 
-function Standings({rows}: {rows: CompetitionStanding[]}) {
-  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row">{r.name}</th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
+/** What an AI entrant plays, marking what was drawn at random when the competition started. */
+export function EntrantDraw({entrant}: {entrant?: CompetitionEntrant}) {
+  if (!entrant || entrant.kind === 'human' || !(entrant.randomAgent || entrant.randomDeck)) return null;
+  const agent = entrant.agentName ?? entrant.agent_id;
+  return <small className="entrant-draw">{entrant.randomAgent ? `Random agent: ${agent}` : agent}{entrant.deckName ? ` · ${entrant.randomDeck ? 'random deck: ' : ''}${entrant.deckName}` : ''}</small>;
+}
+
+function Standings({rows, people}: {rows: CompetitionStanding[]; people?: Map<string, CompetitionEntrant>}) {
+  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row">{r.name}<EntrantDraw entrant={people?.get(r.id)} /></th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
+}
+
+
+/** A bracket stage with real connectors: a line out of each feeder, a vertical joining the
+ * feeders, and a line into the match they feed. A decided match's line takes the winner colour. */
+export function BracketStage({matches, tableSize = 2, extend = false, title, renderMatch}: {matches: CompetitionMatch[]; tableSize?: number; extend?: boolean; title: (round: number, last: boolean) => string; renderMatch: (match: CompetitionMatch) => ReactNode}) {
+  const {columns, rounds, rows} = bracketLayout(matches, {tableSize, extend});
+  return <div className="competition-bracket" style={{gridTemplateColumns: `repeat(${columns.length}, minmax(220px, 240px))`, gridTemplateRows: `auto repeat(${Math.max(rows, 1)}, minmax(0, 1fr))`}}>
+    {rounds.map((round, i) => <h4 key={`round-${i}`} style={{gridColumn: i + 1, gridRow: 1}}>{title(round, columns.length > 1 && i === columns.length - 1)}</h4>)}
+    {columns.flat().map(node => {
+      const span = node.end - node.start;
+      const paths = node.children.map(child => {
+        const y = ((child.start + child.end) / 2 - node.start) / span * 100;
+        const winner = child.match?.winner;
+        const advanced = !!winner && ['done', 'bye', 'skipped'].includes(child.match!.status) && !!node.match?.players.includes(winner);
+        return {key: child.key, y, advanced};
+      }).sort((a, b) => Number(a.advanced) - Number(b.advanced));
+      return <div key={node.key} className="bracket-slot" data-match={node.key} style={{gridColumn: node.column + 1, gridRow: `${node.start + 2} / ${node.end + 2}`}}>
+        {!!paths.length && <svg className="bracket-connector" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          {paths.map(path => <path key={path.key} data-from={path.key} data-to={node.key} className={path.advanced ? 'is-advanced' : undefined} d={`M0 ${path.y.toFixed(3)} H50 V50 H100`} vectorEffect="non-scaling-stroke" />)}
+        </svg>}
+        {node.match ? renderMatch(node.match) : <article className="competition-match pending bracket-upcoming"><header><small>Next round</small><span>pending</span></header>
+          {Array.from({length: tableSize}, (_, i) => <div key={i}><span>To be determined</span><strong>–</strong></div>)}</article>}
+      </div>;
+    })}
+  </div>;
 }
 
 export function RoundRobinMatrix({competition, onReplays}: {competition: LocalCompetition; onReplays: (id?: string) => void}) {
@@ -331,6 +414,15 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
   const people = new Map(selected?.entrants.map(p => [p.id, p]) ?? []);
   const completed = selected?.matches.filter(m => m.status === 'done').length ?? 0;
   const stages = [...new Set(selected?.matches.map(m => m.stage))];
+  const matchCard = (m: CompetitionMatch) => selected ? <article key={m.id} className={`competition-match ${m.status}`}>
+          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span>{m.status==='dispatching'?'Preparing table…':m.status}</span></header>
+          {m.status==='dispatching' && <p role="status">Preparing decks and Oracle rules. The first launch can take longer; this match is already queued.</p>}
+          {m.seriesWins && <small>Series match wins · first to {selected.parameters.playoffWins}</small>}
+          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> {people.get(p)?.name}{m.deckNames?.[i] && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
+          {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary>{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</details>}
+          {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary>{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</details>}
+          {m.status === 'playing' && m.jobId && <button type="button" onClick={() => void watch(m.jobId!)}>{m.players.some(p=>p && people.get(p)?.kind==='human')?'Play match':'Watch live'}</button>}{m.replayId && <button type="button" onClick={() => onReplays(m.replayId!)}>Watch replay</button>}{m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}
+        </article> : null;
   return <div className="competition-history">
     {loadError && <div className="inline-error" role="alert"><p>{loadError} {selected || items.length ? 'Previously loaded results remain visible.' : 'Saved competitions could not be loaded.'} Retrying automatically.</p><button type="button" disabled={busy} onClick={() => setRetry(value => value + 1)}>Retry loading</button></div>}
     {actionError && <p className="inline-error" role="alert">{actionError}</p>}
@@ -363,18 +455,14 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         </section>}
         {selected.error && <p role="alert" className="inline-error">Competition paused: {selected.error} Completed matches are preserved. Resume retries only an unfinished match.</p>}
         {selected.type.includes('round_robin') && <RoundRobinMatrix competition={selected} onReplays={onReplays} />}
-        {selected.groupStandings?.map(group => <section className="setup-card" key={group.id}><h3>{group.name} standings</h3><Standings rows={group.standings} /></section>)}
-        {['round_robin_cut', 'groups_cut', 'random_season_cut'].includes(selected.type) && !!selected.qualifyingStandings?.length && <section className="setup-card"><h3>Qualification standings · playoff seeds</h3><Standings rows={selected.qualifyingStandings} /></section>}
-        <section className="setup-card"><h3>{selected.type.includes('round_robin') || selected.type === 'swiss' ? 'Standings' : 'Entrant statistics'}</h3><Standings rows={selected.standings ?? []} /><details><summary>How are standings calculated?</summary><p>Match win: 3 points; draw: 1; loss: 0. Byes award 3 points and count as 2–0 for percentage tiebreakers, but are not played matches. Ties: opponents’ match percentage, game percentage, opponents’ game percentage, then initial seed. Percentages use a 33% floor. Unknown game scores are not invented.</p><p>Recreational Swiss pairing minimizes repeat opponents first, then score differences. This is not an EventLink-certified pairing system. Elimination champions are determined by the bracket, not by accumulated points.</p></details></section>
-        {stages.map(stage => {const matches = selected.matches.filter(m => m.stage === stage); const rounds = [...new Set(matches.map(m => m.round))]; const bracket = ['winners', 'losers', 'final'].includes(stage); return <section className="setup-card competition-stage" key={stage}><h3>{stageLabel[stage] ?? stage}</h3><div className={`competition-rounds ${bracket ? 'is-bracket' : ''}`}>{rounds.map(round => <div className="competition-round" key={round}><h4>{stage === 'final' && round === 2 ? 'Final reset · if needed' : `Round ${round}`}</h4><div className="competition-round-matches">{matches.filter(m => m.round === round).map(m => <article key={m.id} className={`competition-match ${m.status}`}>
-          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span>{m.status==='dispatching'?'Preparing table…':m.status}</span></header>
-          {m.status==='dispatching' && <p role="status">Preparing decks and Oracle rules. The first launch can take longer; this match is already queued.</p>}
-          {m.seriesWins && <small>Series match wins · first to {selected.parameters.playoffWins}</small>}
-          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{bracket && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> {people.get(p)?.name}{m.deckNames?.[i] && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
-          {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary>{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</details>}
-          {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary>{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</details>}
-          {m.status === 'playing' && m.jobId && <button type="button" onClick={() => void watch(m.jobId!)}>{m.players.some(p=>p && people.get(p)?.kind==='human')?'Play match':'Watch live'}</button>}{m.replayId && <button type="button" onClick={() => onReplays(m.replayId!)}>Watch replay</button>}{m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}
-        </article>)}</div></div>)}</div></section>;})}
+        {selected.groupStandings?.map(group => <section className="setup-card" key={group.id}><h3>{group.name} standings</h3><Standings rows={group.standings} people={people} /></section>)}
+        {['round_robin_cut', 'groups_cut', 'random_season_cut'].includes(selected.type) && !!selected.qualifyingStandings?.length && <section className="setup-card"><h3>Qualification standings · playoff seeds</h3><Standings rows={selected.qualifyingStandings} people={people} /></section>}
+        <section className="setup-card"><h3>{selected.type.includes('round_robin') || selected.type === 'swiss' ? 'Standings' : 'Entrant statistics'}</h3><Standings rows={selected.standings ?? []} people={people} /><details><summary>How are standings calculated?</summary><p>Match win: 3 points; draw: 1; loss: 0. Byes award 3 points and count as 2–0 for percentage tiebreakers, but are not played matches. Ties: opponents’ match percentage, game percentage, opponents’ game percentage, then initial seed. Percentages use a 33% floor. Unknown game scores are not invented.</p><p>Recreational Swiss pairing minimizes repeat opponents first, then score differences. This is not an EventLink-certified pairing system. Elimination champions are determined by the bracket, not by accumulated points.</p></details></section>
+        {stages.map(stage => {const matches = selected.matches.filter(m => m.stage === stage); const rounds = [...new Set(matches.map(m => m.round))]; const bracket = ['winners', 'losers', 'final'].includes(stage);
+          const title = (round: number, last = false) => stage === 'final' && round === 2 ? 'Final reset · if needed' : last && stage === 'winners' && selected.type !== 'double' ? 'Final' : `Round ${round}`;
+          return <section className="setup-card competition-stage" key={stage}><h3>{stageLabel[stage] ?? stage}</h3>
+          {bracket ? <div className="competition-rounds is-bracket" role="region" aria-label={`${stageLabel[stage] ?? stage} bracket`} tabIndex={0}><BracketStage matches={matches} tableSize={selected.format === 'commander' ? 4 : 2} extend={stage === 'winners' && selected.status !== 'completed'} title={title} renderMatch={matchCard} /></div>
+          : <div className="competition-rounds">{rounds.map(round => <div className="competition-round" key={round}><h4>{title(round)}</h4><div className="competition-round-matches">{matches.filter(m => m.round === round).map(matchCard)}</div></div>)}</div>}</section>;})}
       </>}
     </>}
   </div>;
