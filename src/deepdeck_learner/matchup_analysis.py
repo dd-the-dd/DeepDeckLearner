@@ -88,7 +88,15 @@ def _source_digest() -> str:
     """The code version of the report: the effect-graph sources and this module."""
     digest = hashlib.sha256()
     package = Path(build_effect_graph.__code__.co_filename).parent
-    for path in sorted([*package.glob("*.py"), Path(__file__)]):
+    paths = sorted([*package.glob("*.py"), Path(__file__)])
+    if not all(path.is_file() for path in paths):
+        # A frozen desktop build ships bytecode only: the package version
+        # identifies its code instead.
+        from . import __version__
+
+        digest.update(f"frozen-{__version__}".encode())
+        return digest.hexdigest()[:16]
+    for path in paths:
         digest.update(path.read_bytes())
     return digest.hexdigest()[:16]
 
