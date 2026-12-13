@@ -624,8 +624,9 @@ test('a bracket draws no box or line for a bye: the entrant appears in the next 
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
   expect(slot('m1')).toBeNull();
   expect(screen.queryByText('Bye')).not.toBeInTheDocument();
-  expect(slot('m2')!.style.gridRow).toBe('3 / 4');
-  expect(slot('m3')!.style.gridRow).toBe('2 / 4');
+  // The bye takes no row: m2 and the match it feeds share the first row, no gap above them.
+  expect(slot('m2')!.style.gridRow).toBe('2 / 3');
+  expect(slot('m3')!.style.gridRow).toBe('2 / 3');
   expect(within(slot('m3')!).getByText('Pilot 1')).toBeInTheDocument();
   expect([...slot('m3')!.querySelectorAll('svg.bracket-connector path')].map(p => p.getAttribute('data-from'))).toEqual(['m2']);
   // A bye fed by an earlier match (reseeded or losers bracket) keeps a straight line through its slot.
@@ -681,4 +682,23 @@ test('A deck with legality issues shows an icon on its entrant row that expands 
   expect(screen.getByText(/1× Brainstorm left out of the main/)).toBeInTheDocument();
   fireEvent.click(toggle);
   expect(screen.queryByText(/Brainstorm left out/)).not.toBeInTheDocument();
+});
+
+test('a projected playoff slot shows the entrant with how sure the slot is', async () => {
+  const four = {...competition, type: 'single', entrants: [1, 2, 3, 4].map(i => ({id: `p${i}`, name: `Pilot ${i}`, seed: i})), matches: [
+    bracketMatch('m1', 1, {sources: ['p1', 'p4'], players: ['p1', 'p4'], status: 'done', winner: 'p1', loser: 'p4'}),
+    bracketMatch('m2', 1, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'playing'}),
+    bracketMatch('m3', 2, {sources: [{match: 'm1', outcome: 'winner'}, {match: 'm2', outcome: 'winner'}], players: [], status: 'pending'}),
+  ], projection: [
+    bracketMatch('m3', 2, {sources: [{match: 'm1', outcome: 'winner'}, {match: 'm2', outcome: 'winner'}], players: ['p1', 'p2'], status: 'pending', projected: true, slotStates: ['locked', 'projected']}),
+  ]} as unknown as LocalCompetition;
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(four);
+  const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  await screen.findByText('Winners bracket');
+  const final = container.querySelector('.bracket-slot[data-match="m3"]') as HTMLElement;
+  expect(within(final).getByText('Pilot 1')).toBeInTheDocument();
+  expect(within(final).getByText('Pilot 2')).toBeInTheDocument();
+  expect(within(final).getAllByTitle(/subject to change/)).toHaveLength(1);
+  expect(within(final).getByText('Projection · subject to change')).toBeInTheDocument();
+  expect(within(final).queryByText('To be determined')).not.toBeInTheDocument();
 });

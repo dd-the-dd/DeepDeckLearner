@@ -25,6 +25,7 @@ import networkx as nx  # type: ignore[import-untyped]
 from . import deck_legality
 from .commander_season import SCHEDULE_VERSION, required_match_step, season_tables
 from .local_seats import competition_player_id, local_player_ids
+from .memory_guard import admits_another_match
 from .play_settings import PLAYBOOK_FORMATS, local_play_settings
 
 FORMATS = {
@@ -982,6 +983,9 @@ class CompetitionService:
         c["groupStandings"] = [
             {**g, "standings": standings(c, "groups", group=g["id"])} for g in c.get("groups", [])
         ]
+        from .competition_projection import projected_bracket
+
+        c["projection"] = projected_bracket(c)
         return c
 
     def list(self) -> list[dict[str, Any]]:
@@ -1385,6 +1389,9 @@ class CompetitionService:
                 self._save(c)
                 return
             while len(playing) < parallel_match_limit(c):
+                if playing and not admits_another_match():
+                    # The next match waits for memory; one match always plays.
+                    break
                 match = next((m for m in c["matches"] if m["status"] == "ready"), None)
                 if match is None:
                     break

@@ -53,3 +53,14 @@ describe("Pixi game notes layout", () => {
     },
   );
 });
+
+describe("Deck folders on narrow screens", () => {
+  const folders = readFileSync(resolve(process.cwd(), "src/deck-folders.css"), "utf8");
+  test("the folder grid stacks through an ancestor container, never its own", () => {
+    // A container query cannot restyle its own container: the two-column grid
+    // stayed on mobile, giving the deck detail 0px and overflowing the page.
+    expect(folders).toMatch(/\.deck-library-card\s*\{[^}]*container-type:\s*inline-size/u);
+    expect(folders).toMatch(/@container \(max-width: 640px\)\s*\{\s*\.deck-folders\s*\{\s*grid-template-columns:\s*1fr/u);
+    expect(folders).toMatch(/@media \(max-width: 720px\)\s*\{\s*\.deck-folders\s*\{\s*grid-template-columns:\s*1fr/u);
+  });
+});
