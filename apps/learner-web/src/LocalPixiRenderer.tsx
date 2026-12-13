@@ -30,6 +30,7 @@ import {
   castingPaymentPresentations,
   castingXNumberChoice,
   decisionPanelActions,
+  paymentLifeWarning,
   selectPlanTarget,
   selectOnlyAttackDefender,
   tableChoiceCardIds,
@@ -349,6 +350,12 @@ function hasDockContent(node: ReactElement): boolean {
 function actionLabel(action: any) {
   return String(action?.label ?? action?.kind ?? action?.id ?? "Choose action")
     .replace(/^Choose\s+/u, "");
+}
+
+// The palette label, with the life its automatic mana payment costs.
+function paidActionLabel(action: any, state: unknown) {
+  const warning = paymentLifeWarning(action, state);
+  return warning ? `${actionLabel(action)} — ${warning}` : actionLabel(action);
 }
 
 // eslint-disable-next-line react-refresh/only-export-components -- exported for visibility regression coverage.
@@ -797,13 +804,14 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     const choices = castingPaymentPresentations((card?.actionState?.options ?? []).filter(
       (option: any) => !(cardChoice && option?.kind === "chooseResolution"),
     ));
-    if (choices.length === 1) beginAction(choices[0]);
-    else if (choices.length > 1) {
+    // A lone choice whose payment costs life is confirmed in the palette, never taken on one click.
+    if (choices.length === 1 && !paymentLifeWarning(choices[0], view.state)) beginAction(choices[0]);
+    else if (choices.length > 0) {
       const xChoice = castingXNumberChoice(choices);
       if (xChoice) setNumberValue(xChoice.minimum);
       setSourceChoices(choices);
     }
-  }, [activeTargetPlan, beginAction, cardChoice, cardNameChoice, chooseCard, chooseEntity, submit, tableChoiceIds, visibleNameCardIds]);
+  }, [activeTargetPlan, beginAction, cardChoice, cardNameChoice, chooseCard, chooseEntity, submit, tableChoiceIds, view.state, visibleNameCardIds]);
 
   const cardRef = useRef(handleCard);
   const hoverRef = useRef<(payload: any) => void>(() => undefined);
@@ -1048,12 +1056,12 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     </div>}
     {!activeTargetPlan && sourceChoices.length > 0 && !sourceXChoice && <div className="pixi-action-palette">
       <strong>Choose how to use this card</strong>
-      <div>{sourceChoices.map((action) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{actionLabel(action)}</button>)}</div>
+      <div>{sourceChoices.map((action) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{paidActionLabel(action, view.state)}</button>)}</div>
       <button type="button" className="subtle" onClick={() => setSourceChoices([])}>Cancel</button>
     </div>}
     {!activeTargetPlan && sourceChoices.length === 0 && visualDirectChoices.length > 1 && <div className="pixi-action-palette">
       <strong>Choose an action, then its highlighted targets</strong>
-      <div>{visualDirectChoices.map((action: any) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{actionLabel(action)}</button>)}</div>
+      <div>{visualDirectChoices.map((action: any) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{paidActionLabel(action, view.state)}</button>)}</div>
     </div>}
     {!activeTargetPlan && sourceChoices.length === 0 && abstractActions.length > 0 && <div className={`pixi-action-palette${searchableAbstractActions ? " searchable" : ""}`}>
       <strong>{projection.decision?.kind === "mulligan" ? "Choose your opening hand" : projection.decision?.choice?.prompt ?? "Choose an action"}</strong>
