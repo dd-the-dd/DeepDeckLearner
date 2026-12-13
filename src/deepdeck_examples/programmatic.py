@@ -56,10 +56,23 @@ def attach_playbook(agent: Agent, policy: dict[str, Any], directory: Path,
     return agent
 
 
+def enable_cast_equity(agent: Agent, enabled: bool) -> Agent:
+    """The "Playbook v2" variant: also score priority casts in equity (`cast_scorer.py`).
+    An agent without that option (a custom `agent.py`) is left as it is."""
+    enable = getattr(agent, "enable_cast_equity", None)
+    if enabled and callable(enable):
+        enable()
+    return agent
+
+
 def load_programmatic_agent(
-    policy_path: Path, *, shared_playbooks: Sequence[Path] | None = None
+    policy_path: Path,
+    *,
+    shared_playbooks: Sequence[Path] | None = None,
+    cast_equity: bool = False,
 ) -> tuple[Agent, dict[str, Any]]:
-    """`shared_playbooks`: see `attach_playbook` (None: the policy decides)."""
+    """`shared_playbooks`: see `attach_playbook` (None: the policy decides). `cast_equity`:
+    see `enable_cast_equity` (off by default: the plain pilot and the Playbook variant)."""
     if policy_path.is_dir():
         policy_path = policy_path / "agent.json"
     policy = json.loads(policy_path.read_text(encoding="utf-8"))
@@ -83,7 +96,8 @@ def load_programmatic_agent(
         agent = factory(policy)
         if not callable(getattr(agent, "make_decision", None)):
             raise ValueError("The Python factory must return a DeepDeck Agent SDK agent.")
-        return attach_playbook(cast(Agent, agent), policy, policy_path.parent, shared_playbooks), policy
+        agent = attach_playbook(cast(Agent, agent), policy, policy_path.parent, shared_playbooks)
+        return enable_cast_equity(agent, cast_equity), policy
     # Policies created before editable Python agents keep their original behavior.
     cards = policy.get("cardPreferences", {})
     agent = build_forge_reference_agent(
@@ -94,4 +108,5 @@ def load_programmatic_agent(
         hold_for_interaction=cards.get("holdForInteraction", []),
         strategy_graph=policy.get("strategyGraph", {}),
     )
-    return attach_playbook(agent, policy, policy_path.parent, shared_playbooks), policy
+    agent = attach_playbook(agent, policy, policy_path.parent, shared_playbooks)
+    return enable_cast_equity(agent, cast_equity), policy

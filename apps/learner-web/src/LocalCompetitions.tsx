@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import AgentPicker from './AgentPicker';
 import AsyncActionButton from './AsyncActionButton';
-import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, supportsPlaybookVariant } from './playbook-variant';
+import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
@@ -24,9 +24,9 @@ export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string;
 ];
 const label = (kind: LocalCompetitionKind) => COMPETITION_FORMATS.find(f => f.id === kind)?.name ?? kind;
 const stageLabel: Record<string, string> = { winners: 'Winners bracket', losers: 'Losers bracket', final: 'Grand final', round_robin: 'Round robin', swiss: 'Swiss rounds', loss_limit: 'Survival rounds', groups: 'Group matches', season: 'Season matches' };
-type DraftEntrant = { key: number; agent_id: string; deck_id: string; name: string; kind?: 'human' | 'agent'; playbook?: boolean };
+type DraftEntrant = { key: number; agent_id: string; deck_id: string; name: string; kind?: 'human' | 'agent'; playbook?: PlaybookChoice };
 
-const entrantName = (agent: ProgrammaticAgent | undefined, playbook = false) => agent ? `${agent.name}${playbook ? ' · Playbook' : ''}` : 'AI';
+const entrantName = (agent: ProgrammaticAgent | undefined, playbook: PlaybookChoice = false) => agent ? `${agent.name}${playbookSuffix(playbook)}` : 'AI';
 const RANDOM_AGENT_NAME = 'Random agent';
 /** The "Default agent" of Add all decks, per game format, remembered for the browser session. */
 const DEFAULT_AGENT_KEY = 'deepdeck.competition.defaultAgent';
@@ -104,13 +104,13 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   function addMany(chosen: EntrantOption[]) {
     setEntrants(current => {const base = Math.max(0, ...current.map(p => p.key)); return [...current, ...chosen.map((option, i) => toEntrant(option, base + i + 1))];});
   }
-  function add(agent: ProgrammaticAgent, playbook = false) { setFieldNote(''); addMany([{agent, playbook}]); }
+  function add(agent: ProgrammaticAgent, playbook: PlaybookChoice = false) { setFieldNote(''); addMany([{agent, playbook}]); }
   function addAllAgents() {
     addMany(options);
     setFieldNote(unavailableAgents.length ? `Not added, no available deck: ${unavailableAgents.map(a => a.name).join(', ')}.` : '');
   }
   function addRandomAgents() {
-    const remaining = options.filter(o => !entrants.some(p => p.kind !== 'human' && p.agent_id === o.agent.id && !!p.playbook === o.playbook));
+    const remaining = options.filter(o => !entrants.some(p => p.kind !== 'human' && p.agent_id === o.agent.id && (p.playbook || false) === o.playbook));
     const count = Math.max(0, Math.floor(randomCount) || 0);
     const seed = settings.seed.trim() && Number.isInteger(Number(settings.seed)) ? Number(settings.seed) + entrants.length : Math.floor(Math.random() * 2 ** 31);
     const chosen = drawDistinct(remaining, count, seededRandom(seed));
@@ -124,7 +124,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     for (const agent of available) for (const deck of agent.decks) if (!deck.unavailable && !pool.has(deck.id)) pool.set(deck.id, deck);
     // The chosen default agent pilots every deck it masters; other decks keep the first agent that masters them.
     const preferred = available.find(a => a.id === defaultChoice.agentId);
-    const preferredPlaybook = !!preferred && defaultChoice.playbook && supportsPlaybookVariant(preferred);
+    const preferredPlaybook: PlaybookChoice = !!preferred && supportsPlaybookVariant(preferred) ? defaultChoice.playbook : false;
     const masters = (agent: ProgrammaticAgent, deck: DeckSummary) => agent.decks.some(d => d.id === deck.id && !d.unavailable);
     const chosen: EntrantOption[] = []; const orphans: string[] = []; const fallbacks: string[] = [];
     for (const deck of pool.values()) {
@@ -145,7 +145,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     const agentDecks = agent.decks.filter(d => !d.unavailable);
     setEntrants(current => {
       const base = Math.max(0, ...current.map(p => p.key));
-      return current.flatMap(p => p.key !== entrant.key ? [p] : agentDecks.map((deck, i) => toEntrant({agent, playbook: !!entrant.playbook, deck}, base + i + 1)));
+      return current.flatMap(p => p.key !== entrant.key ? [p] : agentDecks.map((deck, i) => toEntrant({agent, playbook: entrant.playbook || false, deck}, base + i + 1)));
     });
   }
   function update(key: number, patch: Partial<DraftEntrant>) { setEntrants(current => current.map(p => p.key === key ? {...p, ...patch} : p)); }
@@ -232,7 +232,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
         }
       }
       const competition = await createLocalCompetition({ ...structure, name, seeding,
-        entrants: entrants.map(({agent_id, deck_id, name: displayName, kind: participantKind, playbook}) => ({agent_id, deck_id, name: displayName, ...(participantKind === 'human' ? {kind: 'human'} : playbook ? {playbook: true} : {})})),
+        entrants: entrants.map(({agent_id, deck_id, name: displayName, kind: participantKind, playbook}) => ({agent_id, deck_id, name: displayName, ...(participantKind === 'human' ? {kind: 'human'} : playbook ? {playbook} : {})})),
         official_tiebreakers: officialTiebreakers,
         engine_url: engineUrl, ...playSettingsPayload(settings, hasHuman, format === 'legacy' ? 2 : 4),
       });

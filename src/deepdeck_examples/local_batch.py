@@ -212,8 +212,11 @@ def _runner(
     speed: PlaySpeed = PlaySpeed.SECOND_1,
     decision_interval_ms: int = 0,
     shared_playbooks: Sequence[Path] | None = None,
+    cast_equity: bool = False,
 ) -> AgentRunner:
-    agent, policy = load_programmatic_agent(policy_path, shared_playbooks=shared_playbooks)
+    agent, policy = load_programmatic_agent(
+        policy_path, shared_playbooks=shared_playbooks, cast_equity=cast_equity
+    )
     if recorder is not None:
         agent = RecordingAgent(agent, recorder, decision_interval_ms=decision_interval_ms)
     config = programmatic_config(policy)
@@ -227,9 +230,23 @@ def _runner(
     )
 
 
+def seat_variant(seat: dict[str, Any]) -> str | None:
+    """A seat's `playbook` field: True is the Playbook variant (as stored before v2 existed),
+    "v2" Playbook v2 (the same shared playbook, plus the cast scorer); else the plain pilot."""
+    if seat.get("playbook") == "v2":
+        return "playbook-v2"
+    return "playbook" if seat.get("playbook") else None
+
+
+def _variant_field(seat: dict[str, Any]) -> dict[str, str]:
+    variant = seat_variant(seat)
+    return {"variant": variant} if variant else {}
+
+
 def runner_key(seat: dict[str, Any]) -> str:
-    """One runner per agent, and another for its Playbook variant (a mirror can seat both)."""
-    return f"{seat['agentId']}#playbook" if seat.get("playbook") else str(seat["agentId"])
+    """One runner per agent, and another per Playbook variant (a mirror can seat each)."""
+    variant = seat_variant(seat)
+    return f"{seat['agentId']}#{variant}" if variant else str(seat["agentId"])
 
 
 def _playbook_seats(spec: dict[str, Any]) -> list[dict[str, Any]]:
@@ -672,7 +689,7 @@ def _save_replay(
                     **(seat.get("selection") or {}),
                     "selectedAgent": seat["agentId"],
                     "selectedDeck": deck["id"],
-                    **({"variant": "playbook"} if seat.get("playbook") else {}),
+                    **_variant_field(seat),
                 }
                 for seat, deck in zip(spec["seats"], decks, strict=True)
             ],
@@ -693,7 +710,7 @@ def _save_replay(
                         "agentId": seat["agentId"],
                         "name": seat["name"],
                         "revision": seat.get("policyRevision"),
-                        **({"variant": "playbook"} if seat.get("playbook") else {}),
+                        **_variant_field(seat),
                     }
                     for seat in spec["seats"]
                     if seat.get("kind") != "human"
@@ -1006,7 +1023,7 @@ async def _one_game(
                         "gameIndex": game_index,
                         "format": spec["format"],
                         "agentId": seat["agentId"],
-                        **({"variant": "playbook"} if seat.get("playbook") else {}),
+                        **_variant_field(seat),
                         "playerId": player_id,
                         "advancedProfile": profiles.get(player_id),
                         "agentRevision": seat.get("policyRevision"),
@@ -1086,15 +1103,17 @@ async def run(arguments: argparse.Namespace) -> None:
             if seat.get("kind") == "human" or runner_key(seat) in runners:
                 continue
             folders = seat.get("playbookFolders") if seat.get("playbook") else None
+            variant = seat_variant(seat)
             runner = _runner(
                 Path(str(seat["policyPath"])),
                 arguments.engine_url,
                 recorder,
-                namespace=f"{batch_id}.playbook" if seat.get("playbook") else batch_id,
+                namespace=f"{batch_id}.{variant}" if variant else batch_id,
                 speed=transport_speed,
                 decision_interval_ms=local_interval_ms,
                 # No folder ready: the variant falls back to the plain pilot.
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
+                cast_equity=variant == "playbook-v2",
             )
             runners[runner_key(seat)] = runner
             serve_tasks.append(asyncio.create_task(runner.serve()))

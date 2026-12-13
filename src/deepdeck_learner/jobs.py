@@ -43,7 +43,13 @@ from .dependencies import (
 )
 from .league_connection import agent_url as league_agent_url
 from .league_connection import platform_url as league_platform_url
-from .play_settings import PLAYBOOK_FORMATS, local_play_settings
+from .play_settings import (
+    PLAYBOOK_FORMATS,
+    local_play_settings,
+    playbook_field,
+    playbook_suffix,
+    playbook_variant,
+)
 from .resources import active_games, find_model_run, load_resource_plan, resource_snapshot
 from .runtime import bundled_engine, frozen, hidden_process_options, local_engine_url, worker_argv
 
@@ -1959,8 +1965,9 @@ class JobManager:
                 raise JobValidationError(f"The agent in seat {index} has no eligible deck.")
             # The Play tab's "<pilot> · Playbook" variant: the same agent steered by the shared
             # generic playbook of its deck (compiled by the worker before the first game).
-            playbook = seat.get("playbook") is True
-            if playbook and game_format not in PLAYBOOK_FORMATS:
+            # "<pilot> · Playbook v2" adds the cast scorer to the same shared playbook.
+            variant = playbook_variant(seat.get("playbook"))
+            if variant and game_format not in PLAYBOOK_FORMATS:
                 raise JobValidationError("The Playbook variant is only available in Legacy and Commander.")
             prepared_decks: list[dict[str, Any]] = []
             for deck_id in selected_ids:
@@ -1977,8 +1984,8 @@ class JobManager:
             name = str(policy.get("name", f"Agent seat {index}"))
             return {
                 "agentId": agent_id,
-                "name": f"{name} · Playbook" if playbook else name,
-                **({"playbook": True} if playbook else {}),
+                "name": name + playbook_suffix(variant),
+                **playbook_field(variant),
                 "policyPath": str(policy_path),
                 "policyRevision": int(policy.get("revision", 1)),
                 "kind": "agent",
@@ -2095,7 +2102,7 @@ class JobManager:
                 {
                     "agentId": seat["agentId"],
                     "name": seat["name"],
-                    **({"playbook": True} if seat.get("playbook") else {}),
+                    **playbook_field(playbook_variant(seat.get("playbook"))),
                     "deckIds": [deck["id"] for deck in seat["decks"]],
                     "agentCandidates": [option["agentId"] for option in seat.get("agentPool", [])],
                 }

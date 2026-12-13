@@ -234,6 +234,34 @@ def test_playbook_entrant_is_stored_named_and_dispatched(tmp_path: Path) -> None
     assert all(p["playbook"] is True and p["name"].endswith(" · Playbook") for p in commander["entrants"])
 
 
+def test_both_playbook_variants_of_one_pilot_enter_as_distinct_entrants(tmp_path: Path) -> None:
+    c = create_competition(
+        {
+            "type": "round_robin",
+            "seeding": "registration",
+            "entrants": [
+                {"agent_id": "pilot", "name": "Burn"},
+                # Stored before Playbook v2 existed: `True` still means the Playbook variant.
+                {"agent_id": "pilot", "name": "Burn", "playbook": True},
+                {"agent_id": "pilot", "name": "Burn", "playbook": "v2"},
+                {"agent_id": "pilot", "name": "Burn · Playbook v2", "playbook": "v2"},
+                {"agent_id": "pilot", "name": "Odd", "playbook": "v3"},
+            ],
+        }
+    )
+    assert [p.get("playbook") for p in c["entrants"]] == [None, True, "v2", "v2", None]
+    assert [p["name"] for p in c["entrants"]] == [
+        "Burn", "Burn · Playbook", "Burn · Playbook v2", "Burn · Playbook v2", "Odd"
+    ]
+    assert len({p["id"] for p in c["entrants"]}) == 5
+    store, manager = service(tmp_path)
+    c["status"] = "running"
+    store._save(c)
+    store.tick(c)
+    dispatched = [seat.get("playbook", False) for r in manager.requests for seat in r["seats"]]
+    assert set(dispatched) <= {False, True, "v2"} and {True, "v2"} <= set(dispatched)
+
+
 def test_restart_does_not_autostart_and_reattaches_existing_job(tmp_path: Path) -> None:
     store, manager = service(tmp_path)
     c = event("single", 2)

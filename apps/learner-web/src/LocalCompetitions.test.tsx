@@ -10,6 +10,8 @@ vi.mock('./api', async original => ({...await original<typeof import('./api')>()
 function chooseDeck(label: string, name: string) { fireEvent.focus(screen.getByRole('combobox', {name: label})); fireEvent.click(screen.getByRole('option', {name: new RegExp(`^${name}`)})); }
 /** Enter just the two plain pilots (Add all agents also enters their Playbook variants). */
 function addTwo() { for (const id of ['pilot-a', 'pilot-b']) fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: id}}); }
+/** Enter the two pilots and their Playbook variants (four entrants, no Playbook v2). */
+function addFour() { for (const id of ['pilot-a', 'pilot-a::playbook', 'pilot-b', 'pilot-b::playbook']) fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: id}}); }
 const agents = [{id: 'pilot-a', name: 'Tempo pilot', format: 'legacy', deckVersionIds: ['deck-a'], decks: [{id: 'deck-a', name: 'Delver', format: 'legacy', version: 1}]}, {id: 'pilot-b', name: 'Combo pilot', format: 'legacy', deckVersionIds: ['deck-b'], decks: [{id: 'deck-b', name: 'Sneak', format: 'legacy', version: 1}]}] as ProgrammaticAgent[];
 const competition = {id: 'c1', name: 'My tournament', type: 'double', status: 'running', createdAt: '2026-10-19T00:00:00Z', entrants: [{id: 'p1', name: 'Tempo pilot', seed: 1}, {id: 'p2', name: 'Combo pilot', seed: 2}], matches: [{id: 'm1', stage: 'winners', round: 1, players: ['p1', 'p2'], status: 'playing', winner: null, score: null, jobId: 'j1', attempts: []}], activeJobId: 'j1', playSettings: {firstSeed: 0}, standings: [], parameters: {}, error: null} as unknown as LocalCompetition;
 const plan: api.CompetitionPlan = {entrants: 13, format: 'legacy', matches: {min: 397, max: 397}, encounters: {min: 397, max: 397}, playoffMatchWins: 1, byes: 65,
@@ -225,7 +227,7 @@ test('nine real formats, any number of entrants, only mastered decks, and no imp
 
 test('round-robin qualification parameters and removal are sent to organizer', async () => {
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  addFour();
   fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: 'round_robin_cut'}});
   fireEvent.change(screen.getByLabelText('Round-robin legs'), {target: {value: '2'}});
   fireEvent.change(screen.getByLabelText('Playoff qualifiers'), {target: {value: '3'}});
@@ -372,7 +374,7 @@ test.each(['swiss', 'round_robin_cut'])('%s defaults adapt to a two-entrant fiel
 
 test('removing entrants preserves an explicit cut and requires fixing it before launch', () => {
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  addFour();
   fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: 'round_robin_cut'}});
   fireEvent.change(screen.getByLabelText('Playoff qualifiers'), {target: {value: '3'}});
   fireEvent.change(screen.getByLabelText('Playoff qualifiers'), {target: {value: '4'}});
@@ -388,7 +390,7 @@ test('removing entrants preserves an explicit cut and requires fixing it before 
 
 test('season rounds and playoff qualifiers can be cleared, replaced and submitted as numbers', async()=>{
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Add all agents'}));
+  addFour();
   fireEvent.change(screen.getByLabelText('Competition format'),{target:{value:'random_season_cut'}});
   const cut=screen.getByLabelText('Playoff qualifiers');
   const rounds=screen.getByLabelText('Season rounds');
@@ -499,12 +501,12 @@ test('entrants use the shared agent picker: a pilot and its Playbook variant can
   ]);
 });
 
-test('Add all agents enters every pilot and its Playbook variant, and names agents left out', () => {
+test('Add all agents enters every pilot and its Playbook variants, and names agents left out', () => {
   const field = [...agents, {id: 'gone', name: 'Lost pilot', format: 'legacy', revision: 1, deckVersionIds: ['deck-x'], decks: [{id: 'deck-x', name: 'Missing', format: 'legacy', version: 1, unavailable: true}]}] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
-  expect([1, 2, 3, 4].map(i => (screen.getByLabelText(`Entrant ${i} name`) as HTMLInputElement).value)).toEqual(['Tempo pilot', 'Tempo pilot · Playbook', 'Combo pilot', 'Combo pilot · Playbook']);
-  expect(screen.queryByLabelText('Entrant 5 name')).toBeNull();
+  expect([1, 2, 3, 4, 5, 6].map(i => (screen.getByLabelText(`Entrant ${i} name`) as HTMLInputElement).value)).toEqual(['Tempo pilot', 'Tempo pilot · Playbook', 'Tempo pilot · Playbook v2', 'Combo pilot', 'Combo pilot · Playbook', 'Combo pilot · Playbook v2']);
+  expect(screen.queryByLabelText('Entrant 7 name')).toBeNull();
   expect(screen.getByText('Not added, no available deck: Lost pilot.')).toBeInTheDocument();
 });
 
@@ -528,9 +530,10 @@ test('Add N random agents draws distinct entries not already entered, reproducib
   expect(draw()).toEqual(first);
   fireEvent.change(screen.getByLabelText('Number of random agents'), {target: {value: '20'}});
   fireEvent.click(screen.getByRole('button', {name: 'Add 20 random agents'}));
-  expect(names()).toHaveLength(12);
-  expect(new Set(names()).size).toBe(12);
-  expect(screen.getByText('Only 6 agents were not entered yet.')).toBeInTheDocument();
+  // Each pilot enters as itself, its Playbook and its Playbook v2 variant: 18 options.
+  expect(names()).toHaveLength(18);
+  expect(new Set(names()).size).toBe(18);
+  expect(screen.getByText('Only 12 agents were not entered yet.')).toBeInTheDocument();
 });
 
 test('a random agent is sent as random and drawn when the competition starts', async () => {
@@ -584,6 +587,26 @@ test('Add all decks gives each deck the default agent when it masters it, the au
     {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
     {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Playbook · Sneak', playbook: true},
     {agent_id: 'pilot-b', deck_id: 'deck-c', name: 'Combo pilot · Playbook · Reanimator', playbook: true},
+  ]);
+  sessionStorage.clear();
+});
+
+test('both Playbook variants of one pilot enter side by side, and v2 can be the default agent', async () => {
+  sessionStorage.clear();
+  render(<CompetitionBuilder agents={agents} decks={agents.flatMap(a => a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  expect(within(screen.getByLabelText('Default agent')).getByRole('option', {name: /^Tempo pilot · Playbook v2/})).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-a::playbook'}});
+  fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-a::playbook-v2'}});
+  expect(screen.getByLabelText('Entrant 2 agent')).toHaveValue('pilot-a::playbook-v2');
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook-v2'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot · Playbook', playbook: true},
+    {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot · Playbook v2', playbook: 'v2'},
+    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
+    {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Playbook v2 · Sneak', playbook: 'v2'},
   ]);
   sessionStorage.clear();
 });

@@ -314,3 +314,16 @@ test('every Legacy pilot has a Playbook variant that is sent as a flag on the se
   fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
   await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ seats: [{ kind: 'human', agent_id: '', deck_id: human.id }, { kind: 'agent', agent_id: agent.id, deck_id: mastered.id, playbook: true }] })));
 });
+
+test('a Legacy pilot also offers Playbook v2, sent as playbook "v2" on the seat', async () => {
+  vi.mocked(api.loadDeckPlaybookStatus).mockResolvedValue({ deckId: mastered.id, state: 'current', compiledAt: null, checkedAt: null, rulesChange: null });
+  render(<PlayHub {...props()} agents={[agent, commanderAgent]} />); pickHumanDeck();
+  const aiSeat = document.querySelector('.seat-card.agent') as HTMLElement;
+  const picker = within(aiSeat).getByRole('combobox', { name: 'Agent' });
+  expect(within(picker).getByRole('option', { name: 'Legacy pilot · Playbook v2 · r2' })).toBeInTheDocument();
+
+  fireEvent.change(picker, { target: { value: `${agent.id}::playbook-v2` } });
+  chooseDeck(aiSeat, mastered.name);
+  fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+  await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ seats: [{ kind: 'human', agent_id: '', deck_id: human.id }, { kind: 'agent', agent_id: agent.id, deck_id: mastered.id, playbook: 'v2' }] })));
+});

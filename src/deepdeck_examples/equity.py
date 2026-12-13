@@ -43,6 +43,8 @@ DRAW_DISCOUNT = 0.9
 REDUNDANCY = 0.5
 """The marginal value of a second card that fills the same role (insurance only)."""
 REDUNDANT_ROLES = ("reanimate", "removal", "counterspell", "discard")
+CAST_REDUNDANT_ROLES = (*REDUNDANT_ROLES, "burn")
+"""With the cast scorer (Playbook v2), a second burn spell in hand is insurance too."""
 OPPONENT_REANIMATION = 0.5
 """Chance an opponent seen returning creatures from any graveyard takes one of ours."""
 GRAVEYARD_PAYOFFS = ("delve", "escape", "card types among cards in your graveyard")
@@ -115,9 +117,11 @@ class ZoneValuer:
         plan: DeckPlan | None = None,
         patterns: Sequence[PolicyPattern] = (),
         roles: Sequence[Mapping[str, Any]] = (),
+        redundant_roles: Sequence[str] = REDUNDANT_ROLES,
     ) -> None:
         self.game = game
         self.roles = roles
+        self.redundant_roles = frozenset(redundant_roles)
         self.applied_roles: set[str] = set()
         self.plan = plan or DeckPlan()
         self.patterns = patterns
@@ -335,7 +339,7 @@ class ZoneValuer:
         return any(c.is_type("Creature") and c.id != own for c in self.game.me.zone("graveyard"))
 
     def _redundant(self, card: Card | Mapping[str, Any], tags: Iterable[str]) -> bool:
-        roles = set(tags) & set(REDUNDANT_ROLES)
+        roles = set(tags) & self.redundant_roles
         if not roles:
             return False
         others = [c for c in self.game.me.hand if not (isinstance(card, Card) and c.id == card.id)]

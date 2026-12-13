@@ -228,7 +228,7 @@ export function PlayHub({
       const seat = (current[index]?.kind !== 'human' && displacedHumans.length ? displacedHumans.shift() : current[index]) ?? { kind: index === 0 && mode === "table" ? "human" : "agent", agentId: "", deckId: "" };
       const kind = mode === "batch" ? "agent" : seat.kind;
       const agent = agents.find((candidate) => candidate.id === seat.agentId && candidate.format === format) ?? agents.find((candidate) => candidate.format === format && !agentUnavailable(candidate)) ?? agents.find((candidate) => candidate.format === format);
-      return { ...seat, kind, playbook: Boolean(kind === 'agent' && seat.playbook && seat.agentId !== 'random' && agent?.id === seat.agentId && supportsPlaybookVariant(agent)), agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
+      return { ...seat, kind, playbook: kind === 'agent' && seat.playbook && seat.agentId !== 'random' && agent?.id === seat.agentId && supportsPlaybookVariant(agent) ? seat.playbook : false, agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
     });});
   }, [agents, decks, format, mode]);
 
@@ -290,7 +290,7 @@ export function PlayHub({
           ...(agentSeats[0] ? {model_id: agentSeats[0].agentId} : {}),
           format,
           games: mode === "batch" ? games : 1,
-          seats: seats.map((seat) => ({ kind: seat.kind, agent_id: seat.agentId, deck_id: seat.deckId || "random", ...(seat.kind === 'agent' && seat.playbook ? {playbook: true} : {}), ...(seat.agentTag ? {agent_tags: [seat.agentTag]} : {}), ...(seat.agentCollection ? {agent_collections: [seat.agentCollection]} : {}), ...(seat.deckTag ? {deck_tags: [seat.deckTag]} : {}), ...(seat.deckCollection ? {deck_collections: [seat.deckCollection]} : {}) })),
+          seats: seats.map((seat) => ({ kind: seat.kind, agent_id: seat.agentId, deck_id: seat.deckId || "random", ...(seat.kind === 'agent' && seat.playbook ? {playbook: seat.playbook} : {}), ...(seat.agentTag ? {agent_tags: [seat.agentTag]} : {}), ...(seat.agentCollection ? {agent_collections: [seat.agentCollection]} : {}), ...(seat.deckTag ? {deck_tags: [seat.deckTag]} : {}), ...(seat.deckCollection ? {deck_collections: [seat.deckCollection]} : {}) })),
           engine_url: status?.engine.url ?? "http://127.0.0.1:8787",
           ...settings,
       });

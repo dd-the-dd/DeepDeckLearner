@@ -25,7 +25,14 @@ import networkx as nx  # type: ignore[import-untyped]
 from . import deck_legality
 from .commander_season import SCHEDULE_VERSION, required_match_step, season_tables
 from .local_seats import competition_player_id, local_player_ids
-from .play_settings import PLAYBOOK_FORMATS, local_play_settings
+from .play_settings import (
+    PLAYBOOK_FORMATS,
+    local_play_settings,
+    playbook_field,
+    playbook_suffix,
+    playbook_variant,
+    with_playbook_suffix,
+)
 
 FORMATS = {
     "single",
@@ -429,13 +436,13 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         if human and not entrant_name.isprintable():
             raise ValueError("Choose a single-line name for each local player.")
         # "<pilot> · Playbook": the same agent steered by its deck's shared playbook, as on a
-        # table. It may enter next to its plain pilot, so its name always shows the variant.
+        # table ("· Playbook v2" adds the cast scorer). It may enter next to its plain pilot and
+        # its other variant, so its name always shows the variant.
         # A random agent draws its own Playbook variant, if any, when the competition starts.
-        playbook = not human and not random_agent and p.get("playbook") is True
-        if playbook and game_format not in PLAYBOOK_FORMATS:
+        variant = None if human or random_agent else playbook_variant(p.get("playbook"))
+        if variant and game_format not in PLAYBOOK_FORMATS:
             raise ValueError("The Playbook variant is only available in Legacy and Commander.")
-        if playbook and "playbook" not in entrant_name.lower():
-            entrant_name = f"{entrant_name[:89]} · Playbook"
+        entrant_name = with_playbook_suffix(entrant_name, variant)
         entrants.append(
             {
                 "id": f"p{i}",
@@ -443,7 +450,7 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
                 "kind": "human" if human else "agent",
                 "agent_id": "local-player" if human else p["agent_id"],
                 "deck_id": str(p.get("deck_id") or "random"),
-                **({"playbook": True} if playbook else {}),
+                **playbook_field(variant),
             }
         )
     if payload.get("seeding", "random") not in ("random", "registration"):
@@ -1015,8 +1022,8 @@ class CompetitionService:
                 (policy.get("strategyGraph") or {}).get("playbook") or {}
             ).get("enabled"):
                 raise ValueError(f"{p['name']}: this pilot already plays with its own playbook.")
-            p["agentName"] = policy.get("name", p["name"]) + (
-                " · Playbook" if p.get("playbook") else ""
+            p["agentName"] = policy.get("name", p["name"]) + playbook_suffix(
+                playbook_variant(p.get("playbook"))
             )
             p["initialRevision"] = policy.get("revision")
         c["deckAdjustments"] = self._check_decks(c)
@@ -1409,7 +1416,7 @@ class CompetitionService:
                 "kind": people[p].get("kind", "agent"),
                 "agent_id": people[p]["agent_id"],
                 "deck_id": people[p]["deck_id"],
-                **({"playbook": True} if people[p].get("playbook") else {}),
+                **playbook_field(playbook_variant(people[p].get("playbook"))),
                 **(
                     {
                         "player_id": competition_player_id(c["id"], p),
