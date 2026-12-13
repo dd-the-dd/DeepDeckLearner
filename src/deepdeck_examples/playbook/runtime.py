@@ -529,6 +529,17 @@ class PlaybookAdvisor:
         self.used["targets"] += 1
         return base + TARGET_POINTS * threat * urgency
 
+    def stack_threat(self, card: Card) -> float | None:
+        """Points for countering `card` when it is a piece of the opponent's line (`targets`
+        threat); 0 when their pieces are known and it is not one; None without them."""
+        if "targets" not in self.levers or not any(v > 0 for v in self.view.threat.values()):
+            return None
+        threat = self.view.threat.get(card.name, 0.0)
+        if threat <= 0:
+            return 0.0
+        self.used["targets"] += 1
+        return TARGET_POINTS * threat
+
     def target_order(self, cards: Sequence[Card], source: Card | None) -> list[float]:
         return [v if (v := self.target_value(c, source)) is not None else permanent_value(c) for c in cards]
 
