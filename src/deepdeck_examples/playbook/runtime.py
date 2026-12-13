@@ -475,10 +475,12 @@ def _cost_cards(action: Action) -> list[str]:
         if not any(word in key.casefold() for word in COST_KEY_WORDS) or not isinstance(value, list):
             continue
         for item in value:
-            if isinstance(item, str):
-                found.append(item)
-            elif isinstance(item, Mapping) and isinstance(item.get("instanceId"), str):
-                found.append(str(item["instanceId"]))
+            # Engine activation costs wrap the card: {"card": {"instanceId": ...}}.
+            inner = item.get("card", item) if isinstance(item, Mapping) else item
+            if isinstance(inner, str):
+                found.append(inner)
+            elif isinstance(inner, Mapping) and isinstance(inner.get("instanceId"), str):
+                found.append(str(inner["instanceId"]))
     return found
 
 
@@ -597,7 +599,10 @@ class PlaybookAdvisor:
                 self.used["sequencing"] += 1
             return out
         spent = [game.card(i) for i in _cost_cards(action)]
-        if any(c is not None and c.id != source.id and c.name in line.pieces for c in spent):
+        # The line's outlet is meant to spend its "inHand" pieces (the target a discard outlet bins).
+        feeds_outlet = (line.pieces.get(source.name) or {}).get("role") == "outlet"
+        if any(c is not None and c.id != source.id and c.name in line.pieces
+               and not (feeds_outlet and line.pieces[c.name].get("role") == "inHand") for c in spent):
             out.append(ScoreContribution("combo_progress", SPEND_PIECE, 1.0,
                                          "Playbook: this cost spends a piece of our best line."))
             self.used["sequencing"] += 1

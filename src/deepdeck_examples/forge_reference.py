@@ -154,6 +154,57 @@ def _cost_choice_shape(value: object) -> object:
     return shape
 
 
+EQUITY_POINTS = 3000.0
+"""Score points per unit of equity when a discard cost is priced (0.1 equity = 300 points)."""
+DISCARD_FLOOR = 300.0
+"""Minimum penalty for discarding a card worth more in hand: the ability alone never pays for it."""
+DISCARD_GAIN_CAP = 600.0
+
+
+def _chosen_instance_ids(value: object) -> list[str]:
+    """Instance ids in a chosen-object value: "id", {"instanceId"} or {"card": {"instanceId"}}."""
+    items = value if isinstance(value, list) else [value]
+    found: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, Mapping):
+            inner = item.get("card", item)
+            if isinstance(inner, Mapping) and isinstance(inner.get("instanceId"), str):
+                found.append(str(inner["instanceId"]))
+    return found
+
+
+def activation_discards(decision: Decision, action: Action) -> list[Card]:
+    """Cards an activated ability discards as its cost, read from the source's IR.
+
+    A `discardCard` cost naming a chosen object (`activationCostCard0`) is
+    paid with the cards the action's decisions bind to that id.
+    """
+    source = decision.card_for(action)
+    choices = action.raw.get("decisions")
+    if source is None or not isinstance(choices, dict):
+        return []
+    rules = [rule for rule in source.rules if isinstance(rule, Mapping)]
+    index = choices.get("abilityRuleIndex")
+    if isinstance(index, int) and 0 <= index < len(source.rules):
+        rule = source.rules[index]
+        rules = [rule] if isinstance(rule, Mapping) else []
+    cards: list[Card] = []
+    for rule in rules:
+        for cost in rule.get("costs") or []:
+            if not isinstance(cost, Mapping) or cost.get("kind") != "discardCard":
+                continue
+            chosen = cost.get("card")
+            if not isinstance(chosen, Mapping) or chosen.get("kind") != "chosenObject":
+                continue
+            for instance_id in _chosen_instance_ids(choices.get(str(chosen.get("id")))):
+                card = decision.game.card(instance_id)
+                if card is not None:
+                    cards.append(card)
+    return cards
+
+
 def _action_by_id(decision: Decision, action_id: str) -> Action | None:
     if isinstance(decision, EngineDecision):
         return decision.action(action_id)
@@ -507,12 +558,53 @@ class ForgeReferenceAgent(Agent):
             raise LookupError(f"selected action {selected.action_id!r} is not legal")
         return action
 
+    def _apply_discard_cost(
+        self, decision: Decision, score: ActionScore, valuer: ZoneValuer | None
+    ) -> ActionScore:
+        """Price the cards an activation discards as its cost, in equity.
+
+        The graph scores an activation from its source card, so a discard
+        outlet (Putrid Imp) looked as good with any card and repeated until
+        the hand was empty. A cost card worth more in the graveyard (a
+        reanimation target) is a gain; any other card must not be thrown
+        away for the ability alone.
+        """
+        action = _action_by_id(decision, score.action_id)
+        if valuer is None or action is None or action.kind != "activateAbility":
+            return score
+        discarded = activation_discards(decision, action)
+        if not discarded:
+            return score
+        cost = sum(valuer.discard_cost(card) for card in discarded)
+        if cost > 0:
+            raw = -(DISCARD_FLOOR + EQUITY_POINTS * cost)
+            reason = "The discard cost throws away cards worth more in hand than in the graveyard."
+        else:
+            raw = min(DISCARD_GAIN_CAP, EQUITY_POINTS * -cost)
+            reason = "The discard cost puts a card where it is worth more (graveyard)."
+        addition = ScoreContribution("resource_preservation", raw, 1.0, reason)
+        return ActionScore(
+            score.action_id,
+            score.total + addition.score,
+            (*score.contributions, addition),
+            score.tags,
+        )
+
     async def choose_priority(self, decision: Decision) -> DecisionResult:
         advisor = self._advisor(decision)
         graph = WeightedDecisionGraph(self._policy_for(decision), advisor)
         actions = self._strategic_actions(decision)
+        valuer = (
+            self._valuer(decision)
+            if any(action.kind == "activateAbility" for action in actions)
+            else None
+        )
         scores = [
-            self._apply_preferences(decision, graph.score_priority(decision, action))
+            self._apply_discard_cost(
+                decision,
+                self._apply_preferences(decision, graph.score_priority(decision, action)),
+                valuer,
+            )
             for action in actions
         ]
         if not scores:
@@ -523,7 +615,13 @@ class ForgeReferenceAgent(Agent):
             started = time.perf_counter()
             reference_graph = WeightedDecisionGraph(self._base_policy_for(decision))
             reference = reference_graph.choose(decision, [
-                self._apply_preferences(decision, reference_graph.score_priority(decision, action))
+                self._apply_discard_cost(
+                    decision,
+                    self._apply_preferences(
+                        decision, reference_graph.score_priority(decision, action)
+                    ),
+                    valuer,
+                )
                 for action in actions
             ])
             self._diagnostic_seconds += time.perf_counter() - started
@@ -637,6 +735,29 @@ class ForgeReferenceAgent(Agent):
             rest = [item for item in by_top if item not in unwanted]
             count = min(maximum, max(minimum, len(unwanted)))
             selected = [instance_id for instance_id, _ in [*unwanted, *rest][:count]]
+        elif (
+            choice_kind == "cardSelection"
+            and (destination := _selection_destination(decision, choice)) is not None
+            and destination[0] == "hand"
+        ):
+            # A selection into hand (Atraxa, one card per type), read from the
+            # IR: take the cards whose hand value beats where the rest go (the
+            # graveyard when the ability bins them), so a Sneak Attack deck
+            # takes the fatty it can put in play while a Reanimator leaves its
+            # target in the graveyard.
+            minimum = max(0, int(choice.get("minimum", 0)))
+            maximum = max(minimum, int(choice.get("maximum", len(cards))))
+            valuer = zones = self._valuer(decision)
+            rest_in_graveyard = destination[1]
+
+            def gain(card: Card) -> float:
+                return zones.in_hand(card) - (
+                    zones.in_graveyard(card) if rest_in_graveyard else 0.0
+                )
+
+            best = sorted(cards, key=lambda item: (-gain(item[1]), item[0]))
+            wanted = sum(gain(c) > 0 for _, c in best)
+            selected = [i for i, _ in best[: min(maximum, max(minimum, wanted))]]
         elif choice_kind == "cardSelection" and "searchedcards" in context:
             # A search takes the cards worth the most in hand right now.
             minimum = max(0, int(choice.get("minimum", 0)))
@@ -960,6 +1081,61 @@ LOSING_DESTINATIONS = (
     "surveilmove",
     "surveilgraveyard",
 )
+
+
+def _selection_destination(
+    decision: Decision, choice: Mapping[str, Any]
+) -> tuple[str, bool] | None:
+    """Where a resolving card selection sends the chosen cards, read from the IR.
+
+    Returns (zone kind of the moveCards fed by this choice, whether the same
+    ability also moves cards to a graveyard), or None when no visible card
+    declares the choice.
+    """
+    decision_id = str(choice.get("decisionId") or decision.request_id).rsplit(":", 1)[-1]
+    if not decision_id:
+        return None
+    me = decision.game.me
+    sources = [
+        Card(item["card"]) for item in decision.game.stack if isinstance(item.get("card"), dict)
+    ]
+    sources += [*me.battlefield, *me.zone("graveyard"), *me.zone("exile"), *me.hand]
+    for source in sources:
+        for rule in source.rules:
+            nodes = list(_ir_dicts(rule))
+            if not any(
+                node.get("kind") == "chooseCards" and node.get("id") == decision_id
+                for node in nodes
+            ):
+                continue
+            moves = [node for node in nodes if node.get("kind") == "moveCards"]
+            for move in moves:
+                cards, to = move.get("cards"), move.get("to")
+                if (
+                    isinstance(cards, Mapping)
+                    and cards.get("decisionId") == decision_id
+                    and isinstance(to, Mapping)
+                ):
+                    rest = any(
+                        isinstance(other.get("to"), Mapping)
+                        and other["to"].get("kind") == "graveyard"
+                        for other in moves
+                    )
+                    return str(to.get("kind", "")), rest
+    return None
+
+
+def _ir_dicts(value: object) -> list[Mapping[str, Any]]:
+    found: list[Mapping[str, Any]] = []
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, Mapping):
+            found.append(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
 
 
 def _all_on_top_of_our_library(decision: Decision, cards: Sequence[tuple[str, Card]]) -> bool:

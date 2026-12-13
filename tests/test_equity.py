@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 from deepdeck_agent import Card, Decision, Game
 
@@ -283,3 +286,117 @@ def test_agent_studio_keeps_valid_card_roles_and_rejects_bad_ones() -> None:
             profile="balanced",
             weights=weights,
         )
+
+
+IR = json.loads((Path(__file__).parent / "fixtures" / "card_ir.json").read_text(encoding="utf-8"))[
+    "cards"
+]
+
+
+def ir_card(instance_id: str, name: str, *, owner: str = "p1", **extra: object) -> dict:
+    """A card built from its Engine IR (tests/fixtures/card_ir.json)."""
+    definition = {
+        key: value for key, value in IR[name].items() if value is not None and key != "name"
+    }
+    built = card(instance_id, name, definition.pop("typeLine"), **{**definition, **extra})
+    built["owner"] = built["controller"] = owner
+    return built
+
+
+def imp_activations(current: Game, payments: list[str]) -> Decision:
+    options = [
+        {
+            "id": f"imp-{paid}",
+            "kind": "activateAbility",
+            "cardInstanceId": "imp",
+            "decisions": {
+                "abilityRuleIndex": 0,
+                "activationCostCard0": [{"card": {"instanceId": paid}}],
+                "manaPayment": [],
+            },
+        }
+        for paid in payments
+    ]
+    options.append({"id": "pass", "kind": "passPriority"})
+    return Decision("priority:4:0:0", "p1", {"kind": "priority", "options": options}, current)
+
+
+@pytest.mark.asyncio
+async def test_a_discard_outlet_bins_the_target_once_and_keeps_the_rest_of_the_hand() -> None:
+    # Bug: Putrid Imp was activated again and again until the hand was empty
+    # (Reanimate included): the activation was scored without its cost card.
+    imp = ir_card("imp", "Putrid Imp")
+    gris = ir_card("gris", "Griselbrand", **GRISELBRAND)
+    reanimate = card("reanimate", "Reanimate", "Sorcery", **REANIMATE)
+    lands = [island(0), island(1)]
+    deck = [imp["definition"], gris["definition"], reanimate["definition"]]
+    # The user's starter prefers Putrid Imp: the preference must not pay for a card.
+    agent = ForgeReferenceAgent(prefer_cards=["Putrid Imp", "Reanimate"])
+    before = game(hand=[gris, reanimate, island(2)], battlefield=[imp, *lands])
+    await agent.on_game_start(before, deck)
+
+    first = await agent.make_decision(imp_activations(before, ["reanimate", "gris", "island-2"]))
+    after = game(hand=[reanimate, island(2)], battlefield=[imp, *lands], graveyard=[gris])
+    second = await agent.make_decision(imp_activations(after, ["reanimate", "island-2"]))
+
+    assert first.action_id == "imp-gris"
+    assert second.action_id == "pass"
+
+
+@pytest.mark.asyncio
+async def test_atraxa_takes_the_fatty_sneak_attack_can_put_in_play() -> None:
+    # Bug: with Sneak Attack and red mana ready, the big creatures were left
+    # behind (and binned ones feed an opponent's Reanimate from any graveyard).
+    sneak = ir_card("sneak", "Sneak Attack")
+    atraxa = ir_card("atraxa", "Atraxa, Grand Unifier")
+    gris = ir_card("gris", "Griselbrand")
+    supplier = ir_card("supplier", "Stitcher's Supplier")
+    their_reanimate = ir_card("their-reanimate", "Reanimate", owner="p2")
+    lands = [card(f"mountain-{i}", "Mountain", "Basic Land — Mountain") for i in range(3)]
+    current = game(battlefield=[sneak, atraxa, *lands[:2]], library=[gris, supplier])
+    current.raw["players"][1]["graveyard"] = [their_reanimate]
+    agent = ForgeReferenceAgent()
+    await agent.on_game_start(current, [sneak["definition"], gris["definition"]])
+    choice = Decision(
+        "resolution:stack:6:cardTypeCreature",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": "cardTypeCreature",
+                "candidateCardInstanceIds": ["supplier", "gris"],
+                "minimum": 0,
+                "maximum": 1,
+                "prompt": "Choose cards to put into hand.",
+            },
+            "options": [],
+        },
+        current,
+    )
+
+    result = await agent.make_decision(choice)
+    # Then the hand is too big: the land goes, not the creature Sneak Attack
+    # puts in play (it was binned as an uncastable 7-drop).
+    second = ir_card("atraxa-2", "Atraxa, Grand Unifier")
+    later = game(hand=[second, lands[2]], battlefield=[sneak, atraxa, *lands[:2]])
+    later.raw["players"][1]["graveyard"] = [their_reanimate]
+    discard = Decision(
+        "discard:p1",
+        "p1",
+        {
+            "kind": "discard",
+            "options": [
+                {"id": "discard-atraxa", "kind": "discard", "cardInstanceId": "atraxa-2"},
+                {"id": "discard-land", "kind": "discard", "cardInstanceId": "mountain-2"},
+            ],
+        },
+        later,
+    )
+    discarded = await agent.make_decision(discard)
+
+    assert result.card_instance_ids == ["gris"]
+    assert discarded.action_id == "discard-land"
+    valuer = ZoneValuer(later, agent._plans_by_player_id["p1"])
+    assert valuer.outlet_delay == 0
+    assert valuer.opponent_reanimates and valuer.in_graveyard(Card(second)) < 0
