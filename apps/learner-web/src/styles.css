@@ -2953,3 +2953,28 @@ button[aria-busy="true"] {
   font-size: .75rem;
 }
 
+
+/* Direction B table: choices dock in Pixi's bottom-right action column, above
+   Pass turn and the primary button; they never sit in the stack/log drawer. */
+.local-pixi-table .pixi-decision-dock.docked {
+  justify-items: end;
+  width: 100%;
+}
+
+.local-pixi-table .pixi-decision-dock.docked > .pixi-target-prompt,
+.local-pixi-table .pixi-decision-dock.docked > .pixi-action-palette,
+.local-pixi-table .pixi-decision-dock.docked > .pixi-card-name-choice {
+  width: 100%;
+  justify-items: end;
+  box-sizing: border-box;
+}
+
+.local-pixi-table .pixi-decision-dock.docked .pixi-action-palette > div {
+  justify-content: flex-end;
+}
+
+.local-pixi-table .pixi-decision-dock.docked .pixi-decision-waiting {
+  border-color: rgba(232, 215, 178, .22);
+  background: rgba(14, 17, 22, .88);
+  color: #a99f8c;
+}
