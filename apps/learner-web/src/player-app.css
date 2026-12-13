@@ -113,6 +113,11 @@
 .competition-entrants { list-style:none; margin:18px 0 0; padding:0; display:grid; gap:12px; }
 .competition-entrants li { display:flex;flex-wrap:wrap; gap:12px; align-items:center; padding:14px; border:1px solid var(--dd-line); border-radius:8px; }
 .competition-entrants li > label {flex:1 1 170px;}
+/* The deck chooser is a size container (its intrinsic width is 0): give it a real share of the row,
+   so its field never collapses over the Remove button. */
+.competition-entrants li > .deck-chooser {flex:1 1 220px;}
+.competition-entrants li > button {flex:none;}
+.competition-entrants .deck-chooser .field-help-button {padding:0;}
 .entrant-bulk { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:14px; }
 .entrant-random { display:inline-flex; gap:6px; align-items:center; }
 .entrant-random input { width:72px; padding:9px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); color:var(--dd-ink); }
