@@ -418,8 +418,10 @@ button { color: inherit; }
 .deck-picker-results small { color:var(--dd-muted);font-size:12px; }
 .deck-picker-results article > button,.deck-picker > footer > button { border:1px solid var(--dd-line);border-radius:6px;background:var(--dd-card);padding:9px 12px;cursor:pointer; }
 .deck-picker > footer { display:flex;align-items:center;justify-content:space-between;gap:15px;margin-top:20px;font-size:13px; }
-.local-table-exit { position:absolute;top:12px;right:16px;z-index:120;border:1px solid #d5c7b7;border-radius:6px;background:#faf6ef;padding:10px 14px;color:var(--dd-ink);font-size:13px;cursor:pointer; }
-.local-table-closing { position:absolute;top:60px;right:16px;z-index:120;margin:0;border:1px solid #d5c7b7;border-radius:6px;background:#faf6ef;padding:8px 12px;color:var(--dd-ink);font-size:13px; }
+.local-table-exit { position:absolute;top:10px;right:14px;z-index:120;border:1px solid rgba(232,215,178,.28);border-radius:999px;background:rgba(14,17,22,.82);padding:7px 14px;color:#e8dcc4;font-size:12px;font-weight:700;cursor:pointer;backdrop-filter:blur(6px); }
+.local-table-exit:hover { border-color:#e3b75a;color:#ffe6a8; }
+.local-pixi-table .pixi-game-corner { right:9.5rem; }
+.local-table-closing { position:absolute;top:52px;right:14px;z-index:120;margin:0;border:1px solid rgba(232,215,178,.28);border-radius:8px;background:rgba(14,17,22,.82);padding:7px 12px;color:#e8dcc4;font-size:12px; }
 .active-strip > div { flex:1; }
 .active-strip > button { border:1px solid #b7cabd;border-radius:6px;background:#fffdfa;padding:9px 13px;cursor:pointer; }
 .replay-browser .list-loading { padding:20px;color:var(--dd-muted);font-size:13px; }
@@ -699,8 +701,6 @@ button { color: inherit; }
 .replay-theater .pixi-replay-caption > span { display:flex;gap:6px;align-items:baseline;padding:7px 10px;font-size:11px; }
 .replay-theater .pixi-replay-caption b { font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .replay-theater .pixi-replay-controls label,.replay-theater .pixi-replay-controls > span { color:#f0e7d9;font-size:11px; }
-.replay-theater .pixi-game-prototype .pixi-game-mode { font-size:0 !important; }
-.replay-theater .pixi-game-mode::after { content:'DEEPDECK · MATCH REPLAY';font-size:10px; }
 .replay-partial-notice,.replay-theater > .inline-error { flex:none;margin:0;padding:7px 18px;background:#fbedd2;color:#76521c;font-size:12px; }
 @media (max-width:760px) {
   .replay-theater-header { gap:8px;flex-wrap:wrap;padding:8px 10px; }
@@ -877,9 +877,9 @@ button { color: inherit; }
   .player-main { margin:0 0 68px; }.player-header { align-items:flex-start;min-height:0;padding:20px; }.player-header h1 { font-size:29px; }.player-header p,.header-actions .dd-pill { display:none; }.player-content { padding:16px; }.setup-card { grid-template-columns:1fr; }.setup-strip { display:none; }.game-options { grid-template-columns:1fr; }.seat-grid,.seat-grid.seats-4 { grid-template-columns:1fr; }.launch-bar,.deploy-action { align-items:stretch;flex-direction:column; }.deck-workshop { grid-template-columns:1fr; }.workshop-deck-grid { grid-template-columns:1fr; }.deck-editor-header { grid-template-columns:1fr; }.deck-editor-actions { flex-wrap:wrap; }.deck-editor-layout { grid-template-columns:1fr; }.deck-editor-meta { position:static; }.deck-card-list article { grid-template-columns:40px minmax(0,1fr) auto; }.deck-card-list article > select { grid-column:2; }.quantity-stepper { grid-column:3;grid-row:1; }.remove-card { grid-column:3;grid-row:2;justify-self:end; }.feature-heading,.connection-banner { align-items:flex-start;grid-template-columns:1fr;flex-direction:column; }.connection-banner .league-crest { display:none; }.deploy-grid { grid-template-columns:1fr; }.replay-browser { grid-template-columns:1fr; }.replay-browser > aside { max-height:230px; }.replay-stage { min-height:480px; }.insight-kpis { grid-template-columns:repeat(2,1fr); }.insight-grid { grid-template-columns:1fr; }.assistant-fab { right:14px;bottom:80px; }.agent-value-strip { grid-template-columns:1fr; }.agent-value-strip > button { grid-column:auto; }.storage-meter { display:none; }
 }
 
-/* Pixi extensions live inside its bottom toolbar, never above the battlefield. */
+/* Pixi extensions live in the table's dark action column, above its gold button. */
 .pixi-extension-controls .spectator-perspective,
-.pixi-extension-controls .match-sound-controls { margin:0;padding:0;border:0;background:none;color:#344054;display:flex;align-items:center;gap:.5rem;min-width:0; }
+.pixi-extension-controls .match-sound-controls { margin:0;padding:0;border:0;background:none;color:#e8dcc4;display:flex;align-items:center;gap:.5rem;min-width:0; }
 .pixi-extension-controls label { display:flex;align-items:center;gap:.35rem;font-size:12px; }
 .pixi-extension-controls select { min-height:36px;max-width:220px;width:auto;padding:5px; }
 .pixi-extension-controls .match-sound-controls input { width:84px;min-width:0; }
