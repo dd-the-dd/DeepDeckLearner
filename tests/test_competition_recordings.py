@@ -219,3 +219,23 @@ def test_recording_marker_ignores_invalid_or_unbound_acknowledgements(tmp_path, 
         job.kind = "training.pool"
     manager._consume_process_marker(job, "DEEPDECK_RECORDING_STATUS " + json.dumps(body))
     assert job.details == {"completed": 0}
+
+
+def test_a_finished_job_is_looked_up_once_per_attempt(tmp_path, monkeypatch):
+    from deepdeck_learner import competition_recordings
+
+    calls: list[str] = []
+
+    def owned(root, event_id, match_id, job):
+        calls.append(job["id"])
+        return None
+
+    monkeypatch.setattr(competition_recordings, "_owned_recording", owned)
+    finished = {"id": "job-1", "kind": "playtest.batch", "status": "stopped"}
+    running = {"id": "job-2", "kind": "playtest.batch", "status": "running"}
+    for _ in range(3):
+        assert recover_attempt_recording(tmp_path, "event", "m1", finished) is None
+        assert recover_attempt_recording(tmp_path, "event", "m1", running) is None
+    # Every competition read repeated the finished job's file lookups; a running job may
+    # still write its recording, so it is looked up each time.
+    assert calls.count("job-1") == 1 and calls.count("job-2") == 3
