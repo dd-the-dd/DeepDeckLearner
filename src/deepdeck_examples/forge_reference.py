@@ -29,6 +29,8 @@ from .strategic_graph import (
     mulligan_bottom_value,
     opening_hand_score,
     permanent_value,
+    produced_colors,
+    required_colors,
 )
 
 if TYPE_CHECKING:
@@ -762,6 +764,24 @@ class ForgeReferenceAgent(Agent):
             best = sorted(cards, key=lambda item: (-gain(item[1]), item[0]))
             wanted = sum(gain(c) > 0 for _, c in best)
             selected = [i for i, _ in best[: min(maximum, max(minimum, wanted))]]
+        elif choice_kind == "cardSelection" and _imprints_for_linked_colors(decision, cards):
+            # Imprint for mana (Chrome Mox, read from the IR: the resolving
+            # source adds `one mana of any of the exiled card's colors`). The
+            # exiled card is a cost: give up the least valuable card, first
+            # one whose color the rest of the hand needs and our permanents
+            # cannot make yet.
+            minimum = max(0, int(choice.get("minimum", 0)))
+            maximum = max(minimum, int(choice.get("maximum", len(cards))))
+            order = {instance_id: index for index, (instance_id, _) in enumerate(ranked)}
+            cheapest = sorted(
+                cards,
+                key=lambda item: (
+                    not (required_colors(item[1]) & _missing_colors(decision, item[0])),
+                    order[item[0]],
+                    item[0],
+                ),
+            )
+            selected = [instance_id for instance_id, _ in cheapest[: min(maximum, max(minimum, 1))]]
         elif choice_kind == "cardSelection" and "searchedcards" in context:
             # A search takes the cards worth the most in hand right now.
             minimum = max(0, int(choice.get("minimum", 0)))
@@ -1127,6 +1147,37 @@ def _selection_destination(
                     )
                     return str(to.get("kind", "")), rest
     return None
+
+
+def _imprints_for_linked_colors(decision: Decision, cards: Sequence[tuple[str, Card]]) -> bool:
+    """Whether this selection exiles hand cards for the resolving source's mana.
+
+    The resolving ability is the top of the stack; its source reads the
+    exiled card's colors for mana (`linkedExiledCardColors` in the IR).
+    """
+    hand_ids = {card.id for card in decision.game.me.hand}
+    if not cards or any(instance_id not in hand_ids for instance_id, _ in cards):
+        return False
+    stack = decision.game.stack
+    top = stack[-1] if stack else None
+    source = top.get("card") if isinstance(top, Mapping) else None
+    if not isinstance(source, dict):
+        return False
+    return any(
+        node.get("kind") == "linkedExiledCardColors" for node in _ir_dicts(Card(source).rules)
+    )
+
+
+def _missing_colors(decision: Decision, without_id: str) -> frozenset[str]:
+    """Colors the rest of the hand costs that our permanents cannot make."""
+    me = decision.game.me
+    wanted: set[str] = set()
+    for card in me.hand:
+        if card.id != without_id:
+            wanted.update(required_colors(card))
+    for permanent in me.battlefield:
+        wanted -= available_colors(permanent) | produced_colors(permanent)
+    return frozenset(wanted)
 
 
 def _ir_dicts(value: object) -> list[Mapping[str, Any]]:

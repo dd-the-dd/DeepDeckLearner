@@ -1254,3 +1254,65 @@ def test_opposing_burn_clock_reads_only_cards_the_engine_showed_us() -> None:
     assert unfiltered.opposing_clock.kind != "direct-damage"
     assert revealed.opposing_clock.kind == "direct-damage"
     assert revealed.opposing_clock.sources == ("Lightning Bolt",)
+
+
+CHROME_MOX_RULES = [
+    {
+        "kind": "triggeredAbility",
+        "effects": [
+            {"kind": "chooseCards", "id": "chosenZoneCards", "zone": {"kind": "hand"}},
+            {
+                "kind": "moveCards",
+                "cards": {"kind": "chosenCards", "decisionId": "chosenZoneCards"},
+                "to": {"kind": "exile"},
+                "linkToSource": True,
+            },
+        ],
+    },
+    {
+        "kind": "activatedAbility",
+        "effects": [{"kind": "addMana", "mana": {"kind": "linkedExiledCardColors"}}],
+    },
+]
+
+
+@pytest.mark.asyncio
+async def test_chrome_mox_imprints_a_cheap_card_of_a_color_the_hand_needs() -> None:
+    # Replay batch-b91cd5f79607426e: the imprint took the most valuable card
+    # (Thassa's Oracle). The exiled card is a cost: give up a spare card, one
+    # whose color the rest of the hand needs and our lands cannot make.
+    mox = card("mox", "Chrome Mox", "Artifact", mana_cost="{0}", rules=CHROME_MOX_RULES)
+    hand = [
+        card("oracle", "Thassa's Oracle", "Creature", mana_cost="{U}{U}", power=1, toughness=3),
+        card("ritual", "Dark Ritual", "Instant", mana_cost="{B}"),
+        card("bolt", "Lightning Bolt", "Instant", mana_cost="{R}"),
+        card("fire", "Fireblast", "Instant", mana_cost="{4}{R}{R}"),
+    ]
+    swamp = card("swamp", "Swamp", "Basic Land - Swamp")
+    imprint = Decision(
+        "resolution:stack:2:chosenZoneCards",
+        "p1",
+        {
+            "kind": "resolutionChoice",
+            "choice": {
+                "kind": "cardSelection",
+                "decisionId": "chosenZoneCards",
+                "candidateCardInstanceIds": [c["instanceId"] for c in hand],
+                "minimum": 0,
+                "maximum": 1,
+            },
+            "options": [],
+        },
+        game(
+            hand=hand,
+            battlefield=[swamp, mox],
+            stack=[{"id": "stack:2", "abilityKind": "triggeredAbility", "card": mox}],
+        ),
+    )
+
+    result = await ForgeReferenceAgent().make_decision(imprint)
+
+    assert len(result.card_instance_ids) == 1
+    chosen = result.card_instance_ids[0]
+    # Red is the color the Swamp cannot make for the other red card.
+    assert chosen in {"bolt", "fire"}
