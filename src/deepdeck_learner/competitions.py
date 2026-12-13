@@ -416,10 +416,11 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(p, dict) or p.get("kind", "agent") not in {"agent", "human"}:
             raise ValueError("Choose a player or an AI for each entrant.")
         human = p.get("kind") == "human"
-        if not human and (
-            not isinstance(p.get("agent_id"), str) or not p["agent_id"] or p["agent_id"] == "random"
-        ):
-            raise ValueError("Each entrant needs a specific AI agent; its deck may be random.")
+        if not human and (not isinstance(p.get("agent_id"), str) or not p["agent_id"]):
+            raise ValueError("Choose an AI agent, or a random one, for each entrant.")
+        random_agent = not human and p["agent_id"] == "random"
+        if random_agent and p.get("deck_id") not in (None, "", "random"):
+            raise ValueError("A random agent also plays a random deck among its mastered decks.")
         if human and (
             not isinstance(p.get("deck_id"), str) or not p["deck_id"] or p["deck_id"] == "random"
         ):
@@ -429,7 +430,8 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Choose a single-line name for each local player.")
         # "<pilot> · Playbook": the same agent steered by its deck's shared playbook, as on a
         # table. It may enter next to its plain pilot, so its name always shows the variant.
-        playbook = not human and p.get("playbook") is True
+        # A random agent draws its own Playbook variant, if any, when the competition starts.
+        playbook = not human and not random_agent and p.get("playbook") is True
         if playbook and game_format != "legacy":
             raise ValueError("The Playbook variant is only available in Legacy.")
         if playbook and "playbook" not in entrant_name.lower():
@@ -993,6 +995,7 @@ class CompetitionService:
         from .agent_studio import find_agent
 
         c = create_competition(payload)
+        self._draw_random_entrants(c)
         for p in c["entrants"]:
             if p.get("kind") == "human":
                 from .catalogs import downloaded_decks
@@ -1021,6 +1024,72 @@ class CompetitionService:
             self._save(c)
             self._start()
         return c
+
+    def _draw_random_entrants(self, c: dict[str, Any]) -> None:
+        """Draw every random agent and deck once, from the tournament seed, before any match.
+
+        The drawn agent/deck replace "random" on the entrant for every match of the event;
+        ``randomAgent``/``randomDeck`` keep that they were drawn, for display. Each entrant has
+        its own generator (keyed by its registration id), so a draw does not depend on seeding.
+        """
+        from .agent_studio import find_agent, list_agents
+
+        pool: builtins.list[dict[str, Any]] | None = None
+        for p in c["entrants"]:
+            if p.get("kind") == "human" or "random" not in (p["agent_id"], p["deck_id"]):
+                continue
+            rng = random.Random(f"competition-entrant:{c['playSettings']['firstSeed']}:{p['id']}")
+            if p["agent_id"] == "random":
+                if pool is None:
+                    pool = [
+                        a
+                        for a in list_agents(self.root)
+                        if a.get("format") == c["format"]
+                        and any(not d.get("unavailable") for d in a.get("decks", []))
+                    ]
+                # Every pilot, and its "· Playbook" variant where the format offers one.
+                options = [(a, False) for a in pool] + [
+                    (a, True)
+                    for a in pool
+                    if c["format"] == "legacy"
+                    and "benchmark-opponent" not in (a.get("tags") or [])
+                    and not ((a.get("strategyGraph") or {}).get("playbook") or {}).get("enabled")
+                ]
+                if not options:
+                    raise ValueError(
+                        f"{p['name']}: no {c['format']} agent with an available deck can be drawn."
+                    )
+                options.sort(key=lambda option: (str(option[0].get("id")), option[1]))
+                agent, playbook = options[rng.randrange(len(options))]
+                drawn = str(agent.get("name", "AI")) + (" · Playbook" if playbook else "")
+                if p["name"].casefold().startswith("random"):
+                    p["name"] = drawn
+                elif playbook and "playbook" not in p["name"].casefold():
+                    p["name"] = f"{p['name'][:89]} · Playbook"
+                p.update(agent_id=str(agent["id"]), randomAgent=True)
+                if playbook:
+                    p["playbook"] = True
+                p["deck_id"] = "random"
+            policy = find_agent(self.root, p["agent_id"])[1]
+            ids = [str(d) for d in policy.get("deckVersionIds", [])]
+            downloaded = [
+                d for d in ids if (self.root / ".deepdeck" / "decks" / f"{d}.json").is_file()
+            ]
+            # A missing download is reported when the match starts, as for a chosen deck.
+            candidates = downloaded or ids
+            if not candidates:
+                raise ValueError(f"{p['name']}: choose a deck mastered by this agent.")
+            deck_id = candidates[rng.randrange(len(candidates))]
+            p.update(deck_id=deck_id, randomDeck=True, deckName=self._deck_name(deck_id))
+
+    def _deck_name(self, deck_id: str) -> str:
+        try:
+            deck = json.loads(
+                (self.root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text(encoding="utf-8")
+            )
+            return str(deck.get("name") or deck_id)
+        except (OSError, ValueError, AttributeError):
+            return deck_id
 
     def _check_decks(self, c: dict[str, Any]) -> builtins.list[dict[str, Any]]:
         """Refuse a deck no removal can fix; list the ones a match will trim."""
