@@ -530,7 +530,8 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
     return [...real, ...projection.filter(m => m.stage === stage && !known.has(m.id))];
   };
   const slotBadge = (state?: string) => state === 'qualified'
-    ? <span className="slot-badge qualified" title="This entrant is sure to play this match; the opponent can still change">Seed confirmed</span>
+    ? <span className="slot-badge qualified" title="This entrant won its way here and no pending result can move it">Seed confirmed</span>
+    : state === 'clinched' ? <span className="slot-badge qualified" title="Sure to make the playoffs; the seed can still change">Qualified</span>
     : state === 'projected' ? <span className="slot-badge projected" title="Estimated from the current results: subject to change">Seed estimated</span> : null;
   const playoffSeed = (p: string) => selected?.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed ?? Infinity;
   const matchCard = (m: CompetitionMatch, pairing?: string) => selected ? <article key={m.id} className={`competition-match ${m.status}${m.projected ? ' projected' : ''}`}>
@@ -540,7 +541,7 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
           {m.status==='dispatching' && <p role="status">Preparing decks and Oracle rules. The first launch can take longer; this match is already queued.</p>}
           {m.seriesWins && <small>Series match wins · first to {selected.parameters.playoffWins}</small>}
           {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} data-slot={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> {people.get(p)?.name}{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
-          {m.projected && m.slotStates?.some(state => state !== 'locked') && <small className="projection-note">Projection · subject to change</small>}
+          {m.projected && m.slotStates?.some(state => state === 'projected' || state === 'clinched') && <small className="projection-note">Projection · subject to change</small>}
           {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary>{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</details>}
           {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary>{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</details>}
           {m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}

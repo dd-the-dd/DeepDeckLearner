@@ -941,7 +941,7 @@ export type CompetitionMatch = {
   sources?: Array<string | null | {match: string; outcome: 'winner' | 'loser'}>; resetAfter?: string;
   group?: string; seriesWins?: number[]; seriesGames?: Array<{winner: string; score: number[] | null; replayId?: string | null}>;
   /** A projected playoff match (not played yet): how sure each slot's entrant is. */
-  projected?: boolean; slotStates?: Array<'locked' | 'qualified' | 'projected'>;
+  projected?: boolean; slotStates?: Array<'locked' | 'qualified' | 'clinched' | 'projected' | 'open'>;
 };
 export type CompetitionStanding = { id: string; name: string; seed: number; rank: number; played: number; wins: number; losses: number; draws: number; byes: number; points: number; gameWins: number; gameLosses: number; omw: number; gwp: number; ogw: number };
 export type LocalCompetition = {

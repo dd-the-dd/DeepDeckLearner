@@ -32,10 +32,10 @@ def test_a_decided_feeder_locks_its_winner_into_the_next_match() -> None:
     win(c, first, seat=2)
     final = next(p for p in projected_bracket(c) if p["round"] == 2)
     assert final["players"][0] == first["winner"]
-    assert final["slotStates"] == ["locked", "projected"]
-    # The undecided feeder is projected to its better seed.
-    seed = {p["id"]: p["seed"] for p in c["entrants"]}
-    assert final["players"][1] == min(second["players"], key=seed.__getitem__)
+    # Nobody is named before winning: the undecided feeder's slot stays open.
+    assert final["players"][1] is None
+    assert final["slotStates"] == ["locked", "open"]
+    assert second["status"] != "done"
 
 
 def test_a_cut_season_projects_its_playoffs_from_the_current_standings() -> None:
@@ -55,7 +55,7 @@ def test_a_season_leader_clinches_once_nobody_can_catch_up() -> None:
     assert leader in clinched_entrants(c)
     projection = projected_bracket(c)
     states = {p: s for m in projection for p, s in zip(m["players"], m["slotStates"], strict=True)}
-    assert states.get(leader) in {None, "qualified"}
+    assert states.get(leader) in {None, "clinched"}
 
 
 def test_nothing_is_projected_for_finished_or_unbracketed_events() -> None:
@@ -64,3 +64,27 @@ def test_nothing_is_projected_for_finished_or_unbracketed_events() -> None:
     c = event("single", 2)
     win(c, c["matches"][0])
     assert c["status"] == "completed" and projected_bracket(c) == []
+
+
+def test_a_reseeded_round_names_only_winners_and_flags_a_table_that_can_still_move() -> None:
+    c = event("round_robin_cut", 8, cut=8, reseed=True)
+    while not any(m["stage"] == "winners" for m in c["matches"]):
+        win(c, next(m for m in c["matches"] if m["status"] == "ready"))
+    seeds = c["playoffSeeds"]
+    first = {frozenset(m["players"]): m for m in c["matches"] if m["stage"] == "winners"}
+    top, third = seeds[0], seeds[2]
+    by_player = {p: m for players, m in first.items() for p in players}
+    win(c, by_player[top], seat=by_player[top]["players"].index(top) + 1)
+    win(c, by_player[third], seat=by_player[third]["players"].index(third) + 1)
+
+    slots = {
+        p: s
+        for m in projected_bracket(c)
+        for p, s in zip(m["players"], m["slotStates"], strict=True)
+        if p
+    }
+    # Only the two winners are named in round 2.
+    assert set(slots) == {top, third}
+    # Seed 1 stays first whatever happens; seed 3 drops to second if seed 2 loses.
+    assert slots[top] == "qualified"
+    assert slots[third] == "projected"
