@@ -1,7 +1,9 @@
+import { lazyWithReload } from "./stale-build";
+import { startPoll } from "./request-guard";
+import { routeMainPage, useRoute, type Route } from "./router";
 import {
   FormEvent,
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useRef,
@@ -10,21 +12,18 @@ import {
 } from "react";
 
 import AgentStudio, {type AgentCreationDeck} from "./AgentWorkspace";
-import LeagueRunSettings, {DEFAULT_LEAGUE_RUN,leagueRunError,leagueRunPayload,leagueRunSummary} from './LeagueRunSettings';
-import LeagueRunReport from './LeagueRunReport';
-import LeagueRotation from './LeagueRotation';
-import LeagueCapacityHelp from './LeagueCapacityHelp';
-import {loadLeagueQueue,appendLeagueQueueEntry} from './api';
+import AgentLeaguePool, {type AgentLeaguePoolProps} from './AgentLeaguePool';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload, type PlaySettingsDraft } from './PlaySettings';
 import ReplayHub from './ReplayLibrary';
 import AccountConnection from "./AccountConnection";
-import { DeckArtwork, ManaColors } from "./DeckVisuals";
 import AsyncActionButton from "./AsyncActionButton";
 import DeckWorkshop from "./DeckWorkshop";
 import DeckPicker from "./DeckPicker";
+import { formatLabel } from "./deck-search";
 import SelectionFilters, { labelMatch } from './SelectionFilters';
 import { supportsEntityLabels } from './EntityLabels';
 import LocalInsights from "./LocalInsights";
+import MatchupAnalysis from "./MatchupAnalysis";
 import AssistantToolEvents from "./AssistantToolEvents";
 import AssistantMessage from './AssistantMessage';
 import { publishCardSearch } from './card-search-bridge';
@@ -42,11 +41,12 @@ import { ParticipantKindPicker } from './ParticipantPicker';
 import type { LocalCompetition } from './api';
 import { loadProviderModels, type LlmProvider } from './api';
 import TableLaunch, { mergeObservedJob } from './TableLaunch';
+import DeckPlaybookStatus from './DeckPlaybookStatus';
+import { agentUnavailable, formatAgents, playbookProgressLabel, supportsPlaybookVariant } from './playbook-variant';
+import AgentPicker from './AgentPicker';
 import { agentPlayDraft, initialPreparations, type PlaySeat as Seat, type PlayPreparation, type PlayPreparations, type PlayHubDraft } from './play-preparation';
 import {playPool} from './play-pool';
 import PlayPoolPreview from './PlayPoolPreview';
-import ReplayStorageSettings from './ReplayStorageSettings';
-import ReplayCollectionStatus from './ReplayCollectionStatus';
 import {
   ApiError,
   chatWithAgentStudio,
@@ -56,7 +56,9 @@ import {
   loadDownloadedDecks,
   loadDeckWorkspace,
   loadExperienceSettings,
+  loadJob,
   loadJobs,
+  watchRoute,
   loadLeagueAccount,
   loadLeagueConnection,
   loadLeagueCapacity,
@@ -67,9 +69,8 @@ import {
   saveDeckWorkspace,
   testLeagueMcp,
   startJob,
-  syncDeckWorkspace,
-  prepareLeagueDecks,
   stopJob,
+  jobResultRecorded,
   type AccountStatus,
   type AssistantToolEvent,
   type ActiveGame,
@@ -85,7 +86,7 @@ import {
   type ProgrammaticAgent,
 } from "./api";
 
-const LocalPixiTable = lazy(() => import("./LocalPixiTable"));
+const LocalPixiTable = lazyWithReload(() => import("./LocalPixiTable"));
 const DECK_SAVE_TOOLS = new Set(['create_deck', 'import_decklist', 'import_league_deck', 'update_deck_cards', 'add_card', 'edit_card', 'move_card', 'set_card_relationship', 'update_deck_plan']);
 
 type Page = "play" | "decks" | "agents" | "league" | "replays" | "insights" | "competitions";
@@ -122,7 +123,7 @@ const TITLES: Record<Page, { eyebrow: string; title: string; copy: string }> = {
   league: {
     eyebrow: "Deep Deck League",
     title: "Send your agent into competition.",
-    copy: "Choose your agent, its decks and when it should return. Follow its League run from this computer.",
+    copy: "Choose an agent and a League. Your pool connects agents as account places become available.",
   },
   replays: {
     eyebrow: "Game library",
@@ -156,18 +157,6 @@ function Icon({ name }: { name: string }) {
 
 function Pill({ state, children }: { state?: "ready" | "busy" | "quiet" | "warn"; children: ReactNode }) {
   return <span className={`dd-pill ${state ?? "quiet"}`}><i />{children}</span>;
-}
-
-function EmptyState({ icon, title, copy, action }: { icon: string; title: string; copy: string; action?: ReactNode }) {
-  return <div className="dd-empty"><span><Icon name={icon} /></span><h3>{title}</h3><p>{copy}</p>{action}</div>;
-}
-
-function DeckBadge({ deck, compact = false }: { deck: DeckSummary; compact?: boolean }) {
-  return <div className={`deck-badge${compact ? " compact" : ""}`}>
-    <DeckArtwork deck={deck} />
-    <span><strong>{deck.name}</strong><small>{deck.format ?? "Magic"} · v{deck.version} · {deck.playableCardCount} cards</small></span>
-    <ManaColors colors={deck.colors} />
-  </div>;
 }
 
 
@@ -209,7 +198,6 @@ export function PlayHub({
   const [games, setGames] = useState(initialDraft?.games ?? (initialBatchSize || 10));
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
-  const [deckPickerSeat, setDeckPickerSeat] = useState<number | null>(null);
   const [preparations, setPreparations] = useState<PlayPreparations>(() => initialDraft?.preparations ?? initialPreparations(agents, preferredAgent));
   useEffect(() => {onDraftChange?.({mode, games, preparations});}, [mode, games, preparations, onDraftChange]);
   const batchFromTable = (table: PlayPreparation): PlayPreparation => ({...table, settings: {...DEFAULT_PLAY_SETTINGS, matchLimit: '600'}});
@@ -219,17 +207,16 @@ export function PlayHub({
     const key = mode === 'batch' ? 'batch' : 'table';
     setPreparations(current => ({...current, [key]: update(current[key] ?? batchFromTable(current.table))}));
   }
-  const setFormat = (format: Format) => updatePreparation(current => ({...current, format}));
   const setSeats = (update: (current: Seat[]) => Seat[]) => updatePreparation(current => ({...current, seats: update(current.seats)}));
   const setPlaySettings = (update: PlaySettingsDraft | ((current: PlaySettingsDraft) => PlaySettingsDraft)) => updatePreparation(current => ({...current, settings: typeof update === 'function' ? update(current.settings) : update}));
-  const eligibleAgents = agents.filter((agent) => agent.format === format);
+  const eligibleAgents = formatAgents(agents, format);
   const selectionEnabled = eligibleAgents.length > 0 && eligibleAgents.every(supportsEntityLabels);
   const activeJobs = jobs.filter((job) => ["playtest.agent", "playtest.batch", "playtest.table"].includes(job.kind) && ["queued", "running"].includes(job.status));
   const latestLocal = jobs.find((job) => ["playtest.agent", "playtest.batch", "playtest.table"].includes(job.kind));
   const engineJob = jobs.find((job) => ["dependency.engine.start", "dependency.stack.prepare"].includes(job.kind) && ["queued", "running"].includes(job.status));
   const latestEngineJob = jobs.find(job => ['dependency.engine.start', 'dependency.stack.prepare'].includes(job.kind));
 
-  useEffect(() => {setError(''); setDeckPickerSeat(null);}, [mode, format]);
+  useEffect(() => {setError('');}, [mode, format]);
 
   useEffect(() => {
     const count = format === "commander" ? 4 : 2;
@@ -239,8 +226,8 @@ export function PlayHub({
       // Shrinking a Commander table must not silently remove its human player.
       const seat = (current[index]?.kind !== 'human' && displacedHumans.length ? displacedHumans.shift() : current[index]) ?? { kind: index === 0 && mode === "table" ? "human" : "agent", agentId: "", deckId: "" };
       const kind = mode === "batch" ? "agent" : seat.kind;
-      const agent = agents.find((candidate) => candidate.id === seat.agentId && candidate.format === format) ?? agents.find((candidate) => candidate.format === format);
-      return { ...seat, kind, agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
+      const agent = agents.find((candidate) => candidate.id === seat.agentId && candidate.format === format) ?? agents.find((candidate) => candidate.format === format && !agentUnavailable(candidate)) ?? agents.find((candidate) => candidate.format === format);
+      return { ...seat, kind, playbook: Boolean(kind === 'agent' && seat.playbook && seat.agentId !== 'random' && agent?.id === seat.agentId && supportsPlaybookVariant(agent)), agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
     });});
   }, [agents, decks, format, mode]);
 
@@ -252,12 +239,23 @@ export function PlayHub({
       startingSeat: !['random', 'rotate'].includes(current.startingSeat) && Number(current.startingSeat) > seats.length ? 'rotate' : current.startingSeat }));
   }, [hasHuman, seats.length, mode]);
 
+  /** The table's format follows the seats: choosing a deck or an agent of the other format
+   * switches the table (2 or 4 seats); seats that cannot play it are then cleared. */
   function updateSeat(index: number, patch: Partial<Seat>) {
-    setSeats((current) => current.map((seat, seatIndex) => {
-      if (seatIndex === index) return { ...seat, ...patch, ...(patch.kind === 'human' && !decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? { deckId: '' } : {}) };
-      return seat;
-    }));
+    const chosen = (patch.deckId ? decks.find((deck) => deck.id === patch.deckId)?.format : undefined)
+      ?? (patch.agentId ? agents.find((agent) => agent.id === patch.agentId)?.format : undefined);
+    updatePreparation((current) => {
+      const target: Format = chosen === 'legacy' || chosen === 'commander' ? chosen : current.format;
+      const seats = current.seats.map((seat, seatIndex) => seatIndex !== index ? seat
+        : { ...seat, ...patch, ...(patch.kind === 'human' && !decks.some((deck) => deck.id === seat.deckId && deck.format === target) ? { deckId: '' } : {}) });
+      const count = target === 'commander' ? 4 : 2;
+      // A choice made in a seat the smaller table drops moves to its last seat.
+      if (index >= count) seats.splice(count - 1, 1, seats[index]);
+      return { ...current, format: target, seats };
+    });
   }
+  const switchNote = (item: { format?: string }) => item.format && item.format !== format ? `Switches to a ${formatLabel(item.format)} table (${item.format === 'commander' ? 4 : 2} seats)` : undefined;
+  const otherFormatAgents = agents.filter((agent) => agent.format !== format && (agent.format === 'legacy' || agent.format === 'commander'));
 
   async function launch() {
     const agentSeats = seats.filter((seat) => seat.kind === "agent");
@@ -291,7 +289,7 @@ export function PlayHub({
           ...(agentSeats[0] ? {model_id: agentSeats[0].agentId} : {}),
           format,
           games: mode === "batch" ? games : 1,
-          seats: seats.map((seat) => ({ kind: seat.kind, agent_id: seat.agentId, deck_id: seat.deckId || "random", ...(seat.agentTag ? {agent_tags: [seat.agentTag]} : {}), ...(seat.agentCollection ? {agent_collections: [seat.agentCollection]} : {}), ...(seat.deckTag ? {deck_tags: [seat.deckTag]} : {}), ...(seat.deckCollection ? {deck_collections: [seat.deckCollection]} : {}) })),
+          seats: seats.map((seat) => ({ kind: seat.kind, agent_id: seat.agentId, deck_id: seat.deckId || "random", ...(seat.kind === 'agent' && seat.playbook ? {playbook: true} : {}), ...(seat.agentTag ? {agent_tags: [seat.agentTag]} : {}), ...(seat.agentCollection ? {agent_collections: [seat.agentCollection]} : {}), ...(seat.deckTag ? {deck_tags: [seat.deckTag]} : {}), ...(seat.deckCollection ? {deck_collections: [seat.deckCollection]} : {}) })),
           engine_url: status?.engine.url ?? "http://127.0.0.1:8787",
           ...settings,
       });
@@ -314,7 +312,7 @@ export function PlayHub({
       </div>
       <div className="game-options">
         <div><label>Game mode</label><div className="segmented"><button className={mode === "table" ? "active" : ""} type="button" onClick={() => setMode("table")}><Icon name="play" /><span><strong>Play a game</strong><small>You or your agents take the seats</small></span></button><button className={mode === "batch" ? "active" : ""} type="button" onClick={() => setMode("batch")}><Icon name="replay" /><span><strong>AI batch</strong><small>Run matches and collect stats</small></span></button></div></div>
-        <label>Format<select value={format} onChange={(event) => setFormat(event.target.value as Format)}><option value="legacy">Legacy · 2 seats</option><option value="commander">Commander · 4 seats</option></select></label>
+        <div className="format-match-rule table-format"><span>Format</span><strong>{format === 'legacy' ? 'Legacy · 2 seats' : 'Commander · 4 seats'}</strong><small>Follows the chosen decks and agents</small></div>
         <div className="format-match-rule"><span>Match rules</span><strong>{format === 'legacy' ? 'Best of three' : 'Single game'}</strong><small>{format === 'legacy' ? 'Sideboarding between games' : 'Four-player Commander'}</small></div>
         {mode === "batch" && <label>Matches<input type="number" min="1" max="1000" value={games} onChange={(event) => setGames(Number(event.target.value))} /></label>}
       </div>
@@ -332,16 +330,19 @@ export function PlayHub({
         const selectedAgent = eligibleAgents.find((agent) => agent.id === seat.agentId);
         const possibleAgents = eligibleAgents.filter((agent) => labelMatch(agent, seat.agentTag, seat.agentCollection));
         const deckPool = seat.kind === "agent" ? seat.agentId === 'random' ? decks.filter((deck) => deck.format === format && possibleAgents.some((agent) => agent.deckVersionIds.includes(deck.id))) : selectedAgent?.decks ?? [] : decks.filter((deck) => deck.format === format);
-        const eligibleDecks = deckPool.filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
+        // A human seat also offers the other format's decks: choosing one switches the table.
+        const choosable = (seat.kind === 'human' ? decks.filter((deck) => deck.format === 'legacy' || deck.format === 'commander') : deckPool).filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
         return <article className={`seat-card ${seat.kind}`} key={index}>
-          <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const first = eligibleAgents[0]; updateSeat(index, kind === 'human' ? {kind, agentId: ''} : {kind, agentId: first?.id ?? '', deckId: 'random'});}} /></header>
+          <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const first = eligibleAgents.find(agent => !agentUnavailable(agent)) ?? eligibleAgents[0]; updateSeat(index, kind === 'human' ? {kind, agentId: '', playbook: false} : {kind, agentId: first?.id ?? '', deckId: 'random', playbook: false});}} /></header>
           <div className="seat-avatar">{seat.kind === "human" ? <span>{seats.filter(item=>item.kind==='human').length>1 ? `PLAYER ${index+1}` : 'YOU'}</span> : <Icon name="bot" />}</div>
-          {seat.kind === 'agent' && selectionEnabled && <SelectionFilters kind="agent" items={eligibleAgents} value={seat} onChange={(patch) => updateSeat(index, {...patch, agentId:'random',deckId:'random'})} />}
-          {seat.kind === "agent" && <label>Agent<select value={seat.agentId} onChange={(event) => updateSeat(index, { agentId: event.target.value, deckId: "random" })}><option value="">Choose an agent</option>{selectionEnabled && <option value="random">{seat.agentTag || seat.agentCollection ? 'Random agent from filtered pool' : 'Random agent · all eligible agents'}</option>}{possibleAgents.map((agent) => <option value={agent.id} key={agent.id}>{agent.name} · r{agent.revision}</option>)}</select></label>}
+          {seat.kind === 'agent' && selectionEnabled && <SelectionFilters kind="agent" items={eligibleAgents} value={seat} onChange={(patch) => updateSeat(index, {...patch, agentId:'random',deckId:'random',playbook:false})} />}
+          {seat.kind === "agent" && <AgentPicker agents={[...possibleAgents, ...otherFormatAgents]} note={switchNote} agentId={seat.agentId} playbook={seat.playbook} onChange={(choice) => updateSeat(index, { ...choice, deckId: "random" })} randomLabel={selectionEnabled ? seat.agentTag || seat.agentCollection ? 'Random agent from filtered pool' : 'Random agent · all eligible agents' : undefined} />}
           {selectionEnabled && <SelectionFilters kind="deck" items={deckPool} value={seat} onChange={(patch) => updateSeat(index, {...patch,deckId:'random'})} />}
-          <label>Deck<select value={seat.deckId} onChange={(event) => updateSeat(index, { deckId: event.target.value })}><option value="">Choose a deck</option>{(seat.kind === 'agent' || selectionEnabled) && <option value="random">{seat.deckTag || seat.deckCollection ? 'Random deck from filtered pool' : seat.kind === 'agent' ? 'Random from mastered decks' : 'Random · all eligible local decks'}</option>}{eligibleDecks.map((deck) => <option value={deck.id} key={deck.id} disabled={Boolean(deck.unavailable)}>{deck.name}{deck.unavailable ? ' · unavailable' : ''}</option>)}</select></label>
+          <DeckPicker variant="compact" label="Deck" decks={choosable} value={seat.deckId} onChange={(deckId) => updateSeat(index, { deckId })} note={switchNote}
+            extraOptions={seat.kind === 'agent' || selectionEnabled ? [{ value: 'random', label: seat.deckTag || seat.deckCollection ? 'Random deck from filtered pool' : seat.kind === 'agent' ? 'Random from mastered decks' : 'Random · all eligible local decks' }] : []}
+            browse={seat.kind === 'human' ? { onImported: refreshDecks ?? refresh } : undefined} />
           {(seat.deckId === 'random' || seat.kind === 'agent' && seat.agentId === 'random') && <PlayPoolPreview pool={seatPools[index]} seat={index + 1} human={seat.kind === 'human'} disabled={starting} onClearFilters={seat.agentTag || seat.agentCollection || seat.deckTag || seat.deckCollection ? () => updateSeat(index, {agentTag:'',agentCollection:'',deckTag:'',deckCollection:''}) : undefined} />}
-          {seat.kind === "human" && <button className="browse-seat-decks" type="button" onClick={() => setDeckPickerSeat(index)}>Browse local & League decks</button>}
+          {seat.kind === 'agent' && seat.playbook && (seat.deckId && seat.deckId !== 'random' ? <DeckPlaybookStatus compact deckId={seat.deckId} format={format} /> : <small className="deck-playbook-status compact">Each possible deck's playbook is prepared before the first game if needed.</small>)}
           {seat.kind === "agent" && selectedAgent && <small>{selectedAgent.decks.length} mastered deck{selectedAgent.decks.length === 1 ? "" : "s"} · {selectedAgent.profile} plan</small>}
         </article>;
       })}</div>
@@ -350,8 +351,7 @@ export function PlayHub({
       {seats.filter(seat=>seat.kind==='human').length > 1 && <p className="muted" role="note">Shared-screen play: pass the screen at each player decision. Hands stay hidden until that player is ready. This is local play, not an online invitation.</p>}
       <div className="launch-bar"><div><strong>{emptyRandomSeat >= 0 ? `Seat ${emptyRandomSeat + 1} needs a playable pool` : mode === "batch" ? `${games} matches ready to queue` : `${format === "legacy" ? "1 vs 1" : "Four-player"} table`}</strong><small>{format === "legacy" ? "Best of 3" : "Single game"} · replays saved automatically</small></div><AsyncActionButton className="launch-button" loading={starting} loadingLabel="Preparing the table…" disabled={!status?.engine.healthy || seats.some(seat=>seat.kind==='agent') && !eligibleAgents.length || emptyRandomSeat >= 0} onClick={() => void launch()}><Icon name="play" />{mode === "batch" ? "Run batch" : "Start game"}</AsyncActionButton></div>
     </section>
-    {activeJobs.map((job) => <section className="active-strip" key={job.id}><span className="live-dot" /><div><strong>{job.kind === 'playtest.batch' ? 'AI batch in progress' : 'Local table active'}</strong><small>{job.details?.matchup || job.label}{job.details?.total ? ` · ${job.details.completed ?? 0}/${job.details.total} completed` : ''}</small></div>{job.kind === 'playtest.batch' && onWatch && <button type="button" onClick={() => onWatch(job)}>Watch live</button>}{job.kind === 'playtest.table' && job.details?.sessionId && <button type="button" onClick={() => onStarted(job)}>Open table</button>}<button type="button" onClick={() => void stopJob(job.id).then(refresh)}>Stop</button></section>)}
-    {deckPickerSeat !== null && <DeckPicker decks={decks} format={format} onImported={refreshDecks ?? refresh} onClose={() => setDeckPickerSeat(null)} onPick={(deckId) => { updateSeat(deckPickerSeat, { deckId }); setDeckPickerSeat(null); }} />}
+    {activeJobs.map((job) => <section className="active-strip" key={job.id}><span className="live-dot" /><div><strong>{job.kind === 'playtest.batch' ? 'AI batch in progress' : 'Local table active'}</strong><small>{job.details?.matchup || job.label}{job.details?.total ? ` · ${job.details.completed ?? 0}/${job.details.total} completed` : ''}{playbookProgressLabel(job) ? ` · ${playbookProgressLabel(job)}` : ''}</small></div>{job.kind === 'playtest.batch' && onWatch && <button type="button" onClick={() => onWatch(job)}>Watch live</button>}{job.kind === 'playtest.table' && job.details?.sessionId && <button type="button" onClick={() => onStarted(job)}>Open table</button>}<button type="button" onClick={() => void stopJob(job.id).then(refresh)}>Stop</button></section>)}
   </div>;
 }
 
@@ -381,6 +381,7 @@ export function AssistantDrawer({
   const [error, setError] = useState("");
   const [configuring, setConfiguring] = useState(false);
   const [streamStatus, setStreamStatus] = useState('');
+  const [streaming, setStreaming] = useState(false);
   const [searchFormat,setSearchFormat]=useState<'legacy'|'commander'|null>(null);
   function prepareSearch(result:unknown) {
     if(!publishCardSearch(result,window.localStorage.getItem('deepdeck.activeDeckId')??''))return;
@@ -394,6 +395,9 @@ export function AssistantDrawer({
   const isOpen = useRef(open);
   isOpen.current = open;
   const inFlight = useRef(false);
+  // Close a running stream if this drawer unmounts: it must not keep a connection.
+  const streamAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => streamAbort.current?.abort(), []);
   useEffect(() => {
     if (!open) return;
     const target = `${context}:${window.localStorage.getItem(context === "deck" ? "deepdeck.activeDeckId" : "deepdeck.activeAgentId") ?? ""}`;
@@ -450,7 +454,8 @@ export function AssistantDrawer({
     setError("");
     const requestTarget = previousTarget.current;
     let partialText='';const partialEvents:AssistantToolEvent[]=[];
-    setStreamStatus('Connecting to your assistant…');followStream.current=true;
+    setStreamStatus('Connecting to your assistant…');setStreaming(true);followStream.current=true;
+    const abort = new AbortController(); streamAbort.current = abort;
     try {
       const result = await chatWithAgentStudio(
         conversation,
@@ -467,6 +472,7 @@ export function AssistantDrawer({
           }
           if(event.type==='delta' || event.type==='tool') setMessages([...conversation,{role:'assistant',content:partialText,toolEvents:[...partialEvents]}]);
         },
+        abort.signal,
       );
       const sameTarget = previousTarget.current === requestTarget;
       let responseTarget = requestTarget;
@@ -504,6 +510,7 @@ export function AssistantDrawer({
     } finally {
       inFlight.current = false;
       setBusy(false);
+      setStreaming(false);
     }
   }
   return <div className={`assistant-layer${open ? " open" : ""}`} aria-hidden={!open}>
@@ -516,9 +523,9 @@ export function AssistantDrawer({
         <div className="assistant-messages" ref={messageViewport} onScroll={()=>{const view=messageViewport.current;if(view)followStream.current=view.scrollHeight-view.scrollTop-view.clientHeight<80;}}>
           {busy && <p className="assistant-stream-status" role="status">{streamStatus || 'Working…'}</p>}
           {messages.length === 0 && <div className="assistant-welcome"><Icon name="spark" /><h3>{context === "deck" ? "Tell me what you want to build." : "Describe how this agent should play."}</h3><p>{context === "deck" ? "I can search the League, compare similar decks, and help organize cards, tags, combos, and opening hands." : "I can inspect mastered decks, tune graph weights, add card and tag patterns, and preserve every revision."}</p><div>{(context === "deck" ? ["Find similar decks", "Improve the mana curve", "Tag my combo pieces"] : ["Make it play more like tempo", "Protect this combo", "Improve the mulligan plan"]).map((suggestion) => <button type="button" key={suggestion} onClick={() => setPrompt(suggestion)}>{suggestion}</button>)}</div></div>}
-          {messages.map((message, index) => <article className={message.role} key={`${message.role}-${index}`}><strong>{message.role === "user" ? "You" : "DeepDeck"}</strong>{message.role==='assistant' ? <AssistantMessage content={message.content} events={message.toolEvents}/> : <p>{message.content.replace(/^\[Deck workshop\]\s*/, "")}</p>}{message.toolEvents?.length ? <AssistantToolEvents events={message.toolEvents} disabled={busy} onNavigate={onNavigate} onOpenDeck={onOpenDeck} onAddCard={context === "deck" ? addSuggestedCard : undefined} onOpenPlaytest={(job) => { if (onStarted(job) !== false) onClose(); }} /> : null}</article>)}
+          {messages.map((message, index) => <article className={message.role} key={`${message.role}-${index}`}><strong>{message.role === "user" ? "You" : "DeepDeck"}</strong>{message.role==='assistant' ? <AssistantMessage content={message.content} events={message.toolEvents} streaming={streaming && index===messages.length-1}/> : <p>{message.content.replace(/^\[Deck workshop\]\s*/, "")}</p>}{message.toolEvents?.length ? <AssistantToolEvents events={message.toolEvents} disabled={busy} onNavigate={onNavigate} onOpenDeck={onOpenDeck} onAddCard={context === "deck" ? addSuggestedCard : undefined} onOpenPlaytest={(job) => { if (onStarted(job) !== false) onClose(); }} /> : null}</article>)}
           {searchFormat && <details className="assistant-refine-search"><summary>Refine the assistant’s card search</summary><CardResearch format={searchFormat} deckId={window.localStorage.getItem('deepdeck.activeDeckId')??''} zone="Main deck" disabled={busy} onAdd={context==='deck' && window.localStorage.getItem('deepdeck.activeDeckId') ? addSuggestedCard : undefined}/></details>}
-          {busy && <article className="assistant-thinking"><i /><i /><i /><span>{streamStatus || 'Using DeepDeck tools…'}</span></article>}
+          {busy && !(streaming && messages.at(-1)?.role==='assistant' && messages.at(-1)?.content) && <article className="assistant-thinking"><i /><i /><i /><span>{streamStatus || 'Using DeepDeck tools…'}</span></article>}
         </div>
         {settings.authMode === 'chatgpt' && <div className="assistant-plan-status"><span>Using ChatGPT plan</span><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage ↗</a></div>}
         <form className="assistant-composer" onSubmit={send}><textarea rows={2} value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => submitChatOnEnter(event, !busy && Boolean(prompt.trim()))} title="Enter to send · Shift+Enter for a new line" placeholder={context === "deck" ? "Ask for cards, a deck plan, tags…" : "Describe a strategy change…"} /><button type="submit" disabled={busy || !prompt.trim()}><span>Send</span><Icon name="play" /></button></form>
@@ -607,161 +614,8 @@ export function AssistantSetup({ initial, onSaved, onCancel, onConnectLeague }: 
   </form>;
 }
 
-export function LeagueHub({
-  account,
-  siteAccount,
-  connection,
-  agents,
-  competitions,
-  jobs,
-  refresh,
-  openSettings,
-  preferredAgentId = "",
-  capacity = null,
-  replaySettings = null,
-  onReplays,
-}: {
-  account: AccountStatus | null;
-  siteAccount: LeagueAccount | null;
-  connection?: LeagueConnection | null;
-  agents: ProgrammaticAgent[];
-  competitions: CompetitionSummary[];
-  jobs: Job[];
-  refresh: () => void | Promise<void>;
-  openSettings: () => void;
-  preferredAgentId?: string;
-  capacity?: LeagueCapacity | null;
-  replaySettings?: ExperienceSettings | null;
-  onReplays?:()=>void;
-}) {
-  const [agentId, setAgentId] = useState(preferredAgentId || agents[0]?.id || "");
-  const agent = agents.find((item) => item.id === agentId) ?? agents[0];
-  // The public catalog uses display labels ("Legacy", "Commander"), while
-  // local agents use canonical lowercase formats. Never compare their casing.
-  const activeCompetitions = competitions.filter((item) => item.status.trim().toLowerCase() === "active" && (!agent || item.format.trim().toLowerCase() === agent.format.trim().toLowerCase()));
-  const [competitionId, setCompetitionId] = useState("");
-  const [selectedDeckIds, setSelectedDeckIds] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [progress, setProgress] = useState("");
-  const [confirmation, setConfirmation] = useState('');
-  const [runSettings,setRunSettings] = useState({...DEFAULT_LEAGUE_RUN});
-  const [showRotation,setShowRotation] = useState(false);
-  const [rotationRefresh,setRotationRefresh] = useState(0);
-  const [refreshWarning, setRefreshWarning] = useState('');
-  const [stoppingIds, setStoppingIds] = useState<string[]>([]);
-  const [stoppedIds, setStoppedIds] = useState<string[]>([]);
-  const [stopNotice, setStopNotice] = useState('');
-  const [stopError, setStopError] = useState('');
-  const deploymentPending = useRef(false);
-  const stopsPending = useRef(new Set<string>());
-  const decksToPublish = agent?.decks.filter((deck) => deck.id.startsWith('localdeck-') && deck.syncStatus?.needsPublishing !== false) ?? [];
-  const missingDeck = agent?.decks.some(deck => deck.unavailable) ?? false;
-  const leagueJobs = jobs.filter((job) => job.kind === "matchmaking.agent" && ["queued", "running"].includes(job.status) && !stoppedIds.includes(job.id));
-  const recentLeagueRuns = jobs.filter(job=>job.kind==='matchmaking.agent' && ['completed','failed','stopped'].includes(job.status) && (job.status==='failed' || job.details?.leagueRun?.maxMatches!=null || job.details?.leagueRun?.durationSeconds!=null)).sort((a,b)=>(b.finished_at??b.created_at).localeCompare(a.finished_at??a.created_at)).slice(0,4);
-
-  useEffect(() => { if (!agentId && agents[0]) setAgentId(agents[0].id); }, [agentId, agents]);
-  const agentDeckKey = JSON.stringify(agent?.deckVersionIds ?? []);
-  useEffect(() => { setSelectedDeckIds(JSON.parse(agentDeckKey) as string[]); setCompetitionId(""); }, [agent?.id, agentDeckKey]);
-
-  async function deploy(destination:'now'|'queue'='now') {
-    if (deploymentPending.current || leagueRunError(runSettings) || !agent || !competitionId || !selectedDeckIds.length || missingDeck || (destination==='now' && capacity?.status === 'ready' && capacity.available === 0)) return;
-    deploymentPending.current = true;
-    setBusy(true); setError(""); setConfirmation(''); setRefreshWarning('');
-    let published = 0;
-    let submitting = false;
-    let accepted = false;
-    let queuedStatus = 'paused';
-    try {
-      const queue=destination==='queue'?await loadLeagueQueue():null;
-      if(queue?.entries.some(e=>e.agentId===agent.id))throw new Error('This agent is already on your rotation bench. Remove its waiting entry to choose a new setup; an active turn must finish before removal.');
-      for (const deck of decksToPublish) {
-        setProgress(`Publishing ${deck.name}…`);
-        await syncDeckWorkspace(deck.id, 'publish', false, deck.version);
-        published += 1;
-      }
-      if (siteAccount?.valid) {
-        setProgress('Preparing your League deck slots…');
-        await prepareLeagueDecks(selectedDeckIds);
-      }
-      setProgress(destination==='queue'?'Saving your rotation…':'Joining League…');
-      submitting = true;
-      if(queue){
-        const updated=await appendLeagueQueueEntry(queue.revision,{agentId:agent.id,competitionVersionId:competitionId,deckVersionIds:[...selectedDeckIds],lease:leagueRunPayload(runSettings) as import('./api').LeagueLease});
-        queuedStatus=updated.status;
-        setShowRotation(true);setRotationRefresh(value=>value+1);
-      } else await startJob({ kind: "matchmaking.agent", model_id: agent.id, agent: "programmatic", format: agent.format, competition_version_id: competitionId, deck_version_ids: selectedDeckIds, connections: 1, speed: "1s", continuous: true, league_run:leagueRunPayload(runSettings) });
-      accepted = true;
-      setConfirmation(destination==='queue'?`${agent.name} added to your rotation bench. ${queuedStatus==='running'?'Your rotation is running; this agent can take its next available turn. Existing matches keep playing.':queuedStatus==='pausing'?'Your rotation is pausing; this agent will wait until you resume it.':'The rotation remains paused. No worker was started. Start it below when ready.'}`:`${agent.name}: launch request accepted on this computer. ${leagueRunSummary(runSettings)} Follow its League connection in the roster below; do not send it again just to refresh.`);
-    } catch (reason) {
-      const uncertain = submitting && (!(reason instanceof ApiError) || reason.status >= 500);
-      const message = uncertain ? destination==='queue'?'Could not confirm the bench update. Reload the rotation before adding this agent again.':"Could not confirm your agent's League launch. Refresh the live roster before sending again."
-        : reason instanceof Error ? reason.message : 'The agent could not join the League.';
-      setError(message + (published ? ` ${published} ${published === 1 ? 'deck was already published and remains' : 'decks were already published and remain'} on the site.` : ''));
-    } finally {
-      setProgress('Refreshing roster…');
-      try {await refresh();}
-      catch {setRefreshWarning(accepted ? destination==='queue'?'The bench update was accepted, but the library could not refresh. Do not add it again; reload the rotation.':'Your agent launch was accepted, but the roster could not refresh. Do not resend it; reopen League to check its status.' : 'The roster could not refresh. Reopen League to check the latest decks and agents before trying again.');}
-      deploymentPending.current = false;
-      setProgress('');
-      setBusy(false);
-    }
-  }
-
-  async function bringHome(job: Job) {
-    if (stopsPending.current.has(job.id)) return;
-    stopsPending.current.add(job.id);
-    setStoppingIds(current => [...current, job.id]); setStopError(''); setStopNotice('');
-    try {
-      const stopped = await stopJob(job.id);
-      if (!['stopped','completed','failed'].includes(stopped.status)) throw new Error('The controller has not confirmed that the worker stopped.');
-      setStoppedIds(current => [...current, job.id]);
-      setStopNotice(`${job.label} stopped locally. Available League places are still read from the server, not freed by this screen.`);
-      try {await refresh();}
-      catch {setStopError('The worker stopped, but the roster could not refresh. Do not stop it again; reopen League to refresh the view.');}
-    } catch (reason) {
-      setStopError(`Could not confirm that ${job.label} stopped. Refresh the roster before retrying. ${reason instanceof Error ? reason.message : ''}`);
-    } finally {stopsPending.current.delete(job.id); setStoppingIds(current => current.filter(id => id !== job.id));}
-  }
-
-  return <div className="league-hub">
-    <ReplayCollectionStatus settings={replaySettings} jobs={jobs} onSettings={openSettings}/>
-    <LeagueRotation refreshKey={rotationRefresh} expanded={showRotation} onExpandedChange={setShowRotation} onReplays={onReplays} siteUrl={connection?.siteUrl}/>
-    {!account?.valid && <section className="connection-banner"><div className="league-crest"><Icon name="trophy" /></div><div><span className="section-kicker">{connection?.environment === 'production' ? 'Production League' : 'Connection needed'}</span><h2>Connect your League account once.</h2><p>{account?.configured ? account.reason : 'Sign in to create an agent key for this server. Keys from another environment cannot be reused.'}</p></div><button className="primary-action" type="button" onClick={openSettings}>Connect League</button></section>}
-    <section className="feature-card deploy-card">
-      <header className="feature-heading"><div><span className="section-kicker">Matchmaking deployment</span><h2>Choose your competitor</h2><p>Choose an agent, a League and the decks you want it to play.</p></div><Pill state={account?.valid ? "ready" : "warn"}>{account?.valid ? "League connected" : connection?.reachable ? account?.configured && account.valid === false ? "Agent key rejected" : "League sign-in needed" : connection ? "Server unavailable" : "Checking League…"}</Pill></header>
-      <div className="deploy-grid">
-        <label>Agent<select disabled={busy} value={agent?.id ?? ""} onChange={(event) => setAgentId(event.target.value)}><option value="">Choose an agent</option>{agents.map((item) => <option key={item.id} value={item.id}>{item.name} · r{item.revision}</option>)}</select></label>
-        <label>League<select disabled={busy} value={competitionId} onChange={(event) => setCompetitionId(event.target.value)}><option value="">Choose an active League</option>{activeCompetitions.map((item) => <option key={item.versionId} value={item.versionId}>{item.name} · {item.timeControl}</option>)}</select></label>
-        <div className="league-capacity" role="status" aria-label="League places" title={capacity?.reason ?? 'Capacity is read from your League server, never from a local membership setting.'}>
-          <span>League places</span>
-          <strong>{capacity?.status === 'ready' ? `${capacity.used} / ${capacity.limit} used` : 'Not reported yet'}</strong>
-          <small>{capacity?.status === 'ready' ? `${capacity.available} available across your account. This agent uses one place.` : capacity?.reason ?? 'Account capacity comes from the server. Each agent requests one place.'}</small>
-          {capacity?.status === 'ready' && <LeagueCapacityHelp siteUrl={connection?.siteUrl}/>}
-        </div>
-      </div>
-      <LeagueRunSettings value={runSettings} onChange={setRunSettings} disabled={busy}/>
-      {agent && <div className="league-deck-pool" role="group" aria-labelledby="league-decks-heading" aria-describedby="league-decks-help">
-        <header><div><h3 id="league-decks-heading">Decks for League matches</h3><p id="league-decks-help">Your agent will use only the decks checked below. These are the decks it already knows.</p></div><strong>{selectedDeckIds.length} / {agent.decks.length} selected</strong></header>
-        {agent.decks.map((deck) => <label key={deck.id} className={selectedDeckIds.includes(deck.id) ? 'league-deck-choice selected' : 'league-deck-choice'}>
-          <DeckBadge deck={deck} />
-          <span className="league-deck-selection">{selectedDeckIds.includes(deck.id) ? 'Selected' : 'Not used'}</span>
-          <input type="checkbox" disabled={busy || Boolean(deck.unavailable)} aria-label={`Allow ${deck.name} in League matches`} checked={selectedDeckIds.includes(deck.id)} onChange={() => setSelectedDeckIds((current) => current.includes(deck.id) ? current.filter((id) => id !== deck.id) : [...current, deck.id])} />
-        </label>)}
-        <p className="league-deck-help" role="status">{!agent.decks.length ? 'No decks linked yet. Add the decks this agent knows in Agents before sending it to the League.' : !selectedDeckIds.length ? 'Select at least one deck before sending your agent.' : selectedDeckIds.length === 1 ? 'Your agent will play this deck for this League run.' : `Your agent may play any of these ${selectedDeckIds.length} decks for this League run.`}</p>
-      </div>}
-      {decksToPublish.length > 0 && <div className="league-publish-notice"><strong>{decksToPublish.length} local deck{decksToPublish.length > 1 ? 's' : ''} will be published</strong><p>All decks attached to this agent need a published site version. {connection?.reachable && !connection.capabilities.includes('ai-decks') ? 'This server validates eligible decks through its competition pool.' : 'Selected decks use your account’s AI slots; no existing deck is removed automatically.'}</p>{!siteAccount?.valid && <button className="secondary-action" type="button" onClick={openSettings}>Sign in to publish decks</button>}</div>}
-      {error && <p className="inline-error" role="alert">{error}</p>}
-      {confirmation && <p className="inline-success" role="status" aria-label="League submission accepted">{confirmation}</p>}
-      {refreshWarning && <p className="inline-error" role="alert">{refreshWarning}</p>}
-      {missingDeck && <p className="inline-error" role="status">A mastered deck is unavailable. Re-import it in Decks or update this agent's mastered decks in Agents before joining the League.</p>}
-      {capacity?.status === 'ready' && capacity.available === 0 && <p className="inline-error">All account places are in use. Bring an agent home to free a place; other computers count too.</p>}
-      <div className="deploy-action"><div><strong>{!replaySettings?'Checking replay settings…':replaySettings.autoCollectLeagueReplays?'Automatic replay collection enabled':'Replay collection paused'}</strong><small>Configure collection and its disk budget in Settings.</small></div><AsyncActionButton className="launch-button" loading={busy} loadingLabel={progress || 'Joining League…'} disabled={!!leagueRunError(runSettings) || !account?.valid || !agent || !competitionId || !selectedDeckIds.length || missingDeck || (capacity?.status === 'ready' && capacity.available === 0) || (decksToPublish.length > 0 && !siteAccount?.valid)} onClick={() => void deploy()}><Icon name="trophy" />{decksToPublish.length ? 'Publish & send to League' : 'Send to League'}</AsyncActionButton></div>
-    </section>
-    <div className="rotation-entry-actions"><button type="button" disabled={busy || !!leagueRunError(runSettings) || !account?.valid || !agent || !competitionId || !selectedDeckIds.length || missingDeck || (decksToPublish.length>0 && !siteAccount?.valid)} onClick={()=>void deploy('queue')}>{decksToPublish.length?'Publish & add to rotation':'Add to rotation'}</button><button type="button" aria-expanded={showRotation} onClick={()=>setShowRotation(value=>!value)}>{showRotation?'Hide rotation':'Manage rotation'}</button><small>Add to your waiting bench instead of deploying immediately. A full account can still have waiting agents.</small></div>
-    <section className="feature-card active-deployments"><header className="feature-heading"><div><span className="section-kicker">Live roster</span><h2>Agents in the League</h2></div><span>{leagueJobs.length} active</span></header>{stopNotice && <p className="inline-success" role="status">{stopNotice}</p>}{stopError && <p className="inline-error" role="alert">{stopError}</p>}{leagueJobs.length ? <div>{leagueJobs.map((job) => <article key={job.id}><span className="live-dot" /><div><strong>{job.label}</strong><small>{[...job.logs].reverse().find(line=>!line.startsWith('DEEPDECK_')) ?? "Waiting for a matchup…"}</small><LeagueRunReport job={job}/></div><AsyncActionButton loading={stoppingIds.includes(job.id)} loadingLabel="Bringing home…" onClick={() => void bringHome(job)}>Bring home</AsyncActionButton></article>)}</div> : <EmptyState icon="trophy" title="Your bench is ready" copy="Deploy an agent above and choose when it should return." />}</section>
-    {!!recentLeagueRuns.length && <section className="feature-card recent-league-runs"><h2>Recent League runs</h2>{recentLeagueRuns.map(job=><article key={job.id}><strong>{job.label}</strong><small>{job.status==='failed'?'Worker ended with an error':job.status==='stopped'?'Brought home':'Worker finished'}</small><LeagueRunReport job={job}/></article>)}<p>Worker status is local. Available League places are still reported by the server.</p></section>}
-  </div>;
+export function LeagueHub(props:AgentLeaguePoolProps) {
+  return <AgentLeaguePool {...props}/>;
 }
 
 
@@ -772,18 +626,14 @@ function SettingsDrawer({
   account,
   siteAccount,
   connection,
-  settings,
   refresh,
-  onExperienceSaved,
 }: {
   open: boolean;
   onClose: () => void;
   account: AccountStatus | null;
   siteAccount: LeagueAccount | null;
   connection: LeagueConnection | null;
-  settings: ExperienceSettings | null;
   refresh: () => void | Promise<void>;
-  onExperienceSaved: (value: ExperienceSettings) => void;
 }) {
   const [message, setMessage] = useState("");
   const [checkingLeague,setCheckingLeague] = useState(false);
@@ -794,15 +644,45 @@ function SettingsDrawer({
       <section className="league-server-settings"><div className="settings-title"><Icon name="cloud" /><div><strong>League server</strong><small>{connection?.environment === 'production' ? 'Production · your live account and decks' : connection?.environment === 'staging' ? 'Staging · test environment' : 'Configured server'}</small></div><Pill state={connection?.reachable ? 'ready' : 'warn'}>{connection ? connection.reachable ? 'Reachable' : 'Unavailable' : 'Checking…'}</Pill></div>{connection && <><a href={connection.siteUrl} target="_blank" rel="noreferrer">{new URL(connection.siteUrl).host} ↗</a><p className="inline-notice">{connection.reason} No automatic switch to staging.</p></>}</section>
       <section><div className="settings-title"><Icon name="cloud" /><div><strong>Connect to League</strong><small>One account API key for MCP and agents</small></div></div><LeagueKeyConnection account={account} siteUrl={connection?.siteUrl||'https://deepdeckleague.com'} onChanged={refresh}/><p className="league-agent-status">Agent matchmaking credential: <strong>{account?.valid?'Ready':account?.configured?'Needs attention':'Not configured'}</strong>. Test MCP separately above.</p><AsyncActionButton type="button" loading={checkingLeague} loadingLabel="Checking League…" onClick={()=>void checkLeague()}>Check League connection</AsyncActionButton></section>
       <section><details><summary>Website session · advanced deck synchronization</summary><p>This optional session is only needed for website operations that do not yet accept the API key. It is not required to configure MCP.</p><AccountConnection account={siteAccount} agentAccount={account} connection={connection} onChanged={refresh}/></details></section>
-      <ReplayStorageSettings settings={settings} onSaved={onExperienceSaved}/>
       <LocalDiagnostics />
       <details><summary>Advanced laboratory</summary><p>GPU allocation, neural training, tensor diagnostics, and raw job logs are intentionally hidden from the player experience. The underlying APIs remain available for a future expert mode.</p></details>{message && <p className={message.includes("updated") || message.includes("connected") ? "settings-message success" : "settings-message"}>{message}</p>}
     </aside>
   </div>;
 }
 
+const TABLE_KINDS = ['playtest.agent', 'playtest.table'];
+
 export default function PlayerApp() {
-  const [page, setPage] = useState<Page>("play");
+  // The URL is the source of truth for the screen shown (see router.ts).
+  const dirtyDrafts = useRef({ deck: false, agent: false });
+  const confirmLeavingDrafts = useCallback(() => {
+    if (dirtyDrafts.current.deck && !window.confirm("Discard the unsaved deck draft before leaving?")) return false;
+    if (dirtyDrafts.current.agent && !window.confirm("Discard the unsaved agent draft before leaving?")) return false;
+    return true;
+  }, []);
+  // Back/forward ask the same unsaved-draft question as the navigation buttons.
+  const onPop = useCallback((next: Route, previous: Route) => {
+    const from = routeMainPage(previous);
+    return !(from && routeMainPage(next) !== from && !confirmLeavingDrafts());
+  }, [confirmLeavingDrafts]);
+  const [route, go] = useRoute(onPop);
+  const routeRef = useRef(route);
+  routeRef.current = route;
+  const lastMainRoute = useRef<Route>({ page: 'play' });
+  const mainPage = routeMainPage(route);
+  if (mainPage) lastMainRoute.current = route.page === 'table' ? { page: 'competitions', competitionId: route.competitionId } : route;
+  const page: Page = routeMainPage(lastMainRoute.current) ?? "play";
+  const settingsOpen = route.page === 'settings';
+  const settingsPushed = useRef(false);
+  const openSettings = useCallback(() => { if (routeRef.current.page !== 'settings') { settingsPushed.current = true; go({ page: 'settings' }); } }, [go]);
+  const closeSettings = useCallback(() => {
+    if (routeRef.current.page !== 'settings') return;
+    if (settingsPushed.current) { settingsPushed.current = false; window.history.back(); }
+    else go(lastMainRoute.current, { replace: true });
+  }, [go]);
+  /** Leave an overlay URL (table, live viewer) for the screen underneath, without a new history entry. */
+  const returnToLab = useCallback(() => { if (['table', 'live'].includes(routeRef.current.page)) go(lastMainRoute.current, { replace: true }); }, [go]);
+  const [routeNotice, setRouteNotice] = useState('');
   const playDraft = useRef<PlayHubDraft | null>(null);
   const rememberPlayDraft = useCallback((draft: PlayHubDraft) => {playDraft.current = draft;}, []);
   const [status, setStatus] = useState<CapabilityStatus | null>(null);
@@ -818,8 +698,6 @@ export default function PlayerApp() {
   const [games, setGames] = useState<ActiveGame[]>([]);
   const [batchPreset, setBatchPreset] = useState(0);
   const [competitionPreset, setCompetitionPreset] = useState(false);
-  const [preferredCompetitionId, setPreferredCompetitionId] = useState('');
-  const [preferredReplayId, setPreferredReplayId] = useState('');
   const [preferredAgentId, setPreferredAgentId] = useState("");
   const [preferredLeagueAgentId, setPreferredLeagueAgentId] = useState("");
   const [agentCreationDeck,setAgentCreationDeck] = useState<AgentCreationDeck | null>(null);
@@ -831,12 +709,11 @@ export default function PlayerApp() {
   const [assistant, setAssistant] = useState<"deck" | "agent">("agent");
   const [assistantOpen, setAssistantOpen] = useState(false);
   function openAssistant(context: "deck" | "agent") { setAssistant(context); setAssistantOpen(true); }
-  const [settingsOpen, setSettingsOpen] = useState(false);
   useEffect(() => {
-    const openLeagueSettings = () => setSettingsOpen(true);
+    const openLeagueSettings = () => openSettings();
     window.addEventListener('deepdeck:open-league-settings', openLeagueSettings);
     return () => window.removeEventListener('deepdeck:open-league-settings', openLeagueSettings);
-  }, []);
+  }, [openSettings]);
   const [activeJob, setActiveJob] = useState<Job | null>(null);
   const [watchJob, setWatchJob] = useState<Job | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -878,50 +755,104 @@ export default function PlayerApp() {
     setLoadError(failed ? failed.reason instanceof Error ? failed.reason.message : "Local controller unavailable." : "");
   }, [refreshJobs,refreshExperience,refreshAgents]);
 
-  useEffect(() => { void refresh(); const timer = window.setInterval(() => void refresh(), 10_000); return () => window.clearInterval(timer); }, [refresh]);
+  // One refresh at a time, paused while the tab is hidden: overlapping refreshes
+  // piled up on slow League checks and exhausted the browser's connections.
+  useEffect(() => startPoll(refresh, 10_000), [refresh]);
+  // Job progress is pushed over the page's live socket (short polls if it is down).
+  useEffect(() => watchRoute('/api/v1/jobs?view=player', 2_000, () => loadJobs('player'), raw => raw as Job[], (latest) => { ++jobsRead.current; setJobs(latest); }, () => undefined), []);
   useEffect(() => { if (account?.valid) void loadCompetitions().then(setCompetitions).catch(() => undefined); }, [account?.valid]);
   useEffect(() => {
     if (!account?.valid) { setLeagueCapacity(null); return; }
     if (page !== 'league') return;
     let active = true;
-    let pending = false;
-    async function update() {
-      if (pending) return;
-      pending = true;
+    const stop = startPoll(async () => {
       try { const value = await loadLeagueCapacity(); if (active) setLeagueCapacity(value); }
       catch { if (active) setLeagueCapacity(null); }
-      finally { pending = false; }
-    }
-    void update();
-    const timer = window.setInterval(() => void update(), 10_000);
-    return () => { active = false; window.clearInterval(timer); };
+    }, 10_000);
+    return () => { active = false; stop(); };
   }, [account?.valid, page]);
   useEffect(() => { setActiveJob((current) => { const observed = current && jobs.find((job) => job.id === current.id); return current && observed ? mergeObservedJob(current, observed) : current; }); }, [jobs]);
   const observeActiveJob = useCallback((observed: Job) => setActiveJob((current) => current?.id === observed.id ? mergeObservedJob(current, observed) : current), []);
   const activeSession = activeJob && !["stopped", "failed"].includes(activeJob.status) && ["playtest.agent", "playtest.table"].includes(activeJob.kind) ? activeJob.details?.sessionId : null;
   const heading = TITLES[page];
-  function navigate(next: Page) {
-    if (next !== page && deckDraftDirty && !window.confirm("Discard the unsaved deck draft before leaving?")) return false;
-    if (next !== page && agentDraftDirty && !window.confirm("Discard the unsaved agent draft before leaving?")) return false;
-    setPage(next);
+  dirtyDrafts.current = { deck: deckDraftDirty, agent: agentDraftDirty };
+  /** Show a route, asking first when that leaves a screen with an unsaved draft. */
+  function navigateTo(next: Route) {
+    const target = routeMainPage(next);
+    if (target && target !== page && !confirmLeavingDrafts()) return false;
+    setRouteNotice('');
+    go(next);
     return true;
+  }
+  function navigate(next: Page) {
+    // Re-selecting the current screen keeps its open deck, agent or competition.
+    if (next === page && mainPage === page) return true;
+    return navigateTo({ page: next } as Route);
+  }
+  // Sub-views report their selection; ignore late reports from a screen being left.
+  const showDeck = useCallback((id: string | null) => { if (routeRef.current.page === 'decks') go(id ? { page: 'decks', deckId: id } : { page: 'decks' }); }, [go]);
+  const showAgent = useCallback((id: string) => { if (routeRef.current.page === 'agents') go({ page: 'agents', agentId: id }); }, [go]);
+  const showCompetition = useCallback((id: string) => { if (routeRef.current.page === 'competitions') go(id ? { page: 'competitions', competitionId: id } : { page: 'competitions' }); }, [go]);
+  const showReplay = useCallback((id: string) => { if (routeRef.current.page === 'replays') go(id ? { page: 'replays', replayId: id } : { page: 'replays' }); }, [go]);
+
+  function openWatch(job: Job) {
+    setWatchJob(job);
+    go({ page: 'live', jobId: job.id });
   }
 
   function openJob(job: Job) {
-    if (job.kind === 'playtest.batch') { setWatchJob(job); void refresh(); return true; }
-    const opensTable = ['playtest.agent', 'playtest.table'].includes(job.kind);
+    if (job.kind === 'playtest.batch') { openWatch(job); void refresh(); return true; }
+    const opensTable = TABLE_KINDS.includes(job.kind);
     if (opensTable && deckDraftDirty && !window.confirm('This table uses the saved deck. Discard your unsaved deck draft before opening it?')) return false;
     if (opensTable && agentDraftDirty && !window.confirm('This table uses the saved strategy. Discard your unsaved agent draft before opening it?')) return false;
     setActiveJob(job); void refresh();
+    if (opensTable) go({ page: 'table', jobId: job.id, competitionId: route.page === 'competitions' ? route.competitionId : undefined });
     return true;
   }
 
+  // Opening a table or live URL reconnects to the existing job: navigation never
+  // starts or stops a match. Leaving a table URL (browser back) uses the same
+  // path as its "Back to lab" button, which never stops a finished match.
+  const activeJobRef = useRef(activeJob);
+  activeJobRef.current = activeJob;
+  const activeSessionRef = useRef<string | null | undefined>(null);
+  activeSessionRef.current = activeSession;
+  const watchJobRef = useRef(watchJob);
+  watchJobRef.current = watchJob;
+  const [leaveRequest, setLeaveRequest] = useState(0);
+  useEffect(() => {
+    let active = true;
+    const fallBack = (notice: string) => { if (active) { setRouteNotice(notice); go(lastMainRoute.current, { replace: true }); } };
+    if (route.page === 'table' && activeJobRef.current?.id !== route.jobId) {
+      void loadJob(route.jobId).then((job) => {
+        if (!active) return;
+        if (TABLE_KINDS.includes(job.kind) && ['queued', 'running'].includes(job.status)) setActiveJob(job);
+        else fallBack('That table has ended. Its recording, if any, is in Replays.');
+      }).catch(() => fallBack('That table could not be found.'));
+    } else if (route.page !== 'table' && activeJobRef.current && TABLE_KINDS.includes(activeJobRef.current.kind)) {
+      if (activeSessionRef.current) setLeaveRequest((value) => value + 1);
+      else setActiveJob(null);
+    }
+    if (route.page === 'live' && watchJobRef.current?.id !== route.jobId) {
+      void loadJob(route.jobId).then((job) => { if (active) setWatchJob(job); }).catch(() => fallBack('That live match could not be found.'));
+    } else if (route.page !== 'live' && watchJobRef.current) setWatchJob(null);
+    return () => { active = false; };
+  }, [route, go]);
+
   let tableView: ReactNode = null;
   if (activeJob && ['playtest.agent', 'playtest.table'].includes(activeJob.kind) && !activeSession) {
-    tableView = <TableLaunch key={activeJob.id} job={activeJob} onUpdate={observeActiveJob} onClose={() => { setActiveJob(null); void refresh(); }} />;
+    tableView = <TableLaunch key={activeJob.id} job={activeJob} onUpdate={observeActiveJob} onClose={() => { setActiveJob(null); returnToLab(); void refresh(); }} />;
   }
 
-  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} onClose={async () => { await stopJob(activeJob.id); setActiveJob(null); void refresh(); }} /></Suspense></div>;
+  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} leaveRequest={leaveRequest} onClose={async (finished) => {
+    try { if (!finished && !jobResultRecorded(activeJob)) await stopJob(activeJob.id); }
+    catch (reason) {
+      // The table stays open with its error: put its URL back so the address bar matches.
+      if (routeRef.current.page !== 'table') go({ page: 'table', jobId: activeJob.id, competitionId: lastMainRoute.current.page === 'competitions' ? lastMainRoute.current.competitionId : undefined });
+      throw reason;
+    }
+    setActiveJob(null); returnToLab(); void refresh();
+  }} /></Suspense></div>;
 
   // Keep the conversation mounted, but never overlay a table or live viewer.
   // Closing its effective open state also prevents a late assistant reply from
@@ -932,19 +863,22 @@ export default function PlayerApp() {
     <aside className="player-nav">
       <button className="product-mark" type="button" onClick={() => navigate("play")} aria-label="DeepDeck home"><span className="mark-emblem">DD</span><span><strong>DeepDeck</strong><small>PLAYER LAB</small></span></button>
       <nav aria-label="Main navigation">{NAV.map((item) => <button type="button" key={item.id} className={page === item.id ? "active" : ""} aria-label={`${item.label} ${item.hint}${item.shortLabel ? ` (${item.shortLabel})` : ''}`} aria-current={page === item.id ? 'page' : undefined} title={`${item.label} — ${item.hint}`} onClick={() => navigate(item.id)}><Icon name={item.icon} /><span aria-hidden="true"><strong>{item.shortLabel ? <><span className="nav-full-label">{item.label}</span><span className="nav-short-label">{item.shortLabel}</span></> : item.label}</strong><small>{item.hint}</small></span>{page === item.id && <i />}</button>)}</nav>
-      <div className="nav-bottom"><button type="button" aria-label="Settings Accounts & storage" title="Settings — Accounts & storage" onClick={() => setSettingsOpen(true)}><Icon name="settings" /><span><strong>Settings</strong><small>Accounts & storage</small></span></button><div className="workspace-health"><span className={status?.engine.healthy ? "online" : ""}><i />{!status ? "Checking Engine…" : status.engine.healthy ? "Ready to play" : "Setup needed"}</span><small>Local · private by default</small></div></div>
+      <div className="nav-bottom"><button type="button" aria-label="Settings Accounts & storage" title="Settings — Accounts & storage" onClick={openSettings}><Icon name="settings" /><span><strong>Settings</strong><small>Accounts & storage</small></span></button><div className="workspace-health"><span className={status?.engine.healthy ? "online" : ""}><i />{!status ? "Checking Engine…" : status.engine.healthy ? "Ready to play" : "Setup needed"}</span><small>Local · private by default</small></div></div>
     </aside>
     <main className="player-main">
-      <header className="player-header"><div><span className="page-eyebrow">{heading.eyebrow}</span><h1>{heading.title}</h1><p>{heading.copy}</p></div><div className="header-actions"><Pill state={account?.valid ? "ready" : "quiet"}>{account?.valid ? "League connected" : connection?.reachable ? "League sign-in needed" : "League offline"}</Pill>{jobs.some((job) => ["running", "queued"].includes(job.status)) && <Pill state="busy">{jobs.filter((job) => ["running", "queued"].includes(job.status)).length} active</Pill>}<button type="button" className="avatar-button" onClick={() => setSettingsOpen(true)}>YOU</button></div></header>
+      <header className="player-header"><div><span className="page-eyebrow">{heading.eyebrow}</span><h1>{heading.title}</h1><p>{heading.copy}</p></div><div className="header-actions"><Pill state={account?.valid ? "ready" : "quiet"}>{account?.valid ? "League connected" : connection?.reachable ? "League sign-in needed" : "League offline"}</Pill>{jobs.some((job) => ["running", "queued"].includes(job.status)) && <Pill state="busy">{jobs.filter((job) => ["running", "queued"].includes(job.status)).length} active</Pill>}<button type="button" className="avatar-button" onClick={openSettings}>YOU</button></div></header>
       {loadError && <p className="controller-banner" role="alert">{loadError}</p>}
+      {routeNotice && <p className="controller-banner" role="status">{routeNotice}</p>}
       <div className="player-content">
-        {page === "play" && <PlayHub status={status} agents={agents} decks={decks} jobs={jobs} initialDraft={playDraft.current} onDraftChange={rememberPlayDraft} refresh={refresh} refreshDecks={refreshLocalLibrary} openAgents={() => navigate('agents')} preferredAgentId={preferredAgentId} initialBatchSize={batchPreset} onStarted={openJob} onWatch={setWatchJob} initialCompetition={competitionPreset} onCompetitionCreated={competition => { setPreferredCompetitionId(competition.id); setCompetitionPreset(false); navigate('competitions'); }} />}
-        {page === 'competitions' && <CompetitionHistory initialId={preferredCompetitionId} onCreate={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'competition'}; setCompetitionPreset(true); navigate('play'); }} onWatch={job => {if (job.kind === 'playtest.table') openJob(job); else setWatchJob(job);}} onReplays={id => { setPreferredReplayId(id ?? ''); navigate('replays'); }} />}
-        {page === "decks" && <DeckWorkshop downloaded={decks} revisionKey={deckRevisionKey} onImported={refreshLocalLibrary} openAssistant={() => openAssistant("deck")} account={siteAccount} openSettings={() => setSettingsOpen(true)} onDirtyChange={setDeckDraftDirty} onCreateAgent={deck=>{if(navigate('agents')) setAgentCreationDeck({id:deck.id,name:deck.name,format:deck.format});}} />}
-        {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); setPage("league"); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); setPage("play"); }} /></div>}
-        {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={() => setSettingsOpen(true)} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} replaySettings={experience} onReplays={()=>navigate('replays')} />}
-        {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} jobs={jobs} activeGames={games} onWatch={setWatchJob} initialReplayId={preferredReplayId} openSettings={() => setSettingsOpen(true)} />}
-        {page === "insights" && <LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); setPage("play"); }} onViewReplays={() => setPage("replays")} />}
+        {page === "play" && <PlayHub status={status} agents={agents} decks={decks} jobs={jobs} initialDraft={playDraft.current} onDraftChange={rememberPlayDraft} refresh={refresh} refreshDecks={refreshLocalLibrary} openAgents={() => navigate('agents')} preferredAgentId={preferredAgentId} initialBatchSize={batchPreset} onStarted={openJob} onWatch={openWatch} initialCompetition={competitionPreset} onCompetitionCreated={competition => { setCompetitionPreset(false); navigateTo({ page: 'competitions', competitionId: competition.id }); }} />}
+        {page === 'competitions' && <CompetitionHistory initialId={route.page === 'competitions' ? route.competitionId : undefined} onSelect={showCompetition} onCreate={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'competition'}; setCompetitionPreset(true); navigate('play'); }} onWatch={job => {if (job.kind === 'playtest.table') openJob(job); else openWatch(job);}} onReplays={id => { navigateTo(id ? { page: 'replays', replayId: id } : { page: 'replays' }); }} />}
+        {page === "decks" && <DeckWorkshop downloaded={decks} revisionKey={deckRevisionKey} onImported={refreshLocalLibrary} openAssistant={() => openAssistant("deck")} account={siteAccount} openSettings={openSettings} onDirtyChange={setDeckDraftDirty} deckId={route.page === 'decks' ? route.deckId : undefined} onDeckChange={showDeck} onCreateAgent={deck=>{if(navigate('agents')) setAgentCreationDeck({id:deck.id,name:deck.name,format:deck.format});}} />}
+        {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} agentId={route.page === 'agents' ? route.agentId : undefined} onAgentChange={showAgent} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); go({ page: 'league' }); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); go({ page: 'play' }); }} /></div>}
+        {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
+        {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} onSettingsSaved={acceptExperience} jobs={jobs} activeGames={games} onWatch={openWatch} initialReplayId={route.page === 'replays' ? route.replayId ?? '' : ''} onReplayChange={showReplay} openSettings={openSettings} />}
+        {page === "insights" && (route.page === 'matchup'
+          ? <MatchupAnalysis decks={decks} deckA={route.deckA} deckB={route.deckB} onChange={(deckA, deckB) => go(deckA && deckB ? { page: 'matchup', deckA, deckB } : { page: 'matchup' }, { replace: true })} onBack={() => go({ page: 'insights' })} />
+          : <><div className="matchup-entry"><button type="button" onClick={() => go({ page: 'matchup' })}>Matchup analysis</button></div><LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); go({ page: 'play' }); }} onViewReplays={() => go({ page: 'replays' })} /></>)}
       </div>
     </main>
     {games.length > 0 && <div className="game-count" title="Active game sessions"><span className="live-dot" />{games.length}</div>}
@@ -953,11 +887,11 @@ export default function PlayerApp() {
     <AssistantDrawer context={assistant} open={assistantAllowed && assistantOpen} onNavigate={value => {if (!NAV.some(item => item.id === value)) return; if (tableView) {window.alert('Return to the lab using the table controls before navigating. Your current match was not stopped.'); return;} navigate(value as Page);}} onOpenDeck={id => {
       if (tableView || watchJob) {window.alert('Return to the lab before opening the deck editor. Your match was not stopped.'); return;}
       if (deckDraftDirty) {window.alert('Save or cancel your unsaved deck edits before opening another deck. The imported deck is safely saved in your library.'); return;}
-      if (!navigate('decks')) return;
+      if (!navigateTo({ page: 'decks', deckId: id })) return;
       window.localStorage.setItem('deepdeck.activeDeckId', id);
       setDeckRevisionKey(key => key + 1);
-    }} onConnectLeague={() => setSettingsOpen(true)} onClose={() => setAssistantOpen(false)} onChanged={async (deckId) => { if (deckId || assistant === "deck") setDeckRevisionKey((key) => key + 1); await refreshLocalLibrary(); }} onStarted={openJob} />
-    <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} account={account} siteAccount={siteAccount} connection={connection} settings={experience} refresh={refresh} onExperienceSaved={acceptExperience} />
-    {watchJob && <LiveMatchViewer key={watchJob.id} initialJob={watchJob} onClose={() => { setWatchJob(null); void refresh(); }} />}
+    }} onConnectLeague={openSettings} onClose={() => setAssistantOpen(false)} onChanged={async (deckId) => { if (deckId || assistant === "deck") setDeckRevisionKey((key) => key + 1); await refreshLocalLibrary(); }} onStarted={openJob} />
+    <SettingsDrawer open={settingsOpen} onClose={closeSettings} account={account} siteAccount={siteAccount} connection={connection} refresh={refresh} />
+    {watchJob && <LiveMatchViewer key={watchJob.id} initialJob={watchJob} onClose={() => { setWatchJob(null); returnToLab(); void refresh(); }} />}
   </>;
 }

@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ import psutil
 
 from oracle_ai.training.matchmaking import plackett_luce_matchmaking_weight
 
+from . import deck_legality
 from .card_kinds import auxiliary_flags
 from .card_models import (
     CardModelError,
@@ -41,10 +43,14 @@ from .dependencies import (
 )
 from .league_connection import agent_url as league_agent_url
 from .league_connection import platform_url as league_platform_url
-from .play_settings import local_play_settings
+from .play_settings import PLAYBOOK_FORMATS, local_play_settings
 from .resources import active_games, find_model_run, load_resource_plan, resource_snapshot
 from .runtime import bundled_engine, frozen, hidden_process_options, local_engine_url, worker_argv
 
+# Recording statuses of a game that reached its natural end.
+FINISHED_RECORDING_STATUSES = frozenset({"complete", "completed", "gameOver"})
+# A finished game's worker still computes statistics after saving its replay.
+FINISHED_GAME_SAVE_SECONDS = 90
 MAX_LOG_LINES = 500
 PUBLIC_LOG_LINES = 20
 MAX_PUBLIC_LOG_LINE_CHARS = 2_000
@@ -71,6 +77,13 @@ SUPPORTED_KINDS = (
     | {PLAYTEST_KIND, BATCH_KIND, TABLE_KIND, MATCHMAKING_KIND, REPLAY_COLLECTION_KIND}
     | DEPENDENCY_KINDS
 )
+
+
+def _running(process: psutil.Process) -> bool:
+    try:
+        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
 
 
 def utc_now() -> str:
@@ -942,6 +955,23 @@ class JobManager:
         threading.Thread(target=self._run, args=(job,), daemon=True).start()
         return job.public()
 
+    @staticmethod
+    def _final_game_finished(job: Job) -> bool:
+        """True once the last game of a table/batch completed and was recorded.
+
+        From then on the worker is only saving the result; stopping it would
+        discard a finished match (for example a won competition game).
+        """
+        if job.kind not in {TABLE_KIND, BATCH_KIND}:
+            return False
+        details = job.details or {}
+        total = details.get("total")
+        return (
+            details.get("recordingStatus") in FINISHED_RECORDING_STATUSES
+            and type(total) is int
+            and details.get("recordedGameIndex") == total
+        )
+
     def _request_batch_stop(self, kind: str, artifact_path: str | None) -> bool:
         if kind not in {TABLE_KIND, BATCH_KIND} or not artifact_path:
             return False
@@ -1057,6 +1087,17 @@ class JobManager:
                 "worker_slots": worker.get("workerSlots", 1),
                 "details": None,
             }
+        if job.status in {"completed", "failed", "stopped"}:
+            # Closing a finished table must never relabel its result.
+            return job.public()
+        if process and process.poll() is None and self._final_game_finished(job):
+            job.logs.append("The game already finished; waiting for its result to be saved.")
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=FINISHED_GAME_SAVE_SECONDS)
+            if process.poll() is not None:
+                # The run thread records the normal completed status and result.
+                return job.public()
+            job.logs.append("Saving the finished game's result is taking too long.")
         job.stop_requested = True
         graceful_stop = self._request_batch_stop(job.kind, job.artifact_path)
         if job.kind == "training.pool" and job.artifact_path:
@@ -1096,6 +1137,87 @@ class JobManager:
                     httpx.delete(f"{engine_url.rstrip('/')}/game/sessions/{session_id}", timeout=5)
         self._persist(job)
         return job.public()
+
+    def terminate(self, job_id: str, *, timeout: float = 15.0) -> bool:
+        """Stop a job and make sure its worker process tree has really exited.
+
+        ``stop`` asks a worker to finish its recording first and, on POSIX, only
+        signals the direct child. Snapshot the descendants before stopping so a
+        grandchild cannot outlive its parent as an orphan, then kill whatever is
+        still alive. A queued job can spawn its process while it is being stopped;
+        keep watching briefly so that late process is killed too.
+        Returns False only if a process of this job is still alive afterwards.
+        """
+
+        def tree() -> list[psutil.Process]:
+            with self._lock:
+                job = self._jobs.get(job_id)
+                process = job.process if job else None
+            if process is None or process.poll() is not None:
+                return []
+            try:
+                parent = psutil.Process(process.pid)
+                return [*parent.children(recursive=True), parent]
+            except psutil.Error:
+                return []
+
+        known = {proc.pid: proc for proc in tree()}
+        self.stop(job_id)
+        deadline = time.monotonic() + timeout
+        quiet_since: float | None = None
+        while True:
+            known.update((proc.pid, proc) for proc in tree())
+            alive = [proc for proc in known.values() if _running(proc)]
+            if alive:
+                quiet_since = None
+                for proc in alive:
+                    with contextlib.suppress(psutil.Error, OSError):
+                        proc.terminate()
+                _, still = psutil.wait_procs(alive, timeout=3)
+                for proc in still:
+                    with contextlib.suppress(psutil.Error, OSError):
+                        proc.kill()
+                psutil.wait_procs(still, timeout=3)
+            else:
+                quiet_since = quiet_since or time.monotonic()
+                if time.monotonic() - quiet_since >= 1.0:
+                    return True
+            if time.monotonic() > deadline:
+                return not any(_running(proc) for proc in known.values())
+            time.sleep(0.2)
+
+    def discard_jobs(self, job_ids: list[str]) -> int:
+        """Forget finished jobs with their worker logs and batch working folders.
+
+        Replays and statistics live elsewhere and are never touched here. Running
+        jobs are skipped: stop them first.
+        """
+        batches = (self.root / ".deepdeck" / "batches").resolve()
+        logs = self.root / ".deepdeck" / "worker-logs"
+        removed = 0
+        for job_id in dict.fromkeys(job_ids):
+            job = self.get(job_id)
+            if job is None:
+                continue
+            if job.get("status") not in {"completed", "failed", "stopped"}:
+                continue
+            with self._lock:
+                attached = self._jobs.get(job_id)
+                if attached and attached.process and attached.process.poll() is None:
+                    continue
+                self._jobs.pop(job_id, None)
+            artifact = job.get("artifact_path")
+            if job.get("kind") in {TABLE_KIND, BATCH_KIND} and isinstance(artifact, str):
+                folder = Path(artifact).resolve()
+                if folder.parent == batches and re.fullmatch(r"[a-f0-9]{16}", folder.name):
+                    shutil.rmtree(folder, ignore_errors=True)
+            if re.fullmatch(r"[A-Za-z0-9-]{1,64}", job_id):
+                with contextlib.suppress(OSError):
+                    (logs / f"{job_id}.log").unlink(missing_ok=True)
+            with sqlite3.connect(self.database_path, timeout=30) as db:
+                db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+            removed += 1
+        return removed
 
     def cancel_game(self, game_id: str) -> dict[str, Any] | None:
         game = next((item for item in self.games() if item.get("id") == game_id), None)
@@ -1835,6 +1957,11 @@ class JobManager:
             )
             if not selected_ids:
                 raise JobValidationError(f"The agent in seat {index} has no eligible deck.")
+            # The Play tab's "<pilot> · Playbook" variant: the same agent steered by the shared
+            # generic playbook of its deck (compiled by the worker before the first game).
+            playbook = seat.get("playbook") is True
+            if playbook and game_format not in PLAYBOOK_FORMATS:
+                raise JobValidationError("The Playbook variant is only available in Legacy and Commander.")
             prepared_decks: list[dict[str, Any]] = []
             for deck_id in selected_ids:
                 cached = deck_cache.get(deck_id)
@@ -1847,9 +1974,11 @@ class JobManager:
                 prepared_decks.append(
                     {"id": deck_id, "name": name.rsplit(" · ", 2)[0], "cards": cards}
                 )
+            name = str(policy.get("name", f"Agent seat {index}"))
             return {
                 "agentId": agent_id,
-                "name": str(policy.get("name", f"Agent seat {index}")),
+                "name": f"{name} · Playbook" if playbook else name,
+                **({"playbook": True} if playbook else {}),
                 "policyPath": str(policy_path),
                 "policyRevision": int(policy.get("revision", 1)),
                 "kind": "agent",
@@ -1966,6 +2095,7 @@ class JobManager:
                 {
                     "agentId": seat["agentId"],
                     "name": seat["name"],
+                    **({"playbook": True} if seat.get("playbook") else {}),
                     "deckIds": [deck["id"] for deck in seat["decks"]],
                     "agentCandidates": [option["agentId"] for option in seat.get("agentPool", [])],
                 }
@@ -2089,6 +2219,8 @@ class JobManager:
             opponent_deck = version_id(opponent_cards)
         else:
             opponent_name, opponent_cards = selected_deck(opponent_deck)
+        own_cards = deck_legality.playable(self.root, own_cards, game_format)
+        opponent_cards = deck_legality.playable(self.root, opponent_cards, game_format)
         own_cards = self._refresh_playtest_deck_rules(engine_url, own_deck, own_cards)
         opponent_cards = self._refresh_playtest_deck_rules(
             engine_url, opponent_deck, opponent_cards
@@ -2324,8 +2456,8 @@ class JobManager:
                     "remainingSeconds",
                 }:
                     raise ValueError("Invalid League rotation turn.")
-                for field in ("queueId", "entryId", "dispatchId"):
-                    identifier(turn.get(field))
+                for key in ("queueId", "entryId", "dispatchId"):
+                    identifier(turn.get(key))
                 if type(turn.get("sequence")) is not int or turn["sequence"] < 1:
                     raise ValueError("Invalid League rotation sequence.")
                 remaining = turn.get("remainingSeconds")
@@ -2668,7 +2800,12 @@ class JobManager:
                 "interrupted",
             }:
                 return
-            job.details = {**(job.details or {}), "replayId": expected, "recordingStatus": status}
+            job.details = {
+                **(job.details or {}),
+                "replayId": expected,
+                "recordingStatus": status,
+                "recordedGameIndex": index,
+            }
             self._persist(job)
             return
         run_marker = "DEEPDECK_LEAGUE_RUN "
@@ -2699,6 +2836,17 @@ class JobManager:
                 session = None
             if isinstance(session, dict):
                 job.details = {**(job.details or {}), **session}
+                self._persist(job)
+            return
+
+        playbook_marker = "DEEPDECK_PLAYBOOK_PROGRESS "
+        if clean.startswith(playbook_marker):
+            try:
+                playbook = json.loads(clean[len(playbook_marker) :])
+            except ValueError:
+                playbook = None
+            if isinstance(playbook, dict):
+                job.details = {**(job.details or {}), "playbook": playbook}
                 self._persist(job)
             return
 
@@ -2765,6 +2913,9 @@ class JobManager:
                 **hidden_process_options(),
             )
             job.process = process
+            if job.stop_requested and process.poll() is None:
+                # A stop that raced the launch found no process to signal.
+                process.terminate()
             while True:
                 try:
                     exit_code = process.wait(timeout=0.5)

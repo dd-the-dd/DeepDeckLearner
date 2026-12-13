@@ -1,3 +1,8 @@
+import { assistantEvent, type AssistantReply } from './assistant-stream';
+import { LiveSocket, livePoll } from './live-socket';
+import type { MatchupGraph, MatchupReport } from './matchup-report';
+import type { HandReport, LineReport } from './matchup-lines';
+
 export type CapabilityStatus = {
   controller: { ready: boolean; version: string };
   paths: { project: string; trajectory: string; checkpoints: string };
@@ -78,14 +83,19 @@ export type Job = {
     replayId?: string | null;
     recordingStatus?: 'complete' | 'completed' | 'gameOver' | 'error' | 'timeout' | 'interrupted';
     agents?: string[];
-    seats?: Array<{agentId: string}>;
+    seats?: Array<{agentId: string; playbook?: boolean}>;
+    /** Playbook seats: the worker prepares each deck's shared playbook before the first game. */
+    playbook?: { state: 'preparing' | 'ready' | 'fallback'; deck?: string; index?: number; total?: number; compiled?: number; note?: string | null };
     selectionOrder?: string;
     playerDeck?: { id: string; name: string };
     opponentDeck?: { id: string; name: string };
     completed?: number;
     total?: number;
     replaySync?: { enabled: boolean; collected: number; pending: number; lastError: string | null; checkedAtUnixMs: number };
-    leagueRun?: {completedEntries:number;activeEntries:number;maxMatches:number|null;durationSeconds:number|null;serverRegistered?:boolean;registrationGeneration?:number;lastError?:string|null};
+    leagueRun?: {completedEntries:number;activeEntries:number;maxMatches:number|null;durationSeconds:number|null;serverRegistered?:boolean;registrationGeneration?:number;lastError?:string|null;
+      eventRegistered?:boolean;eventId?:string|null;phase?:'registration'|'season'|'playoffs'|'complete'|'cancelled'|null;
+      waitingForRegistration?:boolean;registrationClosesAt?:string|null;serverNow?:string|null;statusReason?:string|null;
+      matchStatus?:'scheduled'|'running'|null;matchId?:string|null;interventionRequired?:boolean};
   } | null;
 };
 
@@ -97,7 +107,14 @@ export type DeckPresentation = {
 
 export type DeckCover = { name: string; cardId?: string | null; imageUrl: string; reason?: string };
 
+export type DeckLegality = {
+  status: 'ok' | 'adjusted' | 'illegal';
+  problems: string[];
+  changes: Array<{ name: string; section: string; reason: string; quantity: number }>;
+};
+
 export type DeckSummary = {
+  legality?: DeckLegality;
   tags?: string[];
   collections?: string[];
   id: string;
@@ -112,6 +129,8 @@ export type DeckSummary = {
   unavailable?: boolean;
   coverCard?: DeckCover | null;
   syncStatus?: DeckSyncStatus;
+  /** Deck list Playbook indicator: offered for every Legacy deck; compiled once its generic playbook exists. */
+  playbook?: { offered: boolean; compiled?: boolean };
 };
 
 export type DeckWorkspaceCard = {
@@ -133,6 +152,7 @@ export type DeckWorkspaceCard = {
 };
 
 export type DeckWorkspace = {
+  legality?: DeckLegality;
   tags?: string[];
   collections?: string[];
   schemaVersion: 'deepdeck-local-deck/v1';
@@ -198,7 +218,8 @@ export async function recoverReplayInbox(modelId:string):Promise<Job>{
   return json<Job>(await authorizedFetch(`/api/v1/replay-inbox/${encodeURIComponent(modelId)}/collect`,{method:'POST'}));
 }
 export type LeagueQueue = {
-  id:string;revision:number;status:'paused'|'running'|'pausing';strategy:'round_robin'|'random';
+  id:string;revision:number;status:'paused'|'running'|'pausing';strategy:'round_robin'|'random'|'respect_format';
+  formatSeats?:{legacy:number;commander:number};
   entries:LeagueQueueEntry[];message:string|null;capacity:(LeagueCapacity & {checkedAt:string})|null;
   controllerError?:string;
   history:LeagueTurnSummary[];
@@ -213,7 +234,7 @@ export async function appendLeagueQueueEntry(revision:number,entry:LeagueQueueEn
 export async function removeLeagueQueueEntry(entryId:string,revision:number):Promise<LeagueQueue> {
   return json<LeagueQueue>(await authorizedFetch(`/api/v1/league-queue/entries/${encodeURIComponent(entryId)}/remove`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision})}));
 }
-export async function saveLeagueQueue(queue:Pick<LeagueQueue,'revision'|'strategy'> & {entries:Array<Pick<LeagueQueueEntry,'agentId'|'competitionVersionId'|'deckVersionIds'|'lease'>>}):Promise<LeagueQueue> {
+export async function saveLeagueQueue(queue:Pick<LeagueQueue,'revision'|'strategy'|'formatSeats'> & {entries:Array<Pick<LeagueQueueEntry,'agentId'|'competitionVersionId'|'deckVersionIds'|'lease'>>}):Promise<LeagueQueue> {
   return json<LeagueQueue>(await authorizedFetch('/api/v1/league-queue',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(queue)}));
 }
 export async function controlLeagueQueue(action:'pause'|'resume'|'retry',revision:number,entryId?:string):Promise<LeagueQueue> {
@@ -307,6 +328,7 @@ export type ProgrammaticAgent = {
     temperature: number;
     seed: number;
     customNodes?: AgentDecisionNode[];
+    playbook?: { enabled: boolean; levers?: string[] };
     patterns: Array<{
       id: string;
       cardNames: string[];
@@ -834,6 +856,39 @@ async function token(forceRefresh = false): Promise<string> {
   return sessionToken;
 }
 
+function liveUrl(): string {
+  return `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/v1/live`;
+}
+
+/** The page's single live connection (see live-socket.ts). Disabled in unit tests. */
+export const liveSocket = new LiveSocket({
+  url: liveUrl,
+  token: () => token(),
+  create: import.meta.env.MODE === 'test' || typeof WebSocket === 'undefined' ? null : (url) => new WebSocket(url),
+});
+
+/**
+ * Keep a local GET route up to date: pushed over the live socket, or read
+ * with `load` in short polls when the socket is down. `parse` turns the raw
+ * JSON pushed by the socket into what `load` returns.
+ */
+export function watchRoute<T>(path: string, intervalMs: number, load: () => Promise<T>, parse: (raw: unknown) => T,
+  onValue: (value: T) => void, onError: (error: Error) => void): () => void {
+  const LOADED = 0, FAILED = -1;
+  return livePoll(liveSocket, path, intervalMs, (data, status) => {
+    if (status === LOADED) { onValue(data as T); return; }
+    if (status === FAILED) { onError(data instanceof Error ? data : new Error('The local controller is unavailable.')); return; }
+    if (status >= 200 && status < 300) {
+      try { onValue(parse(data)); } catch (reason) { onError(reason instanceof Error ? reason : new Error('Unexpected answer.')); }
+      return;
+    }
+    const detail = (data as { detail?: unknown } | null)?.detail;
+    onError(new ApiError(typeof detail === 'string' ? detail : `HTTP ${status}`, status));
+  }, async () => {
+    try { return { data: await load(), status: LOADED }; } catch (reason) { return { data: reason, status: FAILED }; }
+  });
+}
+
 async function authorizedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('X-DeepDeck-Token', await token());
@@ -872,20 +927,24 @@ export async function loadJobs(view: 'all' | 'player' = 'all'): Promise<Job[]> {
 }
 
 export type LocalCompetitionKind = 'single' | 'double' | 'round_robin' | 'round_robin_cut' | 'swiss' | 'loss_limit' | 'groups_cut' | 'random_season' | 'random_season_cut';
-export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; kind?: 'human' | 'agent' };
+export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; kind?: 'human' | 'agent'; playbook?: boolean;
+  /** Drawn once from the tournament seed when the competition started. */
+  randomAgent?: boolean; randomDeck?: boolean; deckName?: string };
 export type CompetitionMatch = {
   id: string; stage: string; round: number; players: Array<string | null>;
   status: 'pending' | 'ready' | 'dispatching' | 'playing' | 'done' | 'bye' | 'skipped' | 'error';
   winner: string | null; loser: string | null; score: number[] | null; replayId: string | null;
   jobId?: string; rematch?: boolean; attempts: Array<{ replayId?: string; error?: string }>;
   deckNames?: string[];
+  /** Bracket feeders: a player id, null (empty slot) or the outcome of an earlier match. */
+  sources?: Array<string | null | {match: string; outcome: 'winner' | 'loser'}>; resetAfter?: string;
   group?: string; seriesWins?: number[]; seriesGames?: Array<{winner: string; score: number[] | null; replayId?: string | null}>;
 };
 export type CompetitionStanding = { id: string; name: string; seed: number; rank: number; played: number; wins: number; losses: number; draws: number; byes: number; points: number; gameWins: number; gameLosses: number; omw: number; gwp: number; ogw: number };
 export type LocalCompetition = {
-  id: string; name: string; type: LocalCompetitionKind; status: 'running' | 'pausing' | 'paused' | 'completed';
+  id: string; name: string; type: LocalCompetitionKind; status: 'running' | 'pausing' | 'paused' | 'completed' | 'deleting';
   createdAt: string; updatedAt: string; entrants: CompetitionEntrant[]; matches: CompetitionMatch[];
-  parameters: { legs: number; rounds: number; cut: number; losses: number; playoffWins?: number; reseed?: boolean; seedAdvantage?: boolean; groups?: number; qualifiersPerGroup?: number; seasonGamesPerPlayer?: number; seasonAllowByes?: boolean; seasonScheduleVersion?: string };
+  parameters: { legs: number; rounds: number; cut: number; losses: number; playoffWins?: number; reseed?: boolean; seedAdvantage?: boolean; officialTiebreakers?: boolean; groups?: number; qualifiersPerGroup?: number; seasonGamesPerPlayer?: number; seasonAllowByes?: boolean; seasonScheduleVersion?: string };
   format?: 'legacy' | 'commander'; playoffSeeds?: string[];
   groupStandings?: Array<{id: string; name: string; standings: CompetitionStanding[]}>;
   champion: string | null; activeJobId: string | null; error: string | null;
@@ -900,6 +959,19 @@ export async function loadLocalCompetition(id: string): Promise<LocalCompetition
 }
 export async function createLocalCompetition(payload: Record<string, unknown>): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch('/api/v1/local-competitions', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) }));
+}
+export type Range = { min: number; max: number };
+/** The size of a competition setup, computed by the backend scheduler. */
+export type CompetitionPlan = {
+  entrants: number; format: 'legacy' | 'commander'; matches: Range; encounters: Range; playoffMatchWins: number;
+  byes: number | null; gamesPerMatch: Range; games: Range; parallelMatches: number;
+  duration: { secondsPerMatch: number; source: 'recent' | 'default'; sampleSize: number; minSeconds: number; maxSeconds: number };
+};
+export async function planLocalCompetition(payload: Record<string, unknown>, signal?: AbortSignal): Promise<CompetitionPlan> {
+  return json<CompetitionPlan>(await fetch('/api/v1/local-competitions/plan', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload), signal }));
+}
+export async function deleteLocalCompetition(id: string, force = false): Promise<{ id: string; deleted: boolean; kept: string[] }> {
+  return json(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}${force ? '?force=true' : ''}`, { method: 'DELETE' }));
 }
 export async function controlLocalCompetition(id: string, action: 'pause' | 'resume'): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/${action}`, { method: 'POST' }));
@@ -941,6 +1013,53 @@ export async function loadAgentRevisions(agentId: string): Promise<AgentRevision
   return (await json<Page<AgentRevision>>(await fetch(`/api/v1/agent-studio/agents/${encodeURIComponent(agentId)}/revisions`))).items;
 }
 
+export interface PlaybookStat { id: string; definition: string; readBy: string[]; [key: string]: unknown }
+export interface PlaybookSummary {
+  myDeck: { id: string; name?: string };
+  opponent: { id: string; name?: string } | null;
+  key: Record<string, string | null>;
+  stale: boolean;
+  weights: Record<string, number>;
+  cards: Record<string, { lineValue?: number; cutValue?: number; exchange?: { cards: number; mana: number } }>;
+  targets: Record<string, { threat?: number; lineValue?: number; cutValue?: number; lineTurn?: number | null }>;
+  cuts: Record<string, Record<string, { ok?: boolean; weight?: number; inTime?: boolean }>>;
+  choices: Record<string, { decision: string; kind: string; options: string[]; count?: number }>;
+  roles: { mine?: Record<string, string[]>; theirs?: Record<string, string[]> };
+  stats: PlaybookStat[];
+}
+export interface AgentPlaybooks {
+  agentId: string;
+  config: { enabled: boolean; levers?: string[] };
+  items: PlaybookSummary[];
+  overlays: Record<string, unknown>;
+}
+
+/** The shared generic playbook of a deck version (`.deepdeck/playbooks/<deck>/`). */
+export interface DeckPlaybookStatus {
+  deckId: string;
+  state: 'current' | 'missing' | 'rules' | 'code';
+  compiledAt: string | null;
+  compileSeconds?: number | null;
+  checkedAt: string | null;
+  rulesChange: { at: string; cards: string[] } | null;
+  error?: string | null;
+}
+
+export async function loadDeckPlaybookStatus(deckId: string): Promise<DeckPlaybookStatus> {
+  return json<DeckPlaybookStatus>(await fetch(`/api/v1/decks/${encodeURIComponent(deckId)}/playbook`));
+}
+
+/** Compiles the deck through the Engine (a few seconds) and compares its rules with the playbook's. */
+export async function checkDeckPlaybook(deckId: string, format: string): Promise<DeckPlaybookStatus> {
+  return json<DeckPlaybookStatus>(await authorizedFetch(`/api/v1/decks/${encodeURIComponent(deckId)}/playbook/check`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format }),
+  }));
+}
+
+export async function loadAgentPlaybooks(agentId: string): Promise<AgentPlaybooks> {
+  return json<AgentPlaybooks>(await fetch(`/api/v1/agent-studio/agents/${encodeURIComponent(agentId)}/playbook`));
+}
+
 export async function restoreAgentRevision(agentId: string, revision: number, expectedRevision: number): Promise<ProgrammaticAgent> {
   return json(await authorizedFetch(`/api/v1/agent-studio/agents/${encodeURIComponent(agentId)}/revisions/${revision}/restore`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision }),
@@ -965,37 +1084,58 @@ export async function chatWithAgentStudio(
   activeDeckId = '',
   activeAgentId = '',
   onEvent?: (event: AssistantStreamEvent) => void,
+  signal?: AbortSignal,
 ): Promise<{
   message: string;
   toolEvents: AssistantToolEvent[];
   agents: ProgrammaticAgent[];
 }> {
-  const response=await authorizedFetch('/api/v1/agent-studio/chat'+(onEvent?'/stream':''), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messages: messages.map(({ role, content }) => ({ role, content })), context, activeDeckId: activeDeckId || undefined, activeAgentId: activeAgentId || undefined }),
-  });
-  if(!onEvent) return json(response);
-  if(!response.ok) return json(response);
-  if(!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('Streaming is unavailable. No request was retried; check completed actions before sending again.');
-  const reader=response.body.getReader();const decoder=new TextDecoder();let buffer='';
-  try {
-    while(true) {
-      const {done,value}=await reader.read();buffer+=decoder.decode(value,{stream:!done});
-      if(buffer.length>2_000_000) throw new Error('Assistant stream exceeded its display limit. Review completed actions.');
-      let boundary;
-      while((boundary=buffer.indexOf('\n\n'))>=0) {
-        const block=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
-        const data=block.split('\n').filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
-        if(!data) continue;
-        const event=JSON.parse(data) as AssistantStreamEvent;
+  const body = { messages: messages.map(({ role, content }) => ({ role, content })), context, activeDeckId: activeDeckId || undefined, activeAgentId: activeAgentId || undefined };
+  // Live events travel over the page's WebSocket, never a long-lived HTTP request.
+  // Without the socket, the turn runs as one ordinary request and reports only its result.
+  if (onEvent && await liveSocket.connect()) return assistantOverSocket(liveSocket, body, onEvent, signal);
+  const result = await json<AssistantReply>(await authorizedFetch('/api/v1/agent-studio/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }));
+  onEvent?.({ type: 'done', result });
+  return result;
+}
+
+const socketInterrupted = 'The assistant connection ended early. Completed actions were kept; do not repeat the request blindly.';
+
+/** One assistant turn over the live socket; unsubscribing (abort) cancels it on the server. */
+export function assistantOverSocket(live: LiveSocket, payload: Record<string, unknown>, onEvent: (event: AssistantStreamEvent) => void, signal?: AbortSignal): Promise<AssistantReply> {
+  return new Promise<AssistantReply>((resolve, reject) => {
+    let textLength = 0;
+    let settled = false;
+    let unsubscribe: (() => void) | null = null;
+    const finish = (error: Error | null, result?: AssistantReply) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', abort);
+      unsubscribe?.();
+      if (error) reject(error); else resolve(result!);
+    };
+    // Unsubscribing cancels the turn on the server; nothing is retried.
+    const abort = () => finish(signal?.reason instanceof Error ? signal.reason : new DOMException('The assistant request was cancelled.', 'AbortError'));
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener('abort', abort, { once: true });
+    unsubscribe = live.subscribe({ channel: 'assistant', payload }, {
+      onMessage: (message) => {
+        if (message.error) { finish(new Error('The assistant could not start. No action was taken; try again.')); return; }
+        if (message.end) { finish(new Error(socketInterrupted)); return; }
+        if (message.event === undefined) return;
+        let event: AssistantStreamEvent;
+        try {
+          event = assistantEvent(message.event);
+          if (event.type === 'delta' && (textLength += event.text.length) > 100_000) throw new Error('The assistant sent an incompatible stream. Completed actions were kept; review them before sending again.');
+        } catch (reason) { finish(reason as Error); return; }
         onEvent(event);
-        if(event.type==='done') return event.result;
-        if(event.type==='error') throw new Error(event.message);
-      }
-      if(done) throw new Error('The assistant connection ended early. Completed actions were kept; do not repeat the request blindly.');
-    }
-  } finally {await reader.cancel().catch(()=>undefined);reader.releaseLock();}
+        if (event.type === 'done') finish(null, event.result);
+        else if (event.type === 'error') finish(new Error(event.message));
+      },
+      onDown: () => finish(new Error(socketInterrupted)),
+    });
+    if (!unsubscribe) finish(new Error(socketInterrupted));
+  });
 }
 
 export type AssistantStreamEvent =
@@ -1281,19 +1421,24 @@ export async function loadServerDeckWorkspaces(): Promise<ServerDeckWorkspace[]>
   return (await json<Page<ServerDeckWorkspace>>(await fetch('/api/v1/deck-workshop/server-decks'))).items;
 }
 
+/** Older or imported decks may omit optional card fields; give every card the shape the editor reads. */
+export function normalizeDeckWorkspace(deck: DeckWorkspace): DeckWorkspace {
+  return { ...deck, cards: (Array.isArray(deck.cards) ? deck.cards : []).map((card) => ({ ...card, tags: Array.isArray(card.tags) ? card.tags : [] })) };
+}
+
 export async function importServerDeckWorkspace(workspaceId: string): Promise<DeckWorkspace> {
-  return json(await authorizedFetch(`/api/v1/deck-workshop/server-decks/${encodeURIComponent(workspaceId)}/import`, { method: 'POST' }));
+  return normalizeDeckWorkspace(await json(await authorizedFetch(`/api/v1/deck-workshop/server-decks/${encodeURIComponent(workspaceId)}/import`, { method: 'POST' })));
 }
 
 export async function syncDeckWorkspace(deckId: string, action: 'sync' | 'publish' | 'pull', replace = false, expectedVersion?: number): Promise<DeckWorkspace> {
-  return json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}/${action}`, {
+  return normalizeDeckWorkspace(await json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}/${action}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({...(action === 'pull' ? { replaceLocalDraft: replace } : { replaceSiteDraft: replace }), ...(expectedVersion !== undefined?{expectedVersion}:{})}),
-  }));
+  })));
 }
 
 export async function loadDeckWorkspace(deckId: string): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`));
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`)));
 }
 
 export async function createDeckWorkspace(payload: {
@@ -1301,33 +1446,62 @@ export async function createDeckWorkspace(payload: {
   format: 'legacy' | 'commander';
   description?: string;
 }): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch('/api/v1/deck-workshop/decks', {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch('/api/v1/deck-workshop/decks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  }));
+  })));
 }
 
 export async function forkDeckWorkspace(versionId: string): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/from-download/${encodeURIComponent(versionId)}`, {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/from-download/${encodeURIComponent(versionId)}`, {
     method: 'POST',
-  }));
+  })));
 }
 
 export async function saveDeckWorkspace(
   deckId: string,
-  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections'>> & {expectedVersion?: number},
+  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections'>> & {expectedVersion?: number},
 ): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  }));
+  })));
 }
 
 export async function deleteDeckWorkspace(deckId: string): Promise<{ id: string; name: string; deleted: boolean }> {
   return json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
     method: 'DELETE',
+  }));
+}
+
+export type DeckDeleteResult = { deleted: Array<{ id: string; name: string }>; refused: Array<{ id: string; reason: string }> };
+
+/** Delete several local decks; a deck an agent or an unfinished competition still uses is refused. */
+export async function deleteDeckWorkspaces(deckIds: string[]): Promise<DeckDeleteResult> {
+  return json(await authorizedFetch('/api/v1/deck-workshop/decks/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deckIds }),
+  }));
+}
+
+export type SyncAllAction = 'toLocal' | 'toLeague' | 'unchanged' | 'conflict' | 'skip';
+export type SyncAllItem = { key: string; action: SyncAllAction; name: string; format?: string; deckId?: string; workspaceId?: string; siteName?: string; reason?: string };
+export type SyncAllPlan = { items: SyncAllItem[]; counts: Record<SyncAllAction, number> };
+export type SyncAllReportItem = { key: string; name: string; reason?: string };
+export type SyncAllReport = { toLocal: SyncAllReportItem[]; toLeague: SyncAllReportItem[]; skipped: SyncAllReportItem[]; failed: SyncAllReportItem[] };
+
+/** Dry run of "Sync all": the server compares every local and site deck and writes nothing. */
+export async function loadSyncAllPlan(): Promise<SyncAllPlan> {
+  return json(await fetch('/api/v1/deck-workshop/sync-all'));
+}
+
+/** Apply the confirmed plan. The server recomputes it and applies only items whose action is still
+ * the one confirmed; a conflict needs a choice ("local" keeps this computer's copy, "league" the site's). */
+export async function applySyncAll(plan: SyncAllPlan, choices: Record<string, 'local' | 'league' | 'skip'>): Promise<SyncAllReport> {
+  const expected = Object.fromEntries(plan.items.map((item) => [item.key, item.action]));
+  return json(await authorizedFetch('/api/v1/deck-workshop/sync-all', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choices, expected }),
   }));
 }
 
@@ -1393,10 +1567,81 @@ export async function startJob(payload: Record<string, unknown>): Promise<Job> {
   );
 }
 
+/** True once a table/batch job finished its game: stopping it then would discard the result. */
+export function jobResultRecorded(job: Job): boolean {
+  if (job.status === 'completed') return true;
+  const details = job.details ?? {};
+  return details.sessionStatus === 'finished'
+    || ['complete', 'completed', 'gameOver'].includes(String(details.recordingStatus ?? ''));
+}
+
 export async function stopJob(jobId: string): Promise<Job> {
   return json<Job>(
     await authorizedFetch(`/api/v1/jobs/${jobId}/stop`, {
       method: 'POST',
     }),
   );
+}
+
+/** Both decks compiled into one effect graph, folded for the page (graph, synergies, card images). */
+export async function analyzeMatchup(deckA: string, deckB: string, format = 'legacy'): Promise<MatchupGraph> {
+  return json(await authorizedFetch('/api/v1/analysis/matchup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deckA, deckB, format }),
+  }));
+}
+
+/** Both decks' lines on one side of the coin: verdict, card values, plans and cuts (cached server-side). */
+export async function analyzeMatchupReport(deckA: string, deckB: string, format = 'legacy', onThePlay = true): Promise<MatchupReport> {
+  return json(await authorizedFetch('/api/v1/analysis/matchup/report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deckA, deckB, format, onThePlay }),
+  }));
+}
+
+/** The deck's winning lines in the first turns, with their exact odds and hand profiles. */
+export async function analyzeLines(deck: string, format = 'legacy'): Promise<LineReport> {
+  return json(await authorizedFetch('/api/v1/analysis/lines', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deck, format }),
+  }));
+}
+
+/** P(at least one line by turn T | this opening hand), with a keep or mulligan verdict. */
+export async function analyzeHand(deck: string, hand: string[], format = 'legacy', onThePlay = true): Promise<HandReport> {
+  return json(await authorizedFetch('/api/v1/analysis/hand', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deck, hand, format, onThePlay }),
+  }));
+}
+
+export type DeckFolderCard = { name: string; quantity: number };
+export type DeckFolderVariant = {
+  deckId: string; name: string; createdAt: string | null;
+  added: DeckFolderCard[]; removed: DeckFolderCard[]; addedCount: number; removedCount: number;
+  cards: DeckFolderCard[];
+};
+export type DeckFolderGroup = {
+  id: string; name: string; renamed: boolean; manual: boolean; format: 'legacy' | 'commander';
+  deckIds: string[]; core: DeckFolderCard[]; coreCount: number; variants: DeckFolderVariant[];
+};
+export type DeckFolders = { similarity: number; formats: Array<{ format: 'legacy' | 'commander'; groups: DeckFolderGroup[] }> };
+export type DeckFolderCorrection =
+  | { action: 'move'; deckId: string; groupId: string }
+  | { action: 'split' | 'reset'; deckId: string }
+  | { action: 'rename'; groupId: string; name: string };
+
+/** Format › Common deck › Variant, computed by the server from the saved lists. */
+export async function loadDeckFolders(): Promise<DeckFolders> {
+  return json<DeckFolders>(await fetch('/api/v1/deck-folders'));
+}
+
+export async function correctDeckFolders(correction: DeckFolderCorrection): Promise<DeckFolders> {
+  return json<DeckFolders>(await authorizedFetch('/api/v1/deck-folders/corrections', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(correction),
+  }));
 }

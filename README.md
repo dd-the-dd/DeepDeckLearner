@@ -23,11 +23,13 @@ outside matches; normal play does not need PyTorch, CUDA or model weights.
 
 ### Windows portable preview
 
-When a built Windows ZIP is provided, extract the **entire** archive and open
+Use the Windows ZIP attached to the selected [Player release](https://github.com/dd-the-dd/DeepDeckLearner/releases).
+When provided, extract the **entire** archive and open
 `DeepDeck.exe`. It includes the Python runtime, frontend, Agent SDK worker and
 compiled Engine; players do not need Git, Node.js, Rust or Python. The native
 window requires Microsoft Edge WebView2 Runtime. This preview is unsigned;
-there is no signed installer, automatic updater, or hosted download release yet.
+there is no signed installer or automatic updater. GitHub's generated source
+ZIP is not the portable player application.
 
 Private decks, agents, replay storage and settings live separately under
 `%LOCALAPPDATA%/DeepDeck/PlayerLab/.deepdeck/`, not beside the executables.
@@ -39,7 +41,7 @@ An already-running shared Engine is never stopped by the launcher.
 
 ### From source
 
-These instructions target the **0.3.0 Player application**, with Play, Decks and
+These instructions target the **0.3.2 Player application**, with Play, Decks and
 Agents as its starting point. The earlier `v0.2.0` release opens the historical
 training interface and is not the app described here. The source check below
 stops before installation if an older revision was cloned.
@@ -322,6 +324,24 @@ can still be opened without repeating the chat request. Closing the copilot
 while it works does not unexpectedly open a game, and opening one warns before
 discarding an unsaved agent draft.
 
+Chat displays real provider text fragments as they arrive, with an in-progress
+cursor and tool results before the final reply. Mana icons and completed card
+blocks render during generation. A quiet model keeps the connection alive;
+an interrupted stream preserves received text and completed actions, never
+automatically resends the request, and is not labelled as a completed answer.
+Providers that buffer their output may still deliver larger fragments: the UI
+does not simulate token streaming. The client accepts split UTF-8 and standard
+SSE line endings and rejects malformed/oversized events without exposing their
+raw diagnostics. See the [OpenAI streaming protocol](https://developers.openai.com/api/docs/guides/streaming-responses).
+
+Verification without paid calls: `pytest tests/test_assistant_live_stream.py
+tests/test_assistant_streaming.py tests/test_chatgpt_model.py` exercises actual
+loopback HTTP, idle keepalives, disconnect cancellation and both SDK model paths
+using fixture-only provider transports. With the local app running,
+`DEEPDECK_QA_ASSISTANT_STREAM=1 python scripts/verify_player_app.py` checks the
+real browser UI on desktop/mobile with intercepted chat responses and blocks all
+real mutations. In PowerShell, set `$env:DEEPDECK_QA_ASSISTANT_STREAM='1'` first.
+
 The global copilot has the same deck tools from every tab, even when focused on
 agent strategy. `import_league_deck` downloads a published League version and
 forks an editable local copy without changing the public source. `import_decklist`
@@ -565,7 +585,7 @@ py -m venv .deepdeck/desktop-build/venv
 .deepdeck/desktop-build/venv/Scripts/python.exe -m pip install ./external/deepdeck-agent ".[desktop,desktop-build]"
 .deepdeck/desktop-build/venv/Scripts/python.exe scripts/build_desktop.py --check
 .deepdeck/desktop-build/venv/Scripts/python.exe scripts/build_desktop.py
-python scripts/verify_desktop.py "dist/desktop/<timestamp>/DeepDeck-0.3.0-windows-x64.zip" --native --browser --work-dir .deepdeck/desktop-build/qa
+python scripts/verify_desktop.py "dist/desktop/<timestamp>/DeepDeck-0.3.2-windows-x64.zip" --native --browser --work-dir .deepdeck/desktop-build/qa
 ```
 
 The build script imports its freshness checks from this checkout's `src/`, not

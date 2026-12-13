@@ -29,6 +29,8 @@ from deepdeck_agent import (
 from oracle_ai.encoding_v15 import GraphObservationEncoderV15
 from oracle_ai.model_v15 import ModelConfigV15, PolicyBatchV15, TypedLatentWorldModelV15
 
+from .loop_shortcut import loop_shortcut_response
+
 _PLAN_INVALIDATING_EVENTS = frozenset(
     {
         "spellcountered",
@@ -215,6 +217,8 @@ class V15Agent(PlannedAgent):
         )
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        if (loop_answer := loop_shortcut_response(decision)) is not None:
+            return loop_answer
         choice_kind = str((decision.choice or {}).get("kind", ""))
         if choice_kind in {"cardSelection", "cardOrder", "cardNameSelection", "numberSelection"}:
             return await Agent.make_decision(self, decision)

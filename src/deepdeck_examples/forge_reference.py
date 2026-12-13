@@ -2,13 +2,19 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from typing import TYPE_CHECKING, Any
 
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
-from .engine_targets import compatible_decision
+from .engine_targets import EngineDecision, compatible_decision
+from .equity import DRAW_DISCOUNT, DeckPlan, ZoneValuer
+from .loop_shortcut import loop_shortcut_response
+from .rule_language import normalize_card_roles
 from .strategic_graph import (
     STRATEGY_GRAPH_IMPLEMENTATION,
     ActionScore,
@@ -18,10 +24,14 @@ from .strategic_graph import (
     analyze_deck,
     available_colors,
     card_tags,
+    card_type_line,
     mulligan_bottom_value,
     opening_hand_score,
     permanent_value,
 )
+
+if TYPE_CHECKING:
+    from .playbook.runtime import PlaybookAdvisor, PlaybookLibrary, PlaybookState, PlaybookStats
 
 
 class ForgeReferenceProfile(str, Enum):
@@ -125,6 +135,82 @@ def _friendly_target_value(decision: Decision, action: Action) -> int:
     )
 
 
+def _cost_choice_shape(value: object) -> object:
+    """Keep the shape of additional-cost choices, not which cards fill them.
+
+    Card-id lists (cards exiled for escape or delve, for example) become their
+    length; mana payment details are already summarized by the payment count.
+    """
+    if not isinstance(value, dict):
+        return value
+    shape: dict[str, object] = {}
+    for key, item in value.items():
+        if key == "manaPayment":
+            continue
+        if isinstance(item, list) and all(isinstance(entry, str) for entry in item):
+            shape[key] = len(item)
+        else:
+            shape[key] = item
+    return shape
+
+
+EQUITY_POINTS = 3000.0
+"""Score points per unit of equity when a discard cost is priced (0.1 equity = 300 points)."""
+DISCARD_FLOOR = 300.0
+"""Minimum penalty for discarding a card worth more in hand: the ability alone never pays for it."""
+DISCARD_GAIN_CAP = 600.0
+
+
+def _chosen_instance_ids(value: object) -> list[str]:
+    """Instance ids in a chosen-object value: "id", {"instanceId"} or {"card": {"instanceId"}}."""
+    items = value if isinstance(value, list) else [value]
+    found: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, Mapping):
+            inner = item.get("card", item)
+            if isinstance(inner, Mapping) and isinstance(inner.get("instanceId"), str):
+                found.append(str(inner["instanceId"]))
+    return found
+
+
+def activation_discards(decision: Decision, action: Action) -> list[Card]:
+    """Cards an activated ability discards as its cost, read from the source's IR.
+
+    A `discardCard` cost naming a chosen object (`activationCostCard0`) is
+    paid with the cards the action's decisions bind to that id.
+    """
+    source = decision.card_for(action)
+    choices = action.raw.get("decisions")
+    if source is None or not isinstance(choices, dict):
+        return []
+    rules = [rule for rule in source.rules if isinstance(rule, Mapping)]
+    index = choices.get("abilityRuleIndex")
+    if isinstance(index, int) and 0 <= index < len(source.rules):
+        rule = source.rules[index]
+        rules = [rule] if isinstance(rule, Mapping) else []
+    cards: list[Card] = []
+    for rule in rules:
+        for cost in rule.get("costs") or []:
+            if not isinstance(cost, Mapping) or cost.get("kind") != "discardCard":
+                continue
+            chosen = cost.get("card")
+            if not isinstance(chosen, Mapping) or chosen.get("kind") != "chosenObject":
+                continue
+            for instance_id in _chosen_instance_ids(choices.get(str(chosen.get("id")))):
+                card = decision.game.card(instance_id)
+                if card is not None:
+                    cards.append(card)
+    return cards
+
+
+def _action_by_id(decision: Decision, action_id: str) -> Action | None:
+    if isinstance(decision, EngineDecision):
+        return decision.action(action_id)
+    return next((item for item in decision.actions if item.id == action_id), None)
+
+
 class ForgeReferenceAgent(Agent):
     """A transparent, clean-room heuristic agent inspired by Forge's AI shape.
 
@@ -141,20 +227,40 @@ class ForgeReferenceAgent(Agent):
         avoid_cards: Sequence[str] = (),
         hold_for_interaction: Sequence[str] = (),
         strategy_graph: Mapping[str, object] | None = None,
+        playbook: PlaybookLibrary | None = None,
+        playbook_diagnostics: bool = False,
     ):
         self.profile = ForgeReferenceProfile(profile)
         self._legacy_weights = dict(weights or {})
         self._strategy_graph_config = dict(strategy_graph or {})
+        self._card_roles = normalize_card_roles(self._strategy_graph_config.get("cardRoles"))
         self._base_policy = StrategyPolicy.from_mapping(
             self._strategy_graph_config,
             profile=self.profile.value,
             legacy_weights=self._legacy_weights,
         )
         self._policies_by_player_id: dict[str, StrategyPolicy] = {}
+        self._creature_types_by_player_id: dict[str, Counter[str]] = {}
+        self._plans_by_player_id: dict[str, DeckPlan] = {}
         self._prefer_cards = {name.casefold() for name in prefer_cards}
         self._avoid_cards = {name.casefold() for name in avoid_cards}
         self._hold_for_interaction = {name.casefold() for name in hold_for_interaction}
         self.last_decision_explanation: dict[str, object] | None = None
+        # The matchup playbook (`deepdeck_examples.playbook`): None plays the reference alone.
+        self._playbook: PlaybookLibrary | None = None
+        self._playbook_states: dict[str, PlaybookState] = {}
+        self._playbook_diagnostics = playbook_diagnostics
+        self._diagnostic_seconds = 0.0
+        self.playbook_stats: PlaybookStats | None = None
+        if playbook is not None:
+            self.attach_playbook(playbook)
+
+    def attach_playbook(self, library: PlaybookLibrary) -> None:
+        """Steer this agent with compiled matchup playbooks (see `deepdeck_examples.playbook`)."""
+        from .playbook.runtime import PlaybookStats
+
+        self._playbook = library
+        self.playbook_stats = PlaybookStats()
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         policy = self._base_policy
@@ -162,11 +268,85 @@ class ForgeReferenceAgent(Agent):
             analysis = analyze_deck(known_deck, policy.patterns)
             policy = policy.with_detected_mix(analysis.archetype_mix)
         self._policies_by_player_id[game.player_id] = policy
+        self._creature_types_by_player_id[game.player_id] = deck_creature_types(known_deck)
+        self._plans_by_player_id[game.player_id] = DeckPlan.from_known_deck(
+            known_deck, policy.patterns
+        )
+        if self._playbook is not None and self.playbook_stats is not None:
+            state = self._playbook.start(known_deck)
+            if state is not None:
+                self._playbook_states[game.player_id] = state
+                self.playbook_stats.counters["games.withPlaybook"] += 1
+            else:
+                self.playbook_stats.counters["games.withoutPlaybook"] += 1
 
-    def _policy_for(self, decision: Decision) -> StrategyPolicy:
+    async def on_observation(self, game: Game) -> None:
+        await super().on_observation(game)
+        state = self._playbook_states.get(game.player_id)
+        if state is not None:
+            state.observe(game)
+
+    def _base_policy_for(self, decision: Decision) -> StrategyPolicy:
         return self._policies_by_player_id.get(decision.player_id, self._base_policy)
 
+    def _policy_for(self, decision: Decision) -> StrategyPolicy:
+        base = self._base_policy_for(decision)
+        state = self._playbook_states.get(decision.player_id)
+        return base if state is None else state.policy(base)
+
+    def _advisor(self, decision: Decision) -> PlaybookAdvisor | None:
+        state = self._playbook_states.get(decision.player_id)
+        if state is None:
+            return None
+        from .playbook.runtime import PlaybookAdvisor
+
+        return PlaybookAdvisor(state, decision.game)
+
+    def _note_override(self, lever: str, decision: Decision, advisor: PlaybookAdvisor | None,
+                       detail: Mapping[str, Any]) -> None:
+        if self.playbook_stats is None:
+            return
+        self.playbook_stats.counters[f"override.{lever}"] += 1
+        state = self._playbook_states.get(decision.player_id)
+        view = advisor.view if advisor is not None else None
+        self.playbook_stats.record({
+            "lever": lever, "kind": decision.kind, "turn": decision.game.turn, **detail,
+            "stats": state.stats.snapshot(view) if state is not None else {},
+        })
+
+    def _valuer(self, decision: Decision) -> ZoneValuer:
+        return ZoneValuer(
+            decision.game,
+            self._plans_by_player_id.get(decision.player_id),
+            self._policy_for(decision).patterns,
+            self._card_roles,
+        )
+
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        if self.playbook_stats is None:
+            return await self._make_decision(decision)
+        started = time.perf_counter()
+        diagnostics = self._diagnostic_seconds
+        try:
+            return await self._make_decision(decision)
+        finally:
+            elapsed = time.perf_counter() - started - (self._diagnostic_seconds - diagnostics)
+            self.playbook_stats.decisions += 1
+            self.playbook_stats.decision_seconds += elapsed
+            self.playbook_stats.diagnostic_seconds = self._diagnostic_seconds
+
+    async def _make_decision(self, decision: Decision) -> DecisionResponse:
+        # Every decision records its own explanation; never leave the previous one.
+        self.last_decision_explanation = None
+        if (loop_answer := loop_shortcut_response(decision)) is not None:
+            # The Engine found a repeating loop: shortcut it with the maximum
+            # count, or accept the opponent's count with every breakpoint.
+            self.last_decision_explanation = {
+                "kind": decision.kind,
+                "choice": loop_answer.action_id,
+                "reason": "Shortcut the loop the Engine detected.",
+            }
+            return loop_answer
         return await super().make_decision(compatible_decision(decision))
 
     @staticmethod
@@ -177,8 +357,12 @@ class ForgeReferenceAgent(Agent):
             return 0
 
     async def choose_mulligan(self, decision: Decision) -> DecisionResult:
-        policy = self._policy_for(decision)
         mulligans_taken = self._mulligan_count(decision)
+        state = self._playbook_states.get(decision.player_id)
+        if state is not None and mulligans_taken == 0:
+            state.new_game(decision.game)
+        policy = self._policy_for(decision)
+        advisor = self._advisor(decision)
         free_mulligans = (
             1
             if str(decision.game.raw.get("gameMode", "")).casefold()
@@ -188,6 +372,8 @@ class ForgeReferenceAgent(Agent):
         score, contributions = opening_hand_score(
             decision.game.me.hand,
             policy,
+            advisor=advisor,
+            mulligans_taken=mulligans_taken,
         )
         graph = WeightedDecisionGraph(policy)
         custom: list[ScoreContribution] = []
@@ -206,6 +392,11 @@ class ForgeReferenceAgent(Agent):
         # almost never worth another attempt and made linear decks over-mulligan.
         keep = paid_mulligans >= 3 or score >= threshold
         preferred = "keepHand" if keep else "takeMulligan"
+        playbook_vote = sum(c.score for c in contributions if c.reason.startswith("Playbook:"))
+        if playbook_vote and (paid_mulligans >= 3 or score - playbook_vote >= threshold) != keep:
+            self._note_override("mulligan", decision, advisor, {
+                "choice": preferred, "vote": round(playbook_vote, 2),
+                "hand": [card.name for card in decision.game.me.hand]})
         self.last_decision_explanation = {
             "modelVersion": policy.version,
             "kind": "mulligan",
@@ -229,9 +420,10 @@ class ForgeReferenceAgent(Agent):
         if not candidates:
             return self._safe_default(decision)
         graph = WeightedDecisionGraph(policy)
+        advisor = self._advisor(decision)
         ranked = [
             (
-                mulligan_bottom_value(card, decision.game.me.hand, policy)
+                mulligan_bottom_value(card, decision.game.me.hand, policy, advisor)
                 if (card := decision.card_for(action)) is not None
                 else 0.0,
                 action,
@@ -243,6 +435,23 @@ class ForgeReferenceAgent(Agent):
             for value, action in ranked
         ]
         value, selected = min(ranked, key=lambda item: (item[0], item[1].id))
+        if advisor is not None and advisor.used and self._playbook_diagnostics:
+            started = time.perf_counter()
+            base = self._base_policy_for(decision)
+            reference = min(
+                (
+                    (
+                        mulligan_bottom_value(card, decision.game.me.hand, base)
+                        if (card := decision.card_for(action)) is not None
+                        else 0.0,
+                        action.id,
+                    )
+                    for action in candidates
+                ),
+            )[1]
+            self._diagnostic_seconds += time.perf_counter() - started
+            if reference != selected.id:
+                self._note_override("bottom", decision, advisor, {"choice": selected.id})
         self.last_decision_explanation = {
             "modelVersion": policy.version,
             "kind": "mulliganBottom",
@@ -257,7 +466,7 @@ class ForgeReferenceAgent(Agent):
 
     def _apply_preferences(self, decision: Decision, score: ActionScore) -> ActionScore:
         policy = self._policy_for(decision)
-        action = next((item for item in decision.actions if item.id == score.action_id), None)
+        action = _action_by_id(decision, score.action_id)
         source = decision.card_for(action) if action is not None else None
         if source is None:
             return score
@@ -305,27 +514,29 @@ class ForgeReferenceAgent(Agent):
         if len(actions) <= 256:
             return actions
         # The Engine can expose thousands of payment-source permutations for one
-        # spell/target/mode. This model does not value individual mana sources yet,
-        # so score one stable representative per semantic action and mana count.
-        representatives: dict[str, Action] = {}
+        # spell/target/mode, and as many choices of cards to exile for escape or
+        # delve costs. This model values neither individual mana sources nor
+        # individual exiled cards yet, so score one stable representative per
+        # semantic action, mana count and exiled-card count.
+        representatives: dict[str, tuple[tuple[float, str], Action]] = {}
+        payment_costs: dict[frozenset[str], float] = {}
         for action in actions:
             semantic = {
                 key: value
                 for key, value in action.raw.items()
-                if key not in {"id", "label", "paymentSources"}
+                if key not in {"id", "label", "paymentSources", "decisions"}
             }
             semantic["paymentCount"] = len(set(action.payment_sources))
+            semantic["costChoices"] = _cost_choice_shape(action.raw.get("decisions"))
             key = json.dumps(semantic, sort_keys=True, separators=(",", ":"))
+            sources = frozenset(action.payment_sources)
+            if sources not in payment_costs:
+                payment_costs[sources] = cls._payment_cost(decision, action)
+            rank = (payment_costs[sources], action.id)
             current = representatives.get(key)
-            if current is None or (
-                cls._payment_cost(decision, action),
-                action.id,
-            ) < (
-                cls._payment_cost(decision, current),
-                current.id,
-            ):
-                representatives[key] = action
-        return list(representatives.values())
+            if current is None or rank < current[0]:
+                representatives[key] = (rank, action)
+        return [action for _, action in representatives.values()]
 
     def _choose_scored(
         self, decision: Decision, scores: Sequence[ActionScore], *, kind: str
@@ -342,17 +553,85 @@ class ForgeReferenceAgent(Agent):
             "archetypeMix": dict(policy.archetype_mix),
             "temperature": policy.temperature,
         }
-        return next(action for action in decision.actions if action.id == selected.action_id)
+        action = _action_by_id(decision, selected.action_id)
+        if action is None:
+            raise LookupError(f"selected action {selected.action_id!r} is not legal")
+        return action
+
+    def _apply_discard_cost(
+        self, decision: Decision, score: ActionScore, valuer: ZoneValuer | None
+    ) -> ActionScore:
+        """Price the cards an activation discards as its cost, in equity.
+
+        The graph scores an activation from its source card, so a discard
+        outlet (Putrid Imp) looked as good with any card and repeated until
+        the hand was empty. A cost card worth more in the graveyard (a
+        reanimation target) is a gain; any other card must not be thrown
+        away for the ability alone.
+        """
+        action = _action_by_id(decision, score.action_id)
+        if valuer is None or action is None or action.kind != "activateAbility":
+            return score
+        discarded = activation_discards(decision, action)
+        if not discarded:
+            return score
+        cost = sum(valuer.discard_cost(card) for card in discarded)
+        if cost > 0:
+            raw = -(DISCARD_FLOOR + EQUITY_POINTS * cost)
+            reason = "The discard cost throws away cards worth more in hand than in the graveyard."
+        else:
+            raw = min(DISCARD_GAIN_CAP, EQUITY_POINTS * -cost)
+            reason = "The discard cost puts a card where it is worth more (graveyard)."
+        addition = ScoreContribution("resource_preservation", raw, 1.0, reason)
+        return ActionScore(
+            score.action_id,
+            score.total + addition.score,
+            (*score.contributions, addition),
+            score.tags,
+        )
 
     async def choose_priority(self, decision: Decision) -> DecisionResult:
-        graph = WeightedDecisionGraph(self._policy_for(decision))
+        advisor = self._advisor(decision)
+        graph = WeightedDecisionGraph(self._policy_for(decision), advisor)
+        actions = self._strategic_actions(decision)
+        valuer = (
+            self._valuer(decision)
+            if any(action.kind == "activateAbility" for action in actions)
+            else None
+        )
         scores = [
-            self._apply_preferences(decision, graph.score_priority(decision, action))
-            for action in self._strategic_actions(decision)
+            self._apply_discard_cost(
+                decision,
+                self._apply_preferences(decision, graph.score_priority(decision, action)),
+                valuer,
+            )
+            for action in actions
         ]
         if not scores:
             return self._safe_default(decision)
-        return self._choose_scored(decision, scores, kind="priority")
+        selected = self._choose_scored(decision, scores, kind="priority")
+        if advisor is not None and self._playbook_diagnostics:
+            # What the reference alone would play, timed apart from the decision.
+            started = time.perf_counter()
+            reference_graph = WeightedDecisionGraph(self._base_policy_for(decision))
+            reference = reference_graph.choose(decision, [
+                self._apply_discard_cost(
+                    decision,
+                    self._apply_preferences(
+                        decision, reference_graph.score_priority(decision, action)
+                    ),
+                    valuer,
+                )
+                for action in actions
+            ])
+            self._diagnostic_seconds += time.perf_counter() - started
+            if reference.action_id != selected.id:
+                from .playbook.runtime import lever_of
+
+                self._note_override(f"priority.{lever_of(advisor.used)}", decision, advisor, {
+                    "choice": selected.label or selected.id, "reference": reference.action_id,
+                    "levers": dict(advisor.used)})
+        return selected
 
     async def choose_attackers(self, decision: Decision) -> DecisionResult:
         graph = WeightedDecisionGraph(self._policy_for(decision))
@@ -368,10 +647,32 @@ class ForgeReferenceAgent(Agent):
             return self._safe_default(decision)
         return self._choose_scored(decision, scores, kind="blockers")
 
+    async def choose_replacement(self, decision: Decision) -> DecisionResult:
+        return self._choose_option(decision) or self._safe_default(decision)
+
     async def choose_resolution(self, decision: Decision) -> DecisionResult:
         choice = decision.choice or {}
         choice_kind = choice.get("kind")
+        if choice_kind == "optionSelection" and (advisor := self._advisor(decision)) is not None:
+            settled = advisor.choose_option(decision)
+            if settled is not None:
+                action, values = settled
+                self.last_decision_explanation = {
+                    "kind": decision.kind, "choice": action.id, "lever": "playbook.choices",
+                    "expectedCards": {k: round(v, 3) for k, v in values.items()},
+                    "reason": "The option bringing the most cards from our library composition.",
+                }
+                reference = self._choose_option(decision) or self._safe_default(decision)
+                reference_id = getattr(reference, "id", getattr(reference, "action_id", None))
+                if reference_id != action.id:
+                    self._note_override("choices", decision, advisor, {
+                        "choice": action.label or action.id,
+                        "expectedCards": {k: round(v, 3) for k, v in values.items()}})
+                return action
         if choice_kind not in {"cardSelection", "cardOrder"}:
+            option = self._choose_option(decision)
+            if option is not None:
+                return option
             return await super().choose_resolution(decision)
         raw_ids = choice.get(
             "candidateCardInstanceIds" if choice_kind == "cardSelection" else "cardInstanceIds",
@@ -384,7 +685,11 @@ class ForgeReferenceAgent(Agent):
             if (card := decision.game.card(instance_id)) is not None
         ]
         if len(cards) != len(candidate_ids):
-            return await super().choose_resolution(decision)
+            return self._choose_unseen_cards(decision, choice, candidate_ids)
+        if choice_kind == "cardSelection" and str(choice.get("decisionId", "")).startswith(
+            "castingTargets:"
+        ):
+            return self._choose_casting_targets(decision, choice, cards)
         policy = self._policy_for(decision)
         ranked = sorted(
             cards,
@@ -393,22 +698,77 @@ class ForgeReferenceAgent(Agent):
                 item[0],
             ),
         )
-        if choice_kind == "cardOrder":
+        context = f"{decision.request_id} {choice}".casefold()
+        valuer: ZoneValuer | None = None
+        if choice_kind == "cardSelection" and (
+            "delvecards" in context or "escapeexilecards" in context
+        ):
+            # Paying delve or escape exiles graveyard cards: hand value says
+            # nothing here. Keep cards that still work from the graveyard and
+            # exile instants and sorceries first (delve payoffs count them).
+            count = max(0, int(choice.get("minimum", 0)))
+            exiled = sorted(cards, key=lambda item: (graveyard_keep_value(item[1]), item[0]))
+            selected = [instance_id for instance_id, _ in exiled[:count]]
+        elif choice_kind == "cardOrder" and _all_on_top_of_our_library(decision, cards):
+            # Reordering the top of our library (Ponder): the first card
+            # chosen is drawn first, so order by the equity of drawing each.
+            valuer = zones = self._valuer(decision)
+            by_draw = sorted(cards, key=lambda item: (-zones.on_top(item[1]), item[0]))
+            selected = [instance_id for instance_id, _ in by_draw]
+        elif choice_kind == "cardOrder":
             selected = [instance_id for instance_id, _ in reversed(ranked)]
+        elif choice_kind == "cardSelection" and (
+            "scrybottomcards" in context or "surveilgraveyardcards" in context
+        ):
+            # Scry and surveil compare zones in equity: keep a card on top when
+            # it beats a random draw; surveil it away when its graveyard value
+            # plus a fresh draw beats drawing it (Reanimator bins its targets,
+            # Delver keeps the instant that transforms it).
+            minimum = max(0, int(choice.get("minimum", 0)))
+            maximum = max(minimum, int(choice.get("maximum", len(cards))))
+            valuer = zones = self._valuer(decision)
+            by_top = sorted(cards, key=lambda item: (zones.on_top(item[1]), item[0]))
+            if "scrybottomcards" in context:
+                unwanted = [item for item in by_top if not zones.keep_on_top(item[1])]
+            else:
+                unwanted = [item for item in by_top if zones.bin_with_surveil(item[1])]
+            rest = [item for item in by_top if item not in unwanted]
+            count = min(maximum, max(minimum, len(unwanted)))
+            selected = [instance_id for instance_id, _ in [*unwanted, *rest][:count]]
+        elif (
+            choice_kind == "cardSelection"
+            and (destination := _selection_destination(decision, choice)) is not None
+            and destination[0] == "hand"
+        ):
+            # A selection into hand (Atraxa, one card per type), read from the
+            # IR: take the cards whose hand value beats where the rest go (the
+            # graveyard when the ability bins them), so a Sneak Attack deck
+            # takes the fatty it can put in play while a Reanimator leaves its
+            # target in the graveyard.
+            minimum = max(0, int(choice.get("minimum", 0)))
+            maximum = max(minimum, int(choice.get("maximum", len(cards))))
+            valuer = zones = self._valuer(decision)
+            rest_in_graveyard = destination[1]
+
+            def gain(card: Card) -> float:
+                return zones.in_hand(card) - (
+                    zones.in_graveyard(card) if rest_in_graveyard else 0.0
+                )
+
+            best = sorted(cards, key=lambda item: (-gain(item[1]), item[0]))
+            wanted = sum(gain(c) > 0 for _, c in best)
+            selected = [i for i, _ in best[: min(maximum, max(minimum, wanted))]]
+        elif choice_kind == "cardSelection" and "searchedcards" in context:
+            # A search takes the cards worth the most in hand right now.
+            minimum = max(0, int(choice.get("minimum", 0)))
+            maximum = max(minimum, int(choice.get("maximum", len(cards))))
+            valuer = zones = self._valuer(decision)
+            best = sorted(cards, key=lambda item: (-zones.in_hand(item[1]), item[0]))
+            selected = [instance_id for instance_id, _ in best[: min(maximum, len(best))]]
         else:
             minimum = max(0, int(choice.get("minimum", 0)))
             maximum = max(minimum, int(choice.get("maximum", len(ranked))))
-            context = f"{decision.request_id} {choice}".casefold()
-            low_value_destination = any(
-                marker in context
-                for marker in (
-                    "discard",
-                    "cardsforlibrary",
-                    "bottom",
-                    "sacrifice",
-                    "surveilmove",
-                )
-            )
+            low_value_destination = any(marker in context for marker in LOSING_DESTINATIONS)
             if "surveilmove" in context and policy.archetype_mix.get("combo", 0.0) > 0.35:
                 graveyard_plan = [
                     item
@@ -428,6 +788,206 @@ class ForgeReferenceAgent(Agent):
             "choice": choice_kind,
             "selectedCardIds": selected,
             "selectionContext": decision.request_id,
+        }
+        if valuer is not None:
+            self.last_decision_explanation["valueModel"] = "equity/v1"
+            self.last_decision_explanation["appliedCardRoles"] = sorted(valuer.applied_roles)
+            # Replays hide the library from spectators: keep the names and
+            # zone values here so a later review can see why each card moved.
+            self.last_decision_explanation["candidates"] = [
+                {
+                    "name": card.name,
+                    "selected": instance_id in selected,
+                    "hand": round(valuer.in_hand(card), 3),
+                    "top": round(valuer.on_top(card), 3),
+                    "graveyard": round(valuer.in_graveyard(card), 3),
+                }
+                for instance_id, card in cards[:12]
+            ]
+            self.last_decision_explanation["meanDraw"] = round(valuer.mean_draw(), 3)
+        return decision.choose_cards(*selected)
+
+    def _choose_unseen_cards(
+        self, decision: Decision, choice: Mapping[str, Any], candidate_ids: list[str]
+    ) -> DecisionResult:
+        """Answer a selection whose candidates the observation does not show.
+
+        The SDK default takes the minimum, which made every fetchland search
+        and tutor find nothing when the Engine hid the library. Take as many
+        as allowed unless the selection sends cards somewhere we lose them.
+        """
+        if choice.get("kind") == "cardOrder":
+            return decision.choose_cards(*candidate_ids)
+        minimum = max(0, int(choice.get("minimum", 0)))
+        maximum = max(minimum, int(choice.get("maximum", len(candidate_ids))))
+        context = f"{decision.request_id} {choice.get('decisionId', '')}".casefold()
+        losing = any(marker in context for marker in LOSING_DESTINATIONS)
+        count = minimum if losing else min(maximum, len(candidate_ids))
+        selected = candidate_ids[:count]
+        self.last_decision_explanation = {
+            "kind": "resolutionChoice",
+            "choice": "unseenCardSelection",
+            "selectedCardIds": selected,
+            "selectionContext": decision.request_id,
+        }
+        return decision.choose_cards(*selected)
+
+    def _choose_option(self, decision: Decision) -> Action | None:
+        """Pick among named options: payments, "may" effects, shuffles, types."""
+        actions = decision.actions
+        if len(actions) < 2:
+            return None
+        typed = [
+            action
+            for action in actions
+            if isinstance(action.raw.get("decisions"), dict)
+            and "chosenCreatureType" in action.raw["decisions"]
+        ]
+        if typed:
+            return self._choose_creature_type(decision, typed)
+        decline = decision.first("declinePayment")
+        payments = [
+            action
+            for action in actions
+            if action.kind != "declinePayment" and action.label.casefold().startswith("pay ")
+        ]
+        if decline is not None and payments:
+            payment = payments[0]
+            if "life" in payment.label.casefold() and decision.game.me.life <= 5:
+                return self._explain_option(decision, decline, "Too little life to pay.")
+            return self._explain_option(
+                decision, payment, "Pay the optional cost rather than lose the effect."
+            )
+        labels = {_option_label(action): action for action in actions}
+        if "shuffle the library" in labels and "keep the current order" in labels:
+            shuffle = self._should_shuffle_library(decision)
+            return self._explain_option(
+                decision,
+                labels["shuffle the library" if shuffle else "keep the current order"],
+                "The known top cards draw worse than random ones."
+                if shuffle
+                else "Keep the known top cards: they beat random draws.",
+            )
+        if "perform the optional effects" in labels and "decline" in labels:
+            return self._explain_option(
+                decision,
+                labels["perform the optional effects"],
+                "Optional effects of our own spells help us.",
+            )
+        return None
+
+    def _explain_option(self, decision: Decision, action: Action, reason: str) -> Action:
+        self.last_decision_explanation = {
+            "modelVersion": self._policy_for(decision).version,
+            "kind": decision.kind,
+            "choice": action.id,
+            "reason": reason,
+        }
+        return action
+
+    def _choose_creature_type(self, decision: Decision, typed: list[Action]) -> Action:
+        counts = Counter(self._creature_types_by_player_id.get(decision.player_id, Counter()))
+        me = decision.game.me
+        for zone in ("hand", "battlefield", "graveyard", "exile"):
+            for card in me.zone(zone):
+                counts.update(creature_types(card.type_line))
+
+        def score(action: Action) -> tuple[int, str]:
+            chosen = str(action.raw["decisions"]["chosenCreatureType"])
+            return (counts.get(chosen.casefold(), 0), action.id)
+
+        selected = max(typed, key=score)
+        return self._explain_option(
+            decision, selected, "Name the creature type our deck plays most."
+        )
+
+    def _should_shuffle_library(self, decision: Decision) -> bool:
+        """Shuffle when the known top cards are worse draws than random ones.
+
+        Ponder leaves every card it put back known, top first. Each one is
+        compared in equity with a random draw, as scry does; the card drawn
+        first weighs the most, later draws are discounted, and a shuffle
+        replaces all of them.
+        """
+        known = []
+        for card in reversed(decision.game.me.zone("library")):
+            if card.raw.get("flags", {}).get("knownToViewer") is not True:
+                break
+            known.append(card)
+        if not known:
+            return False
+        zones = self._valuer(decision)
+        random_draw = DRAW_DISCOUNT * zones.mean_draw()
+        surplus = sum(
+            DRAW_DISCOUNT**depth * (zones.on_top(card) - random_draw)
+            for depth, card in enumerate(known)
+        )
+        return surplus < 0
+
+    def _choose_casting_targets(
+        self, decision: Decision, choice: dict[str, Any], cards: list[tuple[str, Card]]
+    ) -> DecisionResult:
+        """Pick a staged target slot (Engine "castingTargets:<card>:<slot>").
+
+        A slot offering opposing cards is treated as harmful (exile, damage):
+        take as many opposing targets as allowed, most valuable first, and
+        touch our own cards only when the minimum forces it. A slot offering
+        only our own cards is filled only for a spell that is clearly not
+        harmful and never from our graveyard; otherwise it takes the minimum
+        ("up to X" allows none).
+        """
+        me = decision.game.me.id
+        minimum = max(0, int(choice.get("minimum", 0)))
+        maximum = max(minimum, int(choice.get("maximum", len(cards))))
+
+        def theirs(card: Card) -> bool:
+            return (card.controller or card.owner) not in {"", me}
+
+        opposing = sorted(
+            (item for item in cards if theirs(item[1])),
+            key=lambda item: (
+                -graveyard_keep_value(item[1]),
+                -_mana_value(item[1]),
+                item[0],
+            ),
+        )
+        advisor = self._advisor(decision)
+        if advisor is not None and len(opposing) > 1:
+            # The matchup's target values: feasible cuts of their line pieces first.
+            parts = str(choice.get("decisionId", "")).split(":")
+            source = decision.game.card(parts[1]) if len(parts) > 1 else None
+            values = dict(zip((i for i, _ in opposing),
+                              advisor.target_order([c for _, c in opposing], source), strict=True))
+            reference_first = opposing[0][0]
+            opposing = sorted(opposing, key=lambda item: (-values[item[0]], opposing.index(item)))
+            if advisor.used and opposing[0][0] != reference_first and minimum <= 1:
+                self._note_override("castingTargets", decision, advisor, {
+                    "choice": opposing[0][1].name})
+        own = sorted(
+            (item for item in cards if not theirs(item[1])),
+            key=lambda item: (graveyard_keep_value(item[1]), item[0]),
+        )
+        if opposing:
+            count = min(maximum, max(minimum, len(opposing)))
+            ordered = [*opposing, *own]
+        else:
+            source_id = str(choice.get("decisionId", "")).split(":")[1]
+            source = decision.game.card(source_id)
+            harmful = {"removal", "burn", "sweeper", "discard", "mill"}
+            graveyard = {card.id for card in decision.game.me.zone("graveyard")}
+            beneficial = (
+                source is not None
+                and not card_tags(source, self._policy_for(decision).patterns) & harmful
+                and not any(instance_id in graveyard for instance_id, _ in own)
+            )
+            count = maximum if beneficial else minimum
+            ordered = own
+        selected = [instance_id for instance_id, _ in ordered[:count]]
+        self.last_decision_explanation = {
+            "kind": "resolutionChoice",
+            "choice": "castingTargets",
+            "selectedCardIds": selected,
+            "selectionContext": choice.get("decisionId"),
         }
         return decision.choose_cards(*selected)
 
@@ -472,9 +1032,12 @@ class ForgeReferenceAgent(Agent):
         discards = decision.actions_of("discard")
         if not discards:
             return self._safe_default(decision)
+        # Discard the card whose loss costs the least equity; a card worth more
+        # in the graveyard (a Reanimator target) costs less than nothing.
+        valuer = self._valuer(decision)
         ranked = [
             (
-                mulligan_bottom_value(card, decision.game.me.hand, policy)
+                valuer.discard_cost(card)
                 if (card := decision.card_for(action)) is not None
                 else 0.0,
                 action,
@@ -486,7 +1049,7 @@ class ForgeReferenceAgent(Agent):
             "modelVersion": policy.version,
             "kind": "discard",
             "choice": selected.id,
-            "keepValue": round(value, 3),
+            "equityCost": round(value, 4),
         }
         return selected
 
@@ -508,3 +1071,122 @@ def build_forge_reference_agent(
         hold_for_interaction=hold_for_interaction,
         strategy_graph=strategy_graph,
     )
+
+
+LOSING_DESTINATIONS = (
+    "discard",
+    "cardsforlibrary",
+    "bottom",
+    "sacrifice",
+    "surveilmove",
+    "surveilgraveyard",
+)
+
+
+def _selection_destination(
+    decision: Decision, choice: Mapping[str, Any]
+) -> tuple[str, bool] | None:
+    """Where a resolving card selection sends the chosen cards, read from the IR.
+
+    Returns (zone kind of the moveCards fed by this choice, whether the same
+    ability also moves cards to a graveyard), or None when no visible card
+    declares the choice.
+    """
+    decision_id = str(choice.get("decisionId") or decision.request_id).rsplit(":", 1)[-1]
+    if not decision_id:
+        return None
+    me = decision.game.me
+    sources = [
+        Card(item["card"]) for item in decision.game.stack if isinstance(item.get("card"), dict)
+    ]
+    sources += [*me.battlefield, *me.zone("graveyard"), *me.zone("exile"), *me.hand]
+    for source in sources:
+        for rule in source.rules:
+            nodes = list(_ir_dicts(rule))
+            if not any(
+                node.get("kind") == "chooseCards" and node.get("id") == decision_id
+                for node in nodes
+            ):
+                continue
+            moves = [node for node in nodes if node.get("kind") == "moveCards"]
+            for move in moves:
+                cards, to = move.get("cards"), move.get("to")
+                if (
+                    isinstance(cards, Mapping)
+                    and cards.get("decisionId") == decision_id
+                    and isinstance(to, Mapping)
+                ):
+                    rest = any(
+                        isinstance(other.get("to"), Mapping)
+                        and other["to"].get("kind") == "graveyard"
+                        for other in moves
+                    )
+                    return str(to.get("kind", "")), rest
+    return None
+
+
+def _ir_dicts(value: object) -> list[Mapping[str, Any]]:
+    found: list[Mapping[str, Any]] = []
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, Mapping):
+            found.append(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
+
+
+def _all_on_top_of_our_library(decision: Decision, cards: Sequence[tuple[str, Card]]) -> bool:
+    library = {card.id for card in decision.game.me.zone("library")}
+    return bool(cards) and all(instance_id in library for instance_id, _ in cards)
+
+
+def _option_label(action: Action) -> str:
+    label = action.label.casefold().strip()
+    return label.removeprefix("choose ").strip()
+
+
+def creature_types(type_line: str) -> list[str]:
+    """Creature subtypes of a type line, lowercased ("Creature — Eldrazi Drone")."""
+    if "creature" not in type_line.casefold() and "kindred" not in type_line.casefold():
+        return []
+    _, dash, subtypes = type_line.replace(" - ", " — ").partition("—")
+    return [value.casefold() for value in subtypes.split()] if dash else []
+
+
+def deck_creature_types(known_deck: Sequence[Mapping[str, Any]]) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for card in known_deck:
+        if str(card.get("section", "main")) == "sideboard":
+            continue
+        quantity = card.get("quantity", 1)
+        copies = max(1, int(quantity)) if isinstance(quantity, (int, float)) else 1
+        for value in creature_types(card_type_line(card)):
+            counts[value] += copies
+    return counts
+
+
+GRAVEYARD_ABILITIES = (
+    "flashback",
+    "escape",
+    "unearth",
+    "embalm",
+    "eternalize",
+    "disturb",
+    "jump-start",
+    "retrace",
+    "aftermath",
+    "dredge",
+    "from your graveyard",
+)
+
+
+def graveyard_keep_value(card: Card) -> int:
+    """How much a graveyard card is worth keeping there (higher keeps it)."""
+    text = json.dumps(card.rules).casefold()
+    value = 2 if any(ability in text for ability in GRAVEYARD_ABILITIES) else 0
+    if card.is_type("Instant") or card.is_type("Sorcery"):
+        value -= 1
+    return value

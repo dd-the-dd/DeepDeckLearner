@@ -1,17 +1,26 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import CompetitionHistory, { CompetitionBuilder, RoundRobinMatrix } from './LocalCompetitions';
+import CompetitionHistory, { BracketStage, CompetitionBuilder, RoundRobinMatrix } from './LocalCompetitions';
+import { bracketLayout } from './competition-helpers';
 import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 
-vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn()}));
+vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
+/** The entrant's compact DeckPicker: open its typeahead and click the deck. */
+function chooseDeck(label: string, name: string) { fireEvent.focus(screen.getByRole('combobox', {name: label})); fireEvent.click(screen.getByRole('option', {name: new RegExp(`^${name}`)})); }
+/** Enter just the two plain pilots (Add all agents also enters their Playbook variants). */
+function addTwo() { for (const id of ['pilot-a', 'pilot-b']) fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: id}}); }
 const agents = [{id: 'pilot-a', name: 'Tempo pilot', format: 'legacy', deckVersionIds: ['deck-a'], decks: [{id: 'deck-a', name: 'Delver', format: 'legacy', version: 1}]}, {id: 'pilot-b', name: 'Combo pilot', format: 'legacy', deckVersionIds: ['deck-b'], decks: [{id: 'deck-b', name: 'Sneak', format: 'legacy', version: 1}]}] as ProgrammaticAgent[];
 const competition = {id: 'c1', name: 'My tournament', type: 'double', status: 'running', createdAt: '2026-10-19T00:00:00Z', entrants: [{id: 'p1', name: 'Tempo pilot', seed: 1}, {id: 'p2', name: 'Combo pilot', seed: 2}], matches: [{id: 'm1', stage: 'winners', round: 1, players: ['p1', 'p2'], status: 'playing', winner: null, score: null, jobId: 'j1', attempts: []}], activeJobId: 'j1', playSettings: {firstSeed: 0}, standings: [], parameters: {}, error: null} as unknown as LocalCompetition;
+const plan: api.CompetitionPlan = {entrants: 13, format: 'legacy', matches: {min: 397, max: 397}, encounters: {min: 397, max: 397}, playoffMatchWins: 1, byes: 65,
+  gamesPerMatch: {min: 2, max: 3}, games: {min: 794, max: 1191}, parallelMatches: 4,
+  duration: {secondsPerMatch: 178, source: 'recent', sampleSize: 50, minSeconds: 17666, maxSeconds: 17666}};
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.createLocalCompetition).mockResolvedValue(competition);
   vi.mocked(api.loadLocalCompetitions).mockResolvedValue([competition]);
   vi.mocked(api.loadLocalCompetition).mockResolvedValue(competition);
+  vi.mocked(api.planLocalCompetition).mockResolvedValue(plan);
 });
 
 test('group playoffs explain first-to-four and submit reseeding and opening advantage', async () => {
@@ -34,11 +43,11 @@ test('group playoffs explain first-to-four and submit reseeding and opening adva
 test('player entries use local decks, allow another human, and preserve AI mastered pools', async () => {
   const decks = agents.flatMap(a => a.decks) as DeckSummary[];
   render(<CompetitionBuilder agents={agents} decks={decks} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  addTwo();
   fireEvent.click(screen.getAllByRole('button', {name: 'Player'})[0]);
   expect(screen.getAllByRole('button', {name: 'Player'})[1]).toBeEnabled();
-  expect(screen.getByRole('button', {name: 'Browse local & League decks'})).toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText('Entrant 1 deck'), {target: {value: 'deck-a'}});
+  expect(screen.getByRole('button', {name: 'Browse'})).toBeInTheDocument();
+  chooseDeck('Entrant 1 deck', 'Delver');
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
   await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
   expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
@@ -53,7 +62,7 @@ test('an all-human competition needs no agent and retains each player name and d
   for(let index=1;index<=2;index++){
     fireEvent.change(screen.getByLabelText('Add an entrant'),{target:{value:'human'}});
     fireEvent.change(screen.getByLabelText(`Entrant ${index} name`),{target:{value:index===1?'Dérick':'Alex'}});
-    fireEvent.change(screen.getByLabelText(`Entrant ${index} deck`),{target:{value:index===1?'deck-a':'deck-b'}});
+    chooseDeck(`Entrant ${index} deck`, index===1?'Delver':'Sneak');
   }
   expect(screen.getAllByRole('button',{name:'Player'})).toHaveLength(2);
   fireEvent.click(screen.getByRole('button',{name:'Start competition'}));
@@ -103,7 +112,8 @@ test('interrupted attempts retain a direct replay link after the competition pau
 });
 
 test('Commander uses four-player compatible formats and a real Commander agent pool', async () => {
-  const commander = agents.map(agent => ({...agent, format: 'commander', decks: agent.decks.map(deck => ({...deck, format: 'commander'}))})) as ProgrammaticAgent[];
+  // Pilots with their own playbook: "Add all agents" adds no "· Playbook" variant next to them.
+  const commander = agents.map(agent => ({...agent, format: 'commander', strategyGraph: {playbook: {enabled: true}}, decks: agent.decks.map(deck => ({...deck, format: 'commander'}))})) as unknown as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={commander} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Game format'), {target: {value: 'commander'}});
   expect(screen.getByLabelText('Competition format').querySelectorAll('option')).toHaveLength(4);
@@ -118,7 +128,7 @@ test('Commander uses four-player compatible formats and a real Commander agent p
 });
 
 test.each([false, true])('five-player Commander season supports equal real matches or optional three-point byes: %s', async flexible => {
-  const commander = Array.from({length:5}, (_, index) => ({...agents[0], id:`commander-${index}`, name:`Commander ${index}`, format:'commander', decks:agents[0].decks.map(deck=>({...deck,format:'commander'}))})) as ProgrammaticAgent[];
+  const commander = Array.from({length:5}, (_, index) => ({...agents[0], id:`commander-${index}`, name:`Commander ${index}`, format:'commander', strategyGraph:{playbook:{enabled:true}}, decks:agents[0].decks.map(deck=>({...deck,format:'commander'}))})) as unknown as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={commander} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Game format'), {target:{value:'commander'}});
   fireEvent.change(screen.getByLabelText('Competition format'), {target:{value:'random_season'}});
@@ -200,9 +210,12 @@ test('matrix never invents game scores and identifies live and interrupted match
 test('nine real formats, any number of entrants, only mastered decks, and no implicit fixed seed', async () => {
   const created = vi.fn(); render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={created} />);
   expect(screen.getByLabelText('Competition format').querySelectorAll('option')).toHaveLength(9);
-  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
-  expect(screen.getByLabelText('Entrant 1 deck').textContent).toContain('Delver');
-  expect(screen.getByLabelText('Entrant 1 deck').textContent).not.toContain('Sneak');
+  addTwo();
+  fireEvent.focus(screen.getByRole('combobox', {name: 'Entrant 1 deck'}));
+  expect(screen.getByRole('listbox').textContent).toContain('Random from mastered decks');
+  expect(screen.getByRole('listbox').textContent).toContain('Delver');
+  expect(screen.getByRole('listbox').textContent).not.toContain('Sneak');
+  fireEvent.blur(screen.getByRole('combobox', {name: 'Entrant 1 deck'}));
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
   await waitFor(() => expect(created).toHaveBeenCalledWith(competition));
   const payload = vi.mocked(api.createLocalCompetition).mock.calls[0][0];
@@ -212,7 +225,6 @@ test('nine real formats, any number of entrants, only mastered decks, and no imp
 
 test('round-robin qualification parameters and removal are sent to organizer', async () => {
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
   fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
   fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: 'round_robin_cut'}});
   fireEvent.change(screen.getByLabelText('Round-robin legs'), {target: {value: '2'}});
@@ -350,7 +362,7 @@ test('failed detail refresh retains standings and recovers on the next read', as
 
 test.each(['swiss', 'round_robin_cut'])('%s defaults adapt to a two-entrant field', async kind => {
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  addTwo();
   fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: kind}});
   expect(screen.getByLabelText(kind === 'swiss' ? 'Swiss rounds' : 'Playoff qualifiers')).toHaveValue(kind === 'swiss' ? 1 : 2);
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
@@ -360,7 +372,6 @@ test.each(['swiss', 'round_robin_cut'])('%s defaults adapt to a two-entrant fiel
 
 test('removing entrants preserves an explicit cut and requires fixing it before launch', () => {
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
   fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
   fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: 'round_robin_cut'}});
   fireEvent.change(screen.getByLabelText('Playoff qualifiers'), {target: {value: '3'}});
@@ -377,7 +388,6 @@ test('removing entrants preserves an explicit cut and requires fixing it before 
 
 test('season rounds and playoff qualifiers can be cleared, replaced and submitted as numbers', async()=>{
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Add all agents'}));
   fireEvent.click(screen.getByRole('button',{name:'Add all agents'}));
   fireEvent.change(screen.getByLabelText('Competition format'),{target:{value:'random_season_cut'}});
   const cut=screen.getByLabelText('Playoff qualifiers');
@@ -410,7 +420,7 @@ test.each([
   ['loss_limit', 'Losses before elimination', '101'],
 ])('invalid %s parameter %s=%s cannot launch', (kind, field, value) => {
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  addTwo();
   fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: kind}});
   fireEvent.change(screen.getByLabelText(field), {target: {value}});
   expect(screen.getByRole('button', {name: 'Start competition'})).toBeEnabled();
@@ -418,4 +428,192 @@ test.each([
   expect(screen.getByRole('alert')).toBeVisible();
   expect(screen.getByRole('alert')).toHaveFocus();
   expect(api.createLocalCompetition).not.toHaveBeenCalled();
+});
+
+test('the form shows the size the backend computes before starting', async () => {
+  render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  addTwo();
+  fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: 'round_robin_cut'}});
+  fireEvent.change(screen.getByLabelText('Round-robin legs'), {target: {value: '5'}});
+  const size = await screen.findByLabelText('Competition size');
+  expect(size).toHaveTextContent('397 matches · 794–1,191 games (best of 3) · about 4 h 54 min');
+  expect(size).toHaveTextContent('average of your last 50 competition matches (178 s each), with 4 matches at a time');
+  expect(size).toHaveTextContent('65 byes are not played.');
+  await waitFor(() => expect(vi.mocked(api.planLocalCompetition).mock.calls.at(-1)?.[0]).toMatchObject({type: 'round_robin_cut', legs: 5, cut: 2, entrants: [{}, {}]}));
+});
+
+test('the size estimate labels its default duration', async () => {
+  vi.mocked(api.planLocalCompetition).mockResolvedValue({...plan, byes: 0, duration: {...plan.duration, source: 'default', sampleSize: 0, secondsPerMatch: 150}});
+  render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  expect(await screen.findByLabelText('Competition size')).toHaveTextContent('Default estimate of 150 s per match');
+});
+
+test('Supprimer asks for confirmation in French, then returns to the list', async () => {
+  const select = vi.fn();
+  vi.mocked(api.deleteLocalCompetition).mockResolvedValue({id: 'c1', deleted: true, kept: ['replays', 'statistics']});
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} onSelect={select} />);
+  fireEvent.click(await screen.findByRole('button', {name: 'Supprimer'}));
+  const dialog = screen.getByRole('alertdialog', {name: 'Supprimer « My tournament » ?'});
+  expect(dialog).toHaveTextContent('irréversible');
+  expect(dialog).toHaveTextContent('Les replays des parties terminées, les favoris et les statistiques sont conservés.');
+  expect(dialog).toHaveTextContent('les matchs en cours seront arrêtés');
+  fireEvent.click(screen.getByRole('button', {name: 'Annuler'}));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(api.deleteLocalCompetition).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', {name: 'Supprimer'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Supprimer définitivement'}));
+  await waitFor(() => expect(api.deleteLocalCompetition).toHaveBeenCalledWith('c1', false));
+  await waitFor(() => expect(select).toHaveBeenCalledWith(''));
+  expect(await screen.findByText('Competition history')).toBeInTheDocument();
+});
+
+test('a live human match needs an explicit stop before deleting', async () => {
+  vi.mocked(api.deleteLocalCompetition).mockRejectedValueOnce(new api.ApiError('A player is at a table.', 409)).mockResolvedValue({id: 'c1', deleted: true, kept: []});
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', {name: 'Supprimer'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Supprimer définitivement'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Un joueur est en train de jouer');
+  fireEvent.click(screen.getByRole('button', {name: 'Arrêter le match et supprimer'}));
+  await waitFor(() => expect(api.deleteLocalCompetition).toHaveBeenLastCalledWith('c1', true));
+});
+
+test('entrants use the shared agent picker: a pilot and its Playbook variant can both enter', async () => {
+  const field = [
+    {...agents[0], revision: 3},
+    {id: 'gone', name: 'Lost pilot', format: 'legacy', revision: 1, deckVersionIds: ['deck-x'], decks: [{id: 'deck-x', name: 'Missing', format: 'legacy', version: 1, unavailable: true}]},
+  ] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  const add = screen.getByLabelText('Add an entrant');
+  expect(screen.getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
+  expect(screen.getAllByRole('option', {name: 'Lost pilot · r1 · unavailable'})[0]).toBeDisabled();
+  fireEvent.change(add, {target: {value: 'pilot-a'}});
+  fireEvent.change(add, {target: {value: 'pilot-a::playbook'}});
+  expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Tempo pilot · Playbook');
+  expect(screen.getByLabelText('Entrant 2 agent')).toHaveValue('pilot-a::playbook');
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot'},
+    {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot · Playbook', playbook: true},
+  ]);
+});
+
+test('Add all agents enters every pilot and its Playbook variant, and names agents left out', () => {
+  const field = [...agents, {id: 'gone', name: 'Lost pilot', format: 'legacy', revision: 1, deckVersionIds: ['deck-x'], decks: [{id: 'deck-x', name: 'Missing', format: 'legacy', version: 1, unavailable: true}]}] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  expect([1, 2, 3, 4].map(i => (screen.getByLabelText(`Entrant ${i} name`) as HTMLInputElement).value)).toEqual(['Tempo pilot', 'Tempo pilot · Playbook', 'Combo pilot', 'Combo pilot · Playbook']);
+  expect(screen.queryByLabelText('Entrant 5 name')).toBeNull();
+  expect(screen.getByText('Not added, no available deck: Lost pilot.')).toBeInTheDocument();
+});
+
+test('Add N random agents draws distinct entries not already entered, reproducibly with a seed', async () => {
+  const many = Array.from({length: 6}, (_, i) => ({...agents[0], id: `pilot-${i}`, name: `Pilot ${i}`})) as ProgrammaticAgent[];
+  const names = () => screen.queryAllByLabelText(/^Entrant \d+ name$/).map(input => (input as HTMLInputElement).value);
+  const draw = () => {
+    render(<CompetitionBuilder agents={many} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+    fireEvent.click(screen.getByText('Playtest settings'));
+    fireEvent.change(screen.getByLabelText('Shuffle seed'), {target: {value: '7'}});
+    fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-0'}});
+    fireEvent.change(screen.getByLabelText('Number of random agents'), {target: {value: '5'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Add 5 random agents'}));
+    return names();
+  };
+  const first = draw();
+  expect(first).toHaveLength(6);
+  expect(new Set(first).size).toBe(6);
+  expect(first.filter(name => name === 'Pilot 0')).toHaveLength(1);
+  cleanup();
+  expect(draw()).toEqual(first);
+  fireEvent.change(screen.getByLabelText('Number of random agents'), {target: {value: '20'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add 20 random agents'}));
+  expect(names()).toHaveLength(12);
+  expect(new Set(names()).size).toBe(12);
+  expect(screen.getByText('Only 6 agents were not entered yet.')).toBeInTheDocument();
+});
+
+test('a random agent is sent as random and drawn when the competition starts', async () => {
+  render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'random'}});
+  fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-a'}});
+  expect(screen.getByText('Agent and deck drawn when the competition starts')).toBeInTheDocument();
+  expect(screen.getByText('Tempo pilot · deck drawn at start')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'random', deck_id: 'random', name: 'Random agent'},
+    {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot'},
+  ]);
+});
+
+test('Every deck expands an entrant into one per mastered deck; Add all decks pilots each deck', async () => {
+  const deckC = {id: 'deck-c', name: 'Reanimator', format: 'legacy', version: 1};
+  const field = [{...agents[0], decks: [...agents[0].decks, deckC]}, agents[1]] as ProgrammaticAgent[];
+  const orphan = {id: 'deck-o', name: 'Orphan', format: 'legacy', version: 1} as DeckSummary;
+  render(<CompetitionBuilder agents={field} decks={[...field.flatMap(a => a.decks) as DeckSummary[], orphan]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-a::playbook'}});
+  chooseDeck('Entrant 1 deck', 'Every deck');
+  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Tempo pilot · Playbook · Delver');
+  expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Tempo pilot · Playbook · Reanimator');
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.getByText('Not added, no agent masters: Orphan.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Playbook · Delver', playbook: true},
+    {agent_id: 'pilot-a', deck_id: 'deck-c', name: 'Tempo pilot · Playbook · Reanimator', playbook: true},
+    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
+    {agent_id: 'pilot-a', deck_id: 'deck-c', name: 'Tempo pilot · Reanimator'},
+    {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Sneak'},
+  ]);
+});
+
+const bracketMatch = (id: string, round: number, extra: Partial<api.CompetitionMatch> = {}): api.CompetitionMatch => ({id, stage: 'winners', round, players: [], status: 'pending', winner: null, loser: null, score: null, replayId: null, attempts: [], ...extra});
+
+test('a bracket joins each pair of feeders to the match they feed, midway, with the winner line highlighted', async () => {
+  const four = {...competition, type: 'single', entrants: [1, 2, 3, 4].map(i => ({id: `p${i}`, name: `Pilot ${i}`, seed: i})), matches: [
+    bracketMatch('m1', 1, {sources: ['p1', 'p4'], players: ['p1', 'p4'], status: 'done', winner: 'p1', loser: 'p4'}),
+    bracketMatch('m2', 1, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'playing'}),
+    bracketMatch('m3', 2, {sources: [{match: 'm1', outcome: 'winner'}, {match: 'm2', outcome: 'winner'}], players: ['p1', null]}),
+  ]} as unknown as LocalCompetition;
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(four);
+  const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  await screen.findByText('Winners bracket');
+  const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement;
+  expect(slot('m1').style.gridRow).toBe('2 / 3');
+  expect(slot('m2').style.gridRow).toBe('3 / 4');
+  expect(slot('m3').style.gridRow).toBe('2 / 4');
+  expect(screen.getByRole('heading', {name: 'Final'})).toBeInTheDocument();
+  const paths = [...slot('m3').querySelectorAll('svg.bracket-connector path')];
+  expect(paths.map(p => [p.getAttribute('data-from'), p.getAttribute('d'), p.getAttribute('class')])).toEqual([
+    ['m2', 'M0 75.000 H50 V50 H100', null],
+    ['m1', 'M0 25.000 H50 V50 H100', 'is-advanced'],
+  ]);
+  expect(slot('m1').querySelector('svg')).toBeNull();
+});
+
+test('reseeded and Commander playoffs show the rounds to come, fed by their tables', () => {
+  const tables = [1, 2, 3, 4].map(i => bracketMatch(`m${i}`, 1, {players: [`a${i}`, `b${i}`, `c${i}`, `d${i}`], status: i === 1 ? 'done' : 'ready', winner: i === 1 ? 'a1' : null}));
+  const {container} = render(<BracketStage matches={tables} tableSize={4} extend title={round => `Round ${round}`} renderMatch={m => <article key={m.id}>{m.id}</article>} />);
+  const upcoming = container.querySelector('.bracket-slot[data-match="upcoming-1-0"]') as HTMLElement;
+  expect(upcoming.style.gridRow).toBe('2 / 6');
+  expect(screen.getByRole('heading', {name: 'Round 2'})).toBeInTheDocument();
+  expect([...upcoming.querySelectorAll('path')].map(p => p.getAttribute('data-from'))).toEqual(['m1', 'm2', 'm3', 'm4']);
+  expect(screen.getAllByText('To be determined')).toHaveLength(4);
+  const reseeded = bracketLayout([
+    bracketMatch('m1', 1, {players: ['p1', 'p4'], status: 'done', winner: 'p4'}), bracketMatch('m2', 1, {players: ['p2', 'p3'], status: 'done', winner: 'p2'}),
+    bracketMatch('m3', 1, {players: ['p5', null], status: 'bye', winner: 'p5'}),
+    bracketMatch('m4', 2, {players: ['p2', 'p5'], status: 'ready'}), bracketMatch('m5', 2, {players: ['p4', null], status: 'bye', winner: 'p4'}),
+  ], {extend: true});
+  const node = (id: string) => reseeded.columns.flat().find(n => n.key === id)!;
+  expect(node('m4').children.map(c => c.key)).toEqual(['m2', 'm3']);
+  expect(node('m5').children.map(c => c.key)).toEqual(['m1']);
+  expect(reseeded.columns[2].map(n => n.children.map(c => c.key))).toEqual([['m4', 'm5']]);
+});
+
+test('standings show the agent and deck drawn at random', async () => {
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, entrants: [{id: 'p1', name: 'Tempo pilot', seed: 1, agent_id: 'pilot-a', deck_id: 'deck-a', agentName: 'Tempo pilot', randomAgent: true, randomDeck: true, deckName: 'Delver'}, {id: 'p2', name: 'Combo pilot', seed: 2}], standings: [{id: 'p1', name: 'Tempo pilot', seed: 1, rank: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0}]} as unknown as LocalCompetition);
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  expect(await screen.findByText('Random agent: Tempo pilot · random deck: Delver')).toBeInTheDocument();
 });

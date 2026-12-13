@@ -1,21 +1,157 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import AsyncActionButton from "./AsyncActionButton";
 import { DeckArtwork, ManaColors } from "./DeckVisuals";
+import HelpTip from "./HelpTip";
 import { downloadDeck, searchDeckPage, type DeckSummary } from "./api";
+import { formatLabel, refreshDeckFolders, useDeckSearch, type DeckFormat, type DeckSearchFilters } from "./deck-search";
+import "./deck-picker.css";
 
-export default function DeckPicker({ decks, format, onPick, onClose, onImported, title = 'Choose your deck', description = 'Use a local list or bring a deck home from the League.', selectedIds = [] }: {
+export type DeckPickerVariant = "compact" | "list" | "gallery";
+/** A leading choice that is not a deck, such as "Random from mastered decks". */
+export type DeckPickerExtra = { value: string; label: string };
+export type DeckBrowseOptions = {
+  format?: DeckFormat; onImported: () => void | Promise<void>; title?: string; description?: string;
+};
+
+type Shared = {
   decks: DeckSummary[];
-  format: "legacy" | "commander";
+  value?: string;
+  onChange: (deckId: string) => void;
+  filters?: DeckSearchFilters;
+  /** Why a deck cannot be chosen; the deck shows disabled with this note. */
+  disabledReason?: (deck: DeckSummary) => string | undefined;
+  /** A note that does not disable the deck (for example "Switches to a Commander table"). */
+  note?: (deck: DeckSummary) => string | undefined;
+  selectedIds?: string[];
+};
+
+/** One deck chooser for the whole app. The caller picks the variant:
+ * `compact` (typeahead field, groups as headings, optional Browse dialog),
+ * `list` (rows with a small cover) or `gallery` (tiles with a large cover). */
+export default function DeckPicker(props: Shared & {
+  variant: DeckPickerVariant;
+  label?: string; ariaLabel?: string; help?: string; placeholder?: string;
+  extraOptions?: DeckPickerExtra[]; browse?: DeckBrowseOptions; actionLabel?: (deck: DeckSummary) => string;
+}) {
+  if (props.variant === "compact") return <CompactDeckPicker {...props} />;
+  return <DeckCollection {...props} variant={props.variant} />;
+}
+
+function unavailableReason(deck: DeckSummary, disabledReason?: (deck: DeckSummary) => string | undefined) {
+  return disabledReason?.(deck) ?? (deck.unavailable ? "Unavailable" : undefined);
+}
+
+function CompactDeckPicker({ decks, value = "", onChange, filters, disabledReason, note, label = "Deck", ariaLabel, help, placeholder = "Choose a deck", extraOptions = [], browse, selectedIds }: Shared & {
+  label?: string; ariaLabel?: string; help?: string; placeholder?: string; extraOptions?: DeckPickerExtra[]; browse?: DeckBrowseOptions;
+}) {
+  const search = useDeckSearch(decks, filters);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [browsing, setBrowsing] = useState(false);
+  const listId = useId();
+  const selected = decks.find((deck) => deck.id === value);
+  const selectedText = selected?.name ?? extraOptions.find((item) => item.value === value)?.label ?? "";
+  const extras = search.query ? extraOptions.filter((item) => item.label.toLowerCase().includes(search.query.toLowerCase())) : extraOptions;
+  const choices = [...extras.map((item) => ({ value: item.value, disabled: false })),
+    ...search.sections.flatMap((section) => section.decks.map((deck) => ({ value: deck.id, disabled: Boolean(unavailableReason(deck, disabledReason)) })))];
+  function choose(next: string) { onChange(next); setOpen(false); search.setQuery(""); }
+  function keyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault(); setOpen(true);
+      if (choices.length) setActive((current) => (current + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
+    } else if (event.key === "Enter" && open) {
+      event.preventDefault();
+      const choice = choices[active];
+      if (choice && !choice.disabled) choose(choice.value);
+    } else if (event.key === "Escape") { setOpen(false); search.setQuery(""); }
+  }
+  let position = -1;
+  const option = (key: string, content: ReactNode, choice: string, disabled: boolean, title?: string) => {
+    position += 1;
+    const index = position;
+    return <li key={key} id={`${listId}-${index}`} role="option" aria-selected={value === choice} aria-disabled={disabled || undefined} title={title}
+      className={`${index === active ? "active" : ""} ${disabled ? "disabled" : ""}`}
+      onMouseDown={(event) => event.preventDefault()} onClick={() => { if (!disabled) choose(choice); }}>{content}</li>;
+  };
+  return <div className="deck-chooser compact">
+    <span className="deck-chooser-label">{label}{help && <HelpTip label={ariaLabel ?? label}>{help}</HelpTip>}</span>
+    <div className="deck-chooser-field">
+      {selected && !open && <ManaColors colors={selected.colors ?? []} />}
+      <input role="combobox" aria-label={ariaLabel ?? label} aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
+        aria-activedescendant={open && choices.length ? `${listId}-${active}` : undefined}
+        value={open ? search.query : selectedText} placeholder={selectedText || placeholder}
+        onFocus={() => { setOpen(true); setActive(0); }} onBlur={() => { setOpen(false); search.setQuery(""); }}
+        onChange={(event) => { search.setQuery(event.target.value); setOpen(true); setActive(0); }} onKeyDown={keyDown} />
+      {browse && <button type="button" className="deck-chooser-browse" onClick={() => setBrowsing(true)}>Browse</button>}
+    </div>
+    {open && <ul className="deck-chooser-options" id={listId} role="listbox" aria-label={`${ariaLabel ?? label} choices`}>
+      {extras.map((item) => option(`extra-${item.value}`, <strong>{item.label}</strong>, item.value, false))}
+      {search.sections.map((section) => [
+        section.name ? <li key={`heading-${section.key}`} role="presentation" className="deck-chooser-heading">{section.name}</li> : null,
+        ...section.decks.map((deck) => {
+          const reason = unavailableReason(deck, disabledReason);
+          const hint = reason ?? note?.(deck);
+          return option(deck.id, <><strong>{deck.name}</strong><ManaColors colors={deck.colors ?? []} /><small>{formatLabel(deck.format)}{hint ? ` · ${hint}` : ""}</small></>, deck.id, Boolean(reason), hint);
+        }),
+      ])}
+      {!choices.length && <li role="presentation" className="deck-chooser-empty">No deck matches “{search.query}”.</li>}
+    </ul>}
+    {browsing && browse && <DeckBrowseDialog decks={decks} filters={filters} format={browse.format} title={browse.title} description={browse.description}
+      selectedIds={selectedIds} disabledReason={disabledReason} note={note} onImported={browse.onImported} onClose={() => setBrowsing(false)}
+      onPick={(deckId) => { onChange(deckId); setBrowsing(false); }} />}
+  </div>;
+}
+
+function DeckCollection({ variant, decks, value, onChange, filters, disabledReason, note, selectedIds = [], actionLabel, ariaLabel = "Decks" }: Shared & {
+  variant: "list" | "gallery"; ariaLabel?: string; actionLabel?: (deck: DeckSummary) => string;
+}) {
+  const search = useDeckSearch(decks, filters);
+  return <div className={`deck-chooser ${variant}`}>
+    <div className="deck-chooser-toolbar">
+      <input aria-label="Search decks or cards" value={search.query} onChange={(event) => search.setQuery(event.target.value)} placeholder="Search a deck or a card…" />
+      {search.formats.length > 1 && <div className="segmented compact" role="group" aria-label="Format filter">
+        {(["", ...search.formats] as Array<DeckFormat | "">).map((item) => <button key={item || "all"} type="button" className={search.format === item ? "active" : ""} aria-pressed={search.format === item} onClick={() => search.setFormat(item)}>{item ? formatLabel(item) : "All"}</button>)}
+      </div>}
+      {search.tags.length > 0 && <select aria-label="Deck tag" value={search.tag} onChange={(event) => search.setTag(event.target.value)}><option value="">All tags</option>{search.tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select>}
+      {search.collections.length > 0 && <select aria-label="Deck collection" value={search.collection} onChange={(event) => search.setCollection(event.target.value)}><option value="">All collections</option>{search.collections.map((item) => <option key={item} value={item}>{item}</option>)}</select>}
+    </div>
+    <div className="deck-chooser-sections" role="list" aria-label={ariaLabel}>
+      {search.sections.map((section) => <section key={section.key} role="listitem">
+        {section.name && <h3 className="deck-chooser-heading">{section.name}<small>{section.decks.length}</small></h3>}
+        <div className="deck-chooser-items">{section.decks.map((deck) => {
+          const reason = unavailableReason(deck, disabledReason);
+          const already = selectedIds.includes(deck.id);
+          const hint = reason ?? note?.(deck);
+          return <article key={deck.id} className={`deck-chooser-item ${value === deck.id ? "selected" : ""}`}>
+            <DeckArtwork deck={deck} className="deck-chooser-cover" />
+            <div className="deck-chooser-text"><strong>{deck.name}</strong><small>{formatLabel(deck.format)}{deck.creator ? ` · by ${deck.creator}` : ""} · {deck.playableCardCount} cards</small><ManaColors colors={deck.colors ?? []} />{hint && <small className="deck-chooser-note">{hint}</small>}</div>
+            <button type="button" disabled={Boolean(reason) || already} onClick={() => onChange(deck.id)}>{already ? "Already selected" : actionLabel?.(deck) ?? "Use deck"}</button>
+          </article>;
+        })}</div>
+      </section>)}
+      {!search.results.length && <div className="dd-empty"><h3>No matching deck</h3><p>Try another deck or card name.</p></div>}
+    </div>
+  </div>;
+}
+
+/** The Browse dialog: the gallery of local decks, plus the League library to import from. */
+export function DeckBrowseDialog({ decks, format, filters, onPick, onClose, onImported, title = "Choose your deck", description = "Use a local list or bring a deck home from the League.", selectedIds = [], disabledReason, note }: {
+  decks: DeckSummary[];
+  format?: DeckFormat;
+  filters?: DeckSearchFilters;
   onPick: (deckId: string) => void | Promise<void>;
   onClose: () => void;
   onImported: () => void | Promise<void>;
   title?: string;
   description?: string;
   selectedIds?: string[];
+  disabledReason?: (deck: DeckSummary) => string | undefined;
+  note?: (deck: DeckSummary) => string | undefined;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [source, setSource] = useState<"local" | "league">("local");
+  const [leagueFormat, setLeagueFormat] = useState<DeckFormat>(format ?? "legacy");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<DeckSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -24,12 +160,12 @@ export default function DeckPicker({ decks, format, onPick, onClose, onImported,
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [offline, setOffline] = useState(false);
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  async function search(event?: FormEvent, nextPage = 1) {
+  useEffect(() => { dialog.current?.showModal?.(); }, []);
+  async function search(event?: FormEvent, nextPage = 1, searchFormat = leagueFormat) {
     event?.preventDefault();
     setLoading(true); setError("");
     try {
-      const result = await searchDeckPage(query, format, nextPage);
+      const result = await searchDeckPage(query, searchFormat, nextPage);
       setResults(result.items); setPage(nextPage); setHasMore(result.items.length >= 12);
       setOffline(Boolean(result.offline));
     } catch (reason) { setError(reason instanceof Error ? reason.message : "League decks could not be loaded."); }
@@ -38,20 +174,24 @@ export default function DeckPicker({ decks, format, onPick, onClose, onImported,
   async function choose(deck: DeckSummary) {
     setImporting(deck.id); setError("");
     try {
-      if (!decks.some((item) => item.id === deck.id)) { await downloadDeck(deck.id); await onImported(); }
+      if (!decks.some((item) => item.id === deck.id)) { await downloadDeck(deck.id); await onImported(); void refreshDeckFolders(); }
       await onPick(deck.id);
     }
     catch (reason) { setError(reason instanceof Error ? reason.message : "This deck could not be imported."); }
     finally { setImporting(""); }
   }
-  const visible = source === "local" ? decks.filter((deck) => deck.format === format && `${deck.name} ${deck.creator ?? ""}`.toLowerCase().includes(query.toLowerCase())) : results;
+  const scope = { ...filters, ...(format ? { format } : {}) };
   return <dialog ref={dialog} className="deck-picker" aria-labelledby="deck-picker-title" onCancel={(event) => { event.preventDefault(); onClose(); }}>
-    <header><div><span className="section-kicker">Deck library · {format}</span><h2 id="deck-picker-title">{title}</h2><p>{description}</p></div><button type="button" onClick={onClose} aria-label="Close deck picker">×</button></header>
+    <header><div><span className="section-kicker">Deck library{format ? ` · ${formatLabel(format)}` : ""}</span><h2 id="deck-picker-title">{title}</h2><p>{description}</p></div><button type="button" onClick={onClose} aria-label="Close deck picker">×</button></header>
     <div className="segmented compact"><button type="button" className={source === "local" ? "active" : ""} onClick={() => { setSource("local"); setError(""); }}>On this computer</button><button type="button" className={source === "league" ? "active" : ""} onClick={() => { setSource("league"); void search(); }}>League library</button></div>
-    <form className="prominent-search" onSubmit={(event) => { if (source === "local") event.preventDefault(); else void search(event); }}><input aria-label="Search decks" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search deck name or creator…" /><button type="submit" disabled={loading}>{loading ? "Searching…" : "Search"}</button></form>
+    {source === "local" && <DeckPicker variant="gallery" decks={decks} filters={scope} selectedIds={selectedIds} disabledReason={disabledReason} note={note} onChange={(deckId) => { const deck = decks.find((item) => item.id === deckId); if (deck) void choose(deck); }} />}
+    {source === "league" && <>
+      {!format && <div className="segmented compact" role="group" aria-label="League format">{(["legacy", "commander"] as const).map((item) => <button key={item} type="button" className={leagueFormat === item ? "active" : ""} onClick={() => { setLeagueFormat(item); void search(undefined, 1, item); }}>{formatLabel(item)}</button>)}</div>}
+      <form className="prominent-search" onSubmit={(event) => void search(event)}><input aria-label="Search decks" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search deck name or creator…" /><button type="submit" disabled={loading}>{loading ? "Searching…" : "Search"}</button></form>
+      {offline && <p className="offline-deck-notice" role="status">The League is unavailable. These downloaded lists are still ready to play.</p>}
+      <div className="deck-picker-results">{results.map((deck) => <article key={deck.id}><DeckArtwork deck={deck} /><div><strong>{deck.name}</strong><small>{deck.creator ? `by ${deck.creator} · ` : ""}Version {deck.version} · {deck.playableCardCount} cards</small><ManaColors colors={deck.colors ?? []} /></div><AsyncActionButton loading={importing === deck.id} disabled={Boolean(importing) || selectedIds.includes(deck.id)} loadingLabel="Preparing…" onClick={() => void choose(deck)}>{selectedIds.includes(deck.id) ? "Already selected" : decks.some((item) => item.id === deck.id) ? "Use deck" : "Import & use"}</AsyncActionButton></article>)}{!results.length && !loading && <div className="dd-empty"><h3>No matching League deck</h3><p>Try a deck name, creator, or another search.</p></div>}</div>
+      <footer><button type="button" disabled={loading || page <= 1} onClick={() => void search(undefined, page - 1)}>Previous</button><span>Page {page}</span><button type="button" disabled={loading || !hasMore} onClick={() => void search(undefined, page + 1)}>Next</button></footer>
+    </>}
     {error && <p className="inline-error" role="alert">{error}</p>}
-    {source === "league" && offline && <p className="offline-deck-notice" role="status">The League is unavailable. These downloaded lists are still ready to play.</p>}
-    <div className="deck-picker-results">{visible.map((deck) => <article key={deck.id}><DeckArtwork deck={deck} /><div><strong>{deck.name}</strong><small>{deck.creator ? `by ${deck.creator} · ` : ""}Version {deck.version} · {deck.playableCardCount} cards</small><ManaColors colors={deck.colors} /></div><AsyncActionButton loading={importing === deck.id} disabled={Boolean(importing) || selectedIds.includes(deck.id)} loadingLabel="Preparing…" onClick={() => void choose(deck)}>{selectedIds.includes(deck.id) ? "Already selected" : decks.some((item) => item.id === deck.id) ? "Use deck" : "Import & use"}</AsyncActionButton></article>)}{!visible.length && !loading && <div className="dd-empty"><h3>{source === "local" ? "No matching local deck" : "No matching League deck"}</h3><p>{source === "local" ? "Try another search or open the League library." : "Try a deck name, creator, or another search."}</p></div>}</div>
-    {source === "league" && <footer><button type="button" disabled={loading || page <= 1} onClick={() => void search(undefined, page - 1)}>Previous</button><span>Page {page}</span><button type="button" disabled={loading || !hasMore} onClick={() => void search(undefined, page + 1)}>Next</button></footer>}
   </dialog>;
 }

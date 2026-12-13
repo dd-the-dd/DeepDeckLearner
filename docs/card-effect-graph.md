@@ -1,0 +1,713 @@
+# Card effects as a resource graph: what the Engine exposes
+
+This is a findings document, not a design. It answers one question: can the agents
+build a graph of resources (cards in hand, lands, mana, creature power, graveyard, life,
+the opponent's clock) from the Engine's own rules language, instead of reading English
+text? Short answer: yes for most cards. The IR is precise, it reaches the agent at
+decision time, and the main work is following bindings between choices and moves.
+
+## 1. Where the IR comes from and who sees it
+
+- **Compiler.** `POST /oracle/rules` (`external/deepdeck-engine/src/http.rs`) takes
+  `{cardName, typeLine, oracleText}` and returns `rules` (executable rules only),
+  `candidateRules` (all rules, executable or not), and per-ability `status` and
+  `diagnostics`. It also returns `ruleCoverage` and `functionCoverage`. The schema is
+  `canonical-rule-ir/v1`.
+- **Learner decks.** When the Learner prepares a deck for a game
+  (`jobs.py` `_refresh_playtest_deck_rules`, which calls `card_models.refresh_playtest_deck`
+  and then `compile_oracle_rules`), every card gets its `rules`.
+- **At game start.** `on_game_start(game, known_deck)` receives those definitions with
+  `rules`. `DeckPlan.library` already holds them.
+- **At decision time.** The Engine serialises `CardDefinition.rules`
+  (`crates/deepdeck-engine-state/src/state.rs`, field `pub rules: Vec<Value>`), so every
+  visible `Card` in an observation carries `card.rules` in the SDK. Hidden cards stay
+  hidden. Nothing new is needed for our own deck or for visible permanents.
+- **What can be missing.** If a deck reaches the Engine without compiled rules (another
+  launcher, an old snapshot), `rules` is `[]`. A cheap safeguard would be to compile any
+  definition with empty rules at `on_game_start` through `/oracle/rules`. That is an HTTP
+  call, so it is better done when the deck is saved.
+- **Before any game.** The IR depends only on the decklist, so a deck graph can be a pure
+  function of the deck definitions. It can be computed and cached when a deck is saved,
+  then shown to the user and to the agent studio's LLM as an automatic deck analysis:
+  engines, converters, win paths and gaps. In a game, only the quantities need
+  evaluating against the remaining library and the visible state.
+
+## 2. Real IR excerpts
+
+The JSON below is lightly compacted. `controllerOf(self)` stands for
+`{"kind":"controllerOf","object":{"kind":"self"}}`.
+
+**Treasure Hunt.** "Reveal cards until you reveal a nonland card, put them all into your
+hand" compiles to two nodes. The stop condition is an explicit filter:
+
+```json
+{"kind": "spellAbility", "effects": [
+  {"kind": "revealFromTopUntilCount", "bind": "revealedCards",
+   "count": {"kind": "integer", "value": 1},
+   "where": {"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}},
+   "zone": {"kind": "library", "player": "controllerOf(self)"}},
+  {"kind": "moveCards", "cards": {"kind": "boundObjects", "binding": "revealedCards"},
+   "to": {"kind": "hand", "player": "controllerOf(self)"}}]}
+```
+
+From the remaining library, with K cards matching `where` and M others, the expected
+number of cards is `count * M / (K + 1) + count`. For Treasure Hunt that gives
+`L / (K + 1) + 1`.
+
+**Manabond.** An end-step trigger. The "you may" is an `optionalAction`, and "if you do,
+discard your hand" is a separate `onPerformed` list:
+
+```json
+{"kind": "triggeredAbility",
+ "event": {"kind": "stepBegan", "step": "endStep", "player": "controllerOf(self)"},
+ "effects": [{"kind": "optionalAction", "player": "controllerOf(self)",
+   "actions": [
+     {"kind": "bind", "id": "revealedHand",
+      "value": {"kind": "cardsInZone", "zone": {"kind": "hand", "player": "controllerOf(self)"}}},
+     {"kind": "revealCards", "cards": {"kind": "boundObjects", "binding": "revealedHand"}},
+     {"kind": "moveCards", "bind": "movedOntoBattlefield",
+      "cards": {"kind": "filterObjects",
+                "objects": {"kind": "boundObjects", "binding": "revealedHand"},
+                "where": {"kind": "cardTypeContains", "value": "Land"}},
+      "to": {"kind": "battlefield", "player": "controllerOf(self)", "tapped": false}}],
+   "onPerformed": [{"kind": "discardHand", "player": "controllerOf(self)"}]}]}
+```
+
+**Field of the Dead.** The distinct-name condition is a typed quantity, and the trigger
+is a `oneOf` over "this enters" and "another land enters":
+
+```json
+{"kind": "triggeredAbility",
+ "event": {"kind": "oneOf", "events": [
+   {"kind": "enterBattlefield", "object": {"kind": "self"}},
+   {"kind": "permanentEntered", "excludeSource": true, "player": "controllerOf(self)",
+    "where": {"kind": "cardTypeContains", "value": "Land"}}]},
+ "condition": {"kind": "compare", "operator": ">=",
+   "left": {"kind": "countDistinctPermanentNames", "player": "controllerOf(self)",
+            "where": {"kind": "cardTypeContains", "value": "Land"}},
+   "right": {"kind": "integer", "value": 7}},
+ "effects": [{"kind": "createTokens", "controller": "controllerOf(self)",
+   "quantity": {"kind": "integer", "value": 1},
+   "token": {"types": ["Creature"], "subtypes": ["Zombie"], "colors": ["Black"],
+             "power": {"kind": "integer", "value": 2},
+             "toughness": {"kind": "integer", "value": 2}, "abilities": []}}]}
+```
+
+The card also has a `replacementEffect` (`setEnteringState tapped`) and a `manaAbility`
+(`addMana {C}`).
+
+**Reanimate.** The target is declared up front, in a `castingDeclaration`. The life loss
+reads the target's mana value through a binding:
+
+```json
+{"kind": "spellAbility",
+ "declaration": {"kind": "castingDeclaration", "decisions": [
+   {"kind": "chooseTargets", "id": "targetGraveyardCard", "minimum": 1, "maximum": 1,
+    "candidates": {"kind": "cards", "zone": {"kind": "anyGraveyard"},
+                   "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+ "effects": [
+   {"kind": "bind", "id": "targetManaValue",
+    "value": {"kind": "manaValueOf", "object": {"kind": "chosenTarget", "id": "targetGraveyardCard"}}},
+   {"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "targetGraveyardCard"},
+    "to": {"kind": "battlefield", "player": "controllerOf(self)", "tapped": false}},
+   {"kind": "loseLife", "player": "controllerOf(self)",
+    "amount": {"kind": "boundValue", "id": "targetManaValue"}}]}
+```
+
+**Brainstorm.** The put-back count is `minimum(2, cards in hand)`. The cards flow through
+`chooseCards`, then `chooseOrder`, then `moveCards`, linked by decision ids:
+
+```json
+{"kind": "spellAbility", "effects": [
+  {"kind": "drawCards", "player": "controllerOf(self)", "count": {"kind": "integer", "value": 3}},
+  {"kind": "chooseCards", "id": "chosenZoneCards", "player": "controllerOf(self)",
+   "from": {"kind": "cardsInZone", "zone": {"kind": "hand", "player": "controllerOf(self)"}},
+   "count": {"kind": "minimum", "operands": [
+     {"kind": "integer", "value": 2},
+     {"kind": "countObjects", "objects": {"kind": "cardsInZone",
+       "zone": {"kind": "hand", "player": "controllerOf(self)"}}}]}},
+  {"kind": "chooseOrder", "id": "remainderOrder",
+   "objects": {"kind": "decisionResult", "decisionId": "chosenZoneCards"}},
+  {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "remainderOrder"},
+   "order": {"kind": "decisionOrder", "decisionId": "remainderOrder"},
+   "to": {"kind": "library", "player": "controllerOf(self)", "position": "top"}}]}
+```
+
+**Lightning Bolt.** This is the simplest shape:
+
+```json
+{"kind": "spellAbility",
+ "declaration": {"kind": "castingDeclaration", "decisions": [
+   {"kind": "chooseTargets", "id": "targetDamageable", "minimum": 1, "maximum": 1,
+    "candidates": {"kind": "anyTarget"}}]},
+ "effects": [{"kind": "dealDamage", "amount": {"kind": "integer", "value": 3},
+   "recipient": {"kind": "chosenTarget", "id": "targetDamageable"}, "source": {"kind": "self"}}]}
+```
+
+**Aluren.** A static `castingPermission` modifier that applies to each player, with a
+filter on the candidate card:
+
+```json
+{"kind": "staticAbility",
+ "activeWhile": {"kind": "inZone", "object": {"kind": "self"}, "zone": {"kind": "battlefield"}},
+ "modifiers": [{"kind": "castingPermission", "players": {"kind": "eachPlayer"},
+   "sourceZone": "hand", "withoutPayingManaCost": true, "asThoughFlash": true,
+   "where": {"kind": "and", "operands": [
+     {"kind": "cardTypeContains", "value": "Creature"},
+     {"kind": "compare", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}},
+      "operator": "<=", "right": {"kind": "integer", "value": 3}}]}}]}
+```
+
+Reliquary Tower likewise compiles to a static modifier:
+`{"kind": "noMaximumHandSize", "player": "controllerOf(self)"}`.
+
+## 3. Kinds used in our fixture decks
+
+**Corpus.** The 80 unique cards of the three benchmark decks (Izzet Delver, Eldrazi,
+Reanimator), compiled by the Engine at the submodule commit. The counts are the number of
+cards whose rules contain the kind, so one card counts once per kind. Kinds that appear
+only in the excerpt cards above are marked "outside the decks".
+
+- **Rule kinds:** spellAbility 27, triggeredAbility 18, activatedAbility 16,
+  keywordAbility 16, staticAbility 10, manaAbility 10, replacementEffect 7,
+  keywordAbilityGroup 4, rulesMarker 2.
+- **Effect actions:** moveCards 26, chooseCards 21, addMana 14, shuffleZone 10,
+  lookAtTopCards 10, recordLibrarySearch 9, chooseOrder 9, drawCards 7, conditional 7,
+  dealDamage 6, createTokens 6, emitAbilitySignal 6, bind 5, exilePermanent 4,
+  destroyPermanent 4, counterSpell 4, counterStackObject 4, optionalEffects 4, revealHand 3,
+  revealCards 3, discardCards 3, loseLife 3, modifyPowerToughness 3, grantKeyword 3,
+  exileTargetCards 3, chooseColor 3, setEnteringState 3, tryPayCost 2, putEnteringCounters 2,
+  installDelayedStepTrigger 2, forEachPlayer 2, chooseCardName 2, storeDecision 2,
+  castSpell 2, and 1 each: revealFromTopUntilCount, mill, gainLife, putCounters,
+  returnToOwnersHand, sacrificePermanent(s), copyResolvingStackObject, attachPermanent,
+  addCardType.
+- **Trigger events:** wouldEnterBattlefield 7 (replacements), spellCast 6,
+  enterBattlefield 6, combatDamageToPlayer 2, oneOf 2, and 1 each: stepBegan, landPlayed,
+  permanentEntered, permanentDied, permanentLeftBattlefield, cardsLeftGraveyard,
+  becameTarget, spellCopied.
+- **Static modifiers:** modifyPowerToughness 4, grantKeyword 3, additionalCastingCost 2,
+  prohibitActivation 2, and 1 each: reduceCastingCost, cantBeCountered,
+  setBasePowerToughness, attackEachCombatIfAble. Outside the decks: noMaximumHandSize
+  (Reliquary Tower) and castingPermission (Aluren).
+- **Costs:** tap 17, sacrificePermanent 15, payLife 8, discardCard 3, payMana 2, exileSource 1,
+  tapPermanentsWithTotalPower 1.
+- **Quantities:** integer 41, then references that need bindings (boundObjects 11,
+  decisionResult 10), countObjects 5, minimum 4, colorCountOf 4, countDistinctCardTypes 2,
+  countCards 2, manaValueOf 2, and 1 each: multiply, kickCount, countPermanents,
+  countDecisionCardsMatching, countCounters, conditionalValue. Outside the decks:
+  countDistinctPermanentNames (Field of the Dead).
+- **Keywords:** alternativeCost 4, flying 2, trample 2, and 1 each: flash, flashback, delve,
+  kicker, replicate, splice, prowess, equip, devoid, changeling.
+- **No rules at all:** 7 of 80 cards. Basic and dual lands (Island, Swamp, Bayou,
+  Underground Sea, Volcanic Island) have their mana implied by their land subtypes.
+  Urza's Bauble and Koma's Coil (a token) have no executable rule.
+
+**Throwaway prototype.** A walker built only to measure this (not committed) mapped every
+node of a card into resource edges for: Eldrazi 24/27 cards, Izzet Delver 20/29,
+Reanimator 16/27. Most of the gaps are `moveCards` whose cards come from a
+`setDifference`, a `chosenCardName` filter or a surveil decision id, plus
+`installDelayedStepTrigger` and `copyResolvingStackObject`.
+
+## 4. Easy, ambiguous, missing
+
+**Easy (direct mapping from IR to an edge):**
+- **Into the hand.** `drawCards` gives hand +count.
+  `revealFromTopUntilCount` + `moveCards(boundObjects to hand)` gives hand +E(stop filter,
+  remaining library).
+- **Mana.** `addMana` gives mana. `castingPermission withoutPayingManaCost` gives a mana
+  edge with a card filter (Aluren). `reduceCastingCost` gives mana.
+- **Clock.** `createTokens` gives creature power `quantity * token.power`; the creature
+  type and power are in the token. `dealDamage` and `loseLife` (opponent) give damage.
+- **Interaction.** `destroyPermanent`, `exilePermanent` and `returnToOwnersHand` give
+  removal. `counterSpell`, `counterStackObject` and `counterStackObjectUnlessPays` give
+  counter.
+- **Converters.** `noMaximumHandSize` lifts the hand cap. `moveCards(filter Land) from
+  hand to battlefield` turns hand lands into lands on the battlefield (Manabond).
+  `discardHand` moves the hand to the graveyard.
+- **Conditions and triggers.** `countDistinctPermanentNames`, `countDistinctCardTypes`
+  and `countCards` are typed quantities: delirium and Field of the Dead can be evaluated
+  against visible state. Triggers are typed events: `stepBegan endStep`, `landPlayed`,
+  `permanentEntered where Land`, `spellCast`.
+- **Costs.** Costs are explicit (`payLife`, `sacrificePermanent`, `discardCard`), so a
+  fetchland's or Griselbrand's consumption is readable.
+
+**Ambiguous (needs a convention):**
+- **Card flow through bindings.** Cards move through bindings: `bind`, `chooseCards`
+  (sometimes `from`, sometimes `candidates`), `chooseOrder`, `chooseTargets` in the
+  `castingDeclaration`, `decisionResult` and `chosenTargets`. A walker must carry ids
+  across steps; it cannot read a move in isolation.
+- **Set algebra and named choices.** Atraxa and Spoils of the Vault move a
+  `setDifference` of bound sets. Spoils also filters by `chosenCardName`. These are
+  exact, but the quantity depends on a choice the agent makes later.
+- **Optional effects.** `optionalAction` and `optionalEffects` (Manabond, Ponder's
+  shuffle) say "may". A value model must take the best of using the effect or not.
+- **Upper bounds.** `minimum` and `countObjects` (Brainstorm) are evaluable only with the
+  current state. Without it, only an upper bound is known.
+- **Split rules.** Some cards are split into several `spellAbility` rules (Ponder:
+  look-and-order, then draw), so a card's effect is the sequence of its rules.
+- **Generic removal edges.** Who controls a removal target is a declaration
+  (`chosenTarget`), so a removal edge is "any permanent" until the actual target is known.
+
+**Missing or outside the IR:**
+- **Implied mana.** Basic and dual land mana is not in `rules`; it comes from the subtypes.
+- **Parser gaps.** Urza's Bauble, Koma's Coil and some delayed or copy effects
+  (`installDelayedStepTrigger`, `copyResolvingStackObject`) have no executable mapping.
+- **Rules of the game itself.** Maximum hand size 7, the cleanup discard and the one land
+  per turn are not in any card. The graph must add them as built-in edges.
+- **Value.** The IR says what a card does, not what it is worth. Converting
+  "lands on the battlefield" into "equity" still needs the clock model (`equity.py`) and
+  the probability that each converter is available (battlefield, hand, draws from the
+  remaining library).
+
+## Implementation
+
+`src/deepdeck_examples/effect_graph/` builds the graph from these findings:
+
+- `build_effect_graph(deck_a, deck_b)` is a pure function of two compiled decklists
+  (each card with its Engine `rules`) and returns JSON. Side "me" is `deck_a`.
+- Nodes: `card`, `ability` (one per IR rule, plus implicit ones for a creature's body
+  and a basic land's mana), `resource` per side (hand, library, graveyard, exile,
+  lands, creatures, permanents, artifacts, mana, life, counters, stack), `event`,
+  `condition`, `permission`, and `rule` for the game rules no card states (draw step,
+  land drop, maximum hand size 7).
+- Edges: `has`, `produces`, `consumes`, `moves` (with `via` the ability), `reads`
+  (with `facet: distinctNames` for name-count conditions), `triggersOn`, `requires`,
+  `enables`, `affects`, `targets` and `signals` (a resource announces its event).
+- Every node and edge carries its side; every edge carries `provenance`
+  (card, ability index, IR path). IR the walker does not know goes to `unmapped`
+  with its path: nothing is guessed and no card text is read.
+- Quantities stay IR expressions; `revealUntil` (Treasure Hunt) and `all` are added.
+  Produce edges also carry `expected`, evaluated against their side's decklist.
+- `analyze_effect_graph(graph)` lists synergies, chains of up to 5 abilities ending
+  where a clock advances, anti-synergies, cross-side interactions and coverage.
+
+The Learner serves it at `POST /api/v1/analysis/matchup` (`deckA`, `deckB`: deck version
+ids) and shows it under Insights, "Analyse de matchup".
+
+## Cast layer
+
+Every card gets a `cast` node fed by `route` nodes, one per way to deploy it:
+
+- **The card's own cost.** The hard cast uses `manaCost` (amount and colours) and the
+  timing (instant or flash, else sorcery speed). Alternative costs come from the IR's
+  `alternativeCost` keyword: pitch (`exileCard` from hand, life), Daze's
+  `returnPermanentToOwnersHand`, and delve.
+- **Routes through other cards of the same side.** These are found in the graph:
+  - reanimation (`moves` graveyard → battlefield, with the card's filter), plus the
+    ways to bin the card first: a chosen search to the graveyard (Entomb) or a discard
+    outlet;
+  - "put from hand onto the battlefield" (Show and Tell, Sneak Attack);
+  - casting permissions (Aluren).
+
+`castability.py` simulates the decklist with a seeded Monte Carlo and no Engine:
+
+- seven cards on the play, then one draw and one land drop per turn;
+- land colours come from basic types, the IR's `addMana`, and fetch targets;
+- one-shot mana (Lotus Petal, Simian Spirit Guide) and rituals (Dark Ritual);
+- the mana pool is per turn, and land accelerators (Manabond) bypass the land drop.
+
+**Per route:**
+- `turn80` is the turn by which it can be cast 80% of the time, given its pieces;
+- `readyCurve` and `piecesCurve` give the natural odds;
+- `tempo` is the effect per mana.
+
+**Per card:**
+- the intended route is the most reliable route whose pieces show up by turn 4 at least
+  25% of the time;
+- the hard cast is the fallback;
+- zone values follow the routes;
+- redundancy counts the cheap routes.
+
+**Per deck:** a curve and tempo summary, and an earliest win turn from a simple clock.
+Chains get `achievableTurn`.
+
+**Interactions** are weighted by route cutting:
+- graveyard hate removes graveyard routes;
+- a counter removes the intended route's spell;
+- Daze taxes;
+- Wasteland and Stifle deny lands.
+
+The weight is the mean delay, in turns, of the opponent's key threats.
+
+**Limits:**
+- Animate Dead's IR has no reanimation, so it is not a route.
+- Random mill (Stitcher's Supplier, surveil) does not count as binning.
+- The clock is deterministic and optimistic: one threat a turn, with no blockers or removal.
+
+## Line analysis
+
+`lines.py`, `line_odds.py`, `line_sim.py` and `hands.py` answer "which lines does this deck
+have in the first turns, how likely is each, and which opening hands should it keep?".
+
+**A line** is a goal plus the steps that reach it, read from the graph:
+
+- **The goal.** A threat that advances the clock (power or damage at least 30% of the deck's best
+  threat). Its impact is between 0.5 and 1, scaled by that clock.
+- **The steps.**
+  - the threat's cast routes: hard cast, alternative cost (no pitch), delve, land drop;
+  - reanimation, followed by a way to bin the creature: a search (Entomb) or an outlet, with the
+    creature in hand;
+  - "put from hand" (Show and Tell);
+  - casting permissions (Aluren);
+  - for a condition (Field of the Dead's seven land names), the analysis chains that feed it.
+- **Piece groups.** Each step is a piece group: any one of its alternatives, each with its own
+  mana. Enablers that reach the same threats share a group, so "a reanimation spell" is Reanimate
+  or Goryo's Vengeance.
+- **Setup steps.** Binning, or an enabler permanent cast earlier, are paid on the turn before the
+  deploy turn, or on the same turn.
+
+**Exact odds** (`line_odds.py`). P(line possible by turn T) is a sum over the capped count vectors
+of the cards seen by T: 7 + T - 1 on the play, 7 + T on the draw.
+
+- **Weights.** The weights are the multivariate hypergeometric. A dynamic programme over the
+  classes computes them. The classes are:
+  - one per piece card (interchangeable alternatives share one);
+  - one per kind of land, by the colours it gives the line and whether it enters tapped;
+  - one per kind of one-shot mana;
+  - rituals;
+  - "other".
+- **Mana.** With L lands seen by T, min(T, L) are in play: one drop a turn, and at most one new card
+  a turn. So the mana on turn T is the best set of those lands plus the fast mana seen. The OR over
+  mana plans needs no special case: Ancient Tomb on turn 1, or two lands on turn 2 with one more
+  card seen, both fall out of the same sum.
+- **Setup turn.** A line with a setup turn also needs the cards seen by T - 1. The last card seen is
+  uniform among the n seen (exchangeability), so P(first n - 1 = a, n-th = j) =
+  P(n seen = a + e_j) * (a_j + 1) / n. Each designated class is one more pass of the programme.
+- **Cross-check.** `monte_carlo_curve` samples the same predicate.
+
+**Monte Carlo, flagged as such** (`method: "monteCarlo"`):
+
+- **Land-name condition.** A distinct-land-names condition depends on which lands are seen, not on
+  how many, so `line_sim.py` plays it out turn by turn. It uses one land a turn and the supports'
+  effects from the graph: an accelerator (Manabond), a reveal-until (Treasure Hunt) or a draw. An
+  effect it does not know is noted, and only the card's presence counts.
+- **Union over lines with such a condition.** The union over lines in a hand, when one of them has
+  such a condition.
+- **Baselines.** The baselines: a random seven, and a London mulligan to six that bottoms a card no
+  line uses.
+
+**The search** (`LineSearch`) is a best-first (A*) search:
+
+- **Nodes.** A node is a partial line: its goal, the groups chosen so far, and the open
+  requirements ("bin the creature", "meet the condition"). Each open requirement branches on the
+  graph's options.
+- **Priority.** The priority is impact × mean P(by turn 1..H) of the committed groups. This is an
+  upper bound, because adding a piece or mana can only lower the odds. Turns before the earliest
+  turn the line's mana allows (best lands plus all the fast mana) count as zero.
+- **Pruning.**
+  - A node below the threshold by the horizon (default 2% by turn 4) is pruned. Its reason says
+    whether the pieces ("4 pièce(s), dont 4 à un seul exemplaire : 0,0 %"), the mana or the
+    condition kill it.
+  - Lines with the same pieces and mana are merged.
+  - The search stops after 12 lines, 400 nodes or 20 seconds.
+
+**Hands** (`hands.py`):
+
+- **Evaluate a hand.** `HandEvaluator.evaluate(hand)` gives P(some line by T | these seven cards).
+  It enumerates every multiset of the few remaining draws over "union classes": cards no line tells
+  apart are merged.
+- **Keep profiles.** A keep profile is the smallest set of pieces plus k lands that gives a line its
+  earliest turn at 50%.
+- **Mulligan profiles.** These are typical hands with no line, compared with the mulligan-to-six
+  baseline.
+
+**Endpoints.** The Learner serves the analysis at two endpoints:
+
+- `POST /api/v1/analysis/lines` takes `deck`, plus optional `format`, `horizon`, `threshold` and
+  `onThePlay`.
+- `POST /api/v1/analysis/hand` takes `deck` and `hand` (seven names).
+
+The search is cached per deck and parameters. The matchup page shows the lines of both decks in
+"Lignes de jeu".
+
+**Approximate:**
+- no opponent and no mulligan inside the line curves;
+- delve counts one graveyard card per turn;
+- tapped lands: only an all-tapped set of lands loses one land's mana;
+- fast mana is split greedily between the setup and the deploy turn;
+- Reanimate's life loss is ignored;
+- an Entomb route assumes a copy of the creature is still in the library;
+- with land engines (extra drops, lands put from hand, digs, rebuys), lines are simulated: see "Land engines in
+  every line".
+
+### Later phases: design hooks
+
+- **Lethal interaction and commitment.**
+  - Every step already carries `committed`: the cards and mana spent up to it.
+  - The weight of an opponent's answer at a step will be P(opponent has it by then) × the committed
+    value. For example, Echoes of Eternity countered after Lion's Eye Diamond emptied the hand.
+  - The opponent's odds come from the matchup graph's interactions and their own exact odds:
+    the same `LineModel` with the answer as a piece.
+  - Ordering the steps to test the opponent first means comparing the committed value at each
+    vulnerable step across the orderings the setup/deploy phases allow.
+- **Information leaked.**
+  - Every step carries `reveals` (empty for now).
+  - It will list what the step shows: a fetched basic type, a searched card (Entomb), a revealed
+    hand (Manabond's `revealCards`), a cast spell.
+  - The graph already has these as `revealCards`, `recordLibrarySearch` and `chooseCards` from a
+    library. A line's leak is the union of its steps' reveals, with the turn.
+- **Protection.**
+  - A protection piece (Force of Will, Veil of Summer, Duress) is one more optional group on a line.
+  - P(line survives) = Σ over the opponent's interaction count × P(our protection covers it).
+  - Both sides' counts come from the exact hypergeometric over the two decklists. The matchup
+    graph's interactions say which answer hits which step.
+
+## Engine primitives across our decks (iteration 2)
+
+Measured read-only over the 30 distinct main decks stored in the Learner (2002 card copies), each card compiled by
+the Engine (`canonical-rule-ir/v1`). "Copies" weights a primitive by how many cards use it in the main decks;
+"decks" counts the decks it appears in. A primitive is any `kind` inside rules, effects, costs, modifiers or events.
+
+| Primitive | Copies | Decks | Cards |
+|---|---:|---:|---:|
+| `cost:tap` | 561 | 28 | 129 |
+| `rule:triggeredAbility` | 546 | 29 | 199 |
+| `effect:moveCards` | 515 | 29 | 148 |
+| `rule:spellAbility` | 468 | 27 | 148 |
+| `effect:addMana` | 439 | 28 | 107 |
+| `effect:chooseCards` | 423 | 28 | 107 |
+| `rule:keywordAbility` | 408 | 29 | 150 |
+| `rule:manaAbility` | 373 | 28 | 84 |
+| `rule:activatedAbility` | 355 | 28 | 104 |
+| `rule:staticAbility` | 293 | 26 | 122 |
+| `cost:sacrificePermanent` | 269 | 28 | 52 |
+| `event:enterBattlefield` | 249 | 28 | 85 |
+| `cost:payMana` | 237 | 25 | 103 |
+| `effect:shuffleZone` | 231 | 25 | 63 |
+| `effect:dealDamage` | 174 | 23 | 46 |
+| `effect:drawCards` | 161 | 24 | 62 |
+| `effect:lookAtTopCards` | 137 | 26 | 27 |
+| `keyword:alternativeCost` | 100 | 19 | 13 |
+
+Unmapped primitives before this iteration (copies / decks): `castAnyNumber` 59/12, `suppressTriggerCreation` 43/6,
+`grantAbility` 39/13, `reduceOwnGenericCastingCost` 37/11, `installDelayedStepTrigger` 31/10,
+`installDelayedZoneChangeTrigger` 25/4, `removeCounters` 22/6, `untapPermanent` 21/10, `copyStackItem` 20/7,
+`addPlayerCounters` 19/3, `becomeCreature` 17/2, `additionalLandPlay` 10/5. All are now mapped. What is left:
+`moveCards:boundObjects` 9/2 (Flickerwisp, Shallow Grave), `modifySubtypeSet` 9/3, `exileFromTopUntil` 8/2,
+`takeInitiative`, `grantPermission` (Ragavan), `chooseOneEffect`, `ceaseToExist`, `ventureDungeon`, `goadPermanents`,
+`cost:payLoyalty`.
+
+### Coverage per deck (copies whose card maps with no unmapped primitive)
+
+| Deck | Before | After |
+|---|---|---|
+| Final land decks | 38/61 (62 %) | 61/61 (100 %) |
+| Mono-Green Lands | 28/60 (47 %) | 60/60 (100 %) |
+| Mono red bullies | 26/60 (43 %) | 60/60 (100 %) |
+| Mono red Blazing scamp | 25/61 (41 %) | 55/61 (90 %) |
+| Dune Bullies | 37/60 (62 %) | 60/60 (100 %) |
+| Power creep | 40/72 (56 %) | 72/72 (100 %) |
+| Izzet | 32/60 (53 %) | 45/60 (75 %) |
+| Toph (commander) | 61/100 (61 %) | 87/100 (87 %) |
+| Reanimator | 56/61 (92 %) | 61/61 (100 %) |
+| All 30 decks | 1431/2002 (71 %) | 1833/2002 (92 %) |
+
+### New mappings (generic, by primitive)
+
+- `additionalLandPlay` (Exploration, per turn) and `grantAdditionalLandPlays` (Summer Bloom, once) → resource
+  `landDrops`, edge attributes `perTurn`, `landDrop`.
+- `bind libraryTopCards` + `chooseCards` (Mulch, Winding Way, Malevolent Rumble) → quantity
+  `{"kind": "revealTake", "count", "take", "atMost"}`; the rest moves as `revealRest`.
+- `playLandsFromGraveyard`, graveyard→hand/library moves (Life from the Loam, Mystic Sanctuary) → `recurs` edges
+  (with `position`).
+- `cantBeCountered` (static, one-shot or mana spend restriction: Boseiju, Mistrise Village), `grantWard`,
+  `preventDamage` → `protects` edges.
+- `becomeCopyOfPermanent` / `copyEnteringPermanent` (Thespian's Stage / Vesuva) → `copies` with `entering`.
+  Dark Depths: `countCounters(self) == 0` is a `counterGate` condition, so Depths is never online by itself; the
+  `copy` line family plays a copier that does not enter (Stage) on it.
+- `suppressTriggerCreation` caused by `enterBattlefield` (Torpor Orb, Karn) → `perm:{side}:stopsEnterTriggers`
+  with `enables … stops="enterTriggers"`.
+- `dealDamage` / `drawCards` amounts read from a power: `powerOf` = `triggering` (Stalking Vengeance), `self`
+  (Heartfire Hero, Cacophony Scamp), `ownCreature` (Self-Destruct), `sacrificed` (a sacrifice paid as an additional
+  cost that binds `bindPowerAs`: Life's Legacy, Momentous Fall, Fling-likes).
+- Alternative cost "exile a card from hand, X = its mana value" (Blazing Shoal) → `alternativeCosts[].pitchX`.
+
+### Power that does not stay (Phyrexian Dreadnought)
+
+A triggered ability on entering (or upkeep) that sacrifices its own card unless a cost is paid is a **rider**
+(`loseSelf`): the card's power is kept as `riderPower` and its clock power is 0. A lone Dreadnought is never a
+threat, and the cast layer never plans it. Lines convert the 12 power instead:
+
+- `stopper`: Torpor Orb / Karn stop the trigger → a 12/12 (Mono red bullies: 14.6 % T2, 44.7 % T6 on the play);
+- `deathTrigger`: Stalking Vengeance converts the death into 12 damage;
+- `fling`: Self-Destruct sacrifices it in response, damage = power;
+- `powerToCards`: Life's Legacy / Momentous Fall sacrifice it in response, draw 12. Weighted as card advantage
+  (half the weight of a clock), never as a win. Dune Bullies: 4.9 % T2, 8.5 % T3, 21.7 % T6 on the play.
+- `pumpToDamage`: a creature dealing its own power when it dies (Scamp, Hero) + Blazing Shoal pitching a red card.
+  **Shoal cannot pitch Dreadnought**: it is colourless and Shoal exiles a red card. In Mono red bullies the real
+  fodder is Blood for the Blood God! (MV 11, red) and Volcanic Salvo (MV 12). 10.5 % T2, 31.2 % T6 on the play.
+  The death itself (sacrifice, block) is assumed, as noted on the line.
+
+Why Scamp and Heartfire Hero appeared in a "Power creep" plan: they were the opponent row (Mono red Blazing scamp)
+of that matchup; the cast layer lists both sides.
+
+### Exact laws and explosive starts
+
+`distributions.py` gives exact laws: draw N (hypergeometric), reveal until a stop card (negative hypergeometric,
+P(X ≥ k) = C(M, k) / C(M + K, k)), reveal N and take the matching ones (with a cap). Treasure Hunt with 40 lands and
+20 nonlands: P(≥ 2, 3, 4, 5, 6 lands) = 44.1 / 28.9 / 18.7 / 12.0 / 7.7 %. The report shows, per draw or dig card,
+the exact law of lands it brings (`digs`).
+
+The whole land engine (extra land drops, Manabond dumping the hand, digs, Stage on Depths, Field of the Dead names)
+is a joint state over hand, library and battlefield. The exact Markov chain lost 43 % of its mass by turn 4 at
+ε = 1e-5 and took minutes at 1e-7, so `land_play.py` plays it out by **Monte Carlo** (3000 games, fixed seed,
+labelled `monteCarlo`): lands and distinct names per turn, P(≥ 6 lands by T3), P(Field active by T4),
+P(Marit Lage by T2 / T3). Final land decks on the play: 30.0 %, 16.8 %, 0.17 %, 1.8 %; on the draw: 37.3 %,
+22.2 %, 0.33 %, 2.3 %. The line search also runs both on the play and on the draw (horizon 6 by default).
+
+Still approximate: the explosive play-out (Monte Carlo, greedy policy); Field of the Dead's names condition (Monte
+Carlo); the death of the `pumpToDamage` creature is assumed. Line odds of decks *without* land engines ignore the
+extra cards seen by draws (they count only the natural draws); with land engines, see below.
+
+### Land engines in every line
+
+The explosive starts used to be a side report: the lines kept one land a turn, so Final land decks' Stage → Depths
+line showed 0 % by T3 even though Forest, Manabond with Depths and Stage in hand makes Marit Lage on turn 2.
+`land_play.LandEngine` now applies the deck's land engines to **every** line, read from the graph's primitives:
+
+| Primitive (graph) | Cards | In the play-out |
+|---|---|---|
+| `produces → landDrops`, `perTurn` | Exploration | one more land drop each turn from the next turn (and this turn) |
+| `produces → landDrops` | Summer Bloom | extra drops this turn |
+| triggered `moves hand → lands` | Manabond | end step: every land in hand onto the battlefield, the rest discarded |
+| `produces → hand`, `revealUntil` (others to hand) | Treasure Hunt | reveal until a nonland, all to hand; a reveal whose other cards go to exile (Spoils of the Vault) is a tutor, not a dig |
+| `produces → hand`, `revealTake` | Mulch, Winding Way | take the matching ones, the rest milled |
+| `moves graveyard → library`, `position: top` | Mystic Sanctuary | puts the best engine spell back on top (a dig first), drawn next turn; only when it enters untapped if its trigger says so (`entersUntapped` on the ability node), untapped when its replacement's condition holds (`untappedWith`: three other Islands) |
+| non-entering `copies` + counter gate | Thespian's Stage + Dark Depths | the copy combo as soon as {2} and the Stage are free |
+
+**Trace.** `LandPlay.play(order)` plays one library order out turn by turn (fixed greedy policy, see the module) and
+returns, per turn, the cards usable (seen, drawn or dug, minus discarded or milled), `caps` (lands that can be in play:
+on the battlefield at the start of the turn plus the turn's land drops), lands and names on the battlefield, and the
+copy combo's and names payoff's turns. A land that lets an uncast extra-drop or dump spell be cast is played first
+(Forest before Stage when Manabond waits).
+
+**Lines.** `LineModel.possible(turn, prev, new, lands=(cap T-1, cap T))` is the exact predicate with the land count
+given; the engine play evaluates it on the trace's cards and caps (the engine's own spells are paid on earlier turns,
+nothing dug this turn counts until next turn; the copy combo and the names payoff also take the trace's own turns).
+A line's first turn in an order is the **better of one land a turn and the engine play** (the pilot chooses: Manabond's
+discard or Mulch's mill never makes a line slower). One trace per order, shared by every line (common random
+numbers): the line search (2000 shuffles, seed `SEED`), the matchup's `UnionOdds` (1500), the lethal clock, the
+card values (a blanked card that is neither a land nor an engine spell reuses the order's trace), the opponent's
+replays (a destroyed land is one land fewer in play for the engine play) and my answers' timing. A line's curve is
+its exact one-land-a-turn curve **plus the engine's gain** measured on the shared shuffles (P(better of the two by T)
+− P(one land a turn by T), same samples: a control variate, so only the gain carries sampling noise); it is
+labelled `monteCarlo`, keeps the exact curve as `exactCurve` and says so in a note. A names condition (Field of the
+Dead) is the trace's own turn. With engines, a condition's support chains all reach that same turn, so one line per
+condition is kept (the others named in its notes). Decks without these primitives (a plain draw, a creature's
+trigger or a tutor's reveal do not count) are unchanged and exact.
+
+**Interaction.** `availability` of my answers uses the engine (dug Wastelands and Mazes count, their mana from the
+engine's lands); an attack tax counts the copies drawn or dug by each of their turns (`copies_in_play`); a utility
+land's row says how often the extra drops leave room for it by my turn 2 without costing the plan its land drop
+(`spare_drop`).
+
+**Explosive starts** now read the same traces and add P(≥ 4 lands by T2) and the rebuy rate.
+
+Still approximate: a greedy policy (no sequencing search, Winding Way always names lands and creatures together),
+the dump discards the rest of the hand whenever two lands or more wait, the engine's own mana is not shared with the
+line on the turn it is cast, Sanctuary's Islands are counted from type lines (a fetch land is not an Island), hand
+evaluation per line (`known` hand) stays exact, Mole Man's and Field's token rates do not grow with extra lands, and
+Life from the Loam / Crop Rotation are not simulated.
+
+### Engine parser gaps found
+
+- The Tabernacle at Pendrell Vale: the upkeep tax is granted to *creatures* instead of lands.
+- 16 cards fail to compile (all modal double-faced or split cards: Brazen Borrower, Tamiyo, Expansion // Explosion,
+  Give // Take, Sea Gate Restoration…), and 95 compile to no rules.
+- Slumbering Trudge with X = 0 is a castable 6/6 on turn 1: stun counters do not appear in the IR as a gate.
+
+## Matchup interaction values
+
+`effect_graph/interaction.py`, used by `matchup_report.card_values` (the Cards tab). An answer's value is
+the opponent's win chance it removes — the drop of their P(dead by T6 / T10) — and that depends on how
+their plan is built. Every family replays the opponent's lines on the sampled library orders of their
+`UnionOdds` (common random numbers) with a changed predicate, then weights the drop by my odds of having
+the answer in time. All of it is read from the Rule IR, never from card names.
+
+| Family | Read from the IR | Model |
+|---|---|---|
+| Land denial (Wasteland, Ghost Quarter, Boseiju) | targeted `destroyPermanent`/`exile*` whose filter names `Land`; a `chooseCards` in the target controller's library + `moveCards` to their battlefield is a replacement | from T2 (or when a paid one is ready), I destroy the legal land among the ones they have seen that hurts most (`∀` targets): the land is removed *and* a land drop is lost, i.e. `LineModel.possible(T − 1, counts − land)`; a replacement gives them a land of the filter back while their library holds one (deck thinning). Two copies: a second land at T3. Weighted by P(I can use it by then). |
+| Attack tax (Maze of Ith) | a non-sacrificing activated/triggered ability on a permanent whose target filter has `isAttacking` and that prevents the target's combat damage (`recipientAlsoSource`) or removes it from combat | with N in play their creature lines need N + 1 attackers before the clock starts (legendary threats count once, repeated token makers one per turn online, other creatures per copy seen). Non-combat families (`fling`, `pumpToDamage`, …) and hexproof/shroud/protection threats are untaxed; indestructible or huge ones are taxed (it does not kill). Mixed over P(N = n in play by their turn T). |
+| Counter | `counterSpell`/`counterStackObject`; `counterTax` (Daze) is a soft counter | a line is stopped only on a group every alternative of which is cast as a spell the counter can target (roles `inHand`, `pitch`, `land`, `supportLand`, `copy` are not cast); they then need a second copy of that piece. Lands, abilities, put-onto-the-battlefield routes keep their odds ("can't stop … don't use the stack"). A soft counter delays a line one turn at most. Per sample, weighted by P(I can cast it at their first line's turn). |
+
+**Timing.** `use_of` reads how the answer is used (spell: its cost or a free alternative cost; land
+ability: a land drop + activation; channel: from hand, so that copy is no mana) and `availability` gives
+P(I can use it during their turn T) from the exact line odds of a one-piece "line". A removal cut now
+counts a sample only when the answer is usable by the turn their first line comes
+(`matchup_report.timed_removed`); when that keeps less than half of the untimed value the reason says so
+("mostly a land: bounces at 4 mana (rarely ready by T6) comes after their T3 lines"), and a land with an
+answer is never shown as a bad card for it: it is a mana source first.
+
+**Exchanges.** For each cut, cards and mana I spend (`Use`: Force of Will = 2 cards, 0 mana; a permanent
+that repeats it = 0 cards) against what the opponent loses (`invested`): the removed goal takes with it the
+spells the line spent on it (Show and Tell + Griselbrand = 2 cards, 3 mana), another piece only itself, a
+bounce gives the card back, a counter takes the spell only. Value already banked on entering or casting
+(`banked`: draws, cards put into hand — a choice among cards looked at counts half — cards taken from my
+hand; minus cards its leaving gives back) is no longer theirs to lose. The card's exchange is averaged over
+its cuts by line odds, and scales its removal and counter value by `1 + 0.1 × (cards + mana / 2)`, clamped
+to [0.5, 1.5] (`EXCHANGE_WEIGHT`): win chance removed stays the main metric.
+
+**Early turns.** The Cards tab reads a card's own value where an opening hand can foresee the game: T2, T3
+and T4 (`lethal.EARLY_TURNS`). `dropEarly` is the drop of P(the plan is online by T) — some line assembled,
+land-engine play-outs included (`UnionOdds.online`) — with the card's copies blanked, on the same shuffles
+(`UnionOdds.blank`); the interchangeable-cards table uses the same three turns. The long-term effect stays a
+tag: `turnShift`, how much later the mean lethal turn comes without its copies. Answers add `cutEarly`, the
+points of the opponent's plan by T2–T4 they stop in time: removal counts the samples whose plan is online by T
+only through the cut lines, when the answer is usable by the turn the first one comes (`timed_early`); land
+denial and counters replay the online turns with the answer (`Replay.union_online`); an attack tax has none (it
+slows their damage, not their plan). Labels: **good** from 3 points of the early plan carried, or 3 points of
+`cutValue` or `cutEarly`; **bad** when under 1.5 points of all of them, out of the lines or under half a point
+of the plan, and moving the lethal turn by less than a quarter turn (`LATE`; a card that only matters late is
+neutral and says so). Rows sort by the best early drop plus the larger of `cutValue` and the best `cutEarly`.
+
+Rows carry `interactions` (`removal`, `denial`, `tax`, `counter`: value, `dropEarly`, sentence) and `exchange`
+(`cards`, `mana`, `against`); `cutValue` is their sum. Approximate: one counter per card, my own land lost
+to Wasteland is not charged, a pitch card is assumed available, condition lines (Field of the Dead) lose the
+destroyed land but not the land drop, and the verdict's interaction share is still untimed.
+
+## Lethal turn, clocks and locks
+
+A line coming online is not a win: it installs a threat. The verdict, the plans, the card values and the
+hands now use the turn the opponent is dead (`lethal.py`), on a 10-turn horizon (`LETHAL_HORIZON`); the line
+search keeps its 6-turn deploy horizon.
+
+**Threats.** Each line's goal is read from the IR (`threat_of`): its bodies (power, toughness, keywords from
+`keywordAbility` and `keywordAbilityGroup`, tokens), a token it keeps making (Field of the Dead, Mole Man), damage
+on arrival (`fling`, death triggers: `burn`), cards drawn (`powerToCards`: an `advantage`, no damage), or a lock
+piece. The first hit comes the turn after it is online unless it has haste (its own or an enabler's), plus the
+stun delay. `offset` = turns from online to 20 damage; a `kill` is lethal on its first hit (Marit Lage: made on
+turn T, lethal T+1), a `clock` needs several (Phyrexian Dreadnought: 2 hits; Wastescape Battlemage: 10).
+
+**Exact and simulated.** One line alone, unopposed: its exact online curve shifted by its offset
+(`alone_curve`). The deck: Monte Carlo over shared library orders (`Clock.lethal`), one new threat a turn (the
+one that adds most damage by the horizon; a kill first), copies counted only as seen, legendary and token makers
+once, then combat. The goldfish curve (unopposed) is the upper bound.
+
+**Opposed.** `defense_for` gives the opponent, per sample, their own creatures as blockers on the turns their
+lines put them in play (all held back to block: pessimistic for the attacker), their removal and counters from
+the cut layer on the turn each is ready (weighted by its odds), and their attack taxes (Maze of Ith: the biggest
+attacker it can target). Blocks: fliers only by flying/reach, menace needs two, trample carries the excess,
+chump blockers die. That is the `speed` and `consistency` of the verdict.
+
+**Advantages.** A clock is reported with card and mana advantage: "clock installed T2: Thought-Knot Seer, 4
+dmg/turn → lethal T7 unopposed (5 hits)".
+
+**Locks.** `locks.py` reads static abilities: activation prohibitions by type (Collector Ouphe, Stony Silence,
+Null Rod), type changes (Mycosynth Lattice), land subtype setting (Blood Moon), minimum and extra costs
+(Trinisphere, Thorn of Amethyst). A lock line is a piece class alone, or a type change with the prohibition it
+extends. `plan_lock` applies the lock to my deck (`locked_view`: dead lands, Moon lands make only {R}, mana from
+permanents stops, from hand does not), searches my lines again under it (same A*, exact odds) and my answer lines
+(a card of mine that removes a piece and can still be paid for under the lock, exact). In each sample, from the
+turn the lock is in play my new threats come only from those out lines, my creatures already in play keep
+attacking, and an answer ends the lock. If I am not dead-ahead by the horizon, the lock wins on its assembly
+turn. Out lines are structured (`outLines`: groups, costs, curve) so an agent can recompute them from a game
+state. A free-casting engine (Aluren: static `castingPermission` without paying mana) wins on assembly unless I
+see an answer in time.
+
+**Cost.** Validation pairs on 1500 samples: a matchup report went from 35–72 s to 100–156 s (lethal rows over 10
+turns, opposed simulation, lock searches of ~10 s each at most).
+
+**Approximate.** Blockers always block (no racing decisions); removal hits the biggest legal target; one new
+threat a turn; pump spells and equipment are not added to the clock (except a line's own rider); life gain,
+poison and mill are not modelled; locks are read only from compiled statics (Karn, the Great Creator's static
+does not compile yet).

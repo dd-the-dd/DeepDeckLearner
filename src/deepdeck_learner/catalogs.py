@@ -3,14 +3,13 @@ from __future__ import annotations
 import json
 import os
 import re
-import threading
-from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from . import card_images, deck_legality
 from .card_kinds import playable_card_count
 from .deck_visuals import deck_cover
 from .jobs import is_loopback_url
@@ -80,46 +79,62 @@ def platform_decks(search: str, game_format: str, page: int = 1) -> dict[str, An
     return data
 
 
-def cached_decks(root: Path, search: str, game_format: str, page: int = 1) -> dict[str, Any]:
-    """List downloaded deck snapshots when the hosted catalog is unavailable."""
-    if game_format not in {"legacy", "commander"}:
-        raise CatalogError("Format must be legacy or commander.")
+def _snapshot_items(
+    root: Path, formats: tuple[str, ...], search: str = ""
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Read each downloaded snapshot once: (summary without legality, deck), sorted."""
     normalized = search.strip().casefold()
-    items: list[dict[str, Any]] = []
+    items: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for path in (root / ".deepdeck" / "decks").glob("*.json"):
         try:
             deck = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(deck, dict) or str(deck.get("format", "")).casefold() != game_format:
+        if not isinstance(deck, dict):
+            continue
+        game_format = str(deck.get("format", "")).casefold()
+        if game_format not in formats:
             continue
         name = str(deck.get("name", "Local deck"))
         if normalized and normalized not in name.casefold():
             continue
         cards = deck.get("cards", [])
-        items.append(
-            {
-                "id": str(deck.get("id") or path.stem),
-                "deckId": deck.get("deckId"),
-                "name": name,
-                "tags": deck.get("tags", []),
-                "collections": deck.get("collections", []),
-                "creator": deck.get("creator"),
-                "version": int(deck.get("version", 1) or 1),
-                "format": game_format,
-                "colors": deck.get("colors", []),
-                "playableCardCount": _playable_card_count(cards) if isinstance(cards, list) else 0,
-                "cached": True,
-                "coverCard": deck_cover(deck),
-            }
-        )
-    items.sort(key=lambda item: (str(item["name"]).casefold(), -int(item["version"])))
+        summary = {
+            "id": str(deck.get("id") or path.stem),
+            "deckId": deck.get("deckId"),
+            "name": name,
+            "tags": deck.get("tags", []),
+            "collections": deck.get("collections", []),
+            "creator": deck.get("creator"),
+            "version": int(deck.get("version", 1) or 1),
+            "format": game_format,
+            "colors": deck.get("colors", []),
+            "playableCardCount": _playable_card_count(cards) if isinstance(cards, list) else 0,
+            "cached": True,
+            "coverCard": deck_cover(deck),
+        }
+        items.append((summary, deck))
+    items.sort(key=lambda item: (str(item[0]["name"]).casefold(), -int(item[0]["version"])))
+    return items
+
+
+def _with_legality(root: Path, summary: dict[str, Any], deck: dict[str, Any]) -> dict[str, Any]:
+    # A listing never waits on Scryfall: unknown cards come back as ``unchecked``
+    # and are fetched in the background for the next listing.
+    return {**summary, "legality": deck_legality.check(root, deck, fetch=False)}
+
+
+def cached_decks(root: Path, search: str, game_format: str, page: int = 1) -> dict[str, Any]:
+    """List downloaded deck snapshots when the hosted catalog is unavailable."""
+    if game_format not in {"legacy", "commander"}:
+        raise CatalogError("Format must be legacy or commander.")
+    items = _snapshot_items(root, (game_format,), search)
     page_size = 12
     current_page = max(1, int(page))
     start = (current_page - 1) * page_size
     total_pages = max(1, (len(items) + page_size - 1) // page_size)
     return {
-        "items": items[start : start + page_size],
+        "items": [_with_legality(root, *item) for item in items[start : start + page_size]],
         "pagination": {
             "page": current_page,
             "totalPages": total_pages,
@@ -133,19 +148,27 @@ def downloaded_decks(root: Path, game_format: str = "") -> list[dict[str, Any]]:
     if game_format and game_format not in {"legacy", "commander"}:
         raise CatalogError("Format must be legacy or commander.")
     formats = (game_format,) if game_format else ("legacy", "commander")
-    result: list[dict[str, Any]] = []
-    for current_format in formats:
-        page = 1
-        while True:
-            batch = cached_decks(root, "", current_format, page)
-            result.extend(batch["items"])
-            if not batch["pagination"]["hasNextPage"]:
-                break
-            page += 1
-    return sorted(
-        result,
-        key=lambda item: (str(item.get("name", "")).casefold(), -int(item.get("version", 1))),
-    )
+    return [
+        {**_with_legality(root, *item), "playbook": _playbook_marker(root, item[0])}
+        for item in _snapshot_items(root, formats)
+    ]
+
+
+def _playbook_marker(root: Path, summary: dict[str, Any]) -> dict[str, Any]:
+    """The deck list's Playbook indicator: every Legacy or Commander deck, local, forked or imported from the
+    League, is offered the shared playbook; `compiled` only says whether its generic playbook
+    file exists (the full status, with rules changes, is read on the deck panel)."""
+    if str(summary["format"]).lower() not in {"legacy", "commander"}:
+        return {"offered": False}
+    from deepdeck_examples.playbook.sources import playbook_path
+
+    from .deck_playbooks import deck_playbook_directory
+
+    try:
+        folder = deck_playbook_directory(root, str(summary["id"]))
+    except ValueError:
+        return {"offered": False}
+    return {"offered": True, "compiled": playbook_path(folder, str(summary["id"]), None).is_file()}
 
 
 @lru_cache(maxsize=256)
@@ -299,57 +322,12 @@ def local_deck_presentation(root: Path, version_id: str) -> dict[str, Any]:
     }
 
 
-# Shared by reopened tables, strictly bounded in RAM; no new disk cache or
-# service. Browser/WebGL caches remain the first level during a match.
-_image_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
-_image_cache_bytes = 0
-_image_cache_budget = 32 * 1024 * 1024
-_image_cache_max_entries = 128
-_image_cache_lock = threading.Lock()
-
-
-def scryfall_image(image_path: str) -> tuple[bytes, str]:
-    """Proxy allow-listed Scryfall card art so Pixi can safely create WebGL textures."""
-    if (
-        not image_path
-        or ".." in image_path
-        or not re.fullmatch(r"[A-Za-z0-9/_-]+\.[A-Za-z0-9]+", image_path)
-    ):
-        raise CatalogError("Invalid Scryfall image path.")
-    with _image_cache_lock:
-        cached = _image_cache.get(image_path)
-        if cached is not None:
-            _image_cache.move_to_end(image_path)
-            return cached
+def scryfall_image(image_path: str, root: Path | None = None) -> tuple[bytes, str]:
+    """Card art for Pixi WebGL textures: memory, then ``<root>`` disk cache, then Scryfall."""
     try:
-        response = httpx.get(
-            f"https://cards.scryfall.io/{image_path}",
-            headers={"Accept": "image/*", "User-Agent": "DeepDeckLearner/0.2"},
-            follow_redirects=True,
-            timeout=20.0,
-        )
-        response.raise_for_status()
-    except httpx.HTTPError as error:
-        raise CatalogError(f"The Scryfall image request failed: {error}") from error
-    content_type = response.headers.get("content-type", "application/octet-stream")
-    if not content_type.casefold().startswith("image/") or len(response.content) > 20 * 1024 * 1024:
-        raise CatalogError("Scryfall returned an unsupported image response.")
-    result = (response.content, content_type)
-    global _image_cache_bytes
-    with _image_cache_lock:
-        previous = _image_cache.pop(image_path, None)
-        if previous is not None:
-            _image_cache_bytes -= len(previous[0])
-        while _image_cache and (
-            _image_cache_bytes + len(response.content) > _image_cache_budget
-            or len(_image_cache) >= _image_cache_max_entries
-        ):
-            _, oldest = _image_cache.popitem(last=False)
-            _image_cache_bytes -= len(oldest[0])
-        if len(response.content) <= _image_cache_budget:
-            _image_cache[image_path] = result
-            _image_cache_bytes += len(response.content)
-    return result
+        return card_images.image_cache(root).get(image_path)
+    except card_images.CardImageError as error:
+        raise CatalogError(str(error)) from error
 
 
 @lru_cache(maxsize=512)

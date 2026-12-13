@@ -6,6 +6,12 @@ const styles = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
 const playerStyles = readFileSync(resolve(process.cwd(), "src/player-app.css"), "utf8");
 
 describe("Pixi game notes layout", () => {
+  test("replay caption values keep their case and a readable size", () => {
+    const value = styles.match(/\.pixi-replay-caption b\s*\{([^}]*)\}/u)?.[1] ?? "";
+    expect(value).toMatch(/text-transform:\s*none/u);
+    const size = Number(value.match(/font-size:\s*(\d+)px/u)?.[1] ?? 0);
+    expect(size).toBeGreaterThanOrEqual(12);
+  });
   test('replay header keeps a row axis when legacy mobile headers become columns', () => {
     const rule = playerStyles.match(/\.replay-theater-header\s*\{([^}]*)\}/u)?.[1] ?? '';
     expect(rule).toMatch(/flex-direction:\s*row\s*;/u);
@@ -34,4 +40,16 @@ describe("Pixi game notes layout", () => {
     expect(styles).not.toMatch(/(?:^|\n)aside\s*\{/u);
     expect(styles.match(/\.app-shell\s*>\s*aside\s*\{/gu)).toHaveLength(2);
   });
+
+  test.each([".pixi-card-name-choice", ".pixi-target-prompt", ".pixi-action-palette"])(
+    "anchors %s above the measured Pixi toolbar, which hosts the sound controls",
+    (selector) => {
+      const escaped = selector.replace(/[.]/gu, "\\.");
+      const rules = [...styles.matchAll(new RegExp(`(?:^|[\\n{}])\\s*${escaped}\\s*\\{([^}]*)\\}`, "gu"))]
+        .map((match) => match[1].match(/(?:^|;|\s)bottom:\s*([^;]+);/u)?.[1])
+        .filter(Boolean);
+      expect(rules.length).toBeGreaterThan(0);
+      for (const bottom of rules) expect(bottom).toContain("var(--pixi-toolbar-height");
+    },
+  );
 });

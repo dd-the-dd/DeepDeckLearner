@@ -1,0 +1,44 @@
+/* The adaptive DeckPicker: compact typeahead, list rows and gallery tiles. Container
+   queries fit each variant to the room its caller gives it. */
+.deck-chooser { container-type: inline-size; display: grid; gap: 6px; min-width: 0; position: relative; }
+.deck-chooser-label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
+.deck-chooser-field { display: flex; align-items: center; gap: 6px; border: 1px solid var(--dd-line); border-radius: 7px; background: var(--dd-card); padding: 0 6px; }
+.deck-chooser-field input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 8px 2px; color: inherit; font: inherit; outline: none; }
+.deck-chooser-field:focus-within { outline: 2px solid var(--dd-accent, #2c6e8f); outline-offset: 1px; }
+.deck-chooser-browse { border: 0; border-left: 1px solid var(--dd-line); background: transparent; padding: 6px 8px; cursor: pointer; font-size: 12px; }
+.deck-chooser-options { position: absolute; z-index: 20; top: 100%; left: 0; right: 0; margin: 4px 0 0; padding: 4px; list-style: none; max-height: 320px; overflow: auto; border: 1px solid var(--dd-line); border-radius: 8px; background: var(--dd-paper); box-shadow: var(--dd-shadow); }
+.deck-chooser-options [role="option"] { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; padding: 6px 8px; border-radius: 5px; cursor: pointer; }
+.deck-chooser-options [role="option"] small { grid-column: 1 / -1; color: var(--dd-muted); font-size: 11px; }
+.deck-chooser-options [role="option"].active, .deck-chooser-options [role="option"]:hover { background: var(--dd-card); }
+.deck-chooser-options [role="option"][aria-selected="true"] { font-weight: 700; }
+.deck-chooser-options [role="option"].disabled { opacity: .5; cursor: not-allowed; }
+.deck-chooser-heading { display: flex; justify-content: space-between; margin: 6px 0 2px; padding: 2px 8px; color: var(--dd-muted); font: 600 11px/1.4 system-ui, sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+.deck-chooser-empty { padding: 8px; color: var(--dd-muted); font-size: 13px; }
+@container (max-width: 220px) { .deck-chooser.compact .mana-symbols { display: none; } }
+
+.deck-chooser-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.deck-chooser-toolbar input { flex: 1 1 200px; padding: 8px 10px; border: 1px solid var(--dd-line); border-radius: 7px; background: var(--dd-card); color: inherit; }
+.deck-chooser-sections { display: grid; gap: 12px; }
+.deck-chooser-items { display: grid; gap: 8px; }
+.deck-chooser-item { display: grid; align-items: center; gap: 10px; border: 1px solid var(--dd-line); border-radius: 8px; background: var(--dd-card); padding: 8px; }
+.deck-chooser-item.selected { border-color: var(--dd-accent, #2c6e8f); }
+.deck-chooser-text { display: grid; gap: 3px; min-width: 0; }
+.deck-chooser-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deck-chooser-text small { color: var(--dd-muted); font-size: 12px; }
+.deck-chooser-note { font-style: italic; }
+
+.deck-chooser.list .deck-chooser-item { grid-template-columns: 48px 1fr auto; }
+.deck-chooser.list .deck-chooser-cover { width: 48px; height: 36px; }
+@container (max-width: 360px) {
+  .deck-chooser.list .deck-chooser-item { grid-template-columns: 1fr auto; }
+  .deck-chooser.list .deck-chooser-cover { display: none; }
+}
+
+.deck-chooser.gallery .deck-chooser-items { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+.deck-chooser.gallery .deck-chooser-item { grid-template-rows: auto 1fr auto; align-items: stretch; }
+.deck-chooser.gallery .deck-chooser-cover { width: 100%; aspect-ratio: 4 / 3; height: auto; }
+@container (max-width: 420px) {
+  .deck-chooser.gallery .deck-chooser-items { grid-template-columns: 1fr; }
+  .deck-chooser.gallery .deck-chooser-item { grid-template-columns: 72px 1fr; grid-template-rows: auto auto; }
+  .deck-chooser.gallery .deck-chooser-cover { grid-row: span 2; aspect-ratio: 1; }
+}

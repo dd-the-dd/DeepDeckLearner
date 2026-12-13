@@ -1,8 +1,8 @@
+import { lazyWithReload } from "./stale-build";
 import {
   Component,
   FormEvent,
   Suspense,
-  lazy,
   useEffect,
   useMemo,
   useRef,
@@ -45,6 +45,7 @@ import {
   startJob,
   stopGame,
   stopJob,
+  jobResultRecorded,
   type CapabilityStatus,
   type AccountStatus,
   type ActiveGame,
@@ -67,8 +68,8 @@ import { workflowBlockers, type Workflow } from "./readiness";
 import AsyncActionButton from "./AsyncActionButton";
 import AgentStudio from "./AgentStudio";
 
-const LocalPixiTable = lazy(() => import("./LocalPixiTable"));
-const LocalPixiReplay = lazy(() => import("./LocalPixiReplay"));
+const LocalPixiTable = lazyWithReload(() => import("./LocalPixiTable"));
+const LocalPixiReplay = lazyWithReload(() => import("./LocalPixiReplay"));
 
 class PixiErrorBoundary extends Component<
   { children: ReactNode; onClose: () => void },
@@ -3031,9 +3032,11 @@ export default function App() {
               engineUrl={activePlaytest.details.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"}
               sessionId={activePlaytest.details.sessionId}
               matchup={`${activePlaytest.details.playerDeck?.name ?? "Your deck"} vs ${activePlaytest.details.opponentDeck?.name ?? "AI deck"}`}
-              onClose={() => {
+              onClose={(finished) => {
                 setOpenedPlaytestJobId("");
-                void stopJob(activePlaytest.id).then(refresh);
+                // A finished match must keep its result: closing only leaves the view.
+                if (finished || jobResultRecorded(activePlaytest)) void refresh();
+                else void stopJob(activePlaytest.id).then(refresh);
               }}
             />
           </Suspense>

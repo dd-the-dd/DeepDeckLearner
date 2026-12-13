@@ -6,6 +6,7 @@ import contextlib
 import json
 import random
 import time
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ from deepdeck_agent import (
 )
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
+from deepdeck_learner import card_images, deck_legality
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.local_seats import local_player_ids
@@ -209,8 +211,9 @@ def _runner(
     namespace: str = "",
     speed: PlaySpeed = PlaySpeed.SECOND_1,
     decision_interval_ms: int = 0,
+    shared_playbooks: Sequence[Path] | None = None,
 ) -> AgentRunner:
-    agent, policy = load_programmatic_agent(policy_path)
+    agent, policy = load_programmatic_agent(policy_path, shared_playbooks=shared_playbooks)
     if recorder is not None:
         agent = RecordingAgent(agent, recorder, decision_interval_ms=decision_interval_ms)
     config = programmatic_config(policy)
@@ -222,6 +225,72 @@ def _runner(
         target=ServerTarget.local(engine_url),
         speed=speed,
     )
+
+
+def runner_key(seat: dict[str, Any]) -> str:
+    """One runner per agent, and another for its Playbook variant (a mirror can seat both)."""
+    return f"{seat['agentId']}#playbook" if seat.get("playbook") else str(seat["agentId"])
+
+
+def _playbook_seats(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    seats: list[dict[str, Any]] = []
+    for seat in spec["seats"]:
+        if seat.get("kind") == "human":
+            continue
+        seats.extend(option for option in [seat, *(seat.get("agentPool") or [])]
+                     if isinstance(option, dict) and option.get("playbook"))
+    return seats
+
+
+def prepare_playbooks(
+    root: Path, spec: dict[str, Any], ensure: Callable[..., dict[str, Any]] | None = None
+) -> None:
+    """Compile (or reuse) the shared generic playbook of every deck a Playbook seat may play,
+    before the first game. A deck whose playbook fails is played by the plain pilot, noted in
+    the seat's `playbookVariant` (and so in replays)."""
+    seats = _playbook_seats(spec)
+    if not seats:
+        return
+    if ensure is None:
+        from deepdeck_learner.deck_playbooks import ensure_deck_playbook
+
+        ensure = ensure_deck_playbook
+    decks = {str(deck["id"]): deck for seat in seats for deck in seat.get("decks") or []}
+    results: dict[str, dict[str, Any]] = {}
+    for index, (deck_id, deck) in enumerate(decks.items(), start=1):
+        name = str(deck.get("name") or deck_id)
+        _playbook_progress(state="preparing", deck=name, index=index, total=len(decks))
+        started = time.perf_counter()
+        try:
+            status = ensure(root, deck_id, name, deck["cards"],
+                            log=lambda line: print(line, flush=True))
+            results[deck_id] = {"ok": True, "folder": status["folder"], "compiled": status["compiled"],
+                                "seconds": round(time.perf_counter() - started, 1)}
+        except Exception as error:  # A playbook never stops the match: play the plain pilot.
+            print(f"The playbook of {name} could not be prepared: {error}", flush=True)
+            results[deck_id] = {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
+    failed = [str(decks[d].get("name") or d) for d, r in results.items() if not r["ok"]]
+    note = f"Playing without a playbook for {', '.join(failed)}: it could not be prepared." if failed else None
+    for seat in seats:
+        mine = {str(deck["id"]): results[str(deck["id"])] for deck in seat.get("decks") or []}
+        seat["playbookFolders"] = [r["folder"] for r in mine.values() if r["ok"]]
+        seat["playbookVariant"] = {"decks": {d: {k: v for k, v in r.items() if k != "folder"}
+                                             for d, r in mine.items()}, "note": note}
+    _playbook_progress(state="fallback" if failed else "ready", total=len(decks), note=note,
+                       compiled=sum(bool(r.get("compiled")) for r in results.values()))
+
+
+def _playbook_progress(**fields: Any) -> None:
+    print("DEEPDECK_PLAYBOOK_PROGRESS " + json.dumps(fields), flush=True)
+
+
+def playbook_selection(seat: dict[str, Any], deck_id: str) -> dict[str, Any] | None:
+    """What a replay records of a seat's Playbook variant for the deck it played."""
+    if not seat.get("playbook"):
+        return None
+    deck = ((seat.get("playbookVariant") or {}).get("decks") or {}).get(deck_id) or {}
+    return {"requested": True, "used": bool(deck.get("ok")),
+            **({"note": deck["error"]} if deck.get("error") else {})}
 
 
 def _compact_card(card: Any) -> dict[str, Any] | None:
@@ -338,6 +407,18 @@ def compact_view(view: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+LOOP_SHORTCUT_SUMMARY_KEYS = (
+    "loopingPlayerId",
+    "requestedIterations",
+    "performedIterations",
+    "stopReason",
+    "breakpoint",
+    "bodyLength",
+    "firstEventSequence",
+    "lastEventSequence",
+)
+
+
 def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[str, Any]]:
     """Keep visual/audio event identities, never arbitrary private event payloads.
 
@@ -360,8 +441,31 @@ def _spectator_event_summaries(state: dict[str, Any], after: int) -> list[dict[s
         detail = event.get("detail")
         if isinstance(detail, dict) and isinstance(detail.get("stackId"), str):
             summary["detail"] = {"stackId": detail["stackId"]}
+        if isinstance(detail, dict) and event.get("kind") == "loopShortcutCompleted":
+            # Public loop summary: replays collapse the replayed event range.
+            summary["detail"] = {
+                key: deepcopy(detail[key])
+                for key in LOOP_SHORTCUT_SUMMARY_KEYS
+                if key in detail
+            }
         result.append(summary)
     return result
+
+
+# AI-only tables only need the session view to notice the end of the game and
+# to page the Engine's spectator buffer (512 frames, up to 4 x 128 per pass), so
+# a slower poll loses no frames. Tables with a human keep a responsive cadence.
+AI_TABLE_OBSERVATION_SECONDS = 0.25
+HUMAN_TABLE_OBSERVATION_SECONDS = 0.05
+HUMAN_DECISION_OBSERVATION_SECONDS = 0.25
+
+
+def _observation_interval(view: dict[str, Any], human_ids: Sequence[str]) -> float:
+    if not human_ids:
+        return AI_TABLE_OBSERVATION_SECONDS
+    if (view.get("decision") or {}).get("playerId") in human_ids:
+        return HUMAN_DECISION_OBSERVATION_SECONDS
+    return HUMAN_TABLE_OBSERVATION_SECONDS
 
 
 def _terminal(view: dict[str, Any]) -> bool:
@@ -386,6 +490,42 @@ def _terminal(view: dict[str, Any]) -> bool:
     )
 
 
+class RoundLog:
+    """Rebuild each game of a match from the Engine's running score.
+
+    The Engine reports only the current game number and wins per player, so
+    a round's winner is the player whose win count went up. A game number
+    that advances without a new win was a draw.
+    """
+
+    def __init__(self) -> None:
+        self.rounds: list[dict[str, Any]] = []
+        self._wins: dict[str, int] = {}
+
+    def observe(self, view: dict[str, Any]) -> None:
+        match_state = view.get("matchState")
+        if not isinstance(match_state, dict):
+            return
+        wins = match_state.get("winsByPlayerId")
+        if isinstance(wins, dict):
+            for player_id, count in sorted(wins.items()):
+                for _ in range(int(count or 0) - self._wins.get(str(player_id), 0)):
+                    self._add(str(player_id))
+                self._wins[str(player_id)] = max(self._wins.get(str(player_id), 0), int(count or 0))
+        while len(self.rounds) < int(match_state.get("gameNumber") or 1) - 1:
+            self._add(None)
+
+    def finish(self, view: dict[str, Any]) -> list[dict[str, Any]]:
+        self.observe(view)
+        if not self.rounds:
+            # A single-game format has no match state: the game is the match.
+            self._add(_winner(view))
+        return [dict(item) for item in self.rounds]
+
+    def _add(self, winner: str | None) -> None:
+        self.rounds.append({"gameNumber": len(self.rounds) + 1, "winnerPlayerId": winner})
+
+
 def _winner(view: dict[str, Any]) -> str | None:
     match_state = view.get("matchState")
     if isinstance(match_state, dict) and match_state.get("winnerPlayerId"):
@@ -405,9 +545,26 @@ def _selected_decks(spec: dict[str, Any], randomizer: random.Random) -> list[dic
     return selected
 
 
+def _legal_decks(
+    root: Path, decks: list[dict[str, Any]], game_format: str
+) -> list[dict[str, Any]]:
+    result = []
+    for deck in decks:
+        cards, report = deck_legality.enforce(root, deck["cards"], game_format)
+        if report["status"] == "adjusted":
+            print(
+                f"Adjusted {deck.get('name', deck['id'])} for this match: "
+                f"{deck_legality.describe(report)}",
+                flush=True,
+            )
+            deck = {**deck, "cards": cards}
+        result.append(deck)
+    return result
+
+
 def _selected_match_spec(spec: dict[str, Any], randomizer: random.Random) -> dict[str, Any]:
     """Draw each random seat again, from its frozen eligible agent/deck pool."""
-    seats = []
+    seats: list[dict[str, Any]] = []
     for seat in spec["seats"]:
         pool = seat.get("agentPool")
         if pool is not None:
@@ -494,6 +651,11 @@ def _save_replay(
                     "kind": seat.get("kind", "agent"),
                     "agentId": seat.get("agentId"),
                     "deckId": deck["id"],
+                    **(
+                        {"playbook": selection}
+                        if (selection := playbook_selection(seat, str(deck["id"])))
+                        else {}
+                    ),
                     "playerId": local_player_ids(
                         item.get("kind", "agent") for item in spec["seats"]
                     )[index],
@@ -510,6 +672,7 @@ def _save_replay(
                     **(seat.get("selection") or {}),
                     "selectedAgent": seat["agentId"],
                     "selectedDeck": deck["id"],
+                    **({"variant": "playbook"} if seat.get("playbook") else {}),
                 }
                 for seat, deck in zip(spec["seats"], decks, strict=True)
             ],
@@ -526,10 +689,11 @@ def _save_replay(
             ],
             "agentVersions": list(
                 {
-                    str(seat["agentId"]): {
+                    runner_key(seat): {
                         "agentId": seat["agentId"],
                         "name": seat["name"],
                         "revision": seat.get("policyRevision"),
+                        **({"variant": "playbook"} if seat.get("playbook") else {}),
                     }
                     for seat in spec["seats"]
                     if seat.get("kind") != "human"
@@ -589,8 +753,14 @@ async def _one_game(
         recorder.reset()
     frames = recorder.frames if recorder is not None else []
     started_at = time.monotonic()
-    decks = _selected_decks(spec, randomizer)
+    # Also repairs tables frozen before decks were checked, so a paused
+    # competition can resume. The saved deck is left as it is.
+    decks = _legal_decks(root, _selected_decks(spec, randomizer), spec["format"])
+    # Warm card art (main + sideboard) off the event loop; never blocks or fails a table.
+    if any(seat.get("kind") == "human" for seat in spec["seats"]):
+        card_images.prefetch_in_background(root, decks)
     metrics = ProfileCollector(tracking_targets(root, spec["seats"], decks))
+    round_log = RoundLog()
     if recorder:
         recorder.metrics = metrics
     starting_player = _starting_player(spec, game_index, randomizer)
@@ -615,7 +785,7 @@ async def _one_game(
         if seat.get("kind") == "human":
             human_ids.append(player_id)
         else:
-            controllers[player_id] = runners[str(seat["agentId"])].controller_id
+            controllers[player_id] = runners[runner_key(seat)].controller_id
         analytics_decks[player_id] = str(deck["id"])
         analytics_pilots[player_id] = str(seat["agentId"])
     payload = {
@@ -771,6 +941,7 @@ async def _one_game(
         while True:
             await collect_spectator()
             metrics.observe(view)
+            round_log.observe(view)
             revision = int(view.get("revision", 0) or 0)
             if revision != last_revision and (
                 recorder is None or view.get("decision") or _terminal(view) or not frames
@@ -784,9 +955,7 @@ async def _one_game(
                 break
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError("The local table reached its configured match safety limit.")
-            await asyncio.sleep(
-                0.25 if (view.get("decision") or {}).get("playerId") in human_ids else 0.05
-            )
+            await asyncio.sleep(_observation_interval(view, human_ids))
             response = await client.get(f"/game/sessions/{session_id}")
             response.raise_for_status()
             view = response.json()
@@ -821,6 +990,7 @@ async def _one_game(
             )
             raise RuntimeError(f"Engine match failed; {recording}: {view['error']}")
         winner = _winner(view)
+        rounds = round_log.finish(view)
         profiles = metrics.finish(time.monotonic() - started_at, recorded_frames())
         result_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
         for index, (seat, deck) in enumerate(zip(spec["seats"], decks, strict=True), start=1):
@@ -836,6 +1006,7 @@ async def _one_game(
                         "gameIndex": game_index,
                         "format": spec["format"],
                         "agentId": seat["agentId"],
+                        **({"variant": "playbook"} if seat.get("playbook") else {}),
                         "playerId": player_id,
                         "advancedProfile": profiles.get(player_id),
                         "agentRevision": seat.get("policyRevision"),
@@ -853,6 +1024,7 @@ async def _one_game(
                         ),
                         "winnerPlayerId": winner,
                         "turnNumber": (view.get("state") or {}).get("turnNumber"),
+                        "rounds": rounds,
                     },
                 )
             )
@@ -866,6 +1038,7 @@ async def _one_game(
             "agents": [seat["agentId"] for seat in spec["seats"]],
             "seed": game_seed(spec, game_index),
             "winsByPlayerId": (view.get("matchState") or {}).get("winsByPlayerId"),
+            "rounds": rounds,
         }
     except (TimeoutError, httpx.HTTPError, asyncio.CancelledError) as error:
         interrupted = True
@@ -910,17 +1083,20 @@ async def run(arguments: argparse.Namespace) -> None:
     async def connect_selected(match_spec: dict[str, Any]) -> None:
         missing = []
         for seat in match_spec["seats"]:
-            if seat.get("kind") == "human" or str(seat["agentId"]) in runners:
+            if seat.get("kind") == "human" or runner_key(seat) in runners:
                 continue
+            folders = seat.get("playbookFolders") if seat.get("playbook") else None
             runner = _runner(
                 Path(str(seat["policyPath"])),
                 arguments.engine_url,
                 recorder,
-                namespace=batch_id,
+                namespace=f"{batch_id}.playbook" if seat.get("playbook") else batch_id,
                 speed=transport_speed,
                 decision_interval_ms=local_interval_ms,
+                # No folder ready: the variant falls back to the plain pilot.
+                shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
             )
-            runners[str(seat["agentId"])] = runner
+            runners[runner_key(seat)] = runner
             serve_tasks.append(asyncio.create_task(runner.serve()))
             missing.append(runner.wait_until_connected(timeout=30))
         await asyncio.gather(*missing)
@@ -935,7 +1111,7 @@ async def run(arguments: argparse.Namespace) -> None:
                 "startingAnalysisTimeoutMs": registration.starting_analysis_timeout_ms,
             }
             for agent_id in dict.fromkeys(
-                str(seat["agentId"]) for seat in match_spec["seats"] if seat.get("kind") != "human"
+                runner_key(seat) for seat in match_spec["seats"] if seat.get("kind") != "human"
             )
             if (runner := runners[agent_id]) is not None
             and (registration := getattr(getattr(runner, "client", None), "registration", None))
@@ -943,6 +1119,7 @@ async def run(arguments: argparse.Namespace) -> None:
         ]
 
     try:
+        await asyncio.to_thread(prepare_playbooks, root, spec)
         randomizer = random.Random(int(spec["seed"]))
         completed: list[dict[str, Any]] = []
         interrupted_game: dict[str, Any] | None = None
@@ -986,7 +1163,12 @@ async def run(arguments: argparse.Namespace) -> None:
             "completed": len(completed),
             "total": int(spec["games"]),
             "games": completed,
-            "status": "stopped" if stop_path.is_file() else "completed",
+            # A stop that arrives after the last game ended does not undo it.
+            "status": "completed"
+            if len(completed) == int(spec["games"])
+            else "stopped"
+            if stop_path.is_file()
+            else "completed",
             "interruptedGame": interrupted_game,
             "finishedAt": datetime.now(timezone.utc).isoformat(),
         }

@@ -1,10 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- @deepdeck/pixi exposes versioned Engine JSON. */
 import {
+  Children,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type ReactElement,
   type RefObject,
   type ReactNode,
 } from "react";
@@ -16,19 +19,35 @@ import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation } from "./api";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
+import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
+import { PIXI_LABELS } from './pixiLabels';
+import { gameLogEntries } from './gameLog';
+import SideboardScreen, { matchScoreLabel, sideboardDecision } from './SideboardScreen';
 import {
-  actionTargetKeys,
   cardOrderLegend,
   candidateTargetIds,
   castingPaymentPresentations,
   castingXNumberChoice,
+  decisionPanelActions,
+  paymentLifeWarning,
   selectPlanTarget,
   selectOnlyAttackDefender,
   tableChoiceCardIds,
   targetPlanFromAction,
   type TargetPlan,
 } from "./pixiInteraction";
+import { singleFlight } from "./actionSequence";
+import {
+  LOOP_BREAKPOINT_LABELS,
+  inLoopShortcutRange,
+  isLoopShortcutProposal,
+  loopBreakpointChoice,
+  loopNumberPrompt,
+  loopShortcutProposal,
+  loopShortcutRanges,
+  type LoopBreakpointKind,
+} from "./loopShortcut";
 
 type Projection = Record<string, any>;
 type PixiRuntime = {
@@ -39,9 +58,7 @@ type PixiRuntime = {
   ) => Record<string, unknown>;
   pixiCombatLinks: (combat: Record<string, unknown>) => any[];
   projectGameSessionView: (view: EngineView, options: Record<string, unknown>) => Projection;
-  // Quick-play loops shared with the site (PixiQuickPlay.mjs).
-  attackAllStep: (projection: Projection, run: QuickPlayRun | null) => QuickPlayStep;
-  canAttackAll: (projection: Projection) => boolean;
+  // Pass turn loop shared with the site (PixiQuickPlay.mjs).
   passTurnStep: (projection: Projection, run: QuickPlayRun | null) => QuickPlayStep;
   rememberStack: (run: QuickPlayRun, projection: Projection) => QuickPlayRun;
   startPassTurn: (projection: Projection) => QuickPlayRun | null;
@@ -232,15 +249,15 @@ export function pixiScene(
   return {
     combat: pixi.pixiCombatLinks(projection.combat ?? {}),
     controls: {
-      advanceLabel: interaction.targeting
-        ? "Choose a highlighted target"
-        : "Use the decision panel",
+      // Every decision lives in the decision dock; the toolbar keeps only pass priority.
+      advanceLabel: "",
       autoPassActive: false,
       canAdvance: false,
       canPassPriority: !interaction.targeting && Boolean(projection.passAction),
       canPassStack: false,
       passStackActive: false,
       showPassPriority: !interaction.targeting && Boolean(projection.passAction),
+      showAdvance: false,
       showPassStack: false,
     },
     // A host-provided win probability for the bottom seat (0–1). The table
@@ -274,14 +291,21 @@ export function pixiScene(
       ),
       type: item.type,
     })),
-    status: interaction.prompt || (outcome
-      ? winner ? `GG, ${winner.name}!` : "Game over: draw"
-      : `Turn ${projection.step?.turn ?? 1} · ${projection.step?.playerName ?? "Waiting"}`),
+    // The top bar names the turn and the dock the prompt; the hint only reports the end.
+    status: outcome ? winner ? `GG, ${winner.name}!` : "Game over: draw" : "",
+    turn: { number: projection.step?.turn ?? 1, playerName: projection.step?.playerName ?? "" },
   };
+}
+
+/** Pixi's "Attack all" / "Clear attackers" slot is usable only when the host can run it now. */
+// eslint-disable-next-line react-refresh/only-export-components -- exported for interaction regression coverage.
+export function withAttackShortcuts<S extends { controls: Record<string, unknown> }>(scene: S, enabled: boolean): S {
+  return { ...scene, controls: { ...scene.controls, canAttackAll: enabled } };
 }
 
 type PixiEventRefs = {
   controls: RefObject<(element: HTMLElement | null) => void>;
+  decision: RefObject<(element: HTMLElement | null) => void>;
   settled: RefObject<(scene: Record<string, any>) => void>;
   card: RefObject<(payload: any) => void>;
   exit: RefObject<() => void>;
@@ -289,10 +313,19 @@ type PixiEventRefs = {
   leave: RefObject<() => void>;
   pass: RefObject<() => void>;
   passTurn: RefObject<() => void>;
-  attackAll: RefObject<() => void>;
   player: RefObject<(player: any) => void>;
   stack: RefObject<(item: any) => void>;
+  // Pixi "Attack all" / "Clear attackers": `{ actionIds }` to declare or withdraw.
+  sequence: RefObject<(payload: { actionIds?: string[] }) => void>;
 };
+
+/** Host settings for every Pixi table: Learner branding, English text, no diagnostics. */
+export const PIXI_HOST_PROPS = {
+  brandName: "Deep Deck Learner",
+  cardBackUrl: "/api/scryfall-images/back.png",
+  labels: PIXI_LABELS,
+  showDiagnostics: false,
+} as const;
 
 function mountPixi(
   host: HTMLDivElement,
@@ -303,12 +336,11 @@ function mountPixi(
   const currentScene = shallowRef(initialScene);
   const vue = createApp({
     render: () => h(pixi.PixiGame, {
-      brandName: "Deep Deck Learner",
-      showDiagnostics: false,
-      cardBackUrl: "/api/scryfall-images/back.png",
+      ...PIXI_HOST_PROPS,
       mode,
       scene: currentScene.value,
       onControlsReady: (element: HTMLElement | null) => events.controls.current(element),
+      onDecisionHostReady: (element: HTMLElement | null) => events.decision.current(element),
       onVisualSettled: (scene: Record<string, any>) => events.settled.current(scene),
       onCardClick: (payload: any) => events.card.current(payload),
       onCardHover: (payload: any) => events.hover.current(payload),
@@ -316,9 +348,10 @@ function mountPixi(
       onExit: () => events.exit.current(),
       onPassPriority: () => events.pass.current(),
       onTogglePassTurn: () => events.passTurn.current(),
-      onAttackAll: () => events.attackAll.current(),
       onPlayerClick: (player: any) => events.player.current(player),
       onStackClick: (item: any) => events.stack.current(item),
+      onAttackAll: (payload: any) => events.sequence.current(payload),
+      onClearAttackers: (payload: any) => events.sequence.current(payload),
     }),
   });
   vue.config.errorHandler = (error) => {
@@ -328,9 +361,29 @@ function mountPixi(
   return { currentScene, vue };
 }
 
+/** The one place for the current decision: docked in Pixi's side column when
+ *  it offers a host, otherwise floating above the toolbar. */
+export function DecisionDock({ host, children }: { host: HTMLElement | null; children: ReactNode }) {
+  const dock = <div className={`pixi-decision-dock${host ? " docked" : ""}`} role="region" aria-label="Current decision">
+    {children}
+  </div>;
+  return host ? createPortal(dock, host) : dock;
+}
+
+// A dock fragment counts as empty when every conditional panel in it rendered nothing.
+function hasDockContent(node: ReactElement): boolean {
+  return Children.toArray((node.props as { children?: ReactNode }).children).length > 0;
+}
+
 function actionLabel(action: any) {
   return String(action?.label ?? action?.kind ?? action?.id ?? "Choose action")
     .replace(/^Choose\s+/u, "");
+}
+
+// The palette label, with the life its automatic mana payment costs.
+function paidActionLabel(action: any, state: unknown) {
+  const warning = paymentLifeWarning(action, state);
+  return warning ? `${actionLabel(action)} — ${warning}` : actionLabel(action);
 }
 
 // eslint-disable-next-line react-refresh/only-export-components -- exported for visibility regression coverage.
@@ -354,8 +407,11 @@ export function visibleCardNameChoices(projection: Projection) {
 // eslint-disable-next-line react-refresh/only-export-components -- exported for playback regression coverage.
 export function stackEventPlaybackEntries(events: any[], afterSequence: number) {
   const entries: StackPlaybackEntry[] = [];
+  // Iterations replayed by a loop shortcut are not animated one by one.
+  const loopRanges = loopShortcutRanges(events ?? []);
   for (const event of events ?? []) {
     const sequence = Number(event?.sequence ?? 0);
+    if (loopRanges.length && inLoopShortcutRange(sequence, loopRanges)) continue;
     const kind = ({
       activatedAbilityPutOnStack: "activatedAbility",
       cardCycled: "activatedAbility",
@@ -468,7 +524,7 @@ function abstractResolutionLabel(action: any, projection: Projection) {
   return label;
 }
 
-export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchup, mode = "play", view, onAction, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls }: {
+export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls }: {
   deckSelections: DeckPresentation[];
   cardCatalog?: Record<string, unknown>;
   matchup: string;
@@ -481,6 +537,10 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   playbackControls?: ReactNode;
   view: EngineView;
   onAction: (actionId: string, extra?: Record<string, unknown>) => void;
+  /** Submits Engine actions one step at a time ("Attack all"); resolves when done. */
+  onActionSequence?: (actionIds: string[]) => Promise<void> | void;
+  /** An action is being submitted: Pixi's attack shortcuts are disabled. */
+  actionsBusy?: boolean;
   onExit: () => void;
 }) {
   const isReplay = mode === "replay";
@@ -490,6 +550,9 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const [controlsHost, setControlsHost] = useState<HTMLElement | null>(null);
   const [resolvedArtwork, setResolvedArtwork] = useState<Record<string, unknown>>({});
   const controlsRef = useRef(setControlsHost);
+  // Pixi's side column hosts the decision dock on wide screens; null elsewhere.
+  const [decisionHost, setDecisionHost] = useState<HTMLElement | null>(null);
+  const decisionHostRef = useRef(setDecisionHost);
   const [soundSignal, setSoundSignal] = useState<SoundSignal | null>(null);
   const stackSoundEpoch = useRef(soundEpoch);
   const lastAudibleView = useRef<EngineView | null>(null);
@@ -501,6 +564,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const [sourceChoices, setSourceChoices] = useState<any[]>([]);
   const [selectedCardIds, setSelectedCardIds] = useState<string[]>([]);
   const [numberValue, setNumberValue] = useState(0);
+  const [loopBreakpoints, setLoopBreakpoints] = useState<LoopBreakpointKind[]>([]);
   const [cardNameQuery, setCardNameQuery] = useState("");
   const [actionQuery, setActionQuery] = useState("");
   const [searchedCardNames, setSearchedCardNames] = useState<string[]>([]);
@@ -533,9 +597,27 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     [cardCatalog, view, controlledPlayerId],
   );
   const directPresentations = useMemo(
-    () => pixi.gameSessionActionPresentations(projection.directActions ?? []),
+    // The loop shortcut has its own button, outside the generic action palette.
+    () => pixi.gameSessionActionPresentations(
+      (projection.directActions ?? []).filter((action: any) => !isLoopShortcutProposal(action)),
+    ),
     [projection.directActions],
   );
+  const decisionPanels = useMemo(() => decisionPanelActions(
+    directPresentations,
+    Boolean(
+      projection.resolutionCardChoice ||
+      projection.dungeonChoice ||
+      projection.cardNameChoice ||
+      projection.numberChoice,
+    ),
+  ), [
+    directPresentations,
+    projection.cardNameChoice,
+    projection.dungeonChoice,
+    projection.numberChoice,
+    projection.resolutionCardChoice,
+  ]);
   const automaticTargetPlan = useMemo(() => {
     const resolution = projection.resolutionTargetChoice;
     if (resolution) {
@@ -545,13 +627,18 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         label: resolution.prompt,
       }, resolution.prompt);
     }
-    const visualDirect = directPresentations.filter(
-      (action: any) => actionTargetKeys(action).length > 0,
-    );
-    return visualDirect.length === 1 ? targetPlanFromAction(visualDirect[0]) : null;
-  }, [directPresentations, projection.resolutionTargetChoice]);
+    return decisionPanels.automatic ? targetPlanFromAction(decisionPanels.automatic) : null;
+  }, [decisionPanels.automatic, projection.resolutionTargetChoice]);
   const activeTargetPlan = targetPlan ?? automaticTargetPlan;
-  const cardChoice = projection.resolutionCardChoice;
+  const seatPlayerId = controlledPlayerId
+    ?? (projection.players ?? []).find((player: any) => player.role === "human")?.key;
+  // Sideboarding has its own full screen; it never goes through the table's card-choice paths.
+  const sideboarding = !isReplay && view.decision?.playerId === seatPlayerId
+    ? sideboardDecision(view.decision, projection.resolutionCardChoice?.initialSelectedCardIds)
+    : null;
+  const cardChoice = sideboarding ? null : projection.resolutionCardChoice;
+  // The match score shown beside the turn, e.g. "Game 3 · 1–1", sideboarding included.
+  const matchLabel = matchScoreLabel((view as any).matchState, seatPlayerId);
   const cardNameChoice = projection.cardNameChoice;
   const dungeonChoice = projection.dungeonChoice;
   const visibleNameCards = useMemo(() => visibleCardNameChoices(projection), [projection]);
@@ -594,48 +681,71 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     targetableIds,
     targeting: Boolean(activeTargetPlan || cardChoice || cardNameChoice),
   }), [activeTargetPlan, cardChoice, cardNameChoice, isReplay, selectedCardIds, selectedIds, tableChoiceCards.length, targetableIds]);
+  const localPlayerKey = useMemo(
+    () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
+    [projection.players],
+  );
+  const gameLog = useMemo(() => gameLogEntries(view, controlledPlayerId ?? localPlayerKey), [view, controlledPlayerId, localPlayerKey]);
   const activeStackPlayback = stackPlaybackQueue[0];
   const [settledStackId, setSettledStackId] = useState('');
   const visualMarker = useMemo(() => ({ view, epoch: soundEpoch, stack: activeStackPlayback }), [view, soundEpoch, activeStackPlayback]);
-  // "Pass turn" and "Attack all" (PixiQuickPlay.mjs): runs live in refs so a
-  // step never re-sends; `quickPlay` only mirrors them for the buttons.
+  // "Pass turn" (PixiQuickPlay.mjs): the run lives in a ref so a step never
+  // re-sends; `quickPlay` only mirrors it for the button. "Attack all" is the
+  // table's own slot, run below as one action sequence.
   const passTurnRun = useRef<QuickPlayRun | null>(null);
-  const attackAllRun = useRef<QuickPlayRun | null>(null);
-  const [quickPlay, setQuickPlay] = useState({ attackAll: false, passTurn: false, tick: 0 });
+  const [quickPlay, setQuickPlay] = useState({ passTurn: false, tick: 0 });
   const localDecision = !isReplay && (projection.players ?? []).some(
     (player: any) => player.key === projection.decision?.playerId && player.role === "human",
   );
   const quickPlayControls = useMemo(() => isReplay ? {} : {
-    canAttackAll: !quickPlay.attackAll && localDecision && pixi.canAttackAll(projection),
     canPassTurn: quickPlay.passTurn || Boolean(
       localDecision && !interaction.targeting && pixi.startPassTurn(projection),
     ),
     passTurnActive: quickPlay.passTurn,
-    showAttackAll: localDecision && projection.decision?.kind === "attackers",
     showPassTurn: !projection.state?.outcome,
-  }, [interaction.targeting, isReplay, localDecision, projection, quickPlay.attackAll, quickPlay.passTurn]);
+  }, [interaction.targeting, isReplay, localDecision, projection, quickPlay.passTurn]);
+  const [sequenceRunning, setSequenceRunning] = useState(false);
+  const attackLocked = actionsBusy || sequenceRunning || !onActionSequence;
   const scene = useMemo(
     () => {
-      const base = pixiScene(
+      const base = withAttackShortcuts(pixiScene(
         projection,
         interaction,
         isReplay ? spectatorPerspective : undefined,
         isReplay ? "spectator" : "player",
-      );
+      ), !attackLocked);
       return sceneWithStackPlayback(
         {
           ...base,
           controls: { ...base.controls, ...quickPlayControls },
+          log: isReplay ? undefined : gameLog,
           replay: isReplay,
-          subtitle: matchup || (isReplay ? "Match replay" : ""),
+          subtitle: isReplay
+            ? matchup || "Match replay"
+            : [matchLabel, matchup].filter(Boolean).join(" · ") || undefined,
           visualMarker,
         },
         projection,
         activeStackPlayback,
       );
     },
-    [activeStackPlayback, interaction, isReplay, matchup, projection, quickPlayControls, spectatorPerspective, visualMarker],
+    [activeStackPlayback, attackLocked, gameLog, interaction, isReplay, matchLabel, matchup, projection, quickPlayControls, spectatorPerspective, visualMarker],
   );
+  // One "Attack all" / "Clear attackers" sequence at a time; clicks meanwhile are ignored.
+  const sequenceHandlerRef = useRef(onActionSequence);
+  useEffect(() => { sequenceHandlerRef.current = onActionSequence; }, [onActionSequence]);
+  const runSequence = useMemo(() => singleFlight(
+    (actionIds: string[]) => sequenceHandlerRef.current?.(actionIds),
+    setSequenceRunning,
+  ), []);
+  const sequenceRef = useRef<(payload: { actionIds?: string[] }) => void>(() => undefined);
+  useEffect(() => {
+    sequenceRef.current = (payload) => {
+      const actionIds = (payload?.actionIds ?? []).map(String);
+      if (actionsBusy || actionIds.length === 0) return;
+      void runSequence(actionIds);
+    };
+  }, [actionsBusy, runSequence]);
   const missingArtKey = JSON.stringify(missingArtworkRequests(scene));
   useEffect(() => {
     let active = true;
@@ -672,7 +782,15 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const initialSelectionKey = JSON.stringify(
     projection.resolutionCardChoice?.initialSelectedCardIds ?? [],
   );
-  const minimumNumber = Number(projection.numberChoice?.minimum ?? 0);
+  const loopNumber = loopNumberPrompt(projection.numberChoice);
+  // Loop counts default to the maximum (accept / ask for everything); others to the minimum.
+  const defaultNumber = loopNumber ? loopNumber.defaultValue : Number(projection.numberChoice?.minimum ?? 0);
+  const loopProposal = isReplay ? null : loopShortcutProposal(view.decision);
+  const breakpointChoice = useMemo(
+    () => isReplay ? null : loopBreakpointChoice(view.decision),
+    [isReplay, view.decision],
+  );
+  const breakpointKindsKey = breakpointChoice?.kinds.join(",") ?? "";
 
   const submit = useCallback((actionId: string, extra?: Record<string, unknown>) => {
     setTargetPlan(null);
@@ -742,14 +860,18 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       chooseCard(cardId);
       return;
     }
-    const choices = castingPaymentPresentations(card?.actionState?.options ?? []);
-    if (choices.length === 1) beginAction(choices[0]);
-    else if (choices.length > 1) {
+    // While a card grid is open, its own resolution options are chosen there, not in a second palette.
+    const choices = castingPaymentPresentations((card?.actionState?.options ?? []).filter(
+      (option: any) => !(cardChoice && option?.kind === "chooseResolution"),
+    ));
+    // A lone choice whose payment costs life is confirmed in the palette, never taken on one click.
+    if (choices.length === 1 && !paymentLifeWarning(choices[0], view.state)) beginAction(choices[0]);
+    else if (choices.length > 0) {
       const xChoice = castingXNumberChoice(choices);
       if (xChoice) setNumberValue(xChoice.minimum);
       setSourceChoices(choices);
     }
-  }, [activeTargetPlan, beginAction, cardChoice, cardNameChoice, chooseCard, chooseEntity, submit, tableChoiceIds, visibleNameCardIds]);
+  }, [activeTargetPlan, beginAction, cardChoice, cardNameChoice, chooseCard, chooseEntity, submit, tableChoiceIds, view.state, visibleNameCardIds]);
 
   const cardRef = useRef(handleCard);
   // The Pixi table shows its own large preview for table hovers; the React
@@ -760,7 +882,6 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const stackRef = useRef<(item: any) => void>(() => undefined);
   const passRef = useRef<() => void>(() => undefined);
   const passTurnRef = useRef<() => void>(() => undefined);
-  const attackAllRef = useRef<() => void>(() => undefined);
   const exitRef = useRef(onExit);
   useEffect(() => { cardRef.current = handleCard; }, [handleCard]);
   useEffect(() => {
@@ -792,22 +913,12 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         : pixi.startPassTurn(projection);
       setQuickPlay((current) => ({ ...current, passTurn: Boolean(passTurnRun.current), tick: current.tick + 1 }));
     };
-    attackAllRef.current = () => {
-      if (attackAllRun.current || !localDecision) return;
-      attackAllRun.current = { skipped: [] };
-      setQuickPlay((current) => ({ ...current, attackAll: true, tick: current.tick + 1 }));
-    };
   }, [cardChoice, chooseCard, chooseEntity, localDecision, projection, submit, tableChoiceIds]);
   // One quick-play step per engine view: at most one action, sent once the
   // table had a moment to show the previous one.
   useEffect(() => {
     let actionId: string | null = null;
-    if (attackAllRun.current) {
-      const step = pixi.attackAllStep(projection, attackAllRun.current);
-      if (step.kind === "submit") actionId = step.actionId;
-      else attackAllRun.current = null;
-    }
-    if (!actionId && passTurnRun.current) {
+    if (passTurnRun.current) {
       const step = pixi.passTurnStep(projection, passTurnRun.current);
       if (step.kind === "stop") passTurnRun.current = null;
       else if (step.kind === "submit") {
@@ -816,10 +927,9 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       }
     }
     setQuickPlay((current) => (
-      current.attackAll === Boolean(attackAllRun.current) &&
       current.passTurn === Boolean(passTurnRun.current)
         ? current
-        : { ...current, attackAll: Boolean(attackAllRun.current), passTurn: Boolean(passTurnRun.current) }
+        : { ...current, passTurn: Boolean(passTurnRun.current) }
     ));
     if (!actionId) return;
     const sending = actionId;
@@ -832,11 +942,13 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     setSourceChoices([]);
     setHoveredCard(null);
     setSelectedCardIds(JSON.parse(initialSelectionKey) as string[]);
-    setNumberValue(minimumNumber);
+    setNumberValue(defaultNumber);
+    // Every breakpoint starts checked, like the Engine's default option.
+    setLoopBreakpoints(breakpointKindsKey ? breakpointKindsKey.split(",") as LoopBreakpointKind[] : []);
     setCardNameQuery("");
     setActionQuery("");
     setSearchedCardNames([]);
-  }, [initialSelectionKey, minimumNumber, view.decision?.id]);
+  }, [breakpointKindsKey, defaultNumber, initialSelectionKey, view.decision?.id]);
   useEffect(() => {
     if (!cardNameChoice || cardNameQuery.trim().length < 2) {
       setSearchedCardNames([]);
@@ -903,6 +1015,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     try {
       const mounted = mountPixi(host.current, initialScene.current, {
         controls: controlsRef,
+        decision: decisionHostRef,
         settled: settledRef,
         card: cardRef,
         exit: exitRef,
@@ -910,8 +1023,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         leave: leaveRef,
         pass: passRef,
         passTurn: passTurnRef,
-        attackAll: attackAllRef,
         player: playerRef,
+        sequence: sequenceRef,
         stack: stackRef,
       }, mode);
       vue.current = mounted.vue;
@@ -929,17 +1042,10 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     if (sceneRef.current) sceneRef.current.value = scene;
   }, [scene]);
 
-  const visualDirectChoices = directPresentations.filter(
-    (action: any) => actionTargetKeys(action).length > 0,
-  );
-  const abstractActions = directPresentations.filter((action: any) =>
-    actionTargetKeys(action).length === 0 &&
-    action.kind !== "passPriority" &&
-    !projection.resolutionCardChoice &&
-    !projection.dungeonChoice &&
-    !projection.cardNameChoice &&
-    !projection.numberChoice,
-  );
+  const visualDirectChoices = decisionPanels.visual;
+  // The breakpoint choice shows four checkboxes instead of its 16 subset options.
+  const abstractActions = breakpointChoice ? [] : decisionPanels.abstract;
+  const breakpointActionId = breakpointChoice?.actionFor(loopBreakpoints) ?? null;
   const cardSelectionValid = Boolean(
     cardChoice &&
     selectedCardIds.length >= Number(cardChoice.minimum) &&
@@ -962,8 +1068,137 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     ...searchedCardNames,
   ])].slice(0, 25);
   const sourceXChoice = castingXNumberChoice(sourceChoices);
+  // Panels rendered beside Pixi anchor above its bottom toolbar, whose height grows when it wraps.
+  const toolbarHeight = useObservedHeight(controlsHost?.closest(".pixi-game-controls") ?? null);
+  const toolbarStyle = toolbarHeight
+    ? { "--pixi-toolbar-height": `${toolbarHeight}px` } as CSSProperties
+    : undefined;
 
-  return <>
+  const waitingFor = !isReplay && !projection.state?.outcome && view.decision?.playerId
+    && view.decision.playerId !== (controlledPlayerId ?? localPlayerKey)
+    ? (projection.players ?? []).find((player: any) => player.key === view.decision?.playerId)?.name ?? "the other player"
+    : "";
+  // One place for every decision the player makes, in the order they arise.
+  const dockContent = !isReplay && <>
+    {cardNameChoice && <form
+      className="pixi-card-name-choice"
+      role="dialog"
+      aria-label={cardNameChoice.prompt}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (cardNameQuery.trim()) submit(cardNameChoice.actionId, { cardName: cardNameQuery.trim() });
+      }}
+    >
+      <strong>{cardNameChoice.prompt}</strong>
+      <span>Click a highlighted card in a visible hand, graveyard, or exile, or search any card name.</span>
+      <div>
+        <input
+          autoFocus
+          aria-label="Card name"
+          list="pixi-card-name-suggestions"
+          placeholder="e.g. Force of Will"
+          value={cardNameQuery}
+          onChange={(event) => setCardNameQuery(event.target.value)}
+        />
+        <datalist id="pixi-card-name-suggestions">
+          {cardNameSuggestions.map((name) => <option key={name} value={name} />)}
+        </datalist>
+        <button type="submit" disabled={!cardNameQuery.trim()}>Choose</button>
+      </div>
+      {cardNameSuggestions.length > 0 && <div className="pixi-card-name-suggestions">
+        {cardNameSuggestions.slice(0, 10).map((name) => <button
+          key={name}
+          type="button"
+          onClick={() => submit(cardNameChoice.actionId, { cardName: name })}
+        >{name}</button>)}
+      </div>}
+    </form>}
+    {activeTargetPlan && <div className="pixi-target-prompt" role="status">
+      <strong>{activeTargetPlan.prompt}</strong>
+      {activeTargetPlan.keys.length > 1 && <span>Step {activeTargetPlan.index + 1}/{activeTargetPlan.keys.length}</span>}
+      {targetPlan && <button type="button" onClick={() => setTargetPlan(null)}>Cancel</button>}
+    </div>}
+    {!activeTargetPlan && cardChoice && tableChoiceCards.length > 0 && <div className="pixi-target-prompt" role="status">
+      <strong>{cardChoice.prompt}</strong>
+      <span>Choose the highlighted cards directly on the table · selected {selectedCardIds.length}/{cardChoice.minimum}–{cardChoice.maximum}</span>
+      {orderLegend && <span className="pixi-order-legend">{orderLegend}</span>}
+      <button
+        type="button"
+        disabled={!cardSelectionValid}
+        onClick={() => submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds })}
+      >Confirm</button>
+    </div>}
+    {!activeTargetPlan && sourceXChoice && <div className="pixi-action-palette">
+      <strong>Choose X</strong>
+      <span>Select a whole number from {sourceXChoice.minimum} to {sourceXChoice.maximum}.</span>
+      <div><input
+        aria-label="X value"
+        type="number"
+        min={sourceXChoice.minimum}
+        max={sourceXChoice.maximum}
+        step="1"
+        value={numberValue}
+        onChange={(event) => setNumberValue(Number(event.target.value))}
+      /><button type="button" disabled={!sourceXChoice.options.has(numberValue)} onClick={() => beginAction(sourceXChoice.options.get(numberValue))}>Cast with X = {numberValue}</button></div>
+      <button type="button" className="subtle" onClick={() => setSourceChoices([])}>Cancel</button>
+    </div>}
+    {!activeTargetPlan && sourceChoices.length > 0 && !sourceXChoice && <div className="pixi-action-palette">
+      <strong>Choose how to use this card</strong>
+      <div>{sourceChoices.map((action) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{paidActionLabel(action, view.state)}</button>)}</div>
+      <button type="button" className="subtle" onClick={() => setSourceChoices([])}>Cancel</button>
+    </div>}
+    {!activeTargetPlan && sourceChoices.length === 0 && visualDirectChoices.length > 1 && <div className="pixi-action-palette">
+      <strong>Choose an action, then its highlighted targets</strong>
+      <div>{visualDirectChoices.map((action: any) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{paidActionLabel(action, view.state)}</button>)}</div>
+    </div>}
+    {!activeTargetPlan && sourceChoices.length === 0 && abstractActions.length > 0 && <div className={`pixi-action-palette${searchableAbstractActions ? " searchable" : ""}`}>
+      <strong>{projection.decision?.kind === "mulligan" ? "Choose your opening hand" : projection.decision?.choice?.prompt ?? "Choose an action"}</strong>
+      {searchableAbstractActions && <label className="pixi-action-search">
+        <span>Search choices</span>
+        <input
+          autoFocus
+          type="search"
+          placeholder="Type a name…"
+          value={actionQuery}
+          onChange={(event) => setActionQuery(event.target.value)}
+        />
+      </label>}
+      <div>{filteredAbstractActions.map((action: any) => <button key={action.id} type="button" onClick={() => action.tableCardChoice ? beginAction(action) : submit(action.id)}>{abstractResolutionLabel(action, projection)}</button>)}</div>
+      {searchableAbstractActions && filteredAbstractActions.length === 0 && <span>No matching choice.</span>}
+    </div>}
+    {!activeTargetPlan && sourceChoices.length === 0 && loopProposal && <div className="pixi-action-palette pixi-loop-shortcut">
+      <strong>Boucle détectée</strong>
+      {loopProposal.body.length > 0 && <ol className="pixi-loop-body">
+        {loopProposal.body.map((label, index) => <li key={`${index}:${label}`}>{label}</li>)}
+      </ol>}
+      <div><button type="button" onClick={() => submit(loopProposal.actionId)}>Raccourcir la boucle</button></div>
+    </div>}
+    {breakpointChoice && <form
+      className="pixi-action-palette pixi-loop-breakpoints"
+      aria-label="Points d'arrêt de la boucle"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (breakpointActionId) submit(breakpointActionId);
+      }}
+    >
+      <strong>Arrêter la boucle si :</strong>
+      {breakpointChoice.kinds.map((kind) => <label key={kind}>
+        <input
+          type="checkbox"
+          checked={loopBreakpoints.includes(kind)}
+          onChange={(event) => setLoopBreakpoints((current) => event.target.checked
+            ? [...new Set([...current, kind])]
+            : current.filter((value) => value !== kind))}
+        />
+        <span>{LOOP_BREAKPOINT_LABELS[kind]}</span>
+      </label>)}
+      <div><button type="submit" disabled={!breakpointActionId}>Confirmer</button></div>
+    </form>}
+    {waitingFor && <p className="pixi-decision-waiting" role="status">Waiting for {waitingFor}…</p>}
+  </>;
+  const dock = dockContent && hasDockContent(dockContent) ? dockContent : null;
+
+  return <div className="local-pixi-layer" style={toolbarStyle}>
     {controlsHost && createPortal(<>
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
@@ -1046,92 +1281,15 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         <div><small>{dungeonChoice.cards[0]?.name}</small>{dungeonChoice.options.map((option: any) => <button key={option.actionId} type="button" onClick={() => submit(option.actionId)}>{option.label}</button>)}</div>
       </div>}
     </div>}
-    {cardNameChoice && <form
-      className="pixi-card-name-choice"
-      role="dialog"
-      aria-label={cardNameChoice.prompt}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (cardNameQuery.trim()) submit(cardNameChoice.actionId, { cardName: cardNameQuery.trim() });
-      }}
-    >
-      <strong>{cardNameChoice.prompt}</strong>
-      <span>Click a highlighted card in a visible hand, graveyard, or exile, or search any card name.</span>
-      <div>
-        <input
-          autoFocus
-          aria-label="Card name"
-          list="pixi-card-name-suggestions"
-          placeholder="e.g. Force of Will"
-          value={cardNameQuery}
-          onChange={(event) => setCardNameQuery(event.target.value)}
-        />
-        <datalist id="pixi-card-name-suggestions">
-          {cardNameSuggestions.map((name) => <option key={name} value={name} />)}
-        </datalist>
-        <button type="submit" disabled={!cardNameQuery.trim()}>Choose</button>
-      </div>
-      {cardNameSuggestions.length > 0 && <div className="pixi-card-name-suggestions">
-        {cardNameSuggestions.slice(0, 10).map((name) => <button
-          key={name}
-          type="button"
-          onClick={() => submit(cardNameChoice.actionId, { cardName: name })}
-        >{name}</button>)}
-      </div>}
-    </form>}
-    {activeTargetPlan && <div className="pixi-target-prompt" role="status">
-      <strong>{activeTargetPlan.prompt}</strong>
-      {activeTargetPlan.keys.length > 1 && <span>Step {activeTargetPlan.index + 1}/{activeTargetPlan.keys.length}</span>}
-      {targetPlan && <button type="button" onClick={() => setTargetPlan(null)}>Cancel</button>}
-    </div>}
-    {!activeTargetPlan && cardChoice && tableChoiceCards.length > 0 && <div className="pixi-target-prompt" role="status">
-      <strong>{cardChoice.prompt}</strong>
-      <span>Choose the highlighted cards directly on the table · selected {selectedCardIds.length}/{cardChoice.minimum}–{cardChoice.maximum}</span>
-      {orderLegend && <span className="pixi-order-legend">{orderLegend}</span>}
-      <button
-        type="button"
-        disabled={!cardSelectionValid}
-        onClick={() => submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds })}
-      >Confirm</button>
-    </div>}
-    {!activeTargetPlan && sourceXChoice && <div className="pixi-action-palette">
-      <strong>Choose X</strong>
-      <span>Select a whole number from {sourceXChoice.minimum} to {sourceXChoice.maximum}.</span>
-      <div><input
-        aria-label="X value"
-        type="number"
-        min={sourceXChoice.minimum}
-        max={sourceXChoice.maximum}
-        step="1"
-        value={numberValue}
-        onChange={(event) => setNumberValue(Number(event.target.value))}
-      /><button type="button" disabled={!sourceXChoice.options.has(numberValue)} onClick={() => beginAction(sourceXChoice.options.get(numberValue))}>Cast with X = {numberValue}</button></div>
-      <button type="button" className="subtle" onClick={() => setSourceChoices([])}>Cancel</button>
-    </div>}
-    {!activeTargetPlan && sourceChoices.length > 0 && !sourceXChoice && <div className="pixi-action-palette">
-      <strong>Choose how to use this card</strong>
-      <div>{sourceChoices.map((action) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{actionLabel(action)}</button>)}</div>
-      <button type="button" className="subtle" onClick={() => setSourceChoices([])}>Cancel</button>
-    </div>}
-    {!activeTargetPlan && sourceChoices.length === 0 && visualDirectChoices.length > 1 && <div className="pixi-action-palette">
-      <strong>Choose an action, then its highlighted targets</strong>
-      <div>{visualDirectChoices.map((action: any) => <button key={action.id} type="button" onClick={() => beginAction(action)}>{actionLabel(action)}</button>)}</div>
-    </div>}
-    {!activeTargetPlan && sourceChoices.length === 0 && abstractActions.length > 0 && <div className={`pixi-action-palette${searchableAbstractActions ? " searchable" : ""}`}>
-      <strong>{projection.decision?.kind === "mulligan" ? "Choose your opening hand" : projection.decision?.choice?.prompt ?? "Choose an action"}</strong>
-      {searchableAbstractActions && <label className="pixi-action-search">
-        <span>Search choices</span>
-        <input
-          autoFocus
-          type="search"
-          placeholder="Type a name…"
-          value={actionQuery}
-          onChange={(event) => setActionQuery(event.target.value)}
-        />
-      </label>}
-      <div>{filteredAbstractActions.map((action: any) => <button key={action.id} type="button" onClick={() => submit(action.id)}>{abstractResolutionLabel(action, projection)}</button>)}</div>
-      {searchableAbstractActions && filteredAbstractActions.length === 0 && <span>No matching choice.</span>}
-    </div>}
+    {dock && <DecisionDock host={decisionHost}>{dock}</DecisionDock>}
+    {sideboarding && <SideboardScreen
+      key={view.decision?.id}
+      cards={projection.resolutionCardChoice?.cards ?? []}
+      decision={sideboarding}
+      matchLabel={matchLabel}
+      onHover={setHoveredCard}
+      onSubmit={(actionId, cardInstanceIds) => submit(actionId, { cardInstanceIds })}
+    />}
     {cardChoice && zoneChoiceCards.length > 0 && <div
       className={`pixi-card-choice${tableChoiceCards.length ? " mixed-zone-choice" : ""}`}
       role="dialog"
@@ -1165,9 +1323,9 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       {tableChoiceCards.length === 0 && <button type="button" disabled={!cardSelectionValid} onClick={() => submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds })}>Confirm selection</button>}
     </div>}
     {projection.numberChoice && <div className="pixi-action-palette">
-      <strong>{projection.numberChoice.prompt}</strong>
-      <input type="number" min={projection.numberChoice.minimum} max={projection.numberChoice.maximum} value={numberValue} onChange={(event) => setNumberValue(Number(event.target.value))} />
+      <strong>{loopNumber?.label ?? projection.numberChoice.prompt}</strong>
+      <input type="number" aria-label={loopNumber?.label} min={projection.numberChoice.minimum} max={projection.numberChoice.maximum} value={numberValue} onChange={(event) => setNumberValue(Number(event.target.value))} />
       <button type="button" onClick={() => submit(projection.actions[0].id, { numberValue })}>Confirm</button>
     </div>}</>}
-  </>;
+  </div>;
 }

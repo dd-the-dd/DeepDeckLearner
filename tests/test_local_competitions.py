@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from deepdeck_learner import competitions
 from deepdeck_learner.competitions import (
     CompetitionService,
     create_competition,
@@ -202,6 +203,37 @@ def test_real_dispatch_contract_uses_batch_results_and_preserves_failure(tmp_pat
     assert store.get(c["id"])["error"] == "Engine failed"
 
 
+def test_playbook_entrant_is_stored_named_and_dispatched(tmp_path: Path) -> None:
+    c = create_competition(
+        {
+            "type": "round_robin",
+            "seeding": "registration",
+            "entrants": [
+                {"agent_id": "pilot", "name": "Burn"},
+                {"agent_id": "pilot", "name": "Burn", "playbook": True},
+            ],
+        }
+    )
+    pilot, variant = c["entrants"]
+    assert "playbook" not in pilot and pilot["name"] == "Burn"
+    assert variant["playbook"] is True and variant["name"] == "Burn · Playbook"
+    assert [row["name"] for row in standings(c)] == ["Burn", "Burn · Playbook"]
+    store, manager = service(tmp_path)
+    c["status"] = "running"
+    store._save(c)
+    store.tick(c)
+    seats = manager.requests[0]["seats"]
+    assert [seat.get("playbook", False) for seat in seats] == [False, True]
+    commander = create_competition(
+        {
+            "type": "random_season",
+            "format": "commander",
+            "entrants": [{"agent_id": str(i), "playbook": True} for i in range(4)],
+        }
+    )
+    assert all(p["playbook"] is True and p["name"].endswith(" · Playbook") for p in commander["entrants"])
+
+
 def test_restart_does_not_autostart_and_reattaches_existing_job(tmp_path: Path) -> None:
     store, manager = service(tmp_path)
     c = event("single", 2)
@@ -221,7 +253,7 @@ def test_restart_does_not_autostart_and_reattaches_existing_job(tmp_path: Path) 
 
 def test_pause_finishes_match_without_dispatching_next(tmp_path: Path) -> None:
     store, manager = service(tmp_path)
-    c = event("round_robin", 3)
+    c = event("round_robin", 3, parallel_matches=1)
     store._save(c)
     store.tick(c)
     c["status"] = "pausing"
@@ -229,6 +261,80 @@ def test_pause_finishes_match_without_dispatching_next(tmp_path: Path) -> None:
     store.tick(c)
     assert c["status"] == "paused"
     assert len(manager.requests) == 1
+
+
+def test_ai_events_play_ready_matches_in_parallel(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 8)
+    store, manager = service(tmp_path)
+    c = event("round_robin", 4, parallel_matches=2)
+    store._save(c)
+
+    store.tick(c)
+    assert len(manager.requests) == 2
+    assert [job["jobId"] for job in c["activeJobs"]] == ["1", "2"]
+    assert c["activeJobId"] == "1"
+    assert sum(m["status"] == "playing" for m in c["matches"]) == 2
+
+    manager.jobs["2"].update(status="completed", details={"completed": 1, "winner": "batch-seat-1"})
+    store.tick(c)
+    assert len(manager.requests) == 3
+    assert [job["jobId"] for job in c["activeJobs"]] == ["1", "3"]
+    assert sum(m["status"] == "done" for m in c["matches"]) == 1
+
+
+def test_parallel_failure_lets_running_matches_finish_before_pausing(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 8)
+    store, manager = service(tmp_path)
+    c = event("round_robin", 4, parallel_matches=3)
+    store._save(c)
+    store.tick(c)
+
+    manager.jobs["1"].update(status="failed", logs=["Engine failed"])
+    store.tick(c)
+    assert c["status"] == "pausing"
+    assert c["error"] == "Engine failed"
+    assert len(manager.requests) == 3
+    assert sum(m["status"] == "error" for m in c["matches"]) == 1
+
+    for key in ("2", "3"):
+        manager.jobs[key].update(
+            status="completed", details={"completed": 1, "winner": "batch-seat-1"}
+        )
+    store.tick(c)
+    assert c["status"] == "paused"
+    assert c["activeJobs"] == []
+    assert sum(m["status"] == "done" for m in c["matches"]) == 2
+    assert len(manager.requests) == 3
+
+    resumed = store.control(c["id"], "resume")
+    assert resumed["status"] == "running"
+    assert sum(m["status"] == "error" for m in resumed["matches"]) == 0
+
+
+def test_parallel_matches_respect_humans_and_the_machine(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 2)
+    assert competitions.parallel_match_limit(event("round_robin", 4, parallel_matches=8)) == 2
+    assert event("round_robin", 4)["parallelMatches"] == competitions.DEFAULT_PARALLEL_MATCHES
+    human = event(
+        "round_robin",
+        3,
+        parallel_matches=4,
+        entrants=[
+            {"kind": "human", "name": "You", "deck_id": "local-deck"},
+            {"agent_id": "a1"},
+            {"agent_id": "a2"},
+        ],
+    )
+    assert human["parallelMatches"] == 1
+    assert competitions.parallel_match_limit(human) == 1
+    # Events saved before parallel dispatch keep playing one match at a time.
+    legacy = event("round_robin", 4)
+    del legacy["parallelMatches"]
+    assert competitions.parallel_match_limit(legacy) == 1
+    with pytest.raises(ValueError, match="Parallel matches"):
+        event("round_robin", 4, parallel_matches=0)
 
 
 def test_parent_deadline_pauses_a_worker_that_cannot_yield(tmp_path: Path) -> None:
@@ -301,3 +407,201 @@ def test_resume_recovers_child_created_in_dispatch_crash_window(
     assert resumed["activeMatchId"] == "m1"
     assert resumed["matches"][0]["status"] == "playing"
     assert not manager.requests
+
+
+def test_standings_break_point_ties_on_game_win_percentage_first() -> None:
+    import random
+
+    rng = random.Random(7)
+    for _ in range(200):
+        c = event("round_robin", 6)
+        while c["status"] != "completed" and any(m["status"] == "ready" for m in c["matches"]):
+            m = next(m for m in c["matches"] if m["status"] == "ready")
+            seat = rng.choice((1, 2))
+            loser_games = rng.choice((0, 1))
+            record_result(
+                c,
+                m["id"],
+                {
+                    "winner": f"batch-seat-{seat}",
+                    "replayId": m["id"],
+                    "winsByPlayerId": {
+                        "batch-seat-1": 2 if seat == 1 else loser_games,
+                        "batch-seat-2": 2 if seat == 2 else loser_games,
+                    },
+                },
+            )
+        rows = standings(c, "round_robin")
+        for above, below in zip(rows, rows[1:], strict=False):
+            assert above["points"] >= below["points"]
+            if above["points"] == below["points"]:
+                assert above["gwp"] >= below["gwp"]
+
+
+@pytest.mark.parametrize("official", [False, True])
+def test_tiebreak_order_between_own_game_and_opponent_match_percentages(official: bool) -> None:
+    c = {"parameters": {"officialTiebreakers": official}}
+    strong_games = {"points": 3, "omw": 0.4, "ogw": 0.5, "seed": 1}
+    strong_opponents = {"points": 3, "omw": 0.6, "ogw": 0.5, "seed": 2}
+    ranked = sorted(
+        [(strong_games, 0.6), (strong_opponents, 0.5)],
+        key=lambda pair: competitions.tiebreak_key(c, pair[0], pair[1]),
+    )
+    assert ranked[0][0] is (strong_opponents if official else strong_games)
+
+
+def test_game_win_percentage_is_shown_as_played_without_the_floor() -> None:
+    c = event("round_robin", 2)
+    m = next(m for m in c["matches"] if m["status"] == "ready")
+    record_result(
+        c,
+        m["id"],
+        {
+            "winner": "batch-seat-1",
+            "replayId": m["id"],
+            "winsByPlayerId": {"batch-seat-1": 2, "batch-seat-2": 0},
+        },
+    )
+    rows = {row["gameLosses"]: row for row in standings(c, "round_robin")}
+    assert rows[2]["gwp"] == 0.0 and rows[0]["gwp"] == 1.0
+    assert rows[0]["ogw"] == 0.0 and rows[0]["omw"] == 0.0
+
+
+def test_official_tiebreakers_floor_percentages_and_rank_opponents_first() -> None:
+    import random
+
+    rng = random.Random(7)
+    for official in (False, True):
+        c = event("round_robin", 6, official_tiebreakers=official)
+        assert c["parameters"]["officialTiebreakers"] is official
+        while any(m["status"] == "ready" for m in c["matches"]):
+            m = next(m for m in c["matches"] if m["status"] == "ready")
+            seat = rng.choice((1, 2))
+            record_result(
+                c,
+                m["id"],
+                {
+                    "winner": f"batch-seat-{seat}",
+                    "replayId": m["id"],
+                    "winsByPlayerId": {
+                        "batch-seat-1": 2 if seat == 1 else 0,
+                        "batch-seat-2": 2 if seat == 2 else 0,
+                    },
+                },
+            )
+        rows = standings(c, "round_robin")
+        for r in rows:  # the shown game-win % is never floored
+            assert r["gwp"] == r["gameWins"] / (r["gameWins"] + r["gameLosses"])
+        floor = 0.33 if official else 0.0
+        assert all(r["omw"] >= floor and r["ogw"] >= floor for r in rows)
+        for above, below in zip(rows, rows[1:], strict=False):
+            if above["points"] == below["points"]:
+                first = "omw" if official else "gwp"
+                assert above[first] >= below[first]
+    with pytest.raises(ValueError):
+        event("round_robin", 4, official_tiebreakers="yes")
+
+
+def _agents_with_decks(root: Path) -> None:
+    """Two Legacy pilots, each mastering two downloaded decks, as Agent Studio stores them."""
+    decks = root / ".deepdeck" / "decks"
+    decks.mkdir(parents=True, exist_ok=True)
+    for index, (agent_id, deck_ids) in enumerate(
+        [
+            ("programmatic-aaaaaaaaaaaa", ["deck-a1", "deck-a2"]),
+            ("programmatic-bbbbbbbbbbbb", ["deck-b1", "deck-b2"]),
+        ]
+    ):
+        for deck_id in deck_ids:
+            (decks / f"{deck_id}.json").write_text(
+                json.dumps({"id": deck_id, "name": f"Deck {deck_id}", "format": "legacy"}),
+                encoding="utf-8",
+            )
+        directory = root / ".deepdeck" / "agents" / agent_id
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "agent.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": "deepdeck-programmatic-agent/v1",
+                    "id": agent_id,
+                    "name": f"Pilot {index}",
+                    "format": "legacy",
+                    "deckVersionIds": deck_ids,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+
+def test_random_agents_and_decks_are_drawn_once_at_start_from_the_seed(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(competitions.deck_legality, "check", lambda root, deck: {"status": "legal"})
+    _agents_with_decks(tmp_path)
+    payload = {
+        "type": "round_robin",
+        "seed": 42,
+        "legs": 3,
+        "parallel_matches": 1,
+        "entrants": [
+            {"agent_id": "random", "deck_id": "random", "name": "Random agent"},
+            {"agent_id": "random", "name": "Random agent"},
+            {"agent_id": "programmatic-aaaaaaaaaaaa", "deck_id": "random", "name": "Mine"},
+        ],
+    }
+    store, manager = service(tmp_path)
+    monkeypatch.setattr(store, "_start", lambda: None)
+    c = store.create(payload)
+    drawn = {p["id"]: p for p in c["entrants"]}
+    for p in drawn.values():
+        assert p["agent_id"] != "random" and p["deck_id"] != "random"
+        assert p["randomDeck"] is True and p["deckName"] == f"Deck {p['deck_id']}"
+    assert drawn["p1"]["randomAgent"] and drawn["p2"]["randomAgent"]
+    assert "randomAgent" not in drawn["p3"]
+    assert drawn["p3"]["agent_id"] == "programmatic-aaaaaaaaaaaa"
+    assert drawn["p3"]["deck_id"] in {"deck-a1", "deck-a2"}
+    # The default name becomes the drawn pilot (or its Playbook variant).
+    assert drawn["p1"]["name"].startswith("Pilot ")
+    assert drawn["p1"].get("playbook", False) == drawn["p1"]["name"].endswith("· Playbook")
+    # Same seed, same draws; the draws are kept for every match of the event.
+    _agents_with_decks(tmp_path / "again")
+    again, _ = service(tmp_path / "again")
+    monkeypatch.setattr(again, "_start", lambda: None)
+    assert [
+        (p["id"], p["agent_id"], p["deck_id"], p.get("playbook"))
+        for p in again.create(payload)["entrants"]
+    ] == [(p["id"], p["agent_id"], p["deck_id"], p.get("playbook")) for p in c["entrants"]]
+    c["status"] = "running"
+    for _ in range(9):
+        store.tick(c)
+        manager.jobs[str(len(manager.requests))].update(
+            status="completed", details={"completed": 1, "winner": "batch-seat-1"}
+        )
+    store.tick(c)
+    assert len(manager.requests) == 9
+    seen: dict[tuple[str, str], set[str]] = {}
+    for index, request in enumerate(manager.requests, 1):
+        match = next(m for m in c["matches"] if m.get("jobId") == str(index))
+        for seat, player in zip(request["seats"], match["players"], strict=True):
+            seen.setdefault((player, seat["agent_id"]), set()).add(seat["deck_id"])
+    for (player, agent_id), deck_ids in seen.items():
+        assert agent_id == drawn[player]["agent_id"]
+        assert deck_ids == {drawn[player]["deck_id"]}
+
+
+def test_random_agent_is_accepted_but_not_with_a_chosen_deck() -> None:
+    c = create_competition(
+        {
+            "type": "single",
+            "entrants": [{"agent_id": "random"}, {"agent_id": "random", "playbook": True}],
+        }
+    )
+    assert [p["agent_id"] for p in c["entrants"]] == ["random", "random"]
+    assert not any(p.get("playbook") for p in c["entrants"])
+    with pytest.raises(ValueError, match="random deck"):
+        create_competition(
+            {
+                "type": "single",
+                "entrants": [{"agent_id": "random", "deck_id": "x"}, {"agent_id": "a"}],
+            }
+        )

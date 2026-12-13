@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,6 +36,7 @@ from .agent_studio import (
 from .agent_studio import (
     update_agent as update_programmatic_agent,
 )
+from .card_images import etag
 from .catalogs import (
     CatalogAuthenticationError,
     CatalogError,
@@ -54,10 +56,14 @@ from .catalogs import (
     scryfall_image,
 )
 from .deck_edits import DeckRevisionConflict
+from .deck_folders import correct_folders, deck_folders
+from .deck_playbooks import deck_playbook_status
 from .deck_sync import (
     DeckSyncConflict,
+    apply_sync_all,
     import_server_workspace,
     list_server_workspaces,
+    plan_sync_all,
     prepare_league_decks,
     publish_deck,
     sync_deck,
@@ -94,11 +100,19 @@ from .league_account import (
 from .league_capacity import league_capacity
 from .league_connection import connection_status, platform_url
 from .league_mcp import league_research
+from .live_socket import register_live_socket
 from .llm_gateway import chat as agent_chat
 from .llm_gateway import llm_settings, provider_models, save_llm_settings
 from .local_diagnostics import DiagnosticStore, LocalDiagnosticsMiddleware
 from .local_statistics import local_statistics
+from .matchup_analysis import deck_lines, hand_analysis, matchup_effect_graph, matchup_lines_report
 from .models import deck_statistics, local_models, training_statistics
+from .playbooks import (
+    agent_playbooks,
+    check_shared_playbook,
+    compile_agent_playbooks,
+    save_playbook_overlay,
+)
 from .replay_lock import ReplayStorageBusyError
 from .research import search_cards as research_cards
 from .research import search_decks as research_decks
@@ -126,6 +140,8 @@ from .training_platform import (
     training_evidence,
 )
 
+_ASSISTANT_STREAM_KEEPALIVE_SECONDS = 15.0
+
 
 def create_app(root: Path | None = None) -> FastAPI:
     resolved_root = (root or project_root()).resolve()
@@ -134,6 +150,9 @@ def create_app(root: Path | None = None) -> FastAPI:
     from .competitions import CompetitionService
 
     local_competitions = CompetitionService(resolved_root, manager)
+    from .benchmarks import BenchmarkService
+
+    local_benchmarks = BenchmarkService(resolved_root, manager)
     from .league_queue import LeagueQueueService, QueueConflict
 
     league_rotation = LeagueQueueService(resolved_root, manager)
@@ -453,6 +472,32 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (ValueError, FileNotFoundError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    @app.post("/api/v1/local-competitions/plan")
+    def plan_local_competition(payload: dict[str, Any]) -> dict[str, Any]:
+        # Read-only: the size and rough duration a setup would have.
+        try:
+            return local_competitions.plan(payload)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.delete("/api/v1/local-competitions/{competition_id}")
+    def delete_local_competition(
+        competition_id: str,
+        force: bool = False,
+        x_deepdeck_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        from .competitions import CompetitionInUse
+
+        try:
+            return local_competitions.delete(competition_id, force=force)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Competition not found.") from error
+        except CompetitionInUse as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except RuntimeError as error:
+            raise HTTPException(status_code=500, detail=str(error)) from error
+
     @app.post("/api/v1/local-competitions/{competition_id}/{action}")
     def control_local_competition(
         competition_id: str, action: str, x_deepdeck_token: str | None = Header(default=None)
@@ -462,6 +507,82 @@ def create_app(root: Path | None = None) -> FastAPI:
             return local_competitions.control(competition_id, action)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Competition not found.") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.get("/api/v1/benchmarks")
+    def benchmark_history() -> dict[str, Any]:
+        return {"items": local_benchmarks.list()}
+
+    @app.get("/api/v1/benchmarks/{benchmark_id}")
+    def benchmark_detail(benchmark_id: str) -> dict[str, Any]:
+        try:
+            return local_benchmarks.get(benchmark_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Benchmark not found.") from error
+
+    @app.post("/api/v1/benchmarks", status_code=202)
+    def create_benchmark(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return local_benchmarks.create(payload)
+        except (ValueError, FileNotFoundError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/benchmarks/{benchmark_id}/stop")
+    def stop_benchmark(
+        benchmark_id: str, x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return local_benchmarks.stop(benchmark_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Benchmark not found.") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.get("/api/v1/benchmark-comparisons")
+    def benchmark_comparisons() -> dict[str, Any]:
+        return {"items": local_benchmarks.list_comparisons()}
+
+    @app.get("/api/v1/benchmark-comparisons/{comparison_id}")
+    def benchmark_comparison(comparison_id: str) -> dict[str, Any]:
+        try:
+            return local_benchmarks.get_comparison(comparison_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Comparison not found.") from error
+
+    @app.post("/api/v1/benchmark-comparisons", status_code=202)
+    def create_benchmark_comparison(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return local_benchmarks.create_comparison(payload)
+        except (ValueError, FileNotFoundError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/benchmark-comparisons/{comparison_id}/stop")
+    def stop_benchmark_comparison(
+        comparison_id: str, x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return local_benchmarks.stop_comparison(comparison_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Comparison not found.") from error
+
+    @app.post("/api/v1/deck-workshop/variants", status_code=201)
+    def create_deck_variant(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        from .deck_workshop import create_deck_variant as make_variant
+
+        try:
+            return make_variant(resolved_root, payload)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -512,6 +633,57 @@ def create_app(root: Path | None = None) -> FastAPI:
     def assert_agent_editable(agent_id: str) -> None:
         if manager.model_has_active_workers(agent_id):
             raise AgentRevisionConflict("Stop this agent before editing or restoring its strategy.")
+
+    @app.get("/api/v1/agent-studio/agents/{agent_id}/playbook")
+    def programmatic_agent_playbook(agent_id: str) -> dict[str, Any]:
+        try:
+            return agent_playbooks(resolved_root, agent_id)
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/api/v1/agent-studio/agents/{agent_id}/playbook/compile")
+    def compile_programmatic_agent_playbook(
+        agent_id: str, payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return compile_agent_playbooks(manager, agent_id, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.get("/api/v1/decks/{deck_id}/playbook")
+    def shared_deck_playbook(deck_id: str) -> dict[str, Any]:
+        try:
+            return deck_playbook_status(resolved_root, deck_id)
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/api/v1/decks/{deck_id}/playbook/check")
+    def check_shared_deck_playbook(
+        deck_id: str,
+        payload: dict[str, Any] | None = None,
+        x_deepdeck_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Compile the deck through the Engine and compare its rules with the playbook's."""
+        authorize(x_deepdeck_token)
+        try:
+            return check_shared_playbook(manager, deck_id, payload or {}, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.put("/api/v1/agent-studio/agents/{agent_id}/playbook/overlays")
+    def save_programmatic_agent_playbook_overlay(
+        agent_id: str, payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return save_playbook_overlay(resolved_root, agent_id, payload)
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.get("/api/v1/agent-studio/agents/{agent_id}/revisions")
     def programmatic_agent_revisions(agent_id: str) -> dict[str, Any]:
@@ -622,54 +794,66 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (JobValidationError, OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    async def run_assistant(
+        payload: dict[str, Any], emit: Callable[[dict[str, Any]], None]
+    ) -> None:
+        """Run one assistant turn, reporting every event and a final done/error."""
+        sent_chars = 0
+
+        def bounded(event: dict[str, Any]) -> None:
+            nonlocal sent_chars
+            if event.get("type") == "delta":
+                sent_chars += len(str(event.get("text", "")))
+                if sent_chars > 100_000:
+                    raise ValueError("The streamed reply exceeded the local display limit.")
+            emit(event)
+
+        try:
+            result = await agent_chat(
+                resolved_root, payload, manager.create, assert_agent_editable, on_event=bounded
+            )
+            emit({"type": "done", "result": result})
+        except (httpx.HTTPError, JobValidationError, OSError, ValueError):
+            # Never leak provider credentials or exception URLs into a stream.
+            emit(
+                {
+                    "type": "error",
+                    "message": "The assistant stream was interrupted. Inspect any completed actions before sending again. No action was retried automatically.",
+                }
+            )
+        except Exception:
+            emit(
+                {
+                    "type": "error",
+                    "message": "The assistant could not finish. Review completed actions before retrying. No action was repeated automatically.",
+                }
+            )
+
+    # The page's live updates (assistant turns, job and competition progress)
+    # share one WebSocket so they never hold the browser's HTTP connections.
+    register_live_socket(app, token=session_token, assistant=run_assistant)
+
     @app.post("/api/v1/agent-studio/chat/stream")
     async def programmatic_agent_chat_stream(
         payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
     ) -> StreamingResponse:
+        """SSE variant for non-browser clients; the web app uses the live socket."""
         authorize(x_deepdeck_token)
 
         async def output() -> AsyncIterator[str]:
             queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
             loop = asyncio.get_running_loop()
-            sent_chars = 0
 
             def emit(event: dict[str, Any]) -> None:
-                nonlocal sent_chars
-                if event.get("type") == "delta":
-                    sent_chars += len(str(event.get("text", "")))
-                    if sent_chars > 100_000:
-                        raise ValueError("The streamed reply exceeded the local display limit.")
                 loop.call_soon_threadsafe(queue.put_nowait, event)
 
-            async def run() -> None:
-                try:
-                    result = await agent_chat(
-                        resolved_root, payload, manager.create, assert_agent_editable, on_event=emit
-                    )
-                    emit({"type": "done", "result": result})
-                except (httpx.HTTPError, JobValidationError, OSError, ValueError):
-                    # Never leak provider credentials or exception URLs into a stream.
-                    emit(
-                        {
-                            "type": "error",
-                            "message": "The assistant stream was interrupted. Inspect any completed actions before sending again. No action was retried automatically.",
-                        }
-                    )
-                except Exception:
-                    emit(
-                        {
-                            "type": "error",
-                            "message": "The assistant could not finish. Review completed actions before retrying. No action was repeated automatically.",
-                        }
-                    )
-
-            task = asyncio.create_task(run())
+            task = asyncio.create_task(run_assistant(payload, emit))
             try:
                 yield 'data: {"type":"status","message":"Connecting to your assistant…"}\n\n'
                 while True:
                     try:
-                        event = await asyncio.wait_for(queue.get(), timeout=15)
-                    except TimeoutError:
+                        event = await asyncio.wait_for(queue.get(), timeout=_ASSISTANT_STREAM_KEEPALIVE_SECONDS)
+                    except asyncio.TimeoutError:
                         yield ": keepalive\n\n"
                         continue
                     yield "data: " + json.dumps(event, ensure_ascii=False, default=str) + "\n\n"
@@ -1040,6 +1224,20 @@ def create_app(root: Path | None = None) -> FastAPI:
         except CatalogError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    @app.get("/api/v1/deck-folders")
+    def deck_folder_tree() -> dict[str, Any]:
+        return deck_folders(resolved_root)
+
+    @app.post("/api/v1/deck-folders/corrections")
+    def deck_folder_correction(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return correct_folders(resolved_root, payload)
+        except (OSError, ValueError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
     @app.get("/api/v1/deck-workshop/decks")
     def workshop_decks() -> dict[str, Any]:
         return {"items": list_workshop_decks(resolved_root)}
@@ -1048,6 +1246,28 @@ def create_app(root: Path | None = None) -> FastAPI:
     def owned_site_decks() -> dict[str, Any]:
         try:
             return {"items": list_server_workspaces(resolved_root)}
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
+    @app.get("/api/v1/deck-workshop/sync-all")
+    def sync_all_plan() -> dict[str, Any]:
+        """Dry run: what "Sync all" would copy each way. Writes nothing."""
+        try:
+            return plan_sync_all(resolved_root)
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
+    @app.post("/api/v1/deck-workshop/sync-all")
+    def sync_all_apply(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        choices = payload.get("choices") or {}
+        expected = payload.get("expected") or {}
+        if not isinstance(choices, dict) or not isinstance(expected, dict):
+            raise HTTPException(status_code=422, detail="choices and expected must be objects.")
+        try:
+            return apply_sync_all(resolved_root, choices, expected)
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
 
@@ -1152,21 +1372,57 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    def deck_deletion_blocker(deck_id: str) -> str | None:
+        """Why a local deck cannot be deleted yet: an agent masters it, or an unfinished
+        competition may still draw it. Finished competitions keep the deck names they recorded."""
+        for agent in list_programmatic_agents(resolved_root):
+            if deck_id in agent.get("deckVersionIds", []):
+                return f"Unlink this deck from {agent['name']} in the agent workshop before deleting it."
+        for competition in local_competitions.list():
+            if competition.get("status") == "completed":
+                continue
+            if any(p.get("deck_id") == deck_id for p in competition.get("entrants", [])):
+                return (
+                    f"The competition {competition.get('name', '')} still uses this deck. "
+                    "Finish or delete it first."
+                )
+        return None
+
     @app.delete("/api/v1/deck-workshop/decks/{deck_id}")
     def remove_local_deck(
         deck_id: str, x_deepdeck_token: str | None = Header(default=None)
     ) -> dict[str, Any]:
         authorize(x_deepdeck_token)
-        for agent in list_programmatic_agents(resolved_root):
-            if deck_id in agent.get("deckVersionIds", []):
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Unlink this deck from {agent['name']} in the agent workshop before deleting it.",
-                )
+        blocker = deck_deletion_blocker(deck_id)
+        if blocker:
+            raise HTTPException(status_code=409, detail=blocker)
         try:
             return delete_workshop_deck(resolved_root, deck_id)
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/api/v1/deck-workshop/decks/delete")
+    def remove_local_decks(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        """Delete several local decks; each refusal is reported and does not stop the others.
+        The League site copy is never touched: the League API offers no deck deletion."""
+        authorize(x_deepdeck_token)
+        deck_ids = payload.get("deckIds")
+        if not isinstance(deck_ids, list) or not all(isinstance(d, str) for d in deck_ids):
+            raise HTTPException(status_code=422, detail="deckIds must be a list of deck ids.")
+        deleted: list[dict[str, Any]] = []
+        refused: list[dict[str, Any]] = []
+        for deck_id in dict.fromkeys(deck_ids):
+            blocker = deck_deletion_blocker(deck_id)
+            if blocker:
+                refused.append({"id": deck_id, "reason": blocker})
+                continue
+            try:
+                deleted.append(delete_workshop_deck(resolved_root, deck_id))
+            except (OSError, ValueError) as error:
+                refused.append({"id": deck_id, "reason": str(error)})
+        return {"deleted": deleted, "refused": refused}
 
     @app.post("/api/v1/catalog/decks/{version_id}/download")
     def download_deck(
@@ -1202,16 +1458,15 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=500, detail=str(error)) from error
 
     @app.get("/api/scryfall-images/{image_path:path}", include_in_schema=False)
-    def card_image(image_path: str) -> Response:
+    def card_image(image_path: str, request: Request) -> Response:
         try:
-            content, content_type = scryfall_image(image_path)
+            content, content_type = scryfall_image(image_path, resolved_root)
         except CatalogError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
-        return Response(
-            content=content,
-            media_type=content_type,
-            headers={"Cache-Control": "public, max-age=604800, immutable"},
-        )
+        headers = {"Cache-Control": "public, max-age=604800, immutable", "ETag": etag(content)}
+        if request.headers.get("if-none-match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+        return Response(content=content, media_type=content_type, headers=headers)
 
     @app.get("/api/v1/catalog/cards/autocomplete")
     def card_name_autocomplete(query: str = "") -> dict[str, list[str]]:
@@ -1288,6 +1543,46 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found.")
         return found
 
+    @app.post("/api/v1/analysis/matchup")
+    def matchup_analysis(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return matchup_effect_graph(manager, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/analysis/matchup/report")
+    def matchup_report_analysis(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return matchup_lines_report(manager, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/analysis/lines")
+    def lines_analysis(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return deck_lines(manager, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/analysis/hand")
+    def opening_hand_analysis(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return hand_analysis(manager, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
     @app.post("/api/v1/jobs", status_code=202)
     def start_job(
         payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
@@ -1313,20 +1608,25 @@ def create_app(root: Path | None = None) -> FastAPI:
     frontend = source_frontend if source_frontend.is_dir() else packaged_frontend
     assets = frontend / "assets"
     if assets.is_dir():
-        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+        app.mount("/assets", _BuildAssets(directory=assets), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def frontend_route(path: str) -> FileResponse:
+        # SPA fallback: every page URL (/decks/x, /competitions/c/matches/j, ...)
+        # loads the app, which reads its screen from the URL. Unknown API or
+        # asset paths stay real 404s instead of silently returning HTML.
+        head = path.split("/", 1)[0]
+        if head in {"api", "assets"}:
+            raise HTTPException(status_code=404, detail="Not found.")
         index = frontend / "index.html"
         if not index.is_file():
             raise HTTPException(
                 status_code=503,
                 detail="Frontend is not built. Run npm run build in apps/learner-web.",
             )
-        return FileResponse(
-            index,
-            headers={"Cache-Control": "no-store, max-age=0"},
-        )
+        # Revalidate on every load so a rebuilt frontend is picked up at once;
+        # the hashed chunks it references stay cacheable (see _BuildAssets).
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     app.add_middleware(
         LocalDiagnosticsMiddleware,
@@ -1334,6 +1634,25 @@ def create_app(root: Path | None = None) -> FastAPI:
         routes=frozenset(route.path for route in app.routes if hasattr(route, "path")),
     )
     return app
+
+
+# Vite names built chunks `name-<8 char content hash>.ext`. Files copied from
+# public/assets keep their plain names and must stay revalidated.
+_HASHED_ASSET = re.compile(r"-[A-Za-z0-9_-]{8}\.(?:js|css|woff2?|ttf|eot|svg|png|jpe?g|webp|gif)$")
+
+
+class _BuildAssets(StaticFiles):
+    """Serve /assets with long caching for content-hashed build files only."""
+
+    def file_response(
+        self, full_path: Any, stat_result: Any, scope: Any, status_code: int = 200
+    ) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        if _HASHED_ASSET.search(str(full_path)):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 _default_app_lock = threading.Lock()

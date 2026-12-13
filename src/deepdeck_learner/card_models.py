@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from . import scryfall
 from .dependencies import current_revision, engine_binary
+from .league_connection import platform_url
 
 
 class CardModelError(RuntimeError):
@@ -76,6 +79,46 @@ def requires_face_characteristics(card: dict[str, Any]) -> bool:
     ) and not faces_are_complete
 
 
+SITE_BATCH_SIZE = 500
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _request_site_characteristics(scryfall_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Printed P/T by Scryfall id from the DeepDeck site; unreachable means empty."""
+    found: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(scryfall_ids), SITE_BATCH_SIZE):
+        batch = scryfall_ids[start : start + SITE_BATCH_SIZE]
+        try:
+            response = httpx.post(
+                f"{platform_url()}/cards/cheapest-printings",
+                json={"scryfallIds": batch},
+                headers={"Accept": "application/json", "User-Agent": "DeepDeckLearner/0.2"},
+                timeout=20.0,
+            )
+            response.raise_for_status()
+            body = response.json()
+        except (httpx.HTTPError, ValueError):
+            return found  # Scryfall stays the fallback for everything left.
+        items = body.get("data") if isinstance(body, dict) else None
+        for item in items if isinstance(items, list) else []:
+            card = item.get("card") if isinstance(item, dict) else None
+            source_id = str(item.get("sourceScryfallId") or "") if isinstance(item, dict) else ""
+            if not isinstance(card, dict) or source_id not in batch:
+                continue
+            facts: dict[str, Any] = {"power": card.get("power"), "toughness": card.get("toughness")}
+            if card.get("layout"):
+                facts["layout"] = card["layout"]
+            found[source_id] = facts
+    return found
+
+
 def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fill absent printed P/T from Scryfall without trusting stale deck snapshots."""
     cache_path = root / ".deepdeck" / "scryfall-card-characteristics.json"
@@ -118,27 +161,41 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
         ):
             missing[scryfall_id] = card
 
-    for start in range(0, len(missing), 75):
-        identifiers = list(missing)[start : start + 75]
+    # The DeepDeck site serves printed P/T from its own card database; it has
+    # no per-face data, so double-faced cards still go to Scryfall.
+    site_wanted = [
+        card_id
+        for card_id, card in missing.items()
+        if not requires_face_characteristics(card) and _is_uuid(card_id)
+    ]
+    from_site: set[str] = set()
+    for card_id, site_facts in _request_site_characteristics(site_wanted).items():
+        if site_facts.get("power") is not None and site_facts.get("toughness") is not None:
+            cached_cards[card_id] = site_facts
+            from_site.add(card_id)
+    scryfall_wanted = [card_id for card_id in missing if card_id not in from_site]
+
+    scryfall_error: CardModelError | None = None
+    for start in range(0, len(scryfall_wanted), 75):
+        identifiers = scryfall_wanted[start : start + 75]
         try:
-            response = httpx.post(
-                "https://api.scryfall.com/cards/collection",
-                json={"identifiers": [{"id": card_id} for card_id in identifiers]},
-                headers={
-                    "Accept": "application/json;q=0.9,*/*;q=0.8",
-                    "User-Agent": "DeepDeckLearner/0.2",
-                },
+            body = scryfall.post_collection(
+                [{"id": card_id} for card_id in identifiers],
+                user_agent="DeepDeckLearner/0.2",
                 timeout=30.0,
             )
-            response.raise_for_status()
-            body = response.json()
         except (httpx.HTTPError, ValueError) as error:
-            raise CardModelError(
+            scryfall_error = CardModelError(
                 f"Scryfall could not provide missing card characteristics: {error}"
-            ) from error
-        data = body.get("data") if isinstance(body, dict) else None
+            )
+            scryfall_error.__cause__ = error
+            break
+        data = body.get("data")
         if not isinstance(data, list):
-            raise CardModelError("Scryfall did not return the requested card characteristics.")
+            scryfall_error = CardModelError(
+                "Scryfall did not return the requested card characteristics."
+            )
+            break
         for result in data:
             if not isinstance(result, dict):
                 continue
@@ -200,6 +257,9 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
             encoding="utf-8",
         )
         pending.replace(cache_path)
+    if scryfall_error is not None:
+        # Cards the site already answered are cached above; only the rest fail.
+        raise scryfall_error
 
     enriched: list[dict[str, Any]] = []
     unresolved: list[str] = []

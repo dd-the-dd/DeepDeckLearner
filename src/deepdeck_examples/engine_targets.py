@@ -42,9 +42,23 @@ class EngineAction(Action):
 
 
 class EngineDecision(Decision):
+    _engine_actions: tuple[Action, ...] | None = None
+    _actions_by_id: dict[str, Action] | None = None
+
     @property
     def actions(self) -> list[Action]:
-        return [EngineAction(action.raw) for action in super().actions]
+        # A decision can carry thousands of payment or exile permutations and
+        # agents read this list many times per decision: build it once.
+        if self._engine_actions is None:
+            self._engine_actions = tuple(EngineAction(action.raw) for action in super().actions)
+        return list(self._engine_actions)
+
+    def action(self, action_id: str) -> Action | None:
+        if self._actions_by_id is None:
+            self._actions_by_id = {}
+            for action in self.actions:
+                self._actions_by_id.setdefault(action.id, action)
+        return self._actions_by_id.get(action_id)
 
 
 def compatible_action(action: Action) -> Action:

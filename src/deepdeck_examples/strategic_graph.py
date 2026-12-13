@@ -8,14 +8,18 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
-from typing import Any
+from typing import Any, Protocol
 
 from deepdeck_agent import Action, Card, Decision, Game
 
 from .decision_nodes import ACTION_KINDS, SIGNALS, evaluate_nodes, normalize_custom_nodes
 from .engine_targets import compatible_action, target_references
+from .stack_threat import counter_cost_points, stack_impact
 
 STRATEGY_GRAPH_VERSION = "strategy-graph/v1"
+HOLD_FOR_PIECE = 60.0
+"""Extra reserve on a counter when the opponent's playbook knows their key pieces and the
+spell on the stack is not one of them."""
 STRATEGY_GRAPH_IMPLEMENTATION = "combat-value/2026-10-21"
 ARCHETYPES = ("aggro", "tempo", "midrange", "control", "combo")
 
@@ -393,6 +397,22 @@ class PolicyPattern:
 
 
 @dataclass(frozen=True)
+class CardRoleTable(PolicyPattern):
+    """Card roles read from the effect-graph IR by a playbook (`line_setup`, `must_answer`...):
+    a name lookup instead of a text pattern. `card_tags` adds its roles; it never matches as a
+    pattern, so it adjusts no node by itself."""
+
+    roles: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    """Casefolded card name -> roles."""
+
+    def matches(self, value: Card | Mapping[str, Any], tags: set[str]) -> bool:
+        return False
+
+    def roles_of(self, value: Card | Mapping[str, Any]) -> frozenset[str]:
+        return self.roles.get(card_name(value).casefold(), frozenset())
+
+
+@dataclass(frozen=True)
 class StrategyPolicy:
     version: str = STRATEGY_GRAPH_VERSION
     archetype_mix: Mapping[str, float] = field(default_factory=lambda: PROFILE_MIXES["balanced"])
@@ -613,6 +633,9 @@ def card_tags(
     value: Card | Mapping[str, Any], patterns: Sequence[PolicyPattern] = ()
 ) -> frozenset[str]:
     tags = _base_card_tags(value)
+    for pattern in patterns:
+        if isinstance(pattern, CardRoleTable):
+            tags.update(pattern.roles_of(value))
     # Patterns can depend on built-in tags; iterate once more for derived custom tags.
     for _ in range(2):
         for pattern in patterns:
@@ -959,6 +982,51 @@ def _attack_trigger_value(attacker: Card) -> float:
     return min(160.0, result)
 
 
+BLOCK_EQUITY_POINTS = 240.0
+"""Score points per unit of race equity (-1..+1) when judging a block.
+
+Scaled so a chump block at a healthy life total (a few points of race equity)
+loses to the material it throws away, while a block that turns a lost race
+into a close one outweighs any single creature."""
+
+
+def _block_race_delta(
+    game: Game,
+    attacker: Card,
+    blocker: Card,
+    unblocked: int,
+    trample: int,
+    attacker_survives: bool,
+    blocker_dies: bool,
+) -> float:
+    """Race equity gained by blocking instead of taking the damage, in score points.
+
+    Each clock is the total power on its side; the race is judged at the start
+    of our next turn, as `equity.race_equity` does for card valuation.
+    """
+    from .equity import NO_CLOCK, race_equity  # equity imports this module.
+
+    def turns(life: int, damage: float) -> float:
+        return NO_CLOCK if damage <= 0 else max(1.0, math.ceil(max(1, life) / damage))
+
+    ours = sum(max(0, card.power) for card in game.me.battlefield if card.is_type("Creature"))
+    theirs = sum(
+        max(0, card.power)
+        for player in game.opponents
+        for card in player.battlefield
+        if card.is_type("Creature")
+    )
+    opponent_life = min((player.life for player in game.opponents), default=20)
+    life = game.me.life
+    take = race_equity(turns(opponent_life, ours), turns(life - unblocked, theirs), our_turn=True)
+    block = race_equity(
+        turns(opponent_life, ours - (max(0, blocker.power) if blocker_dies else 0)),
+        turns(life - trample, theirs - (0 if attacker_survives else max(0, attacker.power))),
+        our_turn=True,
+    )
+    return (block - take) * BLOCK_EQUITY_POINTS
+
+
 def _incoming_combat_damage(enemies: Sequence[Card], defenders: Sequence[Card]) -> int:
     """Conservative next-turn damage, assigning each blocker at most once."""
     available = list(defenders)
@@ -1071,6 +1139,12 @@ def _clock(
     return min(candidates, key=lambda clock: (clock.turns, -clock.confidence, clock.kind))
 
 
+def known_to_viewer(card: Card) -> bool:
+    """Whether the Engine showed this opposing hidden-zone card to the viewer."""
+    flags = card.raw.get("flags")
+    return isinstance(flags, dict) and flags.get("knownToViewer") is True
+
+
 def assess_board(game: Game, policy: StrategyPolicy) -> BoardAssessment:
     me = game.me
     opponents = game.opponents
@@ -1099,7 +1173,9 @@ def assess_board(game: Game, policy: StrategyPolicy) -> BoardAssessment:
         opponent_battlefield,
         me.battlefield,
         library_size=len(me.zone("library")),
-        hand=[card for opponent in opponents for card in opponent.hand],
+        # Only cards the Engine marked as known to us (revealed hands, cards we
+        # looked at). Never read an opposing hand from an unfiltered state.
+        hand=[card for opponent in opponents for card in opponent.hand if known_to_viewer(card)],
         patterns=policy.patterns,
     )
     tempo = max(-1.0, min(1.0, (opposing_clock.turns - our_clock.turns) / 6.0))
@@ -1179,10 +1255,43 @@ class ActionScore:
         }
 
 
+class GraphAdvisor(Protocol):
+    """Matchup knowledge the graph consults when given one (`playbook.runtime.PlaybookAdvisor`)."""
+
+    def target_value(self, target: Card, source: Card | None) -> float | None:
+        """The value of removing an opposing permanent; None keeps `permanent_value`."""
+
+    def stack_threat(self, card: Card) -> float | None:
+        """Points for countering `card`, a piece of the opponent's line; 0 when their pieces
+        are known and it is not one; None without matchup knowledge."""
+
+    def priority_contributions(
+        self, decision: Decision, action: Action, source: Card | None, tags: set[str]
+    ) -> list[ScoreContribution]:
+        """Extra contributions for a castSpell, activateAbility or playLand action."""
+
+    def mulligan_contribution(self, hand: Sequence[Card], taken: int) -> ScoreContribution | None:
+        """A vote on keeping `hand` after `taken` mulligans (positive: keep)."""
+
+    def bottom_value(self, card: Card, hand: Sequence[Card]) -> float:
+        """What keeping `card` adds to the hand (bottomed last when high)."""
+
+
 class WeightedDecisionGraph:
-    def __init__(self, policy: StrategyPolicy):
+    def __init__(self, policy: StrategyPolicy, advisor: GraphAdvisor | None = None):
         self.policy = policy
+        self.advisor = advisor
         self._assessment_cache: BoardAssessment | None = None
+
+    def _player_threat(self, player_ids: Iterable[str]) -> float | None:
+        """Multiplayer: the advisor's points for aiming at these opponents, from their threat
+        relative to the most threatening one (`playbook.threat`); None without an advisor that
+        ranks opponents, or in a two-player game."""
+        read = getattr(self.advisor, "player_threat", None)
+        if read is None:
+            return None
+        found = [value for player_id in player_ids if (value := read(player_id)) is not None]
+        return sum(found) / len(found) if found else None
 
     def _assessment(self, game: Game) -> BoardAssessment:
         if self._assessment_cache is None:
@@ -1287,13 +1396,60 @@ class WeightedDecisionGraph:
                         weight_adjustment=adjustments.get("combo_progress", 0.0),
                     )
             elif is_counter and controller in opponents:
-                self._add(
-                    values,
-                    "interaction",
-                    68 + 52 * assessment.needs["answer_stack"] + 0.35 * target_value,
-                    "Counter an opposing stack object, not merely any spell on the stack.",
-                    weight_adjustment=adjustments.get("interaction", 0.0),
+                impact = stack_impact(decision.game, decision.player_id, target)
+                if impact is not None and impact.minor:
+                    self._add(
+                        values,
+                        "interaction",
+                        impact.value,
+                        "The object only makes mana or draws: little to stop with a counter.",
+                        weight_adjustment=adjustments.get("interaction", 0.0),
+                    )
+                else:
+                    self._add(
+                        values,
+                        "interaction",
+                        68
+                        + 52 * assessment.needs["answer_stack"]
+                        + 0.35 * target_value
+                        + (impact.value if impact is not None else 0.0),
+                        "Counter an opposing stack object, not merely any spell on the stack."
+                        if impact is None
+                        else f"Counter an opposing stack object: its {impact.kind} matters.",
+                        weight_adjustment=adjustments.get("interaction", 0.0),
+                    )
+                pitch = counter_cost_points(decision.game, action)
+                if pitch:
+                    self._add(
+                        values,
+                        "resource_preservation",
+                        -pitch,
+                        "The counter's alternative cost spends another card or life.",
+                        weight_adjustment=adjustments.get("resource_preservation", 0.0),
+                    )
+                read_threat = getattr(self.advisor, "stack_threat", None)
+                threat: float | None = (
+                    read_threat(target_card)
+                    if target_card is not None and read_threat is not None
+                    else None
                 )
+                if threat:
+                    self._add(
+                        values,
+                        "combo_disruption",
+                        threat,
+                        "Playbook: this spell is a piece of the opponent's line.",
+                        weight_adjustment=adjustments.get("combo_disruption", 0.0),
+                    )
+                aimed = self._player_threat([controller])
+                if aimed:
+                    self._add(
+                        values,
+                        "interaction",
+                        aimed,
+                        "Playbook: counter the most threatening opponent first.",
+                        weight_adjustment=adjustments.get("interaction", 0.0),
+                    )
                 if target_tags & {"combo_enabler", "combo_payoff", "alternate_clock"}:
                     self._add(
                         values,
@@ -1338,9 +1494,13 @@ class WeightedDecisionGraph:
                 lethal_damage = (
                     bool(protected) and "burn" in target_tags and decision.game.me.life <= 3
                 )
-                urgent_target = bool(
-                    target_tags
-                    & {"combo_enabler", "combo_payoff", "alternate_clock", "must_answer"}
+                urgent_target = (
+                    bool(
+                        target_tags
+                        & {"combo_enabler", "combo_payoff", "alternate_clock", "must_answer"}
+                    )
+                    or bool(threat)
+                    or (impact is not None and impact.urgent)
                 )
                 if (
                     target_card is not None
@@ -1356,7 +1516,7 @@ class WeightedDecisionGraph:
                             for card in decision.game.me.hand
                         ),
                     )
-                    low_impact = (
+                    low_impact = (impact is not None and impact.minor) or (
                         target_card is not None
                         and mana_value(target_card) <= 2
                         and bool(target_tags & {"cantrip", "card_selection", "card_draw"})
@@ -1366,6 +1526,8 @@ class WeightedDecisionGraph:
                         + 85 * self.policy.archetype_mix.get("combo", 0.0)
                         + 50 * assessment.needs["preserve_resources"]
                         + (80 if low_impact else 0)
+                        # Their playbook names the pieces to wait for, and this is not one.
+                        + (HOLD_FOR_PIECE if threat == 0.0 else 0)
                     ) / math.sqrt(counters_left)
                     self._add(
                         values,
@@ -1383,9 +1545,16 @@ class WeightedDecisionGraph:
                     weight_adjustment=adjustments.get("card_value", 0.0),
                 )
 
-    @staticmethod
-    def _target_value(targets: Sequence[Card]) -> float:
-        return sum(permanent_value(target) for target in targets)
+    def _target_value(self, targets: Sequence[Card], source: Card | None = None) -> float:
+        """The value of the targets; for opposing targets, the advisor's matchup value when it
+        has one (`source` is the card that would remove them)."""
+        if self.advisor is None:
+            return sum(permanent_value(target) for target in targets)
+        total = 0.0
+        for target in targets:
+            value = self.advisor.target_value(target, source)
+            total += permanent_value(target) if value is None else value
+        return total
 
     def _score_land_denial(
         self,
@@ -1639,6 +1808,8 @@ class WeightedDecisionGraph:
                     -32,
                     "A tapped land delays this turn's mana.",
                 )
+            if self.advisor is not None:
+                values.extend(self.advisor.priority_contributions(decision, action, land, tags))
             return self._finish(action, values, tags, decision)
         if action.kind not in {"castSpell", "activateAbility", "specialAction"}:
             self._add(values, "card_value", -500, "This action does not advance the current plan.")
@@ -1796,6 +1967,17 @@ class WeightedDecisionGraph:
                 "Direct damage advances the active clock.",
                 weight_adjustment=adjustments.get("clock_pressure", 0.0),
             )
+        aimed = self._player_threat(
+            player.id for player in decision.game.opponents if player.id in action.target_player_ids
+        )
+        if aimed:
+            self._add(
+                values,
+                "clock_pressure",
+                aimed,
+                "Playbook: aim at the most threatening opponent.",
+                weight_adjustment=adjustments.get("clock_pressure", 0.0),
+            )
         if "mill" in tags and action.target_player_ids:
             self._add(
                 values,
@@ -1805,8 +1987,8 @@ class WeightedDecisionGraph:
                 weight_adjustment=adjustments.get("clock_pressure", 0.0),
             )
 
-        opposing_value = self._target_value(opposing_targets)
-        friendly_value = self._target_value(friendly_targets)
+        opposing_value = self._target_value(opposing_targets, source)
+        friendly_value = sum(permanent_value(target) for target in friendly_targets)
         if tags & {"removal", "interaction"} and opposing_targets:
             self._add(
                 values,
@@ -1918,6 +2100,8 @@ class WeightedDecisionGraph:
                             f"Deck pattern {pattern.id!r} applies.",
                             weight_adjustment=adjustment,
                         )
+        if self.advisor is not None:
+            values.extend(self.advisor.priority_contributions(decision, action, source, tags))
         return self._finish(action, values, tags, decision)
 
     def score_attack(self, decision: Decision, action: Action) -> ActionScore:
@@ -1944,6 +2128,9 @@ class WeightedDecisionGraph:
         # creatures never block a known defender's attack in multiplayer.
         defenders = defenders or decision.game.opponents
         target_life = min((player.life for player in defenders), default=20)
+        aimed = self._player_threat(player.id for player in defenders) if action.target_player_ids else None
+        if aimed:
+            self._add(values, "combat_pressure", aimed, "Playbook: attack the most threatening opponent.")
         keywords = combat_keywords(attacker)
         # Do not advertise text-search role tags as currently active abilities.
         tags.difference_update(
@@ -2069,21 +2256,26 @@ class WeightedDecisionGraph:
             self._add(values, "combat_survival", -500, "Combatant is unavailable.")
             return self._finish(action, values, set(), decision)
         tags = set(card_tags(blocker, self.policy.patterns))
-        kills = blocker.power >= attacker.toughness
-        survives = blocker.toughness > attacker.power
-        lethal = attacker.power >= decision.game.me.life
+        game = decision.game
+        keywords = combat_keywords(attacker)
+        unblocked = max(0, attacker.power) * (2 if "doublestrike" in keywords else 1)
+        # The same first-strike/deathtouch exchange the attack side assumes.
+        exchange, trample, attacker_survives = _combat_exchange(attacker, [blocker])
+        attacker_loss = 0.0 if attacker_survives else permanent_value(attacker)
+        blocker_dies = exchange + attacker_loss > 0
+        lethal = unblocked >= game.me.life and trample < game.me.life
         if lethal:
             self._add(values, "combat_survival", 10_000, "This block prevents lethal damage.")
         self._add(
             values,
             "combat_survival",
-            attacker.power * 12 + (48 if kills else 0) + (36 if survives else -18),
-            "Prevent damage and evaluate the combat exchange.",
+            _block_race_delta(
+                game, attacker, blocker, unblocked, trample, attacker_survives, blocker_dies
+            ),
+            "Compare the race after this block with the race after taking the damage.",
         )
-        value_delta = permanent_value(attacker) - (0 if survives else permanent_value(blocker))
-        self._add(
-            values, "card_value", value_delta, "Compare permanents gained and lost in combat."
-        )
+        # Material actually exchanged: an attacker that survives is not gained.
+        self._add(values, "card_value", -exchange, "Compare permanents gained and lost in combat.")
         if tags & {"card_draw", "tax", "token_maker"} and not lethal:
             self._add(
                 values, "resource_preservation", -30, "Avoid trading a useful engine casually."
@@ -2204,7 +2396,12 @@ class WeightedDecisionGraph:
 
 
 def opening_hand_score(
-    hand: Sequence[Card], policy: StrategyPolicy, *, cards_after_keep: int | None = None
+    hand: Sequence[Card],
+    policy: StrategyPolicy,
+    *,
+    cards_after_keep: int | None = None,
+    advisor: GraphAdvisor | None = None,
+    mulligans_taken: int = 0,
 ) -> tuple[float, tuple[ScoreContribution, ...]]:
     lands = [card for card in hand if card.is_type("Land")]
     spells = [card for card in hand if not card.is_type("Land")]
@@ -2312,10 +2509,27 @@ def opening_hand_score(
                 "A further mulligan loses additional cards.",
             )
         )
+    if advisor is not None:
+        # The matchup's line odds of this hand against a mulligan, counting the card it loses;
+        # silent unless they clearly disagree (the reference's own terms stay its vote).
+        vote = advisor.mulligan_contribution(hand, mulligans_taken)
+        if vote is not None:
+            contributions.append(vote)
     return sum(item.score for item in contributions), tuple(contributions)
 
 
-def mulligan_bottom_value(card: Card, hand: Sequence[Card], policy: StrategyPolicy) -> float:
+def mulligan_bottom_value(
+    card: Card,
+    hand: Sequence[Card],
+    policy: StrategyPolicy,
+    advisor: GraphAdvisor | None = None,
+) -> float:
+    if advisor is not None:
+        return _mulligan_bottom_value(card, hand, policy) + advisor.bottom_value(card, hand)
+    return _mulligan_bottom_value(card, hand, policy)
+
+
+def _mulligan_bottom_value(card: Card, hand: Sequence[Card], policy: StrategyPolicy) -> float:
     tags = card_tags(card, policy.patterns)
     lands = sum(item.is_type("Land") for item in hand)
     value = 8.0 + 6.0 * mana_value(card)

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 
 import AsyncActionButton from './AsyncActionButton';
-import { loadJob, stopJob, type Job } from './api';
+import { loadJob, stopJob, watchRoute, type Job } from './api';
+import { playbookProgressLabel } from './playbook-variant';
 
 export function mergeObservedJob(current: Job, incoming: Job): Job {
   if (current.id !== incoming.id) return incoming;
@@ -21,24 +22,17 @@ export default function TableLaunch({ job, onUpdate, onClose }: {
   useEffect(() => {
     if (!pending || stopping) return;
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      try {
-        const latest = await loadJob(job.id);
-        if (disposed || stopRequested.current) return;
-        setError('');
-        onUpdate(latest);
-        if (['queued', 'running'].includes(latest.status) && !latest.details?.sessionId) {
-          timer = setTimeout(() => void poll(), 1000);
-        }
-      } catch (reason) {
-        if (disposed || stopRequested.current) return;
-        setError(`Reconnecting to your existing table. ${reason instanceof Error ? reason.message : 'The local controller is unavailable.'}`);
-        timer = setTimeout(() => void poll(), 2000);
-      }
-    }
-    void poll();
-    return () => { disposed = true; clearTimeout(timer); };
+    // Pushed over the live socket (short polls if it is down) until the session
+    // exists: the parent then swaps this view for the table and this stops.
+    const stop = watchRoute(`/api/v1/jobs/${encodeURIComponent(job.id)}`, 1000, () => loadJob(job.id), raw => raw as Job, (latest) => {
+      if (disposed || stopRequested.current) return;
+      setError('');
+      onUpdate(latest);
+    }, (reason) => {
+      if (disposed || stopRequested.current) return;
+      setError(`Reconnecting to your existing table. ${reason.message || 'The local controller is unavailable.'}`);
+    });
+    return () => { disposed = true; stop(); };
   }, [job.id, pending, stopping, onUpdate]);
 
   async function cancel() {
@@ -64,9 +58,10 @@ export default function TableLaunch({ job, onUpdate, onClose }: {
     <p>{pending ? 'Connecting the saved agents and opening the game on your computer. You do not need to start it again.' : 'Your saved decks and strategies are still available. Any available recording is in Replays.'}</p>
     {pending && <ol className="table-launch-steps" aria-label="Table preparation" role="status">
       <li className="done"><span aria-hidden="true">✓</span><div><strong>Setup accepted</strong><small>Your seats, decks and settings are saved.</small></div></li>
-      <li className="current"><span className="async-button-spinner" aria-hidden="true" /><div><strong>{job.status === 'queued' ? 'Waiting for the local worker' : 'Connecting agent & Engine'}</strong><small>The table will open here as soon as it is ready.</small></div></li>
+      <li className="current"><span className="async-button-spinner" aria-hidden="true" /><div><strong>{job.status === 'queued' ? 'Waiting for the local worker' : job.details?.playbook?.state === 'preparing' ? playbookProgressLabel(job) : 'Connecting agent & Engine'}</strong><small>The table will open here as soon as it is ready.</small></div></li>
     </ol>}
     <p className="table-launch-match">{job.label}</p>
+    {job.details?.playbook?.state === 'fallback' && job.details.playbook.note && <p className="inline-notice" role="note">{job.details.playbook.note}</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {setupIssue && <p className="inline-error" role="alert">{setupIssue}</p>}
     {!pending && job.logs?.length > 0 && <details><summary>Technical details</summary><pre>{job.logs.slice(-8).join('\n')}</pre></details>}

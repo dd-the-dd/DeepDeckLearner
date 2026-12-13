@@ -156,3 +156,13 @@ async def test_sdk_requires_fresh_inspected_version_for_each_deck_mutation(tmp_p
             "update_deck_plan",
         }:
             assert "expected_version" in definition["function"]["parameters"]["required"]
+
+
+def test_update_changes_a_mistaken_format_and_rejects_unknown_formats(tmp_path):
+    deck = create_deck(tmp_path, {"name": "Dune Bullies", "format": "commander"})
+    updated = update_deck(tmp_path, deck["id"], {"expectedVersion": 1, "format": "legacy"})
+    assert updated["format"] == "legacy"
+    assert find_deck(tmp_path, deck["id"])["format"] == "legacy"
+    with pytest.raises(ValueError):
+        update_deck(tmp_path, deck["id"], {"format": "vintage"})
+    assert find_deck(tmp_path, deck["id"])["format"] == "legacy"

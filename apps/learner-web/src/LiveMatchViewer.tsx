@@ -1,9 +1,10 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazyWithReload } from './stale-build';
 import { loadJob, loadSavedReplay, type DeckPresentation, type Job } from './api';
 import { latestEngineView, type EngineView } from './LocalPixiTable';
 import { replayFrameView } from './LocalPixiReplay';
 
-const LocalPixiRenderer = lazy(() => import('./LocalPixiRenderer'));
+const LocalPixiRenderer = lazyWithReload(() => import('./LocalPixiRenderer'));
 const terminal = (job: Job) => ['completed', 'failed', 'stopped'].includes(job.status);
 
 class LiveTableBoundary extends Component<{children: ReactNode}, {failed: boolean}> {

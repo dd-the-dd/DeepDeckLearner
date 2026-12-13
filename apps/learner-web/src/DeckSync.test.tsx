@@ -301,3 +301,35 @@ describe('Deck synchronization', () => {
     expect(screen.getByText(/revision 2/)).toBeVisible();
   });
 });
+
+test('the API boundary gives imported cards without tags an empty tag list, so the deck opens', async () => {
+  const raw = { ...structuredClone(deck), format: 'commander', cards: [{ name: 'Island', quantity: 75, section: 'main' }] };
+  const real = await vi.importActual<typeof import('./api')>('./api');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(raw), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+  try {
+    const loaded = await real.loadDeckWorkspace(deck.id);
+    expect(loaded.cards[0].tags).toEqual([]);
+    vi.mocked(api.loadDeckWorkspace).mockResolvedValue(loaded);
+  } finally { vi.unstubAllGlobals(); }
+  render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open deck' }));
+  expect(await screen.findByLabelText('Tags for Island')).toHaveValue('');
+});
+
+test('a local deck saved under the wrong format can be moved to another format', async () => {
+  render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
+  const change = screen.getByRole('button', { name: 'Change format' });
+  expect(change).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Deck format'), { target: { value: 'commander' } });
+  fireEvent.click(change);
+  await waitFor(() => expect(api.saveDeckWorkspace).toHaveBeenCalledWith(deck.id, { format: 'commander', expectedVersion: 1 }));
+});
+
+test('collapsing a format folder is announced and remembered', () => {
+  const { unmount } = render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
+  fireEvent.click(screen.getByTitle('Collapse Legacy'));
+  expect(screen.getByTitle('Expand Legacy')).toHaveAttribute('aria-expanded', 'false');
+  unmount();
+  render(<DeckWorkshop downloaded={[summary]} account={account} openSettings={vi.fn()} onImported={vi.fn()} openAssistant={vi.fn()} />);
+  expect(screen.getByTitle('Expand Legacy')).toHaveAttribute('aria-expanded', 'false');
+});

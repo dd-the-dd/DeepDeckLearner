@@ -1,17 +1,20 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import LocalPixiTable, { latestEngineView } from "./LocalPixiTable";
+import LocalPixiTable, { latestEngineView, matchFinished } from "./LocalPixiTable";
+import { jobResultRecorded, type Job } from "./api";
 
 vi.mock("./LocalPixiRenderer", () => ({
-  default: ({ matchup, onAction, view: currentView, controlledPlayerId, onHideHand }: {
+  default: ({ matchup, onAction, onExit, view: currentView, controlledPlayerId, onHideHand }: {
     matchup: string;
     onAction: (actionId: string) => void;
+    onExit: () => void;
     view: typeof view;
     controlledPlayerId?: string;
     onHideHand?: () => void;
   }) => <div data-testid="pixi-renderer">
     <span>{matchup}</span>
+    <button type="button" onClick={onExit}>Back to lab</button>
     <pre data-testid="seat-view">{JSON.stringify(currentView.state)}</pre>
     <span data-testid="controlled-seat">{controlledPlayerId}</span>
     {onHideHand && <button onClick={onHideHand}>Hide my hand</button>}
@@ -67,10 +70,43 @@ test('leaving waits for controller replay finalization and never deletes the Eng
   render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={close} />);
   await screen.findByTestId('pixi-renderer');
   fireEvent.click(screen.getByRole('button', { name: 'Back to lab' }));
-  expect(screen.getByRole('button', { name: 'Saving replay & closing…' })).toBeDisabled();
+  expect(screen.getByRole('status')).toHaveTextContent('Saving replay & closing…');
+  fireEvent.click(screen.getByRole('button', { name: 'Back to lab' }));
   expect(close).toHaveBeenCalledOnce();
   expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
   await act(async () => { finish(); });
+});
+
+test('leaving a finished match tells the owner not to stop its job', async () => {
+  const finished = { ...view, revision: 9, decision: null, state: { ...view.state, status: "completed", outcome: { winner: "local-human" } },
+    matchState: { phase: "complete", winnerPlayerId: "local-human" } };
+  vi.stubGlobal('fetch', vi.fn(() => response(finished)));
+  const close = vi.fn();
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={close} />);
+  await screen.findByTestId('pixi-renderer');
+  fireEvent.click(screen.getByRole('button', { name: 'Back to lab' }));
+  await waitFor(() => expect(close).toHaveBeenCalledWith(true));
+});
+
+test('leaving a match in progress, or between Legacy rounds, still allows a stop', async () => {
+  vi.stubGlobal('fetch', vi.fn(() => response(view)));
+  const close = vi.fn();
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={close} />);
+  await screen.findByTestId('pixi-renderer');
+  fireEvent.click(screen.getByRole('button', { name: 'Back to lab' }));
+  await waitFor(() => expect(close).toHaveBeenCalledWith(false));
+  const roundOver = { ...view, decision: null, state: { ...view.state, outcome: { winner: "local-human" } }, matchState: { phase: "sideboarding" } };
+  expect(matchFinished(roundOver)).toBe(false);
+  expect(matchFinished({ ...roundOver, matchState: { phase: "complete" } })).toBe(true);
+});
+
+test('a job whose game result was reported is never treated as stoppable', () => {
+  const job = { id: 'j', kind: 'playtest.table', status: 'running', details: {} } as unknown as Job;
+  expect(jobResultRecorded(job)).toBe(false);
+  expect(jobResultRecorded({ ...job, details: { recordingStatus: 'completed' } } as Job)).toBe(true);
+  expect(jobResultRecorded({ ...job, details: { recordingStatus: 'interrupted' } } as Job)).toBe(false);
+  expect(jobResultRecorded({ ...job, details: { sessionStatus: 'finished' } } as Job)).toBe(true);
+  expect(jobResultRecorded({ ...job, status: 'completed' } as Job)).toBe(true);
 });
 
 test('a failed close remains visible and can be retried without deleting the session', async () => {
@@ -82,6 +118,20 @@ test('a failed close remains visible and can be retried without deleting the ses
   expect(await screen.findByRole('alert')).toHaveTextContent('controller disconnected');
   fireEvent.click(screen.getByRole('button', { name: 'Back to lab' }));
   await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+});
+
+test('the table shows one exit, in the Pixi top bar, instead of a button laid over it', async () => {
+  vi.stubGlobal('fetch', vi.fn(() => response(view)));
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={vi.fn()} />);
+  await screen.findByTestId('pixi-renderer');
+  expect(screen.getAllByRole('button', { name: 'Back to lab' })).toHaveLength(1);
+  expect(document.querySelector('.local-table-exit')).toBeNull();
+});
+
+test('the exit stays available while the table is still loading', () => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => undefined)));
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={vi.fn()} />);
+  expect(screen.getByRole('button', { name: 'Back to lab' })).toBeInTheDocument();
 });
 
 describe("local behavior test", () => {

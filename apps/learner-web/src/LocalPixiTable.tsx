@@ -1,6 +1,6 @@
+import { lazyWithReload } from "./stale-build";
 import {
   Component,
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import type { DeckPresentation } from "./api";
+import { submitActionSequence } from "./actionSequence";
 import { viewForLocalSeat } from './local-seat-privacy';
 import './local-seat-privacy.css';
 
@@ -45,6 +46,7 @@ export type EngineView = {
     }>;
     outcome?: { winner?: string | null; reason?: string } | null;
   };
+  matchState?: { phase?: string; winnerPlayerId?: string | null } | null;
   decision?: {
     id: string;
     kind?: string;
@@ -55,7 +57,21 @@ export type EngineView = {
   } | null;
 };
 
-const LocalPixiRenderer = lazy(() => import("./LocalPixiRenderer"));
+const FINISHED_STATUSES = new Set(["complete", "completed", "gameOver", "turnLimitReached"]);
+
+/** Mirrors the controller's terminal check: the whole match, not one Legacy round, is over. */
+export function matchFinished(view: EngineView | null): boolean {
+  if (!view?.state) return false;
+  const match = view.matchState;
+  if (match?.winnerPlayerId) return true;
+  if (match) {
+    if (match.phase === "sideboarding") return false;
+    if (view.state.outcome?.winner) return match.phase === "complete";
+  }
+  return !view.decision && (Boolean(view.state.outcome) || FINISHED_STATUSES.has(String(view.state.status ?? "")));
+}
+
+const LocalPixiRenderer = lazyWithReload(() => import("./LocalPixiRenderer"));
 
 class OptionalPixiBoundary extends Component<
   { children: ReactNode },
@@ -143,13 +159,16 @@ function LoadingTable({ label }: { label: string }) {
   );
 }
 
-export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose }: {
+export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0 }: {
   deckVersionIds?: string[];
   humanPlayerIds?: string[];
   engineUrl: string;
   sessionId: string;
   matchup: string;
-  onClose: () => void | Promise<void>;
+  /** `finished` is true once the match ended: leaving must then not stop its job. */
+  onClose: (finished: boolean) => void | Promise<void>;
+  /** Incremented when the browser's back button leaves the table: same path as "Back to lab". */
+  leaveRequest?: number;
 }) {
   const [view, setView] = useState<EngineView | null>(null);
   const [error, setError] = useState("");
@@ -185,14 +204,21 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     try {
       // The controller signals the recorder before closing its owned session.
       // Deleting Engine first races replay finalization and mislabels the trace.
-      await onClose();
+      await onClose(matchFinished(currentView));
     } catch (reason) {
       setCloseError(reason instanceof Error ? reason.message : 'The table could not be closed. Please retry.');
     } finally {
       closeRequested.current = false;
       setClosing(false);
     }
-  }, [onClose]);
+  }, [onClose, currentView]);
+
+  const handledLeave = useRef(leaveRequest);
+  useEffect(() => {
+    if (leaveRequest === handledLeave.current) return;
+    handledLeave.current = leaveRequest;
+    void leave();
+  }, [leaveRequest, leave]);
 
   const submit = useCallback(async (
     actionId: string,
@@ -203,6 +229,31 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     setError("");
     try {
       acceptView(await submitSessionAction(engineUrl, view, actionId, extra));
+    } catch (reason) {
+      setAcknowledgedSeat(null);
+      setError(reason instanceof Error ? reason.message : "The action was rejected.");
+      try {
+        await refresh();
+      } catch {
+        // Preserve the original action error.
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [acceptView, busy, engineUrl, refresh, view, handover, hotSeat, viewerId]);
+
+  // "Attack all" / "Clear attackers": one Engine step per id, busy throughout.
+  const submitSequence = useCallback(async (actionIds: string[]) => {
+    if (!view || busy || handover || hotSeat && view.decision?.playerId !== viewerId) return;
+    setBusy(true);
+    setError("");
+    try {
+      await submitActionSequence(
+        view,
+        actionIds,
+        (current, actionId) => submitSessionAction(engineUrl, current, actionId, {}),
+        acceptView,
+      );
     } catch (reason) {
       setAcknowledgedSeat(null);
       setError(reason instanceof Error ? reason.message : "The action was rejected.");
@@ -260,7 +311,9 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
 
   return (
     <section className="local-pixi-table" aria-label="Local playable table">
-      <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>
+      {/* Pixi draws its own "Back to lab" in the top bar; this one only covers the screens without it. */}
+      {(!currentView || handover) && <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>}
+      {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
       <main className="local-game-stage">
         {(closeError || error) && <p className="form-error" role="alert">{closeError || (hotSeat ? 'The local table could not refresh or accept the action. Private hands are hidden while reconnecting; no action is automatically retried.' : error)}</p>}
         {!currentView ? (
@@ -285,6 +338,8 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
                   controlledPlayerId={hotSeat ? viewerId ?? undefined : undefined}
                   onHideHand={hotSeat ? ()=>setAcknowledgedSeat(null) : undefined}
                   onAction={(actionId, extra) => void submit(actionId, extra)}
+                  onActionSequence={submitSequence}
+                  actionsBusy={busy}
                   onExit={() => void leave()}
                 />
               </Suspense>

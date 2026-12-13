@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote
 
 import httpx
 
+from . import deck_legality
 from .card_kinds import auxiliary_flags, playable_card_count
 from .deck_edits import check_deck_version, deck_transaction
 from .deck_visuals import deck_cover
@@ -289,7 +290,10 @@ def list_decks(root: Path) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for path in sorted(_workspace_root(root).glob("localdeck-*.json")):
         try:
-            result.append(_summary(_load(path)))
+            deck = _load(path)
+            # Cached legality only: a listing must not wait on Scryfall.
+            legality = deck_legality.check(root, deck, fetch=False)
+            result.append({**_summary(deck), "legality": legality})
         except ValueError:
             continue
     return sorted(result, key=lambda item: str(item.get("updatedAt", "")), reverse=True)
@@ -309,6 +313,7 @@ def find_deck(root: Path, deck_id: str) -> dict[str, Any]:
         "collections": deck.get("collections", []),
         "cards": cards,
         "syncStatus": sync_summary(deck),
+        "legality": deck_legality.check(root, {**deck, "cards": cards}, fetch=False),
     }
 
 
@@ -324,7 +329,7 @@ def store_workspace(root: Path, deck: dict[str, Any], *, backup: bool = False) -
         _write_json(
             history / f"{previous.get('version', 1)}-{uuid.uuid4().hex[:12]}.json", previous
         )
-    value = {key: item for key, item in deck.items() if key != "syncStatus"}
+    value = {key: item for key, item in deck.items() if key not in {"syncStatus", "legality"}}
     _write_json(path, value)
     _materialize(root, value)
     return find_deck(root, str(deck["id"]))
@@ -502,6 +507,16 @@ def update_deck(root: Path, deck_id: str, payload: dict[str, Any]) -> dict[str, 
         )
     if "cards" in payload:
         updated["cards"] = _cards(payload["cards"], current.get("cards", []))
+    if "format" in payload:
+        updated["format"] = _format(payload.get("format"))
+        if updated["format"] != "commander":
+            # The command zone exists only in Commander: keep those cards in the main deck.
+            updated["cards"] = [
+                {**card, "section": "main"}
+                if isinstance(card, dict) and card.get("section") == "commander"
+                else card
+                for card in updated.get("cards", [])
+            ]
     if "combos" in payload:
         updated["combos"] = _study_notes(payload["combos"])
     if "openingHands" in payload:
@@ -524,8 +539,109 @@ def update_deck(root: Path, deck_id: str, payload: dict[str, Any]) -> dict[str, 
 def delete_deck(root: Path, deck_id: str) -> dict[str, Any]:
     path = _deck_path(root, deck_id)
     deck = _load(path)
+    # Keep the last version next to the revision backups, so a mistaken delete can be undone
+    # by hand; the deck leaves the library, its folder corrections and future draws.
+    _write_json(
+        _workspace_root(root) / "revisions" / deck_id / f"deleted-{uuid.uuid4().hex[:12]}.json",
+        deck,
+    )
     path.unlink()
     snapshot = _snapshot_path(root, deck_id)
     if snapshot.exists():
         snapshot.unlink()
     return {"id": deck_id, "name": deck.get("name", "Local deck"), "deleted": True}
+
+
+@deck_transaction
+def create_deck_variant(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Copy a local or downloaded deck and apply card changes such as +2 X, -2 Y.
+
+    The base deck is never modified. Known cards keep their metadata; only
+    cards new to the deck are resolved (with Scryfall).
+    """
+    base_id = str(payload.get("base_deck_id", "")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", base_id):
+        raise ValueError("Choose the deck to vary.")
+    try:
+        base = json.loads(_snapshot_path(root, base_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError("Download or create the base deck first.") from error
+    if not isinstance(base, dict) or not isinstance(base.get("cards"), list):
+        raise ValueError("The base deck is invalid.")
+    changes = payload.get("changes")
+    if not isinstance(changes, list) or not 1 <= len(changes) <= 60:
+        raise ValueError("Give between 1 and 60 card changes.")
+    quantities: dict[tuple[str, str], int] = {}
+    names: dict[str, str] = {}
+    current = [card for card in base["cards"] if isinstance(card, dict)]
+    for card in current:
+        key = (str(card.get("name", "")).casefold(), _section(card.get("section")))
+        quantities[key] = quantities.get(key, 0) + int(card.get("quantity", 0) or 0)
+        names[key[0]] = str(card.get("name"))
+    for change in changes:
+        if not isinstance(change, dict):
+            raise ValueError("Every change must be an object.")
+        name = _text(change.get("name"), field="Card name", maximum=200, required=True)
+        section = _section(change.get("section"))
+        delta = change.get("delta")
+        if type(delta) is not int or delta == 0 or not -99 <= delta <= 99:
+            raise ValueError(f"The change for {name} must add or remove 1 to 99 copies.")
+        key = (name.casefold(), section)
+        after = quantities.get(key, 0) + delta
+        if after < 0:
+            raise ValueError(
+                f"The base deck has only {quantities.get(key, 0)} {name} in {section}."
+            )
+        quantities[key] = after
+        names.setdefault(key[0], name)
+    by_key = {
+        (str(card.get("name", "")).casefold(), _section(card.get("section"))): card
+        for card in current
+    }
+    new_cards = _cards(
+        [
+            {"name": names[name], "section": section, "quantity": quantity}
+            for (name, section), quantity in quantities.items()
+            if quantity > 0 and (name, section) not in by_key
+        ],
+        current=current,
+    )
+    # Cards already in the deck are copied as they are, metadata included,
+    # whatever their origin; only new cards need resolving.
+    cards = [
+        {**by_key[key], "quantity": quantity, "entryId": str(uuid.uuid4())}
+        for key, quantity in quantities.items()
+        if quantity > 0 and key in by_key
+    ] + new_cards
+    from .entity_selection import labels
+
+    deck_id = f"localdeck-{uuid.uuid4().hex[:12]}"
+    now = _now()
+    deck = {
+        "schemaVersion": SCHEMA_VERSION,
+        "id": deck_id,
+        "name": _text(
+            payload.get("name") or f"{base.get('name', 'Deck')} (variant)",
+            field="Deck name",
+            maximum=120,
+            required=True,
+        ),
+        "description": _text(
+            payload.get("description") or f"Variant of {base.get('name', base_id)}.",
+            field="Description",
+            maximum=2_000,
+        ),
+        "tags": labels(["variant"]),
+        "collections": [],
+        "format": _format(base.get("format")),
+        "version": 1,
+        "cards": cards,
+        "combos": [],
+        "openingHands": [],
+        "origin": {"kind": "variant", "baseDeckId": base_id, "changes": changes},
+        "createdAt": now,
+        "updatedAt": now,
+    }
+    _write_json(_deck_path(root, deck_id), deck)
+    _materialize(root, deck)
+    return find_deck(root, deck_id)

@@ -1,7 +1,7 @@
+import { lazyWithReload } from "./stale-build";
 import {
   Component,
   Suspense,
-  lazy,
   useEffect,
   useMemo,
   useState,
@@ -9,10 +9,11 @@ import {
   type ReactNode,
 } from "react";
 
+import { decisionKindLabel, stepLabel } from "./engineLabels";
 import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation, SavedReplay } from "./api";
 
-const LocalPixiRenderer = lazy(() => import("./LocalPixiRenderer"));
+const LocalPixiRenderer = lazyWithReload(() => import("./LocalPixiRenderer"));
 
 class ReplayPixiBoundary extends Component<
   { children: ReactNode },
@@ -241,12 +242,28 @@ export default function LocalPixiReplay({
         </ReplayPixiBoundary>
         {artworkWarning && <div className="pixi-replay-warning" role="status">Artwork unavailable; replay continues with card names.</div>}
       </div>
-      <div className="pixi-replay-caption">
-        <span>Turn <b>{String(state?.turnNumber ?? "—")}</b></span>
-        <span>Step <b>{String(state?.step ?? "—")}</b></span>
-        <span>Decision <b>{String(view.decision?.kind ?? "terminal")}</b></span>
-        <span>Action <b>{String(selectedAction?.label ?? selectedAction?.id ?? "—")}</b></span>
-      </div>
+      <ReplayCaption
+        turn={state?.turnNumber}
+        step={state?.step}
+        decision={view.decision?.kind}
+        action={selectedAction?.label ?? selectedAction?.id}
+      />
     </section>
+  );
+}
+
+export function ReplayCaption({ turn, step, decision, action }: {
+  turn: unknown;
+  step: unknown;
+  decision: unknown;
+  action: unknown;
+}) {
+  return (
+    <div className="pixi-replay-caption">
+      <span>Turn <b>{String(turn ?? "—")}</b></span>
+      <span>Step <b>{stepLabel(step)}</b></span>
+      <span>Decision <b>{decisionKindLabel(decision)}</b></span>
+      <span>Action <b>{String(action ?? "—")}</b></span>
+    </div>
   );
 }

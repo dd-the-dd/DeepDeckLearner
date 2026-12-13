@@ -230,7 +230,7 @@ def test_human_uses_interactive_job_and_real_human_result(tmp_path: Path) -> Non
     assert c["matches"][0]["seriesWins"] == [1, 0]
     # Resume a serialized series without erasing the already won match.
     c = json.loads(json.dumps(c))
-    c.update(activeJobId=None, activeMatchId=None)
+    c.update(activeJobId=None, activeMatchId=None, activeJobs=[])
     store.tick(c)
     assert manager.requests[1]["starting_seat"] == 2
     result(c, c["matches"][0])

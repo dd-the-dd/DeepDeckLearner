@@ -17,6 +17,7 @@ from oracle_ai.model_v13 import (
 )
 
 from .forge_reference import ForgeReferenceAgent, ForgeReferenceProfile
+from .loop_shortcut import loop_shortcut_response
 
 LOGGER = logging.getLogger(__name__)
 _PASSIVE_ACTION_KINDS = {"passPriority", "finishAttackers", "finishBlockers"}
@@ -99,6 +100,8 @@ class V13Agent(Agent):
         return actions[int(logits.argmax(dim=-1).item())]
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        if (loop_answer := loop_shortcut_response(decision)) is not None:
+            return loop_answer
         choice_kind = str((decision.choice or {}).get("kind", ""))
         if choice_kind in {"cardSelection", "cardOrder", "cardNameSelection"}:
             return await super().make_decision(decision)

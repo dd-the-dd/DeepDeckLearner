@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { replayFrameView } from "./LocalPixiReplay";
+import { render, screen } from "@testing-library/react";
+import { ReplayCaption, replayFrameView } from "./LocalPixiReplay";
 import type { SavedReplay } from "./api";
 
 describe("Pixi replay frame adapter", () => {
@@ -51,5 +52,19 @@ describe("Pixi replay frame adapter", () => {
       decision: { id: "decision-7" },
     });
     expect(replayFrameView(replay, 1)).toBeNull();
+  });
+});
+
+describe("Replay caption", () => {
+  it("names the step and decision in words, not Engine codes", () => {
+    render(<ReplayCaption turn={17} step="postcombatMain" decision="resolutionChoice" action="Cast Brainstorm" />);
+    expect(screen.getByText("Second main phase")).toBeInTheDocument();
+    expect(screen.getByText("Choice while resolving")).toBeInTheDocument();
+    expect(screen.queryByText(/postcombatMain|resolutionChoice/u)).toBeNull();
+  });
+
+  it("says the game is over when there is no decision left", () => {
+    render(<ReplayCaption turn={undefined} step={undefined} decision={undefined} action={undefined} />);
+    expect(screen.getByText("Game over")).toBeInTheDocument();
   });
 });

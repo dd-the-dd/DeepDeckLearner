@@ -6,9 +6,12 @@ implementation. Swiss minimizes repeats, then score gaps using blossom matching.
 
 from __future__ import annotations
 
+import builtins
 import copy
 import json
+import logging
 import math
+import os
 import random
 import sqlite3
 import threading
@@ -19,9 +22,10 @@ from typing import Any
 
 import networkx as nx  # type: ignore[import-untyped]
 
+from . import deck_legality
 from .commander_season import SCHEDULE_VERSION, required_match_step, season_tables
 from .local_seats import competition_player_id, local_player_ids
-from .play_settings import local_play_settings
+from .play_settings import PLAYBOOK_FORMATS, local_play_settings
 
 FORMATS = {
     "single",
@@ -35,6 +39,53 @@ FORMATS = {
     "random_season_cut",
 }
 PLAYOFF_STAGES = {"winners", "losers", "final"}
+# Matches of an AI-only event that may play at the same time. Each match is a
+# separate worker process; the Engine runs one thread per game session.
+DEFAULT_PARALLEL_MATCHES = 4
+MAX_PARALLEL_MATCHES = 8
+# Rough duration of one match when no local result has been stored yet. A
+# Legacy match is a best-of-three; a Commander match is one four-player game.
+DEFAULT_MATCH_SECONDS = {"legacy": 150, "commander": 300}
+GAMES_PER_MATCH = {"legacy": (2, 3), "commander": (1, 1)}
+RECENT_MATCHES = 50
+# Waiting for a busy database instead of failing the scheduler at once.
+DATABASE_TIMEOUT_SECONDS = 30
+
+logger = logging.getLogger(__name__)
+
+
+class CompetitionInUse(ValueError):
+    """The competition cannot be deleted now without an explicit force."""
+
+
+def machine_parallel_matches() -> int:
+    """Keep half of the processor cores for the Engine and the application."""
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+def parallel_match_limit(c: dict[str, Any]) -> int:
+    if any(p.get("kind") == "human" for p in c.get("entrants", [])):
+        return 1
+    return max(1, min(int(c.get("parallelMatches", 1)), machine_parallel_matches()))
+
+
+def active_jobs(c: dict[str, Any]) -> list[dict[str, str]]:
+    jobs = c.get("activeJobs")
+    if isinstance(jobs, list) and jobs:
+        return [dict(job) for job in jobs]
+    # Events saved before parallel dispatch tracked one active match.
+    if c.get("activeJobId"):
+        return [{"jobId": c["activeJobId"], "matchId": c["activeMatchId"]}]
+    return []
+
+
+def set_active_jobs(c: dict[str, Any], jobs: list[dict[str, str]]) -> None:
+    c["activeJobs"] = jobs
+    # The first active match stays addressable through the original fields.
+    c.update(
+        activeJobId=jobs[0]["jobId"] if jobs else None,
+        activeMatchId=jobs[0]["matchId"] if jobs else None,
+    )
 
 
 def playoff_seed(c: dict[str, Any], player: str) -> int:
@@ -175,6 +226,12 @@ def round_robin(c: dict[str, Any], players: list[str], *, group: str | None = No
             ring = [ring[0], ring[-1], *ring[1:-1]]
 
 
+def tiebreak_key(c: dict[str, Any], row: dict[str, Any], gwp: float) -> tuple[Any, ...]:
+    if c.get("parameters", {}).get("officialTiebreakers", False):
+        return (-row["points"], -row["omw"], -max(0.33, gwp), -row["ogw"], row["seed"])
+    return (-row["points"], -gwp, -row["omw"], -row["ogw"], row["seed"])
+
+
 def standings(
     c: dict[str, Any], stage: str | None = None, *, group: str | None = None
 ) -> list[dict[str, Any]]:
@@ -224,19 +281,25 @@ def standings(
             if m.get("score") is not None:
                 row["gameWins"] += m["score"][index]
                 row["gameLosses"] += sum(value for i, value in enumerate(m["score"]) if i != index)
+    # Official Magic tournament rules floor every match- and game-win % at 33%
+    # in tiebreakers and rank opponents' match-win % before game-win %. By
+    # default the real percentages are used and game-win % comes first.
+    official = bool(c.get("parameters", {}).get("officialTiebreakers", False))
+    floor = 0.33 if official else 0.0
     for row in rows.values():
         played = row["played"] + row["byes"]
-        row["mwp"] = max(0.33, row["points"] / (3 * played)) if played else 0.33
+        row["mwp"] = max(floor, row["points"] / (3 * played)) if played else floor
         bye_game_wins = 1 if c["format"] == "commander" else 2
         gw, gl = row["gameWins"] + bye_game_wins * row["byes"], row["gameLosses"]
-        row["gwp"] = max(0.33, gw / (gw + gl)) if gw + gl else 0.33
+        # The entrant's own game-win % is shown and ranked as played; the 33%
+        # floor only applies when it feeds an opponent's tiebreaker.
+        row["gwp"] = gw / (gw + gl) if gw + gl else 0.0
+    ranked_gwp = {key: max(floor, row["gwp"]) for key, row in rows.items()}
     for row in rows.values():
         opponents = row.pop("opponents")
-        row["omw"] = sum(rows[p]["mwp"] for p in opponents) / len(opponents) if opponents else 0.33
-        row["ogw"] = sum(rows[p]["gwp"] for p in opponents) / len(opponents) if opponents else 0.33
-    ranked_rows = sorted(
-        rows.values(), key=lambda r: (-r["points"], -r["omw"], -r["gwp"], -r["ogw"], r["seed"])
-    )
+        row["omw"] = sum(rows[p]["mwp"] for p in opponents) / len(opponents) if opponents else floor
+        row["ogw"] = sum(ranked_gwp[p] for p in opponents) / len(opponents) if opponents else floor
+    ranked_rows = sorted(rows.values(), key=lambda r: tiebreak_key(c, r, ranked_gwp[r["id"]]))
     for rank, row in enumerate(ranked_rows, 1):
         row["rank"] = rank
     return ranked_rows
@@ -250,9 +313,7 @@ def qualification(c: dict[str, Any]) -> list[dict[str, Any]]:
                 : c["parameters"]["qualifiersPerGroup"]
             ]:
                 rows.append({**row, "group": group["name"], "groupRank": row["rank"]})
-        rows.sort(
-            key=lambda r: (r["groupRank"], -r["mwp"], -r["omw"], -r["gwp"], -r["ogw"], r["seed"])
-        )
+        rows.sort(key=lambda r: (r["groupRank"], -r["mwp"], *tiebreak_key(c, r, r["gwp"])[1:]))
         return [{**row, "rank": i} for i, row in enumerate(rows, 1)]
     stage = "season" if c["type"].startswith("random_season") else "round_robin"
     return standings(c, stage)[: c["parameters"]["cut"]]
@@ -350,15 +411,16 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
     settings = local_play_settings(
         payload, seats=4 if game_format == "commander" else 2, has_human=humans > 0
     )
-    entrants = []
+    entrants: list[dict[str, Any]] = []
     for i, p in enumerate(raw, 1):
         if not isinstance(p, dict) or p.get("kind", "agent") not in {"agent", "human"}:
             raise ValueError("Choose a player or an AI for each entrant.")
         human = p.get("kind") == "human"
-        if not human and (
-            not isinstance(p.get("agent_id"), str) or not p["agent_id"] or p["agent_id"] == "random"
-        ):
-            raise ValueError("Each entrant needs a specific AI agent; its deck may be random.")
+        if not human and (not isinstance(p.get("agent_id"), str) or not p["agent_id"]):
+            raise ValueError("Choose an AI agent, or a random one, for each entrant.")
+        random_agent = not human and p["agent_id"] == "random"
+        if random_agent and p.get("deck_id") not in (None, "", "random"):
+            raise ValueError("A random agent also plays a random deck among its mastered decks.")
         if human and (
             not isinstance(p.get("deck_id"), str) or not p["deck_id"] or p["deck_id"] == "random"
         ):
@@ -366,6 +428,14 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         entrant_name = str(p.get("name") or f"Entrant {i}")[:100].strip() or f"Entrant {i}"
         if human and not entrant_name.isprintable():
             raise ValueError("Choose a single-line name for each local player.")
+        # "<pilot> · Playbook": the same agent steered by its deck's shared playbook, as on a
+        # table. It may enter next to its plain pilot, so its name always shows the variant.
+        # A random agent draws its own Playbook variant, if any, when the competition starts.
+        playbook = not human and not random_agent and p.get("playbook") is True
+        if playbook and game_format not in PLAYBOOK_FORMATS:
+            raise ValueError("The Playbook variant is only available in Legacy and Commander.")
+        if playbook and "playbook" not in entrant_name.lower():
+            entrant_name = f"{entrant_name[:89]} · Playbook"
         entrants.append(
             {
                 "id": f"p{i}",
@@ -373,6 +443,7 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
                 "kind": "human" if human else "agent",
                 "agent_id": "local-player" if human else p["agent_id"],
                 "deck_id": str(p.get("deck_id") or "random"),
+                **({"playbook": True} if playbook else {}),
             }
         )
     if payload.get("seeding", "random") not in ("random", "registration"):
@@ -396,11 +467,13 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
             payload.get("playoff_wins", 1), "Playoff match wins to advance", 1, 10
         ),
     }
-    for key in ("reseed", "seed_advantage"):
+    for key in ("reseed", "seed_advantage", "official_tiebreakers"):
         if type(payload.get(key, False)) is not bool:
             raise ValueError(f"{key} must be true or false.")
     parameters.update(
-        reseed=payload.get("reseed", False), seedAdvantage=payload.get("seed_advantage", False)
+        reseed=payload.get("reseed", False),
+        seedAdvantage=payload.get("seed_advantage", False),
+        officialTiebreakers=payload.get("official_tiebreakers", False),
     )
 
     def power_four(value: int) -> bool:
@@ -475,6 +548,15 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         "champion": None,
         "activeJobId": None,
         "activeMatchId": None,
+        "activeJobs": [],
+        "parallelMatches": 1
+        if humans
+        else integer(
+            payload.get("parallel_matches", DEFAULT_PARALLEL_MATCHES),
+            "Parallel matches",
+            1,
+            MAX_PARALLEL_MATCHES,
+        ),
         "error": None,
         "playSettings": settings,
         "engineUrl": str(payload.get("engine_url") or "http://127.0.0.1:8787"),
@@ -715,6 +797,121 @@ def record_result(c: dict[str, Any], match_id: str, result: dict[str, Any]) -> N
     advance(c)
 
 
+PLAN_KEYS = (
+    "type",
+    "format",
+    "legs",
+    "rounds",
+    "losses",
+    "cut",
+    "playoff_wins",
+    "groups",
+    "qualifiers_per_group",
+    "allow_season_byes",
+    "reseed",
+    "seed_advantage",
+    "parallel_matches",
+)
+
+
+def _play_out(c: dict[str, Any]) -> None:
+    """Finish every match with its first player winning, through the scheduler."""
+    for _ in range(100_000):
+        if c["status"] == "completed":
+            return
+        ready = [m for m in c["matches"] if m["status"] == "ready"]
+        if not ready:
+            raise ValueError("This competition setup cannot be scheduled.")
+        for m in ready:
+            players = m["players"]
+            winner = next(p for p in players if p)
+            m.update(
+                status="done",
+                winner=winner,
+                loser=next((p for p in players if p and p != winner), None)
+                if len(players) == 2
+                else None,
+                score=[int(p == winner) for p in players],
+            )
+        advance(c)
+    raise ValueError("This competition setup cannot be scheduled.")
+
+
+def competition_size(payload: dict[str, Any]) -> dict[str, Any]:
+    """How many matches and games a setup will play, from the scheduler itself.
+
+    The same create_competition() and advance() that run an event build the
+    schedule here with placeholder entrants. Adaptive formats whose rounds pair
+    by standings (Swiss, N-loss, Legacy random seasons) play exactly floor(n/2)
+    matches per round; their counts are closed forms instead of slow pairings.
+    Byes are not matches. Ranges come from results: playoff series length, a
+    double-elimination reset and the champion's losses in N-loss events.
+    """
+    raw = payload.get("entrants")
+    if not isinstance(raw, list):
+        raise ValueError("Add at least two entrants.")
+    n = len(raw)
+    humans = sum(isinstance(p, dict) and p.get("kind") == "human" for p in raw)
+    plan_payload = {key: payload[key] for key in PLAN_KEYS if key in payload}
+    plan_payload.update(
+        seed=0,
+        seeding="registration",
+        entrants=[{"agent_id": f"plan-{i}", "name": f"Entrant {i}"} for i in range(n)],
+    )
+    c = create_competition(plan_payload)
+    kind, params = c["type"], c["parameters"]
+    paired_by_round = kind in {"swiss", "loss_limit"} or (
+        kind.startswith("random_season") and params.get("seasonScheduleVersion") != SCHEDULE_VERSION
+    )
+    reset = 0
+    if paired_by_round:
+        rounds = params["rounds"]
+        if kind == "loss_limit":
+            # Every match produces one loss: all but the champion reach the
+            # limit; the champion ends with 0 to limit - 1 losses.
+            losses = params["losses"]
+            lower, upper, byes = (n - 1) * losses, n * losses - 1, None
+        else:
+            lower = upper = (n // 2) * rounds
+            byes = (n % 2) * rounds
+        playoff = 0
+        if kind == "random_season_cut":
+            bracket = create_competition(
+                {
+                    key: plan_payload[key]
+                    for key in ("format", "playoff_wins", "reseed", "seed_advantage", "seed")
+                    if key in plan_payload
+                }
+                | {"type": "single", "entrants": plan_payload["entrants"][: params["cut"]]}
+            )
+            _play_out(bracket)
+            playoff = sum(m["status"] == "done" for m in bracket["matches"])
+    else:
+        _play_out(c)
+        played = [m for m in c["matches"] if m["status"] == "done"]
+        playoff = sum(m["stage"] in PLAYOFF_STAGES for m in played)
+        lower = upper = len(played) - playoff
+        byes = sum(m["status"] == "bye" and m["stage"] not in PLAYOFF_STAGES for m in c["matches"])
+        # The favourite wins the first grand final here; an upset adds a reset.
+        reset = int(kind == "double")
+    wins = params.get("playoffWins", 1)
+    shortest, longest = GAMES_PER_MATCH[c["format"]]
+    matches = {"min": lower + playoff * wins, "max": upper + (playoff + reset) * (2 * wins - 1)}
+    return {
+        "entrants": n,
+        "format": c["format"],
+        "matches": matches,
+        "encounters": {"min": lower + playoff, "max": upper + playoff + reset},
+        "playoffMatchWins": wins,
+        "byes": byes,
+        "gamesPerMatch": {"min": shortest, "max": longest},
+        "games": {"min": matches["min"] * shortest, "max": matches["max"] * longest},
+        "parallelMatches": 1
+        if humans
+        else max(1, min(c["parallelMatches"], machine_parallel_matches())),
+    }
+
+
 class CompetitionService:
     """One serial dispatcher; state persists before and after every child job.
 
@@ -727,34 +924,39 @@ class CompetitionService:
         self.path = root / ".deepdeck" / "learner.db"
         self.lock = threading.RLock()
         self.thread: threading.Thread | None = None
-        with sqlite3.connect(self.path) as db:
+        with self._connect() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS local_competitions (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
             # Never silently relaunch a tournament on application startup.
             for key, value in db.execute("SELECT id, payload FROM local_competitions").fetchall():
                 c = json.loads(value)
-                if c["status"] in {"running", "pausing"}:
+                if c["status"] in {"running", "pausing", "deleting"}:
                     c.update(
                         status="paused",
-                        error="Application restarted. Resume to reconnect or retry the unfinished match.",
+                        error="Application restarted while deleting this competition. Delete it again to finish."
+                        if c["status"] == "deleting"
+                        else "Application restarted. Resume to reconnect or retry the unfinished match.",
                     )
                     db.execute(
                         "UPDATE local_competitions SET payload=? WHERE id=?", (json.dumps(c), key)
                     )
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, timeout=DATABASE_TIMEOUT_SECONDS)
 
     def _save(self, c: dict[str, Any]) -> None:
         c["updatedAt"] = now()
         c.pop("standings", None)
         c.pop("qualifyingStandings", None)
         c.pop("groupStandings", None)
-        with sqlite3.connect(self.path) as db:
+        with self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO local_competitions VALUES (?, ?)", (c["id"], json.dumps(c))
             )
 
     def get(self, key: str) -> dict[str, Any]:
-        with sqlite3.connect(self.path) as db:
+        with self._connect() as db:
             row = db.execute("SELECT payload FROM local_competitions WHERE id=?", (key,)).fetchone()
         if row is None:
             raise KeyError("Competition not found.")
@@ -783,7 +985,7 @@ class CompetitionService:
         return c
 
     def list(self) -> list[dict[str, Any]]:
-        with sqlite3.connect(self.path) as db:
+        with self._connect() as db:
             values = [
                 json.loads(row[0]) for row in db.execute("SELECT payload FROM local_competitions")
             ]
@@ -793,6 +995,7 @@ class CompetitionService:
         from .agent_studio import find_agent
 
         c = create_competition(payload)
+        self._draw_random_entrants(c)
         for p in c["entrants"]:
             if p.get("kind") == "human":
                 from .catalogs import downloaded_decks
@@ -808,25 +1011,124 @@ class CompetitionService:
             allowed = policy.get("deckVersionIds", [])
             if not allowed or (p["deck_id"] != "random" and p["deck_id"] not in allowed):
                 raise ValueError(f"{p['name']}: choose a deck mastered by this agent.")
-            p["agentName"] = policy.get("name", p["name"])
+            if p.get("playbook") and (
+                (policy.get("strategyGraph") or {}).get("playbook") or {}
+            ).get("enabled"):
+                raise ValueError(f"{p['name']}: this pilot already plays with its own playbook.")
+            p["agentName"] = policy.get("name", p["name"]) + (
+                " · Playbook" if p.get("playbook") else ""
+            )
             p["initialRevision"] = policy.get("revision")
+        c["deckAdjustments"] = self._check_decks(c)
         with self.lock:
             self._save(c)
             self._start()
         return c
 
+    def _draw_random_entrants(self, c: dict[str, Any]) -> None:
+        """Draw every random agent and deck once, from the tournament seed, before any match.
+
+        The drawn agent/deck replace "random" on the entrant for every match of the event;
+        ``randomAgent``/``randomDeck`` keep that they were drawn, for display. Each entrant has
+        its own generator (keyed by its registration id), so a draw does not depend on seeding.
+        """
+        from .agent_studio import find_agent, list_agents
+
+        pool: builtins.list[dict[str, Any]] | None = None
+        for p in c["entrants"]:
+            if p.get("kind") == "human" or "random" not in (p["agent_id"], p["deck_id"]):
+                continue
+            rng = random.Random(f"competition-entrant:{c['playSettings']['firstSeed']}:{p['id']}")
+            if p["agent_id"] == "random":
+                if pool is None:
+                    pool = [
+                        a
+                        for a in list_agents(self.root)
+                        if a.get("format") == c["format"]
+                        and any(not d.get("unavailable") for d in a.get("decks", []))
+                    ]
+                # Every pilot, and its "· Playbook" variant where the format offers one.
+                options = [(a, False) for a in pool] + [
+                    (a, True)
+                    for a in pool
+                    if c["format"] in PLAYBOOK_FORMATS
+                    and "benchmark-opponent" not in (a.get("tags") or [])
+                    and not ((a.get("strategyGraph") or {}).get("playbook") or {}).get("enabled")
+                ]
+                if not options:
+                    raise ValueError(
+                        f"{p['name']}: no {c['format']} agent with an available deck can be drawn."
+                    )
+                options.sort(key=lambda option: (str(option[0].get("id")), option[1]))
+                agent, playbook = options[rng.randrange(len(options))]
+                drawn = str(agent.get("name", "AI")) + (" · Playbook" if playbook else "")
+                if p["name"].casefold().startswith("random"):
+                    p["name"] = drawn
+                elif playbook and "playbook" not in p["name"].casefold():
+                    p["name"] = f"{p['name'][:89]} · Playbook"
+                p.update(agent_id=str(agent["id"]), randomAgent=True)
+                if playbook:
+                    p["playbook"] = True
+                p["deck_id"] = "random"
+            policy = find_agent(self.root, p["agent_id"])[1]
+            ids = [str(d) for d in policy.get("deckVersionIds", [])]
+            downloaded = [
+                d for d in ids if (self.root / ".deepdeck" / "decks" / f"{d}.json").is_file()
+            ]
+            # A missing download is reported when the match starts, as for a chosen deck.
+            candidates = downloaded or ids
+            if not candidates:
+                raise ValueError(f"{p['name']}: choose a deck mastered by this agent.")
+            deck_id = candidates[rng.randrange(len(candidates))]
+            p.update(deck_id=deck_id, randomDeck=True, deckName=self._deck_name(deck_id))
+
+    def _deck_name(self, deck_id: str) -> str:
+        try:
+            deck = json.loads(
+                (self.root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text(encoding="utf-8")
+            )
+            return str(deck.get("name") or deck_id)
+        except (OSError, ValueError, AttributeError):
+            return deck_id
+
+    def _check_decks(self, c: dict[str, Any]) -> builtins.list[dict[str, Any]]:
+        """Refuse a deck no removal can fix; list the ones a match will trim."""
+        from .agent_studio import find_agent
+
+        adjusted: dict[str, dict[str, Any]] = {}
+        for p in c["entrants"]:
+            ids = [p["deck_id"]]
+            if p["deck_id"] == "random":
+                ids = find_agent(self.root, p["agent_id"])[1].get("deckVersionIds", [])
+            for deck_id in ids:
+                path = self.root / ".deepdeck" / "decks" / f"{deck_id}.json"
+                try:
+                    deck = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue  # A missing download is reported when the match starts.
+                report = deck_legality.check(self.root, deck)
+                name = str(deck.get("name", deck_id))
+                if report["status"] == "illegal":
+                    raise ValueError(
+                        f"{p['name']}: {name} cannot be made into a legal {c['format']} deck: "
+                        f"{deck_legality.describe(report)}"
+                    )
+                if report["status"] == "adjusted":
+                    adjusted[str(deck_id)] = {"deckId": str(deck_id), "name": name, **report}
+        return list(adjusted.values())
+
     def control(self, key: str, action: str) -> dict[str, Any]:
         with self.lock:
             c = self.get(key)
             if action == "pause" and c["status"] == "running":
-                c["status"] = "pausing" if c["activeJobId"] else "paused"
+                c["status"] = "pausing" if active_jobs(c) else "paused"
             elif action == "resume" and c["status"] == "paused":
                 c.update(status="running", error=None)
                 for m in c["matches"]:
                     if m["status"] == "dispatching" and m.get("dispatchId"):
                         # Recover the narrow crash window between persisting a
                         # JobManager child and attaching its id to this event.
-                        with sqlite3.connect(self.path) as db:
+                        with self._connect() as db:
                             row = db.execute(
                                 "SELECT payload FROM jobs WHERE json_extract(payload, '$.details.competitionDispatchId')=?",
                                 (m["dispatchId"],),
@@ -834,7 +1136,9 @@ class CompetitionService:
                         if row:
                             job = json.loads(row[0])
                             m.update(status="playing", jobId=job["id"])
-                            c.update(activeJobId=job["id"], activeMatchId=m["id"])
+                            set_active_jobs(
+                                c, [*active_jobs(c), {"jobId": job["id"], "matchId": m["id"]}]
+                            )
                             continue
                     if m["status"] in {"error", "dispatching"}:
                         m["status"] = "ready"
@@ -844,6 +1148,140 @@ class CompetitionService:
             self._start()
             return self.get(key)
 
+    def average_match_seconds(self, game_format: str) -> tuple[float, int] | None:
+        """Mean wall-clock time of recent completed competition matches."""
+        formats = {c["id"]: c.get("format", "legacy") for c in self.list()}
+        try:
+            with self._connect() as db:
+                rows = db.execute(
+                    "SELECT payload FROM jobs WHERE kind='playtest.batch' "
+                    "AND json_extract(payload, '$.status')='completed' "
+                    "AND json_extract(payload, '$.details.competitionId') IS NOT NULL "
+                    "ORDER BY created_at DESC LIMIT 500"
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return None
+        durations: builtins.list[float] = []
+        for (value,) in rows:
+            job = json.loads(value)
+            if formats.get((job.get("details") or {}).get("competitionId")) != game_format:
+                continue
+            try:
+                seconds = (
+                    datetime.fromisoformat(job["finished_at"])
+                    - datetime.fromisoformat(job["started_at"])
+                ).total_seconds()
+            except (KeyError, TypeError, ValueError):
+                continue
+            if seconds > 0:
+                durations.append(seconds)
+            if len(durations) == RECENT_MATCHES:
+                break
+        return (sum(durations) / len(durations), len(durations)) if durations else None
+
+    def plan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        size = competition_size(payload)
+        measured = self.average_match_seconds(size["format"])
+        per_match = measured[0] if measured else DEFAULT_MATCH_SECONDS[size["format"]]
+        parallel = size["parallelMatches"]
+        size["duration"] = {
+            "secondsPerMatch": round(per_match),
+            "source": "recent" if measured else "default",
+            "sampleSize": measured[1] if measured else 0,
+            # Formats with few matches per round cannot always fill every slot.
+            "minSeconds": round(size["matches"]["min"] * per_match / parallel),
+            "maxSeconds": round(size["matches"]["max"] * per_match / parallel),
+        }
+        return size
+
+    def _raw(self, key: str) -> dict[str, Any]:
+        with self._connect() as db:
+            row = db.execute("SELECT payload FROM local_competitions WHERE id=?", (key,)).fetchone()
+        if row is None:
+            raise KeyError("Competition not found.")
+        value: dict[str, Any] = json.loads(row[0])
+        return value
+
+    def _job_ids(self, c: dict[str, Any]) -> builtins.list[str]:
+        """Every child job this competition ever dispatched, newest state first."""
+        ids = [job["jobId"] for job in active_jobs(c)]
+        for m in c["matches"]:
+            ids.append(m.get("jobId"))
+            ids.extend(attempt.get("jobId") for attempt in m.get("attempts", []))
+        try:
+            with self._connect() as db:
+                # Includes a child created just before a crash, never attached.
+                ids.extend(
+                    row[0]
+                    for row in db.execute(
+                        "SELECT id FROM jobs WHERE json_extract(payload, '$.details.competitionId')=?",
+                        (c["id"],),
+                    )
+                )
+        except sqlite3.OperationalError:
+            pass  # No job has ever been recorded in this data folder.
+        return [str(key) for key in dict.fromkeys(ids) if key]
+
+    def delete(self, key: str, *, force: bool = False) -> dict[str, Any]:
+        """Stop the competition's matches, then remove it and its own artifacts.
+
+        Kept: replays (finished and interrupted), favourites and statistics; they
+        are stored independently of competitions. Removed: the competition record
+        (bracket, standings, attempts) and the finished child jobs that played its
+        matches, with their worker logs and batch working folders.
+        """
+        with self.lock:
+            # Holding the scheduler lock: no tick is half-way through this event.
+            c = self._raw(key)
+            if c["status"] == "deleting":
+                raise CompetitionInUse("This competition is already being deleted.")
+            job_ids = self._job_ids(c)
+            live = [
+                job_id
+                for job_id in job_ids
+                if (self.manager.get(job_id) or {}).get("status") in {"running", "queued"}
+            ]
+            humans = {p["id"] for p in c["entrants"] if p.get("kind") == "human"}
+            human_live = any(
+                m.get("jobId") in live and humans.intersection(p for p in m["players"] if p)
+                for m in c["matches"]
+            ) or any(
+                (self.manager.get(job_id) or {}).get("kind") == "playtest.table" for job_id in live
+            )
+            if human_live and not force:
+                raise CompetitionInUse(
+                    "A player is at a table in this competition. Finish or leave the match "
+                    "first, or delete with force to stop it."
+                )
+            # The scheduler skips this status: nothing is dispatched or saved for
+            # this event while its workers stop outside the lock.
+            c["status"] = "deleting"
+            self._save(c)
+        try:
+            stuck = [job_id for job_id in live if not self.manager.terminate(job_id)]
+        except Exception:
+            logger.exception("Could not stop the matches of competition %s.", key)
+            stuck = live or [key]
+        with self.lock:
+            if stuck:
+                c = self._raw(key)
+                c.update(
+                    status="paused",
+                    error="Deletion stopped: a match worker could not be terminated. Try again.",
+                )
+                self._save(c)
+                raise RuntimeError("A match worker could not be stopped. Nothing was deleted.")
+            jobs_removed = self.manager.discard_jobs(self._job_ids(self._raw(key)))
+            with self._connect() as db:
+                db.execute("DELETE FROM local_competitions WHERE id=?", (key,))
+        return {
+            "id": key,
+            "deleted": True,
+            "stoppedJobs": len(live),
+            "removedJobs": jobs_removed,
+            "kept": ["replays", "favourites", "statistics"],
+        }
+
     def _start(self) -> None:
         if self.thread is None or not self.thread.is_alive():
             self.thread = threading.Thread(target=self._run, daemon=True, name="local-competitions")
@@ -852,20 +1290,32 @@ class CompetitionService:
     def _run(self) -> None:
         while True:
             with self.lock:
-                active = [c for c in self.list() if c["status"] in {"running", "pausing"}]
-                if not active:
+                try:
+                    active = [c for c in self.list() if c["status"] in {"running", "pausing"}]
+                except Exception:
+                    # A busy database must not end scheduling for every event.
+                    logger.exception("Could not read local competitions; retrying.")
+                    active = None
+                if active == []:
                     self.thread = None
                     return
-                for c in active:
-                    self.tick(c)
+                for c in active or []:
+                    try:
+                        self.tick(c)
+                    except Exception:
+                        # tick() records its own failures; this guards the save
+                        # of that failure. The next iteration retries.
+                        logger.exception("Local competition %s could not be updated.", c.get("id"))
             threading.Event().wait(1)
 
     def tick(self, c: dict[str, Any]) -> None:
         match = None
         try:
-            if c["activeJobId"]:
-                match = next(m for m in c["matches"] if m["id"] == c["activeMatchId"])
-                job = self.manager.get(c["activeJobId"])
+            playing: list[dict[str, str]] = []
+            failure: str | None = None
+            for active in active_jobs(c):
+                current = next(m for m in c["matches"] if m["id"] == active["matchId"])
+                job = self.manager.get(active["jobId"])
                 if job and job["status"] in {"running", "queued"}:
                     started = job.get("started_at")
                     if started:
@@ -878,34 +1328,52 @@ class CompetitionService:
                         if limit is not None and elapsed > limit + 60:
                             # A synchronous policy can starve the worker's own
                             # asyncio timeout. Enforce a separate parent deadline.
-                            c.update(activeJobId=None, activeMatchId=None)
                             self.manager.stop(job["id"])
-                            match["attempts"].append(
+                            current["attempts"].append(
                                 {
                                     "jobId": job["id"],
                                     "error": "Worker exceeded the match safety limit and shutdown grace.",
                                 }
                             )
-                            raise ValueError(
+                            current["status"] = "error"
+                            failure = failure or (
                                 "Worker exceeded the match safety limit. Competition paused without assigning a loss."
                             )
-                    return
-                c.update(activeJobId=None, activeMatchId=None)
+                            continue
+                    playing.append(active)
+                    continue
                 progress = (job or {}).get("details") or {}
+                if job and job["status"] in {"stopped", "failed"}:
+                    from .competition_recordings import recover_completed_result
+
+                    # A stop that raced the end of a finished game keeps its result.
+                    recovered = recover_completed_result(self.root, c["id"], current["id"], job)
+                    if recovered is not None:
+                        record_result(c, current["id"], recovered)
+                        continue
                 if not job or job["status"] != "completed" or progress.get("completed") != 1:
                     logs = (job or {}).get("logs") or [
                         "The local match stopped without a completed result."
                     ]
-                    match["attempts"].append(
+                    current["attempts"].append(
                         {
                             "jobId": (job or {}).get("id"),
                             "error": logs[-1],
                             "replayId": progress.get("replayId"),
                         }
                     )
-                    raise ValueError(logs[-1])
-                record_result(c, match["id"], progress)
-            if c["status"] == "pausing":
+                    current["status"] = "error"
+                    failure = failure or logs[-1]
+                    continue
+                record_result(c, current["id"], progress)
+            set_active_jobs(c, playing)
+            if failure is not None:
+                # Let the other matches finish and record their results; the
+                # failed match is retried only on an explicit resume.
+                c.update(status="pausing" if playing else "paused", error=failure)
+                self._save(c)
+                return
+            if c["status"] == "pausing" and not playing:
                 c["status"] = "paused"
             if c["status"] != "running":
                 self._save(c)
@@ -914,66 +1382,79 @@ class CompetitionService:
             if c["status"] == "completed":
                 self._save(c)
                 return
-            match = next(m for m in c["matches"] if m["status"] == "ready")
-            people = {p["id"]: p for p in c["entrants"]}
-            seats = [
-                {
-                    "kind": people[p].get("kind", "agent"),
-                    "agent_id": people[p]["agent_id"],
-                    "deck_id": people[p]["deck_id"],
-                    **(
-                        {
-                            "player_id": competition_player_id(c["id"], p),
-                            "player_name": people[p]["name"],
-                        }
-                        if people[p].get("kind") == "human"
-                        else {}
-                    ),
-                }
-                for p in match["players"]
-            ]
-            has_human = any(s["kind"] == "human" for s in seats)
-            settings = c["playSettings"]
-            # Stable per-match/attempt seed, including deterministic explicit seed 0.
-            index = c["matches"].index(match)
-            seed = (settings["firstSeed"] + index * 1009 + len(match["attempts"])) % (2**31)
-            opening = (
-                (index % len(seats)) + 1
-                if settings["startingSeat"] == "rotate"
-                else settings["startingSeat"]
-            )
-            if match["stage"] in PLAYOFF_STAGES and c["parameters"].get("seedAdvantage", False):
-                best = min(range(len(seats)), key=lambda i: playoff_seed(c, match["players"][i]))
-                opening = (best + len(match.get("seriesGames", []))) % len(seats) + 1
-            match.update(status="dispatching", seed=seed, dispatchId=uuid.uuid4().hex)
-            self._save(c)
-            job = self.manager.create(
-                {
-                    "kind": "playtest.table" if has_human else "playtest.batch",
-                    "format": c["format"],
-                    "games": 1,
-                    "seats": seats,
-                    "engine_url": c["engineUrl"],
-                    "seed": seed,
-                    "starting_seat": opening,
-                    "ai_speed": settings["aiSpeed"],
-                    "human_decision_timeout_seconds": settings["humanDecisionTimeoutSeconds"]
-                    if has_human
-                    else None,
-                    "max_turns": settings["maxTurns"],
-                    "match_timeout_seconds": settings["matchTimeoutSeconds"]
-                    if has_human
-                    else settings["matchTimeoutSeconds"] or 600,
-                    "competition_id": c["id"],
-                    "competition_match_id": match["id"],
-                    "competition_dispatch_id": match["dispatchId"],
-                }
-            )
-            match.update(status="playing", jobId=job["id"], seed=seed)
-            c.update(activeJobId=job["id"], activeMatchId=match["id"])
+            while len(playing) < parallel_match_limit(c):
+                match = next((m for m in c["matches"] if m["status"] == "ready"), None)
+                if match is None:
+                    break
+                job = self._dispatch(c, match)
+                playing.append({"jobId": job["id"], "matchId": match["id"]})
+                set_active_jobs(c, playing)
+                self._save(c)
+                match = None
+            if not playing and not any(m["status"] == "ready" for m in c["matches"]):
+                raise ValueError("No match is ready to play.")
             self._save(c)
         except Exception as error:
             if match and match["status"] != "done":
                 match["status"] = "error"
-            c.update(status="paused", error=str(error))
+            c.update(status="pausing" if active_jobs(c) else "paused", error=str(error))
             self._save(c)
+
+    def _dispatch(self, c: dict[str, Any], match: dict[str, Any]) -> dict[str, Any]:
+        people = {p["id"]: p for p in c["entrants"]}
+        seats = [
+            {
+                "kind": people[p].get("kind", "agent"),
+                "agent_id": people[p]["agent_id"],
+                "deck_id": people[p]["deck_id"],
+                **({"playbook": True} if people[p].get("playbook") else {}),
+                **(
+                    {
+                        "player_id": competition_player_id(c["id"], p),
+                        "player_name": people[p]["name"],
+                    }
+                    if people[p].get("kind") == "human"
+                    else {}
+                ),
+            }
+            for p in match["players"]
+        ]
+        has_human = any(s["kind"] == "human" for s in seats)
+        settings = c["playSettings"]
+        # Stable per-match/attempt seed, including deterministic explicit seed 0.
+        index = c["matches"].index(match)
+        seed = (settings["firstSeed"] + index * 1009 + len(match["attempts"])) % (2**31)
+        opening = (
+            (index % len(seats)) + 1
+            if settings["startingSeat"] == "rotate"
+            else settings["startingSeat"]
+        )
+        if match["stage"] in PLAYOFF_STAGES and c["parameters"].get("seedAdvantage", False):
+            best = min(range(len(seats)), key=lambda i: playoff_seed(c, match["players"][i]))
+            opening = (best + len(match.get("seriesGames", []))) % len(seats) + 1
+        match.update(status="dispatching", seed=seed, dispatchId=uuid.uuid4().hex)
+        self._save(c)
+        job: dict[str, Any] = self.manager.create(
+            {
+                "kind": "playtest.table" if has_human else "playtest.batch",
+                "format": c["format"],
+                "games": 1,
+                "seats": seats,
+                "engine_url": c["engineUrl"],
+                "seed": seed,
+                "starting_seat": opening,
+                "ai_speed": settings["aiSpeed"],
+                "human_decision_timeout_seconds": settings["humanDecisionTimeoutSeconds"]
+                if has_human
+                else None,
+                "max_turns": settings["maxTurns"],
+                "match_timeout_seconds": settings["matchTimeoutSeconds"]
+                if has_human
+                else settings["matchTimeoutSeconds"] or 600,
+                "competition_id": c["id"],
+                "competition_match_id": match["id"],
+                "competition_dispatch_id": match["dispatchId"],
+            }
+        )
+        match.update(status="playing", jobId=job["id"], seed=seed)
+        return job

@@ -139,6 +139,45 @@ child starts; versions may change between matches if the user edits an idle
 agent, so initial agent revisions are retained as provenance rather than claiming
 an immutable strategy snapshot.
 
+## Size before starting
+
+While you set up an event, the form shows how many matches and games it will
+play and a rough duration. `POST /api/v1/local-competitions/plan` computes this
+with the scheduler itself (`competition_size`): it builds the schedule with
+placeholder entrants and plays it out through the same `advance()`, so the count
+cannot drift from what the organizer dispatches. Swiss, N-loss and Legacy random
+seasons pair round by round from standings; they play exactly ⌊n/2⌋ matches per
+round, so their counts are closed forms. Byes are not matches. Ranges come from
+results: playoff series length, a double-elimination reset, and the champion's
+losses in N-loss events. A Legacy match is a best-of-three (2–3 games); a
+Commander match is one game. The duration uses the mean wall-clock time of your
+last 50 completed competition matches in that format, or a labelled default
+(150 s Legacy, 300 s Commander) when none exists, divided by the matches played
+at a time. It is rough: brackets cannot always fill every parallel slot.
+
+"Legs" is how many times every pair meets in a round robin (each leg is a full
+round robin). The default stays 1: 13 entrants with 5 legs already make 390
+round-robin matches (65 byes besides) before any playoff.
+
+## Deleting a competition
+
+**Supprimer** on a competition (`DELETE /api/v1/local-competitions/{id}`) first
+marks it `deleting`, so the scheduler neither dispatches nor saves it, then stops
+its running match workers and waits until each worker process and its children
+have exited (`JobManager.terminate`). Only then does it remove:
+
+- the competition record: bracket, standings, matches and attempts;
+- the finished child jobs that played its matches, with their worker logs and
+  their `.deepdeck/batches/<id>` working folders (match spec and summary).
+
+It keeps everything that stands on its own: replays (finished and interrupted
+attempts), favourites and statistics. Deleting while a player is at one of its
+tables is refused (HTTP 409) unless `?force=true` stops that table. If a worker
+cannot be stopped, nothing is deleted and the competition is paused with an
+explanation. A restart in the middle of a deletion leaves it paused; delete it
+again. The scheduler loop now survives database errors such as "database is
+locked" and retries on its next pass instead of ending.
+
 ## Verification
 
 `tests/test_local_competitions.py` covers all formats, odd fields, byes,

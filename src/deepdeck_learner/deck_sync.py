@@ -159,6 +159,17 @@ def _payload(deck: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _site_format(value: Any) -> str:
+    """The site may store "Legacy" or nothing; the Learner keys formats in lower case, and the
+    Playbook and agents only recognize "legacy" and "commander"."""
+    result = str(value or "").strip().casefold() or "legacy"
+    if result not in {"legacy", "commander"}:
+        raise LeagueAccountError(
+            f"This site deck uses the {value} format; the Learner supports Legacy and Commander."
+        )
+    return result
+
+
 def list_server_workspaces(root: Path) -> list[dict[str, Any]]:
     with account_client(root) as client:
         result = request(client, "GET", "me/deck-sessions")
@@ -359,7 +370,7 @@ def import_server_workspace(
             "id": deck_id or f"localdeck-{uuid.uuid4().hex[:12]}",
             "name": remote["name"],
             "description": remote.get("description") or "",
-            "format": state.get("format", "legacy"),
+            "format": _site_format(state.get("format")),
             "cards": cards,
             "combos": notes.get("combos", []),
             "openingHands": notes.get("openingHands", []),
@@ -384,6 +395,205 @@ def import_server_workspace(
         if not remote.get("hasUnpublishedChanges") and remote.get("latestVersionId"):
             deck["sync"]["publishedFingerprint"] = fingerprint
         return store_workspace(root, deck, backup=bool(current))
+
+
+SYNC_ACTIONS = ("toLocal", "toLeague", "unchanged", "conflict", "skip")
+
+
+def plan_sync_all(root: Path) -> dict[str, Any]:
+    """Dry run of "Sync all": what would be copied each way, without writing anything.
+
+    A local deck and a site deck are the same deck when the local deck's sync binding names the
+    site workspace (as import and push record it), or, for a local deck never linked, when the
+    site workspace carries its `localDeckId` (the recovery link of `sync_deck`). Each side has
+    changed when its fingerprint differs from the one recorded at the last sync; both changed
+    is a conflict the player settles. Items: `key` (local deck id, else workspace id),
+    `action` (one of `SYNC_ACTIONS`), `name`, `format`, `deckId`, `workspaceId`, `reason`."""
+    owner = _owner(root)
+    platform = platform_url()
+    with account_client(root) as client:
+        listed = request(client, "GET", "me/deck-sessions")
+        if not isinstance(listed, list):
+            raise LeagueAccountError("The League did not return a deck workspace list.")
+        remotes: dict[str, dict[str, Any]] = {}
+        for item in listed:
+            if isinstance(item, dict) and re.fullmatch(
+                r"[A-Za-z0-9_-]{1,160}", str(item.get("id"))
+            ):
+                remotes[str(item["id"])] = item
+        decks = [find_deck(root, str(item["id"])) for item in list_decks(root)]
+        items: list[dict[str, Any]] = []
+        claimed: set[str] = set()
+        unlinked: list[dict[str, Any]] = []
+        for deck in decks:
+            sync = deck.get("sync", {})
+            base = {
+                "key": deck["id"],
+                "deckId": deck["id"],
+                "name": deck["name"],
+                "format": deck["format"],
+            }
+            workspace_id = str(sync.get("workspaceId") or "")
+            if not workspace_id:
+                unlinked.append(deck)
+                continue
+            claimed.add(workspace_id)
+            if sync.get("ownerId") != owner or sync.get("platformUrl") != platform:
+                items.append(
+                    {
+                        **base,
+                        "workspaceId": workspace_id,
+                        "action": "skip",
+                        "reason": "Linked to another League account or server.",
+                    }
+                )
+                continue
+            remote = remotes.get(workspace_id)
+            if remote is None:
+                items.append(
+                    {
+                        **base,
+                        "workspaceId": workspace_id,
+                        "action": "skip",
+                        "reason": "Its site copy no longer exists.",
+                    }
+                )
+                continue
+            local_changed = sync.get("syncedFingerprint") != content_fingerprint(deck)
+            remote_changed = sync.get("remoteFingerprint") != _remote_fingerprint(remote)
+            if remote_changed:
+                # The list may carry a summary only: confirm with the full workspace.
+                remote = request(client, "GET", f"me/deck-sessions/{workspace_id}")
+                remote_changed = sync.get("remoteFingerprint") != _remote_fingerprint(remote)
+            action = (
+                "conflict"
+                if local_changed and remote_changed
+                else "toLeague"
+                if local_changed
+                else "toLocal"
+                if remote_changed
+                else "unchanged"
+            )
+            items.append(
+                {
+                    **base,
+                    "workspaceId": workspace_id,
+                    "action": action,
+                    "siteName": remote.get("name"),
+                }
+            )
+        for deck in unlinked:
+            base = {
+                "key": deck["id"],
+                "deckId": deck["id"],
+                "name": deck["name"],
+                "format": deck["format"],
+            }
+            match = next(
+                (
+                    (workspace_id, remote)
+                    for workspace_id, remote in remotes.items()
+                    if workspace_id not in claimed
+                    and remote.get("state", {}).get("deepdeckLearner", {}).get("localDeckId")
+                    == deck["id"]
+                ),
+                None,
+            )
+            if match is None:
+                items.append({**base, "action": "toLeague", "reason": "New on the site."})
+                continue
+            workspace_id, remote = match
+            claimed.add(workspace_id)
+            same = _remote_fingerprint(remote) == _remote_fingerprint(_payload(deck))
+            items.append(
+                {
+                    **base,
+                    "workspaceId": workspace_id,
+                    "action": "toLeague" if same else "conflict",
+                    "siteName": remote.get("name"),
+                }
+            )
+        for workspace_id, remote in remotes.items():
+            if workspace_id in claimed:
+                continue
+            raw_format = remote.get("state", {}).get("format")
+            try:
+                game_format = _site_format(raw_format)
+            except LeagueAccountError as error:
+                items.append(
+                    {
+                        "key": workspace_id,
+                        "workspaceId": workspace_id,
+                        "name": str(remote.get("name") or "Site deck"),
+                        "format": str(raw_format),
+                        "action": "skip",
+                        "reason": str(error),
+                    }
+                )
+                continue
+            items.append(
+                {
+                    "key": workspace_id,
+                    "workspaceId": workspace_id,
+                    "name": str(remote.get("name") or "Site deck"),
+                    "format": game_format,
+                    "action": "toLocal",
+                    "reason": "New on this computer.",
+                }
+            )
+    counts = {action: sum(item["action"] == action for item in items) for action in SYNC_ACTIONS}
+    return {"items": items, "counts": counts}
+
+
+def apply_sync_all(root: Path, choices: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
+    """Carry out "Sync all" through the single-deck import and push paths.
+
+    The plan is computed again: an item is applied only when its action is still the one the
+    player confirmed (`expected`: key -> action). A conflict is applied only with a choice
+    (`choices`: key -> "local" | "league"); otherwise it is skipped. Nothing stops at the first
+    failure; every item is reported."""
+    plan = plan_sync_all(root)
+    report: dict[str, list[dict[str, Any]]] = {
+        "toLocal": [],
+        "toLeague": [],
+        "skipped": [],
+        "failed": [],
+    }
+    for item in plan["items"]:
+        action = item["action"]
+        entry = {"key": item["key"], "name": item["name"]}
+        if action == "unchanged":
+            continue
+        if expected.get(item["key"]) != action:
+            report["skipped"].append(
+                {**entry, "reason": "It changed after the summary. Run Sync all again."}
+            )
+            continue
+        if action == "skip":
+            report["skipped"].append({**entry, "reason": item.get("reason", "")})
+            continue
+        force = discard = False
+        if action == "conflict":
+            choice = choices.get(item["key"])
+            if choice == "local":
+                action, force = "toLeague", True
+            elif choice == "league":
+                action, discard = "toLocal", True
+            else:
+                report["skipped"].append({**entry, "reason": "Conflict left as it is."})
+                continue
+        try:
+            if action == "toLeague":
+                sync_deck(root, item["deckId"], force=force)
+            else:
+                import_server_workspace(
+                    root, item["workspaceId"], deck_id=item.get("deckId"), discard_local=discard
+                )
+        except (OSError, ValueError) as error:
+            report["failed"].append({**entry, "reason": str(error)})
+            continue
+        report[action].append(entry)
+    return report
 
 
 def published_deck_version(root: Path, deck_id: str) -> str:
