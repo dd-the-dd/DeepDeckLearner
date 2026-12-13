@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -88,6 +89,14 @@ from .deck_workshop import (
     update_deck as update_workshop_deck,
 )
 from .experience import experience_settings, save_experience_settings
+from .format_pilots import (
+    PlaybookPrecompiler,
+    deck_deleted,
+    deck_imported,
+    is_format_pilot,
+    library_deck_ids,
+    register_precompiler,
+)
 from .jobs import JobManager, JobValidationError
 from .league_account import (
     LeagueAccountError,
@@ -158,7 +167,19 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     league_rotation = LeagueQueueService(resolved_root, manager)
     session_token = secrets.token_urlsafe(32)
-    app = FastAPI(title="DeepDeckLearner local controller", version="1.0")
+    # Every imported Legacy/Commander deck joins its format pilot; its playbook compiles here.
+    precompiler = PlaybookPrecompiler(manager, local_engine_url)
+    register_precompiler(precompiler)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        precompiler.start_backfill()  # Background: startup never waits on the Engine.
+        yield
+
+    app = FastAPI(title="DeepDeckLearner local controller", version="1.0", lifespan=lifespan)
+
+    def adopt(*deck_ids: Any) -> None:
+        deck_imported(resolved_root, deck_ids)
 
     @app.exception_handler(ReplayStorageBusyError)
     async def replay_storage_busy(_request: Request, error: ReplayStorageBusyError) -> JSONResponse:
@@ -583,9 +604,11 @@ def create_app(root: Path | None = None) -> FastAPI:
         from .deck_workshop import create_deck_variant as make_variant
 
         try:
-            return make_variant(resolved_root, payload)
+            created = make_variant(resolved_root, payload)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        adopt(created.get("id"))
+        return created
 
     @app.get("/api/v1/models")
     def models() -> dict[str, Any]:
@@ -1268,9 +1291,11 @@ def create_app(root: Path | None = None) -> FastAPI:
         if not isinstance(choices, dict) or not isinstance(expected, dict):
             raise HTTPException(status_code=422, detail="choices and expected must be objects.")
         try:
-            return apply_sync_all(resolved_root, choices, expected)
+            report = apply_sync_all(resolved_root, choices, expected)
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
+        adopt(*library_deck_ids(resolved_root))
+        return report
 
     @app.post("/api/v1/deck-workshop/server-decks/{workspace_id}/import")
     def import_owned_site_deck(
@@ -1278,9 +1303,11 @@ def create_app(root: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         authorize(x_deepdeck_token)
         try:
-            return import_server_workspace(resolved_root, workspace_id)
+            imported = import_server_workspace(resolved_root, workspace_id)
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
+        adopt(imported.get("id"))
+        return imported
 
     @app.post("/api/v1/deck-workshop/decks/{deck_id}/sync")
     def upload_owned_site_deck(
@@ -1303,7 +1330,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         authorize(x_deepdeck_token)
         try:
-            return publish_deck(
+            published = publish_deck(
                 resolved_root,
                 deck_id,
                 force=bool(payload.get("replaceSiteDraft", False)),
@@ -1311,6 +1338,8 @@ def create_app(root: Path | None = None) -> FastAPI:
             )
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
+        adopt((published.get("sync") or {}).get("publishedVersionId"))
+        return published
 
     @app.post("/api/v1/deck-workshop/decks/{deck_id}/pull")
     def pull_owned_site_deck(
@@ -1320,7 +1349,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         try:
             deck = find_workshop_deck(resolved_root, deck_id)
             workspace_id = str(deck.get("sync", {}).get("workspaceId", ""))
-            return import_server_workspace(
+            pulled = import_server_workspace(
                 resolved_root,
                 workspace_id,
                 deck_id=deck_id,
@@ -1329,6 +1358,8 @@ def create_app(root: Path | None = None) -> FastAPI:
             )
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
+        adopt(deck_id)
+        return pulled
 
     @app.get("/api/v1/deck-workshop/decks/{deck_id}")
     def workshop_deck(deck_id: str) -> dict[str, Any]:
@@ -1343,9 +1374,11 @@ def create_app(root: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         authorize(x_deepdeck_token)
         try:
-            return create_workshop_deck(resolved_root, payload)
+            created = create_workshop_deck(resolved_root, payload)
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        adopt(created.get("id"))  # An empty deck joins its pilot when its cards are saved.
+        return created
 
     @app.post("/api/v1/deck-workshop/from-download/{version_id}", status_code=201)
     def fork_local_deck(
@@ -1353,9 +1386,11 @@ def create_app(root: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         authorize(x_deepdeck_token)
         try:
-            return fork_downloaded_deck(resolved_root, version_id)
+            forked = fork_downloaded_deck(resolved_root, version_id)
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        adopt(forked.get("id"))
+        return forked
 
     @app.put("/api/v1/deck-workshop/decks/{deck_id}")
     def update_local_deck(
@@ -1367,17 +1402,20 @@ def create_app(root: Path | None = None) -> FastAPI:
         from .deck_edits import DeckRevisionConflict
 
         try:
-            return update_workshop_deck(resolved_root, deck_id, payload)
+            updated = update_workshop_deck(resolved_root, deck_id, payload)
         except DeckRevisionConflict as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+        adopt(deck_id)  # A deck created empty and filled by import joins its pilot here, once.
+        return updated
 
     def deck_deletion_blocker(deck_id: str) -> str | None:
         """Why a local deck cannot be deleted yet: an agent masters it, or an unfinished
-        competition may still draw it. Finished competitions keep the deck names they recorded."""
+        competition may still draw it. Finished competitions keep the deck names they recorded.
+        The automatic format pilots never block a deletion: they drop the deck."""
         for agent in list_programmatic_agents(resolved_root):
-            if deck_id in agent.get("deckVersionIds", []):
+            if deck_id in agent.get("deckVersionIds", []) and not is_format_pilot(agent):
                 return f"Unlink this deck from {agent['name']} in the agent workshop before deleting it."
         for competition in local_competitions.list():
             if competition.get("status") == "completed":
@@ -1398,9 +1436,11 @@ def create_app(root: Path | None = None) -> FastAPI:
         if blocker:
             raise HTTPException(status_code=409, detail=blocker)
         try:
-            return delete_workshop_deck(resolved_root, deck_id)
+            removed = delete_workshop_deck(resolved_root, deck_id)
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+        deck_deleted(resolved_root, deck_id)
+        return removed
 
     @app.post("/api/v1/deck-workshop/decks/delete")
     def remove_local_decks(
@@ -1429,6 +1469,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             except (OSError, ValueError) as error:
                 refused.append({"id": deck_id, "reason": str(error)})
                 continue
+            deck_deleted(resolved_root, deck_id)
             if delete_site:
                 removed["site"] = delete_site_draft(resolved_root, binding)
             deleted.append(removed)
@@ -1441,13 +1482,16 @@ def create_app(root: Path | None = None) -> FastAPI:
         authorize(x_deepdeck_token)
         local = cached_deck_download(resolved_root, version_id)
         if local is not None:
+            adopt(version_id.strip())
             return local
         try:
-            return download_platform_deck(resolved_root, version_id)
+            downloaded = download_platform_deck(resolved_root, version_id)
         except CatalogAuthenticationError as error:
             raise HTTPException(status_code=401, detail=str(error)) from error
         except CatalogError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
+        adopt(downloaded.get("versionId"))
+        return downloaded
 
     @app.get("/api/v1/catalog/decks/{version_id}/cover")
     def deck_cover_artwork(version_id: str) -> dict[str, Any]:

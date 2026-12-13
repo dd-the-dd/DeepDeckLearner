@@ -1,0 +1,231 @@
+"""Format pilots: every imported Legacy/Commander deck joins its format's automatic pilot."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from deepdeck_learner import deck_workshop, format_pilots
+from deepdeck_learner.agent_studio import create_agent, find_agent, list_agents, update_agent
+from deepdeck_learner.app import create_app
+from deepdeck_learner.format_pilots import (
+    PlaybookPrecompiler,
+    attach_decks,
+    deck_imported,
+    find_format_pilot,
+)
+
+
+def _snapshot(root: Path, deck_id: str, game_format: str = "legacy", quantity: int = 60) -> None:
+    path = root / ".deepdeck" / "decks" / f"{deck_id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cards = (
+        [
+            {
+                "id": "island",
+                "cardId": "island",
+                "name": "Island",
+                "typeLine": "Basic Land — Island",
+                "section": "main",
+                "quantity": quantity,
+                "rules": [],
+            }
+        ]
+        if quantity
+        else []
+    )
+    path.write_text(
+        json.dumps(
+            {
+                "id": deck_id,
+                "name": f"Deck {deck_id}",
+                "version": 1,
+                "format": game_format,
+                "cards": cards,
+            }
+        ),
+        "utf-8",
+    )
+
+
+def _pilots(root: Path) -> list[dict[str, Any]]:
+    return [agent for agent in list_agents(root) if "format-pilot" in agent["tags"]]
+
+
+def test_imported_decks_join_one_pilot_per_format_that_supports_the_playbook_variant(
+    tmp_path: Path,
+) -> None:
+    _snapshot(tmp_path, "legacy-a")
+    _snapshot(tmp_path, "legacy-b")
+    _snapshot(tmp_path, "edh-a", "commander", 100)
+    _snapshot(tmp_path, "empty", quantity=0)
+    _snapshot(tmp_path, "modern-a", "modern")
+
+    assert attach_decks(tmp_path, ["legacy-a", "edh-a", "empty", "modern-a", "missing"]) == [
+        "edh-a",
+        "legacy-a",
+    ]
+    assert attach_decks(tmp_path, ["legacy-b", "legacy-a"]) == ["legacy-b"]
+
+    legacy = find_format_pilot(tmp_path, "legacy")
+    commander = find_format_pilot(tmp_path, "commander")
+    assert legacy is not None and commander is not None
+    assert (legacy["name"], legacy["deckVersionIds"]) == ("Legacy pilot", ["legacy-a", "legacy-b"])
+    assert (commander["name"], commander["deckVersionIds"]) == ("Commander pilot", ["edh-a"])
+    # The Play pickers' Playbook variant (`supportsPlaybookVariant`): a plain pilot.
+    assert "benchmark-opponent" not in legacy["tags"]
+    assert not (legacy["strategyGraph"].get("playbook") or {}).get("enabled")
+    assert len(_pilots(tmp_path)) == 2
+
+
+def test_a_renamed_pilot_is_reused_and_user_agents_are_left_alone(tmp_path: Path) -> None:
+    for deck in ("a", "b", "mine"):
+        _snapshot(tmp_path, deck)
+    attach_decks(tmp_path, ["a"])
+    pilot = find_format_pilot(tmp_path, "legacy")
+    assert pilot is not None
+    update_agent(tmp_path, pilot["id"], {"name": "My autopilot"})
+    user = create_agent(tmp_path, {"name": "Tempo", "format": "legacy", "deckVersionIds": ["mine"]})
+
+    assert attach_decks(tmp_path, ["b", "mine"]) == ["b"]
+
+    assert [agent["name"] for agent in _pilots(tmp_path)] == ["My autopilot"]
+    assert find_agent(tmp_path, pilot["id"])[1]["deckVersionIds"] == ["a", "b"]
+    assert find_agent(tmp_path, user["id"])[1]["revision"] == 1
+
+
+def test_a_deck_removed_from_the_pilot_is_not_added_back(tmp_path: Path) -> None:
+    _snapshot(tmp_path, "a")
+    _snapshot(tmp_path, "b")
+    attach_decks(tmp_path, ["a", "b"])
+    pilot = find_format_pilot(tmp_path, "legacy")
+    assert pilot is not None
+    update_agent(tmp_path, pilot["id"], {"deckVersionIds": ["b"]})
+
+    assert attach_decks(tmp_path, ["a", "b"]) == []
+    assert find_agent(tmp_path, pilot["id"])[1]["deckVersionIds"] == ["b"]
+
+
+def test_an_import_queues_the_playbook_compile_and_never_fails(tmp_path: Path, monkeypatch) -> None:
+    _snapshot(tmp_path, "a")
+    queued: list[list[str]] = []
+    monkeypatch.setattr(format_pilots, "queue_compiles", lambda root, ids: queued.append(list(ids)))
+    assert deck_imported(tmp_path, ["a", None]) == ["a"]
+    assert queued == [["a"]]
+
+    def broken(root: Path, deck_ids: Any) -> list[str]:
+        raise ValueError("disk full")
+
+    monkeypatch.setattr(format_pilots, "attach_decks", broken)
+    assert deck_imported(tmp_path, ["b"]) == []
+
+
+def test_the_precompiler_compiles_once_and_survives_an_engine_failure(tmp_path: Path) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def compile_playbook(manager: Any, deck_id: str, engine_url: str) -> None:
+        calls.append((deck_id, engine_url))
+        if deck_id == "down":
+            raise ConnectionError("Engine unavailable")
+
+    precompiler = PlaybookPrecompiler(
+        SimpleNamespace(root=tmp_path),
+        lambda: "http://127.0.0.1:8787",
+        compile_playbook=compile_playbook,
+        delay=0,
+        pause=0,
+    )
+    precompiler.compile_one("down")  # Logged, not raised: compiled at the first Playbook match.
+    precompiler.compile_one("a")
+    assert calls == [("down", "http://127.0.0.1:8787"), ("a", "http://127.0.0.1:8787")]
+
+
+def test_compile_uses_the_batch_worker_deck_and_name(tmp_path: Path, monkeypatch) -> None:
+    from deepdeck_learner import deck_playbooks
+
+    _snapshot(tmp_path, "a")
+    seen: dict[str, Any] = {}
+    manager = SimpleNamespace(
+        root=tmp_path,
+        _cached_playtest_deck=lambda deck_id, fmt: ("Deck a · v1 · a", [{"name": "Island"}]),
+        _refresh_playtest_deck_rules=lambda url, deck_id, cards: [
+            {**c, "compiled": True} for c in cards
+        ],
+    )
+    monkeypatch.setattr(
+        deck_playbooks,
+        "ensure_deck_playbook",
+        lambda root, deck_id, name, cards, log=None: seen.update(name=name, cards=cards),
+    )
+    format_pilots.compile_deck_playbook(manager, "a", "http://127.0.0.1:8787")
+    assert seen == {"name": "Deck a", "cards": [{"name": "Island", "compiled": True}]}
+
+
+def test_startup_backfill_attaches_unmastered_decks_and_lists_missing_playbooks(
+    tmp_path: Path,
+) -> None:
+    _snapshot(tmp_path, "a")
+    _snapshot(tmp_path, "edh", "commander", 100)
+    _snapshot(tmp_path, "owned")
+    create_agent(tmp_path, {"name": "Tempo", "format": "legacy", "deckVersionIds": ["owned"]})
+    precompiler = PlaybookPrecompiler(
+        SimpleNamespace(root=tmp_path), lambda: "http://127.0.0.1:8787"
+    )
+
+    assert precompiler.backfill() == ["edh", "a"]
+    assert precompiler.backfill() == ["edh", "a"]  # Idempotent: the same pilots, no new deck.
+    legacy = find_format_pilot(tmp_path, "legacy")
+    assert legacy is not None and legacy["deckVersionIds"] == ["a"]
+    assert len(_pilots(tmp_path)) == 2
+
+
+def _island(name: str) -> dict[str, object]:
+    return {
+        "id": f"printing-{name}",
+        "oracle_id": f"oracle-{name}",
+        "name": name,
+        "type_line": "Basic Land — Island",
+        "oracle_text": "",
+        "mana_cost": "",
+        "cmc": 0,
+        "colors": [],
+        "color_identity": ["U"],
+        "keywords": [],
+        "layout": "normal",
+        "image_uris": {"normal": "https://cards.example/island.jpg"},
+    }
+
+
+def test_routes_attach_a_filled_local_deck_and_deleting_it_drops_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(deck_workshop, "_scryfall_card", _island)
+    client = TestClient(create_app(tmp_path))
+    headers = {"X-DeepDeck-Token": client.get("/api/v1/session").json()["token"]}
+    created = client.post(
+        "/api/v1/deck-workshop/decks", headers=headers, json={"name": "Blank", "format": "legacy"}
+    ).json()
+    assert find_format_pilot(tmp_path, "legacy") is None  # Empty: it joins once it has cards.
+
+    filled = client.put(
+        f"/api/v1/deck-workshop/decks/{created['id']}",
+        headers=headers,
+        json={"cards": [{"name": "Island", "quantity": 60, "section": "main"}]},
+    )
+    assert filled.status_code == 200
+    pilot = find_format_pilot(tmp_path, "legacy")
+    assert pilot is not None and pilot["deckVersionIds"] == [created["id"]]
+
+    _snapshot(tmp_path, "league-v1")
+    assert (
+        client.post("/api/v1/catalog/decks/league-v1/download", headers=headers).status_code == 200
+    )
+    assert find_agent(tmp_path, pilot["id"])[1]["deckVersionIds"] == [created["id"], "league-v1"]
+
+    removed = client.delete(f"/api/v1/deck-workshop/decks/{created['id']}", headers=headers)
+    assert removed.status_code == 200, removed.text
+    assert find_agent(tmp_path, pilot["id"])[1]["deckVersionIds"] == ["league-v1"]

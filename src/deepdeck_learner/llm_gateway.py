@@ -52,6 +52,7 @@ from .deck_workshop import (
 from .deck_workshop import (
     update_deck as update_workshop_deck,
 )
+from .format_pilots import deck_imported
 from .league_mcp import league_research
 from .llm_providers import provider_catalog
 from .protected_credentials import read_credentials, write_credentials
@@ -82,6 +83,20 @@ MUTATING_TOOLS = frozenset(
         "start_playtest",
     }
 )
+DECK_IMPORT_TOOLS = frozenset(
+    {
+        "create_deck",
+        "import_decklist",
+        "update_deck_cards",
+        "add_card",
+        "edit_card",
+        "move_card",
+        "set_card_relationship",
+        "update_deck_plan",
+        "import_league_deck",
+    }
+)
+"""Tools that create or fill a deck: it then joins its format pilot (`format_pilots`), once."""
 
 
 def _tool_lock(root: Path) -> Any:
@@ -1211,6 +1226,11 @@ def _sdk_tools(
                         return _execute_tool(root, tool_name, arguments, start_playtest)
 
                 value = await asyncio.to_thread(execute)
+                if tool_name in DECK_IMPORT_TOOLS and isinstance(value, dict):
+                    # The imported deck (and a downloaded League version) joins its format pilot.
+                    await asyncio.to_thread(
+                        deck_imported, root, [value.get("id"), arguments.get("version_id")]
+                    )
                 event = {"tool": tool_name, "ok": True, "result": value}
             except (CatalogError, OSError, TypeError, ValueError) as error:
                 event = {"tool": tool_name, "ok": False, "error": str(error)}
