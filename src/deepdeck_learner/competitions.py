@@ -1122,7 +1122,9 @@ class CompetitionService:
             c = self.get(key)
             if action == "pause" and c["status"] == "running":
                 c["status"] = "pausing" if active_jobs(c) else "paused"
-            elif action == "resume" and c["status"] == "paused":
+            elif action == "resume" and c["status"] in {"paused", "pausing"}:
+                # Resuming while other matches finish (after a failure or a pause) keeps
+                # them playing and requeues the failed match.
                 c.update(status="running", error=None)
                 for m in c["matches"]:
                     if m["status"] == "dispatching" and m.get("dispatchId"):
