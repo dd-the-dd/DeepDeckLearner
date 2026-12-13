@@ -1,6 +1,8 @@
 /* The adaptive DeckPicker: compact typeahead, list rows and gallery tiles. Container
    queries fit each variant to the room its caller gives it. */
 .deck-chooser { container-type: inline-size; display: grid; gap: 6px; min-width: 0; position: relative; }
+/* A size container has no intrinsic width: in a flex row nothing would hold the typeahead open. */
+.deck-chooser.compact { min-width: 12rem; }
 .deck-chooser-label { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
 .deck-chooser-field { display: flex; align-items: center; gap: 6px; border: 1px solid var(--dd-line); border-radius: 7px; background: var(--dd-card); padding: 0 6px; }
 .deck-chooser-field input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 8px 2px; color: inherit; font: inherit; outline: none; }

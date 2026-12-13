@@ -102,6 +102,7 @@
 .matchup-error { color: #c0392b; }
 .matchup-coverage { color: var(--muted); font-size: 13px; }
 .report-picker { display: inline-flex; align-items: center; gap: 6px; }
+.report-picker .deck-chooser { width: 230px; }
 .cards-subtitle { margin: 14px 0 4px; }
 .cards-subtitle small { font-weight: normal; color: var(--muted); }
 .matchup-hands { display: grid; gap: 12px; }
