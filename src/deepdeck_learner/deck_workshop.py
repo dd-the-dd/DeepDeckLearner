@@ -507,6 +507,16 @@ def update_deck(root: Path, deck_id: str, payload: dict[str, Any]) -> dict[str, 
         )
     if "cards" in payload:
         updated["cards"] = _cards(payload["cards"], current.get("cards", []))
+    if "format" in payload:
+        updated["format"] = _format(payload.get("format"))
+        if updated["format"] != "commander":
+            # The command zone exists only in Commander: keep those cards in the main deck.
+            updated["cards"] = [
+                {**card, "section": "main"}
+                if isinstance(card, dict) and card.get("section") == "commander"
+                else card
+                for card in updated.get("cards", [])
+            ]
     if "combos" in payload:
         updated["combos"] = _study_notes(payload["combos"])
     if "openingHands" in payload:
@@ -529,6 +539,12 @@ def update_deck(root: Path, deck_id: str, payload: dict[str, Any]) -> dict[str, 
 def delete_deck(root: Path, deck_id: str) -> dict[str, Any]:
     path = _deck_path(root, deck_id)
     deck = _load(path)
+    # Keep the last version next to the revision backups, so a mistaken delete can be undone
+    # by hand; the deck leaves the library, its folder corrections and future draws.
+    _write_json(
+        _workspace_root(root) / "revisions" / deck_id / f"deleted-{uuid.uuid4().hex[:12]}.json",
+        deck,
+    )
     path.unlink()
     snapshot = _snapshot_path(root, deck_id)
     if snapshot.exists():

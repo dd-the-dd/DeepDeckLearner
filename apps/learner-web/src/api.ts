@@ -129,6 +129,8 @@ export type DeckSummary = {
   unavailable?: boolean;
   coverCard?: DeckCover | null;
   syncStatus?: DeckSyncStatus;
+  /** Deck list Playbook indicator: offered for every Legacy deck; compiled once its generic playbook exists. */
+  playbook?: { offered: boolean; compiled?: boolean };
 };
 
 export type DeckWorkspaceCard = {
@@ -1419,19 +1421,24 @@ export async function loadServerDeckWorkspaces(): Promise<ServerDeckWorkspace[]>
   return (await json<Page<ServerDeckWorkspace>>(await fetch('/api/v1/deck-workshop/server-decks'))).items;
 }
 
+/** Older or imported decks may omit optional card fields; give every card the shape the editor reads. */
+export function normalizeDeckWorkspace(deck: DeckWorkspace): DeckWorkspace {
+  return { ...deck, cards: (Array.isArray(deck.cards) ? deck.cards : []).map((card) => ({ ...card, tags: Array.isArray(card.tags) ? card.tags : [] })) };
+}
+
 export async function importServerDeckWorkspace(workspaceId: string): Promise<DeckWorkspace> {
-  return json(await authorizedFetch(`/api/v1/deck-workshop/server-decks/${encodeURIComponent(workspaceId)}/import`, { method: 'POST' }));
+  return normalizeDeckWorkspace(await json(await authorizedFetch(`/api/v1/deck-workshop/server-decks/${encodeURIComponent(workspaceId)}/import`, { method: 'POST' })));
 }
 
 export async function syncDeckWorkspace(deckId: string, action: 'sync' | 'publish' | 'pull', replace = false, expectedVersion?: number): Promise<DeckWorkspace> {
-  return json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}/${action}`, {
+  return normalizeDeckWorkspace(await json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}/${action}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({...(action === 'pull' ? { replaceLocalDraft: replace } : { replaceSiteDraft: replace }), ...(expectedVersion !== undefined?{expectedVersion}:{})}),
-  }));
+  })));
 }
 
 export async function loadDeckWorkspace(deckId: string): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`));
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`)));
 }
 
 export async function createDeckWorkspace(payload: {
@@ -1439,33 +1446,62 @@ export async function createDeckWorkspace(payload: {
   format: 'legacy' | 'commander';
   description?: string;
 }): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch('/api/v1/deck-workshop/decks', {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch('/api/v1/deck-workshop/decks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  }));
+  })));
 }
 
 export async function forkDeckWorkspace(versionId: string): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/from-download/${encodeURIComponent(versionId)}`, {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/from-download/${encodeURIComponent(versionId)}`, {
     method: 'POST',
-  }));
+  })));
 }
 
 export async function saveDeckWorkspace(
   deckId: string,
-  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections'>> & {expectedVersion?: number},
+  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections'>> & {expectedVersion?: number},
 ): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  }));
+  })));
 }
 
 export async function deleteDeckWorkspace(deckId: string): Promise<{ id: string; name: string; deleted: boolean }> {
   return json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
     method: 'DELETE',
+  }));
+}
+
+export type DeckDeleteResult = { deleted: Array<{ id: string; name: string }>; refused: Array<{ id: string; reason: string }> };
+
+/** Delete several local decks; a deck an agent or an unfinished competition still uses is refused. */
+export async function deleteDeckWorkspaces(deckIds: string[]): Promise<DeckDeleteResult> {
+  return json(await authorizedFetch('/api/v1/deck-workshop/decks/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deckIds }),
+  }));
+}
+
+export type SyncAllAction = 'toLocal' | 'toLeague' | 'unchanged' | 'conflict' | 'skip';
+export type SyncAllItem = { key: string; action: SyncAllAction; name: string; format?: string; deckId?: string; workspaceId?: string; siteName?: string; reason?: string };
+export type SyncAllPlan = { items: SyncAllItem[]; counts: Record<SyncAllAction, number> };
+export type SyncAllReportItem = { key: string; name: string; reason?: string };
+export type SyncAllReport = { toLocal: SyncAllReportItem[]; toLeague: SyncAllReportItem[]; skipped: SyncAllReportItem[]; failed: SyncAllReportItem[] };
+
+/** Dry run of "Sync all": the server compares every local and site deck and writes nothing. */
+export async function loadSyncAllPlan(): Promise<SyncAllPlan> {
+  return json(await fetch('/api/v1/deck-workshop/sync-all'));
+}
+
+/** Apply the confirmed plan. The server recomputes it and applies only items whose action is still
+ * the one confirmed; a conflict needs a choice ("local" keeps this computer's copy, "league" the site's). */
+export async function applySyncAll(plan: SyncAllPlan, choices: Record<string, 'local' | 'league' | 'skip'>): Promise<SyncAllReport> {
+  const expected = Object.fromEntries(plan.items.map((item) => [item.key, item.action]));
+  return json(await authorizedFetch('/api/v1/deck-workshop/sync-all', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choices, expected }),
   }));
 }
 

@@ -353,3 +353,101 @@ def test_sync_and_sign_in_routes_require_the_local_session_token(
         client.post("/api/v1/league-decks/prepare", json={"deckVersionIds": ["one"]}).status_code
         == 403
     )
+
+
+def _site_deck(site: Site, workspace_id: str, name: str, game_format: str = "legacy") -> None:
+    site.workspaces[workspace_id] = {
+        "id": workspace_id,
+        "name": name,
+        "description": "",
+        "deckId": f"deck-{workspace_id}",
+        "hasUnpublishedChanges": True,
+        "state": {
+            "format": game_format,
+            "cards": [{"id": "e1", "name": "Island", "quantity": 60, "scryfallId": "island"}],
+        },
+    }
+
+
+def test_sync_all_plans_both_directions_and_applies_only_confirmed_items(
+    tmp_path: Path, site: Site
+) -> None:
+    linked = _deck(tmp_path)
+    deck_sync.sync_deck(tmp_path, linked["id"])  # workspace-1, in sync
+    local_only = deck_workshop.create_deck(tmp_path, {"name": "Local Only", "format": "legacy"})
+    _site_deck(site, "site-only", "Site Only", "Legacy")
+    calls = len(site.calls)
+    plan = deck_sync.plan_sync_all(tmp_path)
+    assert all(method == "GET" for method, _ in site.calls[calls:])
+    actions = {item["key"]: item["action"] for item in plan["items"]}
+    assert actions == {
+        linked["id"]: "unchanged",
+        local_only["id"]: "toLeague",
+        "site-only": "toLocal",
+    }
+
+    # Both sides change the linked deck: a conflict, skipped without a choice.
+    deck_workshop.update_deck(tmp_path, linked["id"], {"name": "Changed here"})
+    site.workspaces["workspace-1"]["name"] = "Changed there"
+    plan = deck_sync.plan_sync_all(tmp_path)
+    expected = {item["key"]: item["action"] for item in plan["items"]}
+    assert expected[linked["id"]] == "conflict" and plan["counts"]["conflict"] == 1
+    report = deck_sync.apply_sync_all(tmp_path, {}, expected)
+    assert [item["name"] for item in report["toLocal"]] == ["Site Only"]
+    assert [item["name"] for item in report["toLeague"]] == ["Local Only"]
+    assert report["skipped"][0]["key"] == linked["id"]
+    assert site.workspaces["workspace-1"]["name"] == "Changed there"
+    imported = next(d for d in deck_workshop.list_decks(tmp_path) if d["name"] == "Site Only")
+    assert imported["format"] == "legacy"  # "Legacy" on the site
+
+    # The player keeps the site copy; an item missing from the confirmed summary is not applied.
+    plan = deck_sync.plan_sync_all(tmp_path)
+    expected = {item["key"]: item["action"] for item in plan["items"]}
+    report = deck_sync.apply_sync_all(tmp_path, {linked["id"]: "league"}, expected)
+    assert [item["key"] for item in report["toLocal"]] == [linked["id"]]
+    assert deck_workshop.find_deck(tmp_path, linked["id"])["name"] == "Changed there"
+    assert deck_sync.plan_sync_all(tmp_path)["counts"]["unchanged"] == 3
+    deck_workshop.update_deck(tmp_path, local_only["id"], {"name": "Again"})
+    report = deck_sync.apply_sync_all(tmp_path, {}, {})
+    assert report["toLeague"] == [] and report["skipped"][0]["key"] == local_only["id"]
+
+
+def test_bulk_delete_keeps_decks_in_use_and_backs_up_the_rest(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("DEEPDECK_API_KEY", "test-token")
+    monkeypatch.setattr(deck_workshop, "_scryfall_card", lambda name: {"id": "x", "name": name})
+    free = deck_workshop.create_deck(tmp_path, {"name": "Free", "format": "legacy"})
+    mastered = deck_workshop.create_deck(tmp_path, {"name": "Mastered", "format": "legacy"})
+    create_agent(
+        tmp_path, {"name": "Pilot", "format": "legacy", "deckVersionIds": [mastered["id"]]}
+    )
+    client = TestClient(create_app(tmp_path))
+    token = client.get("/api/v1/session").json().get("token", "")
+    result = client.post(
+        "/api/v1/deck-workshop/decks/delete",
+        json={"deckIds": [free["id"], mastered["id"]]},
+        headers={"X-DeepDeck-Token": token},
+    )
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert [item["id"] for item in body["deleted"]] == [free["id"]]
+    assert body["refused"][0]["id"] == mastered["id"] and "Pilot" in body["refused"][0]["reason"]
+    assert [d["id"] for d in deck_workshop.list_decks(tmp_path)] == [mastered["id"]]
+    backup = tmp_path / ".deepdeck" / "deck-workspaces" / "revisions" / free["id"]
+    assert json.loads(next(backup.glob("deleted-*.json")).read_text())["name"] == "Free"
+
+
+def test_deck_list_marks_every_legacy_deck_for_the_playbook(tmp_path: Path, monkeypatch) -> None:
+    from deepdeck_learner.catalogs import downloaded_decks
+
+    monkeypatch.setattr(deck_workshop, "_scryfall_card", lambda name: {"id": "x", "name": name})
+    legacy = deck_workshop.create_deck(tmp_path, {"name": "Legacy", "format": "legacy"})
+    deck_workshop.create_deck(tmp_path, {"name": "Commander", "format": "commander"})
+    markers = {d["name"]: d["playbook"] for d in downloaded_decks(tmp_path)}
+    assert markers == {
+        "Legacy": {"offered": True, "compiled": False},
+        "Commander": {"offered": False},
+    }
+    folder = tmp_path / ".deepdeck" / "playbooks" / legacy["id"]
+    folder.mkdir(parents=True)
+    (folder / f"{legacy['id']}__generic.json").write_text("{}")
+    assert {d["name"]: d["playbook"] for d in downloaded_decks(tmp_path)}["Legacy"]["compiled"]
