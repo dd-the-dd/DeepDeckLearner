@@ -951,3 +951,7 @@ button { color: inherit; }
 .pixi-extension-controls button:not(.primary):disabled { opacity:.45; cursor:default; }
 .pixi-extension-controls button[aria-pressed=false] { color:#b9b09d; }
 .pixi-extension-controls label { color:#d8cfbb; }
+.entrant-issue-toggle { width:32px; height:32px; padding:0; border-radius:50%; border:1px solid; font-size:16px; line-height:1; cursor:pointer; }
+.entrant-issue-toggle.adjusted { background:#fff4ce; border-color:#c99700; color:#4a3800; }
+.entrant-issue-toggle.illegal { background:#fde2e1; border-color:#c4352b; color:#c4352b; }
+.competition-entrants li > .entrant-issues { flex:1 1 100%; }

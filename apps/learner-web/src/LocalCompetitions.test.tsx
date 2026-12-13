@@ -485,7 +485,7 @@ test('entrants use the shared agent picker: a pilot and its Playbook variant can
   ] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   const add = screen.getByLabelText('Add an entrant');
-  expect(screen.getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
+  expect(within(add).getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
   expect(screen.getAllByRole('option', {name: 'Lost pilot · r1 · unavailable'})[0]).toBeDisabled();
   fireEvent.change(add, {target: {value: 'pilot-a'}});
   fireEvent.change(add, {target: {value: 'pilot-a::playbook'}});
@@ -569,6 +569,25 @@ test('Every deck expands an entrant into one per mastered deck; Add all decks pi
   ]);
 });
 
+test('Add all decks gives each deck the default agent when it masters it, the automatic agent otherwise', async () => {
+  sessionStorage.clear();
+  const deckC = {id: 'deck-c', name: 'Reanimator', format: 'legacy', version: 1};
+  const field = [agents[0], {...agents[1], decks: [...agents[1].decks, deckC]}] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} decks={field.flatMap(a => a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.getByText('Combo pilot · Playbook does not master Delver: automatic agent used.')).toBeInTheDocument();
+  expect(JSON.parse(sessionStorage.getItem('deepdeck.competition.defaultAgent') ?? '{}')).toEqual({legacy: 'pilot-b::playbook'});
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
+    {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Playbook · Sneak', playbook: true},
+    {agent_id: 'pilot-b', deck_id: 'deck-c', name: 'Combo pilot · Playbook · Reanimator', playbook: true},
+  ]);
+  sessionStorage.clear();
+});
+
 const bracketMatch = (id: string, round: number, extra: Partial<api.CompetitionMatch> = {}): api.CompetitionMatch => ({id, stage: 'winners', round, players: [], status: 'pending', winner: null, loser: null, score: null, replayId: null, attempts: [], ...extra});
 
 test('a bracket joins each pair of feeders to the match they feed, midway, with the winner line highlighted', async () => {
@@ -645,4 +664,21 @@ test('standings show the agent and deck drawn at random', async () => {
   vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, entrants: [{id: 'p1', name: 'Tempo pilot', seed: 1, agent_id: 'pilot-a', deck_id: 'deck-a', agentName: 'Tempo pilot', randomAgent: true, randomDeck: true, deckName: 'Delver'}, {id: 'p2', name: 'Combo pilot', seed: 2}], standings: [{id: 'p1', name: 'Tempo pilot', seed: 1, rank: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0}]} as unknown as LocalCompetition);
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   expect(await screen.findByText('Random agent: Tempo pilot · random deck: Delver')).toBeInTheDocument();
+});
+
+test('A deck with legality issues shows an icon on its entrant row that expands and collapses the details', () => {
+  const adjusted = {id: 'deck-a', name: 'Delver', format: 'legacy', version: 1, legality: {status: 'adjusted', problems: [], changes: [{name: 'Brainstorm', section: 'main', reason: 'copy_limit', quantity: 1}]}, colors: [], playableCardCount: 60} as DeckSummary;
+  render(<CompetitionBuilder agents={agents} decks={[adjusted, agents[1].decks[0] as DeckSummary]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  addTwo();
+  expect(screen.getByText('1 deck with warnings: open the icon on an entrant to see details.')).toBeInTheDocument();
+  expect(screen.queryByText(/Brainstorm left out/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: /for Sneak/})).not.toBeInTheDocument();
+  const toggle = screen.getByRole('button', {name: 'Show warnings for Delver'});
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(toggle).toHaveAccessibleName('Hide warnings for Delver');
+  expect(screen.getByText(/1× Brainstorm left out of the main/)).toBeInTheDocument();
+  fireEvent.click(toggle);
+  expect(screen.queryByText(/Brainstorm left out/)).not.toBeInTheDocument();
 });
