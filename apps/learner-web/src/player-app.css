@@ -113,6 +113,11 @@
 .competition-entrants { list-style:none; margin:18px 0 0; padding:0; display:grid; gap:12px; }
 .competition-entrants li { display:flex;flex-wrap:wrap; gap:12px; align-items:center; padding:14px; border:1px solid var(--dd-line); border-radius:8px; }
 .competition-entrants li > label {flex:1 1 170px;}
+.entrant-bulk { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:14px; }
+.entrant-random { display:inline-flex; gap:6px; align-items:center; }
+.entrant-random input { width:72px; padding:9px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); color:var(--dd-ink); }
+.entrant-bulk-note { margin:8px 0 0; font-size:12px; }
+.entrant-draw { display:block; font-weight:400; font-size:11px; color:var(--dd-muted); margin-top:3px; }
 .competition-entrants .entrant-art { width:48px; height:65px; border-radius:4px; overflow:hidden; }
 .entrant-seed { color:var(--dd-burgundy); font-weight:700; }
 .competition-history-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr)); gap:20px; }
@@ -182,9 +187,18 @@
 .competition-round { flex:0 0 240px; display:flex; flex-direction:column; }
 .competition-round h4 { font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dd-muted); }
 .competition-round-matches { display:flex; flex-direction:column; gap:20px; flex:1; }
-.is-bracket .competition-round-matches { justify-content:space-around; }
+/* Brackets: a grid whose rows are all the same height (1fr in an auto-height grid), so a match
+   spanning its feeders' rows sits exactly midway between them. The connectors are drawn in the
+   column gap, in percent of the match's span. */
+.competition-rounds.is-bracket { display:block; padding:12px 2px 24px; -webkit-overflow-scrolling:touch; }
+.competition-bracket { --bracket-gap:44px; display:grid; column-gap:var(--bracket-gap); row-gap:0; width:max-content; min-width:100%; }
+.competition-bracket > h4 { margin:0 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dd-muted); }
+.bracket-slot { position:relative; display:flex; flex-direction:column; justify-content:center; min-width:0; padding:8px 0; }
+.bracket-connector { position:absolute; top:0; left:calc(-1 * var(--bracket-gap)); width:var(--bracket-gap); height:100%; overflow:visible; pointer-events:none; }
+.bracket-connector path { fill:none; stroke:var(--dd-muted); stroke-opacity:.55; stroke-width:1.5; }
+.bracket-connector path.is-advanced { stroke:var(--dd-burgundy); stroke-opacity:1; stroke-width:2.5; }
+.competition-match.bracket-upcoming { border-style:dashed; background:transparent; color:var(--dd-muted); }
 .competition-match { position:relative; padding:10px 12px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); }
-.is-bracket .competition-round:not(:last-child) .competition-match::after { content:''; position:absolute; width:28px; height:1px; background:var(--dd-line); right:-29px; top:50%; }
 .competition-match header { display:flex; justify-content:space-between; gap:8px; font-size:10px; color:var(--dd-muted); padding-bottom:8px; }
 .competition-match > div { display:flex; justify-content:space-between; gap:12px; font-size:12px; padding:9px 0; border-top:1px solid var(--dd-line); }
 .competition-match > div > span { overflow-wrap:anywhere; }
