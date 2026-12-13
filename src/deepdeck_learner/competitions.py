@@ -411,7 +411,7 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
     settings = local_play_settings(
         payload, seats=4 if game_format == "commander" else 2, has_human=humans > 0
     )
-    entrants = []
+    entrants: list[dict[str, Any]] = []
     for i, p in enumerate(raw, 1):
         if not isinstance(p, dict) or p.get("kind", "agent") not in {"agent", "human"}:
             raise ValueError("Choose a player or an AI for each entrant.")
