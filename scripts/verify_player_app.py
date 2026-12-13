@@ -2424,7 +2424,7 @@ async def verify(browser_url: str) -> None:
                 )
                 (output / "play-settings.png").write_bytes(base64.b64decode(screenshot["data"]))
                 await evaluate("document.querySelector('.local-play-settings').open=false")
-                await evaluate("document.querySelector('.browse-seat-decks').click()")
+                await evaluate("document.querySelector('.deck-chooser-browse').click()")
                 await asyncio.sleep(0.3)
                 assert await evaluate("Boolean(document.querySelector('dialog[open]'))")
                 await evaluate(
@@ -2435,18 +2435,41 @@ async def verify(browser_url: str) -> None:
                     # QA profile only, never the developer's/private library.
                     assert APP_URL != "http://127.0.0.1:8765"
                     assert await evaluate(
-                        "fetch('/api/v1/agent-studio/agents').then(r=>r.json()).then(r=>r.items.length===1 && r.items[0].name==='Standalone QA pilot')"
+                        "fetch('/api/v1/agent-studio/agents').then(r=>r.json()).then(r=>r.items.some(item=>item.name==='Standalone QA pilot'))"
                     )
                     before = await evaluate(
                         "fetch('/api/v1/jobs').then(r=>r.json()).then(r=>r.map(j=>j.id))"
                     )
                     await evaluate("""(() => {
-                        const select=document.querySelector('.seat-card.human > label select');
-                        if(!select || select.closest('label').childNodes[0].textContent.trim() !== 'Deck') throw new Error('The QA deck control is missing');
-                        const option=[...select.options].find(option=>option.value && option.value !== 'random');
-                        if(!option) throw new Error('The QA player deck is missing');
-                        select.value=option.value; select.dispatchEvent(new Event('change',{bubbles:true}));
+                        const input=document.querySelector('.seat-card.human .deck-chooser input[role=combobox]');
+                        if(!input || input.getAttribute('aria-label') !== 'Deck') throw new Error('The QA deck control is missing');
+                        input.focus();
+                        input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
                     })()""")
+                    await asyncio.sleep(0.3)
+                    await evaluate("""(() => {
+                        const input=document.querySelector('.seat-card.human .deck-chooser input[role=combobox]');
+                        const list=document.getElementById(input.getAttribute('aria-controls'));
+                        const option=list && [...list.querySelectorAll('li[role=option]:not([aria-disabled])')]
+                            .find(item=>!/random/i.test(item.textContent));
+                        if(!option) throw new Error('The QA player deck is missing');
+                        option.click();
+                    })()""")
+                    await asyncio.sleep(0.3)
+                    await evaluate("""(() => {
+                        // A format pilot is created automatically, so the QA pilot
+                        // is no longer the only agent and must be chosen explicitly.
+                        const select=[...document.querySelectorAll('.seat-card.agent select')]
+                            .find(item=>[...item.options].some(option=>option.text.startsWith('Standalone QA pilot')));
+                        if(!select) throw new Error('The QA agent control is missing');
+                        if(!select.value || select.value === 'random') {
+                            const option=[...select.options].find(option=>option.text.startsWith('Standalone QA pilot') && !option.value.includes('::'));
+                            const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;
+                            setter.call(select, option.value);
+                            select.dispatchEvent(new Event('change',{bubbles:true}));
+                        }
+                    })()""")
+                    await asyncio.sleep(0.3)
                     await evaluate("document.querySelector('.launch-bar button').click()")
                     deadline = time.monotonic() + 45
                     saw_preparation = False
