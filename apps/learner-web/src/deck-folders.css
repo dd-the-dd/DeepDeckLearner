@@ -1,0 +1,29 @@
+/* Decks page folder tree: Format › Common deck › Variant. */
+.deck-folders { container-type: inline-size; display: grid; grid-template-columns: minmax(240px, 340px) 1fr; gap: 18px; align-items: start; }
+@container (max-width: 640px) { .deck-folders { grid-template-columns: 1fr; } }
+.deck-folders-tree { display: grid; gap: 10px; }
+.deck-folders-search { width: 100%; padding: 8px 10px; border: 1px solid var(--dd-line); border-radius: 7px; background: var(--dd-card); color: inherit; }
+.deck-folder-list { list-style: none; margin: 0; padding: 0 0 0 10px; display: grid; gap: 2px; }
+.deck-folder-list.nested { padding-left: 22px; border-left: 1px dashed var(--dd-line); margin-left: 9px; }
+.deck-folder-row { display: flex; align-items: center; gap: 6px; width: 100%; }
+.deck-folder-row button, button.deck-folder-row { border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: 5px 6px; border-radius: 5px; }
+button.deck-folder-row, .deck-folder-name { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.deck-folder-row small { margin-left: auto; color: var(--dd-muted); font-size: 11px; white-space: nowrap; }
+.deck-folder-row.format > button:first-child { flex: 1; display: flex; gap: 8px; align-items: center; font-weight: 700; }
+.deck-folder-row.selected, button.deck-folder-row.selected, .deck-folder-row button:hover, button.deck-folder-row:hover { background: var(--dd-card); }
+.deck-folder-new { font-size: 12px !important; color: var(--dd-muted) !important; }
+.deck-folder-toggle { width: 22px; padding: 4px 0 !important; }
+.deck-folder-empty { padding: 6px; color: var(--dd-muted); font-size: 13px; }
+.deck-folder-detail { min-width: 0; }
+.deck-folder-panel { display: grid; gap: 10px; border: 1px solid var(--dd-line); border-radius: 10px; background: var(--dd-card); padding: 16px; }
+.deck-folder-panel h3, .deck-folder-panel h4 { margin: 4px 0 0; }
+.deck-folder-head { display: flex; gap: 14px; align-items: center; }
+.deck-folder-head > div { display: grid; gap: 4px; }
+.deck-folder-cover { width: 96px; height: 72px; }
+.deck-folder-actions, .deck-folder-correct, .deck-folder-rename { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.deck-folder-rename input { flex: 1; min-width: 160px; font: 400 20px Georgia, serif; padding: 4px 8px; border: 1px solid var(--dd-line); border-radius: 6px; background: transparent; color: inherit; }
+.deck-folder-cards { columns: 2 220px; margin: 0; padding: 0; list-style: none; font-size: 13px; line-height: 1.6; }
+.deck-folder-cards b { display: inline-block; min-width: 2.2em; }
+.deck-folder-variants { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.deck-folder-variants button { display: flex; justify-content: space-between; width: 100%; border: 1px solid var(--dd-line); border-radius: 6px; background: transparent; color: inherit; padding: 6px 10px; cursor: pointer; }
+.link-button { border: 0; background: transparent; padding: 0; color: var(--dd-accent, #2c6e8f); text-decoration: underline; cursor: pointer; font: inherit; }

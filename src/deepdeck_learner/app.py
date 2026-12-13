@@ -56,6 +56,7 @@ from .catalogs import (
     scryfall_image,
 )
 from .deck_edits import DeckRevisionConflict
+from .deck_folders import correct_folders, deck_folders
 from .deck_playbooks import deck_playbook_status
 from .deck_sync import (
     DeckSyncConflict,
@@ -1219,6 +1220,20 @@ def create_app(root: Path | None = None) -> FastAPI:
         try:
             return {"items": downloaded_decks(resolved_root, format)}
         except CatalogError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.get("/api/v1/deck-folders")
+    def deck_folder_tree() -> dict[str, Any]:
+        return deck_folders(resolved_root)
+
+    @app.post("/api/v1/deck-folders/corrections")
+    def deck_folder_correction(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return correct_folders(resolved_root, payload)
+        except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.get("/api/v1/deck-workshop/decks")

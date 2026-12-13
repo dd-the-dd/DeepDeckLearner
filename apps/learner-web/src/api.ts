@@ -1578,3 +1578,30 @@ export async function analyzeHand(deck: string, hand: string[], format = 'legacy
     body: JSON.stringify({ deck, hand, format, onThePlay }),
   }));
 }
+
+export type DeckFolderCard = { name: string; quantity: number };
+export type DeckFolderVariant = {
+  deckId: string; name: string; createdAt: string | null;
+  added: DeckFolderCard[]; removed: DeckFolderCard[]; addedCount: number; removedCount: number;
+  cards: DeckFolderCard[];
+};
+export type DeckFolderGroup = {
+  id: string; name: string; renamed: boolean; manual: boolean; format: 'legacy' | 'commander';
+  deckIds: string[]; core: DeckFolderCard[]; coreCount: number; variants: DeckFolderVariant[];
+};
+export type DeckFolders = { similarity: number; formats: Array<{ format: 'legacy' | 'commander'; groups: DeckFolderGroup[] }> };
+export type DeckFolderCorrection =
+  | { action: 'move'; deckId: string; groupId: string }
+  | { action: 'split' | 'reset'; deckId: string }
+  | { action: 'rename'; groupId: string; name: string };
+
+/** Format › Common deck › Variant, computed by the server from the saved lists. */
+export async function loadDeckFolders(): Promise<DeckFolders> {
+  return json<DeckFolders>(await fetch('/api/v1/deck-folders'));
+}
+
+export async function correctDeckFolders(correction: DeckFolderCorrection): Promise<DeckFolders> {
+  return json<DeckFolders>(await authorizedFetch('/api/v1/deck-folders/corrections', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(correction),
+  }));
+}

@@ -12,6 +12,7 @@ import {
   type DetailGroup, type MatchupGraph as Graph, type MatchupReport as Report, type Side,
 } from './matchup-report';
 import './matchup-report.css';
+import DeckPicker from './DeckPicker';
 
 export const TABS = ['Cards', 'Plans', 'Hands', 'Interactions', 'Graph', 'Details'] as const;
 export type Tab = typeof TABS[number];
@@ -142,10 +143,7 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
             {SIDES.map((side, i) => (
               <span key={side} className="report-picker">
                 {i === 1 && <button type="button" className="report-swap" title="Swap decks" aria-label="Swap decks" onClick={swap}>⇄</button>}
-                <select aria-label={side === 'me' ? 'My deck' : 'Opponent deck'} value={picks[side]} onChange={event => pick(side, event.target.value)}>
-                  <option value="">{side === 'me' ? 'My deck…' : 'Opponent deck…'}</option>
-                  {decks.map(d => <option key={d.id} value={d.id}>{d.name} · v{d.version}</option>)}
-                </select>
+                <DeckPicker variant="compact" label={side === 'me' ? 'My deck' : 'Opponent deck'} decks={decks} value={picks[side]} onChange={id => pick(side, id)} placeholder={side === 'me' ? 'My deck…' : 'Opponent deck…'} />
               </span>
             ))}
           </div>
