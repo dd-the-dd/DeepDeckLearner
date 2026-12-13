@@ -613,6 +613,67 @@ def test_equipment_can_still_equip_a_new_bearer() -> None:
 
 
 @pytest.mark.asyncio
+async def test_free_equip_does_not_loop_between_two_creatures() -> None:
+    # Equip {0} stays legal on either creature; the agent must not move the
+    # equipment back and forth forever (the state returns to one already met).
+    agent = ForgeReferenceAgent("balanced")
+    bearer = "first"
+    choices: list[str] = []
+    for _ in range(12):
+        equipment = card("equipment", "Free Equipment", "Artifact — Equipment", mana_cost="{2}")
+        equipment["attachedTo"] = bearer
+        creatures = [
+            card(name, name.title(), "Creature", power=1, toughness=1)
+            for name in ("first", "second")
+        ]
+        other = "second" if bearer == "first" else "first"
+        choice = decision(
+            "priority",
+            [
+                {
+                    "id": f"equip:{other}",
+                    "kind": "activateAbility",
+                    "cardInstanceId": "equipment",
+                    "decisions": {"equip": True},
+                    "targets": {"equipTarget": {"permanent": {"instanceId": other}}},
+                },
+                {"id": "pass", "kind": "passPriority"},
+            ],
+            game(battlefield=[equipment, *creatures], step="postcombatMain"),
+        )
+        chosen = await agent.choose_priority(choice)
+        choices.append(chosen.id)
+        if chosen.id == "pass":
+            break
+        bearer = other
+
+    assert choices[0] == "equip:second"  # without the guard it repeats forever
+    assert choices[-1] == "pass"
+    assert len(choices) <= 3
+
+
+def test_repeat_guard_caps_one_ability_per_step_even_when_the_state_drifts() -> None:
+    from deepdeck_examples.repeat_guard import RepeatGuard
+
+    guard = RepeatGuard(cap=3)
+    options = [
+        {"id": "pump", "kind": "activateAbility", "cardInstanceId": "source", "decisions": {}},
+        {"id": "pass", "kind": "passPriority"},
+    ]
+    kept: list[list[str]] = []
+    for counters in range(5):
+        source = card("source", "Drifting Source", "Artifact")
+        source["counters"] = {"charge": counters}  # never the same state twice
+        choice = decision("priority", options, game(battlefield=[source]))
+        allowed = guard.allowed(choice, choice.actions)
+        kept.append([action.id for action in allowed])
+        if "pump" in kept[-1]:
+            guard.record(choice, choice.actions[0])
+
+    assert kept == [["pump", "pass"]] * 3 + [["pass"]] * 2
+
+
+@pytest.mark.asyncio
 async def test_control_preserves_removal_for_a_relevant_threat() -> None:
     removal = card(
         "removal",
