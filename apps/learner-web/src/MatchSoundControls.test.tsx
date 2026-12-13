@@ -1,10 +1,14 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import MatchSoundControls, { matchCue } from './MatchSoundControls';
 import type { EngineView } from './LocalPixiTable';
+import SoundSettingsSection from './SoundSettingsSection';
+import { SOUND_SETTINGS_KEY } from './sound-settings';
 
 const frame = (revision: number, extra: Partial<EngineView> = {}): EngineView => ({sessionId:'game:1', revision, state:{turnNumber:1, players:[{id:'a',life:20}]}, ...extra});
-afterEach(() => {cleanup(); vi.unstubAllGlobals();});
+// Earlier tests exercise turn and phase cues: they turn the chimes on.
+beforeEach(() => window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:25, chimes:true})));
+afterEach(() => {cleanup(); vi.unstubAllGlobals(); window.localStorage.clear();});
 
 test('sound follows forward playback only, without inventing initial or repeated actions', () => {
   expect(matchCue(null, frame(1))).toBeNull();
@@ -99,4 +103,24 @@ test('blocked autoplay is explained and a gesture resumes sound without replayin
   fireEvent.pointerDown(document.body);
   await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   expect(screen.getByRole('button',{name:'Sound on'})).toHaveAttribute('aria-pressed','true');
+});
+
+test('phase and turn chimes are off by default, and Settings and the table share one preference', async () => {
+  window.localStorage.clear();
+  const start = vi.fn();
+  const gain = () => ({gain:{setValueAtTime:vi.fn(),linearRampToValueAtTime:vi.fn(),exponentialRampToValueAtTime:vi.fn()},connect:vi.fn(),disconnect:vi.fn()});
+  let clock = 10; // Time moves on between cues, so the short anti-burst window does not apply.
+  vi.stubGlobal('AudioContext', vi.fn(function () {return {state:'running',get currentTime() {return clock += 1;},resume:vi.fn().mockResolvedValue(undefined),close:vi.fn(),createGain:gain,createOscillator:()=>({frequency:{setValueAtTime:vi.fn()},connect:vi.fn(),disconnect:vi.fn(),start,stop:vi.fn()})};}));
+  const {rerender} = render(<><SoundSettingsSection /><MatchSoundControls view={frame(1)} synchronized /></>);
+  await waitFor(() => expect(screen.getByRole('button',{name:'Sound on'})).toHaveAttribute('aria-pressed','true'));
+  rerender(<><SoundSettingsSection /><MatchSoundControls view={frame(2)} synchronized signal={{id:1,cue:'phase'}} /></>);
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('checkbox',{name:'Phase and turn chimes'}));
+  rerender(<><SoundSettingsSection /><MatchSoundControls view={frame(3)} synchronized signal={{id:2,cue:'phase'}} /></>);
+  expect(start).toHaveBeenCalledOnce();
+  rerender(<><SoundSettingsSection /><MatchSoundControls view={frame(4)} synchronized signal={{id:3,cue:'damage'}} /></>);
+  expect(start).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByRole('checkbox',{name:'Play match sounds'}));
+  expect(screen.getByRole('button',{name:'Sound off'})).toHaveAttribute('aria-pressed','false');
+  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:false, volume:25, chimes:true});
 });
