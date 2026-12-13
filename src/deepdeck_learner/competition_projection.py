@@ -105,7 +105,7 @@ def _simulate(c: dict[str, Any]) -> dict[str, Any] | None:
 def _source_state(c: dict[str, Any], real: dict[str, dict[str, Any]], source: Any) -> str:
     if not isinstance(source, dict):
         return "locked"
-    feeder = real.get(source.get("match"))
+    feeder = real.get(str(source.get("match")))
     return "locked" if feeder is not None and feeder["status"] in DECIDED else "projected"
 
 
