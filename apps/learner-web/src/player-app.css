@@ -1021,3 +1021,11 @@ button { color: inherit; }
 .entrant-issue-toggle.adjusted { background:#fff4ce; border-color:#c99700; color:#4a3800; }
 .entrant-issue-toggle.illegal { background:#fde2e1; border-color:#c4352b; color:#c4352b; }
 .competition-entrants li > .entrant-issues { flex:1 1 100%; }
+
+/* Match boxes stay compact: live and replay are icons in the header's top-right corner. */
+.competition-match .match-header-end { display:inline-flex; align-items:center; gap:6px; }
+.competition-match .match-icon { display:inline-grid; place-items:center; width:22px; height:22px; padding:0; border-radius:50%; font-size:11px; line-height:1; cursor:pointer; }
+.competition-match .match-icon.live { color:#c0392b; border-color:#c0392b; animation:match-live-pulse 1.6s ease-in-out infinite; }
+.competition-match .match-icon.replay { color:var(--dd-accent, #7a2632); }
+@keyframes match-live-pulse { 50% { opacity:.45; } }
+@media (prefers-reduced-motion: reduce) { .competition-match .match-icon.live { animation:none; } }

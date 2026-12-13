@@ -624,8 +624,9 @@ test('a bracket draws no box or line for a bye: the entrant appears in the next 
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
   expect(slot('m1')).toBeNull();
   expect(screen.queryByText('Bye')).not.toBeInTheDocument();
-  expect(slot('m2')!.style.gridRow).toBe('3 / 4');
-  expect(slot('m3')!.style.gridRow).toBe('2 / 4');
+  // The bye takes no row: m2 and the match it feeds share the first row, no gap above them.
+  expect(slot('m2')!.style.gridRow).toBe('2 / 3');
+  expect(slot('m3')!.style.gridRow).toBe('2 / 3');
   expect(within(slot('m3')!).getByText('Pilot 1')).toBeInTheDocument();
   expect([...slot('m3')!.querySelectorAll('svg.bracket-connector path')].map(p => p.getAttribute('data-from'))).toEqual(['m2']);
   // A bye fed by an earlier match (reseeded or losers bracket) keeps a straight line through its slot.
