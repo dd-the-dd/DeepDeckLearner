@@ -5,7 +5,7 @@ import { agentUnavailable, formatAgents, supportsPlaybookVariant } from './playb
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
-import { agentOptions, bracketLayout, drawDistinct, seededRandom, type EntrantOption } from './competition-helpers';
+import { agentOptions, bracketLayout, drawDistinct, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
 import { ApiError, controlLocalCompetition, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
@@ -275,14 +275,20 @@ function Standings({rows, people}: {rows: CompetitionStanding[]; people?: Map<st
 
 
 /** A bracket stage with real connectors: a line out of each feeder, a vertical joining the
- * feeders, and a line into the match they feed. A decided match's line takes the winner colour. */
+ * feeders, and a line into the match they feed. A decided match's line takes the winner colour.
+ * Byes are not drawn: the entrant simply appears in the next match. A bye keeps its grid rows so
+ * later rounds stay aligned; a first-appearance bye draws nothing, and a bye fed by an earlier
+ * match draws a straight line through its slot so that feeder still reaches the next round. */
+const isBye = (node: BracketNode) => node.match?.status === 'bye';
+
 export function BracketStage({matches, tableSize = 2, extend = false, title, renderMatch}: {matches: CompetitionMatch[]; tableSize?: number; extend?: boolean; title: (round: number, last: boolean) => string; renderMatch: (match: CompetitionMatch) => ReactNode}) {
   const {columns, rounds, rows} = bracketLayout(matches, {tableSize, extend});
   return <div className="competition-bracket" style={{gridTemplateColumns: `repeat(${columns.length}, minmax(220px, 240px))`, gridTemplateRows: `auto repeat(${Math.max(rows, 1)}, minmax(0, 1fr))`}}>
     {rounds.map((round, i) => <h4 key={`round-${i}`} style={{gridColumn: i + 1, gridRow: 1}}>{title(round, columns.length > 1 && i === columns.length - 1)}</h4>)}
     {columns.flat().map(node => {
+      if (isBye(node) && !node.children.length) return null;
       const span = node.end - node.start;
-      const paths = node.children.map(child => {
+      const paths = node.children.filter(child => !isBye(child) || child.children.length).map(child => {
         const y = ((child.start + child.end) / 2 - node.start) / span * 100;
         const winner = child.match?.winner;
         const advanced = !!winner && ['done', 'bye', 'skipped'].includes(child.match!.status) && !!node.match?.players.includes(winner);
@@ -292,7 +298,9 @@ export function BracketStage({matches, tableSize = 2, extend = false, title, ren
         {!!paths.length && <svg className="bracket-connector" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
           {paths.map(path => <path key={path.key} data-from={path.key} data-to={node.key} className={path.advanced ? 'is-advanced' : undefined} d={`M0 ${path.y.toFixed(3)} H50 V50 H100`} vectorEffect="non-scaling-stroke" />)}
         </svg>}
-        {node.match ? renderMatch(node.match) : <article className="competition-match pending bracket-upcoming"><header><small>Next round</small><span>pending</span></header>
+        {isBye(node) ? <svg className="bracket-connector bracket-pass" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          <path data-through={node.key} className={paths.some(path => path.advanced) ? 'is-advanced' : undefined} d="M0 50 H100" vectorEffect="non-scaling-stroke" />
+        </svg> : node.match ? renderMatch(node.match) : <article className="competition-match pending bracket-upcoming"><header><small>Next round</small><span>pending</span></header>
           {Array.from({length: tableSize}, (_, i) => <div key={i}><span>To be determined</span><strong>–</strong></div>)}</article>}
       </div>;
     })}
