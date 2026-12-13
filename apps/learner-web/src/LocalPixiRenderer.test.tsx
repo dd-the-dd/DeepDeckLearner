@@ -52,6 +52,18 @@ describe("Pixi local-seat projection", () => {
       expect(global.players[1].hand[1].imageUrl).toBe('');
     }
   });
+  test("watching or replaying uses the spectator view mode, with the host evaluation only there", () => {
+    const players = [
+      { key: "a", name: "Ada", role: "ai", zones: {} },
+      { key: "b", name: "Bea", role: "ai", zones: {} },
+    ];
+    expect(pixiScene({ players, evaluation: 0.6 }).viewMode).toBe("player");
+    expect(pixiScene({ players, evaluation: 0.6 }).evaluation).toBeNull();
+    const watched = pixiScene({ players, evaluation: 0.6 }, {}, "global", "spectator");
+    expect(watched.viewMode).toBe("spectator");
+    expect(watched.evaluation).toBe(0.6);
+    expect(pixiScene({ players }, {}, "global", "spectator").evaluation).toBeNull();
+  });
   test("passes the engine best-of-three score to the table and hides it for single games", () => {
     const players = [
       { key: "a", name: "Ada", role: "human", matchWins: 1, zones: {} },

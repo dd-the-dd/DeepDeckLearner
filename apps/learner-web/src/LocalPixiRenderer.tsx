@@ -154,7 +154,14 @@ function sceneCard(card: any, kind: string, zone: string, interaction: Interacti
 }
 
 // eslint-disable-next-line react-refresh/only-export-components -- exported for interaction regression coverage.
-export function pixiScene(projection: Projection, interaction: Interaction = {}, spectator?: string) {
+// Watching or replaying a match uses the table's spectator view mode; playing
+// uses the player mode. Both are the same Pixi table with different layers.
+export function pixiScene(
+  projection: Projection,
+  interaction: Interaction = {},
+  spectator?: string,
+  viewMode: "player" | "spectator" = "player",
+) {
   const players = projection.players ?? [];
   const local = (spectator && spectator !== 'global' ? players.find((player: any) => player.key === spectator) : null)
     ?? players.find((player: any) => player.role === "human") ?? players[0];
@@ -236,6 +243,9 @@ export function pixiScene(projection: Projection, interaction: Interaction = {},
       showPassPriority: !interaction.targeting && Boolean(projection.passAction),
       showPassStack: false,
     },
+    // A host-provided win probability for the bottom seat (0–1). The table
+    // never computes it and hides the bar without it.
+    evaluation: viewMode === "spectator" && typeof projection.evaluation === "number" ? projection.evaluation : null,
     // Best-of-N score from the engine's matchState; null for a single game.
     match: projection.match ? {
       gameNumber: Number(projection.match.gameNumber ?? 1),
@@ -250,6 +260,7 @@ export function pixiScene(projection: Projection, interaction: Interaction = {},
     phase: projection.step?.phase ?? "",
     players: scenePlayers,
     replay: false,
+    viewMode,
     stack: (projection.stack ?? []).map((item: any) => ({
       card: item.card,
       detail: item.type === "spell" ? "Spell" : "Ability on the stack",
@@ -605,13 +616,18 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   }, [interaction.targeting, isReplay, localDecision, projection, quickPlay.attackAll, quickPlay.passTurn]);
   const scene = useMemo(
     () => {
-      const base = pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined);
+      const base = pixiScene(
+        projection,
+        interaction,
+        isReplay ? spectatorPerspective : undefined,
+        isReplay ? "spectator" : "player",
+      );
       return sceneWithStackPlayback(
         {
           ...base,
           controls: { ...base.controls, ...quickPlayControls },
           replay: isReplay,
-          subtitle: isReplay ? "Match replay" : matchup,
+          subtitle: matchup || (isReplay ? "Match replay" : ""),
           visualMarker,
         },
         projection,
