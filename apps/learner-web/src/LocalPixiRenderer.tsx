@@ -293,6 +293,7 @@ function mountPixi(
   const vue = createApp({
     render: () => h(pixi.PixiGame, {
       brandName: "Deep Deck Learner",
+      showDiagnostics: false,
       cardBackUrl: "/api/scryfall-images/back.png",
       mode,
       scene: currentScene.value,
@@ -606,12 +607,18 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     () => {
       const base = pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined);
       return sceneWithStackPlayback(
-        { ...base, controls: { ...base.controls, ...quickPlayControls }, replay: isReplay, visualMarker },
+        {
+          ...base,
+          controls: { ...base.controls, ...quickPlayControls },
+          replay: isReplay,
+          subtitle: isReplay ? "Match replay" : matchup,
+          visualMarker,
+        },
         projection,
         activeStackPlayback,
       );
     },
-    [activeStackPlayback, interaction, isReplay, projection, quickPlayControls, spectatorPerspective, visualMarker],
+    [activeStackPlayback, interaction, isReplay, matchup, projection, quickPlayControls, spectatorPerspective, visualMarker],
   );
   const missingArtKey = JSON.stringify(missingArtworkRequests(scene));
   useEffect(() => {
@@ -729,6 +736,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   }, [activeTargetPlan, beginAction, cardChoice, cardNameChoice, chooseCard, chooseEntity, submit, tableChoiceIds, visibleNameCardIds]);
 
   const cardRef = useRef(handleCard);
+  // The Pixi table shows its own large preview for table hovers; the React
+  // preview below only serves the decision grids rendered here.
   const hoverRef = useRef<(payload: any) => void>(() => undefined);
   const leaveRef = useRef<() => void>(() => undefined);
   const playerRef = useRef<(player: any) => void>(() => undefined);
@@ -738,10 +747,6 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const attackAllRef = useRef<() => void>(() => undefined);
   const exitRef = useRef(onExit);
   useEffect(() => { cardRef.current = handleCard; }, [handleCard]);
-  useEffect(() => {
-    hoverRef.current = (payload: any) => setHoveredCard(payload?.card ?? payload ?? null);
-    leaveRef.current = () => setHoveredCard(null);
-  }, []);
   useEffect(() => {
     playerRef.current = (player: any) => {
       const id = player?.key ?? player?.id;
@@ -950,7 +955,6 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
     </>, controlsHost)}
     <div className={`local-pixi-vue-host${isReplay ? " replay-pixi-vue-host" : ""}`} ref={host} />
-    {!isReplay && <div className="pixi-matchup-badge">{matchup}</div>}
     {(projection.gameNotes?.length ?? 0) > 0 && <aside className={`pixi-game-notes${notesOpen ? " open" : ""}`}>
       <button type="button" aria-expanded={notesOpen} onClick={() => setNotesOpen((open) => {
         if (open) setNotePreview(null);
