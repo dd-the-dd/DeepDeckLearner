@@ -38,7 +38,7 @@ export default function DeckSyncAll({ onSynced }: { onSynced: () => void | Promi
 
   const work = plan ? plan.counts.toLocal + plan.counts.toLeague + plan.items.filter((item) => item.action === 'conflict' && (choices[item.key] ?? 'skip') !== 'skip').length : 0;
   return <div className="deck-sync-all">
-    {!plan && <AsyncActionButton type="button" loading={busy === 'plan'} loadingLabel="Comparing…" onClick={() => void preview()}>⇅ Sync all</AsyncActionButton>}
+    {!plan && <AsyncActionButton type="button" className="secondary-action" loading={busy === 'plan'} loadingLabel="Comparing…" onClick={() => void preview()}>⇅ Sync all</AsyncActionButton>}
     {plan && <section className="deck-sync-all-plan" role="dialog" aria-label="Sync all summary">
       <strong>Sync all · summary</strong>
       <p>{plan.counts.toLocal} to this computer · {plan.counts.toLeague} to the League · {plan.counts.unchanged} unchanged · {plan.counts.conflict} conflict{plan.counts.conflict === 1 ? '' : 's'}. Nothing is written until you confirm.</p>
@@ -58,7 +58,7 @@ export default function DeckSyncAll({ onSynced }: { onSynced: () => void | Promi
       {plan.counts.conflict > 0 && <small>The replaced copy is backed up first.</small>}
       <div className="deck-sync-all-actions">
         <AsyncActionButton type="button" className="primary-action" loading={busy === 'apply'} loadingLabel="Syncing…" disabled={!work} onClick={() => void confirm()}>Confirm sync</AsyncActionButton>
-        <button type="button" disabled={busy === 'apply'} onClick={() => setPlan(null)}>Cancel</button>
+        <button type="button" className="secondary-action" disabled={busy === 'apply'} onClick={() => setPlan(null)}>Cancel</button>
       </div>
     </section>}
     {report && <section className="deck-sync-all-report" role="status">

@@ -23,7 +23,7 @@ function FormatChange({ deckIds, current, label, saving, onChange }: { deckIds: 
   const [format, setFormat] = useState<DeckFormat>(current);
   return <div className="deck-folder-correct deck-folder-format-change">
     <label>{label}<select value={format} onChange={(event) => setFormat(event.target.value as DeckFormat)}>{FORMATS.map((item) => <option key={item} value={item}>{FORMAT_LABELS[item]}</option>)}</select></label>
-    <button type="button" disabled={saving || format === current} onClick={() => void onChange(deckIds, format)}>Change format</button>
+    <button type="button" className="secondary-action" disabled={saving || format === current} onClick={() => void onChange(deckIds, format)}>Change format</button>
   </div>;
 }
 
@@ -107,7 +107,7 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
     <nav className="deck-folders-tree" aria-label="Deck folders">
       <input className="deck-folders-search" aria-label="Search decks or cards" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search a deck, a group or a card…" />
       <div className="deck-folder-select-bar">
-        <button type="button" aria-pressed={selecting} onClick={() => { setSelecting((value) => !value); setPicked(new Set()); }}>{selecting ? 'Done selecting' : 'Select decks'}</button>
+        <button type="button" className="secondary-action" aria-pressed={selecting} onClick={() => { setSelecting((value) => !value); setPicked(new Set()); }}>{selecting ? 'Done selecting' : 'Select decks'}</button>
         {selecting && <><small>{picked.size} selected</small><button type="button" className="delete-workspace" disabled={!picked.size || busyId === 'delete'} onClick={() => setConfirming(pickedDecks)}>Delete selected</button></>}
       </div>
       {tree.map(({ format, total, folders: items }) => {
@@ -188,9 +188,9 @@ function DeckDetail({ deck, group, manual, cards, moveTargets, busy, saving, onO
     {showFull && <CardList cards={cards} label="Full main deck" />}
     <div className="deck-folder-correct">
       <label>Move to group<select value={target} onChange={(event) => setTarget(event.target.value)}><option value="">Choose a group…</option>{moveTargets.map((item) => <option key={item.id} value={item.id}>{label(item)}</option>)}</select></label>
-      <button type="button" disabled={!target || saving} onClick={() => onCorrect({ action: 'move', deckId: deck.id, groupId: target })}>Move</button>
-      {group && <button type="button" disabled={saving} onClick={() => onCorrect({ action: 'split', deckId: deck.id })}>Split into its own group</button>}
-      {manual && <button type="button" disabled={saving} onClick={() => onCorrect({ action: 'reset', deckId: deck.id })}>Regroup automatically</button>}
+      <button type="button" className="secondary-action" disabled={!target || saving} onClick={() => onCorrect({ action: 'move', deckId: deck.id, groupId: target })}>Move</button>
+      {group && <button type="button" className="secondary-action" disabled={saving} onClick={() => onCorrect({ action: 'split', deckId: deck.id })}>Split into its own group</button>}
+      {manual && <button type="button" className="secondary-action" disabled={saving} onClick={() => onCorrect({ action: 'reset', deckId: deck.id })}>Regroup automatically</button>}
     </div>
     {onChangeFormat && <FormatChange deckIds={[deck.id]} current={deck.format as DeckFormat} label="Deck format" saving={saving} onChange={onChangeFormat} />}
   </article>;
@@ -221,13 +221,13 @@ function DeleteDecksDialog({ decks, linkedIds, onCancel, onDelete, onDone }: {
       {linked.length > 0 && <p className="muted">The copy on the League site is kept: the League does not offer deck deletion. Delete it on the site if you want it gone.</p>}
       <p className="muted">A deck an agent masters, or one an unfinished competition uses, is kept and listed below.</p>
       <div className="deck-folder-actions">
-        <AsyncActionButton type="button" className="delete-workspace" loading={busy} loadingLabel="Deleting…" onClick={() => void confirm()}>Delete</AsyncActionButton>
-        <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+        <AsyncActionButton type="button" className="primary-action" loading={busy} loadingLabel="Deleting…" onClick={() => void confirm()}>Delete</AsyncActionButton>
+        <button type="button" className="secondary-action" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </> : <>
       <strong>{result.deleted.length} deck{result.deleted.length === 1 ? '' : 's'} deleted</strong>
       {result.refused.length > 0 && <ul>{result.refused.map((item) => <li key={item.id}>{names.get(item.id) ?? item.id} kept: {item.reason}</li>)}</ul>}
-      <button type="button" onClick={onCancel}>Close</button>
+      <button type="button" className="secondary-action" onClick={onCancel}>Close</button>
     </>}
     {error && <p className="inline-error" role="alert">{error}</p>}
   </section>;

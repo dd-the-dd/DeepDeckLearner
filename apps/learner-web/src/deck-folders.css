@@ -51,3 +51,10 @@ button.deck-folder-row, .deck-folder-name { display: flex; align-items: center; 
 .deck-sync-all-plan li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .deck-sync-all-actions { display: flex; gap: 8px; }
 .deck-sync-all-report small { display: block; }
+/* The select bar sits inside the tree <nav>: keep its buttons readable on the light panel. */
+.deck-folders-tree .deck-folder-select-bar button { color: var(--dd-burgundy); padding: 6px 10px; }
+/* The workshop's delete link is absolutely placed in its card; here it flows with the other actions. */
+.deck-folders .delete-workspace { position: static; font-size: 12px; text-decoration: underline; padding: 4px 0; }
+.deck-folders .delete-workspace:disabled { opacity: .5; cursor: default; }
+/* App-wide inputs are full width with padding: keep the selection checkbox a checkbox. */
+.deck-folders-tree input.deck-folder-pick { flex: 0 0 auto; width: 16px; height: 16px; min-width: 0; margin: 0 4px 0 6px; padding: 0; accent-color: var(--dd-burgundy); }

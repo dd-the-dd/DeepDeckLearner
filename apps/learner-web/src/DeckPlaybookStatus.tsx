@@ -46,6 +46,6 @@ export default function DeckPlaybookStatus({ deckId, format, compact = false }: 
     {!compact && <strong>Playbook</strong>}
     <small role="status" data-state={status?.state}>{text}</small>
     {error && <small className="inline-error" role="alert">{error}</small>}
-    {!compact && <AsyncActionButton type="button" loading={checking} loadingLabel="Checking rules…" onClick={() => void check()}>Check rules</AsyncActionButton>}
+    {!compact && <AsyncActionButton type="button" className="secondary-action" loading={checking} loadingLabel="Checking rules…" onClick={() => void check()}>Check rules</AsyncActionButton>}
   </div>;
 }
