@@ -313,6 +313,28 @@ def test_parallel_failure_lets_running_matches_finish_before_pausing(
     assert sum(m["status"] == "error" for m in resumed["matches"]) == 0
 
 
+def test_resume_while_other_matches_finish_requeues_the_failed_match(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 8)
+    store, manager = service(tmp_path)
+    c = event("round_robin", 4, parallel_matches=3)
+    store._save(c)
+    store.tick(c)
+    manager.jobs["1"].update(status="failed", logs=["Engine failed"])
+    store.tick(c)
+    assert c["status"] == "pausing"
+
+    resumed = store.control(c["id"], "resume")
+    assert resumed["status"] == "running"
+    assert resumed["error"] is None
+    assert sum(m["status"] == "error" for m in resumed["matches"]) == 0
+    assert len(resumed["activeJobs"]) == 2  # the other matches keep playing
+
+    store.tick(resumed)
+    assert len(manager.requests) == 4  # the failed match is dispatched again
+
+
 def test_parallel_matches_respect_humans_and_the_machine(tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 2)
     assert competitions.parallel_match_limit(event("round_robin", 4, parallel_matches=8)) == 2
