@@ -951,6 +951,8 @@ export type LocalCompetition = {
   format?: 'legacy' | 'commander'; playoffSeeds?: string[];
   groupStandings?: Array<{id: string; name: string; standings: CompetitionStanding[]}>;
   champion: string | null; activeJobId: string | null; error: string | null;
+  /** Matches that play at once; adjustable while the event is not over. */
+  parallelMatches?: number;
   standings?: CompetitionStanding[]; qualifyingStandings?: CompetitionStanding[];
   /** Server projection of the undecided playoff matches (better-placed entrant wins). */
   projection?: CompetitionMatch[];
@@ -977,6 +979,9 @@ export async function planLocalCompetition(payload: Record<string, unknown>, sig
 }
 export async function deleteLocalCompetition(id: string, force = false): Promise<{ id: string; deleted: boolean; kept: string[] }> {
   return json(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}${force ? '?force=true' : ''}`, { method: 'DELETE' }));
+}
+export async function setCompetitionParallelMatches(id: string, parallelMatches: number): Promise<LocalCompetition> {
+  return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({parallel_matches: parallelMatches}) }));
 }
 export async function controlLocalCompetition(id: string, action: 'pause' | 'resume'): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/${action}`, { method: 'POST' }));

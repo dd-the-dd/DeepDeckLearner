@@ -672,3 +672,22 @@ def test_the_next_parallel_match_waits_for_free_memory(tmp_path: Path, monkeypat
     room[0] = True
     store.tick(c)
     assert len(manager.requests) == 3
+
+
+def test_parallel_matches_change_while_the_event_runs(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 8)
+    store, manager = service(tmp_path)
+    monkeypatch.setattr(store, "_start", lambda: None)
+    c = event("round_robin", 6, parallel_matches=4)
+    store._save(c)
+    store.tick(c)
+    assert len(manager.requests) == 4
+
+    changed = store.set_parallel_matches(c["id"], 1)
+    assert changed["parallelMatches"] == 1
+    for job in list(manager.jobs.values()):
+        job.update(status="completed", details={"completed": 1, "winner": "batch-seat-1"})
+    store.tick(changed)
+    assert len(manager.requests) == 5  # the four finished; only one starts after them
+    with pytest.raises(ValueError, match="Parallel matches"):
+        store.set_parallel_matches(c["id"], 9)
