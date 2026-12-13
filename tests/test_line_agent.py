@@ -29,6 +29,7 @@ from deepdeck_examples.line_agent import (
     deck_counts,
     deck_families,
     keep_margin,
+    kept_hand_curve,
     line_card_weights,
     line_odds,
     mulligan_baseline,
@@ -210,7 +211,8 @@ async def test_keeps_a_line_hand_the_reference_would_mulligan(side: SideAnalysis
     reference_mulligan(monkeypatch, keep=False, score=44.0)
     good = game(hand=hand_of(["Underground Sea", "Entomb", "Reanimate", *BLANKS]), step="untap", turn=1)
     agent = await started(LineAgent(library(side)), good)
-    record_p = line_odds(side.evaluator.evaluate([c.name for c in good.me.hand])["curve"])
+    seven = [c.name for c in good.me.hand]
+    record_p = line_odds(kept_hand_curve(side.evaluator, seven, seven))
     chosen = (await agent.make_decision(decision("mulligan", MULLIGAN, good, request_id="mulligan:p1:0"))).action_id
     expected = "keep" if keep_margin(record_p, line_odds(side.baselines[6]), False, 44.0, 45.0) >= 0 else "mull"
     assert chosen == expected == "keep"
