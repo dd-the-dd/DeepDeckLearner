@@ -940,6 +940,8 @@ export type CompetitionMatch = {
   /** Bracket feeders: a player id, null (empty slot) or the outcome of an earlier match. */
   sources?: Array<string | null | {match: string; outcome: 'winner' | 'loser'}>; resetAfter?: string;
   group?: string; seriesWins?: number[]; seriesGames?: Array<{winner: string; score: number[] | null; replayId?: string | null}>;
+  /** A projected playoff match (not played yet): how sure each slot's entrant is. */
+  projected?: boolean; slotStates?: Array<'locked' | 'qualified' | 'projected'>;
 };
 export type CompetitionStanding = { id: string; name: string; seed: number; rank: number; played: number; wins: number; losses: number; draws: number; byes: number; points: number; gameWins: number; gameLosses: number; omw: number; gwp: number; ogw: number };
 export type LocalCompetition = {
@@ -950,6 +952,8 @@ export type LocalCompetition = {
   groupStandings?: Array<{id: string; name: string; standings: CompetitionStanding[]}>;
   champion: string | null; activeJobId: string | null; error: string | null;
   standings?: CompetitionStanding[]; qualifyingStandings?: CompetitionStanding[];
+  /** Server projection of the undecided playoff matches (better-placed entrant wins). */
+  projection?: CompetitionMatch[];
   playSettings: { firstSeed: number; seedSource: string; aiSpeed: string };
 };
 export async function loadLocalCompetitions(): Promise<LocalCompetition[]> {
