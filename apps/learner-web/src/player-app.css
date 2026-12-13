@@ -202,6 +202,7 @@
 .bracket-connector { position:absolute; top:0; left:calc(-1 * var(--bracket-gap)); width:var(--bracket-gap); height:100%; overflow:visible; pointer-events:none; }
 .bracket-connector path { fill:none; stroke:var(--dd-muted); stroke-opacity:.55; stroke-width:1.5; }
 .bracket-connector path.is-advanced { stroke:var(--dd-burgundy); stroke-opacity:1; stroke-width:2.5; }
+.bracket-connector.bracket-pass { left:0; width:100%; }
 .competition-match.bracket-upcoming { border-style:dashed; background:transparent; color:var(--dd-muted); }
 .competition-match { position:relative; padding:10px 12px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); }
 .competition-match header { display:flex; justify-content:space-between; gap:8px; font-size:10px; color:var(--dd-muted); padding-bottom:8px; }
@@ -1016,3 +1017,7 @@ button { color: inherit; }
   .pixi-spectator-controls .pixi-extension-controls button,
   .pixi-spectator-controls .pixi-extension-controls select { transition:none; }
 }
+.entrant-issue-toggle { width:32px; height:32px; padding:0; border-radius:50%; border:1px solid; font-size:16px; line-height:1; cursor:pointer; }
+.entrant-issue-toggle.adjusted { background:#fff4ce; border-color:#c99700; color:#4a3800; }
+.entrant-issue-toggle.illegal { background:#fde2e1; border-color:#c4352b; color:#c4352b; }
+.competition-entrants li > .entrant-issues { flex:1 1 100%; }

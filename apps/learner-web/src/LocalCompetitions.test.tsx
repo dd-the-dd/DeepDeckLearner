@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import CompetitionHistory, { BracketStage, CompetitionBuilder, RoundRobinMatrix } from './LocalCompetitions';
 import { bracketLayout } from './competition-helpers';
@@ -485,7 +485,7 @@ test('entrants use the shared agent picker: a pilot and its Playbook variant can
   ] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   const add = screen.getByLabelText('Add an entrant');
-  expect(screen.getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
+  expect(within(add).getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
   expect(screen.getAllByRole('option', {name: 'Lost pilot · r1 · unavailable'})[0]).toBeDisabled();
   fireEvent.change(add, {target: {value: 'pilot-a'}});
   fireEvent.change(add, {target: {value: 'pilot-a::playbook'}});
@@ -569,6 +569,25 @@ test('Every deck expands an entrant into one per mastered deck; Add all decks pi
   ]);
 });
 
+test('Add all decks gives each deck the default agent when it masters it, the automatic agent otherwise', async () => {
+  sessionStorage.clear();
+  const deckC = {id: 'deck-c', name: 'Reanimator', format: 'legacy', version: 1};
+  const field = [agents[0], {...agents[1], decks: [...agents[1].decks, deckC]}] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} decks={field.flatMap(a => a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.getByText('Combo pilot · Playbook does not master Delver: automatic agent used.')).toBeInTheDocument();
+  expect(JSON.parse(sessionStorage.getItem('deepdeck.competition.defaultAgent') ?? '{}')).toEqual({legacy: 'pilot-b::playbook'});
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
+    {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Playbook · Sneak', playbook: true},
+    {agent_id: 'pilot-b', deck_id: 'deck-c', name: 'Combo pilot · Playbook · Reanimator', playbook: true},
+  ]);
+  sessionStorage.clear();
+});
+
 const bracketMatch = (id: string, round: number, extra: Partial<api.CompetitionMatch> = {}): api.CompetitionMatch => ({id, stage: 'winners', round, players: [], status: 'pending', winner: null, loser: null, score: null, replayId: null, attempts: [], ...extra});
 
 test('a bracket joins each pair of feeders to the match they feed, midway, with the winner line highlighted', async () => {
@@ -591,6 +610,35 @@ test('a bracket joins each pair of feeders to the match they feed, midway, with 
     ['m1', 'M0 25.000 H50 V50 H100', 'is-advanced'],
   ]);
   expect(slot('m1').querySelector('svg')).toBeNull();
+});
+
+test('a bracket draws no box or line for a bye: the entrant appears in the next match', async () => {
+  const three = {...competition, type: 'single', entrants: [1, 2, 3].map(i => ({id: `p${i}`, name: `Pilot ${i}`, seed: i})), matches: [
+    bracketMatch('m1', 1, {sources: ['p1', null], players: ['p1', null], status: 'bye', winner: 'p1'}),
+    bracketMatch('m2', 1, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'done', winner: 'p2', loser: 'p3'}),
+    bracketMatch('m3', 2, {sources: [{match: 'm1', outcome: 'winner'}, {match: 'm2', outcome: 'winner'}], players: ['p1', 'p2'], status: 'ready'}),
+  ]} as unknown as LocalCompetition;
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(three);
+  const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  await screen.findByText('Winners bracket');
+  const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
+  expect(slot('m1')).toBeNull();
+  expect(screen.queryByText('Bye')).not.toBeInTheDocument();
+  expect(slot('m2')!.style.gridRow).toBe('3 / 4');
+  expect(slot('m3')!.style.gridRow).toBe('2 / 4');
+  expect(within(slot('m3')!).getByText('Pilot 1')).toBeInTheDocument();
+  expect([...slot('m3')!.querySelectorAll('svg.bracket-connector path')].map(p => p.getAttribute('data-from'))).toEqual(['m2']);
+  // A bye fed by an earlier match (reseeded or losers bracket) keeps a straight line through its slot.
+  const later = render(<BracketStage matches={[
+    bracketMatch('a1', 1, {players: ['p1', 'p4'], status: 'done', winner: 'p4'}), bracketMatch('a2', 1, {players: ['p2', 'p3'], status: 'done', winner: 'p2'}),
+    bracketMatch('a3', 2, {players: ['p4', null], status: 'bye', winner: 'p4'}), bracketMatch('a4', 2, {players: ['p2', null], status: 'bye', winner: 'p2'}),
+    bracketMatch('a5', 3, {players: ['p4', 'p2'], status: 'ready'}),
+  ]} title={round => `Round ${round}`} renderMatch={m => <article key={m.id}>{m.id}</article>} />);
+  const pass = later.container.querySelector('.bracket-slot[data-match="a3"]') as HTMLElement;
+  expect(pass.textContent).toBe('');
+  expect(pass.querySelector('path[data-through="a3"]')?.getAttribute('class')).toBe('is-advanced');
+  expect(pass.querySelector('path[data-from="a1"]')).not.toBeNull();
+  expect([...later.container.querySelectorAll('.bracket-slot[data-match="a5"] path')].map(p => p.getAttribute('data-from'))).toEqual(['a3', 'a4']);
 });
 
 test('reseeded and Commander playoffs show the rounds to come, fed by their tables', () => {
@@ -616,4 +664,21 @@ test('standings show the agent and deck drawn at random', async () => {
   vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, entrants: [{id: 'p1', name: 'Tempo pilot', seed: 1, agent_id: 'pilot-a', deck_id: 'deck-a', agentName: 'Tempo pilot', randomAgent: true, randomDeck: true, deckName: 'Delver'}, {id: 'p2', name: 'Combo pilot', seed: 2}], standings: [{id: 'p1', name: 'Tempo pilot', seed: 1, rank: 1, played: 0, wins: 0, losses: 0, draws: 0, byes: 0, points: 0, gameWins: 0, gameLosses: 0, omw: 0, gwp: 0, ogw: 0}]} as unknown as LocalCompetition);
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
   expect(await screen.findByText('Random agent: Tempo pilot · random deck: Delver')).toBeInTheDocument();
+});
+
+test('A deck with legality issues shows an icon on its entrant row that expands and collapses the details', () => {
+  const adjusted = {id: 'deck-a', name: 'Delver', format: 'legacy', version: 1, legality: {status: 'adjusted', problems: [], changes: [{name: 'Brainstorm', section: 'main', reason: 'copy_limit', quantity: 1}]}, colors: [], playableCardCount: 60} as DeckSummary;
+  render(<CompetitionBuilder agents={agents} decks={[adjusted, agents[1].decks[0] as DeckSummary]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  addTwo();
+  expect(screen.getByText('1 deck with warnings: open the icon on an entrant to see details.')).toBeInTheDocument();
+  expect(screen.queryByText(/Brainstorm left out/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: /for Sneak/})).not.toBeInTheDocument();
+  const toggle = screen.getByRole('button', {name: 'Show warnings for Delver'});
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(toggle).toHaveAccessibleName('Hide warnings for Delver');
+  expect(screen.getByText(/1× Brainstorm left out of the main/)).toBeInTheDocument();
+  fireEvent.click(toggle);
+  expect(screen.queryByText(/Brainstorm left out/)).not.toBeInTheDocument();
 });
