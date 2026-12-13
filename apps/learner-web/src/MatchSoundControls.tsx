@@ -138,8 +138,8 @@ export default function MatchSoundControls({view, signal, synchronized = false, 
   }, [view, signal, synchronized, enabled, volume, chimes]);
   useEffect(() => () => {stop(); void context.current?.close(); context.current = null; master.current = null;}, []);
   return <div className="match-sound-controls" title="Original synthesized effects · more sound options in Settings">
-    <button type="button" aria-pressed={enabled} onClick={() => void toggle()}>{enabled ? 'Sound on' : 'Sound off'}</button>
-    <label>Volume<input aria-label="Match sound volume" type="range" min={0} max={100} value={volume} onChange={e => setVolume(Number(e.target.value))} /></label>
+    <button type="button" className="match-sound-toggle" aria-pressed={enabled} aria-label={enabled ? 'Sound on' : 'Sound off'} title={enabled ? 'Sound on · click to mute' : 'Sound off · click to unmute'} onClick={() => void toggle()}><span aria-hidden="true">{enabled ? '🔊' : '🔇'}</span><span className="match-sound-text">{enabled ? 'Sound on' : 'Sound off'}</span></button>
+    <label className="match-volume" title={`Volume ${volume}%`}><span className="match-volume-text">Volume</span><input aria-label="Match sound volume" type="range" min={0} max={100} value={volume} onChange={e => setVolume(Number(e.target.value))} /></label>
     {error && <small role="status">{error}</small>}
     {!error && enabled && needsGesture && <small role="status">Click the table to enable browser audio.</small>}
   </div>;

@@ -102,3 +102,33 @@ test('joins at the latest frame then buffers, pauses and paces fast AI actions w
   expect(screen.getByText('Decision removed')).toBeVisible();
   expect(api.stopJob).not.toHaveBeenCalled();
 });
+
+test('watch dock controls: summary, speed radios with arrow keys, and jump to live all still drive playback', async () => {
+  vi.useFakeTimers({shouldAdvanceTime:true});
+  vi.stubGlobal('fetch',vi.fn(async (url:string) => {
+    const sequences = url.endsWith('/spectator') ? [40] : url.endsWith('/40') ? [41,42,43,44] : [];
+    return {ok:true,status:200,json:async()=>({frames:sequences.map(sequence=>({sequence,revision:sequence,state:{turnNumber:sequence,players:[]}})),hasMore:false})};
+  }));
+  render(<LiveMatchViewer initialJob={job} onClose={vi.fn()} />);
+  await screen.findByText('Frame 40');
+  fireEvent.click(screen.getByRole('button',{name:'Pause viewing'}));
+  await act(async()=>{await vi.advanceTimersByTimeAsync(850);});
+  expect(screen.getByText('Paused · 1× · 4 buffered')).toBeInTheDocument();
+  const speed = screen.getByRole('radiogroup',{name:'Live playback speed'});
+  expect(screen.getByRole('radio',{name:'1×'})).toHaveAttribute('aria-checked','true');
+  fireEvent.keyDown(speed,{key:'ArrowRight'});
+  expect(screen.getByRole('radio',{name:'2×'})).toHaveAttribute('aria-checked','true');
+  expect(screen.getByRole('radio',{name:'2×'})).toHaveFocus();
+  fireEvent.click(screen.getByRole('radio',{name:'4×'}));
+  expect(screen.getByRole('radio',{name:'4×'})).toHaveAttribute('aria-checked','true');
+  expect(screen.getByRole('radio',{name:'1×'})).toHaveAttribute('tabindex','-1');
+  fireEvent.click(screen.getByRole('button',{name:'Resume viewing'}));
+  // 4× paces one buffered action every 175 ms.
+  await act(async()=>{await vi.advanceTimersByTimeAsync(190);});
+  expect(screen.getByText('Frame 41')).toBeVisible();
+  expect(screen.getByText('Live · 4× · 3 buffered')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'Jump to live'}));
+  expect(screen.getByText('Frame 44')).toBeVisible();
+  expect(screen.getByText('0 actions buffered')).toBeVisible();
+  expect(screen.getByRole('button',{name:'Jump to live'})).toBeDisabled();
+});

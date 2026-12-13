@@ -209,7 +209,10 @@ export default function LocalPixiReplay({
     onFrameIndexChange(frame);
   };
 
-  const playbackControls = <div className="pixi-playback-controls" role="group" aria-label="Replay playback">
+  const playbackControls = <>
+    {/* Shown by the table while its watch dock is folded. */}
+    <span className="pixi-dock-summary"><i className={`watch-live-dot${playing ? '' : ' paused'}`} aria-hidden="true" />{playing ? 'Playing' : 'Paused'} · {frameIndex + 1} / {replay.frames.length} · {speed}×</span>
+    <div className="pixi-playback-controls" role="group" aria-label="Replay playback">
     <button type="button" onClick={() => seek(0)} disabled={frameIndex === 0} aria-label="First frame">↤</button>
     <button type="button" onClick={() => seek(Math.max(0, frameIndex - 1))} disabled={frameIndex === 0} aria-label="Previous frame">Previous</button>
     <button type="button" className="primary" onClick={togglePlayback}>{playing ? "Pause" : "Play"}</button>
@@ -218,7 +221,8 @@ export default function LocalPixiReplay({
     <label>Speed<select aria-label="Replay speed" value={speed} onChange={event => setSpeed(Number(event.target.value))}><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
     <input aria-label="Replay frame" type="range" min="0" max={lastFrame} value={Math.min(frameIndex, lastFrame)} onChange={event => seek(Number(event.target.value))} />
     <span className="pixi-frame-count">{frameIndex + 1} / {replay.frames.length}</span>
-  </div>;
+  </div>
+  </>;
 
   return (
     <section className="pixi-replay" aria-label="Pixi replay player">
