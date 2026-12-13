@@ -52,6 +52,17 @@ describe("Pixi local-seat projection", () => {
       expect(global.players[1].hand[1].imageUrl).toBe('');
     }
   });
+  test("passes the engine best-of-three score to the table and hides it for single games", () => {
+    const players = [
+      { key: "a", name: "Ada", role: "human", matchWins: 1, zones: {} },
+      { key: "b", name: "Bea", role: "ai", matchWins: 0, zones: {} },
+    ];
+    const scene = pixiScene({ players, match: { gameNumber: 2, winsNeeded: 2, winsByPlayerKey: { a: 1, b: 0 } } });
+    expect(scene.match).toEqual({ gameNumber: 2, winsNeeded: 2 });
+    expect(scene.players.map((player: any) => player.matchWins)).toEqual([1, 0]);
+    expect(pixiScene({ players, match: null }).match).toBeNull();
+  });
+
   test("preserves every typed counter through the local live/replay adapter", () => {
     const counters = { "+1/+1": 1, "-1/-1": 1, charge: 3, loyalty: 5, custom: 2 };
     const scene = pixiScene({ players: [{ key: "p1", name: "Pilot", role: "human", zones: {
