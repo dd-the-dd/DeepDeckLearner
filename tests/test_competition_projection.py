@@ -54,7 +54,7 @@ def test_a_season_leader_clinches_once_nobody_can_catch_up() -> None:
     # 9 points; each other entrant has at most 2 matches left (6 points) beyond its current 0-3.
     assert leader in clinched_entrants(c)
     projection = projected_bracket(c)
-    states = {p: s for m in projection for p, s in zip(m["players"], m["slotStates"])}
+    states = {p: s for m in projection for p, s in zip(m["players"], m["slotStates"], strict=True)}
     assert states.get(leader) in {None, "qualified"}
 
 
