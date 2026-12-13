@@ -43,6 +43,8 @@ DRAW_DISCOUNT = 0.9
 REDUNDANCY = 0.5
 """The marginal value of a second card that fills the same role (insurance only)."""
 REDUNDANT_ROLES = ("reanimate", "removal", "counterspell", "discard")
+OPPONENT_REANIMATION = 0.5
+"""Chance an opponent seen returning creatures from any graveyard takes one of ours."""
 GRAVEYARD_PAYOFFS = ("delve", "escape", "card types among cards in your graveyard")
 TOP_REVEAL = ("top card of your library", "transform")
 GRAVEYARD_ABILITIES = (
@@ -130,6 +132,22 @@ class ZoneValuer:
         self.our_turn = game.is_my_turn
         self.base = self._equity(self.our_damage, self.their_damage, self.opponent_life)
         self._mean_draw: float | None = None
+        # Turns until a creature in hand can be put onto the battlefield without
+        # casting it (Sneak Attack, Show and Tell), read from the cards' IR.
+        outlets = [0.0 for c in me.battlefield if puts_hand_creature_onto_battlefield(c)]
+        outlets += [
+            max(0.0, mana_value(c) - self.lands)
+            for c in me.hand
+            if puts_hand_creature_onto_battlefield(c)
+        ]
+        self.outlet_delay: float | None = min(outlets) if outlets else None
+        # An opponent who returns creatures from any graveyard turns ours into their targets.
+        self.opponent_reanimates = any(
+            reanimates_from_any_graveyard(c)
+            for p in opponents
+            for zone in ("hand", "battlefield", "graveyard", "exile")
+            for c in p.zone(zone)
+        )
 
     # -- race ---------------------------------------------------------------
 
@@ -180,6 +198,8 @@ class ZoneValuer:
             return self._land_value()
         delay = self._cast_delay(card)
         value = 0.01 + 0.004 * mana_value(card)
+        if "creature" in tags and self.outlet_delay is not None:
+            delay = min(delay, self.outlet_delay)
         if "creature" in tags:
             value = max(value, self.creature_on_battlefield(card, delay=delay))
         if tags & {"removal", "burn"} and not self.their_creatures:
@@ -227,7 +247,17 @@ class ZoneValuer:
                 "reanimate" in card_tags(c, self.patterns) for c in self.game.me.hand
             )
             chance = 0.9 if reanimate_in_hand else 0.35
-            value = max(value, chance * self.creature_on_battlefield(card, delay=1))
+            target = chance * self.creature_on_battlefield(card, delay=1)
+            if self._has_graveyard_target(card):
+                # One target already waits in the graveyard: another is insurance only.
+                target *= REDUNDANCY
+            value = max(value, target)
+        if "creature" in tags and self.opponent_reanimates:
+            # Their reanimation can take it: value it as half a creature on their side.
+            stolen = self._equity(
+                self.our_damage, self.their_damage + _power(card), self.opponent_life
+            )
+            value -= OPPONENT_REANIMATION * max(0.0, self.base - stolen)
         if self.plan.graveyard_fuel:
             value += 0.01
             types = {t for c in self.game.me.zone("graveyard") for t in _card_types(c)}
@@ -300,6 +330,10 @@ class ZoneValuer:
         best = max(self.creature_on_battlefield(c, delay=delay + 1) for c in library_targets)
         return 0.3 * best
 
+    def _has_graveyard_target(self, card: Card | Mapping[str, Any]) -> bool:
+        own = card.id if isinstance(card, Card) else None
+        return any(c.is_type("Creature") and c.id != own for c in self.game.me.zone("graveyard"))
+
     def _redundant(self, card: Card | Mapping[str, Any], tags: Iterable[str]) -> bool:
         roles = set(tags) & set(REDUNDANT_ROLES)
         if not roles:
@@ -311,6 +345,58 @@ class ZoneValuer:
         return self.plan.top_reveal and any(
             all(p in _text(c) for p in TOP_REVEAL) for c in self.game.me.battlefield
         )
+
+
+def _ir_nodes(value: Any) -> Iterable[Mapping[str, Any]]:
+    if isinstance(value, Mapping):
+        yield value
+        for child in value.values():
+            yield from _ir_nodes(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _ir_nodes(child)
+
+
+def _rules(card: Card | Mapping[str, Any]) -> list[Any]:
+    if isinstance(card, Card):
+        return card.rules
+    rules = _definition_of(card).get("rules", [])
+    return rules if isinstance(rules, list) else []
+
+
+def _moves_to_battlefield(nodes: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [
+        node
+        for node in nodes
+        if node.get("kind") == "moveCards"
+        and isinstance(node.get("to"), Mapping)
+        and node["to"].get("kind") == "battlefield"
+    ]
+
+
+def puts_hand_creature_onto_battlefield(card: Card | Mapping[str, Any]) -> bool:
+    """IR: a choice of creature cards from our hand that a moveCards puts onto the battlefield."""
+    nodes = list(_ir_nodes(_rules(card)))
+    chosen = set()
+    for node in nodes:
+        if node.get("kind") != "chooseCards":
+            continue
+        pool = node.get("candidates") or node.get("from")
+        zone = pool.get("zone") if isinstance(pool, Mapping) else None
+        if isinstance(zone, Mapping) and zone.get("kind") == "hand":
+            chosen.add(node.get("id"))
+    return any(
+        isinstance(move.get("cards"), Mapping) and move["cards"].get("decisionId") in chosen
+        for move in _moves_to_battlefield(nodes)
+    )
+
+
+def reanimates_from_any_graveyard(card: Card | Mapping[str, Any]) -> bool:
+    """IR: the card picks cards in any graveyard and puts them onto the battlefield."""
+    nodes = list(_ir_nodes(_rules(card)))
+    return bool(_moves_to_battlefield(nodes)) and any(
+        node.get("kind") == "anyGraveyard" for node in nodes
+    )
 
 
 def _definition_of(card: Mapping[str, Any]) -> Mapping[str, Any]:
