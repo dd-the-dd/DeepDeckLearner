@@ -52,7 +52,7 @@ jobs:
       - run: npm run build
 
   package:
-    needs: [test, frontend]
+    # Runs beside the test jobs: it builds and checks the wheel on its own.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,7 +66,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
+          # No pip cache: the shared one holds the training stack (PyTorch), which
+          # took longer to restore than this job's few small installs.
       - run: npm ci --prefix apps/learner-web
       - run: npm run build --prefix apps/learner-web
       - run: python -m pip install build twine
