@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import AgentPicker from './AgentPicker';
 import AsyncActionButton from './AsyncActionButton';
+import { agentUnavailable, formatAgents, supportsPlaybookVariant } from './playbook-variant';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
@@ -22,7 +24,9 @@ export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string;
 ];
 const label = (kind: LocalCompetitionKind) => COMPETITION_FORMATS.find(f => f.id === kind)?.name ?? kind;
 const stageLabel: Record<string, string> = { winners: 'Winners bracket', losers: 'Losers bracket', final: 'Grand final', round_robin: 'Round robin', swiss: 'Swiss rounds', loss_limit: 'Survival rounds', groups: 'Group matches', season: 'Season matches' };
-type DraftEntrant = { key: number; agent_id: string; deck_id: string; name: string; kind?: 'human' | 'agent' };
+type DraftEntrant = { key: number; agent_id: string; deck_id: string; name: string; kind?: 'human' | 'agent'; playbook?: boolean };
+
+const entrantName = (agent: ProgrammaticAgent | undefined, playbook = false) => agent ? `${agent.name}${playbook ? ' · Playbook' : ''}` : 'AI';
 
 const span = (range: Range) => range.min === range.max ? range.min.toLocaleString('en') : `${range.min.toLocaleString('en')}–${range.max.toLocaleString('en')}`;
 function formatDuration(seconds: number): string {
@@ -49,7 +53,8 @@ export function CompetitionSize({plan}: {plan: CompetitionPlan}) {
 
 export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl, ready, onCreated, onStartEngine, enginePreparing = false, engineError }: { agents: ProgrammaticAgent[]; decks?: DeckSummary[]; refreshDecks?: () => void | Promise<void>; engineUrl: string; ready: boolean; onCreated: (competition: LocalCompetition) => void; onStartEngine?: () => Promise<void>; enginePreparing?: boolean; engineError?: string }) {
   const [format, setFormat] = useState<'legacy' | 'commander'>('legacy');
-  const eligible = agents.filter(a => a.format === format && a.decks.some(d => !d.unavailable));
+  const eligible = formatAgents(agents, format);
+  const available = eligible.filter(a => !agentUnavailable(a));
   const [kind, setKind] = useState<LocalCompetitionKind>('single');
   const [name, setName] = useState('My local competition');
   const [entrants, setEntrants] = useState<DraftEntrant[]>([]);
@@ -78,8 +83,8 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       errorNotice.current?.scrollIntoView?.({block: 'nearest'});
     }
   }, [error]);
-  function add(agent: ProgrammaticAgent) {
-    setEntrants(current => [...current, { key: Math.max(0, ...current.map(p => p.key)) + 1, agent_id: agent.id, deck_id: 'random', name: agent.name }]);
+  function add(agent: ProgrammaticAgent, playbook = false) {
+    setEntrants(current => [...current, { key: Math.max(0, ...current.map(p => p.key)) + 1, agent_id: agent.id, deck_id: 'random', name: entrantName(agent, playbook), ...(playbook ? {playbook} : {}) }]);
   }
   function update(key: number, patch: Partial<DraftEntrant>) { setEntrants(current => current.map(p => p.key === key ? {...p, ...patch} : p)); }
   const n = entrants.length;
@@ -105,13 +110,14 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const powerFour = (value: number): boolean => value >= 4 && Number.isInteger(Math.log(value) / Math.log(4));
   // Every deck an entrant could play, so a random pick cannot surprise anyone.
   const checkedDecks = [...new Map(entrants.flatMap(p => {
-    const pool = p.kind === 'human' ? decks : eligible.find(a => a.id === p.agent_id)?.decks ?? [];
+    const pool = p.kind === 'human' ? decks : available.find(a => a.id === p.agent_id)?.decks ?? [];
     return pool.filter(d => d.id === p.deck_id || (p.kind !== 'human' && p.deck_id === 'random'))
       .map(d => decks.find(known => known.id === d.id) ?? d);
   }).map(d => [d.id, d])).values()];
   const validation = n < 2 ? 'Add at least two entrants.'
     : checkedDecks.some(d => d.legality?.status === 'illegal') ? 'A selected deck cannot be made legal. Fix it or choose another deck.'
-    : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !eligible.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable)))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
+    : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !available.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable)))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
+    : entrants.some(p => p.kind !== 'human' && p.playbook && !available.some(a => a.id === p.agent_id && supportsPlaybookVariant(a))) ? 'A Playbook entrant needs a Legacy pilot that supports the Playbook variant.'
     : rr && !whole(legs, 1, 10) ? 'Choose a whole number of round-robin legs from 1 to 10.'
     : cutField && !whole(playoffCut, 2, n) ? `Choose between 2 and ${n} playoff qualifiers.`
     : format === 'commander' && n < 4 ? 'Commander needs at least four entrants, with four players per table.'
@@ -159,7 +165,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
         }
       }
       const competition = await createLocalCompetition({ ...structure, name, seeding,
-        entrants: entrants.map(({agent_id, deck_id, name: entrantName, kind: participantKind}) => ({agent_id, deck_id, name: entrantName, ...(participantKind === 'human' ? {kind: 'human'} : {})})),
+        entrants: entrants.map(({agent_id, deck_id, name: displayName, kind: participantKind, playbook}) => ({agent_id, deck_id, name: displayName, ...(participantKind === 'human' ? {kind: 'human'} : playbook ? {playbook: true} : {})})),
         official_tiebreakers: officialTiebreakers,
         engine_url: engineUrl, ...playSettingsPayload(settings, hasHuman, format === 'legacy' ? 2 : 4),
       });
@@ -190,14 +196,14 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       {commanderSeason && n >= 4 && whole(swissRounds, 1, 100) && (allowSeasonByes || n * swissRounds % 4 === 0) && <p className="competition-explainer" aria-label="Commander season plan">{n} entrants · {swissRounds} {allowSeasonByes ? 'match-or-bye opportunities' : 'real matches'} per player · {Math.floor(n * swissRounds / 4)} four-player matches · {allowSeasonByes ? n * swissRounds % 4 : 0} awarded byes. Each bye awards 3 standings points, not a played win.</p>}
       <p className="muted">{format === 'legacy' ? 'Odd fields receive byes. Elimination brackets accept non-power-of-two fields.' : 'Every Commander table has four players. Seasons accept any field of at least four entrants. Equal real-match counts require entrants × matches per player divisible by four; optional byes allow other quotas. Elimination fields and playoff cuts still need 4, 16, 64… entrants.'} Initial seed is the final tie-breaker; shuffled seeding makes that order reproducible from the experiment seed.</p>
     </section>
-    <section className="setup-card"><header className="feature-heading"><div><span className="section-kicker">Entrants · {n}</span><h2>Build your field</h2><p>Each entrant is a player or AI with its deck choice. Human matches use shared-screen handovers on this computer; AI entries can reuse an agent with different decks or strategies.</p></div><button type="button" disabled={!eligible.length} onClick={() => setEntrants(current => [...current, ...eligible.map((a, i) => ({key: Math.max(0, ...current.map(p => p.key)) + i + 1, agent_id: a.id, deck_id: 'random', name: a.name}))])}>Add all agents</button></header>
-      <div className="entrant-add"><label>Add an entrant<HelpTip label="Add an entrant">Add any number of local players or AIs allowed by this competition format. Humans pass the screen before revealing their hands; this does not invite online players. An AI uses only its mastered decks. Players can import local or League decks.</HelpTip><select aria-label="Add an entrant" value="" onChange={e => {if (e.target.value === 'human') setEntrants(current => {const key=Math.max(0, ...current.map(p=>p.key))+1; return [...current, {key, kind: 'human', agent_id: '', deck_id: '', name: current.some(p=>p.kind==='human') ? `Player ${key}` : 'You'}];}); else {const agent = eligible.find(a => a.id === e.target.value); if (agent) add(agent);}}}><option value="">Choose a player or AI…</option><option value="human">Local player</option>{eligible.map(a => <option key={a.id} value={a.id}>AI · {a.name}</option>)}</select></label></div>
+    <section className="setup-card"><header className="feature-heading"><div><span className="section-kicker">Entrants · {n}</span><h2>Build your field</h2><p>Each entrant is a player or AI with its deck choice. Human matches use shared-screen handovers on this computer; AI entries can reuse an agent with different decks or strategies.</p></div><button type="button" disabled={!available.length} onClick={() => setEntrants(current => [...current, ...available.map((a, i) => ({key: Math.max(0, ...current.map(p => p.key)) + i + 1, agent_id: a.id, deck_id: 'random', name: a.name}))])}>Add all agents</button></header>
+      <div className="entrant-add"><AgentPicker label="Add an entrant" ariaLabel="Add an entrant" help="Add any number of local players or AIs allowed by this competition format. Humans pass the screen before revealing their hands; this does not invite online players. An AI uses only its mastered decks; its Playbook variant is steered by the deck's shared playbook and may enter next to the plain pilot. Players can import local or League decks." placeholder="Choose a player or AI…" agents={eligible} agentId="" onChange={({agentId, playbook}) => {if (agentId === 'human') setEntrants(current => {const key=Math.max(0, ...current.map(p=>p.key))+1; return [...current, {key, kind: 'human', agent_id: '', deck_id: '', name: current.some(p=>p.kind==='human') ? `Player ${key}` : 'You'}];}); else {const agent = available.find(a => a.id === agentId); if (agent) add(agent, playbook);}}}><option value="human">Local player</option></AgentPicker></div>
       {!eligible.length && <p>Add local players, or create a {format === 'legacy' ? 'Legacy' : 'Commander'} agent in Agents if you want AI entrants.</p>}
       {!n && <div className="competition-empty">Your competition starts here. Add players or agents individually, or bring in your entire agent collection.</div>}
-      <ol className="competition-entrants">{entrants.map((p, index) => {const agent = eligible.find(a => a.id === p.agent_id); const deck = p.kind==='human' ? decks.find(d=>d.id===p.deck_id) : agent?.decks.find(d => d.id === p.deck_id) ?? agent?.decks[0]; return <li key={p.key}>
-        <span className="entrant-seed">{index + 1}</span>{deck && <DeckArtwork deck={deck} className="entrant-art" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => update(p.key, {kind: next, agent_id: next === 'human' ? '' : eligible[0]?.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : eligible[0]?.name ?? 'AI'})} />
-        <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Multiple entries may use the same AI with different decks.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : agent?.name ?? 'Unavailable agent'}</small></label>
-        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} deckId={p.deck_id} agents={eligible} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : agent?.decks.filter(d => !d.unavailable) ?? []} onAgent={id => update(p.key, {agent_id: id, deck_id: 'random'})} onDeck={id => update(p.key, {deck_id: id})} onBrowse={() => setDeckPicker(p.key)} />
+      <ol className="competition-entrants">{entrants.map((p, index) => {const agent = available.find(a => a.id === p.agent_id); const deck = p.kind==='human' ? decks.find(d=>d.id===p.deck_id) : agent?.decks.find(d => d.id === p.deck_id) ?? agent?.decks[0]; return <li key={p.key}>
+        <span className="entrant-seed">{index + 1}</span>{deck && <DeckArtwork deck={deck} className="entrant-art" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => update(p.key, {kind: next, playbook: false, agent_id: next === 'human' ? '' : available[0]?.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : entrantName(available[0])})} />
+        <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Multiple entries may use the same AI with different decks.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : agent ? entrantName(agent, p.playbook) : 'Unavailable agent'}</small></label>
+        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={eligible} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : agent?.decks.filter(d => !d.unavailable) ?? []} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) ? {name: entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} onDeck={id => update(p.key, {deck_id: id})} onBrowse={() => setDeckPicker(p.key)} />
         <button type="button" aria-label={`Remove entrant ${index + 1}`} onClick={() => setEntrants(current => current.filter(item => item.key !== p.key))}>Remove</button></li>;})}</ol>
     </section>
     <PlaySettings value={settings} onChange={next=>{if(next.matchLimit!==settings.matchLimit)chosenMatchLimit.current=next.matchLimit;setSettings(next);}} hasHuman={hasHuman} seats={format === 'legacy' ? 2 : 4} />

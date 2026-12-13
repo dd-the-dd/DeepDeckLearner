@@ -925,7 +925,7 @@ export async function loadJobs(view: 'all' | 'player' = 'all'): Promise<Job[]> {
 }
 
 export type LocalCompetitionKind = 'single' | 'double' | 'round_robin' | 'round_robin_cut' | 'swiss' | 'loss_limit' | 'groups_cut' | 'random_season' | 'random_season_cut';
-export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; kind?: 'human' | 'agent' };
+export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; kind?: 'human' | 'agent'; playbook?: boolean };
 export type CompetitionMatch = {
   id: string; stage: string; round: number; players: Array<string | null>;
   status: 'pending' | 'ready' | 'dispatching' | 'playing' | 'done' | 'bye' | 'skipped' | 'error';
