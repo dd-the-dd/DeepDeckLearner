@@ -613,6 +613,85 @@ def test_equipment_can_still_equip_a_new_bearer() -> None:
 
 
 @pytest.mark.asyncio
+async def test_free_equip_does_not_loop_between_two_creatures() -> None:
+    # Equip {0} stays legal on either creature; the agent must not move the
+    # equipment back and forth forever (the state returns to one already met).
+    agent = ForgeReferenceAgent("balanced")
+    bearer = "first"
+    choices: list[str] = []
+    for _ in range(12):
+        equipment = card("equipment", "Free Equipment", "Artifact — Equipment", mana_cost="{2}")
+        equipment["attachedTo"] = bearer
+        creatures = [
+            card(name, name.title(), "Creature", power=1, toughness=1)
+            for name in ("first", "second")
+        ]
+        other = "second" if bearer == "first" else "first"
+        choice = decision(
+            "priority",
+            [
+                {
+                    "id": f"equip:{other}",
+                    "kind": "activateAbility",
+                    "cardInstanceId": "equipment",
+                    "decisions": {"equip": True},
+                    "targets": {"equipTarget": {"permanent": {"instanceId": other}}},
+                },
+                {"id": "pass", "kind": "passPriority"},
+            ],
+            game(battlefield=[equipment, *creatures], step="postcombatMain"),
+        )
+        chosen = await agent.choose_priority(choice)
+        choices.append(chosen.id)
+        if chosen.id == "pass":
+            break
+        bearer = other
+
+    assert choices[0] == "equip:second"  # without the guard it repeats forever
+    assert choices[-1] == "pass"
+    assert len(choices) <= 3
+
+
+def test_repeat_guard_keeps_an_equip_loop_that_draws_cards() -> None:
+    # An "equipped" trigger that draws makes each move change the state: the
+    # loop builds resources, so the guard leaves it to the scorer.
+    from deepdeck_examples.repeat_guard import RepeatGuard
+
+    guard = RepeatGuard()
+    bearer = "first"
+    kept: list[list[str]] = []
+    for drawn in range(6):
+        other = "second" if bearer == "first" else "first"
+        equipment = card("equipment", "Free Equipment", "Artifact — Equipment", mana_cost="{2}")
+        equipment["attachedTo"] = bearer
+        creatures = [
+            card(name, name.title(), "Creature", power=1, toughness=1)
+            for name in ("first", "second")
+        ]
+        hand = [card(f"drawn-{index}", "Drawn Card", "Instant") for index in range(drawn)]
+        choice = decision(
+            "priority",
+            [
+                {
+                    "id": f"equip:{other}",
+                    "kind": "activateAbility",
+                    "cardInstanceId": "equipment",
+                    "decisions": {"equip": True},
+                    "targets": {"equipTarget": {"permanent": {"instanceId": other}}},
+                },
+                {"id": "pass", "kind": "passPriority"},
+            ],
+            game(battlefield=[equipment, *creatures], hand=hand, step="postcombatMain"),
+        )
+        allowed = guard.allowed(choice, choice.actions)
+        kept.append([action.id for action in allowed])
+        guard.record(choice, choice.actions[0])
+        bearer = other
+
+    assert all(len(ids) == 2 for ids in kept)
+
+
+@pytest.mark.asyncio
 async def test_control_preserves_removal_for_a_relevant_threat() -> None:
     removal = card(
         "removal",
