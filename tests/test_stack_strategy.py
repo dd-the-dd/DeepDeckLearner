@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 from deepdeck_agent import Decision, Game
 
 from deepdeck_examples.forge_reference import ForgeReferenceAgent
+from deepdeck_examples.stack_threat import counter_cost, stack_impact
 from deepdeck_examples.strategic_graph import StrategyPolicy, WeightedDecisionGraph, assess_board
 
 
@@ -228,3 +232,161 @@ def test_spare_counters_reduce_the_reservation_cost():
         )
 
     assert cost(one) < cost(many) < 0
+
+
+# -- what a counter is worth: the stack object's IR and the counter's own cost ----------------
+
+IR = json.loads((Path(__file__).parent / "fixtures" / "card_ir.json").read_text(encoding="utf-8"))[
+    "cards"
+]
+
+
+def _ir(instance_id, name, controller, **extra):
+    """A card built from its Engine IR (tests/fixtures/card_ir.json)."""
+    definition = {key: value for key, value in IR[name].items() if value is not None}
+    return {
+        "instanceId": instance_id,
+        "owner": controller,
+        "controller": controller,
+        "definition": {"id": instance_id, **definition},
+        **extra,
+    }
+
+
+FORCE_PITCH = {
+    "useAlternativeCost": True,
+    "alternativeExileCard": "fow-2",
+    "effectiveAlternativeCost": IR["Force of Will"]["rules"][0]["ability"],
+    "manaPayment": [],
+}
+
+
+def _force_decision(stack, *, active=1, step="precombatMain", them=(), graveyard=(), attackers=()):
+    """Dimir holding three Forces (one pitches another) against the opponent's stack object."""
+    hand = [_ir(f"fow-{i}", "Force of Will", "p1") for i in (1, 2, 3)]
+    players = [
+        {
+            "id": "p1",
+            "life": 19,
+            "hand": hand,
+            "battlefield": [],
+            "library": [],
+            "graveyard": [],
+            "exile": [],
+        },
+        {
+            "id": "p2",
+            "life": 20,
+            "hand": [],
+            "battlefield": list(them),
+            "library": [],
+            "graveyard": list(graveyard),
+            "exile": [],
+        },
+    ]
+    view = Game(
+        {
+            "turnNumber": 2,
+            "activePlayer": active,
+            "step": step,
+            "players": players,
+            "stack": stack,
+            "combat": {"attackers": [{"attackerId": a} for a in attackers], "blockers": []},
+        },
+        "p1",
+    )
+    options = [
+        {
+            "id": "force",
+            "kind": "castSpell",
+            "cardInstanceId": "fow-1",
+            "targets": {"targetSpell": {"stackObject": {"stackId": stack[-1]["id"]}}},
+            "decisions": FORCE_PITCH,
+        },
+        {"id": "pass", "kind": "passPriority"},
+    ]
+    return Decision("priority-force", "p1", {"kind": "priority", "options": options}, view)
+
+
+def _dimir():
+    return ForgeReferenceAgent(strategy_graph={"archetypeMix": {"tempo": 0.6, "control": 0.4}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["Mishra's Bauble", "Lotus Petal"])
+async def test_force_of_will_lets_a_zero_mana_artifact_resolve(name):
+    choice = _force_decision([_stack("artifact", "p2", _ir("art", name, "p2"))])
+    assert (await _dimir().make_decision(choice)).action_id == "pass"
+
+
+def test_ir_reads_mana_and_cantrip_artifacts_as_minor():
+    for name in ("Mishra's Bauble", "Lotus Petal"):
+        choice = _force_decision([_stack("artifact", "p2", _ir("art", name, "p2"))])
+        impact = stack_impact(choice.game, "p1", choice.game.stack[0])
+        assert impact is not None and impact.minor
+
+
+def test_the_pitch_cost_counts_the_exiled_card_and_the_life():
+    choice = _force_decision([_stack("artifact", "p2", _ir("art", "Lotus Petal", "p2"))])
+    assert counter_cost(choice.game, choice.actions[0]) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_force_of_will_stops_a_lethal_pump_on_the_opposing_creature():
+    scamp = _ir("scamp", "Cacophony Scamp", "p2", summoningSick=False, tapped=False)
+    shoal = _stack(
+        "shoal",
+        "p2",
+        _ir("shoal-card", "Blazing Shoal", "p2"),
+        targets={"targetPermanent": {"permanent": {"instanceId": "scamp"}}},
+    )
+    # X is paid by the pitched card and not announced here: it can be lethal.
+    choice = _force_decision([shoal], them=[scamp])
+    assert (await _dimir().make_decision(choice)).action_id == "force"
+    # The Scamp's death flings its power: X = 2 makes 2 x 3 = 6 (< 19), X = 9 makes 2 x 10 = 20.
+    small = _force_decision([{**shoal, "decisions": {"xValue": 2}}], them=[scamp])
+    assert stack_impact(small.game, "p1", small.game.stack[0]).urgent is False
+    big = _force_decision(
+        [{**shoal, "decisions": {"xValue": 9}}], them=[scamp], attackers=["scamp"]
+    )
+    assert (await _dimir().make_decision(big)).action_id == "force"
+
+
+@pytest.mark.asyncio
+async def test_force_of_will_stops_a_reanimation_of_a_large_threat():
+    fatty = _ir("gris", "Griselbrand", "p2")
+    reanimate = _stack(
+        "reanimate",
+        "p2",
+        _ir("rean", "Reanimate", "p2"),
+        targets={"targetGraveyardCard": {"card": {"instanceId": "gris"}}},
+    )
+    choice = _force_decision([reanimate], graveyard=[fatty])
+    assert (await _dimir().make_decision(choice)).action_id == "force"
+
+
+class _Playbook:
+    """The playbook plug point alone: the opponent's line pieces and their threat."""
+
+    def __init__(self, threat):
+        self.threat = threat
+
+    def stack_threat(self, card):
+        return 400.0 * self.threat.get(card.name, 0.0)
+
+    def priority_contributions(self, *args):
+        return []
+
+
+def test_playbook_holds_the_counter_for_their_line_piece():
+    policy = StrategyPolicy.from_mapping({"archetypeMix": {"tempo": 1}})
+    advisor = _Playbook({"Blood for the Blood God!": 0.3})
+
+    def score(name):
+        choice = _force_decision([_stack("s", "p2", _ir("x", name, "p2"))])
+        graph = WeightedDecisionGraph(policy, advisor)
+        cast, passing = (graph.score_priority(choice, action).total for action in choice.actions)
+        return cast - passing
+
+    assert score("Blood for the Blood God!") > 0
+    assert score("Brainstorm") < 0

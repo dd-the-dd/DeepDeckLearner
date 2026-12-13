@@ -14,8 +14,12 @@ from deepdeck_agent import Action, Card, Decision, Game
 
 from .decision_nodes import ACTION_KINDS, SIGNALS, evaluate_nodes, normalize_custom_nodes
 from .engine_targets import compatible_action, target_references
+from .stack_threat import counter_cost_points, stack_impact
 
 STRATEGY_GRAPH_VERSION = "strategy-graph/v1"
+HOLD_FOR_PIECE = 60.0
+"""Extra reserve on a counter when the opponent's playbook knows their key pieces and the
+spell on the stack is not one of them."""
 STRATEGY_GRAPH_IMPLEMENTATION = "combat-value/2026-10-21"
 ARCHETYPES = ("aggro", "tempo", "midrange", "control", "combo")
 
@@ -1257,6 +1261,10 @@ class GraphAdvisor(Protocol):
     def target_value(self, target: Card, source: Card | None) -> float | None:
         """The value of removing an opposing permanent; None keeps `permanent_value`."""
 
+    def stack_threat(self, card: Card) -> float | None:
+        """Points for countering `card`, a piece of the opponent's line; 0 when their pieces
+        are known and it is not one; None without matchup knowledge."""
+
     def priority_contributions(
         self, decision: Decision, action: Action, source: Card | None, tags: set[str]
     ) -> list[ScoreContribution]:
@@ -1378,13 +1386,51 @@ class WeightedDecisionGraph:
                         weight_adjustment=adjustments.get("combo_progress", 0.0),
                     )
             elif is_counter and controller in opponents:
-                self._add(
-                    values,
-                    "interaction",
-                    68 + 52 * assessment.needs["answer_stack"] + 0.35 * target_value,
-                    "Counter an opposing stack object, not merely any spell on the stack.",
-                    weight_adjustment=adjustments.get("interaction", 0.0),
+                impact = stack_impact(decision.game, decision.player_id, target)
+                if impact is not None and impact.minor:
+                    self._add(
+                        values,
+                        "interaction",
+                        impact.value,
+                        "The object only makes mana or draws: little to stop with a counter.",
+                        weight_adjustment=adjustments.get("interaction", 0.0),
+                    )
+                else:
+                    self._add(
+                        values,
+                        "interaction",
+                        68
+                        + 52 * assessment.needs["answer_stack"]
+                        + 0.35 * target_value
+                        + (impact.value if impact is not None else 0.0),
+                        "Counter an opposing stack object, not merely any spell on the stack."
+                        if impact is None
+                        else f"Counter an opposing stack object: its {impact.kind} matters.",
+                        weight_adjustment=adjustments.get("interaction", 0.0),
+                    )
+                pitch = counter_cost_points(decision.game, action)
+                if pitch:
+                    self._add(
+                        values,
+                        "resource_preservation",
+                        -pitch,
+                        "The counter's alternative cost spends another card or life.",
+                        weight_adjustment=adjustments.get("resource_preservation", 0.0),
+                    )
+                read_threat = getattr(self.advisor, "stack_threat", None)
+                threat: float | None = (
+                    read_threat(target_card)
+                    if target_card is not None and read_threat is not None
+                    else None
                 )
+                if threat:
+                    self._add(
+                        values,
+                        "combo_disruption",
+                        threat,
+                        "Playbook: this spell is a piece of the opponent's line.",
+                        weight_adjustment=adjustments.get("combo_disruption", 0.0),
+                    )
                 if target_tags & {"combo_enabler", "combo_payoff", "alternate_clock"}:
                     self._add(
                         values,
@@ -1429,9 +1475,13 @@ class WeightedDecisionGraph:
                 lethal_damage = (
                     bool(protected) and "burn" in target_tags and decision.game.me.life <= 3
                 )
-                urgent_target = bool(
-                    target_tags
-                    & {"combo_enabler", "combo_payoff", "alternate_clock", "must_answer"}
+                urgent_target = (
+                    bool(
+                        target_tags
+                        & {"combo_enabler", "combo_payoff", "alternate_clock", "must_answer"}
+                    )
+                    or bool(threat)
+                    or (impact is not None and impact.urgent)
                 )
                 if (
                     target_card is not None
@@ -1447,7 +1497,7 @@ class WeightedDecisionGraph:
                             for card in decision.game.me.hand
                         ),
                     )
-                    low_impact = (
+                    low_impact = (impact is not None and impact.minor) or (
                         target_card is not None
                         and mana_value(target_card) <= 2
                         and bool(target_tags & {"cantrip", "card_selection", "card_draw"})
@@ -1457,6 +1507,8 @@ class WeightedDecisionGraph:
                         + 85 * self.policy.archetype_mix.get("combo", 0.0)
                         + 50 * assessment.needs["preserve_resources"]
                         + (80 if low_impact else 0)
+                        # Their playbook names the pieces to wait for, and this is not one.
+                        + (HOLD_FOR_PIECE if threat == 0.0 else 0)
                     ) / math.sqrt(counters_left)
                     self._add(
                         values,
