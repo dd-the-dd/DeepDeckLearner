@@ -611,6 +611,11 @@ button { color: inherit; }
 .deck-health { display:grid;gap:6px;border-top:1px solid var(--dd-line);padding-top:14px; }
 .deck-health span { display:flex;align-items:center;gap:7px;color:var(--dd-burgundy);font-size: 12px;font-weight:750; }
 .deck-health i { width:7px;height:7px;border-radius:50%;background:var(--dd-gold); }.deck-health i.ready { background:var(--dd-green); }
+.deck-playbook-status { display:grid;gap:6px;border-top:1px solid var(--dd-line);padding-top:14px; }
+.deck-playbook-status strong { color:var(--dd-burgundy);font-size:12px;font-weight:750; }
+.deck-playbook-status.compact { border-top:0;padding-top:0; }
+.deck-playbook-status small[data-state="rules"], .deck-playbook-status small[data-state="code"] { color:var(--dd-burgundy); }
+.deck-playbook-status button { justify-self:start; }
 .deck-health small { color:var(--dd-muted);font-size: 11px;line-height:1.45; }
 .deck-card-editor { min-width:0; }
 .deck-zone-tabs { display:flex;gap:4px;border-bottom:1px solid var(--dd-line);overflow:auto; }

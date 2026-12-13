@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import AsyncActionButton from './AsyncActionButton';
 import { loadJob, stopJob, watchRoute, type Job } from './api';
+import { playbookProgressLabel } from './playbook-variant';
 
 export function mergeObservedJob(current: Job, incoming: Job): Job {
   if (current.id !== incoming.id) return incoming;
@@ -57,9 +58,10 @@ export default function TableLaunch({ job, onUpdate, onClose }: {
     <p>{pending ? 'Connecting the saved agents and opening the game on your computer. You do not need to start it again.' : 'Your saved decks and strategies are still available. Any available recording is in Replays.'}</p>
     {pending && <ol className="table-launch-steps" aria-label="Table preparation" role="status">
       <li className="done"><span aria-hidden="true">✓</span><div><strong>Setup accepted</strong><small>Your seats, decks and settings are saved.</small></div></li>
-      <li className="current"><span className="async-button-spinner" aria-hidden="true" /><div><strong>{job.status === 'queued' ? 'Waiting for the local worker' : 'Connecting agent & Engine'}</strong><small>The table will open here as soon as it is ready.</small></div></li>
+      <li className="current"><span className="async-button-spinner" aria-hidden="true" /><div><strong>{job.status === 'queued' ? 'Waiting for the local worker' : job.details?.playbook?.state === 'preparing' ? playbookProgressLabel(job) : 'Connecting agent & Engine'}</strong><small>The table will open here as soon as it is ready.</small></div></li>
     </ol>}
     <p className="table-launch-match">{job.label}</p>
+    {job.details?.playbook?.state === 'fallback' && job.details.playbook.note && <p className="inline-notice" role="note">{job.details.playbook.note}</p>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     {setupIssue && <p className="inline-error" role="alert">{setupIssue}</p>}
     {!pending && job.logs?.length > 0 && <details><summary>Technical details</summary><pre>{job.logs.slice(-8).join('\n')}</pre></details>}

@@ -311,9 +311,9 @@ test('a stale initial agent read cannot erase a library refreshed explicitly by 
   fireEvent.click(screen.getByRole('button',{name:'Refresh local library'}));
   await waitFor(()=>expect(api.loadProgrammaticAgents).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByRole('button',{name:/^Play /}));
-  await screen.findByRole('option',{name:/Flow Legacy pilot/});
+  await screen.findByRole('option',{name:/^Flow Legacy pilot(?!.*Playbook)/});
   await act(async()=>{oldRead([]);});
-  expect(screen.getByRole('option',{name:/Flow Legacy pilot/})).toBeInTheDocument();
+  expect(screen.getByRole('option',{name:/^Flow Legacy pilot(?!.*Playbook)/})).toBeInTheDocument();
 });
 
 test('a settings read started before a save cannot re-enable the newly paused collection',async()=>{

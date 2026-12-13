@@ -6,7 +6,7 @@ import { ReplayPlaySettings } from './PlaySettings';
 import * as api from './api';
 import type { CapabilityStatus, DeckSummary, Job, ProgrammaticAgent } from './api';
 
-vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), startJob: vi.fn() }));
+vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), startJob: vi.fn(), loadDeckPlaybookStatus: vi.fn() }));
 const human: DeckSummary = { id: 'human', name: 'My local deck', format: 'legacy', version: 1, colors: ['U'], playableCardCount: 60 };
 const mastered: DeckSummary = { ...human, id: 'mastered', name: 'Mastered combo' };
 const commander: DeckSummary = { ...human, id: 'commander', name: 'Commander deck', format: 'commander', playableCardCount: 100 };
@@ -283,4 +283,20 @@ test('human random preview can include a local deck no agent masters and preserv
     {kind:'human',agent_id:'',deck_id:'random',deck_tags:['human-only']},
     {kind:'agent',agent_id:agent.id,deck_id:mastered.id},
   ]})));
+});
+
+test('every Legacy pilot has a Playbook variant that is sent as a flag on the seat', async () => {
+  vi.mocked(api.loadDeckPlaybookStatus).mockResolvedValue({ deckId: mastered.id, state: 'rules', compiledAt: null, checkedAt: null, rulesChange: { at: '2026-12-01T10:00:00+00:00', cards: ['Bolt'] } });
+  const bench = { ...agent, id: 'programmatic-3456789abcde', name: 'Bench Opponent v0 (frozen)', tags: ['benchmark-opponent'] } as ProgrammaticAgent;
+  render(<PlayHub {...props()} agents={[agent, bench, commanderAgent]} />); pickHumanDeck();
+  const aiSeat = document.querySelector('.seat-card.agent') as HTMLElement;
+  const picker = within(aiSeat).getByRole('combobox', { name: 'Agent' });
+  expect(within(picker).getByRole('option', { name: 'Legacy pilot · Playbook · r2' })).toBeInTheDocument();
+  expect(within(picker).queryByRole('option', { name: /Bench Opponent.*Playbook/ })).toBeNull();
+
+  fireEvent.change(picker, { target: { value: `${agent.id}::playbook` } });
+  fireEvent.change(within(aiSeat).getByRole('combobox', { name: 'Deck' }), { target: { value: mastered.id } });
+  expect(await within(aiSeat).findByText(/Rules changed on 2026-12-01: Bolt/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+  await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ seats: [{ kind: 'human', agent_id: '', deck_id: human.id }, { kind: 'agent', agent_id: agent.id, deck_id: mastered.id, playbook: true }] })));
 });

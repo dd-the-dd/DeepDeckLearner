@@ -77,17 +77,59 @@ def rules_digest(*decks: Sequence[Mapping[str, Any]]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def card_rules(*decks: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """The compiled rules of each card by name (every copy and both decks together): the
+    aggregate `rules` digest says *that* the rules changed, this says *which* cards did."""
+    by_name: dict[str, set[str]] = {}
+    for deck in decks:
+        for card in graph_cards(deck):
+            fields = {k: v for k, v in card.items() if k != "isSideboard"}
+            by_name.setdefault(str(card.get("name")), set()).add(
+                json.dumps(fields, sort_keys=True, default=str))
+    return {name: hashlib.sha256("\n".join(sorted(texts)).encode("utf-8")).hexdigest()[:12]
+            for name, texts in sorted(by_name.items())}
+
+
+def changed_cards(stored: Mapping[str, Any], key: Mapping[str, Any]) -> list[str]:
+    """The cards whose compiled rules differ between a stored playbook key and a new one (added
+    and removed cards included); empty when either key has no per-card digests."""
+    before, after = stored.get("cardRules"), key.get("cardRules")
+    if not isinstance(before, Mapping) or not isinstance(after, Mapping):
+        return []
+    return sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
+
+
 def playbook_key(my_deck: str, opponent: str | None, my_cards: Sequence[Mapping[str, Any]],
                  opponent_cards: Sequence[Mapping[str, Any]] | None) -> dict[str, Any]:
-    """What a playbook depends on: both deck versions, their compiled rules and the code."""
+    """What a playbook depends on: both deck versions, their compiled rules (in aggregate and
+    per card) and the code."""
     decks = [my_cards] + ([opponent_cards] if opponent_cards is not None else [])
     return {"myDeck": my_deck, "opponent": opponent, "rules": rules_digest(*decks),
+            "cardRules": card_rules(*decks),
             "effectGraph": effect_graph_version(), "compiler": compiler_version()}
 
 
 def is_stale(playbook: Mapping[str, Any], key: Mapping[str, Any]) -> bool:
     stored = playbook.get("key") or {}
     return playbook.get("schema") != SCHEMA or any(stored.get(k) != key.get(k) for k in key)
+
+
+def stale_reason(playbook: Mapping[str, Any] | None, key: Mapping[str, Any]) -> str | None:
+    """Why a playbook no longer matches `key`: `missing`, `code` (schema, effect graph or
+    compiler), `deck` (another deck version) or `rules` (compiled card rules); None if current."""
+    if not playbook:
+        return "missing"
+    stored = playbook.get("key") or {}
+    if playbook.get("schema") != SCHEMA or any(stored.get(k) != key.get(k) for k in ("effectGraph", "compiler")):
+        return "code"
+    if any(stored.get(k) != key.get(k) for k in ("myDeck", "opponent")):
+        return "deck"
+    if stored.get("rules") != key.get("rules"):
+        return "rules"
+    if stored.get("cardRules") != key.get("cardRules"):
+        # Same rules, no per-card digests yet: an older playbook format.
+        return "code" if not isinstance(stored.get("cardRules"), Mapping) else "rules"
+    return "code" if is_stale(playbook, key) else None
 
 
 # -- small helpers ------------------------------------------------------------------------------

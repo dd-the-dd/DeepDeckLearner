@@ -174,14 +174,18 @@ class PlaybookLibrary:
         return cls(decks, directory=directory, levers=levers)
 
     @classmethod
-    def load(cls, directory: Path, *, levers: Iterable[str] = LEVERS) -> PlaybookLibrary:
+    def load(cls, directory: Path, *, levers: Iterable[str] = LEVERS,
+             shared: Sequence[Path] = ()) -> PlaybookLibrary:
+        """The playbooks of `directory` (an agent's folder, with its overlays), then those of the
+        `shared` per-deck folders, which replace an agent's playbook of the same deck and opponent."""
         playbooks = []
-        if directory.is_dir():
-            for path in sorted(directory.glob("*__*.json")):
-                try:
-                    playbooks.append(json.loads(path.read_text("utf-8")))
-                except (OSError, ValueError):
-                    continue
+        for folder in [directory, *shared]:
+            if folder.is_dir():
+                for path in sorted(folder.glob("*__*.json")):
+                    try:
+                        playbooks.append(json.loads(path.read_text("utf-8")))
+                    except (OSError, ValueError):
+                        continue
         return cls.from_playbooks(playbooks, read_overlays(directory), directory=directory, levers=levers)
 
     def identify(self, counts: Mapping[str, int]) -> DeckPlaybooks | None:

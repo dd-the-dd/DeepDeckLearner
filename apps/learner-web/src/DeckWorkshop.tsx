@@ -5,6 +5,7 @@ import AsyncActionButton from './AsyncActionButton';
 import DeckLegalityNotice from './DeckLegalityNotice';
 import CardResearch from './CardResearch';
 import DeckStudies, {type StudyDraft} from './DeckStudies';
+import DeckPlaybookStatus from './DeckPlaybookStatus';
 import {mergeStudyNotes} from './deck-studies';
 import { DeckArtwork, ManaColors, ManaCost } from './DeckVisuals';
 import {
@@ -273,6 +274,7 @@ function DeckEditor({
         <label>Game plan<textarea rows={6} value={deck.description} onChange={(event) => setDeck({ ...deck, description: event.target.value })} placeholder="What should this deck accomplish? The assistant uses this intent when teaching an agent." /></label>
         {supportsEntityLabels(initial) ? <EntityLabels tags={entityTags} collections={entityCollections} onChange={(field, value) => field === 'tags' ? setEntityTags(value) : setEntityCollections(value)} /> : <p>Restart the app after your active games finish to enable tags and collections.</p>}
         </fieldset><div className="deck-health"><span><i className={total > 0 ? 'ready' : ''} />{total > 0 ? 'Ready for experiments' : 'Add cards to play'}</span><small>Deck size, copy limits and the banned list are checked on every save.</small></div>
+        {deck.format === 'legacy' && <DeckPlaybookStatus deckId={deck.id} format={deck.format} />}
       </aside>
 
       <section className="deck-card-editor feature-card">
