@@ -4,12 +4,19 @@ The rest of the event is simulated on a copy with the competition's own rules (`
 each open match going to the better-placed entrant (the playoff seed in playoffs, the
 current rank before). The simulation never touches the stored competition.
 
+Names are only estimated when a qualifying stage (round robin, groups, season) hands over to
+the playoff bracket: before the playoffs exist, the bracket is drawn from the current
+standings. Inside the bracket, a later round only names entrants who already won their way
+there; a slot whose winner is not known yet stays open.
+
 Every projected slot says how sure it is:
 
-- `locked`: the entrant cannot leave this slot (its feeder match is decided);
-- `qualified`: the entrant is certain to play this round, but not yet against whom
-  (a winner waiting for a reseeded round, or a season leader who clinched the cut);
-- `projected`: an estimate from the current results, subject to change.
+- `locked`: the entrant has this slot for good (its feeder match is decided);
+- `qualified`: a reseeded winner whose table no pending result can move ("seed confirmed");
+- `clinched`: a season entrant sure to make the cut; their playoff seed can still move;
+- `projected`: an estimate (a season entrant inside the current cut, or a reseeded winner
+  whose table depends on matches still playing: "seed estimated");
+- `open`: nobody has won this slot yet.
 """
 
 from __future__ import annotations
@@ -36,6 +43,8 @@ def projected_bracket(c: dict[str, Any]) -> list[dict[str, Any]]:
     if simulated is None:
         return []
     clinched = clinched_entrants(c)
+    # Before the playoffs exist, the whole first round is drawn from the standings.
+    from_standings = not any(m["stage"] in PLAYOFF_STAGES for m in c["matches"])
     projected = []
     for m in simulated["matches"]:
         if m["stage"] not in PLAYOFF_STAGES or m["status"] == "skipped":
@@ -44,15 +53,21 @@ def projected_bracket(c: dict[str, Any]) -> list[dict[str, Any]]:
         if known is not None and known["status"] != "pending":
             continue
         players = list(m["players"])
-        if not any(players):
-            continue
         if known is not None:
-            states = [_source_state(c, real, source) for source in known.get("sources", [])]
+            sources = known.get("sources", [])
+            states = [_source_state(c, real, s) for s in sources]
+            states += ["open"] * (len(players) - len(states))
+        elif from_standings:
+            states = ["clinched" if p in clinched else "projected" for p in players]
         else:
             states = [
-                "qualified" if p and (_won_previous_round(c, m, p) or p in clinched) else "projected"
+                ("qualified" if _table_is_fixed(c, m, p) else "projected")
+                if p and _won_previous_round(c, m, p)
+                else "open"
                 for p in players
             ]
+        # Every box of a later round is shown, empty until someone wins their way into it.
+        players = [p if state != "open" else None for p, state in zip(players, states, strict=False)]
         projected.append(
             {
                 "id": m["id"],
@@ -106,7 +121,23 @@ def _source_state(c: dict[str, Any], real: dict[str, dict[str, Any]], source: An
     if not isinstance(source, dict):
         return "locked"
     feeder = real.get(str(source.get("match")))
-    return "locked" if feeder is not None and feeder["status"] in DECIDED else "projected"
+    return "locked" if feeder is not None and feeder["status"] in DECIDED else "open"
+
+
+def _table_is_fixed(c: dict[str, Any], match: dict[str, Any], player: str) -> bool:
+    """A reseeded winner keeps its table when every match still playing in its round pits
+    entrants who are all seeded above it, or all below it: its rank among the survivors,
+    hence its pairing, cannot change."""
+    seed = playoff_seed(c, player)
+    for m in c["matches"]:
+        if m["stage"] != match["stage"] or m["round"] != match["round"] - 1:
+            continue
+        if m["status"] in DECIDED | {"skipped"}:
+            continue
+        seeds = [playoff_seed(c, p) for p in m["players"] if p]
+        if any(s < seed for s in seeds) and any(s > seed for s in seeds):
+            return False
+    return True
 
 
 def _won_previous_round(c: dict[str, Any], match: dict[str, Any], player: str) -> bool:
