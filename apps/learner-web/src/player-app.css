@@ -1001,6 +1001,8 @@ button { color: inherit; }
 .pixi-spectator-controls .watch-badge { display:inline-flex;align-items:center;height:calc(var(--dock-h,32px) - 8px);padding:0 10px;border-radius:999px;background:rgba(201,162,74,.14);color:#e7c66e;font-size:12px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums; }
 .pixi-spectator-controls .watch-live-button:not(:disabled) { border-color:rgba(224,84,60,.55) !important;color:#ffb3a5 !important; }
 .pixi-spectator-controls .pixi-extension-controls input[type=range] { width:96px;min-width:60px;height:4px;accent-color:#c9a24a;cursor:pointer; }
+.pixi-spectator-controls .pixi-extension-controls .match-music input[type=range] { width:64px; }
+.match-music-glyph { color:#c9a24a;font-size:13px;line-height:1; }
 .pixi-spectator-controls .pixi-playback-controls > input[type=range] { flex:1 1 120px;width:clamp(90px,12vw,220px); }
 .pixi-spectator-controls .pixi-frame-count { color:#b9b09d;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums; }
 @media (max-width:1280px) {
