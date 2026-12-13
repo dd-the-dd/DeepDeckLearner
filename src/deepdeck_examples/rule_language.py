@@ -23,7 +23,8 @@ from deepdeck_agent import Card, Game
 from .strategic_graph import mana_value
 
 ZONES = ("hand", "library", "graveyard", "battlefield", "exile")
-VALUE_ZONES = ("hand", "top", "graveyard", "battlefield")
+VALUE_ZONES = ("hand", "top", "graveyard", "battlefield", "cast")
+"""`cast` adjusts the equity of casting the card now (cast_scorer.py)."""
 OPERATORS: dict[str, Callable[[float, float], bool]] = {
     ">=": lambda a, b: a >= b,
     ">": lambda a, b: a > b,

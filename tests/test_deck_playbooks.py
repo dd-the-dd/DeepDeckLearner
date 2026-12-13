@@ -170,11 +170,15 @@ def test_shared_playbooks_steer_any_pilot_with_every_lever(tmp_path) -> None:
     assert isinstance(plain, ForgeReferenceAgent) and plain._playbook is None
     assert isinstance(variant, ForgeReferenceAgent) and variant._playbook is not None
     assert set(variant._playbook.decks) == {"mine"} and variant._playbook.levers == LEVERS
+    # Playbook v2: the same shared playbook, plus the cast scorer; neither other variant uses it.
+    v2, _ = load_programmatic_agent(directory, shared_playbooks=[shared], cast_equity=True)
+    assert isinstance(v2, ForgeReferenceAgent) and v2._playbook is not None and v2._cast_equity
+    assert not plain._cast_equity and not variant._cast_equity
 
 
-def _seat(agent_id: str, *, playbook: bool = False, decks: tuple[str, ...] = ("d1",)) -> dict[str, Any]:
+def _seat(agent_id: str, *, playbook: bool | str = False, decks: tuple[str, ...] = ("d1",)) -> dict[str, Any]:
     return {"agentId": agent_id, "name": agent_id, "policyPath": agent_id, "kind": "agent",
-            **({"playbook": True} if playbook else {}),
+            **({"playbook": playbook} if playbook else {}),
             "decks": [{"id": deck, "name": deck.upper(), "cards": []} for deck in decks]}
 
 
@@ -238,6 +242,42 @@ async def test_a_mirror_seats_the_pilot_and_its_playbook_variant_as_two_runners(
                          ("a", [tmp_path / "books"], f"{directory.name}.playbook")]
 
 
+@pytest.mark.asyncio
+async def test_a_mirror_seats_both_playbook_variants_as_two_runners(tmp_path, monkeypatch) -> None:
+    directory = tmp_path / ".deepdeck" / "batches" / "abcdef0123456789"
+    directory.mkdir(parents=True)
+    spec = {"id": directory.name, "seed": 1, "firstSeed": 1, "format": "legacy", "games": 1,
+            "seats": [_seat("a", playbook=True), _seat("a", playbook="v2")]}
+    spec_path = directory / "batch-spec.json"
+    spec_path.write_text(json.dumps(spec))
+    connected: list[tuple[Any, str, bool]] = []
+
+    async def serve():
+        await asyncio.Event().wait()
+
+    async def ready(**_kwargs):
+        pass
+
+    def runner(_path, *_args, namespace="", shared_playbooks=None, cast_equity=False, **_kwargs):
+        connected.append((shared_playbooks, namespace, cast_equity))
+        return SimpleNamespace(serve=serve, wait_until_connected=ready)
+
+    async def one_game(_client, _root, _batch, index, match_spec, runners, _rng, _recorder):
+        assert set(runners) == {"a#playbook", "a#playbook-v2"}
+        return {"replayId": f"r-{index}"}
+
+    monkeypatch.setattr(local_batch, "_runner", runner)
+    monkeypatch.setattr(local_batch, "_one_game", one_game)
+    monkeypatch.setattr(deck_playbooks, "ensure_deck_playbook",
+                        lambda *_args, **_kwargs: {"folder": str(tmp_path / "books"), "compiled": False})
+    await local_batch.run(argparse.Namespace(root=tmp_path, spec=spec_path, engine_url="http://127.0.0.1:8787"))
+
+    # Both reuse the deck's shared playbook; only v2 scores casts, under its own namespace.
+    assert connected == [([tmp_path / "books"], f"{directory.name}.playbook", False),
+                         ([tmp_path / "books"], f"{directory.name}.playbook-v2", True)]
+    assert [local_batch.seat_variant(seat) for seat in spec["seats"]] == ["playbook", "playbook-v2"]
+
+
 def test_the_batch_spec_names_the_playbook_variant(tmp_path, monkeypatch) -> None:
     _deck(tmp_path)
     policy = create_agent(tmp_path, {"name": "Tempo Pilot", "format": "legacy", "deckVersionIds": ["deck-v1"]})
@@ -253,6 +293,16 @@ def test_the_batch_spec_names_the_playbook_variant(tmp_path, monkeypatch) -> Non
     assert [seat["name"] for seat in seats] == ["Tempo Pilot", "Tempo Pilot · Playbook"]
     assert "playbook" not in seats[0] and seats[1]["playbook"] is True
     assert request["_job_details"]["seats"][1]["playbook"] is True
+
+    request = {"format": "legacy", "games": 2, "seed": 3, "seats": [
+        {"kind": "agent", "agent_id": policy["id"], "deck_id": "deck-v1", "playbook": True},
+        {"kind": "agent", "agent_id": policy["id"], "deck_id": "deck-v1", "playbook": "v2"}]}
+    _, _, artifact = manager._batch_command(request)  # noqa: SLF001
+    seats = json.loads((artifact / "batch-spec.json").read_text())["seats"]
+
+    assert [seat["name"] for seat in seats] == ["Tempo Pilot · Playbook", "Tempo Pilot · Playbook v2"]
+    assert [seat["playbook"] for seat in seats] == [True, "v2"]
+    assert [seat["playbook"] for seat in request["_job_details"]["seats"]] == [True, "v2"]
 
 
 def test_commander_decks_check_and_compile_as_commander_without_matchups(tmp_path, monkeypatch) -> None:

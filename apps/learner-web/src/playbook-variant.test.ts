@@ -16,6 +16,8 @@ test('Legacy and Commander pilots without their own playbook and outside the fro
 test('the agent picker value carries the variant', () => {
   expect(parseAgentOption(agentOptionValue(pilot.id, true))).toEqual({ agentId: pilot.id, playbook: true });
   expect(parseAgentOption(agentOptionValue(pilot.id))).toEqual({ agentId: pilot.id, playbook: false });
+  expect(parseAgentOption(agentOptionValue(pilot.id, 'v2'))).toEqual({ agentId: pilot.id, playbook: 'v2' });
+  expect(agentOptionValue(pilot.id, 'v2')).not.toBe(agentOptionValue(pilot.id, true));
   expect(agentOptionValue('random', true)).toBe('random');
 });
 

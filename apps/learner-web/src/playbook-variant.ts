@@ -21,17 +21,32 @@ export function agentUnavailable(agent: ProgrammaticAgent): boolean {
   return !agent.decks.some(deck => !deck.unavailable);
 }
 
-export function agentChoiceLabel(agent: ProgrammaticAgent, playbook = false): string {
-  return `${agent.name}${playbook ? ' · Playbook' : ''} · r${agent.revision}${agentUnavailable(agent) ? ' · unavailable' : ''}`;
+/** A seat's or entrant's `playbook` field (the server's `playbook_variant`): false is the plain
+ * pilot, true the Playbook variant (as stored before v2 existed), 'v2' Playbook v2, the same shared
+ * playbook plus the cast scorer. Each variant is a distinct entrant with its own stats. */
+export type PlaybookChoice = boolean | 'v2';
+
+/** The Playbook variants offered next to every pilot that supports them, in picker order. */
+export const PLAYBOOK_VARIANTS: readonly Exclude<PlaybookChoice, false>[] = [true, 'v2'];
+
+export function playbookSuffix(playbook?: PlaybookChoice): string {
+  return playbook === 'v2' ? ' · Playbook v2' : playbook ? ' · Playbook' : '';
+}
+
+export function agentChoiceLabel(agent: ProgrammaticAgent, playbook: PlaybookChoice = false): string {
+  return `${agent.name}${playbookSuffix(playbook)} · r${agent.revision}${agentUnavailable(agent) ? ' · unavailable' : ''}`;
 }
 
 const SUFFIX = '::playbook';
+const SUFFIX_V2 = '::playbook-v2';
 
-export function agentOptionValue(agentId: string, playbook?: boolean): string {
-  return playbook && agentId && agentId !== 'random' ? `${agentId}${SUFFIX}` : agentId;
+export function agentOptionValue(agentId: string, playbook?: PlaybookChoice): string {
+  if (!playbook || !agentId || agentId === 'random') return agentId;
+  return `${agentId}${playbook === 'v2' ? SUFFIX_V2 : SUFFIX}`;
 }
 
-export function parseAgentOption(value: string): { agentId: string; playbook: boolean } {
+export function parseAgentOption(value: string): { agentId: string; playbook: PlaybookChoice } {
+  if (value.endsWith(SUFFIX_V2)) return { agentId: value.slice(0, -SUFFIX_V2.length), playbook: 'v2' };
   return value.endsWith(SUFFIX) ? { agentId: value.slice(0, -SUFFIX.length), playbook: true } : { agentId: value, playbook: false };
 }
 

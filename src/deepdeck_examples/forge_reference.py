@@ -11,8 +11,15 @@ from typing import TYPE_CHECKING, Any
 
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
+from .cast_scorer import CAST_EQUITY_SCALE, CastScore, CastScorer
 from .engine_targets import EngineDecision, compatible_decision
-from .equity import DRAW_DISCOUNT, DeckPlan, ZoneValuer
+from .equity import (
+    CAST_REDUNDANT_ROLES,
+    DRAW_DISCOUNT,
+    REDUNDANT_ROLES,
+    DeckPlan,
+    ZoneValuer,
+)
 from .loop_shortcut import loop_shortcut_response
 from .repeat_guard import RepeatGuard
 from .rule_language import normalize_card_roles
@@ -232,6 +239,7 @@ class ForgeReferenceAgent(Agent):
         strategy_graph: Mapping[str, object] | None = None,
         playbook: PlaybookLibrary | None = None,
         playbook_diagnostics: bool = False,
+        cast_equity: bool = False,
     ):
         self.profile = ForgeReferenceProfile(profile)
         self._legacy_weights = dict(weights or {})
@@ -256,9 +264,15 @@ class ForgeReferenceAgent(Agent):
         self._playbook_states: dict[str, PlaybookState] = {}
         self._playbook_diagnostics = playbook_diagnostics
         self._diagnostic_seconds = 0.0
+        # Playbook v2: score priority casts in equity (`cast_scorer.py`); off by default.
+        self._cast_equity = cast_equity
         self.playbook_stats: PlaybookStats | None = None
         if playbook is not None:
             self.attach_playbook(playbook)
+
+    def enable_cast_equity(self) -> None:
+        """Score priority casts in equity (`cast_scorer.py`): the "Playbook v2" variant."""
+        self._cast_equity = True
 
     def attach_playbook(self, library: PlaybookLibrary) -> None:
         """Steer this agent with compiled matchup playbooks (see `deepdeck_examples.playbook`)."""
@@ -325,6 +339,7 @@ class ForgeReferenceAgent(Agent):
             self._plans_by_player_id.get(decision.player_id),
             self._policy_for(decision).patterns,
             self._card_roles,
+            CAST_REDUNDANT_ROLES if self._cast_equity else REDUNDANT_ROLES,
         )
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
@@ -601,14 +616,27 @@ class ForgeReferenceAgent(Agent):
         actions = self._repeat_guard.allowed(decision, self._strategic_actions(decision))
         valuer = (
             self._valuer(decision)
-            if any(action.kind == "activateAbility" for action in actions)
+            if self._cast_equity or any(action.kind == "activateAbility" for action in actions)
             else None
         )
+        # Opt-in (Playbook v2): every cast, the land drop and passing scored in equity.
+        scorer = CastScorer(decision, valuer) if self._cast_equity and valuer else None
+        cast_scores = [
+            cast for cast in (scorer.score(action) for action in actions) if cast is not None
+        ] if scorer is not None else []
+        casts = {cast.action_id: cast for cast in cast_scores}
+
+        def with_casts(score: ActionScore) -> ActionScore:
+            cast = casts.get(score.action_id)
+            return _with_cast_equity(score, cast) if cast is not None else score
+
         scores = [
-            self._apply_discard_cost(
-                decision,
-                self._apply_preferences(decision, graph.score_priority(decision, action)),
-                valuer,
+            with_casts(
+                self._apply_discard_cost(
+                    decision,
+                    self._apply_preferences(decision, graph.score_priority(decision, action)),
+                    valuer,
+                )
             )
             for action in actions
         ]
@@ -616,17 +644,27 @@ class ForgeReferenceAgent(Agent):
             return self._safe_default(decision)
         selected = self._choose_scored(decision, scores, kind="priority")
         self._repeat_guard.record(decision, selected)
+        if cast_scores and valuer is not None and self.last_decision_explanation is not None:
+            # Same unit as surveil and blocks: each cast, the land drop and passing.
+            self.last_decision_explanation["valueModel"] = "equity/v1"
+            self.last_decision_explanation["appliedCardRoles"] = sorted(valuer.applied_roles)
+            self.last_decision_explanation["castEquity"] = [
+                {**cast.explanation(), "selected": cast.action_id == selected.id}
+                for cast in sorted(cast_scores, key=lambda c: c.equity, reverse=True)[:8]
+            ]
         if advisor is not None and self._playbook_diagnostics:
             # What the reference alone would play, timed apart from the decision.
             started = time.perf_counter()
             reference_graph = WeightedDecisionGraph(self._base_policy_for(decision))
             reference = reference_graph.choose(decision, [
-                self._apply_discard_cost(
-                    decision,
-                    self._apply_preferences(
-                        decision, reference_graph.score_priority(decision, action)
-                    ),
-                    valuer,
+                with_casts(
+                    self._apply_discard_cost(
+                        decision,
+                        self._apply_preferences(
+                            decision, reference_graph.score_priority(decision, action)
+                        ),
+                        valuer,
+                    )
                 )
                 for action in actions
             ])
@@ -1191,6 +1229,24 @@ def _ir_dicts(value: object) -> list[Mapping[str, Any]]:
         elif isinstance(item, list):
             stack.extend(item)
     return found
+
+
+def _with_cast_equity(score: ActionScore, cast: CastScore) -> ActionScore:
+    """Add the cast's equity as a heavy term; the concerns remain as tie-breakers."""
+    additions = [ScoreContribution("cast_equity", cast.equity, CAST_EQUITY_SCALE, cast.reason())]
+    if cast.defer_land:
+        # The land concern makes the drop mandatory; let the cantrip resolve first.
+        additions.append(
+            ScoreContribution(
+                "timing_patience", -1_100, 1.0, "Cast the cantrip before choosing the land."
+            )
+        )
+    return ActionScore(
+        score.action_id,
+        score.total + sum(item.score for item in additions),
+        (*score.contributions, *additions),
+        score.tags,
+    )
 
 
 def _all_on_top_of_our_library(decision: Decision, cards: Sequence[tuple[str, Card]]) -> bool:

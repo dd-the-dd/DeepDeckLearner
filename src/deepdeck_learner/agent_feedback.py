@@ -117,6 +117,7 @@ def _explanation(strategy: Mapping[str, Any]) -> dict[str, Any]:
         "keepValue",
         "candidates",
         "meanDraw",
+        "castEquity",
     )
     result = {key: strategy[key] for key in keep if key in strategy}
     selected = strategy.get("selected")

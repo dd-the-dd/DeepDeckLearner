@@ -1,7 +1,8 @@
 import type { ProgrammaticAgent } from './api';
 import { DEFAULT_PLAY_SETTINGS, type PlaySettingsDraft } from './PlaySettings';
+import type { PlaybookChoice } from './playbook-variant';
 
-export type PlaySeat = { kind: 'human' | 'agent'; agentId: string; deckId: string; playbook?: boolean; agentTag?: string; agentCollection?: string; deckTag?: string; deckCollection?: string };
+export type PlaySeat = { kind: 'human' | 'agent'; agentId: string; deckId: string; playbook?: PlaybookChoice; agentTag?: string; agentCollection?: string; deckTag?: string; deckCollection?: string };
 export type PlayPreparation = { format: 'legacy' | 'commander'; seats: PlaySeat[]; settings: PlaySettingsDraft };
 export type PlayPreparations = { table: PlayPreparation; batch: PlayPreparation | null };
 export type PlayHubDraft = { mode: 'table' | 'batch' | 'competition'; games: number; preparations: PlayPreparations };
