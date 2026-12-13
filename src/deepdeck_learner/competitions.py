@@ -427,6 +427,13 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         entrant_name = str(p.get("name") or f"Entrant {i}")[:100].strip() or f"Entrant {i}"
         if human and not entrant_name.isprintable():
             raise ValueError("Choose a single-line name for each local player.")
+        # "<pilot> · Playbook": the same agent steered by its deck's shared playbook, as on a
+        # table. It may enter next to its plain pilot, so its name always shows the variant.
+        playbook = not human and p.get("playbook") is True
+        if playbook and game_format != "legacy":
+            raise ValueError("The Playbook variant is only available in Legacy.")
+        if playbook and "playbook" not in entrant_name.lower():
+            entrant_name = f"{entrant_name[:89]} · Playbook"
         entrants.append(
             {
                 "id": f"p{i}",
@@ -434,6 +441,7 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
                 "kind": "human" if human else "agent",
                 "agent_id": "local-player" if human else p["agent_id"],
                 "deck_id": str(p.get("deck_id") or "random"),
+                **({"playbook": True} if playbook else {}),
             }
         )
     if payload.get("seeding", "random") not in ("random", "registration"):
@@ -1000,7 +1008,13 @@ class CompetitionService:
             allowed = policy.get("deckVersionIds", [])
             if not allowed or (p["deck_id"] != "random" and p["deck_id"] not in allowed):
                 raise ValueError(f"{p['name']}: choose a deck mastered by this agent.")
-            p["agentName"] = policy.get("name", p["name"])
+            if p.get("playbook") and (
+                (policy.get("strategyGraph") or {}).get("playbook") or {}
+            ).get("enabled"):
+                raise ValueError(f"{p['name']}: this pilot already plays with its own playbook.")
+            p["agentName"] = policy.get("name", p["name"]) + (
+                " · Playbook" if p.get("playbook") else ""
+            )
             p["initialRevision"] = policy.get("revision")
         c["deckAdjustments"] = self._check_decks(c)
         with self.lock:
@@ -1324,6 +1338,7 @@ class CompetitionService:
                 "kind": people[p].get("kind", "agent"),
                 "agent_id": people[p]["agent_id"],
                 "deck_id": people[p]["deck_id"],
+                **({"playbook": True} if people[p].get("playbook") else {}),
                 **(
                     {
                         "player_id": competition_player_id(c["id"], p),

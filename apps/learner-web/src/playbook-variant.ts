@@ -7,6 +7,20 @@ export function supportsPlaybookVariant(agent: ProgrammaticAgent): boolean {
   return agent.format === 'legacy' && !(agent.tags ?? []).includes('benchmark-opponent') && !agent.strategyGraph?.playbook?.enabled;
 }
 
+/** Every Play mode (table, batch, competition) lists the agents of the format. An agent whose
+ * mastered decks are all unavailable stays listed but disabled, so it never silently vanishes. */
+export function formatAgents(agents: ProgrammaticAgent[], format: string): ProgrammaticAgent[] {
+  return agents.filter(agent => agent.format === format);
+}
+
+export function agentUnavailable(agent: ProgrammaticAgent): boolean {
+  return !agent.decks.some(deck => !deck.unavailable);
+}
+
+export function agentChoiceLabel(agent: ProgrammaticAgent, playbook = false): string {
+  return `${agent.name}${playbook ? ' · Playbook' : ''} · r${agent.revision}${agentUnavailable(agent) ? ' · unavailable' : ''}`;
+}
+
 const SUFFIX = '::playbook';
 
 export function agentOptionValue(agentId: string, playbook?: boolean): string {

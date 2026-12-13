@@ -203,6 +203,37 @@ def test_real_dispatch_contract_uses_batch_results_and_preserves_failure(tmp_pat
     assert store.get(c["id"])["error"] == "Engine failed"
 
 
+def test_playbook_entrant_is_stored_named_and_dispatched(tmp_path: Path) -> None:
+    c = create_competition(
+        {
+            "type": "round_robin",
+            "seeding": "registration",
+            "entrants": [
+                {"agent_id": "pilot", "name": "Burn"},
+                {"agent_id": "pilot", "name": "Burn", "playbook": True},
+            ],
+        }
+    )
+    pilot, variant = c["entrants"]
+    assert "playbook" not in pilot and pilot["name"] == "Burn"
+    assert variant["playbook"] is True and variant["name"] == "Burn · Playbook"
+    assert [row["name"] for row in standings(c)] == ["Burn", "Burn · Playbook"]
+    store, manager = service(tmp_path)
+    c["status"] = "running"
+    store._save(c)
+    store.tick(c)
+    seats = manager.requests[0]["seats"]
+    assert [seat.get("playbook", False) for seat in seats] == [False, True]
+    with pytest.raises(ValueError, match="only available in Legacy"):
+        create_competition(
+            {
+                "type": "random_season",
+                "format": "commander",
+                "entrants": [{"agent_id": str(i), "playbook": True} for i in range(4)],
+            }
+        )
+
+
 def test_restart_does_not_autostart_and_reattaches_existing_job(tmp_path: Path) -> None:
     store, manager = service(tmp_path)
     c = event("single", 2)

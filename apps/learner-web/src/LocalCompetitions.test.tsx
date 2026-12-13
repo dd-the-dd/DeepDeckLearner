@@ -471,3 +471,24 @@ test('a live human match needs an explicit stop before deleting', async () => {
   fireEvent.click(screen.getByRole('button', {name: 'Arrêter le match et supprimer'}));
   await waitFor(() => expect(api.deleteLocalCompetition).toHaveBeenLastCalledWith('c1', true));
 });
+
+test('entrants use the shared agent picker: a pilot and its Playbook variant can both enter', async () => {
+  const field = [
+    {...agents[0], revision: 3},
+    {id: 'gone', name: 'Lost pilot', format: 'legacy', revision: 1, deckVersionIds: ['deck-x'], decks: [{id: 'deck-x', name: 'Missing', format: 'legacy', version: 1, unavailable: true}]},
+  ] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  const add = screen.getByLabelText('Add an entrant');
+  expect(screen.getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
+  expect(screen.getAllByRole('option', {name: 'Lost pilot · r1 · unavailable'})[0]).toBeDisabled();
+  fireEvent.change(add, {target: {value: 'pilot-a'}});
+  fireEvent.change(add, {target: {value: 'pilot-a::playbook'}});
+  expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Tempo pilot · Playbook');
+  expect(screen.getByLabelText('Entrant 2 agent')).toHaveValue('pilot-a::playbook');
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot'},
+    {agent_id: 'pilot-a', deck_id: 'random', name: 'Tempo pilot · Playbook', playbook: true},
+  ]);
+});
