@@ -445,7 +445,7 @@ def test_deck_list_marks_every_legacy_deck_for_the_playbook(tmp_path: Path, monk
     markers = {d["name"]: d["playbook"] for d in downloaded_decks(tmp_path)}
     assert markers == {
         "Legacy": {"offered": True, "compiled": False},
-        "Commander": {"offered": False},
+        "Commander": {"offered": True, "compiled": False},
     }
     folder = tmp_path / ".deepdeck" / "playbooks" / legacy["id"]
     folder.mkdir(parents=True)

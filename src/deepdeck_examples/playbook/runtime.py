@@ -12,6 +12,12 @@ playbook's tracked statistics, and answer the reference agent's plug points by l
 - `PlaybookAdvisor`: the view and the stats for one decision, in the strategy graph's
   units (`strategic_graph.GraphAdvisor`).
 
+Multiplayer (Commander, four seats): the generic playbook alone. There is no matchup to infer
+with three opponents, so the posterior is never fed and the view never mixes matchup books;
+instead, targets and counters lean toward the most threatening opponent (`threat`). The
+commander is a card always in hand (`HandModel.always`, the command zone in `_best_line`), whose
+line is only reachable this turn when its mana value plus commander tax is affordable.
+
 Nothing here recomputes the effect-graph analysis or the legal actions.
 """
 
@@ -30,6 +36,7 @@ from deepdeck_agent import Action, Card, Decision, Game
 from ..strategic_graph import ScoreContribution, permanent_value
 from .hand_model import CUT_CAP, HandModel, cut_bonus
 from .inference import DeckPosterior, deck_families, list_similarity, on_the_play, opponent_visible
+from .threat import opponent_threats
 
 OVERLAY_SCHEMA = "deepdeck-playbook-overlays/v1"
 OVERLAY_FILE = "overlays.json"
@@ -69,7 +76,17 @@ CHOICE_RATIO = 2.0
 CHOICE_MARGIN = 0.5
 """An option dominates when it brings at least twice the cards of the next and half a card more."""
 COST_KEY_WORDS = ("exile", "discard", "sacrific", "delve", "escape", "pitch", "cost")
-MY_ZONES = ("hand", "battlefield", "graveyard", "exile")
+MY_ZONES = ("hand", "battlefield", "graveyard", "exile", "commandZone")
+THREAT_FLOOR = 0.5
+"""Multiplayer: a permanent of the least threatening opponent keeps this share of its target value
+(the most threatening one keeps all of it)."""
+THREAT_POINTS = 40.0
+"""Multiplayer: points for hitting (or countering) the most threatening opponent, the same
+negative for one with no threat at all (`2 x share - 1`)."""
+COMMANDER_TAX = 2
+"""Extra generic mana per earlier cast of a commander from the command zone."""
+LATER = 0.35
+"""A line's value per piece it still waits for (drawn, or the mana for the commander)."""
 
 
 # -- overlays ---------------------------------------------------------------------------------
@@ -369,6 +386,8 @@ class PlaybookState:
                     for s in book.get("stats") or [] if isinstance(s, Mapping)}
         self.stats = GameStats(frozenset(declared))
         self.on_the_play: bool | None = None
+        self.multiplayer = False
+        """More than one opponent at the start (Commander): the generic playbook alone."""
         self.games = 0
         self._view: tuple[int, PlaybookView] | None = None
         self._policies: dict[int, tuple[int, Any]] = {}
@@ -378,9 +397,12 @@ class PlaybookState:
     def new_game(self, game: Game) -> None:
         self.games += 1
         self.on_the_play = on_the_play(game)
+        self.multiplayer = len(game.opponents) > 1
 
     def observe(self, game: Game) -> None:
-        if self.posterior.pool:
+        if len(game.opponents) > 1:
+            self.multiplayer = True
+        if self.posterior.pool and not self.multiplayer:
             self.posterior.observe(opponent_visible(game))
         declared = self.stats.declared
         if "library.composition" in declared:
@@ -415,7 +437,7 @@ class PlaybookState:
         if self._view is not None and self._view[0] == revision:
             return self._view[1]
         confidence, top, mix = 0.0, None, []
-        if self.posterior.revealed and self.posterior.pool:
+        if self.posterior.revealed and self.posterior.pool and not self.multiplayer:
             ranked = self.posterior.top_family()
             if ranked is not None and self.posterior.outside_share(ranked[0]) <= OUTSIDE_MAX:
                 top, confidence = ranked
@@ -501,8 +523,31 @@ class PlaybookAdvisor:
         self.game = game
         self.levers = self.view.levers
         self._line: _Line | None | bool = False
+        self._threats: dict[str, float] | None = None
         self.used: Counter[str] = Counter()
         """Levers whose contribution was non-zero in this decision."""
+
+    @property
+    def threats(self) -> dict[str, float]:
+        """Multiplayer: each opponent's threat relative to the top one (`threat.opponent_threats`);
+        empty in a two-player game."""
+        if self._threats is None:
+            self._threats = opponent_threats(self.game) if "targets" in self.levers else {}
+        return self._threats
+
+    def _threat_factor(self, target: Card) -> float | None:
+        share = self.threats.get(target.controller or target.owner)
+        return None if share is None else THREAT_FLOOR + (1.0 - THREAT_FLOOR) * share
+
+    def player_threat(self, player_id: str) -> float | None:
+        """Multiplayer: points for aiming at (or countering) `player_id`, from +THREAT_POINTS for the
+        most threatening opponent down to -THREAT_POINTS for a harmless one; None in a two-player
+        game, for myself, or with the `targets` lever off."""
+        share = self.threats.get(player_id)
+        if share is None:
+            return None
+        self.used["targets"] += 1
+        return THREAT_POINTS * (2.0 * share - 1.0)
 
     @property
     def play(self) -> bool:
@@ -516,6 +561,15 @@ class PlaybookAdvisor:
         the source cannot remove it. None: no playbook knowledge, the reference value stands."""
         if "targets" not in self.levers:
             return None
+        value = self._matchup_target_value(target, source)
+        factor = self._threat_factor(target)
+        if factor is None:
+            return value
+        # Multiplayer: the same permanent is worth more on the most threatening opponent's side.
+        self.used["targets"] += 1
+        return (permanent_value(target) if value is None else value) * factor
+
+    def _matchup_target_value(self, target: Card, source: Card | None) -> float | None:
         base = permanent_value(target)
         cut = (self.view.cuts.get(source.name) or {}).get(target.name) if source is not None else None
         if cut is not None and not cut.get("ok", True):
@@ -553,6 +607,9 @@ class PlaybookAdvisor:
         board = Counter(c.name for c in me.battlefield)
         gone = Counter(c.name for zone in ("graveyard", "exile") for c in me.zone(zone))
         copies = self.state.entry.main
+        # The commander waits in the command zone like a card in hand, at its mana value plus tax.
+        commanders = self.commander_costs()
+        mana_now = me.available_mana_count + (1 if any(c.is_type("Land") for c in me.hand) else 0)
         best: _Line | None = None
         for index, line in enumerate(self.view.lines(self.play)):
             value = _num(line.get("score")) * (1.0 - 0.5 * _num(line.get("exposure")))
@@ -574,15 +631,35 @@ class PlaybookAdvisor:
                         setup_done = False
                 if any(hand[c] for c in cards):
                     continue
+                waiting = [commanders[c] for c in cards if c in commanders]
+                if waiting:
+                    if min(waiting) > mana_now:
+                        value *= LATER  # Castable on a later turn: the tax grows with each cast.
+                    continue
                 left = sum(copies.get(c, 0) - hand[c] - board[c] - gone[c] for c in cards)
                 if left <= 0:
                     reachable = False
                     break
-                value *= 0.35
+                value *= LATER
             if reachable and not complete and (best is None or value > best.value):
                 best = _Line(index, value, setup_done, pieces)
         self._line = best
         return best
+
+    def commander_costs(self) -> dict[str, int]:
+        """My commanders in the command zone by name: mana value plus commander tax (2 per earlier
+        cast from the command zone, `state.commanders[].castsFromCommandZone` in the Engine view)."""
+        from ..strategic_graph import mana_value
+
+        casts: dict[str, int] = {}
+        for entry in self.game.raw.get("commanders") or []:
+            if isinstance(entry, Mapping) and isinstance(entry.get("cardInstanceId"), str):
+                casts[entry["cardInstanceId"]] = int(_num(entry.get("castsFromCommandZone")))
+        costs: dict[str, int] = {}
+        for card in self.game.me.command_zone:
+            cost = mana_value(card) + COMMANDER_TAX * casts.get(card.id, 0)
+            costs[card.name] = min(cost, costs.get(card.name, cost))
+        return costs
 
     def priority_contributions(self, decision: Decision, action: Action, source: Card | None,
                                tags: set[str]) -> list[ScoreContribution]:
@@ -591,7 +668,8 @@ class PlaybookAdvisor:
         if source is None or action.kind not in {"castSpell", "playLand", "activateAbility"}:
             return out
         main_phase = game.is_my_turn and not game.stack and "main" in game.step.casefold()
-        in_hand = any(c.id == source.id for c in game.me.hand)
+        # The commander is cast from the command zone: a card in hand for the playbook.
+        in_hand = any(c.id == source.id for c in [*game.me.hand, *game.me.command_zone])
         line = self._best_line() if "sequencing" in self.levers and main_phase else None
         piece = line.pieces.get(source.name) if line is not None else None
         early = piece is not None and piece.get("phase") != "setup" and not line.setup_done  # type: ignore[union-attr]

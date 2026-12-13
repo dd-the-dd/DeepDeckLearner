@@ -195,7 +195,9 @@ def _compiled_deck(
 ) -> tuple[str, list[dict[str, Any]]]:
     name, cards = manager._cached_playtest_deck(version_id, game_format)
     compiled = manager._refresh_playtest_deck_rules(engine_url, version_id, cards)
-    return name, [{k: c.get(k) for k in GRAPH_FIELDS} for c in compiled]
+    # The commander is marked only where there is one, so a Legacy deck's fields stay the same.
+    return name, [{**{k: c.get(k) for k in GRAPH_FIELDS}, **({"isCommander": True} if c.get("isCommander") else {})}
+                  for c in compiled]
 
 
 _CACHE_SIZE = 8

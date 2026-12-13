@@ -337,9 +337,13 @@ def hand_lines(side: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def mulligan_table(side: Mapping[str, Any], on_the_play: bool, copies: Mapping[str, int], lands: Iterable[str],
-                   cut_values: Mapping[str, float], *, samples: int) -> dict[str, Any]:
+                   cut_values: Mapping[str, float], *, samples: int, commander: Iterable[str] = ()) -> dict[str, Any]:
+    """`commander`: the Commander deck's commander, in every hand and never in the library
+    (`HandModel.always`); left out of `copies`."""
+    always = sorted(set(commander))
+    copies = {name: n for name, n in copies.items() if name not in always}
     data = {"copies": dict(copies), "lands": sorted(set(lands) & set(copies)), "turns": list(KEEP_TURNS),
-            "lines": hand_lines(side)}
+            "lines": hand_lines(side), **({"commander": always} if always else {})}
     model = HandModel.from_json(data, on_the_play)
     baselines = model.baselines(samples=samples, extra=cut_values or None) if model.lines else \
         {"value": {}, "cut": {}}
@@ -571,11 +575,13 @@ def win_model_fields(reports: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]
 def compile_playbook(*, key: Mapping[str, Any], my_deck: Mapping[str, Any], my_sides: Mapping[str, Any],
                      my_cards: Sequence[Mapping[str, Any]], opponent: Mapping[str, Any] | None = None,
                      opponent_cards: Sequence[Mapping[str, Any]] | None = None,
-                     reports: Mapping[str, Any] | None = None, samples: int = 600) -> dict[str, Any]:
+                     reports: Mapping[str, Any] | None = None, samples: int = 600,
+                     commander: Sequence[str] = ()) -> dict[str, Any]:
     """`my_deck`/`opponent`: `{"id", "name", "main": {card: copies}}`. `my_sides`: `{"play": side,
     "draw": side}` with `side = {"lines": [lines.line_dict...], "drops": {card: [drop4, drop6]}}`.
     `reports`: `{"play": matchup_report, "draw": matchup_report}` (me on the play / on the draw);
-    none for the generic playbook."""
+    none for the generic playbook. `commander`: a Commander deck's commander (card names), always
+    available from the command zone: in every hand of the mulligan table, never drawn."""
     seats = {seat: my_sides[seat] for seat in ("play", "draw") if isinstance(my_sides.get(seat), Mapping)}
     report_list = _by_seat(reports)
     report_by_seat = {seat: reports[seat] for seat in ("play", "draw")
@@ -586,7 +592,8 @@ def compile_playbook(*, key: Mapping[str, Any], my_deck: Mapping[str, Any], my_s
     targets = target_rows(report_list) if report_list else {}
     cuts = cut_matrix(my_cards, opponent_cards, report_list) if opponent_cards is not None else {}
     cut_values = {name: row["cutValue"] for name, row in my_rows.items() if row.get("cutValue")}
-    mulligan = {seat: mulligan_table(side, seat == "play", copies, lands, cut_values, samples=samples)
+    mulligan = {seat: mulligan_table(side, seat == "play", copies, lands, cut_values, samples=samples,
+                                     commander=commander)
                 for seat, side in seats.items()}
     choices = choice_table(my_cards)
     sequence = {seat: sequencing(side, [report_by_seat[seat]] if seat in report_by_seat else [])
@@ -595,6 +602,7 @@ def compile_playbook(*, key: Mapping[str, Any], my_deck: Mapping[str, Any], my_s
         "schema": SCHEMA,
         "key": dict(key),
         "myDeck": {"id": my_deck.get("id"), "name": my_deck.get("name"), "main": copies},
+        **({"commander": sorted(set(commander))} if commander else {}),
         "opponent": None if opponent is None else {"id": opponent.get("id"), "name": opponent.get("name"),
                                                    "main": dict(opponent.get("main") or {})},
         "weights": node_weights(report_list),

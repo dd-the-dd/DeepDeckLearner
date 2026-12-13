@@ -155,10 +155,10 @@ def downloaded_decks(root: Path, game_format: str = "") -> list[dict[str, Any]]:
 
 
 def _playbook_marker(root: Path, summary: dict[str, Any]) -> dict[str, Any]:
-    """The deck list's Playbook indicator: every Legacy deck, local, forked or imported from the
+    """The deck list's Playbook indicator: every Legacy or Commander deck, local, forked or imported from the
     League, is offered the shared playbook; `compiled` only says whether its generic playbook
     file exists (the full status, with rules changes, is read on the deck panel)."""
-    if summary["format"] != "legacy":
+    if str(summary["format"]).lower() not in {"legacy", "commander"}:
         return {"offered": False}
     from deepdeck_examples.playbook.sources import playbook_path
 

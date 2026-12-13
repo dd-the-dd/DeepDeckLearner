@@ -4,14 +4,13 @@ import { checkDeckPlaybook, loadDeckPlaybookStatus, type DeckPlaybookStatus as S
 import AsyncActionButton from './AsyncActionButton';
 import { playbookStatusLabel } from './playbook-variant';
 
-/** Every Legacy deck, local, forked or imported from the League, has a shared playbook and is played
- * by any of its pilots' "· Playbook" variant. Commander has no playbook yet. */
+/** Every Legacy or Commander deck, local, forked or imported from the League, has a shared playbook
+ * and is played by any of its pilots' "· Playbook" variant (Commander: generic playbook only). */
 export function DeckPlaybookPanel({ deckId, format }: { deckId: string; format?: string }) {
   const kind = (format ?? '').toLowerCase();
-  if (kind === 'commander') return <div className="deck-playbook-status" aria-label="Deck playbook"><strong>Playbook</strong><small>Playbook not offered for Commander yet.</small></div>;
-  if (kind !== 'legacy') return null;
+  if (kind !== 'legacy' && kind !== 'commander') return null;
   return <>
-    <DeckPlaybookStatus deckId={deckId} format="legacy" />
+    <DeckPlaybookStatus deckId={deckId} format={kind} />
     <small className="muted">Play it with any pilot of this deck as “&lt;pilot&gt; · Playbook”.</small>
   </>;
 }

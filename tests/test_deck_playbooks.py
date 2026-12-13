@@ -253,3 +253,34 @@ def test_the_batch_spec_names_the_playbook_variant(tmp_path, monkeypatch) -> Non
     assert [seat["name"] for seat in seats] == ["Tempo Pilot", "Tempo Pilot · Playbook"]
     assert "playbook" not in seats[0] and seats[1]["playbook"] is True
     assert request["_job_details"]["seats"][1]["playbook"] is True
+
+
+def test_commander_decks_check_and_compile_as_commander_without_matchups(tmp_path, monkeypatch) -> None:
+    from deepdeck_learner import playbooks
+
+    _deck(tmp_path)
+    path = tmp_path / ".deepdeck" / "decks" / "deck-v1.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "format": "commander"}))
+    formats: list[str] = []
+    compiled_pairs: list[tuple[str, str | None]] = []
+
+    def compiled_deck(_manager, deck_id, game_format, _url):
+        formats.append(game_format)
+        return deck_id, _cards()
+
+    class Compiler:
+        def __init__(self, *_args, **_kwargs) -> None: ...
+
+        def compile(self, deck_id, opponent, _path):
+            compiled_pairs.append((deck_id, opponent))
+
+    monkeypatch.setattr(playbooks, "_compiled_deck", compiled_deck)
+    monkeypatch.setattr(playbooks, "PlaybookCompiler", Compiler)
+    manager = JobManager(tmp_path)
+
+    playbooks.check_shared_playbook(manager, "deck-v1", {}, "http://127.0.0.1:8787")
+    assert formats == ["commander"]  # the deck's own format when the request names none
+
+    policy = create_agent(tmp_path, {"name": "Commander Pilot", "format": "commander", "deckVersionIds": ["deck-v1"]})
+    playbooks.compile_agent_playbooks(manager, policy["id"], {"opponents": ["other-deck"]}, "http://127.0.0.1:8787")
+    assert formats[1:] == ["commander"] and compiled_pairs == [("deck-v1", None)]

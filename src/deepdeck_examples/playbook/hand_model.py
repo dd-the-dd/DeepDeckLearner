@@ -8,7 +8,9 @@ milliseconds to seconds per hand; a mulligan decision gets microseconds here:
   hypergeometric odds of its copies left in the library;
 - the land drops: lands in hand plus lands drawn must reach min(mana, T); the number
   of lands drawn is summed over (exact), the groups are drawn from the other cards;
-- given the lands drawn, the groups are taken as independent and the lines as a noisy-or.
+- given the lands drawn, the groups are taken as independent and the lines as a noisy-or;
+- a Commander deck's commander (`always`) waits in the command zone: it is in every hand and
+  never in the library, so it fills its groups without being drawn or kept.
 
 The approximation is consistent rather than exact: a hand is only ever compared
 with the baselines this same model computes (random seven, mulligan to six, five),
@@ -63,6 +65,8 @@ class HandModel:
     lines: tuple[HandLine, ...]
     on_the_play: bool
     turns: tuple[int, ...] = KEEP_TURNS
+    always: frozenset[str] = frozenset()
+    """Cards every hand holds without drawing them (the commander); not in `copies`."""
 
     @property
     def pieces(self) -> frozenset[str]:
@@ -81,8 +85,9 @@ class HandModel:
             if groups:
                 lines.append(HandLine(groups, int(line.get("mana") or 0), int(line.get("earliest") or 1)))
         turns = tuple(int(t) for t in data.get("turns") or KEEP_TURNS)
-        return cls({str(k): int(v) for k, v in (data.get("copies") or {}).items()},
-                   frozenset(str(n) for n in data.get("lands") or []), tuple(lines), on_the_play, turns)
+        always = frozenset(str(n) for n in data.get("commander") or [])
+        return cls({str(k): int(v) for k, v in (data.get("copies") or {}).items() if str(k) not in always},
+                   frozenset(str(n) for n in data.get("lands") or []), tuple(lines), on_the_play, turns, always)
 
     def draws(self, turn: int) -> int:
         return turn - 1 if self.on_the_play else turn
@@ -108,7 +113,7 @@ class HandModel:
                     continue
                 p = 1.0
                 for group in line.groups:
-                    if any(kept[c] for c in group):
+                    if any(kept[c] for c in group) or group & self.always:
                         continue
                     land_copies = sum(left.get(c, 0) for c in group if c in self.lands)
                     spell_copies = sum(left.get(c, 0) for c in group if c not in self.lands)

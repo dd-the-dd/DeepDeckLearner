@@ -112,7 +112,8 @@ test('interrupted attempts retain a direct replay link after the competition pau
 });
 
 test('Commander uses four-player compatible formats and a real Commander agent pool', async () => {
-  const commander = agents.map(agent => ({...agent, format: 'commander', decks: agent.decks.map(deck => ({...deck, format: 'commander'}))})) as ProgrammaticAgent[];
+  // Pilots with their own playbook: "Add all agents" adds no "· Playbook" variant next to them.
+  const commander = agents.map(agent => ({...agent, format: 'commander', strategyGraph: {playbook: {enabled: true}}, decks: agent.decks.map(deck => ({...deck, format: 'commander'}))})) as unknown as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={commander} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Game format'), {target: {value: 'commander'}});
   expect(screen.getByLabelText('Competition format').querySelectorAll('option')).toHaveLength(4);
@@ -127,7 +128,7 @@ test('Commander uses four-player compatible formats and a real Commander agent p
 });
 
 test.each([false, true])('five-player Commander season supports equal real matches or optional three-point byes: %s', async flexible => {
-  const commander = Array.from({length:5}, (_, index) => ({...agents[0], id:`commander-${index}`, name:`Commander ${index}`, format:'commander', decks:agents[0].decks.map(deck=>({...deck,format:'commander'}))})) as ProgrammaticAgent[];
+  const commander = Array.from({length:5}, (_, index) => ({...agents[0], id:`commander-${index}`, name:`Commander ${index}`, format:'commander', strategyGraph:{playbook:{enabled:true}}, decks:agents[0].decks.map(deck=>({...deck,format:'commander'}))})) as unknown as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={commander} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Game format'), {target:{value:'commander'}});
   fireEvent.change(screen.getByLabelText('Competition format'), {target:{value:'random_season'}});

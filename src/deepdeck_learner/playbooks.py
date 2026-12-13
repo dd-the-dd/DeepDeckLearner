@@ -35,6 +35,17 @@ MAX_OPPONENTS = 8
 """Opponents compiled per request: each matchup takes up to a few minutes of analysis."""
 
 
+def _deck_format(manager: JobManager, deck_id: str) -> str | None:
+    """The format of a downloaded deck version (its snapshot), so "Check rules" compiles a
+    Commander deck as Commander when the request names no format."""
+    try:
+        snapshot = json.loads((manager.root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = snapshot.get("format") if isinstance(snapshot, dict) else None
+    return str(value) if value else None
+
+
 def playbook_directory(root: Path, agent_id: str) -> Path:
     directory, _ = find_agent(root, agent_id)
     return directory / "playbook"
@@ -100,6 +111,10 @@ def compile_agent_playbooks(manager: JobManager, agent_id: str, payload: dict[st
     if not is_loopback_url(engine_url):
         raise JobValidationError("Compiling a playbook requires a loopback Engine URL.")
     game_format = str(payload.get("format") or policy.get("format") or "legacy").casefold()
+    if game_format == "commander":
+        # Commander is four seats: the generic playbook alone, steered toward the most
+        # threatening opponent in play (`playbook.threat`); no per-opponent matchup.
+        opponents = []
     mine = [str(d) for d in policy.get("deckVersionIds") or []]
     if not mine:
         raise JobValidationError("The agent has no deck to compile a playbook for.")
@@ -138,11 +153,11 @@ def check_shared_playbook(manager: JobManager, deck_id: str, payload: dict[str, 
                           default_engine_url: str) -> dict[str, Any]:
     """Compile the deck through the Engine (a few seconds) and compare its rules with its shared
     generic playbook (`deck_playbooks`), recording the cards whose rules changed. `payload`:
-    optional `format` and `engineUrl`."""
+    optional `format` (default: the deck's own) and `engineUrl`."""
     deck_playbook_directory(manager.root, deck_id)  # Rejects an invalid id before any Engine call.
     engine_url = str(payload.get("engineUrl") or default_engine_url)
     if not is_loopback_url(engine_url):
         raise JobValidationError("Checking a playbook requires a loopback Engine URL.")
-    game_format = str(payload.get("format") or "legacy").casefold()
+    game_format = str(payload.get("format") or _deck_format(manager, deck_id) or "legacy").casefold()
     _, cards = _compiled_deck(manager, deck_id, game_format, engine_url)
     return check_deck_playbook(manager.root, deck_id, cards)

@@ -150,11 +150,13 @@ class PlaybookCompiler:
         if _fresh(path, key):
             return path
         me = self.analysis(deck_id)
+        # A Commander deck's commander starts in the command zone (`isCommander`, Learner decks).
+        commander = sorted({str(c.get("name")) for c in cards if c.get("isCommander") and c.get("name")})
         playbook = compile_playbook(
             key=key, my_deck=_deck(deck_id, cards, self.names), my_sides=me.inputs, my_cards=me.cards,
             opponent=_deck(opponent_id, opponent_cards, self.names) if opponent_id and opponent_cards else None,
             opponent_cards=None if opponent_cards is None else graph_cards(opponent_cards),
-            reports=self.report(deck_id, opponent_id) if opponent_id else None)
+            reports=self.report(deck_id, opponent_id) if opponent_id else None, commander=commander)
         _write(path, playbook)
         if self.log:
             self.log(f"compiled {path.name}")

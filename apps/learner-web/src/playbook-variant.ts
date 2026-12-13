@@ -1,10 +1,14 @@
 import type { DeckPlaybookStatus, Job, ProgrammaticAgent } from './api';
 
-/** The Play tab offers "<pilot> · Playbook" next to every Legacy pilot: the same agent steered by
- * its deck's shared generic playbook. Benchmark opponents stay frozen, and a pilot that already
- * plays with its own playbook needs no variant. */
+/** Formats whose pilots get the Playbook variant (the server's `PLAYBOOK_FORMATS`). In Commander
+ * the generic playbook leans toward the most threatening opponent; there is no matchup. */
+export const PLAYBOOK_FORMATS: readonly string[] = ['legacy', 'commander'];
+
+/** The Play tab offers "<pilot> · Playbook" next to every Legacy and Commander pilot: the same
+ * agent steered by its deck's shared generic playbook. Benchmark opponents stay frozen, and a pilot
+ * that already plays with its own playbook needs no variant. */
 export function supportsPlaybookVariant(agent: ProgrammaticAgent): boolean {
-  return agent.format === 'legacy' && !(agent.tags ?? []).includes('benchmark-opponent') && !agent.strategyGraph?.playbook?.enabled;
+  return PLAYBOOK_FORMATS.includes(agent.format) && !(agent.tags ?? []).includes('benchmark-opponent') && !agent.strategyGraph?.playbook?.enabled;
 }
 
 /** Every Play mode (table, batch, competition) lists the agents of the format. An agent whose
