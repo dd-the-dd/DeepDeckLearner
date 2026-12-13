@@ -73,7 +73,7 @@ describe("Pixi local-seat projection", () => {
     ];
     const scene = pixiScene({ players, match: { gameNumber: 2, winsNeeded: 2, winsByPlayerKey: { a: 1, b: 0 } } });
     expect(scene.match).toEqual({ gameNumber: 2, winsNeeded: 2 });
-    expect(scene.players.map((player: any) => player.matchWins)).toEqual([1, 0]);
+    expect(scene.players.map((player: { matchWins?: number }) => player.matchWins)).toEqual([1, 0]);
     expect(pixiScene({ players, match: null }).match).toBeNull();
   });
 
