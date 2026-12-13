@@ -10,6 +10,21 @@ type Selection = { kind: 'group' | 'deck'; id: string } | null;
 type Folder = { group: DeckFolderGroup | null; decks: DeckSummary[] };
 
 const FORMATS: DeckFormat[] = ['legacy', 'commander'];
+const COLLAPSED_KEY = 'deepdeck.deckFolders.collapsedFormats';
+const isLocal = (deckId: string) => deckId.startsWith('localdeck-');
+function loadCollapsed(): Set<string> {
+  try { const saved: unknown = JSON.parse(window.localStorage.getItem(COLLAPSED_KEY) ?? '[]'); return new Set(Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string') : []); }
+  catch { return new Set(); }
+}
+
+/** Fix a deck, or a whole family of variants, saved under the wrong format. */
+function FormatChange({ deckIds, current, label, saving, onChange }: { deckIds: string[]; current: DeckFormat; label: string; saving: boolean; onChange: (deckIds: string[], format: DeckFormat) => Promise<void> }) {
+  const [format, setFormat] = useState<DeckFormat>(current);
+  return <div className="deck-folder-correct deck-folder-format-change">
+    <label>{label}<select value={format} onChange={(event) => setFormat(event.target.value as DeckFormat)}>{FORMATS.map((item) => <option key={item} value={item}>{FORMAT_LABELS[item]}</option>)}</select></label>
+    <button type="button" disabled={saving || format === current} onClick={() => void onChange(deckIds, format)}>Change format</button>
+  </div>;
+}
 
 function CardList({ cards, sign = '', label }: { cards: DeckFolderCard[]; sign?: string; label: string }) {
   if (!cards.length) return null;
@@ -20,15 +35,21 @@ const diffLabel = (added: number, removed: number) => [added ? `+${added}` : '',
 
 /** The Decks page library: Format › Common deck › Variant, inspired by Moxfield folders.
  * Grouping comes from the server; the player can rename, move and split. */
-export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onCreate }: {
+export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onCreate, onChangeFormat }: {
   decks: DeckSummary[]; busyId: string;
   onOpen: (deck: DeckSummary) => void; onDelete: (deck: DeckSummary) => void; onCreate: (format: DeckFormat) => void;
+  onChangeFormat?: (deckIds: string[], format: DeckFormat) => Promise<void>;
 }) {
   const revision = useMemo(() => decks.map((deck) => `${deck.id}:${deck.version}`).sort().join('|'), [decks]);
   const folders = useDeckFolders(revision);
   const index = useMemo(() => folderIndex(folders), [folders]);
   const [query, setQuery] = useState('');
-  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const [closed, setClosedState] = useState<Set<string>>(loadCollapsed);
+  const setClosed = (update: (current: Set<string>) => Set<string>) => setClosedState((current) => {
+    const next = update(current);
+    try { window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next])); } catch { /* storage is optional */ }
+    return next;
+  });
   const [opened, setOpened] = useState<Set<string>>(new Set());
   const [selection, setSelection] = useState<Selection>(null);
   const [saving, setSaving] = useState(false);
@@ -78,7 +99,7 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
         const formatOpen = !closed.has(format);
         return <section key={format} className="deck-folder-format">
           <div className="deck-folder-row format">
-            <button type="button" aria-expanded={formatOpen} onClick={() => setClosed((current) => toggle(current, format))}><span className="chevron" aria-hidden="true">{formatOpen ? '▾' : '▸'}</span>{FORMAT_LABELS[format]}<small>{total} deck{total === 1 ? '' : 's'}</small></button>
+            <button type="button" className="deck-folder-format-toggle" aria-expanded={formatOpen} title={`${formatOpen ? 'Collapse' : 'Expand'} ${FORMAT_LABELS[format]}`} onClick={() => setClosed((current) => toggle(current, format))}><span className="chevron" aria-hidden="true">{formatOpen ? '▾' : '▸'}</span>{FORMAT_LABELS[format]}<small>{total} deck{total === 1 ? '' : 's'}</small></button>
             <button type="button" className="deck-folder-new" onClick={() => onCreate(format)}>＋ New {FORMAT_LABELS[format]} deck</button>
           </div>
           {formatOpen && <ul className="deck-folder-list">
@@ -99,17 +120,17 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
     </nav>
     <section className="deck-folder-detail" aria-live="polite">
       {error && <p className="inline-error" role="alert">{error}</p>}
-      {current?.kind === 'group' && selectedGroup && <GroupDetail key={selectedGroup.id} group={selectedGroup} saving={saving} onRename={(name) => void correct({ action: 'rename', groupId: selectedGroup.id, name })} onSelect={(id) => setSelection({ kind: 'deck', id })} />}
+      {current?.kind === 'group' && selectedGroup && <GroupDetail key={selectedGroup.id} group={selectedGroup} saving={saving || busyId === 'format'} onChangeFormat={onChangeFormat && selectedGroup.deckIds.every(isLocal) ? onChangeFormat : undefined} onRename={(name) => void correct({ action: 'rename', groupId: selectedGroup.id, name })} onSelect={(id) => setSelection({ kind: 'deck', id })} />}
       {selectedDeck && <DeckDetail key={selectedDeck.id} deck={selectedDeck} group={selectedGroup && selectedGroup.deckIds.length > 1 ? selectedGroup : undefined} manual={Boolean(selectedGroup?.manual)}
         cards={selectedGroup?.variants.find((item) => item.deckId === selectedDeck.id)?.cards ?? []}
         moveTargets={[...groups.values()].filter((group) => group.format === selectedDeck.format && !group.deckIds.includes(selectedDeck.id))}
-        busy={busyId === selectedDeck.id} saving={saving} onOpen={() => onOpen(selectedDeck)} onDelete={() => onDelete(selectedDeck)} onCorrect={(correction) => void correct(correction)} onGroup={(id) => setSelection({ kind: 'group', id })} />}
+        busy={busyId === selectedDeck.id} saving={saving || busyId === 'format'} onChangeFormat={onChangeFormat && isLocal(selectedDeck.id) ? onChangeFormat : undefined} onOpen={() => onOpen(selectedDeck)} onDelete={() => onDelete(selectedDeck)} onCorrect={(correction) => void correct(correction)} onGroup={(id) => setSelection({ kind: 'group', id })} />}
       {!current && <div className="dd-empty"><h3>Your decks, by family</h3><p>Lists that share most of their cards are filed together as one common deck. Open a folder to see the core and how each variant differs.</p></div>}
     </section>
   </div>;
 }
 
-function GroupDetail({ group, saving, onRename, onSelect }: { group: DeckFolderGroup; saving: boolean; onRename: (name: string) => void; onSelect: (deckId: string) => void }) {
+function GroupDetail({ group, saving, onRename, onSelect, onChangeFormat }: { group: DeckFolderGroup; saving: boolean; onRename: (name: string) => void; onSelect: (deckId: string) => void; onChangeFormat?: (deckIds: string[], format: DeckFormat) => Promise<void> }) {
   const [name, setName] = useState(group.name);
   function submit(event: FormEvent) { event.preventDefault(); if (name.trim() && name.trim() !== group.name) onRename(name.trim()); }
   return <article className="deck-folder-panel">
@@ -119,12 +140,14 @@ function GroupDetail({ group, saving, onRename, onSelect }: { group: DeckFolderG
     <ul className="deck-folder-variants">{group.variants.map((variant) => <li key={variant.deckId}><button type="button" onClick={() => onSelect(variant.deckId)}><strong>{variant.name}</strong><small>{diffLabel(variant.addedCount, variant.removedCount)} vs core</small></button></li>)}</ul>
     <h3>Core · {group.coreCount} cards</h3>
     <p className="muted">The cards every variant plays, at the fewest copies any of them has.</p>
+    {onChangeFormat && <FormatChange deckIds={group.deckIds} current={group.format} label="Move this group to format" saving={saving} onChange={onChangeFormat} />}
     <CardList cards={group.core} label="Core list" />
   </article>;
 }
 
-function DeckDetail({ deck, group, manual, cards, moveTargets, busy, saving, onOpen, onDelete, onCorrect, onGroup }: {
+function DeckDetail({ deck, group, manual, cards, moveTargets, busy, saving, onOpen, onDelete, onCorrect, onGroup, onChangeFormat }: {
   deck: DeckSummary; group?: DeckFolderGroup; manual: boolean; cards: DeckFolderCard[]; moveTargets: DeckFolderGroup[]; busy: boolean; saving: boolean;
+  onChangeFormat?: (deckIds: string[], format: DeckFormat) => Promise<void>;
   onOpen: () => void; onDelete: () => void; onCorrect: (correction: DeckFolderCorrection) => void; onGroup: (groupId: string) => void;
 }) {
   const [showFull, setShowFull] = useState(!group);
@@ -152,5 +175,6 @@ function DeckDetail({ deck, group, manual, cards, moveTargets, busy, saving, onO
       {group && <button type="button" disabled={saving} onClick={() => onCorrect({ action: 'split', deckId: deck.id })}>Split into its own group</button>}
       {manual && <button type="button" disabled={saving} onClick={() => onCorrect({ action: 'reset', deckId: deck.id })}>Regroup automatically</button>}
     </div>
+    {onChangeFormat && <FormatChange deckIds={[deck.id]} current={deck.format as DeckFormat} label="Deck format" saving={saving} onChange={onChangeFormat} />}
   </article>;
 }

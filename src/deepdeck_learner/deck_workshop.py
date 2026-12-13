@@ -507,6 +507,16 @@ def update_deck(root: Path, deck_id: str, payload: dict[str, Any]) -> dict[str, 
         )
     if "cards" in payload:
         updated["cards"] = _cards(payload["cards"], current.get("cards", []))
+    if "format" in payload:
+        updated["format"] = _format(payload.get("format"))
+        if updated["format"] != "commander":
+            # The command zone exists only in Commander: keep those cards in the main deck.
+            updated["cards"] = [
+                {**card, "section": "main"}
+                if isinstance(card, dict) and card.get("section") == "commander"
+                else card
+                for card in updated.get("cards", [])
+            ]
     if "combos" in payload:
         updated["combos"] = _study_notes(payload["combos"])
     if "openingHands" in payload:
