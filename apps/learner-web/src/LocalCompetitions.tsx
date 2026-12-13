@@ -8,7 +8,7 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
-import { ApiError, controlLocalCompetition, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
+import { ApiError, controlLocalCompetition, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
   type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
@@ -476,6 +476,18 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
       detail => { if (fresh()) setSelected(detail); }, fail) : (setSelected(null), () => {});
     return () => {active = false; viewEpoch.current += 1; stopList(); stopDetail();};
   }, [selectedId, retry]);
+  async function changeParallel(value: number) {
+    if (!selected || !Number.isInteger(value) || value < 1 || value > 8) return;
+    const view = viewEpoch.current;
+    setActionError('');
+    try {
+      const updated = await setCompetitionParallelMatches(selected.id, value);
+      if (view === viewEpoch.current) setSelected(updated);
+    }
+    catch (reason) {
+      if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not change the parallel matches.');
+    }
+  }
   async function control(action: 'pause' | 'resume') {
     if (!selected || controlPending.current) return;
     controlPending.current = true;
@@ -563,6 +575,11 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
       {!selected && <p role="status">{loadError ? 'Competition details are unavailable. You can retry or return to your history.' : 'Loading competition…'}</p>}
       {selected && <><section className="setup-card competition-summary"><div><span className="section-kicker">{label(selected.type)} · {selected.format === 'commander' ? 'Commander · four-player games' : 'Legacy · best-of-three games'}</span><h2>{selected.name}</h2><span className={`competition-status ${selected.status}`}>{selected.status}</span><p>{selected.entrants.length} entrants · {completed} encounters completed · seed {selected.playSettings.firstSeed}</p>{(selected.parameters.playoffWins ?? 1) > 1 && <p>Playoff series: first to {selected.parameters.playoffWins} match wins. Each match is recorded separately.</p>}{selected.parameters.reseed && <p>Playoff seeds are preserved; surviving entrants are reseeded each round.</p>}{selected.parameters.officialTiebreakers && <p>Official Magic tiebreakers (33% floor).</p>}{selected.champion && <h3 className="competition-champion">Winner · {people.get(selected.champion)?.name}</h3>}</div><div className="competition-actions">
         {selected.activeJobId && <button type="button" className="primary-action" onClick={() => void watch(selected.activeJobId!)}>{selected.matches.find(m => m.status === 'playing')?.players.some(p => p && people.get(p)?.kind === 'human') ? 'Play current match' : 'Watch current match'}</button>}
+        {!['completed', 'deleting'].includes(selected.status) && !selected.entrants.some(p => p.kind === 'human') && <label className="competition-parallel">Matches at once
+          <select aria-label="Matches at once" value={selected.parallelMatches ?? 1} onChange={event => void changeParallel(Number(event.target.value))}>
+            {[1, 2, 3, 4, 5, 6, 7, 8].map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+          <small>Fewer is smoother: each match gets more of the Engine. Running matches always finish.</small></label>}
         {selected.status === 'running' && <AsyncActionButton loading={busy} loadingLabel="Pausing…" onClick={() => void control('pause')}>Pause after this match</AsyncActionButton>}
         {selected.status === 'pausing' && <span>Finishing the current match before pausing…</span>}
         {(selected.status === 'paused' || selected.status === 'pausing') && <AsyncActionButton loading={busy} loadingLabel="Resuming…" onClick={() => void control('resume')}>Resume competition</AsyncActionButton>}

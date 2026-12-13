@@ -1161,6 +1161,21 @@ class CompetitionService:
             self._start()
             return self.get(key)
 
+    def set_parallel_matches(self, key: str, value: Any) -> dict[str, Any]:
+        """Change how many matches play at once, at any point of an unfinished event.
+
+        Lowering it never stops a running match: those finish, and fewer start after them.
+        """
+        with self.lock:
+            c = self.get(key)
+            if c["status"] in {"completed", "deleting"}:
+                raise ValueError("This competition is over; its matches are no longer scheduled.")
+            if any(p.get("kind") == "human" for p in c.get("entrants", [])):
+                raise ValueError("A competition with local players plays one match at a time.")
+            c["parallelMatches"] = integer(value, "Parallel matches", 1, MAX_PARALLEL_MATCHES)
+            self._save(c)
+            return self.get(key)
+
     def average_match_seconds(self, game_format: str) -> tuple[float, int] | None:
         """Mean wall-clock time of recent completed competition matches."""
         formats = {c["id"]: c.get("format", "legacy") for c in self.list()}

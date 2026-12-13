@@ -520,6 +520,24 @@ def create_app(root: Path | None = None) -> FastAPI:
         except RuntimeError as error:
             raise HTTPException(status_code=500, detail=str(error)) from error
 
+    @app.patch("/api/v1/local-competitions/{competition_id}")
+    def update_local_competition(
+        competition_id: str,
+        payload: dict[str, Any],
+        x_deepdeck_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        if set(payload) != {"parallel_matches"}:
+            raise HTTPException(status_code=422, detail="Only parallel_matches can be changed.")
+        try:
+            return local_competitions.set_parallel_matches(
+                competition_id, payload["parallel_matches"]
+            )
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Competition not found.") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
     @app.post("/api/v1/local-competitions/{competition_id}/{action}")
     def control_local_competition(
         competition_id: str, action: str, x_deepdeck_token: str | None = Header(default=None)

@@ -4,7 +4,7 @@ import CompetitionHistory, { BracketStage, CompetitionBuilder, RoundRobinMatrix 
 import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 
-vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
+vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), setCompetitionParallelMatches: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
 /** The entrant's compact DeckPicker: open its typeahead and click the deck. */
 function chooseDeck(label: string, name: string) { fireEvent.focus(screen.getByRole('combobox', {name: label})); fireEvent.click(screen.getByRole('option', {name: new RegExp(`^${name}`)})); }
 /** Enter just the two plain pilots (Add all agents also enters their Playbook variants). */
@@ -754,4 +754,15 @@ test('a projected playoff slot shows the entrant with how sure the slot is', asy
   expect(within(final).getAllByTitle(/subject to change/)).toHaveLength(1);
   expect(within(final).getByText('Projection · subject to change')).toBeInTheDocument();
   expect(within(final).queryByText('To be determined')).not.toBeInTheDocument();
+});
+
+test('the number of matches at once can be changed on a running competition', async () => {
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue({...competition, parallelMatches: 4} as LocalCompetition);
+  vi.mocked(api.setCompetitionParallelMatches).mockResolvedValue({...competition, parallelMatches: 1} as LocalCompetition);
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  const select = await screen.findByRole('combobox', {name: 'Matches at once'});
+  expect(select).toHaveValue('4');
+  fireEvent.change(select, {target: {value: '1'}});
+  expect(api.setCompetitionParallelMatches).toHaveBeenCalledWith('c1', 1);
+  await waitFor(() => expect(screen.getByRole('combobox', {name: 'Matches at once'})).toHaveValue('1'));
 });
