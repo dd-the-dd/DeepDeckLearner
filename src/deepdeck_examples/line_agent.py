@@ -5,7 +5,7 @@ every other decision, and every lever whose analysis is missing, is the
 reference's own:
 
 1. Mulligan: one value per choice, in line-odds units: keeping is worth the
-   hand's P(some line by turns 4 and 6) (from `effect_graph.hands`) plus the
+   hand's P(some line online by turns 4 and 6) (`effect_graph.lethal.Clock.row`) plus the
    card a mulligan loses; mulliganing is worth the same odds after one more
    mulligan (sampled baselines cached with the analysis). The reference's own
    verdict votes, by its confidence, so the lever overrides it only when the
@@ -112,6 +112,13 @@ def line_card_weights(lines: Sequence[FoundLine]) -> dict[str, float]:
     return {card: round(value, 5) for card, value in weights.items()}
 
 
+def online_turn(evaluator: HandEvaluator, order: Sequence[str], hand_size: int) -> int | None:
+    """First turn some line is online for this library order (land engines included), up to the
+    evaluator's horizon. Not `HandEvaluator.first_turn`, which is the turn the opponent is dead:
+    the keep rule reads the plan coming online (`KEEP_TURNS`), not the clock it installs."""
+    return min((t for t in evaluator.clock.row(order, hand_size) if t is not None), default=None)
+
+
 def mulligan_baseline(evaluator: HandEvaluator, size: int, *, samples: int = MULLIGAN_SAMPLES,
                       seed: int = 20261212) -> list[float]:
     """P(some line by turn T) after a London mulligan to `size` cards, sampled: draw
@@ -126,7 +133,7 @@ def mulligan_baseline(evaluator: HandEvaluator, size: int, *, samples: int = MUL
         bottomed: list[str] = []
         while len(hand) > size:
             bottomed.append(hand.pop(evaluator.bottom(hand)))
-        turn = evaluator.first_turn(hand + library[7:] + bottomed, size)
+        turn = online_turn(evaluator, hand + library[7:] + bottomed, size)
         if turn is not None:
             for t in range(turn - 1, evaluator.horizon):
                 hits[t] += 1
@@ -143,7 +150,7 @@ def kept_hand_curve(evaluator: HandEvaluator, kept: Sequence[str], seen: Sequenc
     hits = [0] * evaluator.horizon
     for _ in range(samples):
         rng.shuffle(library)
-        turn = evaluator.first_turn([*kept, *library, *bottom], len(kept))
+        turn = online_turn(evaluator, [*kept, *library, *bottom], len(kept))
         if turn is not None:
             for t in range(turn - 1, evaluator.horizon):
                 hits[t] += 1
@@ -493,13 +500,10 @@ class LineAgent(ForgeReferenceAgent):
             # As the reference: a four-card hand is kept.
             return reference
         evaluator = side.evaluator
-        if taken == 0:
-            curve = evaluator.evaluate(hand)["curve"]
-        else:
-            kept = list(hand)
-            while len(kept) > size:
-                kept.pop(self._bottom_index(side, kept))
-            curve = kept_hand_curve(evaluator, kept, hand)
+        kept = list(hand)
+        while len(kept) > size:
+            kept.pop(self._bottom_index(side, kept))
+        curve = kept_hand_curve(evaluator, kept, hand)
         target = side.baselines.get(size - 1)
         if not target:
             self.stats.counters["mulligan.fallback"] += 1

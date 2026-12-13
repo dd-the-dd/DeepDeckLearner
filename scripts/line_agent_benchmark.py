@@ -83,11 +83,9 @@ def _analyse(cards: list[dict[str, Any]]) -> dict[str, Any]:
         baselines: dict[int, list[float]] = {}
         if lines:
             evaluator = HandEvaluator(search, lines[:8])
-            # hands.py's own baselines for seven and for a mulligan to six; smaller sizes sampled
-            # the same way (draw seven, bottom with `HandEvaluator.bottom`).
-            reference = evaluator.baseline()
-            baselines[7], baselines[6] = reference["random7"], reference["mulligan6"]
-            for size in (5, 4):
+            # P(some line online by T) after a mulligan to each size, in the keep rule's own units
+            # (`HandEvaluator.baseline` reads P(opponent dead by T), a later turn).
+            for size in (6, 5, 4):
                 baselines[size] = mulligan_baseline(evaluator, size)
         result[key] = {"search": search, "lines": lines, "baselines": baselines}
     return result
