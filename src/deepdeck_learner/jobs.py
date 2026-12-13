@@ -43,7 +43,7 @@ from .dependencies import (
 )
 from .league_connection import agent_url as league_agent_url
 from .league_connection import platform_url as league_platform_url
-from .play_settings import local_play_settings
+from .play_settings import PLAYBOOK_FORMATS, local_play_settings
 from .resources import active_games, find_model_run, load_resource_plan, resource_snapshot
 from .runtime import bundled_engine, frozen, hidden_process_options, local_engine_url, worker_argv
 
@@ -1960,8 +1960,8 @@ class JobManager:
             # The Play tab's "<pilot> · Playbook" variant: the same agent steered by the shared
             # generic playbook of its deck (compiled by the worker before the first game).
             playbook = seat.get("playbook") is True
-            if playbook and game_format != "legacy":
-                raise JobValidationError("The Playbook variant is only available in Legacy.")
+            if playbook and game_format not in PLAYBOOK_FORMATS:
+                raise JobValidationError("The Playbook variant is only available in Legacy and Commander.")
             prepared_decks: list[dict[str, Any]] = []
             for deck_id in selected_ids:
                 cached = deck_cache.get(deck_id)

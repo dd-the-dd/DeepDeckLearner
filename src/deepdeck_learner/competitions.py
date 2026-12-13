@@ -25,7 +25,7 @@ import networkx as nx  # type: ignore[import-untyped]
 from . import deck_legality
 from .commander_season import SCHEDULE_VERSION, required_match_step, season_tables
 from .local_seats import competition_player_id, local_player_ids
-from .play_settings import local_play_settings
+from .play_settings import PLAYBOOK_FORMATS, local_play_settings
 
 FORMATS = {
     "single",
@@ -432,8 +432,8 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         # table. It may enter next to its plain pilot, so its name always shows the variant.
         # A random agent draws its own Playbook variant, if any, when the competition starts.
         playbook = not human and not random_agent and p.get("playbook") is True
-        if playbook and game_format != "legacy":
-            raise ValueError("The Playbook variant is only available in Legacy.")
+        if playbook and game_format not in PLAYBOOK_FORMATS:
+            raise ValueError("The Playbook variant is only available in Legacy and Commander.")
         if playbook and "playbook" not in entrant_name.lower():
             entrant_name = f"{entrant_name[:89]} · Playbook"
         entrants.append(
@@ -1051,7 +1051,7 @@ class CompetitionService:
                 options = [(a, False) for a in pool] + [
                     (a, True)
                     for a in pool
-                    if c["format"] == "legacy"
+                    if c["format"] in PLAYBOOK_FORMATS
                     and "benchmark-opponent" not in (a.get("tags") or [])
                     and not ((a.get("strategyGraph") or {}).get("playbook") or {}).get("enabled")
                 ]

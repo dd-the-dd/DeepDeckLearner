@@ -159,7 +159,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const validation = n < 2 ? 'Add at least two entrants.'
     : checkedDecks.some(d => d.legality?.status === 'illegal') ? 'A selected deck cannot be made legal. Fix it or choose another deck.'
     : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !(p.agent_id === 'random' ? available.length > 0 && p.deck_id === 'random' : available.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable))))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
-    : entrants.some(p => p.kind !== 'human' && p.playbook && !available.some(a => a.id === p.agent_id && supportsPlaybookVariant(a))) ? 'A Playbook entrant needs a Legacy pilot that supports the Playbook variant.'
+    : entrants.some(p => p.kind !== 'human' && p.playbook && !available.some(a => a.id === p.agent_id && supportsPlaybookVariant(a))) ? 'A Playbook entrant needs a pilot that supports the Playbook variant.'
     : rr && !whole(legs, 1, 10) ? 'Choose a whole number of round-robin legs from 1 to 10.'
     : cutField && !whole(playoffCut, 2, n) ? `Choose between 2 and ${n} playoff qualifiers.`
     : format === 'commander' && n < 4 ? 'Commander needs at least four entrants, with four players per table.'

@@ -224,14 +224,14 @@ def test_playbook_entrant_is_stored_named_and_dispatched(tmp_path: Path) -> None
     store.tick(c)
     seats = manager.requests[0]["seats"]
     assert [seat.get("playbook", False) for seat in seats] == [False, True]
-    with pytest.raises(ValueError, match="only available in Legacy"):
-        create_competition(
-            {
-                "type": "random_season",
-                "format": "commander",
-                "entrants": [{"agent_id": str(i), "playbook": True} for i in range(4)],
-            }
-        )
+    commander = create_competition(
+        {
+            "type": "random_season",
+            "format": "commander",
+            "entrants": [{"agent_id": str(i), "playbook": True} for i in range(4)],
+        }
+    )
+    assert all(p["playbook"] is True and p["name"].endswith(" · Playbook") for p in commander["entrants"])
 
 
 def test_restart_does_not_autostart_and_reattaches_existing_job(tmp_path: Path) -> None:

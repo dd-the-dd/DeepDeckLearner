@@ -1283,6 +1283,16 @@ class WeightedDecisionGraph:
         self.advisor = advisor
         self._assessment_cache: BoardAssessment | None = None
 
+    def _player_threat(self, player_ids: Iterable[str]) -> float | None:
+        """Multiplayer: the advisor's points for aiming at these opponents, from their threat
+        relative to the most threatening one (`playbook.threat`); None without an advisor that
+        ranks opponents, or in a two-player game."""
+        read = getattr(self.advisor, "player_threat", None)
+        if read is None:
+            return None
+        found = [value for player_id in player_ids if (value := read(player_id)) is not None]
+        return sum(found) / len(found) if found else None
+
     def _assessment(self, game: Game) -> BoardAssessment:
         if self._assessment_cache is None:
             self._assessment_cache = assess_board(game, self.policy)
@@ -1430,6 +1440,15 @@ class WeightedDecisionGraph:
                         threat,
                         "Playbook: this spell is a piece of the opponent's line.",
                         weight_adjustment=adjustments.get("combo_disruption", 0.0),
+                    )
+                aimed = self._player_threat([controller])
+                if aimed:
+                    self._add(
+                        values,
+                        "interaction",
+                        aimed,
+                        "Playbook: counter the most threatening opponent first.",
+                        weight_adjustment=adjustments.get("interaction", 0.0),
                     )
                 if target_tags & {"combo_enabler", "combo_payoff", "alternate_clock"}:
                     self._add(
@@ -1948,6 +1967,17 @@ class WeightedDecisionGraph:
                 "Direct damage advances the active clock.",
                 weight_adjustment=adjustments.get("clock_pressure", 0.0),
             )
+        aimed = self._player_threat(
+            player.id for player in decision.game.opponents if player.id in action.target_player_ids
+        )
+        if aimed:
+            self._add(
+                values,
+                "clock_pressure",
+                aimed,
+                "Playbook: aim at the most threatening opponent.",
+                weight_adjustment=adjustments.get("clock_pressure", 0.0),
+            )
         if "mill" in tags and action.target_player_ids:
             self._add(
                 values,
@@ -2098,6 +2128,9 @@ class WeightedDecisionGraph:
         # creatures never block a known defender's attack in multiplayer.
         defenders = defenders or decision.game.opponents
         target_life = min((player.life for player in defenders), default=20)
+        aimed = self._player_threat(player.id for player in defenders) if action.target_player_ids else None
+        if aimed:
+            self._add(values, "combat_pressure", aimed, "Playbook: attack the most threatening opponent.")
         keywords = combat_keywords(attacker)
         # Do not advertise text-search role tags as currently active abilities.
         tags.difference_update(

@@ -6,6 +6,9 @@ import secrets
 from typing import Any
 
 MAX_SEED = 2**31 - 1
+PLAYBOOK_FORMATS = frozenset({"legacy", "commander"})
+"""Formats whose pilots get the "<pilot> · Playbook" variant (the deck's shared generic playbook;
+in Commander it leans toward the most threatening opponent, see `deepdeck_examples.playbook.threat`)."""
 
 
 def _integer(value: Any, label: str, minimum: int, maximum: int) -> int:

@@ -6,9 +6,9 @@ import { agentOptionValue, parseAgentOption, playbookProgressLabel, playbookStat
 const pilot = { id: 'programmatic-123456789abc', format: 'legacy', tags: [], strategyGraph: {} } as unknown as ProgrammaticAgent;
 const status = (patch: Partial<DeckPlaybookStatus>): DeckPlaybookStatus => ({ deckId: 'd', state: 'current', compiledAt: null, checkedAt: null, rulesChange: null, ...patch });
 
-test('only Legacy pilots without their own playbook and outside the frozen bench get a variant', () => {
+test('Legacy and Commander pilots without their own playbook and outside the frozen bench get a variant', () => {
   expect(supportsPlaybookVariant(pilot)).toBe(true);
-  expect(supportsPlaybookVariant({ ...pilot, format: 'commander' })).toBe(false);
+  expect(supportsPlaybookVariant({ ...pilot, format: 'commander' })).toBe(true);
   expect(supportsPlaybookVariant({ ...pilot, tags: ['benchmark-opponent'] })).toBe(false);
   expect(supportsPlaybookVariant({ ...pilot, strategyGraph: { playbook: { enabled: true } } } as unknown as ProgrammaticAgent)).toBe(false);
 });
