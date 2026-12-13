@@ -2499,7 +2499,11 @@ async def verify(browser_url: str) -> None:
                     (output / "local-playtest.png").write_bytes(
                         base64.b64decode(screenshot["data"])
                     )
-                    await evaluate("document.querySelector('.local-table-exit').click()")
+                    # The redesigned table draws its own "Back to lab" in the Pixi
+                    # top bar; the host button only covers screens without it.
+                    await evaluate(
+                        "(document.querySelector('.local-table-exit') || document.querySelector('.pixi-return-menu')).click()"
+                    )
                     deadline = time.monotonic() + 20
                     while not await evaluate("Boolean(document.querySelector('.player-nav'))"):
                         if time.monotonic() > deadline:
@@ -2956,7 +2960,7 @@ async def verify(browser_url: str) -> None:
                 "Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False}
             )
             (output / "commander-live.png").write_bytes(base64.b64decode(screenshot["data"]))
-            await evaluate("document.querySelector('.local-table-exit').click()")
+            await evaluate("(document.querySelector('.local-table-exit') || document.querySelector('.pixi-return-menu')).click()")
         if os.environ.get("DEEPDECK_QA_STRATEGY_GRAPH") == "1":
             await command(
                 "Emulation.setDeviceMetricsOverride",
