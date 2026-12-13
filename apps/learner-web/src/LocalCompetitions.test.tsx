@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import CompetitionHistory, { BracketStage, CompetitionBuilder, RoundRobinMatrix } from './LocalCompetitions';
-import { bracketLayout } from './competition-helpers';
 import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 
@@ -613,7 +612,7 @@ test('both Playbook variants of one pilot enter side by side, and v2 can be the 
 
 const bracketMatch = (id: string, round: number, extra: Partial<api.CompetitionMatch> = {}): api.CompetitionMatch => ({id, stage: 'winners', round, players: [], status: 'pending', winner: null, loser: null, score: null, replayId: null, attempts: [], ...extra});
 
-test('a bracket joins each pair of feeders to the match they feed, midway, with the winner line highlighted', async () => {
+test('a bracket line leaves each match at the rule between its players and ends in the seat its winner takes', async () => {
   const four = {...competition, type: 'single', entrants: [1, 2, 3, 4].map(i => ({id: `p${i}`, name: `Pilot ${i}`, seed: i})), matches: [
     bracketMatch('m1', 1, {sources: ['p1', 'p4'], players: ['p1', 'p4'], status: 'done', winner: 'p1', loser: 'p4'}),
     bracketMatch('m2', 1, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'playing'}),
@@ -627,15 +626,17 @@ test('a bracket joins each pair of feeders to the match they feed, midway, with 
   expect(slot('m2').style.gridRow).toBe('3 / 4');
   expect(slot('m3').style.gridRow).toBe('2 / 4');
   expect(screen.getByRole('heading', {name: 'Final'})).toBeInTheDocument();
-  const paths = [...slot('m3').querySelectorAll('svg.bracket-connector path')];
-  expect(paths.map(p => [p.getAttribute('data-from'), p.getAttribute('d'), p.getAttribute('class')])).toEqual([
-    ['m2', 'M0 75.000 H50 V50 H100', null],
-    ['m1', 'M0 25.000 H50 V50 H100', 'is-advanced'],
+  // Each feeder goes to its own seat of the final: m1's winner on top, m2's below.
+  const paths = [...container.querySelectorAll('svg.bracket-connector path')];
+  expect(paths.map(p => [p.getAttribute('data-from'), p.getAttribute('data-to'), p.getAttribute('data-slot'), p.getAttribute('class')])).toEqual([
+    ['m2', 'm3', '1', null],
+    ['m1', 'm3', '0', 'is-advanced'],
   ]);
-  expect(slot('m1').querySelector('svg')).toBeNull();
+  expect(slot('m3').querySelectorAll('[data-slot]')).toHaveLength(2);
+  expect(container.querySelector('.bracket-round-rule')).toBeNull();
 });
 
-test('a bracket draws no box or line for a bye: the entrant appears in the next match', async () => {
+test('a bracket draws no box for a bye: its side stays empty so the fed seat lines up with the real feeder', async () => {
   const three = {...competition, type: 'single', entrants: [1, 2, 3].map(i => ({id: `p${i}`, name: `Pilot ${i}`, seed: i})), matches: [
     bracketMatch('m1', 1, {sources: ['p1', null], players: ['p1', null], status: 'bye', winner: 'p1'}),
     bracketMatch('m2', 1, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'done', winner: 'p2', loser: 'p3'}),
@@ -647,12 +648,12 @@ test('a bracket draws no box or line for a bye: the entrant appears in the next 
   const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
   expect(slot('m1')).toBeNull();
   expect(screen.queryByText('Bye')).not.toBeInTheDocument();
-  // The bye takes no row: m2 and the match it feeds share the first row, no gap above them.
-  expect(slot('m2')!.style.gridRow).toBe('2 / 3');
-  expect(slot('m3')!.style.gridRow).toBe('2 / 3');
+  // The bye held the top seat, so an empty row sits above m2 and the final spans both.
+  expect(slot('m2')!.style.gridRow).toBe('3 / 4');
+  expect(slot('m3')!.style.gridRow).toBe('2 / 4');
   expect(within(slot('m3')!).getByText('Pilot 1')).toBeInTheDocument();
-  expect([...slot('m3')!.querySelectorAll('svg.bracket-connector path')].map(p => p.getAttribute('data-from'))).toEqual(['m2']);
-  // A bye fed by an earlier match (reseeded or losers bracket) keeps a straight line through its slot.
+  expect([...container.querySelectorAll('svg.bracket-connector path')].map(p => [p.getAttribute('data-from'), p.getAttribute('data-slot')])).toEqual([['m2', '1']]);
+  // A bye fed by an earlier match passes that feeder on to the match after it.
   const later = render(<BracketStage matches={[
     bracketMatch('a1', 1, {players: ['p1', 'p4'], status: 'done', winner: 'p4'}), bracketMatch('a2', 1, {players: ['p2', 'p3'], status: 'done', winner: 'p2'}),
     bracketMatch('a3', 2, {players: ['p4', null], status: 'bye', winner: 'p4'}), bracketMatch('a4', 2, {players: ['p2', null], status: 'bye', winner: 'p2'}),
@@ -660,28 +661,57 @@ test('a bracket draws no box or line for a bye: the entrant appears in the next 
   ]} title={round => `Round ${round}`} renderMatch={m => <article key={m.id}>{m.id}</article>} />);
   const pass = later.container.querySelector('.bracket-slot[data-match="a3"]') as HTMLElement;
   expect(pass.textContent).toBe('');
-  expect(pass.querySelector('path[data-through="a3"]')?.getAttribute('class')).toBe('is-advanced');
-  expect(pass.querySelector('path[data-from="a1"]')).not.toBeNull();
-  expect([...later.container.querySelectorAll('.bracket-slot[data-match="a5"] path')].map(p => p.getAttribute('data-from'))).toEqual(['a3', 'a4']);
+  expect([...later.container.querySelectorAll('svg.bracket-connector path')].map(p => [p.getAttribute('data-from'), p.getAttribute('data-to'), p.getAttribute('class')]).sort()).toEqual([['a1', 'a5', 'is-advanced'], ['a2', 'a5', 'is-advanced']]);
 });
 
-test('reseeded and Commander playoffs show the rounds to come, fed by their tables', () => {
+test('Commander playoffs show the rounds to come without lines, level with the tables before them', () => {
   const tables = [1, 2, 3, 4].map(i => bracketMatch(`m${i}`, 1, {players: [`a${i}`, `b${i}`, `c${i}`, `d${i}`], status: i === 1 ? 'done' : 'ready', winner: i === 1 ? 'a1' : null}));
-  const {container} = render(<BracketStage matches={tables} tableSize={4} extend title={round => `Round ${round}`} renderMatch={m => <article key={m.id}>{m.id}</article>} />);
+  const {container} = render(<BracketStage matches={tables} tableSize={4} extend reseeded title={round => `Round ${round}`} renderMatch={m => <article key={m.id}>{m.id}</article>} />);
   const upcoming = container.querySelector('.bracket-slot[data-match="upcoming-1-0"]') as HTMLElement;
   expect(upcoming.style.gridRow).toBe('2 / 6');
   expect(screen.getByRole('heading', {name: 'Round 2'})).toBeInTheDocument();
-  expect([...upcoming.querySelectorAll('path')].map(p => p.getAttribute('data-from'))).toEqual(['m1', 'm2', 'm3', 'm4']);
+  expect(container.querySelector('svg.bracket-connector')).toBeNull();
   expect(screen.getAllByText('To be determined')).toHaveLength(4);
-  const reseeded = bracketLayout([
-    bracketMatch('m1', 1, {players: ['p1', 'p4'], status: 'done', winner: 'p4'}), bracketMatch('m2', 1, {players: ['p2', 'p3'], status: 'done', winner: 'p2'}),
-    bracketMatch('m3', 1, {players: ['p5', null], status: 'bye', winner: 'p5'}),
-    bracketMatch('m4', 2, {players: ['p2', 'p5'], status: 'ready'}), bracketMatch('m5', 2, {players: ['p4', null], status: 'bye', winner: 'p4'}),
-  ], {extend: true});
-  const node = (id: string) => reseeded.columns.flat().find(n => n.key === id)!;
-  expect(node('m4').children.map(c => c.key)).toEqual(['m2', 'm3']);
-  expect(node('m5').children.map(c => c.key)).toEqual(['m1']);
-  expect(reseeded.columns[2].map(n => n.children.map(c => c.key))).toEqual([['m4', 'm5']]);
+  expect(screen.queryByText(/best vs/)).not.toBeInTheDocument();
+});
+
+test('a reseeded playoff pairs best against worst, leaves byes out and keeps each round level with the last', async () => {
+  const seeds = Array.from({length: 10}, (_, i) => `p${i + 1}`);
+  const reseed = {...competition, type: 'single', parameters: {...competition.parameters, reseed: true}, entrants: seeds.map((id, i) => ({id, name: `Pilot ${i + 1}`, seed: i + 1})), matches: [
+    // Round 1: a play-in between seeds 8 and 9, 7 and 10; the top six seeds have byes.
+    ...[1, 2, 3, 4, 5, 6].map(i => bracketMatch(`b${i}`, 1, {sources: [`p${i}`, null], players: [`p${i}`, null], status: 'bye', winner: `p${i}`})),
+    bracketMatch('m8', 1, {sources: ['p8', 'p9'], players: ['p8', 'p9'], status: 'done', winner: 'p8', loser: 'p9', score: [2, 0], replayId: 'r8'}),
+    bracketMatch('m7', 1, {sources: ['p7', 'p10'], players: ['p7', 'p10'], status: 'done', winner: 'p7', loser: 'p10', score: [2, 1]}),
+    // Round 2, reseeded: 1 v 8, 2 v 7, 3 v 6, 4 v 5, listed out of order.
+    bracketMatch('r3', 2, {sources: ['p3', 'p6'], players: ['p3', 'p6'], status: 'ready'}),
+    bracketMatch('r1', 2, {sources: ['p1', 'p8'], players: ['p1', 'p8'], status: 'ready'}),
+    bracketMatch('r4', 2, {sources: ['p4', 'p5'], players: ['p4', 'p5'], status: 'ready'}),
+    bracketMatch('r2', 2, {sources: ['p2', 'p7'], players: ['p2', 'p7'], status: 'ready'}),
+  ], projection: [
+    bracketMatch('s1', 3, {sources: ['p1', 'p4'], players: ['p1', 'p4'], status: 'pending', projected: true, slotStates: ['qualified', 'projected']}),
+    bracketMatch('s2', 3, {sources: ['p2', 'p3'], players: ['p2', 'p3'], status: 'pending', projected: true, slotStates: ['projected', 'projected']}),
+  ]} as unknown as LocalCompetition;
+  const onReplays = vi.fn();
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(reseed);
+  const {container} = render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={onReplays} />);
+  await screen.findByText('Winners bracket');
+  expect(screen.getByText(/the best surviving seed plays the worst, the 2nd best plays the 2nd worst/)).toBeInTheDocument();
+  const slot = (id: string) => container.querySelector(`.bracket-slot[data-match="${id}"]`) as HTMLElement | null;
+  expect(slot('b1')).toBeNull();
+  // The play-in stacks from the top; round 2 sets the rows; the semi-finals span two rows each.
+  expect(['m7', 'm8'].map(id => slot(id)!.style.gridRow)).toEqual(['2 / 3', '3 / 4']);
+  expect(['r1', 'r2', 'r3', 'r4'].map(id => slot(id)!.style.gridRow)).toEqual(['2 / 3', '3 / 4', '4 / 5', '5 / 6']);
+  expect(['s1', 's2'].map(id => slot(id)!.style.gridRow)).toEqual(['2 / 4', '4 / 6']);
+  expect(within(slot('r1')!).getByText('Best seed vs worst seed')).toBeInTheDocument();
+  expect(within(slot('r2')!).getByText('2nd best vs 2nd worst')).toBeInTheDocument();
+  expect(within(slot('s2')!).getByText('Projected · 2nd best vs 2nd worst')).toBeInTheDocument();
+  expect(within(slot('s1')!).getByText('Seed confirmed')).toBeInTheDocument();
+  expect(within(slot('s1')!).getByText('Seed estimated')).toBeInTheDocument();
+  expect(container.querySelector('svg.bracket-connector')).toBeNull();
+  // A rule between each pair of rounds, and the final placeholder still to come.
+  expect(container.querySelectorAll('.bracket-round-rule')).toHaveLength(3);
+  fireEvent.click(within(slot('m8')!).getByRole('button', {name: 'Watch replay'}));
+  expect(onReplays).toHaveBeenCalledWith('r8');
 });
 
 test('standings show the agent and deck drawn at random', async () => {
