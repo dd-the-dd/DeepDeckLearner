@@ -1,6 +1,7 @@
 // Original procedural effects, MIT licensed. No samples or network requests.
 import { useEffect, useRef, useState } from 'react';
 import type { EngineView } from './LocalPixiTable';
+import { useSoundSettings } from './sound-settings';
 
 export type MatchCue = 'cast' | 'land' | 'arrival' | 'attack' | 'block' | 'damage' | 'death' | 'ability' | 'trigger' | 'counter' | 'draw' | 'mill' | 'shuffle' | 'phase' | 'turn' | 'finish';
 export type SoundSignal = {id: number; cue: MatchCue};
@@ -42,9 +43,11 @@ export function phaseForStep(step?: string): string | undefined {
 const notes: Record<MatchCue, number[]> = {cast:[440,660],land:[170,255],arrival:[262,392],attack:[155,196],block:[196,147],damage:[110,82],death:[165,110,73],ability:[330,494],trigger:[587,784],counter:[494,247],draw:[740,880],mill:[220,147],shuffle:[260,330,293],phase:[523],turn:[392,523],finish:[392,494,587,784]};
 
 export default function MatchSoundControls({view, signal, synchronized = false, resetKey = ''}: {view: EngineView | null; signal?: SoundSignal | null; synchronized?: boolean; resetKey?: string}) {
-  const [enabled, setEnabled] = useState(true);
+  const [sound, setSound] = useSoundSettings();
+  const { enabled, volume, chimes } = sound;
+  const setEnabled = (value: boolean) => setSound({ enabled: value });
+  const setVolume = (value: number) => setSound({ volume: value });
   const [needsGesture, setNeedsGesture] = useState(false);
-  const [volume, setVolume] = useState(25);
   const [error, setError] = useState('');
   const context = useRef<AudioContext | null>(null);
   const master = useRef<GainNode | null>(null);
@@ -109,30 +112,32 @@ export default function MatchSoundControls({view, signal, synchronized = false, 
     } else if (view) cue = matchCue(prior, view);
     const audio = context.current;
     if (!cue || !enabled || !audio || !volume || audio.state !== 'running') return;
+    // Phase and turn chimes repeat many times per turn: only when chosen in Settings.
+    if (!chimes && (cue === 'phase' || cue === 'turn')) return;
     // At most one short gesture (four oscillator voices), prioritizing important events.
     if (audio.currentTime - lastSound.current.time < .10 && importance[cue] <= lastSound.current.priority) return;
     if (voices.current.size && importance[cue] < lastSound.current.priority) return;
     stop();
     lastSound.current = {time:audio.currentTime, priority:importance[cue]};
-    const gain = cue === 'phase' ? .035 : cue === 'turn' ? .055 : .12;
+    const gain = cue === 'phase' ? .03 : cue === 'turn' ? .045 : .09;
     notes[cue].forEach((frequency, index) => {
       const oscillator = audio.createOscillator();
       const envelope = audio.createGain();
       const start = audio.currentTime + index * .045;
       const duration = cue === 'phase' ? .09 : .15;
-      oscillator.type = ['damage','death','attack','block','land'].includes(cue) ? 'triangle' : 'sine';
+      oscillator.type = 'sine';
       oscillator.frequency.setValueAtTime(frequency, start);
       envelope.gain.setValueAtTime(0, start);
-      envelope.gain.linearRampToValueAtTime(gain, start + .008);
+      envelope.gain.linearRampToValueAtTime(gain, start + .02);
       envelope.gain.exponentialRampToValueAtTime(.0001, start + duration);
       oscillator.connect(envelope); envelope.connect(master.current ?? audio.destination);
       voices.current.add(oscillator);
       oscillator.start(start); oscillator.stop(start + duration + .015);
       oscillator.onended = () => {voices.current.delete(oscillator); oscillator.disconnect(); envelope.disconnect();};
     });
-  }, [view, signal, synchronized, enabled, volume]);
+  }, [view, signal, synchronized, enabled, volume, chimes]);
   useEffect(() => () => {stop(); void context.current?.close(); context.current = null; master.current = null;}, []);
-  return <div className="match-sound-controls" title="Original MIT-licensed synthesized effects · synchronized with the visual table">
+  return <div className="match-sound-controls" title="Original synthesized effects · more sound options in Settings">
     <button type="button" aria-pressed={enabled} onClick={() => void toggle()}>{enabled ? 'Sound on' : 'Sound off'}</button>
     <label>Volume<input aria-label="Match sound volume" type="range" min={0} max={100} value={volume} onChange={e => setVolume(Number(e.target.value))} /></label>
     {error && <small role="status">{error}</small>}
