@@ -5,7 +5,7 @@ import AgentPatterns from './AgentPatterns';
 import AgentPlaybook from './AgentPlaybook';
 import AgentDecisionNodes from './AgentDecisionNodes';
 import AsyncActionButton from './AsyncActionButton';
-import DeckPicker from './DeckPicker';
+import { DeckBrowseDialog } from './DeckPicker';
 import EntityLabels, { parseLabels, supportsEntityLabels } from './EntityLabels';
 import {
   ApiError, createProgrammaticAgent, loadDownloadedDecks, loadHeuristicCatalog, loadProgrammaticAgents, updateProgrammaticAgent,
@@ -221,6 +221,6 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
       {error && <div className="agent-feedback"><p className="inline-error" role="alert">{error}</p>{!agents.length && <button type="button" onClick={() => void reload().catch(() => undefined)}>Retry loading agents</button>}</div>}
       {message && <p className="inline-success agent-feedback" role="status">{message}</p>}
     </div>
-    {picker && <DeckPicker decks={localDecks} format={picker === 'new' ? newFormat : selected?.format || 'legacy'} title="Choose a mastered deck" description="Choose a local draft or import a League list. Local drafts may need publishing before League deployment." selectedIds={picker === 'new' ? newDeckIds : draft?.deckIds || []} onPick={pickDeck} onClose={() => setPicker(null)} onImported={refreshLibrary} />}
+    {picker && <DeckBrowseDialog decks={localDecks} format={(picker === 'new' ? newFormat : selected?.format || 'legacy') as 'legacy' | 'commander'} title="Choose a mastered deck" description="Choose a local draft or import a League list. Local drafts may need publishing before League deployment." selectedIds={picker === 'new' ? newDeckIds : draft?.deckIds || []} onPick={pickDeck} onClose={() => setPicker(null)} onImported={refreshLibrary} />}
   </div>;
 }

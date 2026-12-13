@@ -5,7 +5,6 @@ import { agentUnavailable, formatAgents, supportsPlaybookVariant } from './playb
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
-import DeckPicker from './DeckPicker';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
 import { ApiError, controlLocalCompetition, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
@@ -70,7 +69,6 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const [reseed, setReseed] = useState(true);
   const [seedAdvantage, setSeedAdvantage] = useState(true);
   const [officialTiebreakers, setOfficialTiebreakers] = useState(false);
-  const [deckPicker, setDeckPicker] = useState<number | null>(null);
   const [engineBusy, setEngineBusy] = useState(false);
   const [settings, setSettings] = useState({...DEFAULT_PLAY_SETTINGS, matchLimit: '600'});
   const chosenMatchLimit = useRef<string|null>(null);
@@ -203,11 +201,10 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       <ol className="competition-entrants">{entrants.map((p, index) => {const agent = available.find(a => a.id === p.agent_id); const deck = p.kind==='human' ? decks.find(d=>d.id===p.deck_id) : agent?.decks.find(d => d.id === p.deck_id) ?? agent?.decks[0]; return <li key={p.key}>
         <span className="entrant-seed">{index + 1}</span>{deck && <DeckArtwork deck={deck} className="entrant-art" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => update(p.key, {kind: next, playbook: false, agent_id: next === 'human' ? '' : available[0]?.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : entrantName(available[0])})} />
         <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Multiple entries may use the same AI with different decks.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : agent ? entrantName(agent, p.playbook) : 'Unavailable agent'}</small></label>
-        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={eligible} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : agent?.decks.filter(d => !d.unavailable) ?? []} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) ? {name: entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} onDeck={id => update(p.key, {deck_id: id})} onBrowse={() => setDeckPicker(p.key)} />
+        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={eligible} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : agent?.decks.filter(d => !d.unavailable) ?? []} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) ? {name: entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => update(p.key, {deck_id: id})} onImported={refreshDecks ?? (() => {})} />
         <button type="button" aria-label={`Remove entrant ${index + 1}`} onClick={() => setEntrants(current => current.filter(item => item.key !== p.key))}>Remove</button></li>;})}</ol>
     </section>
     <PlaySettings value={settings} onChange={next=>{if(next.matchLimit!==settings.matchLimit)chosenMatchLimit.current=next.matchLimit;setSettings(next);}} hasHuman={hasHuman} seats={format === 'legacy' ? 2 : 4} />
-    {deckPicker !== null && <DeckPicker decks={decks} format={format} onImported={refreshDecks ?? (() => {})} onClose={() => setDeckPicker(null)} onPick={id => {update(deckPicker, {deck_id: id}); setDeckPicker(null);}} />}
     {checkedDecks.map(deck => <DeckLegalityNotice key={deck.id} legality={deck.legality} name={deck.name} />)}
     {validation && <p id="competition-start-validation" className="competition-validation" role="status">{validation}</p>}
     <section className="launch-bar"><div><strong>{expected}</strong>{plan && <CompetitionSize plan={plan} />}{planError && <small role="status">Size estimate unavailable: {planError}</small>}<small>{ready ? 'Engine ready' : 'Engine status will be checked before starting'}</small><small>Keep the app open. Errors pause the competition; completed results remain saved.</small></div><AsyncActionButton className="launch-button" loading={busy} loadingLabel="Creating competition…" aria-describedby={validation ? 'competition-start-validation' : undefined} onClick={() => void launch()}>Start competition</AsyncActionButton></section>

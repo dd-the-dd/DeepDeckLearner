@@ -172,7 +172,9 @@ async function prepareLocalTable() {
   vi.mocked(api.loadDownloadedDecks).mockResolvedValue([flowDeck,flowCommanderDeck]);
   render(<PlayerApp/>);
   await screen.findByRole('option',{name:'Flow Legacy pilot · r1'});
-  fireEvent.change(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox',{name:'Deck'}),{target:{value:flowDeck.id}});
+  const humanSeat=document.querySelector('.seat-card.human') as HTMLElement;
+  fireEvent.focus(within(humanSeat).getByRole('combobox',{name:'Deck'}));
+  fireEvent.click(within(humanSeat).getByRole('option',{name:/^Flow Legacy deck/}));
   fireEvent.change(screen.getByLabelText(/^Shuffle seed/),{target:{value:'42'}});
 }
 const enterBatch=()=>fireEvent.click(screen.getByRole('button',{name:/AI batch Run matches/}));
@@ -189,7 +191,7 @@ test('table and batch preparations survive a real shell tab round trip without r
   enterTable();
   expect(screen.getByLabelText(/^Shuffle seed/)).toHaveValue('42');
   expect(screen.getByLabelText(/^Match safety limit/)).toHaveValue('');
-  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox',{name:'Deck'})).toHaveValue(flowDeck.id);
+  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox',{name:'Deck'})).toHaveValue(flowDeck.name);
   expect(api.startJob).not.toHaveBeenCalled();
 });
 
@@ -204,7 +206,7 @@ test('leaving the actual table restores the exact launch preparation and does no
   await screen.findByRole('button',{name:'Start game'});
   expect(screen.getByRole('button',{name:'Open DeepDeck copilot'})).toBeVisible();
   expect(screen.getByLabelText(/^Shuffle seed/)).toHaveValue('42');
-  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox',{name:'Deck'})).toHaveValue(flowDeck.id);
+  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox',{name:'Deck'})).toHaveValue(flowDeck.name);
   expect(api.startJob).toHaveBeenCalledOnce();expect(api.stopJob).toHaveBeenCalledWith(job.id);
 });
 
@@ -249,7 +251,7 @@ test('a failed table launch returns to its saved seats and settings',async()=>{
   await screen.findByRole('heading',{name:'Your table could not start.'});
   fireEvent.click(screen.getByRole('button',{name:'Return to app'}));
   expect(screen.getByLabelText(/^Shuffle seed/)).toHaveValue('42');
-  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox',{name:'Deck'})).toHaveValue(flowDeck.id);
+  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox',{name:'Deck'})).toHaveValue(flowDeck.name);
   expect(api.startJob).toHaveBeenCalledOnce();
 });
 
@@ -270,11 +272,11 @@ test('the explicit agent shortcut selects its Commander pilot while keeping the 
   fireEvent.change(screen.getByLabelText('Matches'),{target:{value:'7'}});
   fireEvent.click(screen.getByRole('button',{name:/^Agents /}));
   fireEvent.click(screen.getByRole('button',{name:'Playtest chosen pilot'}));
-  expect(screen.getByLabelText('Format')).toHaveValue('commander');
+  expect(screen.getByText('Commander · 4 seats')).toBeInTheDocument();
   expect(document.querySelectorAll('.seat-card.agent')).toHaveLength(3);
   for(const seat of document.querySelectorAll('.seat-card.agent')) expect(within(seat as HTMLElement).getByRole('combobox',{name:'Agent'})).toHaveValue(flowCommander.id);
   enterBatch();
-  expect(screen.getByLabelText('Format')).toHaveValue('legacy');
+  expect(screen.getByText('Legacy · 2 seats')).toBeInTheDocument();
   expect(screen.getByLabelText('Matches')).toHaveValue(7);
   expect(api.startJob).not.toHaveBeenCalled();
 });

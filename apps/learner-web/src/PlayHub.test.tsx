@@ -6,7 +6,7 @@ import { ReplayPlaySettings } from './PlaySettings';
 import * as api from './api';
 import type { CapabilityStatus, DeckSummary, Job, ProgrammaticAgent } from './api';
 
-vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), startJob: vi.fn(), loadDeckPlaybookStatus: vi.fn() }));
+vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), startJob: vi.fn(), loadDeckPlaybookStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({ similarity: 0.75, formats: [] })) }));
 const human: DeckSummary = { id: 'human', name: 'My local deck', format: 'legacy', version: 1, colors: ['U'], playableCardCount: 60 };
 const mastered: DeckSummary = { ...human, id: 'mastered', name: 'Mastered combo' };
 const commander: DeckSummary = { ...human, id: 'commander', name: 'Commander deck', format: 'commander', playableCardCount: 100 };
@@ -14,7 +14,12 @@ const agent = { id: 'programmatic-123456789abc', name: 'Legacy pilot', format: '
 const commanderAgent = { ...agent, id: 'programmatic-23456789abcd', name: 'Commander pilot', format: 'commander', deckVersionIds: [commander.id], decks: [commander] } as ProgrammaticAgent;
 const status = { engine: { healthy: true, url: 'http://127.0.0.1:8897' } } as CapabilityStatus;
 function props() { return { status, agents: [agent, commanderAgent], decks: [human, mastered, commander], jobs: [], onStarted: vi.fn(), refresh: vi.fn(), openAgents: vi.fn() }; }
-function pickHumanDeck() { fireEvent.change(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox', { name: 'Deck' }), { target: { value: human.id } }); }
+const deckField = (seat: Element) => within(seat as HTMLElement).getByRole('combobox', { name: 'Deck' });
+/** The seat's compact DeckPicker: open its typeahead and click the deck. */
+function chooseDeck(seat: Element, name: string) { fireEvent.focus(deckField(seat)); fireEvent.click(within(seat as HTMLElement).getByRole('option', { name: new RegExp(`^${name}`) })); }
+const chooseAgent = (seat: Element, agentId: string) => fireEvent.change(within(seat as HTMLElement).getByRole('combobox', { name: 'Agent' }), { target: { value: agentId } });
+const seatAt = (index: number) => document.querySelectorAll('.seat-card')[index];
+function pickHumanDeck() { chooseDeck(document.querySelector('.seat-card.human')!, human.name); }
 
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(api.startJob).mockResolvedValue({ id: 'new-table', kind: 'playtest.table', status: 'running' } as Job); });
 afterEach(cleanup);
@@ -22,8 +27,10 @@ afterEach(cleanup);
 test('a casual human table sends untimed defaults and preserves the human deck outside the AI pool', async () => {
   const callbacks = props(); render(<PlayHub {...callbacks} />); pickHumanDeck();
   const aiSeat = document.querySelector('.seat-card.agent') as HTMLElement;
-  expect(within(aiSeat).queryByRole('option', { name: human.name })).toBeNull();
-  expect(within(aiSeat).getByRole('option', { name: mastered.name })).toBeInTheDocument();
+  fireEvent.focus(deckField(aiSeat));
+  expect(within(aiSeat).queryByRole('option', { name: /^My local deck/ })).toBeNull();
+  expect(within(aiSeat).getByRole('option', { name: /^Mastered combo/ })).toBeInTheDocument();
+  fireEvent.blur(deckField(aiSeat));
   fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
   await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ kind: 'playtest.table', engine_url: status.engine.url, ai_speed: '1ms', max_turns: 60, starting_seat: 'rotate', human_decision_timeout_seconds: null, match_timeout_seconds: null, seats: [{ kind: 'human', agent_id: '', deck_id: human.id }, { kind: 'agent', agent_id: agent.id, deck_id: mastered.id }] })));
   expect(callbacks.onStarted).toHaveBeenCalledOnce();
@@ -54,7 +61,9 @@ test('advanced setup sends the exact seed, opening seat and explicit safety limi
 
 test('Commander batches remain all AI, bounded and limited to mastered decks', async () => {
   render(<PlayHub {...props()} initialBatchSize={20} />);
-  fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'commander' } });
+  expect(screen.queryByLabelText('Format')).toBeNull();
+  chooseAgent(seatAt(0), commanderAgent.id);
+  expect(screen.getByText('Commander · 4 seats')).toBeInTheDocument();
   await waitFor(() => expect(document.querySelectorAll('.seat-card.agent')).toHaveLength(4));
   expect(document.querySelectorAll('.seat-card.human')).toHaveLength(0);
   expect(screen.queryByLabelText(/^Human inactivity limit/)).toBeNull();
@@ -73,11 +82,13 @@ test('each seat can independently become human without replacing another player'
   expect(vi.mocked(api.startJob).mock.calls[0][0]).not.toHaveProperty('model_id');
 });
 
-test('changing format clears a human deck that cannot play that format', async () => {
+test('choosing a Commander agent switches the table and clears a human deck that cannot play it', async () => {
   render(<PlayHub {...props()} />); pickHumanDeck();
-  fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'commander' } });
+  const aiSeat = document.querySelector('.seat-card.agent')!;
+  expect(within(aiSeat as HTMLElement).getByRole('option', { name: /Commander pilot.*Switches to a Commander table \(4 seats\)/ })).toBeInTheDocument();
+  chooseAgent(aiSeat, commanderAgent.id);
   await waitFor(() => expect(document.querySelectorAll('.seat-card')).toHaveLength(4));
-  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox', { name: 'Deck' })).toHaveValue('');
+  expect(deckField(document.querySelector('.seat-card.human')!)).toHaveValue('');
   fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Choose or import a deck');
   expect(api.startJob).not.toHaveBeenCalled();
@@ -88,12 +99,16 @@ test('reducing a four-seat table preserves displaced humans in available AI seat
   await waitFor(() => expect(document.querySelectorAll('.seat-card')).toHaveLength(4));
   const last = document.querySelectorAll('.seat-card')[3] as HTMLElement;
   fireEvent.click(within(last).getByRole('button', { name: 'Player' }));
-  fireEvent.change(within(last).getByRole('combobox', { name: 'Deck' }), { target: { value: commander.id } });
-  fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'legacy' } });
+  chooseDeck(last, commander.name);
+  // A Legacy deck in the first seat switches the table back to two seats.
+  fireEvent.focus(deckField(seatAt(0)));
+  expect(within(seatAt(0) as HTMLElement).getByRole('option', { name: /^My local deck/ })).toHaveTextContent('Switches to a Legacy table (2 seats)');
+  chooseDeck(seatAt(0), human.name);
   await waitFor(() => expect(document.querySelectorAll('.seat-card')).toHaveLength(2));
   expect(document.querySelectorAll('.seat-card.human')).toHaveLength(2);
-  expect(document.querySelectorAll('.seat-card')[0]).toHaveClass('human');
-  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox', { name: 'Deck' })).toHaveValue('');
+  expect(seatAt(0)).toHaveClass('human');
+  expect(deckField(seatAt(0))).toHaveValue(human.name);
+  expect(deckField(seatAt(1))).toHaveValue('');
 });
 
 test('a missing agent offers an explicit route to the workshop', () => {
@@ -108,7 +123,7 @@ test('an all-human table can start from the selector with no agent installed',as
   render(<PlayHub {...props()} agents={[]}/>); pickHumanDeck();
   const second=document.querySelectorAll('.seat-card')[1] as HTMLElement;
   fireEvent.click(within(second).getByRole('button',{name:'Player'}));
-  fireEvent.change(within(second).getByRole('combobox',{name:'Deck'}),{target:{value:mastered.id}});
+  chooseDeck(second, mastered.name);
   expect(screen.getByRole('button',{name:'Start game'})).toBeEnabled();
   fireEvent.click(screen.getByRole('button',{name:'Start game'}));
   await waitFor(()=>expect(api.startJob).toHaveBeenCalledOnce());
@@ -156,14 +171,14 @@ test('returning from a Commander batch restores the human Legacy table and its u
   fireEvent.change(screen.getByLabelText(/^Turn limit per game/), {target: {value: '100'}});
   openBatch();
   expect(document.querySelectorAll('.seat-card.human')).toHaveLength(0);
-  fireEvent.change(screen.getByLabelText('Format'), {target: {value: 'commander'}});
+  chooseAgent(seatAt(0), commanderAgent.id);
   fireEvent.change(screen.getByLabelText(/^Shuffle seed/), {target: {value: '99'}});
   fireEvent.change(screen.getByLabelText(/^Match safety limit/), {target: {value: '180'}});
   openTable();
-  expect(screen.getByLabelText('Format')).toHaveValue('legacy');
+  expect(screen.getByText('Legacy · 2 seats')).toBeInTheDocument();
   expect(document.querySelectorAll('.seat-card')).toHaveLength(2);
   expect(document.querySelectorAll('.seat-card.human')).toHaveLength(1);
-  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox', {name: 'Deck'})).toHaveValue(human.id);
+  expect(deckField(document.querySelector('.seat-card.human')!)).toHaveValue(human.name);
   expect(screen.getByLabelText(/^Shuffle seed/)).toHaveValue('42');
   expect(screen.getByLabelText(/^Human inactivity limit/)).toHaveValue('180');
   expect(screen.getByLabelText(/^Match safety limit/)).toHaveValue('');
@@ -177,23 +192,22 @@ test('returning from a Commander batch restores the human Legacy table and its u
 
 test('batch remembers its own seats, format, match count and limits through table and competition menus', async () => {
   render(<PlayHub {...props()} initialBatchSize={10} />);
-  fireEvent.change(screen.getByLabelText('Format'), {target: {value: 'commander'}});
+  chooseAgent(seatAt(0), commanderAgent.id);
   fireEvent.change(screen.getByLabelText('Matches'), {target: {value: '7'}});
   fireEvent.change(screen.getByLabelText(/^Shuffle seed/), {target: {value: '99'}});
   fireEvent.change(screen.getByLabelText(/^Match safety limit/), {target: {value: '180'}});
-  const fourth = document.querySelectorAll('.seat-card')[3] as HTMLElement;
-  fireEvent.change(within(fourth).getByRole('combobox', {name: 'Deck'}), {target: {value: commander.id}});
+  chooseDeck(seatAt(3), commander.name);
   openTable();
-  expect(screen.getByLabelText('Format')).toHaveValue('legacy');
+  expect(screen.getByText('Legacy · 2 seats')).toBeInTheDocument();
   expect(document.querySelectorAll('.seat-card.human')).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', {name: /Organize a competition/}));
   fireEvent.click(screen.getByRole('button', {name: 'Simple AI batch'}));
-  expect(screen.getByLabelText('Format')).toHaveValue('commander');
+  expect(screen.getByText('Commander · 4 seats')).toBeInTheDocument();
   expect(document.querySelectorAll('.seat-card.agent')).toHaveLength(4);
   expect(screen.getByLabelText('Matches')).toHaveValue(7);
   expect(screen.getByLabelText(/^Shuffle seed/)).toHaveValue('99');
   expect(screen.getByLabelText(/^Match safety limit/)).toHaveValue('180');
-  expect(within(document.querySelectorAll('.seat-card')[3] as HTMLElement).getByRole('combobox', {name: 'Deck'})).toHaveValue(commander.id);
+  expect(deckField(seatAt(3))).toHaveValue(commander.name);
   fireEvent.click(screen.getByRole('button', {name: 'Run batch'}));
   await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({format: 'commander', games: 7, seed: 99, match_timeout_seconds: 180,
     seats: [0,1,2,3].map(i => ({kind: 'agent', agent_id: commanderAgent.id, deck_id: i === 3 ? commander.id : 'random'})),
@@ -206,7 +220,7 @@ test('remembered seats are revalidated after their decks and agents disappear in
   openBatch();
   view.rerender(<PlayHub {...callbacks} agents={[commanderAgent]} decks={[commander]} />);
   openTable();
-  expect(within(document.querySelector('.seat-card.human') as HTMLElement).getByRole('combobox', {name: 'Deck'})).toHaveValue('');
+  expect(deckField(document.querySelector('.seat-card.human')!)).toHaveValue('');
   expect(screen.getByRole('button', {name: 'Start game'})).toBeDisabled();
   expect(api.startJob).not.toHaveBeenCalled();
 });
@@ -295,7 +309,7 @@ test('every Legacy pilot has a Playbook variant that is sent as a flag on the se
   expect(within(picker).queryByRole('option', { name: /Bench Opponent.*Playbook/ })).toBeNull();
 
   fireEvent.change(picker, { target: { value: `${agent.id}::playbook` } });
-  fireEvent.change(within(aiSeat).getByRole('combobox', { name: 'Deck' }), { target: { value: mastered.id } });
+  chooseDeck(aiSeat, mastered.name);
   expect(await within(aiSeat).findByText(/Rules changed on 2026-12-01: Bolt/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
   await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ seats: [{ kind: 'human', agent_id: '', deck_id: human.id }, { kind: 'agent', agent_id: agent.id, deck_id: mastered.id, playbook: true }] })));
