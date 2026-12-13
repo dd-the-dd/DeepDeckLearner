@@ -3,11 +3,14 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import MatchSoundControls, { matchCue } from './MatchSoundControls';
 import type { EngineView } from './LocalPixiTable';
 import SoundSettingsSection from './SoundSettingsSection';
-import { SOUND_SETTINGS_KEY } from './sound-settings';
+import { DEFAULT_SOUND_SETTINGS, loadSoundSettings, SOUND_SETTINGS_KEY } from './sound-settings';
+import { DUCK_LEVEL } from './audio-engine';
+import { startedSources, stubAudioContext, type FakeAudio, type FakeParam } from './fake-audio-context';
 
 const frame = (revision: number, extra: Partial<EngineView> = {}): EngineView => ({sessionId:'game:1', revision, state:{turnNumber:1, players:[{id:'a',life:20}]}, ...extra});
-// Earlier tests exercise turn and phase cues: they turn the chimes on.
-beforeEach(() => window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:25, chimes:true})));
+// Earlier tests exercise turn and phase cues: they turn the chimes on, and the music off so only cues sound.
+beforeEach(() => window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:25, chimes:true, music:0})));
+const stops = (audio: FakeAudio) => audio.nodes.reduce((total, node) => total + ((node.stop as {mock?: {calls: unknown[]}} | undefined)?.mock?.calls.length ?? 0), 0);
 afterEach(() => {cleanup(); vi.unstubAllGlobals(); window.localStorage.clear();});
 
 test('sound follows forward playback only, without inventing initial or repeated actions', () => {
@@ -24,23 +27,18 @@ test('sound follows forward playback only, without inventing initial or repeated
 });
 
 test('audio is enabled by default, respects mute, and releases its context', async () => {
-  const start = vi.fn(), close = vi.fn(), resume = vi.fn().mockResolvedValue(undefined);
-  const oscillator = () => ({frequency:{setValueAtTime:vi.fn()},connect:vi.fn(),disconnect:vi.fn(),start,stop:vi.fn()});
-  const createOscillator = vi.fn(oscillator);
-  const createGain = () => ({gain:{setValueAtTime:vi.fn(),linearRampToValueAtTime:vi.fn(),exponentialRampToValueAtTime:vi.fn()},connect:vi.fn(),disconnect:vi.fn()});
-  const Audio = vi.fn(function () { return {state:'running',currentTime:10,resume,close,createOscillator,createGain}; });
-  vi.stubGlobal('AudioContext', Audio);
+  const made = stubAudioContext();
   const {rerender,unmount} = render(<MatchSoundControls view={frame(1)} />);
   await waitFor(() => expect(screen.getByRole('button',{name:'Sound on'})).toHaveAttribute('aria-pressed','true'));
-  expect(Audio).toHaveBeenCalledOnce();
-  expect(start).not.toHaveBeenCalled();
+  expect(made).toHaveLength(1);
+  expect(startedSources(made[0])).toHaveLength(0);
   rerender(<MatchSoundControls view={frame(2,{state:{turnNumber:2}})} />);
-  expect(start).toHaveBeenCalledTimes(2);
+  expect(startedSources(made[0])).toHaveLength(2);
   fireEvent.click(screen.getByRole('button',{name:'Sound on'}));
   rerender(<MatchSoundControls view={frame(4,{state:{turnNumber:4}})} />);
-  expect(start).toHaveBeenCalledTimes(2);
+  expect(startedSources(made[0])).toHaveLength(2);
   unmount();
-  expect(close).toHaveBeenCalledOnce();
+  expect(made[0].close).toHaveBeenCalledOnce();
 });
 
 test('an unsupported audio device does not prevent viewing', async () => {
@@ -72,33 +70,31 @@ test('public event cues are deduplicated and important effects win simultaneous 
 });
 
 test('synchronized audio waits for visual completion and never plays stale muted cues', async () => {
-  const start = vi.fn(), stop = vi.fn();
-  const gain = () => ({gain:{setValueAtTime:vi.fn(),linearRampToValueAtTime:vi.fn(),exponentialRampToValueAtTime:vi.fn()},connect:vi.fn(),disconnect:vi.fn()});
-  const Audio = vi.fn(function () {return {state:'running',currentTime:10,resume:vi.fn().mockResolvedValue(undefined),close:vi.fn(),createGain:gain,createOscillator:()=>({frequency:{setValueAtTime:vi.fn()},connect:vi.fn(),disconnect:vi.fn(),start,stop})};});
-  vi.stubGlobal('AudioContext',Audio);
+  const made = stubAudioContext();
   const {rerender} = render(<MatchSoundControls view={frame(1)} synchronized />);
   await waitFor(() => expect(screen.getByRole('button',{name:'Sound on'})).toHaveAttribute('aria-pressed','true'));
+  const audio = made[0];
   rerender(<MatchSoundControls view={frame(2,{state:{turnNumber:2}})} synchronized />);
-  expect(start).not.toHaveBeenCalled();
+  expect(startedSources(audio)).toHaveLength(0);
   rerender(<MatchSoundControls view={frame(2)} synchronized signal={{id:1,cue:'phase'}} />);
-  expect(start).toHaveBeenCalledOnce();
+  expect(startedSources(audio)).toHaveLength(1);
   rerender(<MatchSoundControls view={frame(2)} synchronized signal={{id:1,cue:'phase'}} />);
-  expect(start).toHaveBeenCalledOnce();
-  rerender(<MatchSoundControls view={frame(3)} synchronized signal={{id:2,cue:'damage'}} />);
-  expect(start).toHaveBeenCalledTimes(3);
-  expect(stop).toHaveBeenCalledTimes(4); // Three scheduled stops, plus cancellation of the phase voice.
+  expect(startedSources(audio)).toHaveLength(1);
+  rerender(<MatchSoundControls view={frame(3)} synchronized signal={{id:2,cue:'damage',amount:3}} />);
+  expect(startedSources(audio)).toHaveLength(3); // The impact: a falling tone and a noise burst.
+  expect(stops(audio)).toBe(4); // Three scheduled stops, plus cancellation of the phase voice.
   fireEvent.change(screen.getByRole('slider',{name:'Match sound volume'}),{target:{value:0}});
-  expect(stop).toHaveBeenCalledTimes(6);
+  expect(stops(audio)).toBe(6);
   rerender(<MatchSoundControls view={frame(4)} synchronized signal={{id:3,cue:'finish'}} />);
   fireEvent.change(screen.getByRole('slider',{name:'Match sound volume'}),{target:{value:50}});
-  expect(start).toHaveBeenCalledTimes(3);
+  expect(startedSources(audio)).toHaveLength(3);
 });
 
 test('blocked autoplay is explained and a gesture resumes sound without replaying past cues', async () => {
-  const audio = {state:'suspended',currentTime:1,resume:vi.fn(async () => {}),close:vi.fn(),createGain:()=>({gain:{setValueAtTime:vi.fn()},connect:vi.fn()})};
-  vi.stubGlobal('AudioContext', vi.fn(function () {return audio;}));
+  const made = stubAudioContext({state:'suspended'});
   render(<MatchSoundControls view={frame(1)} />);
   expect(await screen.findByRole('status')).toHaveTextContent('Click the table');
+  const audio = made[0];
   audio.resume.mockImplementation(async () => {audio.state='running';});
   fireEvent.pointerDown(document.body);
   await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
@@ -107,20 +103,64 @@ test('blocked autoplay is explained and a gesture resumes sound without replayin
 
 test('phase and turn chimes are off by default, and Settings and the table share one preference', async () => {
   window.localStorage.clear();
-  const start = vi.fn();
-  const gain = () => ({gain:{setValueAtTime:vi.fn(),linearRampToValueAtTime:vi.fn(),exponentialRampToValueAtTime:vi.fn()},connect:vi.fn(),disconnect:vi.fn()});
-  let clock = 10; // Time moves on between cues, so the short anti-burst window does not apply.
-  vi.stubGlobal('AudioContext', vi.fn(function () {return {state:'running',get currentTime() {return clock += 1;},resume:vi.fn().mockResolvedValue(undefined),close:vi.fn(),createGain:gain,createOscillator:()=>({frequency:{setValueAtTime:vi.fn()},connect:vi.fn(),disconnect:vi.fn(),start,stop:vi.fn()})};}));
+  const made = stubAudioContext();
+  const started = () => startedSources(made[0]).length;
   const {rerender} = render(<><SoundSettingsSection /><MatchSoundControls view={frame(1)} synchronized /></>);
   await waitFor(() => expect(screen.getByRole('button',{name:'Sound on'})).toHaveAttribute('aria-pressed','true'));
   rerender(<><SoundSettingsSection /><MatchSoundControls view={frame(2)} synchronized signal={{id:1,cue:'phase'}} /></>);
-  expect(start).not.toHaveBeenCalled();
+  expect(started()).toBe(0);
   fireEvent.click(screen.getByRole('checkbox',{name:'Phase and turn chimes'}));
   rerender(<><SoundSettingsSection /><MatchSoundControls view={frame(3)} synchronized signal={{id:2,cue:'phase'}} /></>);
-  expect(start).toHaveBeenCalledOnce();
+  expect(started()).toBe(1);
   rerender(<><SoundSettingsSection /><MatchSoundControls view={frame(4)} synchronized signal={{id:3,cue:'damage'}} /></>);
-  expect(start).toHaveBeenCalledTimes(3);
+  expect(started()).toBe(3);
   fireEvent.click(screen.getByRole('checkbox',{name:'Play match sounds'}));
   expect(screen.getByRole('button',{name:'Sound off'})).toHaveAttribute('aria-pressed','false');
-  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:false, volume:25, chimes:true});
+  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:false, volume:25, chimes:true, music:20, effects:100});
+});
+
+const gainParams = (audio: FakeAudio) => audio.nodes.filter(node => node.kind === 'gain').map(node => node.gain as FakeParam);
+
+test('music plays the ambient layer the table shows, and stops with music or sound off', async () => {
+  window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:25, chimes:false, music:30}));
+  const made = stubAudioContext();
+  const {rerender} = render(<MatchSoundControls view={frame(1)} synchronized ambient="silent" />);
+  await waitFor(() => expect(screen.getByRole('button',{name:'Sound on'})).toHaveAttribute('aria-pressed','true'));
+  const audio = made[0];
+  expect(startedSources(audio)).toHaveLength(0);
+  rerender(<MatchSoundControls view={frame(2)} synchronized ambient="tension" />);
+  const layer = startedSources(audio);
+  expect(layer.length).toBeGreaterThan(2);
+  fireEvent.change(screen.getByRole('slider',{name:'Match music volume'}),{target:{value:0}});
+  expect(layer.every(node => node.stopped)).toBe(true);
+  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}').music).toBe(0);
+  fireEvent.change(screen.getByRole('slider',{name:'Match music volume'}),{target:{value:30}});
+  expect(startedSources(audio).length).toBeGreaterThan(layer.length);
+  fireEvent.click(screen.getByRole('button',{name:'Sound on'}));
+  expect(startedSources(audio).every(node => node.stopped)).toBe(true);
+});
+
+test('an unsynchronized table picks the layer from its own view, and stingers duck it', async () => {
+  window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:25, chimes:false, music:30}));
+  const made = stubAudioContext();
+  const {rerender} = render(<MatchSoundControls view={frame(1)} />);
+  await waitFor(() => expect(startedSources(made[0]).length).toBeGreaterThan(0));
+  const ducked = () => gainParams(made[0]).some(param => param.calls.some(([method, value]) => method === 'setTargetAtTime' && value === DUCK_LEVEL));
+  expect(ducked()).toBe(false);
+  rerender(<MatchSoundControls view={frame(2,{state:{turnNumber:1, players:[{id:'a',life:16}]}})} />);
+  expect(ducked()).toBe(true);
+});
+
+test('music and effects volumes persist, old settings migrate, and less motion means no music by default', () => {
+  window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:40, chimes:false}));
+  expect(loadSoundSettings()).toEqual({enabled:true, volume:40, chimes:false, music:DEFAULT_SOUND_SETTINGS.music, effects:100});
+  render(<SoundSettingsSection />);
+  fireEvent.change(screen.getByRole('slider',{name:'Music volume'}),{target:{value:55}});
+  fireEvent.change(screen.getByRole('slider',{name:'Effects volume'}),{target:{value:70}});
+  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:true, volume:40, chimes:false, music:55, effects:70});
+  window.localStorage.clear();
+  vi.stubGlobal('matchMedia', (query: string) => ({matches: query.includes('reduce'), media: query}));
+  expect(loadSoundSettings().music).toBe(0);
+  window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({music:35}));
+  expect(loadSoundSettings().music).toBe(35);
 });

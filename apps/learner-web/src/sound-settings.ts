@@ -1,24 +1,40 @@
 import { useEffect, useState } from 'react';
 
-/** Match sound preferences, shared by Settings and every table, kept in this browser. */
-export type SoundSettings = { enabled: boolean; volume: number; chimes: boolean };
+/**
+ * Match sound preferences, shared by Settings and every table, kept in this
+ * browser. `volume` is the master; `music` (the ambient layers) and
+ * `effects` (the cues) are mixed under it, each 0–100.
+ */
+export type SoundSettings = { enabled: boolean; volume: number; chimes: boolean; music: number; effects: number };
 
 export const SOUND_SETTINGS_KEY = 'deepdeck.matchSound.v1';
 const CHANGED = 'deepdeck-sound-settings';
-/** Phase and turn chimes are off by default: they play many times per turn. */
-export const DEFAULT_SOUND_SETTINGS: SoundSettings = { enabled: true, volume: 25, chimes: false };
+/** Phase and turn chimes are off by default: they play many times per turn. Music starts low. */
+export const DEFAULT_SOUND_SETTINGS: SoundSettings = { enabled: true, volume: 25, chimes: false, music: 20, effects: 100 };
+
+/** Visitors who ask for less motion get no music unless they turn it up. */
+function prefersQuiet(): boolean {
+  try { return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false; } catch { return false; }
+}
+
+const percent = (value: unknown, fallback: number) => {
+  const number = Number(value);
+  return value !== undefined && value !== null && Number.isFinite(number) ? Math.min(100, Math.max(0, Math.round(number))) : fallback;
+};
 
 export function loadSoundSettings(): SoundSettings {
   try {
     const raw = JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}') as Partial<SoundSettings>;
-    const volume = Number(raw.volume);
     return {
       enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SOUND_SETTINGS.enabled,
-      volume: Number.isFinite(volume) ? Math.min(100, Math.max(0, Math.round(volume))) : DEFAULT_SOUND_SETTINGS.volume,
+      volume: percent(raw.volume, DEFAULT_SOUND_SETTINGS.volume),
       chimes: typeof raw.chimes === 'boolean' ? raw.chimes : DEFAULT_SOUND_SETTINGS.chimes,
+      // Settings saved before music existed keep working, with the defaults.
+      music: percent(raw.music, prefersQuiet() ? 0 : DEFAULT_SOUND_SETTINGS.music),
+      effects: percent(raw.effects, DEFAULT_SOUND_SETTINGS.effects),
     };
   } catch {
-    return { ...DEFAULT_SOUND_SETTINGS };
+    return { ...DEFAULT_SOUND_SETTINGS, music: prefersQuiet() ? 0 : DEFAULT_SOUND_SETTINGS.music };
   }
 }
 

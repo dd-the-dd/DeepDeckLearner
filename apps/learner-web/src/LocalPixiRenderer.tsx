@@ -19,6 +19,7 @@ import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation } from "./api";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
+import { ambientLayer, lifeLoss, type AmbientLayer } from './match-audio';
 import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import { PIXI_LABELS } from './pixiLabels';
@@ -554,6 +555,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const [decisionHost, setDecisionHost] = useState<HTMLElement | null>(null);
   const decisionHostRef = useRef(setDecisionHost);
   const [soundSignal, setSoundSignal] = useState<SoundSignal | null>(null);
+  // The music follows the settled frame on screen, like the cues.
+  const [ambient, setAmbient] = useState<AmbientLayer>('silent');
   const stackSoundEpoch = useRef(soundEpoch);
   const lastAudibleView = useRef<EngineView | null>(null);
   const audioEpoch = useRef(soundEpoch);
@@ -776,7 +779,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       }
       settledStack.current = stackKey;
     }
-    if (cue) setSoundSignal({ id: ++soundSequence.current, cue });
+    setAmbient(ambientLayer(marker.view));
+    if (cue) setSoundSignal({ id: ++soundSequence.current, cue, ...(cue === 'damage' ? { amount: lifeLoss(prior, marker.view) } : {}) });
   };
   const initialScene = useRef(scene);
   const initialSelectionKey = JSON.stringify(
@@ -1202,7 +1206,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     {controlsHost && createPortal(<>
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
-      <MatchSoundControls view={view} signal={soundSignal} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} />
+      <MatchSoundControls view={view} signal={soundSignal} ambient={ambient} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} />
       {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
     </>, controlsHost)}
     <div className={`local-pixi-vue-host${isReplay ? " replay-pixi-vue-host" : ""}`} ref={host} />
