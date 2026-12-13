@@ -346,6 +346,8 @@ def test_resume_while_other_matches_finish_requeues_the_failed_match(
 ) -> None:
     monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 8)
     store, manager = service(tmp_path)
+    # Resume starts the scheduler thread; the test ticks by hand instead, or both dispatch.
+    monkeypatch.setattr(store, "_start", lambda: None)
     c = event("round_robin", 4, parallel_matches=3)
     store._save(c)
     store.tick(c)
@@ -655,3 +657,18 @@ def test_random_agent_is_accepted_but_not_with_a_chosen_deck() -> None:
                 "entrants": [{"agent_id": "random", "deck_id": "x"}, {"agent_id": "a"}],
             }
         )
+
+
+def test_the_next_parallel_match_waits_for_free_memory(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setattr(competitions, "machine_parallel_matches", lambda: 8)
+    room = [False]
+    monkeypatch.setattr(competitions, "admits_another_match", lambda: room[0])
+    store, manager = service(tmp_path)
+    c = event("round_robin", 4, parallel_matches=3)
+    store._save(c)
+
+    store.tick(c)
+    assert len(manager.requests) == 1  # One match always plays, even when memory is short.
+    room[0] = True
+    store.tick(c)
+    assert len(manager.requests) == 3

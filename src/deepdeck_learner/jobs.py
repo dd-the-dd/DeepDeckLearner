@@ -43,6 +43,7 @@ from .dependencies import (
 )
 from .league_connection import agent_url as league_agent_url
 from .league_connection import platform_url as league_platform_url
+from .memory_guard import cap_process_memory
 from .play_settings import (
     PLAYBOOK_FORMATS,
     local_play_settings,
@@ -71,6 +72,8 @@ PLAYTEST_KIND = "playtest.agent"
 BATCH_KIND = "playtest.batch"
 TABLE_KIND = "playtest.table"
 MATCHMAKING_KIND = "matchmaking.agent"
+GAME_KINDS = frozenset({BATCH_KIND, TABLE_KIND, MATCHMAKING_KIND})
+"""Game processes: each runs under the per-match memory cap (`memory_guard`)."""
 REPLAY_COLLECTION_KIND = "replays.collect"
 DEPENDENCY_KINDS = {
     "dependency.engine.start",
@@ -171,6 +174,14 @@ class JobManager:
         self._initialize_database()
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+
+    def games_running(self) -> bool:
+        """Whether a game process (competition match, playtest, matchmaking) is playing."""
+        with self._lock:
+            return any(
+                job.kind in GAME_KINDS and job.status in {"queued", "running"}
+                for job in self._jobs.values()
+            )
 
     def list_jobs(self, *, player_only: bool = False) -> list[dict[str, Any]]:
         with self._lock:
@@ -2920,6 +2931,8 @@ class JobManager:
                 **hidden_process_options(),
             )
             job.process = process
+            if job.kind in GAME_KINDS:
+                cap_process_memory(process.pid)
             if job.stop_requested and process.poll() is None:
                 # A stop that raced the launch found no process to signal.
                 process.terminate()

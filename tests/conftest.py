@@ -12,3 +12,5 @@ def _offline_card_legalities(monkeypatch):
     monkeypatch.setattr(card_models, "_request_site_characteristics", lambda ids: {})
     # No format-pilot backfill or playbook compile may run in the background and reach an Engine.
     monkeypatch.setattr(format_pilots, "BACKGROUND", False)
+    # Scheduling must not depend on the test machine's free memory.
+    monkeypatch.setenv("DEEPDECK_MEMORY_RESERVE_MB", "0")
