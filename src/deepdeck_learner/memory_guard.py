@@ -73,7 +73,12 @@ def _assign_to_capped_job(pid: int, limit: int) -> bool:
     import ctypes
     from ctypes import wintypes
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # WinDLL exists only on Windows: mypy on Linux does not know it.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+
+    def _last_error() -> OSError:
+        code = ctypes.get_last_error()  # type: ignore[attr-defined,unused-ignore]
+        return OSError(code, f"Windows error {code}")
 
     class IoCounters(ctypes.Structure):
         _fields_ = [
@@ -119,7 +124,7 @@ def _assign_to_capped_job(pid: int, limit: int) -> bool:
     kernel32.OpenProcess.restype = wintypes.HANDLE
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise _last_error()
     process = None
     try:
         info = ExtendedLimits()
@@ -131,12 +136,12 @@ def _assign_to_capped_job(pid: int, limit: int) -> bool:
             ctypes.byref(info),
             ctypes.sizeof(info),
         ):
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _last_error()
         process = kernel32.OpenProcess(process_set_quota | process_terminate, False, pid)
         if not process:
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _last_error()
         if not kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(process)):
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _last_error()
         return True
     finally:
         if process:
