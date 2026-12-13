@@ -39,7 +39,18 @@ type PixiRuntime = {
   ) => Record<string, unknown>;
   pixiCombatLinks: (combat: Record<string, unknown>) => any[];
   projectGameSessionView: (view: EngineView, options: Record<string, unknown>) => Projection;
+  // Quick-play loops shared with the site (PixiQuickPlay.mjs).
+  attackAllStep: (projection: Projection, run: QuickPlayRun | null) => QuickPlayStep;
+  canAttackAll: (projection: Projection) => boolean;
+  passTurnStep: (projection: Projection, run: QuickPlayRun | null) => QuickPlayStep;
+  rememberStack: (run: QuickPlayRun, projection: Projection) => QuickPlayRun;
+  startPassTurn: (projection: Projection) => QuickPlayRun | null;
 };
+type QuickPlayRun = Record<string, any>;
+type QuickPlayStep =
+  | { kind: "submit"; actionId: string }
+  | { kind: "wait" }
+  | { kind: "stop"; reason: string };
 
 type Interaction = {
   orderedIds?: string[];
@@ -260,6 +271,8 @@ type PixiEventRefs = {
   hover: RefObject<(payload: any) => void>;
   leave: RefObject<() => void>;
   pass: RefObject<() => void>;
+  passTurn: RefObject<() => void>;
+  attackAll: RefObject<() => void>;
   player: RefObject<(player: any) => void>;
   stack: RefObject<(item: any) => void>;
 };
@@ -284,6 +297,8 @@ function mountPixi(
       onCardLeave: () => events.leave.current(),
       onExit: () => events.exit.current(),
       onPassPriority: () => events.pass.current(),
+      onTogglePassTurn: () => events.passTurn.current(),
+      onAttackAll: () => events.attackAll.current(),
       onPlayerClick: (player: any) => events.player.current(player),
       onStackClick: (item: any) => events.stack.current(item),
     }),
@@ -564,13 +579,33 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const activeStackPlayback = stackPlaybackQueue[0];
   const [settledStackId, setSettledStackId] = useState('');
   const visualMarker = useMemo(() => ({ view, epoch: soundEpoch, stack: activeStackPlayback }), [view, soundEpoch, activeStackPlayback]);
-  const scene = useMemo(
-    () => sceneWithStackPlayback(
-      { ...pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined), replay: isReplay, visualMarker },
-      projection,
-      activeStackPlayback,
+  // "Pass turn" and "Attack all" (PixiQuickPlay.mjs): runs live in refs so a
+  // step never re-sends; `quickPlay` only mirrors them for the buttons.
+  const passTurnRun = useRef<QuickPlayRun | null>(null);
+  const attackAllRun = useRef<QuickPlayRun | null>(null);
+  const [quickPlay, setQuickPlay] = useState({ attackAll: false, passTurn: false, tick: 0 });
+  const localDecision = !isReplay && (projection.players ?? []).some(
+    (player: any) => player.key === projection.decision?.playerId && player.role === "human",
+  );
+  const quickPlayControls = useMemo(() => isReplay ? {} : {
+    canAttackAll: !quickPlay.attackAll && localDecision && pixi.canAttackAll(projection),
+    canPassTurn: quickPlay.passTurn || Boolean(
+      localDecision && !interaction.targeting && pixi.startPassTurn(projection),
     ),
-    [activeStackPlayback, interaction, isReplay, projection, spectatorPerspective, visualMarker],
+    passTurnActive: quickPlay.passTurn,
+    showAttackAll: localDecision && projection.decision?.kind === "attackers",
+    showPassTurn: !projection.state?.outcome,
+  }, [interaction.targeting, isReplay, localDecision, projection, quickPlay.attackAll, quickPlay.passTurn]);
+  const scene = useMemo(
+    () => {
+      const base = pixiScene(projection, interaction, isReplay ? spectatorPerspective : undefined);
+      return sceneWithStackPlayback(
+        { ...base, controls: { ...base.controls, ...quickPlayControls }, replay: isReplay, visualMarker },
+        projection,
+        activeStackPlayback,
+      );
+    },
+    [activeStackPlayback, interaction, isReplay, projection, quickPlayControls, spectatorPerspective, visualMarker],
   );
   const missingArtKey = JSON.stringify(missingArtworkRequests(scene));
   useEffect(() => {
@@ -693,6 +728,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const playerRef = useRef<(player: any) => void>(() => undefined);
   const stackRef = useRef<(item: any) => void>(() => undefined);
   const passRef = useRef<() => void>(() => undefined);
+  const passTurnRef = useRef<() => void>(() => undefined);
+  const attackAllRef = useRef<() => void>(() => undefined);
   const exitRef = useRef(onExit);
   useEffect(() => { cardRef.current = handleCard; }, [handleCard]);
   useEffect(() => {
@@ -722,7 +759,46 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     passRef.current = () => {
       if (projection.passAction?.id) submit(projection.passAction.id);
     };
-  }, [cardChoice, chooseCard, chooseEntity, projection.passAction, submit, tableChoiceIds]);
+    passTurnRef.current = () => {
+      passTurnRun.current = passTurnRun.current || !localDecision
+        ? null
+        : pixi.startPassTurn(projection);
+      setQuickPlay((current) => ({ ...current, passTurn: Boolean(passTurnRun.current), tick: current.tick + 1 }));
+    };
+    attackAllRef.current = () => {
+      if (attackAllRun.current || !localDecision) return;
+      attackAllRun.current = { skipped: [] };
+      setQuickPlay((current) => ({ ...current, attackAll: true, tick: current.tick + 1 }));
+    };
+  }, [cardChoice, chooseCard, chooseEntity, localDecision, projection, submit, tableChoiceIds]);
+  // One quick-play step per engine view: at most one action, sent once the
+  // table had a moment to show the previous one.
+  useEffect(() => {
+    let actionId: string | null = null;
+    if (attackAllRun.current) {
+      const step = pixi.attackAllStep(projection, attackAllRun.current);
+      if (step.kind === "submit") actionId = step.actionId;
+      else attackAllRun.current = null;
+    }
+    if (!actionId && passTurnRun.current) {
+      const step = pixi.passTurnStep(projection, passTurnRun.current);
+      if (step.kind === "stop") passTurnRun.current = null;
+      else if (step.kind === "submit") {
+        passTurnRun.current = pixi.rememberStack(passTurnRun.current, projection);
+        actionId = step.actionId;
+      }
+    }
+    setQuickPlay((current) => (
+      current.attackAll === Boolean(attackAllRun.current) &&
+      current.passTurn === Boolean(passTurnRun.current)
+        ? current
+        : { ...current, attackAll: Boolean(attackAllRun.current), passTurn: Boolean(passTurnRun.current) }
+    ));
+    if (!actionId) return;
+    const sending = actionId;
+    const timer = window.setTimeout(() => submit(sending), 300);
+    return () => window.clearTimeout(timer);
+  }, [projection, quickPlay.tick, submit]);
   useEffect(() => { exitRef.current = onExit; }, [onExit]);
   useEffect(() => {
     setTargetPlan(null);
@@ -806,6 +882,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         hover: hoverRef,
         leave: leaveRef,
         pass: passRef,
+        passTurn: passTurnRef,
+        attackAll: attackAllRef,
         player: playerRef,
         stack: stackRef,
       }, mode);
