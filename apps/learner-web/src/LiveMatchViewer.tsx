@@ -1,10 +1,11 @@
-import { Component, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, Suspense, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { lazyWithReload } from './stale-build';
 import { loadJob, loadSavedReplay, type DeckPresentation, type Job } from './api';
 import { latestEngineView, type EngineView } from './LocalPixiTable';
 import { replayFrameView } from './LocalPixiReplay';
 
 const LocalPixiRenderer = lazyWithReload(() => import('./LocalPixiRenderer'));
+const LIVE_SPEEDS = [.5, 1, 2, 4];
 const terminal = (job: Job) => ['completed', 'failed', 'stopped'].includes(job.status);
 
 class LiveTableBoundary extends Component<{children: ReactNode}, {failed: boolean}> {
@@ -163,12 +164,27 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
   }, [initialJob.id]);
   const matchup = job.details?.matchup || job.details?.deckNames?.join(' vs ') || job.label;
   const currentView = view;
-  const playbackControls = <div className="pixi-playback-controls" role="group" aria-label="Live playback">
-    <button type="button" onClick={() => setPaused(value => !value)}>{paused ? 'Resume viewing' : 'Pause viewing'}</button>
-    <label>Speed<select aria-label="Live playback speed" value={speed} onChange={e => setSpeed(Number(e.target.value))}><option value={.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option><option value={4}>4×</option></select></label>
-    <span>{buffered} actions buffered</span>
-    <button type="button" disabled={!buffered} onClick={() => {queue.current = []; setBuffered(0); setSoundEpoch(value => value + 1); setView(newest.current);}}>Jump to live</button>
-  </div>;
+  const jumpToLive = () => {queue.current = []; setBuffered(0); setSoundEpoch(value => value + 1); setView(newest.current);};
+  const speedKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowDown' ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const index = Math.min(LIVE_SPEEDS.length - 1, Math.max(0, LIVE_SPEEDS.indexOf(speed) + step));
+    setSpeed(LIVE_SPEEDS[index]);
+    (event.currentTarget.children[index] as HTMLElement | undefined)?.focus();
+  };
+  const playbackControls = <>
+    {/* Shown by the table while its watch dock is folded. */}
+    <span className="pixi-dock-summary"><i className={`watch-live-dot${paused ? ' paused' : ''}`} aria-hidden="true" />{paused ? 'Paused' : 'Live'} · {speed}× · {buffered} buffered</span>
+    <div className="pixi-playback-controls watch-playback" role="group" aria-label="Live playback">
+      <button type="button" className="watch-icon-button" aria-label={paused ? 'Resume viewing' : 'Pause viewing'} title={paused ? 'Resume viewing' : 'Pause viewing'} onClick={() => setPaused(value => !value)}><span aria-hidden="true">{paused ? '▶' : '❚❚'}</span></button>
+      <div className="watch-segmented" role="radiogroup" aria-label="Live playback speed" onKeyDown={speedKeys}>
+        {LIVE_SPEEDS.map(value => <button key={value} type="button" role="radio" aria-checked={speed === value} tabIndex={speed === value ? 0 : -1} title={`Play at ${value}× speed`} onClick={() => setSpeed(value)}>{value}×</button>)}
+      </div>
+      <span className="watch-badge" title="Actions received from the match and not shown yet">{buffered} actions buffered</span>
+      <button type="button" className="watch-live-button" disabled={!buffered} title="Skip the buffered actions and show the latest one" onClick={jumpToLive}>Jump to live</button>
+    </div>
+  </>;
   return <dialog className="replay-theater live-match-theater" ref={dialog} aria-labelledby="live-match-title" onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <header className="replay-theater-header"><button type="button" className="secondary-action" onClick={onClose}>← Back to app</button><div><small>{terminal(job) ? 'Finished' : 'Live on this computer'} · {job.details?.currentMatchIndex ? `Match ${job.details.currentMatchIndex} / ${job.details.total ?? '?'}` : 'Preparing match'}</small><h2 id="live-match-title">{matchup}</h2></div><span className="live-view-progress">{job.details?.completed ?? 0}/{job.details?.total ?? 1} completed</span></header>
     <div className="live-view-status"><span role="status">{notice}</span><small>Leaving this viewer does not stop the batch. New matches appear automatically.</small></div>
