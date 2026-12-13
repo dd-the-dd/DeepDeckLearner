@@ -1,0 +1,41 @@
+import type { DeckPlaybookStatus, Job, ProgrammaticAgent } from './api';
+
+/** The Play tab offers "<pilot> · Playbook" next to every Legacy pilot: the same agent steered by
+ * its deck's shared generic playbook. Benchmark opponents stay frozen, and a pilot that already
+ * plays with its own playbook needs no variant. */
+export function supportsPlaybookVariant(agent: ProgrammaticAgent): boolean {
+  return agent.format === 'legacy' && !(agent.tags ?? []).includes('benchmark-opponent') && !agent.strategyGraph?.playbook?.enabled;
+}
+
+const SUFFIX = '::playbook';
+
+export function agentOptionValue(agentId: string, playbook?: boolean): string {
+  return playbook && agentId && agentId !== 'random' ? `${agentId}${SUFFIX}` : agentId;
+}
+
+export function parseAgentOption(value: string): { agentId: string; playbook: boolean } {
+  return value.endsWith(SUFFIX) ? { agentId: value.slice(0, -SUFFIX.length), playbook: true } : { agentId: value, playbook: false };
+}
+
+function day(iso: string | null | undefined): string {
+  return iso ? iso.slice(0, 10) : 'an unknown date';
+}
+
+export function playbookStatusLabel(status: DeckPlaybookStatus): string {
+  const cards = status.rulesChange?.cards ?? [];
+  const changed = cards.length ? `: ${cards.slice(0, 6).join(', ')}${cards.length > 6 ? ` and ${cards.length - 6} more` : ''}` : '';
+  switch (status.state) {
+    case 'missing': return 'No playbook yet. It is compiled at the first Playbook match (about a minute).';
+    case 'code': return 'Compiled by an older analysis. It is recompiled at the next Playbook match.';
+    case 'rules': return `Rules changed on ${day(status.rulesChange?.at)}${changed}. It is recompiled at the next Playbook match.`;
+    default: return `Up to date${status.checkedAt ? ` (rules checked ${day(status.checkedAt)})` : ''}.${status.rulesChange ? ` Last rules change on ${day(status.rulesChange.at)}${changed}.` : ''}`;
+  }
+}
+
+/** What a running Playbook table or batch is doing before its first game. */
+export function playbookProgressLabel(job: Job): string {
+  const progress = job.details?.playbook;
+  if (!progress) return '';
+  if (progress.state === 'preparing') return `Preparing the playbook…${progress.deck ? ` ${progress.deck}` : ''}${progress.total && progress.total > 1 ? ` (${progress.index}/${progress.total})` : ''}`;
+  return progress.note ?? '';
+}

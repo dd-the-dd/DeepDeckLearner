@@ -27,6 +27,7 @@ from deepdeck_examples.playbook.runtime import (
 from deepdeck_examples.playbook.sources import PlaybookCompiler, playbook_path
 
 from .agent_studio import find_agent
+from .deck_playbooks import check_deck_playbook, deck_playbook_directory
 from .jobs import JobManager, JobValidationError, is_loopback_url
 from .matchup_analysis import _compiled_deck
 
@@ -131,3 +132,17 @@ def save_playbook_overlay(root: Path, agent_id: str, payload: dict[str, Any]) ->
     temporary.write_text(json.dumps({"schema": OVERLAY_SCHEMA, "entries": entries}, indent=1), "utf-8")
     os.replace(temporary, folder / OVERLAY_FILE)
     return agent_playbooks(root, agent_id)
+
+
+def check_shared_playbook(manager: JobManager, deck_id: str, payload: dict[str, Any],
+                          default_engine_url: str) -> dict[str, Any]:
+    """Compile the deck through the Engine (a few seconds) and compare its rules with its shared
+    generic playbook (`deck_playbooks`), recording the cards whose rules changed. `payload`:
+    optional `format` and `engineUrl`."""
+    deck_playbook_directory(manager.root, deck_id)  # Rejects an invalid id before any Engine call.
+    engine_url = str(payload.get("engineUrl") or default_engine_url)
+    if not is_loopback_url(engine_url):
+        raise JobValidationError("Checking a playbook requires a loopback Engine URL.")
+    game_format = str(payload.get("format") or "legacy").casefold()
+    _, cards = _compiled_deck(manager, deck_id, game_format, engine_url)
+    return check_deck_playbook(manager.root, deck_id, cards)

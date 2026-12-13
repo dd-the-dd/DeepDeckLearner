@@ -56,6 +56,7 @@ from .catalogs import (
     scryfall_image,
 )
 from .deck_edits import DeckRevisionConflict
+from .deck_playbooks import deck_playbook_status
 from .deck_sync import (
     DeckSyncConflict,
     import_server_workspace,
@@ -103,7 +104,12 @@ from .local_diagnostics import DiagnosticStore, LocalDiagnosticsMiddleware
 from .local_statistics import local_statistics
 from .matchup_analysis import deck_lines, hand_analysis, matchup_effect_graph, matchup_lines_report
 from .models import deck_statistics, local_models, training_statistics
-from .playbooks import agent_playbooks, compile_agent_playbooks, save_playbook_overlay
+from .playbooks import (
+    agent_playbooks,
+    check_shared_playbook,
+    compile_agent_playbooks,
+    save_playbook_overlay,
+)
 from .replay_lock import ReplayStorageBusyError
 from .research import search_cards as research_cards
 from .research import search_decks as research_decks
@@ -639,6 +645,28 @@ def create_app(root: Path | None = None) -> FastAPI:
         authorize(x_deepdeck_token)
         try:
             return compile_agent_playbooks(manager, agent_id, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.get("/api/v1/decks/{deck_id}/playbook")
+    def shared_deck_playbook(deck_id: str) -> dict[str, Any]:
+        try:
+            return deck_playbook_status(resolved_root, deck_id)
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/api/v1/decks/{deck_id}/playbook/check")
+    def check_shared_deck_playbook(
+        deck_id: str,
+        payload: dict[str, Any] | None = None,
+        x_deepdeck_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Compile the deck through the Engine and compare its rules with the playbook's."""
+        authorize(x_deepdeck_token)
+        try:
+            return check_shared_playbook(manager, deck_id, payload or {}, local_engine_url())
         except JobValidationError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         except ValueError as error:

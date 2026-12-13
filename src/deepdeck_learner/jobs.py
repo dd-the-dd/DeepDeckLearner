@@ -1957,6 +1957,11 @@ class JobManager:
             )
             if not selected_ids:
                 raise JobValidationError(f"The agent in seat {index} has no eligible deck.")
+            # The Play tab's "<pilot> · Playbook" variant: the same agent steered by the shared
+            # generic playbook of its deck (compiled by the worker before the first game).
+            playbook = seat.get("playbook") is True
+            if playbook and game_format != "legacy":
+                raise JobValidationError("The Playbook variant is only available in Legacy.")
             prepared_decks: list[dict[str, Any]] = []
             for deck_id in selected_ids:
                 cached = deck_cache.get(deck_id)
@@ -1969,9 +1974,11 @@ class JobManager:
                 prepared_decks.append(
                     {"id": deck_id, "name": name.rsplit(" · ", 2)[0], "cards": cards}
                 )
+            name = str(policy.get("name", f"Agent seat {index}"))
             return {
                 "agentId": agent_id,
-                "name": str(policy.get("name", f"Agent seat {index}")),
+                "name": f"{name} · Playbook" if playbook else name,
+                **({"playbook": True} if playbook else {}),
                 "policyPath": str(policy_path),
                 "policyRevision": int(policy.get("revision", 1)),
                 "kind": "agent",
@@ -2088,6 +2095,7 @@ class JobManager:
                 {
                     "agentId": seat["agentId"],
                     "name": seat["name"],
+                    **({"playbook": True} if seat.get("playbook") else {}),
                     "deckIds": [deck["id"] for deck in seat["decks"]],
                     "agentCandidates": [option["agentId"] for option in seat.get("agentPool", [])],
                 }
@@ -2828,6 +2836,17 @@ class JobManager:
                 session = None
             if isinstance(session, dict):
                 job.details = {**(job.details or {}), **session}
+                self._persist(job)
+            return
+
+        playbook_marker = "DEEPDECK_PLAYBOOK_PROGRESS "
+        if clean.startswith(playbook_marker):
+            try:
+                playbook = json.loads(clean[len(playbook_marker) :])
+            except ValueError:
+                playbook = None
+            if isinstance(playbook, dict):
+                job.details = {**(job.details or {}), "playbook": playbook}
                 self._persist(job)
             return
 

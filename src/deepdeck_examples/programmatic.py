@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -30,23 +31,35 @@ def build_agent(policy):
 '''
 
 
-def attach_playbook(agent: Agent, policy: dict[str, Any], directory: Path) -> Agent:
+def attach_playbook(agent: Agent, policy: dict[str, Any], directory: Path,
+                    shared: Sequence[Path] | None = None) -> Agent:
     """Steer a strategy-graph agent with the playbooks compiled into `<agent>/playbook/` when
-    `strategyGraph.playbook.enabled`; any other agent, or a missing folder, is left as it is."""
+    `strategyGraph.playbook.enabled`; any other agent, or a missing folder, is left as it is.
+
+    `shared` (the Play tab's "Playbook" variant of a pilot): the per-deck playbook folders to
+    use, with every lever, whatever the policy says; the agent's own overlays still apply."""
     graph = policy.get("strategyGraph")
     config = graph.get("playbook") if isinstance(graph, dict) else None
     attach = getattr(agent, "attach_playbook", None)
-    if not isinstance(config, dict) or not config.get("enabled") or not callable(attach):
+    if not callable(attach):
         return agent
     from .playbook.runtime import LEVERS, PlaybookLibrary
 
+    if shared is not None:
+        attach(PlaybookLibrary.load(directory / "playbook", levers=sorted(LEVERS), shared=shared))
+        return agent
+    if not isinstance(config, dict) or not config.get("enabled"):
+        return agent
     chosen = config.get("levers")
     levers = [str(item) for item in chosen] if isinstance(chosen, list) else sorted(LEVERS)
     attach(PlaybookLibrary.load(directory / "playbook", levers=levers))
     return agent
 
 
-def load_programmatic_agent(policy_path: Path) -> tuple[Agent, dict[str, Any]]:
+def load_programmatic_agent(
+    policy_path: Path, *, shared_playbooks: Sequence[Path] | None = None
+) -> tuple[Agent, dict[str, Any]]:
+    """`shared_playbooks`: see `attach_playbook` (None: the policy decides)."""
     if policy_path.is_dir():
         policy_path = policy_path / "agent.json"
     policy = json.loads(policy_path.read_text(encoding="utf-8"))
@@ -70,7 +83,7 @@ def load_programmatic_agent(policy_path: Path) -> tuple[Agent, dict[str, Any]]:
         agent = factory(policy)
         if not callable(getattr(agent, "make_decision", None)):
             raise ValueError("The Python factory must return a DeepDeck Agent SDK agent.")
-        return attach_playbook(cast(Agent, agent), policy, policy_path.parent), policy
+        return attach_playbook(cast(Agent, agent), policy, policy_path.parent, shared_playbooks), policy
     # Policies created before editable Python agents keep their original behavior.
     cards = policy.get("cardPreferences", {})
     agent = build_forge_reference_agent(
@@ -81,4 +94,4 @@ def load_programmatic_agent(policy_path: Path) -> tuple[Agent, dict[str, Any]]:
         hold_for_interaction=cards.get("holdForInteraction", []),
         strategy_graph=policy.get("strategyGraph", {}),
     )
-    return attach_playbook(agent, policy, policy_path.parent), policy
+    return attach_playbook(agent, policy, policy_path.parent, shared_playbooks), policy

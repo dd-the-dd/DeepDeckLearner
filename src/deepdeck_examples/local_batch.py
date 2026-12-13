@@ -6,7 +6,7 @@ import contextlib
 import json
 import random
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -211,8 +211,9 @@ def _runner(
     namespace: str = "",
     speed: PlaySpeed = PlaySpeed.SECOND_1,
     decision_interval_ms: int = 0,
+    shared_playbooks: Sequence[Path] | None = None,
 ) -> AgentRunner:
-    agent, policy = load_programmatic_agent(policy_path)
+    agent, policy = load_programmatic_agent(policy_path, shared_playbooks=shared_playbooks)
     if recorder is not None:
         agent = RecordingAgent(agent, recorder, decision_interval_ms=decision_interval_ms)
     config = programmatic_config(policy)
@@ -224,6 +225,72 @@ def _runner(
         target=ServerTarget.local(engine_url),
         speed=speed,
     )
+
+
+def runner_key(seat: dict[str, Any]) -> str:
+    """One runner per agent, and another for its Playbook variant (a mirror can seat both)."""
+    return f"{seat['agentId']}#playbook" if seat.get("playbook") else str(seat["agentId"])
+
+
+def _playbook_seats(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    seats: list[dict[str, Any]] = []
+    for seat in spec["seats"]:
+        if seat.get("kind") == "human":
+            continue
+        seats.extend(option for option in [seat, *(seat.get("agentPool") or [])]
+                     if isinstance(option, dict) and option.get("playbook"))
+    return seats
+
+
+def prepare_playbooks(
+    root: Path, spec: dict[str, Any], ensure: Callable[..., dict[str, Any]] | None = None
+) -> None:
+    """Compile (or reuse) the shared generic playbook of every deck a Playbook seat may play,
+    before the first game. A deck whose playbook fails is played by the plain pilot, noted in
+    the seat's `playbookVariant` (and so in replays)."""
+    seats = _playbook_seats(spec)
+    if not seats:
+        return
+    if ensure is None:
+        from deepdeck_learner.deck_playbooks import ensure_deck_playbook
+
+        ensure = ensure_deck_playbook
+    decks = {str(deck["id"]): deck for seat in seats for deck in seat.get("decks") or []}
+    results: dict[str, dict[str, Any]] = {}
+    for index, (deck_id, deck) in enumerate(decks.items(), start=1):
+        name = str(deck.get("name") or deck_id)
+        _playbook_progress(state="preparing", deck=name, index=index, total=len(decks))
+        started = time.perf_counter()
+        try:
+            status = ensure(root, deck_id, name, deck["cards"],
+                            log=lambda line: print(line, flush=True))
+            results[deck_id] = {"ok": True, "folder": status["folder"], "compiled": status["compiled"],
+                                "seconds": round(time.perf_counter() - started, 1)}
+        except Exception as error:  # A playbook never stops the match: play the plain pilot.
+            print(f"The playbook of {name} could not be prepared: {error}", flush=True)
+            results[deck_id] = {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
+    failed = [str(decks[d].get("name") or d) for d, r in results.items() if not r["ok"]]
+    note = f"Playing without a playbook for {', '.join(failed)}: it could not be prepared." if failed else None
+    for seat in seats:
+        mine = {str(deck["id"]): results[str(deck["id"])] for deck in seat.get("decks") or []}
+        seat["playbookFolders"] = [r["folder"] for r in mine.values() if r["ok"]]
+        seat["playbookVariant"] = {"decks": {d: {k: v for k, v in r.items() if k != "folder"}
+                                             for d, r in mine.items()}, "note": note}
+    _playbook_progress(state="fallback" if failed else "ready", total=len(decks), note=note,
+                       compiled=sum(bool(r.get("compiled")) for r in results.values()))
+
+
+def _playbook_progress(**fields: Any) -> None:
+    print("DEEPDECK_PLAYBOOK_PROGRESS " + json.dumps(fields), flush=True)
+
+
+def playbook_selection(seat: dict[str, Any], deck_id: str) -> dict[str, Any] | None:
+    """What a replay records of a seat's Playbook variant for the deck it played."""
+    if not seat.get("playbook"):
+        return None
+    deck = ((seat.get("playbookVariant") or {}).get("decks") or {}).get(deck_id) or {}
+    return {"requested": True, "used": bool(deck.get("ok")),
+            **({"note": deck["error"]} if deck.get("error") else {})}
 
 
 def _compact_card(card: Any) -> dict[str, Any] | None:
@@ -497,7 +564,7 @@ def _legal_decks(
 
 def _selected_match_spec(spec: dict[str, Any], randomizer: random.Random) -> dict[str, Any]:
     """Draw each random seat again, from its frozen eligible agent/deck pool."""
-    seats = []
+    seats: list[dict[str, Any]] = []
     for seat in spec["seats"]:
         pool = seat.get("agentPool")
         if pool is not None:
@@ -584,6 +651,11 @@ def _save_replay(
                     "kind": seat.get("kind", "agent"),
                     "agentId": seat.get("agentId"),
                     "deckId": deck["id"],
+                    **(
+                        {"playbook": selection}
+                        if (selection := playbook_selection(seat, str(deck["id"])))
+                        else {}
+                    ),
                     "playerId": local_player_ids(
                         item.get("kind", "agent") for item in spec["seats"]
                     )[index],
@@ -600,6 +672,7 @@ def _save_replay(
                     **(seat.get("selection") or {}),
                     "selectedAgent": seat["agentId"],
                     "selectedDeck": deck["id"],
+                    **({"variant": "playbook"} if seat.get("playbook") else {}),
                 }
                 for seat, deck in zip(spec["seats"], decks, strict=True)
             ],
@@ -616,10 +689,11 @@ def _save_replay(
             ],
             "agentVersions": list(
                 {
-                    str(seat["agentId"]): {
+                    runner_key(seat): {
                         "agentId": seat["agentId"],
                         "name": seat["name"],
                         "revision": seat.get("policyRevision"),
+                        **({"variant": "playbook"} if seat.get("playbook") else {}),
                     }
                     for seat in spec["seats"]
                     if seat.get("kind") != "human"
@@ -711,7 +785,7 @@ async def _one_game(
         if seat.get("kind") == "human":
             human_ids.append(player_id)
         else:
-            controllers[player_id] = runners[str(seat["agentId"])].controller_id
+            controllers[player_id] = runners[runner_key(seat)].controller_id
         analytics_decks[player_id] = str(deck["id"])
         analytics_pilots[player_id] = str(seat["agentId"])
     payload = {
@@ -932,6 +1006,7 @@ async def _one_game(
                         "gameIndex": game_index,
                         "format": spec["format"],
                         "agentId": seat["agentId"],
+                        **({"variant": "playbook"} if seat.get("playbook") else {}),
                         "playerId": player_id,
                         "advancedProfile": profiles.get(player_id),
                         "agentRevision": seat.get("policyRevision"),
@@ -1008,17 +1083,20 @@ async def run(arguments: argparse.Namespace) -> None:
     async def connect_selected(match_spec: dict[str, Any]) -> None:
         missing = []
         for seat in match_spec["seats"]:
-            if seat.get("kind") == "human" or str(seat["agentId"]) in runners:
+            if seat.get("kind") == "human" or runner_key(seat) in runners:
                 continue
+            folders = seat.get("playbookFolders") if seat.get("playbook") else None
             runner = _runner(
                 Path(str(seat["policyPath"])),
                 arguments.engine_url,
                 recorder,
-                namespace=batch_id,
+                namespace=f"{batch_id}.playbook" if seat.get("playbook") else batch_id,
                 speed=transport_speed,
                 decision_interval_ms=local_interval_ms,
+                # No folder ready: the variant falls back to the plain pilot.
+                shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
             )
-            runners[str(seat["agentId"])] = runner
+            runners[runner_key(seat)] = runner
             serve_tasks.append(asyncio.create_task(runner.serve()))
             missing.append(runner.wait_until_connected(timeout=30))
         await asyncio.gather(*missing)
@@ -1033,7 +1111,7 @@ async def run(arguments: argparse.Namespace) -> None:
                 "startingAnalysisTimeoutMs": registration.starting_analysis_timeout_ms,
             }
             for agent_id in dict.fromkeys(
-                str(seat["agentId"]) for seat in match_spec["seats"] if seat.get("kind") != "human"
+                runner_key(seat) for seat in match_spec["seats"] if seat.get("kind") != "human"
             )
             if (runner := runners[agent_id]) is not None
             and (registration := getattr(getattr(runner, "client", None), "registration", None))
@@ -1041,6 +1119,7 @@ async def run(arguments: argparse.Namespace) -> None:
         ]
 
     try:
+        await asyncio.to_thread(prepare_playbooks, root, spec)
         randomizer = random.Random(int(spec["seed"]))
         completed: list[dict[str, Any]] = []
         interrupted_game: dict[str, Any] | None = None

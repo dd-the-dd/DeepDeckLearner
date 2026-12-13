@@ -83,7 +83,9 @@ export type Job = {
     replayId?: string | null;
     recordingStatus?: 'complete' | 'completed' | 'gameOver' | 'error' | 'timeout' | 'interrupted';
     agents?: string[];
-    seats?: Array<{agentId: string}>;
+    seats?: Array<{agentId: string; playbook?: boolean}>;
+    /** Playbook seats: the worker prepares each deck's shared playbook before the first game. */
+    playbook?: { state: 'preparing' | 'ready' | 'fallback'; deck?: string; index?: number; total?: number; compiled?: number; note?: string | null };
     selectionOrder?: string;
     playerDeck?: { id: string; name: string };
     opponentDeck?: { id: string; name: string };
@@ -324,6 +326,7 @@ export type ProgrammaticAgent = {
     temperature: number;
     seed: number;
     customNodes?: AgentDecisionNode[];
+    playbook?: { enabled: boolean; levers?: string[] };
     patterns: Array<{
       id: string;
       cardNames: string[];
@@ -1023,6 +1026,28 @@ export interface AgentPlaybooks {
   config: { enabled: boolean; levers?: string[] };
   items: PlaybookSummary[];
   overlays: Record<string, unknown>;
+}
+
+/** The shared generic playbook of a deck version (`.deepdeck/playbooks/<deck>/`). */
+export interface DeckPlaybookStatus {
+  deckId: string;
+  state: 'current' | 'missing' | 'rules' | 'code';
+  compiledAt: string | null;
+  compileSeconds?: number | null;
+  checkedAt: string | null;
+  rulesChange: { at: string; cards: string[] } | null;
+  error?: string | null;
+}
+
+export async function loadDeckPlaybookStatus(deckId: string): Promise<DeckPlaybookStatus> {
+  return json<DeckPlaybookStatus>(await fetch(`/api/v1/decks/${encodeURIComponent(deckId)}/playbook`));
+}
+
+/** Compiles the deck through the Engine (a few seconds) and compares its rules with the playbook's. */
+export async function checkDeckPlaybook(deckId: string, format: string): Promise<DeckPlaybookStatus> {
+  return json<DeckPlaybookStatus>(await authorizedFetch(`/api/v1/decks/${encodeURIComponent(deckId)}/playbook/check`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format }),
+  }));
 }
 
 export async function loadAgentPlaybooks(agentId: string): Promise<AgentPlaybooks> {

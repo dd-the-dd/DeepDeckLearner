@@ -40,6 +40,8 @@ import { ParticipantKindPicker } from './ParticipantPicker';
 import type { LocalCompetition } from './api';
 import { loadProviderModels, type LlmProvider } from './api';
 import TableLaunch, { mergeObservedJob } from './TableLaunch';
+import DeckPlaybookStatus from './DeckPlaybookStatus';
+import { agentOptionValue, parseAgentOption, playbookProgressLabel, supportsPlaybookVariant } from './playbook-variant';
 import { agentPlayDraft, initialPreparations, type PlaySeat as Seat, type PlayPreparation, type PlayPreparations, type PlayHubDraft } from './play-preparation';
 import {playPool} from './play-pool';
 import PlayPoolPreview from './PlayPoolPreview';
@@ -225,7 +227,7 @@ export function PlayHub({
       const seat = (current[index]?.kind !== 'human' && displacedHumans.length ? displacedHumans.shift() : current[index]) ?? { kind: index === 0 && mode === "table" ? "human" : "agent", agentId: "", deckId: "" };
       const kind = mode === "batch" ? "agent" : seat.kind;
       const agent = agents.find((candidate) => candidate.id === seat.agentId && candidate.format === format) ?? agents.find((candidate) => candidate.format === format);
-      return { ...seat, kind, agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
+      return { ...seat, kind, playbook: Boolean(kind === 'agent' && seat.playbook && seat.agentId !== 'random' && agent?.id === seat.agentId && supportsPlaybookVariant(agent)), agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
     });});
   }, [agents, decks, format, mode]);
 
@@ -276,7 +278,7 @@ export function PlayHub({
           ...(agentSeats[0] ? {model_id: agentSeats[0].agentId} : {}),
           format,
           games: mode === "batch" ? games : 1,
-          seats: seats.map((seat) => ({ kind: seat.kind, agent_id: seat.agentId, deck_id: seat.deckId || "random", ...(seat.agentTag ? {agent_tags: [seat.agentTag]} : {}), ...(seat.agentCollection ? {agent_collections: [seat.agentCollection]} : {}), ...(seat.deckTag ? {deck_tags: [seat.deckTag]} : {}), ...(seat.deckCollection ? {deck_collections: [seat.deckCollection]} : {}) })),
+          seats: seats.map((seat) => ({ kind: seat.kind, agent_id: seat.agentId, deck_id: seat.deckId || "random", ...(seat.kind === 'agent' && seat.playbook ? {playbook: true} : {}), ...(seat.agentTag ? {agent_tags: [seat.agentTag]} : {}), ...(seat.agentCollection ? {agent_collections: [seat.agentCollection]} : {}), ...(seat.deckTag ? {deck_tags: [seat.deckTag]} : {}), ...(seat.deckCollection ? {deck_collections: [seat.deckCollection]} : {}) })),
           engine_url: status?.engine.url ?? "http://127.0.0.1:8787",
           ...settings,
       });
@@ -319,14 +321,15 @@ export function PlayHub({
         const deckPool = seat.kind === "agent" ? seat.agentId === 'random' ? decks.filter((deck) => deck.format === format && possibleAgents.some((agent) => agent.deckVersionIds.includes(deck.id))) : selectedAgent?.decks ?? [] : decks.filter((deck) => deck.format === format);
         const eligibleDecks = deckPool.filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
         return <article className={`seat-card ${seat.kind}`} key={index}>
-          <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const first = eligibleAgents[0]; updateSeat(index, kind === 'human' ? {kind, agentId: ''} : {kind, agentId: first?.id ?? '', deckId: 'random'});}} /></header>
+          <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const first = eligibleAgents[0]; updateSeat(index, kind === 'human' ? {kind, agentId: '', playbook: false} : {kind, agentId: first?.id ?? '', deckId: 'random', playbook: false});}} /></header>
           <div className="seat-avatar">{seat.kind === "human" ? <span>{seats.filter(item=>item.kind==='human').length>1 ? `PLAYER ${index+1}` : 'YOU'}</span> : <Icon name="bot" />}</div>
-          {seat.kind === 'agent' && selectionEnabled && <SelectionFilters kind="agent" items={eligibleAgents} value={seat} onChange={(patch) => updateSeat(index, {...patch, agentId:'random',deckId:'random'})} />}
-          {seat.kind === "agent" && <label>Agent<select value={seat.agentId} onChange={(event) => updateSeat(index, { agentId: event.target.value, deckId: "random" })}><option value="">Choose an agent</option>{selectionEnabled && <option value="random">{seat.agentTag || seat.agentCollection ? 'Random agent from filtered pool' : 'Random agent · all eligible agents'}</option>}{possibleAgents.map((agent) => <option value={agent.id} key={agent.id}>{agent.name} · r{agent.revision}</option>)}</select></label>}
+          {seat.kind === 'agent' && selectionEnabled && <SelectionFilters kind="agent" items={eligibleAgents} value={seat} onChange={(patch) => updateSeat(index, {...patch, agentId:'random',deckId:'random',playbook:false})} />}
+          {seat.kind === "agent" && <label>Agent<select value={agentOptionValue(seat.agentId, seat.playbook)} onChange={(event) => updateSeat(index, { ...parseAgentOption(event.target.value), deckId: "random" })}><option value="">Choose an agent</option>{selectionEnabled && <option value="random">{seat.agentTag || seat.agentCollection ? 'Random agent from filtered pool' : 'Random agent · all eligible agents'}</option>}{possibleAgents.flatMap((agent) => [<option value={agent.id} key={agent.id}>{agent.name} · r{agent.revision}</option>, ...(supportsPlaybookVariant(agent) ? [<option value={agentOptionValue(agent.id, true)} key={`${agent.id}:playbook`}>{agent.name} · Playbook · r{agent.revision}</option>] : [])])}</select></label>}
           {selectionEnabled && <SelectionFilters kind="deck" items={deckPool} value={seat} onChange={(patch) => updateSeat(index, {...patch,deckId:'random'})} />}
           <label>Deck<select value={seat.deckId} onChange={(event) => updateSeat(index, { deckId: event.target.value })}><option value="">Choose a deck</option>{(seat.kind === 'agent' || selectionEnabled) && <option value="random">{seat.deckTag || seat.deckCollection ? 'Random deck from filtered pool' : seat.kind === 'agent' ? 'Random from mastered decks' : 'Random · all eligible local decks'}</option>}{eligibleDecks.map((deck) => <option value={deck.id} key={deck.id} disabled={Boolean(deck.unavailable)}>{deck.name}{deck.unavailable ? ' · unavailable' : ''}</option>)}</select></label>
           {(seat.deckId === 'random' || seat.kind === 'agent' && seat.agentId === 'random') && <PlayPoolPreview pool={seatPools[index]} seat={index + 1} human={seat.kind === 'human'} disabled={starting} onClearFilters={seat.agentTag || seat.agentCollection || seat.deckTag || seat.deckCollection ? () => updateSeat(index, {agentTag:'',agentCollection:'',deckTag:'',deckCollection:''}) : undefined} />}
           {seat.kind === "human" && <button className="browse-seat-decks" type="button" onClick={() => setDeckPickerSeat(index)}>Browse local & League decks</button>}
+          {seat.kind === 'agent' && seat.playbook && (seat.deckId && seat.deckId !== 'random' ? <DeckPlaybookStatus compact deckId={seat.deckId} format={format} /> : <small className="deck-playbook-status compact">Each possible deck's playbook is prepared before the first game if needed.</small>)}
           {seat.kind === "agent" && selectedAgent && <small>{selectedAgent.decks.length} mastered deck{selectedAgent.decks.length === 1 ? "" : "s"} · {selectedAgent.profile} plan</small>}
         </article>;
       })}</div>
@@ -335,7 +338,7 @@ export function PlayHub({
       {seats.filter(seat=>seat.kind==='human').length > 1 && <p className="muted" role="note">Shared-screen play: pass the screen at each player decision. Hands stay hidden until that player is ready. This is local play, not an online invitation.</p>}
       <div className="launch-bar"><div><strong>{emptyRandomSeat >= 0 ? `Seat ${emptyRandomSeat + 1} needs a playable pool` : mode === "batch" ? `${games} matches ready to queue` : `${format === "legacy" ? "1 vs 1" : "Four-player"} table`}</strong><small>{format === "legacy" ? "Best of 3" : "Single game"} · replays saved automatically</small></div><AsyncActionButton className="launch-button" loading={starting} loadingLabel="Preparing the table…" disabled={!status?.engine.healthy || seats.some(seat=>seat.kind==='agent') && !eligibleAgents.length || emptyRandomSeat >= 0} onClick={() => void launch()}><Icon name="play" />{mode === "batch" ? "Run batch" : "Start game"}</AsyncActionButton></div>
     </section>
-    {activeJobs.map((job) => <section className="active-strip" key={job.id}><span className="live-dot" /><div><strong>{job.kind === 'playtest.batch' ? 'AI batch in progress' : 'Local table active'}</strong><small>{job.details?.matchup || job.label}{job.details?.total ? ` · ${job.details.completed ?? 0}/${job.details.total} completed` : ''}</small></div>{job.kind === 'playtest.batch' && onWatch && <button type="button" onClick={() => onWatch(job)}>Watch live</button>}{job.kind === 'playtest.table' && job.details?.sessionId && <button type="button" onClick={() => onStarted(job)}>Open table</button>}<button type="button" onClick={() => void stopJob(job.id).then(refresh)}>Stop</button></section>)}
+    {activeJobs.map((job) => <section className="active-strip" key={job.id}><span className="live-dot" /><div><strong>{job.kind === 'playtest.batch' ? 'AI batch in progress' : 'Local table active'}</strong><small>{job.details?.matchup || job.label}{job.details?.total ? ` · ${job.details.completed ?? 0}/${job.details.total} completed` : ''}{playbookProgressLabel(job) ? ` · ${playbookProgressLabel(job)}` : ''}</small></div>{job.kind === 'playtest.batch' && onWatch && <button type="button" onClick={() => onWatch(job)}>Watch live</button>}{job.kind === 'playtest.table' && job.details?.sessionId && <button type="button" onClick={() => onStarted(job)}>Open table</button>}<button type="button" onClick={() => void stopJob(job.id).then(refresh)}>Stop</button></section>)}
     {deckPickerSeat !== null && <DeckPicker decks={decks} format={format} onImported={refreshDecks ?? refresh} onClose={() => setDeckPickerSeat(null)} onPick={(deckId) => { updateSeat(deckPickerSeat, { deckId }); setDeckPickerSeat(null); }} />}
   </div>;
 }
