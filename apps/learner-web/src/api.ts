@@ -1419,19 +1419,24 @@ export async function loadServerDeckWorkspaces(): Promise<ServerDeckWorkspace[]>
   return (await json<Page<ServerDeckWorkspace>>(await fetch('/api/v1/deck-workshop/server-decks'))).items;
 }
 
+/** Older or imported decks may omit optional card fields; give every card the shape the editor reads. */
+export function normalizeDeckWorkspace(deck: DeckWorkspace): DeckWorkspace {
+  return { ...deck, cards: (Array.isArray(deck.cards) ? deck.cards : []).map((card) => ({ ...card, tags: Array.isArray(card.tags) ? card.tags : [] })) };
+}
+
 export async function importServerDeckWorkspace(workspaceId: string): Promise<DeckWorkspace> {
-  return json(await authorizedFetch(`/api/v1/deck-workshop/server-decks/${encodeURIComponent(workspaceId)}/import`, { method: 'POST' }));
+  return normalizeDeckWorkspace(await json(await authorizedFetch(`/api/v1/deck-workshop/server-decks/${encodeURIComponent(workspaceId)}/import`, { method: 'POST' })));
 }
 
 export async function syncDeckWorkspace(deckId: string, action: 'sync' | 'publish' | 'pull', replace = false, expectedVersion?: number): Promise<DeckWorkspace> {
-  return json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}/${action}`, {
+  return normalizeDeckWorkspace(await json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}/${action}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({...(action === 'pull' ? { replaceLocalDraft: replace } : { replaceSiteDraft: replace }), ...(expectedVersion !== undefined?{expectedVersion}:{})}),
-  }));
+  })));
 }
 
 export async function loadDeckWorkspace(deckId: string): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`));
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await fetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`)));
 }
 
 export async function createDeckWorkspace(payload: {
@@ -1439,28 +1444,28 @@ export async function createDeckWorkspace(payload: {
   format: 'legacy' | 'commander';
   description?: string;
 }): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch('/api/v1/deck-workshop/decks', {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch('/api/v1/deck-workshop/decks', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  }));
+  })));
 }
 
 export async function forkDeckWorkspace(versionId: string): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/from-download/${encodeURIComponent(versionId)}`, {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/from-download/${encodeURIComponent(versionId)}`, {
     method: 'POST',
-  }));
+  })));
 }
 
 export async function saveDeckWorkspace(
   deckId: string,
-  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections'>> & {expectedVersion?: number},
+  payload: Partial<Pick<DeckWorkspace, 'name' | 'description' | 'format' | 'cards' | 'combos' | 'openingHands' | 'tags' | 'collections'>> & {expectedVersion?: number},
 ): Promise<DeckWorkspace> {
-  return json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
+  return normalizeDeckWorkspace(await json<DeckWorkspace>(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
-  }));
+  })));
 }
 
 export async function deleteDeckWorkspace(deckId: string): Promise<{ id: string; name: string; deleted: boolean }> {

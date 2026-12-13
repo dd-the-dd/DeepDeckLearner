@@ -410,6 +410,19 @@ export default function DeckWorkshop({
     finally { setBusy(''); }
   }
 
+  /** Fix a deck (or a whole family of variants) saved under the wrong format. */
+  async function changeFormat(deckIds: string[], format: Format) {
+    setBusy('format'); setError('');
+    try {
+      for (const id of deckIds) {
+        const deck = await loadDeckWorkspace(id);
+        if (deck.format !== format) await saveDeckWorkspace(id, { format, expectedVersion: deck.version });
+      }
+      await refresh();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The deck format could not be changed.'); await refresh().catch(() => undefined); }
+    finally { setBusy(''); }
+  }
+
   async function removeWorkspace(deck: DeckWorkspaceSummary) {
     if (!window.confirm(`Delete the local deck “${deck.name}”?`)) return;
     setBusy(deck.id);
@@ -422,20 +435,7 @@ export default function DeckWorkshop({
 
   const library = downloaded.filter((deck) => deck.format === 'legacy' || deck.format === 'commander');
   return <div className="deck-workshop deck-workshop-v2">
-    <section className="feature-card deck-library-card">
-      <header className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Your deck workshop</h2><p>Create a list without code, fork a League deck, then teach an agent to pilot it. Alike lists are filed together as variants of one common deck.</p></div><AsyncActionButton className="primary-action" loading={busy === 'new'} loadingLabel="Creating…" onClick={() => void createNew()}>＋ New deck</AsyncActionButton></header>
-      {library.length ? <DeckFolderBrowser decks={library} busyId={busy} onOpen={(deck) => void openDeck(deck)} onCreate={(format) => void createNew(format)} onDelete={(deck) => { const summary = workspaces.find((item) => item.id === deck.id); if (summary) void removeWorkspace(summary); }} /> : <div className="zone-empty"><span>◇</span><h3>Start with an idea</h3><p>Create a blank deck or import one from Deep Deck League.</p><button className="primary-action" type="button" onClick={() => void createNew()}>Create my first deck</button></div>}
-    </section>
-
-    <div className="deck-workshop-sidebar"><section className="feature-card owned-site-decks">
-      <header className="feature-heading"><div><span className="section-kicker">Your League account</span><h2>My site decks</h2><p>Continue a deck you started on the site, with its tags and sideboard.</p></div>{account?.valid ? <button type="button" disabled={serverLoading} onClick={() => void refreshServer()}>{serverLoading ? 'Refreshing…' : 'Refresh'}</button> : <button className="secondary-action" type="button" onClick={openSettings}>Connect my account</button>}</header>
-      {account?.valid && !serverDecks.length && !serverLoading && !serverError && <p className="inline-notice">No site drafts yet. Publish a local list above to start your collection.</p>}
-      {serverLoading && <p role="status">Loading your site decks…</p>}
-      <div className="owned-deck-list">{serverDecks.map((deck) => <article key={deck.id}><div><strong>{deck.name}</strong><small>{deck.state.format || 'Choose a format'} · {deck.hasUnpublishedChanges ? 'Unpublished draft' : `Published v${deck.version || 1}`}</small></div><AsyncActionButton loading={busy === deck.id} loadingLabel="Opening…" disabled={Boolean(busy)} onClick={() => void openServerDeck(deck)}>{workspaces.some((item) => item.syncStatus?.workspaceId === deck.id) ? 'Open local copy' : 'Import & edit'}</AsyncActionButton></article>)}</div>
-      {serverError && <p className="inline-error" role="alert">{serverError}</p>}
-    </section>
-
-    <section className="feature-card league-deck-search">
+    <section className="feature-card league-deck-search league-search-bar">
       <header className="feature-heading"><div><span className="section-kicker">Deep Deck League</span><h2>Find a starting point</h2><p>Search public lists, keep a local copy, or fork one into your workshop.</p></div><span className="sync-state"><i />{library.length} available locally</span></header>
       <form className="prominent-search" onSubmit={search}><span>⌕</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search Delver, Reanimator, creator…" /><button type="submit" disabled={loading}>{loading ? 'Searching…' : 'Search League'}</button></form>
       <div className="filter-row"><button className="semantic-shortcut" type="button" onClick={openAssistant}>✦ Describe the deck you want</button></div>
@@ -443,6 +443,16 @@ export default function DeckWorkshop({
       {!results.length && <div className="search-inspiration"><span>Not sure where to begin?</span><button type="button" onClick={openAssistant}>“Build a resilient Legacy tempo shell with a low curve”</button><button type="button" onClick={openAssistant}>“Find something similar to my Dimir list”</button></div>}
       {error && <p className="inline-error" role="alert">{error}</p>}
     </section>
-    </div>
+    <section className="feature-card deck-library-card">
+      <header className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Your deck workshop</h2><p>Create a list without code, fork a League deck, then teach an agent to pilot it. Alike lists are filed together as variants of one common deck.</p></div><AsyncActionButton className="primary-action" loading={busy === 'new'} loadingLabel="Creating…" onClick={() => void createNew()}>＋ New deck</AsyncActionButton></header>
+      {library.length ? <DeckFolderBrowser decks={library} busyId={busy} onOpen={(deck) => void openDeck(deck)} onCreate={(format) => void createNew(format)} onChangeFormat={changeFormat} onDelete={(deck) => { const summary = workspaces.find((item) => item.id === deck.id); if (summary) void removeWorkspace(summary); }} /> : <div className="zone-empty"><span>◇</span><h3>Start with an idea</h3><p>Create a blank deck or import one from Deep Deck League.</p><button className="primary-action" type="button" onClick={() => void createNew()}>Create my first deck</button></div>}
+    </section>
+    <details className="feature-card owned-site-decks deck-workshop-strip"><summary><span className="section-kicker">Your League account</span><strong>My site decks</strong><small>{account?.valid ? `${serverDecks.length} on the site` : 'Not connected'}</small></summary><section>
+      <header className="feature-heading"><div><span className="section-kicker">Your League account</span><h2>My site decks</h2><p>Continue a deck you started on the site, with its tags and sideboard.</p></div>{account?.valid ? <button type="button" disabled={serverLoading} onClick={() => void refreshServer()}>{serverLoading ? 'Refreshing…' : 'Refresh'}</button> : <button className="secondary-action" type="button" onClick={openSettings}>Connect my account</button>}</header>
+      {account?.valid && !serverDecks.length && !serverLoading && !serverError && <p className="inline-notice">No site drafts yet. Publish a local list above to start your collection.</p>}
+      {serverLoading && <p role="status">Loading your site decks…</p>}
+      <div className="owned-deck-list">{serverDecks.map((deck) => <article key={deck.id}><div><strong>{deck.name}</strong><small>{deck.state.format || 'Choose a format'} · {deck.hasUnpublishedChanges ? 'Unpublished draft' : `Published v${deck.version || 1}`}</small></div><AsyncActionButton loading={busy === deck.id} loadingLabel="Opening…" disabled={Boolean(busy)} onClick={() => void openServerDeck(deck)}>{workspaces.some((item) => item.syncStatus?.workspaceId === deck.id) ? 'Open local copy' : 'Import & edit'}</AsyncActionButton></article>)}</div>
+      {serverError && <p className="inline-error" role="alert">{serverError}</p>}
+    </section></details>
   </div>;
 }
