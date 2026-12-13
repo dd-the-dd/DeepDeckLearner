@@ -30,6 +30,18 @@ def test_extra_sideboard_cards_are_cut_from_the_end_and_the_companion_stays():
     assert any(card["name"] == "Yorion" for card in cards)
 
 
+def test_entries_synced_from_the_league_count_their_quantity():
+    # League entries carry isSideboard/isCommander next to their quantity: they are
+    # saved entries, not one-per-copy Engine cards.
+    synced = [
+        {**entry(f"Card {index}", 4), "isSideboard": False, "isCommander": False}
+        for index in range(15)
+    ]
+    cards, report = deck_legality.apply_rules(synced, "legacy", {})
+    assert report["problems"] == []
+    assert sum(card["quantity"] for card in cards) == 60
+
+
 def test_banned_cards_leave_the_sideboard_before_any_other_card():
     legalities = {"side 0": {"legacy": "banned"}}
 
@@ -76,6 +88,7 @@ def test_expanded_copies_count_once_even_with_their_saved_quantity():
     # every field, quantity included: 4 copies of a 4-of are 4 cards, not 16.
     def copies(name, count, side=False):
         card = {"name": name, "quantity": count, "isSideboard": side, "isCommander": False}
+        card["sourceSessionId"] = "version-1"  # every Engine copy names its deck version
         return [dict(card) for _ in range(count)]
 
     expanded = [*copies("Ponder", 4), *copies("Brainstorm", 4)]
