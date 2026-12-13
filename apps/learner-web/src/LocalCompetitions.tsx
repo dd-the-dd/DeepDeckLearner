@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import AgentPicker from './AgentPicker';
 import AsyncActionButton from './AsyncActionButton';
 import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
-import { agentOptions, bracketLayout, drawDistinct, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
+import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
 import { ApiError, controlLocalCompetition, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
@@ -309,36 +309,100 @@ function Standings({rows, people}: {rows: CompetitionStanding[]; people?: Map<st
 }
 
 
-/** A bracket stage with real connectors: a line out of each feeder, a vertical joining the
- * feeders, and a line into the match they feed. A decided match's line takes the winner colour.
- * Byes are not drawn: the entrant simply appears in the next match. A bye keeps its grid rows so
- * later rounds stay aligned; a first-appearance bye draws nothing, and a bye fed by an earlier
- * match draws a straight line through its slot so that feeder still reaches the next round. */
 const isBye = (node: BracketNode) => node.match?.status === 'bye';
+const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
+/** How a reseeded pairing was made: the k-th best surviving seed meets the k-th worst. */
+const reseedPairing = (index: number) => index === 0 ? 'Best seed vs worst seed' : `${ordinal(index + 1)} best vs ${ordinal(index + 1)} worst`;
 
-export function BracketStage({matches, tableSize = 2, extend = false, title, renderMatch}: {matches: CompetitionMatch[]; tableSize?: number; extend?: boolean; title: (round: number, last: boolean) => string; renderMatch: (match: CompetitionMatch) => ReactNode}) {
-  const {columns, rounds, rows} = bracketLayout(matches, {tableSize, extend});
-  return <div className="competition-bracket" style={{gridTemplateColumns: `repeat(${columns.length}, minmax(220px, 240px))`, gridTemplateRows: `auto repeat(${Math.max(rows, 1)}, minmax(0, 1fr))`}}>
+type BracketEdge = {from: string; to: string; slot?: number; advanced: boolean};
+/** Each feeder line: from a match to the seat its winner takes in the next match. A bye draws no
+ * box; a bye fed by an earlier match passes that feeder straight on to the match after it. */
+function bracketEdges(columns: BracketNode[][]): BracketEdge[] {
+  const edges: BracketEdge[] = [];
+  const add = (child: BracketNode, target: BracketNode, slot?: number) => {
+    if (isBye(child)) { child.children.forEach(feeder => add(feeder, target, slot)); return; }
+    const winner = child.match?.winner;
+    edges.push({from: child.key, to: target.key, slot, advanced: !!winner && ['done', 'bye', 'skipped'].includes(child.match!.status) && !!target.match?.players.includes(winner)});
+  };
+  for (const node of columns.flat()) if (!isBye(node)) node.children.forEach(child => add(child, node, child.slot));
+  return edges.sort((a, b) => Number(a.advanced) - Number(b.advanced));
+}
+
+type DrawnEdge = BracketEdge & {d: string};
+/** A bracket stage.
+ * Fixed bracket: every match's winner already knows its next match, so a line leaves each match
+ * level with the rule between its two players and ends in the middle of the seat its winner takes.
+ * A match fed by one real match and one bye shifts so that seat sits level with its feeder.
+ * Reseeded playoff: the next pairing is not known before a round ends, so there are no lines; the
+ * boxes sit level with the boxes they follow, each says which seeds it pairs, and a rule separates
+ * the rounds. */
+export function BracketStage({matches, tableSize = 2, extend = false, reseeded = false, seedOf = () => Infinity, title, renderMatch}: {matches: CompetitionMatch[]; tableSize?: number; extend?: boolean; reseeded?: boolean; seedOf?: (player: string) => number; title: (round: number, last: boolean) => string; renderMatch: (match: CompetitionMatch, pairing?: string) => ReactNode}) {
+  const {columns, rounds, rows} = reseeded ? reseededLayout(matches, {seedOf, tableSize, extend}) : bracketLayout(matches, {tableSize, extend});
+  const edges = reseeded ? [] : bracketEdges(columns);
+  const root = useRef<HTMLDivElement>(null);
+  const [drawn, setDrawn] = useState<DrawnEdge[]>([]);
+  const signature = JSON.stringify(edges) + columns.flat().map(n => `${n.key}:${n.start}-${n.end}`).join(',');
+  useLayoutEffect(() => {
+    const box = root.current;
+    if (!box) return;
+    const draw = () => {
+      const origin = box.getBoundingClientRect();
+      const card = (key: string) => box.querySelector<HTMLElement>(`.bracket-slot[data-match="${CSS.escape(key)}"] > .competition-match, .bracket-slot[data-match="${CSS.escape(key)}"] > article`);
+      const seats = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>(':scope > [data-slot]')].map(seat => seat.getBoundingClientRect());
+      // The middle of a match: the rule between its two players (or the middle of its seats).
+      const middle = (el: HTMLElement) => {
+        const r = seats(el);
+        if (r.length === 2) return (r[0].bottom + r[1].top) / 2 - origin.top;
+        const rect = r.length ? {top: r[0].top, bottom: r[r.length - 1].bottom} : el.getBoundingClientRect();
+        return (rect.top + rect.bottom) / 2 - origin.top;
+      };
+      const seat = (el: HTMLElement, slot?: number) => {
+        const rect = slot === undefined ? undefined : seats(el)[slot];
+        return rect ? (rect.top + rect.bottom) / 2 - origin.top : middle(el);
+      };
+      box.querySelectorAll<HTMLElement>('.bracket-slot > .competition-match, .bracket-slot > article').forEach(el => { el.style.transform = ''; });
+      const byTarget = new Map<string, BracketEdge[]>();
+      for (const edge of edges) byTarget.set(edge.to, [...byTarget.get(edge.to) ?? [], edge]);
+      // Left to right, so a shifted match's own line leaves from where it now sits.
+      for (const node of columns.flat().sort((a, b) => a.column - b.column)) {
+        const feeders = byTarget.get(node.key) ?? [];
+        const el = card(node.key), from = feeders[0] && card(feeders[0].from);
+        if (feeders.length !== 1 || feeders[0].slot === undefined || !el || !from) continue;
+        const slotBox = el.parentElement!.getBoundingClientRect(), rect = el.getBoundingClientRect();
+        const wanted = middle(from) - seat(el, feeders[0].slot);
+        const shift = Math.max(slotBox.top - rect.top, Math.min(slotBox.bottom - rect.bottom, wanted));
+        if (shift) el.style.transform = `translateY(${shift.toFixed(1)}px)`;
+      }
+      setDrawn(edges.flatMap(edge => {
+        const from = card(edge.from), to = card(edge.to);
+        if (!from || !to) return [];
+        const x1 = from.getBoundingClientRect().right - origin.left, x2 = to.getBoundingClientRect().left - origin.left;
+        const y1 = middle(from), y2 = seat(to, edge.slot), xm = (x1 + x2) / 2;
+        return [{...edge, d: `M${x1.toFixed(1)} ${y1.toFixed(1)} H${xm.toFixed(1)} V${y2.toFixed(1)} H${x2.toFixed(1)}`}];
+      }));
+    };
+    draw();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => draw());
+    observer.observe(box);
+    box.querySelectorAll('.bracket-slot').forEach(el => observer.observe(el));
+    return () => observer.disconnect();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature]);
+  const pairings = new Map(reseeded && tableSize === 2 ? columns.flatMap(column => column.map(node => [node.key, reseedPairing(node.index)] as const)) : []);
+  return <div ref={root} className={`competition-bracket${reseeded ? ' is-reseeded' : ''}`} style={{minWidth: `calc(${columns.length} * 220px + ${Math.max(columns.length - 1, 0)} * var(--bracket-gap))`, gridTemplateColumns: `repeat(${columns.length}, minmax(220px, 1fr))`, gridTemplateRows: `auto repeat(${Math.max(rows, 1)}, minmax(0, 1fr))`}}>
     {rounds.map((round, i) => <h4 key={`round-${i}`} style={{gridColumn: i + 1, gridRow: 1}}>{title(round, columns.length > 1 && i === columns.length - 1)}</h4>)}
+    {reseeded && rounds.slice(1).map((_, i) => <div key={`rule-${i}`} className="bracket-round-rule" aria-hidden="true" style={{gridColumn: i + 2, gridRow: `1 / ${Math.max(rows, 1) + 2}`}} />)}
     {columns.flat().map(node => {
       if (isBye(node) && !node.children.length) return null;
-      const span = node.end - node.start;
-      const paths = node.children.filter(child => !isBye(child) || child.children.length).map(child => {
-        const y = ((child.start + child.end) / 2 - node.start) / span * 100;
-        const winner = child.match?.winner;
-        const advanced = !!winner && ['done', 'bye', 'skipped'].includes(child.match!.status) && !!node.match?.players.includes(winner);
-        return {key: child.key, y, advanced};
-      }).sort((a, b) => Number(a.advanced) - Number(b.advanced));
       return <div key={node.key} className="bracket-slot" data-match={node.key} style={{gridColumn: node.column + 1, gridRow: `${node.start + 2} / ${node.end + 2}`}}>
-        {!!paths.length && <svg className="bracket-connector" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-          {paths.map(path => <path key={path.key} data-from={path.key} data-to={node.key} className={path.advanced ? 'is-advanced' : undefined} d={`M0 ${path.y.toFixed(3)} H50 V50 H100`} vectorEffect="non-scaling-stroke" />)}
-        </svg>}
-        {isBye(node) ? <svg className="bracket-connector bracket-pass" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-          <path data-through={node.key} className={paths.some(path => path.advanced) ? 'is-advanced' : undefined} d="M0 50 H100" vectorEffect="non-scaling-stroke" />
-        </svg> : node.match ? renderMatch(node.match) : <article className="competition-match pending bracket-upcoming"><header><small>Next round</small><span>pending</span></header>
-          {Array.from({length: tableSize}, (_, i) => <div key={i}><span>To be determined</span><strong>–</strong></div>)}</article>}
+        {isBye(node) ? null : node.match ? renderMatch(node.match, pairings.get(node.key)) : <article className="competition-match pending bracket-upcoming"><header><small>{pairings.get(node.key) ?? 'Next round'}</small><span>pending</span></header>
+          {Array.from({length: tableSize}, (_, i) => <div key={i} data-slot={i}><span>To be determined</span><strong>–</strong></div>)}</article>}
       </div>;
     })}
+    {!!drawn.length && <svg className="bracket-connector" aria-hidden="true" focusable="false">
+      {drawn.map(edge => <path key={`${edge.from}-${edge.to}`} data-from={edge.from} data-to={edge.to} data-slot={edge.slot} className={edge.advanced ? 'is-advanced' : undefined} d={edge.d} />)}
+    </svg>}
   </div>;
 }
 
@@ -466,15 +530,16 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
     return [...real, ...projection.filter(m => m.stage === stage && !known.has(m.id))];
   };
   const slotBadge = (state?: string) => state === 'qualified'
-    ? <span className="slot-badge qualified" title="Qualified: sure to play this round; the opponent can still change">Q</span>
-    : state === 'projected' ? <span className="slot-badge projected" title="Projected from the current results: subject to change">≈</span> : null;
-  const matchCard = (m: CompetitionMatch) => selected ? <article key={m.id} className={`competition-match ${m.status}${m.projected ? ' projected' : ''}`}>
-          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected' : m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span className="match-header-end">{m.status==='dispatching'?'Preparing table…':m.status}
+    ? <span className="slot-badge qualified" title="This entrant is sure to play this match; the opponent can still change">Seed confirmed</span>
+    : state === 'projected' ? <span className="slot-badge projected" title="Estimated from the current results: subject to change">Seed estimated</span> : null;
+  const playoffSeed = (p: string) => selected?.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed ?? Infinity;
+  const matchCard = (m: CompetitionMatch, pairing?: string) => selected ? <article key={m.id} className={`competition-match ${m.status}${m.projected ? ' projected' : ''}`}>
+          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{pairing ? `${m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected · ' : ''}${pairing}` : m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected' : m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span className="match-header-end">{m.status==='dispatching'?'Preparing table…':m.status}
             {m.status === 'playing' && m.jobId && (() => {const human = m.players.some(p=>p && people.get(p)?.kind==='human'); return <button type="button" className="match-icon live" aria-label={human ? 'Play match' : 'Watch live'} title={human ? 'Play match' : 'Watch live'} onClick={() => void watch(m.jobId!)}>●</button>;})()}
-            {m.replayId && <button type="button" className="match-icon replay" aria-label="Watch replay" title="Watch replay" onClick={() => onReplays(m.replayId!)}>▶</button>}</span></header>
+            {m.replayId && <button type="button" className="match-icon replay" aria-label="Watch replay" title="Watch replay" onClick={() => onReplays(m.replayId!)}><svg viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M2.5 1.5 L8.5 5 L2.5 8.5 Z" /></svg>Replay</button>}</span></header>
           {m.status==='dispatching' && <p role="status">Preparing decks and Oracle rules. The first launch can take longer; this match is already queued.</p>}
           {m.seriesWins && <small>Series match wins · first to {selected.parameters.playoffWins}</small>}
-          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> {people.get(p)?.name}{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
+          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} data-slot={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> {people.get(p)?.name}{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
           {m.projected && m.slotStates?.some(state => state !== 'locked') && <small className="projection-note">Projection · subject to change</small>}
           {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary>{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</details>}
           {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary>{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</details>}
@@ -518,8 +583,9 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         {stages.map(stage => {const matches = stageMatches(stage); const rounds = [...new Set(matches.map(m => m.round))]; const bracket = ['winners', 'losers', 'final'].includes(stage);
           const title = (round: number, last = false) => stage === 'final' && round === 2 ? 'Final reset · if needed' : last && stage === 'winners' && selected.type !== 'double' ? 'Final' : `Round ${round}`;
           return <section className="setup-card competition-stage" key={stage}><h3>{stageLabel[stage] ?? stage}{!selected.matches.some(m => m.stage === stage) && ' · projection'}</h3>
-          {bracket ? <div className="competition-rounds is-bracket" role="region" aria-label={`${stageLabel[stage] ?? stage} bracket`} tabIndex={0}><BracketStage matches={matches} tableSize={selected.format === 'commander' ? 4 : 2} extend={stage === 'winners' && selected.status !== 'completed'} title={title} renderMatch={matchCard} /></div>
-          : <div className="competition-rounds">{rounds.map(round => <div className="competition-round" key={round}><h4>{title(round)}</h4><div className="competition-round-matches">{matches.filter(m => m.round === round).map(matchCard)}</div></div>)}</div>}</section>;})}
+          {bracket && stage === 'winners' && selected.format !== 'commander' && selected.parameters.reseed && <p className="bracket-reseed-note">Reseeded after every round: the best surviving seed plays the worst, the 2nd best plays the 2nd worst, and so on. The next pairings depend on who wins, so no line shows where a winner goes.</p>}
+          {bracket ? <div className="competition-rounds is-bracket" role="region" aria-label={`${stageLabel[stage] ?? stage} bracket`} tabIndex={0}><BracketStage matches={matches} tableSize={selected.format === 'commander' ? 4 : 2} extend={stage === 'winners' && selected.status !== 'completed'} reseeded={stage === 'winners' && (selected.format === 'commander' || !!selected.parameters.reseed)} seedOf={playoffSeed} title={title} renderMatch={matchCard} /></div>
+          : <div className="competition-rounds">{rounds.map(round => <div className="competition-round" key={round}><h4>{title(round)}</h4><div className="competition-round-matches">{matches.filter(m => m.round === round).map(m => matchCard(m))}</div></div>)}</div>}</section>;})}
       </>}
     </>}
   </div>;
