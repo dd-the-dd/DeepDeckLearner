@@ -88,8 +88,10 @@ def test_corrections_endpoints_survive_regrouping(tmp_path: Path) -> None:
     renamed = _groups(client.post(url, headers=headers, json={"action": "rename", "groupId": target["id"], "name": "Odd pile"}).json())
     assert next(g for g in renamed if "b" in g["deckIds"])["name"] == "Odd pile"
 
-    # A new deck alike to Delver regroups with it; the corrections stand.
-    _deck(tmp_path, "e", "Delver v3", _variant(1), created="2026-03-01")
+    # A new deck joins the corrected group of the deck it is most alike to (here Delver,
+    # not the moved Delver v2); the corrections stand.
+    closer_to_a = {**{k: v for k, v in BASE.items() if k != "Card 14"}, "New 0": 4}
+    _deck(tmp_path, "e", "Delver v3", closer_to_a, created="2026-03-01")
     after = _groups(client.get("/api/v1/deck-folders").json())
     assert sorted(sorted(g["deckIds"]) for g in after) == [["a", "e"], ["b", "c"]]
     assert next(g for g in after if "b" in g["deckIds"])["name"] == "Odd pile"

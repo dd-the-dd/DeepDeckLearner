@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from deepdeck_examples.playbook.inference import deck_counts, deck_families
+from deepdeck_examples.playbook.inference import deck_counts, deck_families, list_similarity
 
 from .catalogs import _snapshot_items
 from .deck_workshop import _write_json
@@ -126,22 +126,29 @@ def _library(root: Path) -> dict[str, dict[str, Any]]:
 
 def _assign(library: Mapping[str, Mapping[str, Any]], corrections: Mapping[str, Any]) -> dict[str, str]:
     """Deck id -> group id. Corrected decks keep their manual group; any other deck joins the
-    manual group most of its automatic family's corrected decks are in, else its family."""
+    manual group of the corrected deck of its automatic family it is most alike to (ties: the
+    smaller deck id), else its family. Inputs are sorted, so the result never depends on file
+    listing order or on the random ids of manual groups."""
     members = {d: g for d, g in corrections["members"].items() if d in library}
     assignment: dict[str, str] = {}
     for game_format in FORMATS:
-        pool = {d: v["counts"] for d, v in library.items() if v["format"] == game_format}
+        pool = {d: library[d]["counts"] for d in sorted(library) if library[d]["format"] == game_format}
         families = deck_families(pool, similarity=GROUP_SIMILARITY)
         for deck_id in pool:
             families.setdefault(deck_id, deck_id)  # empty lists stay alone
         by_family: dict[str, list[str]] = {}
-        for deck_id, family in families.items():
-            by_family.setdefault(family, []).append(deck_id)
-        for family, ids in by_family.items():
-            pinned = Counter(members[d] for d in ids if d in members)
-            target = sorted(pinned.items(), key=lambda item: (-item[1], item[0]))[0][0] if pinned else None
+        for deck_id in sorted(families):
+            by_family.setdefault(families[deck_id], []).append(deck_id)
+        for family, ids in sorted(by_family.items()):
+            pinned = [d for d in ids if d in members]
             for deck_id in ids:
-                assignment[deck_id] = members.get(deck_id) or target or f"auto:{game_format}:{family}"
+                if deck_id in members:
+                    assignment[deck_id] = members[deck_id]
+                elif pinned:
+                    nearest = min(pinned, key=lambda d: (-list_similarity(pool[deck_id], pool[d]), d))
+                    assignment[deck_id] = members[nearest]
+                else:
+                    assignment[deck_id] = f"auto:{game_format}:{family}"
     return assignment
 
 
