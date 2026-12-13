@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -21,6 +22,10 @@ class LeagueAccountError(ValueError):
 
 class LeagueAuthenticationError(LeagueAccountError):
     pass
+
+
+class LeagueConflictError(LeagueAccountError):
+    """The League refused a change with HTTP 409 and left its data as it was."""
 
 
 def _session(root: Path) -> dict[str, Any]:
@@ -55,6 +60,9 @@ def _data(response: httpx.Response) -> Any:
     if response.status_code in {401, 403}:
         message = body.get("error", {}).get("message") if isinstance(body, dict) else None
         raise LeagueAuthenticationError(message or "Connect your League account again.")
+    if response.status_code == 409:
+        message = body.get("error", {}).get("message") if isinstance(body, dict) else None
+        raise LeagueConflictError(message or "The League refused this change.")
     if response.is_error:
         message = body.get("error", {}).get("message") if isinstance(body, dict) else None
         raise LeagueAccountError(message or f"The League returned HTTP {response.status_code}.")
@@ -77,6 +85,75 @@ def account_client(root: Path) -> Iterator[httpx.Client]:
         follow_redirects=False,
     ) as client:
         yield client
+
+
+# Owner id of each account API key, per League server: a key always belongs to one account.
+_key_owners: dict[tuple[str, str], str] = {}
+
+
+def _account_key() -> str:
+    """The League account API key, when one is configured (keys are `ddl_agent_…`)."""
+    key = os.getenv("DEEPDECK_API_KEY", "").strip()
+    return key if key.startswith("ddl_agent_") else ""
+
+
+def _key_client(key: str) -> httpx.Client:
+    return httpx.Client(
+        base_url=platform_url() + "/",
+        headers={"Authorization": f"Bearer {key}"},
+        timeout=20,
+        follow_redirects=False,
+    )
+
+
+def deck_sync_identity(root: Path) -> tuple[str, str]:
+    """How deck drafts reach the League: `("apiKey" | "session", owner user id)`.
+
+    The account API key is used when configured. The website session is the fallback when no key
+    is configured, or when the League does not accept the key for deck drafts (a League release
+    older than key-based deck sync). The owner id drives the "same account" checks of sync."""
+    key = _account_key()
+    if key:
+        cache_key = (platform_url(), hashlib.sha256(key.encode("utf-8")).hexdigest())
+        owner = _key_owners.get(cache_key, "")
+        if owner:
+            return "apiKey", owner
+        try:
+            with _key_client(key) as client:
+                user = request(client, "GET", "me")
+            owner = str(user.get("id", "")) if isinstance(user, dict) else ""
+            if not owner:
+                raise LeagueAuthenticationError(
+                    "The League did not identify the owner of this API key."
+                )
+            _key_owners[cache_key] = owner
+            return "apiKey", owner
+        except LeagueAuthenticationError:
+            try:
+                session = _session(root)
+            except LeagueAuthenticationError:
+                session = {}
+            if not session.get("cookies"):
+                raise
+    session = _session(root)
+    owner = str(session.get("user", {}).get("id", ""))
+    if not session.get("cookies") or not owner:
+        raise LeagueAuthenticationError(
+            "Add your League account API key in Settings to synchronize decks."
+        )
+    return "session", owner
+
+
+@contextmanager
+def deck_sync_client(root: Path) -> Iterator[httpx.Client]:
+    """A League client for the player's deck drafts (see `deck_sync_identity`)."""
+    via, _ = deck_sync_identity(root)
+    if via == "apiKey":
+        with _key_client(_account_key()) as client:
+            yield client
+    else:
+        with account_client(root) as client:
+            yield client
 
 
 def request(client: httpx.Client, method: str, path: str, payload: Any = None) -> Any:

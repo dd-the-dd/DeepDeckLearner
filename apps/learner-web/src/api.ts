@@ -1476,12 +1476,15 @@ export async function deleteDeckWorkspace(deckId: string): Promise<{ id: string;
   }));
 }
 
-export type DeckDeleteResult = { deleted: Array<{ id: string; name: string }>; refused: Array<{ id: string; reason: string }> };
+/** What happened to a deleted deck's League site draft, when the player asked to delete it too. */
+export type SiteDraftDeletion = { status: 'deleted' | 'kept' | 'failed' | 'notLinked'; reason?: string };
+export type DeckDeleteResult = { deleted: Array<{ id: string; name: string; site?: SiteDraftDeletion }>; refused: Array<{ id: string; reason: string }> };
 
-/** Delete several local decks; a deck an agent or an unfinished competition still uses is refused. */
-export async function deleteDeckWorkspaces(deckIds: string[]): Promise<DeckDeleteResult> {
+/** Delete several local decks; a deck an agent or an unfinished competition still uses is refused.
+ * With `deleteSiteDrafts`, each deleted deck's League site draft is deleted afterwards. */
+export async function deleteDeckWorkspaces(deckIds: string[], options?: { deleteSiteDrafts?: boolean }): Promise<DeckDeleteResult> {
   return json(await authorizedFetch('/api/v1/deck-workshop/decks/delete', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deckIds }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deckIds, deleteSiteDrafts: Boolean(options?.deleteSiteDrafts) }),
   }));
 }
 
