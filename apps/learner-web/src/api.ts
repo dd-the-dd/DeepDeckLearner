@@ -51,8 +51,9 @@ export type ServerDeckWorkspace = {
   description?: string;
   latestVersionId?: string;
   version?: number;
-  hasUnpublishedChanges: boolean;
-  state: { format?: string; cards?: Array<{ quantity?: number }> };
+  /** The League's list returns summaries: the draft state and its change flag may be absent. */
+  hasUnpublishedChanges?: boolean;
+  state?: { format?: string; cards?: Array<{ quantity?: number }> };
 };
 
 export type Job = {

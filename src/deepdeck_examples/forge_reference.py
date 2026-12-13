@@ -14,6 +14,7 @@ from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, Deci
 from .engine_targets import EngineDecision, compatible_decision
 from .equity import DRAW_DISCOUNT, DeckPlan, ZoneValuer
 from .loop_shortcut import loop_shortcut_response
+from .repeat_guard import RepeatGuard
 from .rule_language import normalize_card_roles
 from .strategic_graph import (
     STRATEGY_GRAPH_IMPLEMENTATION,
@@ -246,6 +247,8 @@ class ForgeReferenceAgent(Agent):
         self._avoid_cards = {name.casefold() for name in avoid_cards}
         self._hold_for_interaction = {name.casefold() for name in hold_for_interaction}
         self.last_decision_explanation: dict[str, object] | None = None
+        # Drops actions that only bring the game back to a state already met.
+        self._repeat_guard = RepeatGuard()
         # The matchup playbook (`deepdeck_examples.playbook`): None plays the reference alone.
         self._playbook: PlaybookLibrary | None = None
         self._playbook_states: dict[str, PlaybookState] = {}
@@ -593,7 +596,7 @@ class ForgeReferenceAgent(Agent):
     async def choose_priority(self, decision: Decision) -> DecisionResult:
         advisor = self._advisor(decision)
         graph = WeightedDecisionGraph(self._policy_for(decision), advisor)
-        actions = self._strategic_actions(decision)
+        actions = self._repeat_guard.allowed(decision, self._strategic_actions(decision))
         valuer = (
             self._valuer(decision)
             if any(action.kind == "activateAbility" for action in actions)
@@ -610,6 +613,7 @@ class ForgeReferenceAgent(Agent):
         if not scores:
             return self._safe_default(decision)
         selected = self._choose_scored(decision, scores, kind="priority")
+        self._repeat_guard.record(decision, selected)
         if advisor is not None and self._playbook_diagnostics:
             # What the reference alone would play, timed apart from the decision.
             started = time.perf_counter()
