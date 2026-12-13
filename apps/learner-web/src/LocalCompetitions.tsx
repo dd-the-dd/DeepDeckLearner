@@ -456,14 +456,26 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
   }
   const people = new Map(selected?.entrants.map(p => [p.id, p]) ?? []);
   const completed = selected?.matches.filter(m => m.status === 'done').length ?? 0;
-  const stages = [...new Set(selected?.matches.map(m => m.stage))];
-  const matchCard = (m: CompetitionMatch) => selected ? <article key={m.id} className={`competition-match ${m.status}`}>
-          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span className="match-header-end">{m.status==='dispatching'?'Preparing table…':m.status}
+  const projection = selected?.projection ?? [];
+  const projectedById = new Map(projection.map(m => [m.id, m]));
+  const stages = [...new Set([...(selected?.matches ?? []), ...projection].map(m => m.stage))];
+  /** A stage's matches, an undecided slot filled with the server's projection. */
+  const stageMatches = (stage: string) => {
+    const real = (selected?.matches ?? []).filter(m => m.stage === stage).map(m => m.status === 'pending' ? projectedById.get(m.id) ?? m : m);
+    const known = new Set(real.map(m => m.id));
+    return [...real, ...projection.filter(m => m.stage === stage && !known.has(m.id))];
+  };
+  const slotBadge = (state?: string) => state === 'qualified'
+    ? <span className="slot-badge qualified" title="Qualified: sure to play this round; the opponent can still change">Q</span>
+    : state === 'projected' ? <span className="slot-badge projected" title="Projected from the current results: subject to change">≈</span> : null;
+  const matchCard = (m: CompetitionMatch) => selected ? <article key={m.id} className={`competition-match ${m.status}${m.projected ? ' projected' : ''}`}>
+          <header><small>{m.group ? `${selected.groupStandings?.find(g => g.id === m.group)?.name ?? m.group} · ` : ''}{m.projected && !selected.matches.some(r => r.id === m.id) ? 'Projected' : m.id}{m.rematch ? ' · repeat opponent' : ''}</small><span className="match-header-end">{m.status==='dispatching'?'Preparing table…':m.status}
             {m.status === 'playing' && m.jobId && (() => {const human = m.players.some(p=>p && people.get(p)?.kind==='human'); return <button type="button" className="match-icon live" aria-label={human ? 'Play match' : 'Watch live'} title={human ? 'Play match' : 'Watch live'} onClick={() => void watch(m.jobId!)}>●</button>;})()}
             {m.replayId && <button type="button" className="match-icon replay" aria-label="Watch replay" title="Watch replay" onClick={() => onReplays(m.replayId!)}>▶</button>}</span></header>
           {m.status==='dispatching' && <p role="status">Preparing decks and Oracle rules. The first launch can take longer; this match is already queued.</p>}
           {m.seriesWins && <small>Series match wins · first to {selected.parameters.playoffWins}</small>}
-          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> {people.get(p)?.name}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
+          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> {people.get(p)?.name}{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
+          {m.projected && m.slotStates?.some(state => state !== 'locked') && <small className="projection-note">Projection · subject to change</small>}
           {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary>{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</details>}
           {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary>{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</details>}
           {m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}
@@ -503,9 +515,9 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         {selected.groupStandings?.map(group => <section className="setup-card" key={group.id}><h3>{group.name} standings</h3><Standings rows={group.standings} people={people} /></section>)}
         {['round_robin_cut', 'groups_cut', 'random_season_cut'].includes(selected.type) && !!selected.qualifyingStandings?.length && <section className="setup-card"><h3>Qualification standings · playoff seeds</h3><Standings rows={selected.qualifyingStandings} people={people} /></section>}
         <section className="setup-card"><h3>{selected.type.includes('round_robin') || selected.type === 'swiss' ? 'Standings' : 'Entrant statistics'}</h3><Standings rows={selected.standings ?? []} people={people} /><details><summary>How are standings calculated?</summary><p>Match win: 3 points; draw: 1; loss: 0. Byes award 3 points and count as 2–0 for percentage tiebreakers, but are not played matches. Ties: opponents’ match percentage, game percentage, opponents’ game percentage, then initial seed. Percentages use a 33% floor. Unknown game scores are not invented.</p><p>Recreational Swiss pairing minimizes repeat opponents first, then score differences. This is not an EventLink-certified pairing system. Elimination champions are determined by the bracket, not by accumulated points.</p></details></section>
-        {stages.map(stage => {const matches = selected.matches.filter(m => m.stage === stage); const rounds = [...new Set(matches.map(m => m.round))]; const bracket = ['winners', 'losers', 'final'].includes(stage);
+        {stages.map(stage => {const matches = stageMatches(stage); const rounds = [...new Set(matches.map(m => m.round))]; const bracket = ['winners', 'losers', 'final'].includes(stage);
           const title = (round: number, last = false) => stage === 'final' && round === 2 ? 'Final reset · if needed' : last && stage === 'winners' && selected.type !== 'double' ? 'Final' : `Round ${round}`;
-          return <section className="setup-card competition-stage" key={stage}><h3>{stageLabel[stage] ?? stage}</h3>
+          return <section className="setup-card competition-stage" key={stage}><h3>{stageLabel[stage] ?? stage}{!selected.matches.some(m => m.stage === stage) && ' · projection'}</h3>
           {bracket ? <div className="competition-rounds is-bracket" role="region" aria-label={`${stageLabel[stage] ?? stage} bracket`} tabIndex={0}><BracketStage matches={matches} tableSize={selected.format === 'commander' ? 4 : 2} extend={stage === 'winners' && selected.status !== 'completed'} title={title} renderMatch={matchCard} /></div>
           : <div className="competition-rounds">{rounds.map(round => <div className="competition-round" key={round}><h4>{title(round)}</h4><div className="competition-round-matches">{matches.filter(m => m.round === round).map(matchCard)}</div></div>)}</div>}</section>;})}
       </>}
