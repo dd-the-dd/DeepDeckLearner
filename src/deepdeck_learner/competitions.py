@@ -990,6 +990,9 @@ class CompetitionService:
         c["groupStandings"] = [
             {**g, "standings": standings(c, "groups", group=g["id"])} for g in c.get("groups", [])
         ]
+        from .competition_projection import projected_bracket
+
+        c["projection"] = projected_bracket(c)
         return c
 
     def list(self) -> list[dict[str, Any]]:

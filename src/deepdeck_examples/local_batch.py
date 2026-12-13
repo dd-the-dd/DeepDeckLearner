@@ -340,6 +340,32 @@ def _compact_card(card: Any) -> dict[str, Any] | None:
     }
 
 
+LINKED_EXILE_KINDS = frozenset({"exiledWith", "exiledWithSource"})
+
+
+def _linked_exile_records(modifiers: Any) -> list[dict[str, Any]]:
+    """The links of exiled cards to their source (CR 607.2a), and nothing else.
+
+    The table draws an imprinted card (Chrome Mox, Isochron Scepter) tucked
+    under its source from these records; the other rule modifiers stay out of
+    the compact frame.
+    """
+    if not isinstance(modifiers, list):
+        return []
+    return [
+        {
+            "kind": modifier["kind"],
+            "sourceCardInstanceId": modifier["sourceCardInstanceId"],
+            "cardInstanceId": modifier["cardInstanceId"],
+        }
+        for modifier in modifiers
+        if isinstance(modifier, dict)
+        and modifier.get("kind") in LINKED_EXILE_KINDS
+        and modifier.get("sourceCardInstanceId")
+        and modifier.get("cardInstanceId")
+    ]
+
+
 def compact_view(view: dict[str, Any]) -> dict[str, Any]:
     state = view.get("state", {})
     state = state if isinstance(state, dict) else {}
@@ -362,6 +388,9 @@ def compact_view(view: dict[str, Any]) -> dict[str, Any]:
             "phase",
         }
     }
+    links = _linked_exile_records(state.get("ruleModifiers"))
+    if links:
+        compact_state["ruleModifiers"] = links
     compact_players: list[dict[str, Any]] = []
     for player in state.get("players", []):
         if not isinstance(player, dict):

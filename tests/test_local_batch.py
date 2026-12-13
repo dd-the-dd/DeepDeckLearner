@@ -819,12 +819,29 @@ def test_batch_views_are_compact_and_terminal() -> None:
                 }
             ],
             "events": [{"large": "history"}],
+            "ruleModifiers": [
+                {
+                    "kind": "exiledWithSource",
+                    "sourceCardInstanceId": "chrome-mox",
+                    "cardInstanceId": "imprinted",
+                    "lastKnownDefinition": {"name": "Large definition omitted."},
+                },
+                {"kind": "costReduction", "amount": 1},
+            ],
         },
     }
 
     compact = compact_view(live)
     assert compact["state"]["players"][0]["hand"][0]["name"] == "Brainstorm"
     assert "events" not in compact["state"]
+    # The table tucks an imprinted card under its source from these links.
+    assert compact["state"]["ruleModifiers"] == [
+        {
+            "kind": "exiledWithSource",
+            "sourceCardInstanceId": "chrome-mox",
+            "cardInstanceId": "imprinted",
+        }
+    ]
     assert _terminal(live) is False
     live["decision"] = None
     live["state"]["status"] = "turnLimitReached"
