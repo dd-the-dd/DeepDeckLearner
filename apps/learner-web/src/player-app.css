@@ -932,3 +932,16 @@ button { color: inherit; }
 .deck-workshop-strip > summary small { margin-left: auto; color: var(--dd-muted); }
 .deck-workshop-strip > section { padding: 0 18px 16px; }
 @media (max-width: 900px) { .deck-workshop-v2 .league-search-bar { grid-template-columns: 1fr; } }
+
+/* Settings › Sound */
+.sound-settings { display:grid; gap:10px; }
+.settings-drawer .sound-setting-row { display:flex; align-items:center; gap:10px; margin:0; font-size:13px; }
+.settings-drawer .sound-setting-row input[type=checkbox] { width:16px; height:16px; margin:0; accent-color:var(--dd-burgundy); }
+.settings-drawer .sound-setting-row input[type=range] { flex:1; max-width:220px; accent-color:var(--dd-burgundy); }
+.sound-setting-row span { min-width:3ch; font-variant-numeric:tabular-nums; }
+/* Table controls sit on the dark action column: dark buttons with light text, never light on light. */
+.pixi-extension-controls button:not(.primary) { border:1px solid rgba(232,220,196,.35); border-radius:5px; background:#2a2d31; color:#ece6d6; padding:5px 9px; font-size:12px; cursor:pointer; }
+.pixi-extension-controls button:not(.primary):hover:not(:disabled) { background:#3a3e44; }
+.pixi-extension-controls button:not(.primary):disabled { opacity:.45; cursor:default; }
+.pixi-extension-controls button[aria-pressed=false] { color:#b9b09d; }
+.pixi-extension-controls label { color:#d8cfbb; }

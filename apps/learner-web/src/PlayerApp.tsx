@@ -35,6 +35,7 @@ import './global-copilot.css';
 import LeagueAccessHelp from './LeagueAccessHelp';
 import LeagueKeyConnection from './LeagueKeyConnection';
 import LocalDiagnostics from './LocalDiagnostics';
+import SoundSettingsSection from './SoundSettingsSection';
 import LiveMatchViewer from './LiveMatchViewer';
 import CompetitionHistory, { CompetitionBuilder } from './LocalCompetitions';
 import { ParticipantKindPicker } from './ParticipantPicker';
@@ -644,6 +645,7 @@ function SettingsDrawer({
       <section className="league-server-settings"><div className="settings-title"><Icon name="cloud" /><div><strong>League server</strong><small>{connection?.environment === 'production' ? 'Production · your live account and decks' : connection?.environment === 'staging' ? 'Staging · test environment' : 'Configured server'}</small></div><Pill state={connection?.reachable ? 'ready' : 'warn'}>{connection ? connection.reachable ? 'Reachable' : 'Unavailable' : 'Checking…'}</Pill></div>{connection && <><a href={connection.siteUrl} target="_blank" rel="noreferrer">{new URL(connection.siteUrl).host} ↗</a><p className="inline-notice">{connection.reason} No automatic switch to staging.</p></>}</section>
       <section><div className="settings-title"><Icon name="cloud" /><div><strong>Connect to League</strong><small>One account API key for MCP and agents</small></div></div><LeagueKeyConnection account={account} siteUrl={connection?.siteUrl||'https://deepdeckleague.com'} onChanged={refresh}/><p className="league-agent-status">Agent matchmaking credential: <strong>{account?.valid?'Ready':account?.configured?'Needs attention':'Not configured'}</strong>. Test MCP separately above.</p><AsyncActionButton type="button" loading={checkingLeague} loadingLabel="Checking League…" onClick={()=>void checkLeague()}>Check League connection</AsyncActionButton></section>
       <section><details><summary>Website session · advanced deck synchronization</summary><p>This optional session is only needed for website operations that do not yet accept the API key. It is not required to configure MCP.</p><AccountConnection account={siteAccount} agentAccount={account} connection={connection} onChanged={refresh}/></details></section>
+      <SoundSettingsSection />
       <LocalDiagnostics />
       <details><summary>Advanced laboratory</summary><p>GPU allocation, neural training, tensor diagnostics, and raw job logs are intentionally hidden from the player experience. The underlying APIs remain available for a future expert mode.</p></details>{message && <p className={message.includes("updated") || message.includes("connected") ? "settings-message success" : "settings-message"}>{message}</p>}
     </aside>
