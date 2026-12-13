@@ -205,11 +205,22 @@ def _deck_summary(root: Path, version_id: str, expected_format: str) -> dict[str
     return summary
 
 
-def _deck_ids(payload: dict[str, Any], current: dict[str, Any] | None = None) -> list[str]:
+FORMAT_PILOT_TAG = "format-pilot"
+"""The automatic per-format pilot (`deepdeck_learner.format_pilots`): it masters every imported deck
+of its format, so it may hold many decks, or none once they are all deleted."""
+FORMAT_PILOT_MAX_DECKS = 2_000
+
+
+def _deck_ids(
+    payload: dict[str, Any], current: dict[str, Any] | None = None, *, format_pilot: bool = False
+) -> list[str]:
     raw = payload.get("deckVersionIds")
     if raw is None and current is not None:
         raw = current.get("deckVersionIds", [])
-    if not isinstance(raw, list) or not 1 <= len(raw) <= 100:
+    if format_pilot:
+        if not isinstance(raw, list) or len(raw) > FORMAT_PILOT_MAX_DECKS:
+            raise ValueError(f"A format pilot masters at most {FORMAT_PILOT_MAX_DECKS} decks.")
+    elif not isinstance(raw, list) or not 1 <= len(raw) <= 100:
         raise ValueError("Choose between 1 and 100 downloaded decks for this agent.")
     values = list(dict.fromkeys(str(value).strip() for value in raw if str(value).strip()))
     if len(values) != len(raw):
@@ -449,7 +460,8 @@ def create_agent(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     profile = str(payload.get("profile", "balanced")).casefold()
     if profile not in PROFILES:
         raise ValueError("Profile must be cautious, balanced, or aggressive.")
-    deck_ids = _deck_ids(payload)
+    tags = labels(payload.get("tags"))
+    deck_ids = _deck_ids(payload, format_pilot=FORMAT_PILOT_TAG in tags)
     agent_id = f"programmatic-{uuid.uuid4().hex[:12]}"
     directory = root / ".deepdeck" / "agents" / agent_id
     now = _now()
@@ -463,7 +475,7 @@ def create_agent(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         "schemaVersion": SCHEMA_VERSION,
         "id": agent_id,
         "name": name,
-        "tags": labels(payload.get("tags")),
+        "tags": tags,
         "collections": labels(payload.get("collections")),
         "description": str(
             payload.get("description", "Deterministic deck-specific agent.")
@@ -515,7 +527,8 @@ def _update_agent(root: Path, agent_id: str, payload: dict[str, Any]) -> dict[st
     profile = str(payload.get("profile", current["profile"])).casefold()
     if profile not in PROFILES:
         raise ValueError("Profile must be cautious, balanced, or aggressive.")
-    deck_ids = _deck_ids(payload, current)
+    tags = labels(payload.get("tags", current.get("tags")))
+    deck_ids = _deck_ids(payload, current, format_pilot=FORMAT_PILOT_TAG in tags)
     old_preferences = current.get("cardPreferences", {})
     preferences = payload.get("cardPreferences", old_preferences)
     if not isinstance(preferences, dict):
@@ -540,7 +553,7 @@ def _update_agent(root: Path, agent_id: str, payload: dict[str, Any]) -> dict[st
     )
     policy = {
         **current,
-        "tags": labels(payload.get("tags", current.get("tags"))),
+        "tags": tags,
         "collections": labels(payload.get("collections", current.get("collections"))),
         "name": _clean_text(
             payload.get("name", current["name"]), field="Agent name", minimum=2, maximum=64
