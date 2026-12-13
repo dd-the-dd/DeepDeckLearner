@@ -60,8 +60,10 @@ from .deck_folders import correct_folders, deck_folders
 from .deck_playbooks import deck_playbook_status
 from .deck_sync import (
     DeckSyncConflict,
+    apply_sync_all,
     import_server_workspace,
     list_server_workspaces,
+    plan_sync_all,
     prepare_league_decks,
     publish_deck,
     sync_deck,
@@ -1247,6 +1249,28 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (OSError, ValueError) as error:
             raise sync_error(error) from error
 
+    @app.get("/api/v1/deck-workshop/sync-all")
+    def sync_all_plan() -> dict[str, Any]:
+        """Dry run: what "Sync all" would copy each way. Writes nothing."""
+        try:
+            return plan_sync_all(resolved_root)
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
+    @app.post("/api/v1/deck-workshop/sync-all")
+    def sync_all_apply(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        choices = payload.get("choices") or {}
+        expected = payload.get("expected") or {}
+        if not isinstance(choices, dict) or not isinstance(expected, dict):
+            raise HTTPException(status_code=422, detail="choices and expected must be objects.")
+        try:
+            return apply_sync_all(resolved_root, choices, expected)
+        except (OSError, ValueError) as error:
+            raise sync_error(error) from error
+
     @app.post("/api/v1/deck-workshop/server-decks/{workspace_id}/import")
     def import_owned_site_deck(
         workspace_id: str, x_deepdeck_token: str | None = Header(default=None)
@@ -1348,21 +1372,57 @@ def create_app(root: Path | None = None) -> FastAPI:
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    def deck_deletion_blocker(deck_id: str) -> str | None:
+        """Why a local deck cannot be deleted yet: an agent masters it, or an unfinished
+        competition may still draw it. Finished competitions keep the deck names they recorded."""
+        for agent in list_programmatic_agents(resolved_root):
+            if deck_id in agent.get("deckVersionIds", []):
+                return f"Unlink this deck from {agent['name']} in the agent workshop before deleting it."
+        for competition in local_competitions.list():
+            if competition.get("status") == "completed":
+                continue
+            if any(p.get("deck_id") == deck_id for p in competition.get("entrants", [])):
+                return (
+                    f"The competition {competition.get('name', '')} still uses this deck. "
+                    "Finish or delete it first."
+                )
+        return None
+
     @app.delete("/api/v1/deck-workshop/decks/{deck_id}")
     def remove_local_deck(
         deck_id: str, x_deepdeck_token: str | None = Header(default=None)
     ) -> dict[str, Any]:
         authorize(x_deepdeck_token)
-        for agent in list_programmatic_agents(resolved_root):
-            if deck_id in agent.get("deckVersionIds", []):
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Unlink this deck from {agent['name']} in the agent workshop before deleting it.",
-                )
+        blocker = deck_deletion_blocker(deck_id)
+        if blocker:
+            raise HTTPException(status_code=409, detail=blocker)
         try:
             return delete_workshop_deck(resolved_root, deck_id)
         except (OSError, ValueError) as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/api/v1/deck-workshop/decks/delete")
+    def remove_local_decks(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        """Delete several local decks; each refusal is reported and does not stop the others.
+        The League site copy is never touched: the League API offers no deck deletion."""
+        authorize(x_deepdeck_token)
+        deck_ids = payload.get("deckIds")
+        if not isinstance(deck_ids, list) or not all(isinstance(d, str) for d in deck_ids):
+            raise HTTPException(status_code=422, detail="deckIds must be a list of deck ids.")
+        deleted: list[dict[str, Any]] = []
+        refused: list[dict[str, Any]] = []
+        for deck_id in dict.fromkeys(deck_ids):
+            blocker = deck_deletion_blocker(deck_id)
+            if blocker:
+                refused.append({"id": deck_id, "reason": blocker})
+                continue
+            try:
+                deleted.append(delete_workshop_deck(resolved_root, deck_id))
+            except (OSError, ValueError) as error:
+                refused.append({"id": deck_id, "reason": str(error)})
+        return {"deleted": deleted, "refused": refused}
 
     @app.post("/api/v1/catalog/decks/{version_id}/download")
     def download_deck(

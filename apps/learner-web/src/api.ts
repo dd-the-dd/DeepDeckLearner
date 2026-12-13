@@ -129,6 +129,8 @@ export type DeckSummary = {
   unavailable?: boolean;
   coverCard?: DeckCover | null;
   syncStatus?: DeckSyncStatus;
+  /** Deck list Playbook indicator: offered for every Legacy deck; compiled once its generic playbook exists. */
+  playbook?: { offered: boolean; compiled?: boolean };
 };
 
 export type DeckWorkspaceCard = {
@@ -1471,6 +1473,35 @@ export async function saveDeckWorkspace(
 export async function deleteDeckWorkspace(deckId: string): Promise<{ id: string; name: string; deleted: boolean }> {
   return json(await authorizedFetch(`/api/v1/deck-workshop/decks/${encodeURIComponent(deckId)}`, {
     method: 'DELETE',
+  }));
+}
+
+export type DeckDeleteResult = { deleted: Array<{ id: string; name: string }>; refused: Array<{ id: string; reason: string }> };
+
+/** Delete several local decks; a deck an agent or an unfinished competition still uses is refused. */
+export async function deleteDeckWorkspaces(deckIds: string[]): Promise<DeckDeleteResult> {
+  return json(await authorizedFetch('/api/v1/deck-workshop/decks/delete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deckIds }),
+  }));
+}
+
+export type SyncAllAction = 'toLocal' | 'toLeague' | 'unchanged' | 'conflict' | 'skip';
+export type SyncAllItem = { key: string; action: SyncAllAction; name: string; format?: string; deckId?: string; workspaceId?: string; siteName?: string; reason?: string };
+export type SyncAllPlan = { items: SyncAllItem[]; counts: Record<SyncAllAction, number> };
+export type SyncAllReportItem = { key: string; name: string; reason?: string };
+export type SyncAllReport = { toLocal: SyncAllReportItem[]; toLeague: SyncAllReportItem[]; skipped: SyncAllReportItem[]; failed: SyncAllReportItem[] };
+
+/** Dry run of "Sync all": the server compares every local and site deck and writes nothing. */
+export async function loadSyncAllPlan(): Promise<SyncAllPlan> {
+  return json(await fetch('/api/v1/deck-workshop/sync-all'));
+}
+
+/** Apply the confirmed plan. The server recomputes it and applies only items whose action is still
+ * the one confirmed; a conflict needs a choice ("local" keeps this computer's copy, "league" the site's). */
+export async function applySyncAll(plan: SyncAllPlan, choices: Record<string, 'local' | 'league' | 'skip'>): Promise<SyncAllReport> {
+  const expected = Object.fromEntries(plan.items.map((item) => [item.key, item.action]));
+  return json(await authorizedFetch('/api/v1/deck-workshop/sync-all', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choices, expected }),
   }));
 }
 

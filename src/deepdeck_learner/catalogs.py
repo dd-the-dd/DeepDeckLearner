@@ -148,7 +148,27 @@ def downloaded_decks(root: Path, game_format: str = "") -> list[dict[str, Any]]:
     if game_format and game_format not in {"legacy", "commander"}:
         raise CatalogError("Format must be legacy or commander.")
     formats = (game_format,) if game_format else ("legacy", "commander")
-    return [_with_legality(root, *item) for item in _snapshot_items(root, formats)]
+    return [
+        {**_with_legality(root, *item), "playbook": _playbook_marker(root, item[0])}
+        for item in _snapshot_items(root, formats)
+    ]
+
+
+def _playbook_marker(root: Path, summary: dict[str, Any]) -> dict[str, Any]:
+    """The deck list's Playbook indicator: every Legacy deck, local, forked or imported from the
+    League, is offered the shared playbook; `compiled` only says whether its generic playbook
+    file exists (the full status, with rules changes, is read on the deck panel)."""
+    if summary["format"] != "legacy":
+        return {"offered": False}
+    from deepdeck_examples.playbook.sources import playbook_path
+
+    from .deck_playbooks import deck_playbook_directory
+
+    try:
+        folder = deck_playbook_directory(root, str(summary["id"]))
+    except ValueError:
+        return {"offered": False}
+    return {"offered": True, "compiled": playbook_path(folder, str(summary["id"]), None).is_file()}
 
 
 @lru_cache(maxsize=256)
