@@ -12,6 +12,8 @@ import {
   castingPaymentPresentations,
   castingXNumberChoice,
   decisionPanelActions,
+  paymentLifeCost,
+  paymentLifeWarning,
   selectOnlyAttackDefender,
   selectPlanTarget,
   sameLabelCardPresentations,
@@ -410,5 +412,65 @@ describe("identical Engine choices become table choices", () => {
       engineTargetActions: [],
     });
     expect(plan?.prompt).toBe("Choose a highlighted permanent to sacrifice.");
+  });
+});
+
+describe("life-costing automatic payments", () => {
+  const self = { kind: "self" };
+  const controller = { kind: "controllerOf", object: self };
+  const tap = { kind: "tap", object: self };
+  const land = (instanceId: string, name: string, rule: unknown) => ({
+    instanceId,
+    definition: { name, rules: [rule, { kind: "rulesMarker", text: "Color identity" }] },
+  });
+  const ancientTomb = land("tomb", "Ancient Tomb", {
+    kind: "manaAbility",
+    costs: [tap],
+    effects: [
+      { kind: "addMana", mana: "{C}{C}", player: controller },
+      { kind: "dealDamage", amount: { kind: "integer", value: 2 }, recipient: controller, source: self },
+    ],
+  });
+  const confluence = (id: string) => land(id, "Mana Confluence", {
+    kind: "manaAbility",
+    costs: [tap, { kind: "payLife", amount: { kind: "integer", value: 1 }, player: controller }],
+    effects: [{ kind: "addMana", mana: { kind: "chooseColor", amount: 1 }, player: controller }],
+  });
+  const plains = land("plains", "Plains", {
+    kind: "manaAbility",
+    costs: [tap],
+    effects: [{ kind: "addMana", mana: "{W}", player: controller }],
+  });
+  const state = { players: [{ battlefield: [ancientTomb, confluence("conf-1"), confluence("conf-2"), plains] }] };
+  const paidBy = (...sources: [string, number?][]) => ({
+    id: "activate:urzas-saga:5:0",
+    kind: "activateAbility",
+    label: "Activate Urza's Saga ({2})",
+    decisions: {
+      manaPayment: [
+        ...sources.map(([sourceId, lifePaid]) => ({ sourceId, ruleIndex: 0, lifePaid: lifePaid ?? 0 })),
+        { kind: "manaPaymentMetadata", manaPoolSymbols: [] },
+      ],
+    },
+  });
+
+  test("Ancient Tomb's self-damage is the life its payment costs", () => {
+    expect(paymentLifeCost(paidBy(["tomb"]), state)).toEqual({ life: 2, sources: ["Ancient Tomb"] });
+    expect(paymentLifeWarning(paidBy(["tomb"]), state)).toBe("pays 2 life (Ancient Tomb)");
+  });
+
+  test("paid life is counted once and repeated sources are grouped", () => {
+    expect(paymentLifeWarning(paidBy(["conf-1", 1], ["conf-2", 1]), state)).toBe("pays 2 life (Mana Confluence ×2)");
+  });
+
+  test("tap-only sources, pool payments and actions without a payment carry no warning", () => {
+    expect(paymentLifeWarning(paidBy(["plains"]), state)).toBe("");
+    expect(paymentLifeWarning(paidBy(), state)).toBe("");
+    expect(paymentLifeWarning({ id: "pass", kind: "passPriority" }, state)).toBe("");
+  });
+
+  test("a presentation reads the payment of its exact Engine action", () => {
+    expect(paymentLifeWarning({ id: "targets:x", engineTargetActions: [paidBy(["tomb"])] }, state))
+      .toBe("pays 2 life (Ancient Tomb)");
   });
 });

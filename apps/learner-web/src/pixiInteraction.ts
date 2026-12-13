@@ -174,6 +174,71 @@ export function castingPaymentPresentations(actions: any[]): any[] {
   ];
 }
 
+function integerAmount(value: any): number {
+  return value?.kind === "integer" && Number.isInteger(value.value) ? Math.max(0, value.value) : 0;
+}
+
+function isSourceController(player: any): boolean {
+  return player?.kind === "controllerOf" && player?.object?.kind === "self";
+}
+
+/** Life one mana ability takes from its controller: paid life plus self-damage or life loss. */
+function manaRuleLifeCost(rule: any): number {
+  if (rule?.kind !== "manaAbility") return 0;
+  const paid = (rule.costs ?? [])
+    .filter((cost: any) => cost?.kind === "payLife" && isSourceController(cost.player))
+    .reduce((total: number, cost: any) => total + integerAmount(cost.amount), 0);
+  const lost = (rule.effects ?? []).reduce((total: number, effect: any) => {
+    if (effect?.kind === "dealDamage" && isSourceController(effect.recipient)) return total + integerAmount(effect.amount);
+    if (effect?.kind === "loseLife" && isSourceController(effect.player)) return total + integerAmount(effect.amount);
+    return total;
+  }, 0);
+  return paid + lost;
+}
+
+/**
+ * The life an action's automatic mana payment costs, read from the Engine's
+ * payment plan (`decisions.manaPayment`) and the paying sources' mana-ability
+ * rules: paid life (Mana Confluence) and damage or life loss to their
+ * controller (Ancient Tomb, painlands, City of Brass).
+ */
+export function paymentLifeCost(action: any, state: any): { life: number; sources: string[] } | null {
+  const exact = action?.engineTargetActions?.[0] ?? action;
+  const payments = exact?.decisions?.manaPayment;
+  if (!Array.isArray(payments)) return null;
+  const permanents = new Map<string, any>();
+  for (const player of state?.players ?? []) {
+    for (const permanent of player?.battlefield ?? []) {
+      if (permanent?.instanceId) permanents.set(String(permanent.instanceId), permanent);
+    }
+  }
+  let life = 0;
+  const sources: string[] = [];
+  for (const payment of payments) {
+    if (!payment?.sourceId) continue;
+    const source = permanents.get(String(payment.sourceId));
+    const rule = source?.definition?.rules?.[Number(payment.ruleIndex)];
+    const paidLife = Number.isInteger(payment.lifePaid) ? Math.max(0, payment.lifePaid) : 0;
+    const lost = rule?.kind === "manaAbility"
+      ? Math.max(paidLife, manaRuleLifeCost(rule))
+      : paidLife;
+    if (lost <= 0) continue;
+    life += lost;
+    sources.push(String(source?.definition?.name ?? payment.sourceId));
+  }
+  return life > 0 ? { life, sources } : null;
+}
+
+/** "pays 2 life (Ancient Tomb)", "pays 2 life (City of Brass ×2)", or "". */
+export function paymentLifeWarning(action: any, state: any): string {
+  const cost = paymentLifeCost(action, state);
+  if (!cost) return "";
+  const counts = new Map<string, number>();
+  for (const name of cost.sources) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const names = [...counts].map(([name, count]) => count > 1 ? `${name} ×${count}` : name);
+  return `pays ${cost.life} life (${names.join(", ")})`;
+}
+
 const TABLE_CARD_KEY = "tableCard";
 
 function sameChoiceExceptSourceCard(action: any): string {
