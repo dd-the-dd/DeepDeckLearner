@@ -58,11 +58,23 @@ def _header_metadata(
     return None
 
 
+FINISHED_JOB_STATUSES = frozenset({"completed", "failed", "stopped"})
+_recovered: dict[tuple[str, str, str, str], str | None] = {}
+"""Lookups of finished jobs, which never change: every competition read repeated them."""
+
+
 def recover_attempt_recording(
     root: Path, event_id: str, match_id: str, job: dict[str, Any] | None
 ) -> str | None:
+    key = (str(root), event_id, match_id, str((job or {}).get("id")))
+    finished = job is not None and job.get("status") in FINISHED_JOB_STATUSES
+    if finished and key in _recovered:
+        return _recovered[key]
     found = _owned_recording(root, event_id, match_id, job)
-    return found[0] if found else None
+    recording = found[0] if found else None
+    if finished:
+        _recovered[key] = recording
+    return recording
 
 
 def recover_completed_result(
