@@ -2341,6 +2341,108 @@ input:focus {
   .pixi-dungeon-room-choice > img { max-height: 48vh; }
 }
 
+/*
+ * Direction B table: the learner's decision overlays sit on the dark felt.
+ * They stay centred, clear of the right-hand action column and the drawer.
+ */
+.local-pixi-table .pixi-target-prompt,
+.local-pixi-table .pixi-action-palette,
+.local-pixi-table .pixi-card-name-choice,
+.local-pixi-table .pixi-dungeon-choice,
+.local-pixi-table .pixi-card-choice,
+.local-pixi-table .pixi-game-notes-panel {
+  border: 1px solid rgba(232, 215, 178, .22);
+  background: rgba(14, 17, 22, .94);
+  color: #f1e7d2;
+  box-shadow: 0 1rem 2.6rem rgba(0, 0, 0, .55);
+  backdrop-filter: blur(8px);
+}
+
+.local-pixi-table .pixi-target-prompt,
+.local-pixi-table .pixi-action-palette,
+.local-pixi-table .pixi-card-name-choice {
+  right: auto;
+  bottom: 27vh;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.local-pixi-table .pixi-action-palette { justify-items: center; }
+.local-pixi-table .pixi-action-palette > div { justify-content: center; }
+
+.local-pixi-table .pixi-card-choice.mixed-zone-choice {
+  top: 12vh;
+  right: auto;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.local-pixi-table .pixi-target-prompt span,
+.local-pixi-table .pixi-card-name-choice > span,
+.local-pixi-table .pixi-action-search,
+.local-pixi-table .pixi-dungeon-choice > header span,
+.local-pixi-table .pixi-dungeon-room-choice small,
+.local-pixi-table .pixi-card-choice header span,
+.local-pixi-table .pixi-game-notes-panel section small,
+.local-pixi-table .pixi-game-note-warning,
+.local-pixi-table .pixi-game-note-zone p { color: #a99f8c; }
+
+.local-pixi-table .pixi-order-legend { color: #f0c86a !important; }
+
+.local-pixi-table .pixi-action-palette button,
+.local-pixi-table .pixi-card-choice > button,
+.local-pixi-table .pixi-card-name-choice button {
+  border-color: #e3b75a;
+  background: linear-gradient(180deg, #f2cd72, #c8952f);
+  color: #1d1406;
+}
+
+.local-pixi-table .pixi-action-palette button.subtle,
+.local-pixi-table .pixi-target-prompt button,
+.local-pixi-table .pixi-card-name-suggestions button,
+.local-pixi-table .pixi-game-notes > button {
+  border-color: rgba(232, 215, 178, .3);
+  background: rgba(30, 34, 42, .92);
+  color: #e8dcc4;
+}
+
+.local-pixi-table .pixi-action-search input,
+.local-pixi-table .pixi-action-palette input,
+.local-pixi-table .pixi-card-name-choice input,
+.local-pixi-table .pixi-game-notes-toolbar select {
+  border-color: rgba(232, 215, 178, .3);
+  background: #0b0e13;
+  color: #f1e7d2;
+}
+
+.local-pixi-table .pixi-card-choice-grid > button {
+  background: rgba(255, 255, 255, .06);
+  color: #f1e7d2;
+}
+
+.local-pixi-table .pixi-card-choice-grid > button.selected { border-color: #59b3ff; }
+.local-pixi-table .pixi-card-choice-grid b { background: #2f7fd0; }
+
+/* Notes sit under the opponent's seat, out of the phase track's way. */
+.local-pixi-table .pixi-game-notes { top: 15vh; left: 1.2vw; color: #f1e7d2; }
+.local-pixi-table .pixi-game-notes > button > span { color: #f0c86a; }
+.local-pixi-table .pixi-game-notes > button > b { background: #c8952f; color: #1d1406; }
+.local-pixi-table .pixi-game-note-zone li > b { color: #f0c86a; }
+.local-pixi-table .pixi-game-note-zone li > button { color: #e8dcc4; }
+.local-pixi-table .pixi-game-note-zone li > button:hover > span,
+.local-pixi-table .pixi-game-note-zone li > button:focus-visible > span { color: #ffe6a8; }
+
+.local-pixi-table .pixi-visual-error {
+  border-color: #ff5a48;
+  background: rgba(40, 12, 12, .94);
+  color: #ffb4aa;
+}
+
+@media (max-width: 700px) {
+  .local-pixi-table .pixi-target-prompt,
+  .local-pixi-table .pixi-action-palette { bottom: 30vh; max-width: calc(100vw - 1rem); }
+}
+
 .training-operation-status {
   display: flex;
   align-items: flex-start;
