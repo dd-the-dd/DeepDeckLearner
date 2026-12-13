@@ -11,20 +11,17 @@ to the same state is neither.
 player), the public state at each of its priority decisions and the actions
 taken from it. Meeting a state again means what was played from it came back
 here: those actions are dropped, so the agent tries something else or
-passes. A per-window cap on activations of one ability is the safety net for
-loops that drift (a state that changes forever without the game advancing).
+passes. A loop whose iterations change the state (a trigger draws a card,
+gains life, makes a token or adds counters) is never dropped: it builds
+resources, and whether that is worth it stays the scorer's call.
 """
 
 from __future__ import annotations
 
 import json
-from collections import Counter
 from typing import Any
 
 from deepdeck_agent import Action, Decision
-
-# Activations of one ability in one window before it is no longer offered.
-MAX_ACTIVATIONS_PER_WINDOW = 30
 
 _PASS = "passPriority"
 _ZONES = ("hand", "library", "graveyard", "exile", "commandZone")
@@ -101,39 +98,24 @@ def action_key(action: Action) -> str:
     )
 
 
-def ability_key(action: Action) -> str:
-    """The ability an activation uses, whatever its targets."""
-    return _dump([action.kind, action.raw.get("cardInstanceId"), action.raw.get("decisions")])
-
-
 class RepeatGuard:
-    def __init__(self, cap: int = MAX_ACTIVATIONS_PER_WINDOW) -> None:
-        self.cap = cap
-        self._windows: dict[str, tuple[str, dict[str, set[str]], Counter[str]]] = {}
+    def __init__(self) -> None:
+        self._windows: dict[str, tuple[str, dict[str, set[str]]]] = {}
 
-    def _window(self, decision: Decision) -> tuple[dict[str, set[str]], Counter[str]]:
+    def _window(self, decision: Decision) -> dict[str, set[str]]:
         raw = decision.game.raw
         window = _dump([raw.get("turnNumber"), raw.get("step"), raw.get("activePlayer")])
         current = self._windows.get(decision.player_id)
         if current is None or current[0] != window:
-            current = (window, {}, Counter())
+            current = (window, {})
             self._windows[decision.player_id] = current
-        return current[1], current[2]
+        return current[1]
 
     def allowed(self, decision: Decision, actions: list[Action]) -> list[Action]:
         """``actions`` without those that repeat a loop; never empty if ``actions`` is not."""
-        reached, activations = self._window(decision)
-        taken = reached.get(state_signature(decision), set())
+        taken = self._window(decision).get(state_signature(decision), set())
         kept = [
-            action
-            for action in actions
-            if action.kind == _PASS
-            or (
-                action_key(action) not in taken
-                and (
-                    action.kind != "activateAbility" or activations[ability_key(action)] < self.cap
-                )
-            )
+            action for action in actions if action.kind == _PASS or action_key(action) not in taken
         ]
         return kept or actions
 
@@ -141,7 +123,4 @@ class RepeatGuard:
         """Remember that ``action`` was played from this decision's state."""
         if action.kind == _PASS:
             return
-        reached, activations = self._window(decision)
-        reached.setdefault(state_signature(decision), set()).add(action_key(action))
-        if action.kind == "activateAbility":
-            activations[ability_key(action)] += 1
+        self._window(decision).setdefault(state_signature(decision), set()).add(action_key(action))

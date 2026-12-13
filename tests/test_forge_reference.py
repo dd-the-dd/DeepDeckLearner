@@ -652,25 +652,43 @@ async def test_free_equip_does_not_loop_between_two_creatures() -> None:
     assert len(choices) <= 3
 
 
-def test_repeat_guard_caps_one_ability_per_step_even_when_the_state_drifts() -> None:
+def test_repeat_guard_keeps_an_equip_loop_that_draws_cards() -> None:
+    # An "equipped" trigger that draws makes each move change the state: the
+    # loop builds resources, so the guard leaves it to the scorer.
     from deepdeck_examples.repeat_guard import RepeatGuard
 
-    guard = RepeatGuard(cap=3)
-    options = [
-        {"id": "pump", "kind": "activateAbility", "cardInstanceId": "source", "decisions": {}},
-        {"id": "pass", "kind": "passPriority"},
-    ]
+    guard = RepeatGuard()
+    bearer = "first"
     kept: list[list[str]] = []
-    for counters in range(5):
-        source = card("source", "Drifting Source", "Artifact")
-        source["counters"] = {"charge": counters}  # never the same state twice
-        choice = decision("priority", options, game(battlefield=[source]))
+    for drawn in range(6):
+        other = "second" if bearer == "first" else "first"
+        equipment = card("equipment", "Free Equipment", "Artifact — Equipment", mana_cost="{2}")
+        equipment["attachedTo"] = bearer
+        creatures = [
+            card(name, name.title(), "Creature", power=1, toughness=1)
+            for name in ("first", "second")
+        ]
+        hand = [card(f"drawn-{index}", "Drawn Card", "Instant") for index in range(drawn)]
+        choice = decision(
+            "priority",
+            [
+                {
+                    "id": f"equip:{other}",
+                    "kind": "activateAbility",
+                    "cardInstanceId": "equipment",
+                    "decisions": {"equip": True},
+                    "targets": {"equipTarget": {"permanent": {"instanceId": other}}},
+                },
+                {"id": "pass", "kind": "passPriority"},
+            ],
+            game(battlefield=[equipment, *creatures], hand=hand, step="postcombatMain"),
+        )
         allowed = guard.allowed(choice, choice.actions)
         kept.append([action.id for action in allowed])
-        if "pump" in kept[-1]:
-            guard.record(choice, choice.actions[0])
+        guard.record(choice, choice.actions[0])
+        bearer = other
 
-    assert kept == [["pump", "pass"]] * 3 + [["pass"]] * 2
+    assert all(len(ids) == 2 for ids in kept)
 
 
 @pytest.mark.asyncio
