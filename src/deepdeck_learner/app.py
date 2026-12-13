@@ -61,6 +61,7 @@ from .deck_playbooks import deck_playbook_status
 from .deck_sync import (
     DeckSyncConflict,
     apply_sync_all,
+    delete_site_draft,
     import_server_workspace,
     list_server_workspaces,
     plan_sync_all,
@@ -1406,11 +1407,15 @@ def create_app(root: Path | None = None) -> FastAPI:
         payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
     ) -> dict[str, Any]:
         """Delete several local decks; each refusal is reported and does not stop the others.
-        The League site copy is never touched: the League API offers no deck deletion."""
+
+        With `deleteSiteDrafts`, each deleted deck's League site draft is then deleted too and
+        reported under `site` (see `delete_site_draft`); a site failure never undoes or blocks
+        the local deletion. A published deck stays published on the League."""
         authorize(x_deepdeck_token)
         deck_ids = payload.get("deckIds")
         if not isinstance(deck_ids, list) or not all(isinstance(d, str) for d in deck_ids):
             raise HTTPException(status_code=422, detail="deckIds must be a list of deck ids.")
+        delete_site = payload.get("deleteSiteDrafts") is True
         deleted: list[dict[str, Any]] = []
         refused: list[dict[str, Any]] = []
         for deck_id in dict.fromkeys(deck_ids):
@@ -1419,9 +1424,14 @@ def create_app(root: Path | None = None) -> FastAPI:
                 refused.append({"id": deck_id, "reason": blocker})
                 continue
             try:
-                deleted.append(delete_workshop_deck(resolved_root, deck_id))
+                binding = dict(find_workshop_deck(resolved_root, deck_id).get("sync") or {})
+                removed = delete_workshop_deck(resolved_root, deck_id)
             except (OSError, ValueError) as error:
                 refused.append({"id": deck_id, "reason": str(error)})
+                continue
+            if delete_site:
+                removed["site"] = delete_site_draft(resolved_root, binding)
+            deleted.append(removed)
         return {"deleted": deleted, "refused": refused}
 
     @app.post("/api/v1/catalog/decks/{version_id}/download")

@@ -15,14 +15,14 @@ from typing import Any
 from .deck_edits import check_deck_version
 from .deck_workshop import SCHEMA_VERSION, find_deck, list_decks, store_workspace
 from .league_account import (
-    SESSION_FILE,
     LeagueAccountError,
-    LeagueAuthenticationError,
+    LeagueConflictError,
     account_client,
+    deck_sync_client,
+    deck_sync_identity,
     platform_url,
     request,
 )
-from .private_store import load_private_json
 from .replay_lock import replay_storage_lock
 
 _locks: dict[str, Any] = {}
@@ -91,11 +91,7 @@ def _safe_id(value: Any) -> str:
 
 
 def _owner(root: Path) -> str:
-    session = load_private_json(root, SESSION_FILE)
-    user_id = str(session.get("user", {}).get("id", ""))
-    if not user_id:
-        raise LeagueAuthenticationError("Sign in to your League account to synchronize decks.")
-    return user_id
+    return deck_sync_identity(root)[1]
 
 
 def _check_binding(root: Path, sync: dict[str, Any]) -> str:
@@ -171,7 +167,7 @@ def _site_format(value: Any) -> str:
 
 
 def list_server_workspaces(root: Path) -> list[dict[str, Any]]:
-    with account_client(root) as client:
+    with deck_sync_client(root) as client:
         result = request(client, "GET", "me/deck-sessions")
     if not isinstance(result, list):
         raise LeagueAccountError("The League did not return a deck workspace list.")
@@ -187,7 +183,7 @@ def sync_deck(
             check_deck_version(deck, expected_version)
         sync = dict(deck.get("sync", {}))
         owner = _check_binding(root, sync)
-        with account_client(root) as client:
+        with deck_sync_client(root) as client:
             remote = None
             workspace_id = sync.get("workspaceId")
             if workspace_id:
@@ -250,7 +246,7 @@ def publish_deck(
     with _deck_lock(root, deck_id):
         deck = sync_deck(root, deck_id, force=force, expected_version=expected_version)
         sync = dict(deck["sync"])
-        with account_client(root) as client:
+        with deck_sync_client(root) as client:
             remote = request(
                 client, "POST", f"me/deck-sessions/{_safe_id(sync['workspaceId'])}/publish"
             )
@@ -318,7 +314,7 @@ def import_server_workspace(
                 "This deck has local changes. Save them to the site or explicitly download "
                 "the site version; a local backup will be kept."
             )
-        with account_client(root) as client:
+        with deck_sync_client(root) as client:
             remote = request(client, "GET", f"me/deck-sessions/{workspace_id}")
         state = remote.get("state", {})
         cards = []
@@ -397,6 +393,26 @@ def import_server_workspace(
         return store_workspace(root, deck, backup=bool(current))
 
 
+def delete_site_draft(root: Path, sync: dict[str, Any]) -> dict[str, Any]:
+    """Delete the League site draft a local deck was linked to (`sync` is its binding).
+
+    Called after the local deck is gone, so it reports instead of raising: `status` is
+    `deleted`, `kept` (the League refused, e.g. a published deck's draft), `failed` or
+    `notLinked`, with a `reason` for the last three. A published deck stays published."""
+    workspace_id = str(sync.get("workspaceId") or "")
+    if not workspace_id:
+        return {"status": "notLinked", "reason": "It was not linked to a League site draft."}
+    try:
+        _check_binding(root, sync)
+        with deck_sync_client(root) as client:
+            request(client, "DELETE", f"me/deck-sessions/{_safe_id(workspace_id)}")
+    except LeagueConflictError as error:
+        return {"status": "kept", "reason": str(error)}
+    except (OSError, ValueError) as error:
+        return {"status": "failed", "reason": str(error)}
+    return {"status": "deleted"}
+
+
 SYNC_ACTIONS = ("toLocal", "toLeague", "unchanged", "conflict", "skip")
 
 
@@ -411,7 +427,7 @@ def plan_sync_all(root: Path) -> dict[str, Any]:
     `action` (one of `SYNC_ACTIONS`), `name`, `format`, `deckId`, `workspaceId`, `reason`."""
     owner = _owner(root)
     platform = platform_url()
-    with account_client(root) as client:
+    with deck_sync_client(root) as client:
         listed = request(client, "GET", "me/deck-sessions")
         if not isinstance(listed, list):
             raise LeagueAccountError("The League did not return a deck workspace list.")

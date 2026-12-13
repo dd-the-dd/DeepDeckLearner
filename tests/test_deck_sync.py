@@ -19,6 +19,7 @@ from deepdeck_learner.settings import load_api_key, secrets_path
 
 USER_ID = "5f92ef46-f594-40a4-b186-a8a94e92a5ea"
 VERSION_ID = "2c3f12a1-dc67-42a5-b9b9-b278c64ec79b"
+ACCOUNT_KEY = "ddl_agent_account_key_for_deck_sync_tests"
 
 
 class Site:
@@ -30,6 +31,9 @@ class Site:
         self.ai_pool = {"capacity": {"limit": 1, "used": 0}, "items": []}
         self.capacity_full = False
         self.capabilities = ["league", "decks.edit", "ai-decks"]
+        self.key = ACCOUNT_KEY
+        self.key_accepted = True
+        self.auth: list[str] = []
 
     def request(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/api/v1/")
@@ -45,7 +49,13 @@ class Site:
                     "location": "/account",
                 },
             )
-        assert "ddl_session=private-session-token" in request.headers.get("cookie", "")
+        if request.headers.get("authorization") == f"Bearer {self.key}":
+            self.auth.append("apiKey")
+            if not self.key_accepted:
+                return httpx.Response(401, json={"error": {"message": "A DDL session is required"}})
+        else:
+            assert "ddl_session=private-session-token" in request.headers.get("cookie", "")
+            self.auth.append("session")
         if path == "me":
             return httpx.Response(200, json={"data": {"id": USER_ID, "displayName": "Test Player"}})
         if path == "me/agent-keys":
@@ -90,7 +100,16 @@ class Site:
             return httpx.Response(200, json={"data": value})
         pieces = path.split("/")
         workspace_id = pieces[2]
-        value = self.workspaces[workspace_id]
+        value = self.workspaces.get(workspace_id)
+        if value is None:
+            return httpx.Response(404, json={"error": {"message": "Owned deck session not found"}})
+        if request.method == "DELETE":
+            if value.get("latestVersionId"):
+                return httpx.Response(
+                    409, json={"error": {"message": "This deck is published on the League"}}
+                )
+            del self.workspaces[workspace_id]
+            return httpx.Response(200, json={"data": {"id": workspace_id, "deleted": True}})
         if request.method == "PUT":
             value.update(json.loads(request.content))
             value["hasUnpublishedChanges"] = True
@@ -451,3 +470,101 @@ def test_deck_list_marks_every_legacy_deck_for_the_playbook(tmp_path: Path, monk
     folder.mkdir(parents=True)
     (folder / f"{legacy['id']}__generic.json").write_text("{}")
     assert {d["name"]: d["playbook"] for d in downloaded_decks(tmp_path)}["Legacy"]["compiled"]
+
+
+def _token(client: TestClient) -> dict[str, str]:
+    return {"X-DeepDeck-Token": client.get("/api/v1/session").json().get("token", "")}
+
+
+def test_deck_sync_uses_the_account_api_key_and_keeps_the_owner_binding(
+    tmp_path: Path, site: Site, monkeypatch
+) -> None:
+    deck = _deck(tmp_path)
+    deck_sync.sync_deck(tmp_path, deck["id"])  # linked through the website session
+    monkeypatch.setattr(league_account, "_key_owners", {})
+    monkeypatch.setenv("DEEPDECK_API_KEY", ACCOUNT_KEY)
+    site.auth.clear()
+    before = len(site.calls)
+    deck_workshop.update_deck(tmp_path, deck["id"], {"name": "Key Tempo"})
+    synced = deck_sync.publish_deck(tmp_path, deck["id"])
+    assert synced["sync"]["ownerId"] == USER_ID
+    assert site.workspaces["workspace-1"]["name"] == "Key Tempo"
+    assert set(site.auth) == {"apiKey"}
+    assert deck_sync.plan_sync_all(tmp_path)["counts"]["unchanged"] == 1
+    assert [w["id"] for w in deck_sync.list_server_workspaces(tmp_path)] == ["workspace-1"]
+    # The key's owner is looked up once, not on every deck.
+    assert site.calls[before:].count(("GET", "me")) == 1
+
+
+def test_key_alone_syncs_and_a_refused_key_falls_back_to_the_website_session(
+    tmp_path: Path, site: Site, monkeypatch
+) -> None:
+    monkeypatch.setattr(league_account, "_key_owners", {})
+    monkeypatch.setenv("DEEPDECK_API_KEY", ACCOUNT_KEY)
+    site.key_accepted = False  # A League release without key-based deck sync.
+    deck = _deck(tmp_path)
+    deck_sync.sync_deck(tmp_path, deck["id"])
+    assert site.auth[-1] == "session"
+    league_account.sign_out(tmp_path)
+    with pytest.raises(league_account.LeagueAuthenticationError):
+        deck_sync.list_server_workspaces(tmp_path)
+    site.key_accepted = True
+    assert deck_sync.list_server_workspaces(tmp_path)[0]["id"] == "workspace-1"
+    assert site.auth[-1] == "apiKey"
+
+
+def test_bulk_delete_can_delete_site_drafts_and_reports_each_deck(
+    tmp_path: Path, site: Site, monkeypatch
+) -> None:
+    monkeypatch.setattr(league_account, "_key_owners", {})
+    monkeypatch.setenv("DEEPDECK_API_KEY", ACCOUNT_KEY)
+    draft = _deck(tmp_path)
+    deck_sync.sync_deck(tmp_path, draft["id"])
+    published = deck_workshop.create_deck(tmp_path, {"name": "Published", "format": "legacy"})
+    deck_sync.publish_deck(tmp_path, published["id"])
+    local = deck_workshop.create_deck(tmp_path, {"name": "Local", "format": "legacy"})
+    kept_locally = deck_workshop.create_deck(tmp_path, {"name": "Kept", "format": "legacy"})
+    deck_sync.sync_deck(tmp_path, kept_locally["id"])
+    client = TestClient(create_app(tmp_path))
+
+    # Without the choice, the site is never called and every site draft stays.
+    before = len(site.calls)
+    body = client.post(
+        "/api/v1/deck-workshop/decks/delete",
+        json={"deckIds": [kept_locally["id"]]},
+        headers=_token(client),
+    ).json()
+    assert body["deleted"][0]["id"] == kept_locally["id"] and "site" not in body["deleted"][0]
+    assert not any(method == "DELETE" for method, _ in site.calls[before:])
+    assert "workspace-3" in site.workspaces
+
+    result = client.post(
+        "/api/v1/deck-workshop/decks/delete",
+        json={"deckIds": [draft["id"], published["id"], local["id"]], "deleteSiteDrafts": True},
+        headers=_token(client),
+    )
+    assert result.status_code == 200, result.text
+    sites = {item["id"]: item["site"] for item in result.json()["deleted"]}
+    assert sites[draft["id"]] == {"status": "deleted"}
+    assert sites[published["id"]]["status"] == "kept"
+    assert "published" in sites[published["id"]]["reason"]
+    assert sites[local["id"]]["status"] == "notLinked"
+    assert deck_workshop.list_decks(tmp_path) == []
+    assert set(site.workspaces) == {"workspace-2", "workspace-3"}
+
+
+def test_a_failed_site_delete_never_blocks_the_local_delete(
+    tmp_path: Path, site: Site, monkeypatch
+) -> None:
+    deck = _deck(tmp_path)
+    deck_sync.sync_deck(tmp_path, deck["id"])  # website session only (no account key)
+    client = TestClient(create_app(tmp_path))
+    site.offline = True
+    result = client.post(
+        "/api/v1/deck-workshop/decks/delete",
+        json={"deckIds": [deck["id"]], "deleteSiteDrafts": True},
+        headers=_token(client),
+    ).json()
+    assert result["deleted"][0]["site"]["status"] == "failed"
+    assert "unavailable" in result["deleted"][0]["site"]["reason"]
+    assert deck_workshop.list_decks(tmp_path) == []
