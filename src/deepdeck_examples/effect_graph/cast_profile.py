@@ -57,8 +57,20 @@ def _mana_units(mana: Any) -> list[str]:
     if isinstance(mana, str):
         return [s if s in COLORS else "C" for s in PIP.findall(mana)]
     if isinstance(mana, Mapping) and mana.get("kind") == "chooseColor":
-        return ["*"] * int(mana.get("amount", 1))
+        return ["*"] * _fixed_amount(mana.get("amount", 1))
     return []
+
+
+def _fixed_amount(amount: Any) -> int:
+    """A mana amount as a count: an integer, or one for a variable amount (Nykthos's devotion,
+    a count of permanents), which the line search cannot know ahead."""
+    if isinstance(amount, bool):
+        return 1
+    if isinstance(amount, int):
+        return max(0, amount)
+    if isinstance(amount, Mapping) and amount.get("kind") == "integer" and isinstance(amount.get("value"), int):
+        return max(0, int(amount["value"]))
+    return 1
 
 
 def _land_supply(definition: Mapping[str, Any], rules: list[Any]) -> dict[str, Any]:

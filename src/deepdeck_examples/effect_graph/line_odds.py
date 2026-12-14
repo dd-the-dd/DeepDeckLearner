@@ -18,6 +18,11 @@ turn, and at most one new card a turn), so the land count only depends on
 the cards seen by T. Mana on turn T is the best set of min(T, L) seen lands
 plus the fast mana seen (one-shots, rituals). `monte_carlo_curve` samples the
 same predicate and is the cross-check.
+
+The number of capped count vectors is the product of the classes' caps: a Legacy list (four-ofs, a
+few kinds of land) stays in the tens of thousands, but a three-colour Commander singleton list splits
+its lands into many kinds and reaches millions (and as many predicate calls). Past `MAX_STATES`
+vectors `exact_curve` samples the same predicate instead (`monte_carlo_curve`, fixed seed).
 """
 
 from __future__ import annotations
@@ -35,6 +40,13 @@ from .castability import ANY, can_pay, fetch_colors
 Cost = tuple[int, tuple[tuple[str, int], ...]]
 ZERO: Cost = (0, ())
 SEED = 20261211
+MAX_STATES = 100_000
+"""Most capped count vectors `exact_curve` enumerates; a larger line is sampled (`monte_carlo_curve`)."""
+FALLBACK_SAMPLES = 4000
+
+
+class StateSpaceTooLarge(Exception):
+    """The exact enumeration of a line would exceed `MAX_STATES` count vectors."""
 
 
 def cost_key(cost: Mapping[str, Any] | None) -> Cost:
@@ -202,6 +214,7 @@ class LineModel:
             else:
                 classes.append(DrawClass(label, tuple(names), copies, min(copies, ritual_cap), ritual=True))
         self.classes = classes
+        self._caps = tuple(c.cap for c in classes)
         self.class_of = {card: i for i, c in enumerate(classes) for card in c.cards}
         self.options = [
             [(self.class_of[a.card], a) for a in g.alternatives if a.card in self.class_of] for g in self.groups
@@ -213,6 +226,7 @@ class LineModel:
         self._memo: dict[tuple[Any, ...], bool] = {}
         self._staged_memo: dict[tuple[Any, ...], bool] = {}
         self._mana_memo: dict[tuple[Any, ...], tuple[list[list[str]], list[str], int]] = {}
+        self._land_memo: dict[tuple[Any, ...], list[list[str]]] = {}
 
     def pieces_only(self) -> LineModel:
         """The same line with every cost waived: the odds of assembling the pieces."""
@@ -308,7 +322,7 @@ class LineModel:
         for i, c in enumerate(self.classes):
             if c.land is not None and counts[i]:
                 forced = used[i] if self.groups and self._is_land_piece(i) else 0
-                lands.append((c, counts[i], forced))
+                lands.append((i, counts[i], forced))
         oneshots: list[str] = []
         rituals = 0
         for i, c in enumerate(self.classes):
@@ -322,27 +336,57 @@ class LineModel:
         played = min(max(0, cap), sum(n for _, n, _ in lands))
         if sum(f for _, _, f in lands) > played:
             return [], oneshots, rituals
+        # The land options only depend on the lands seen, and no kind gives more than `played` of them:
+        # shared by every count vector with those lands.
+        seen = tuple((i, min(n, played), f) for i, n, f in lands)
+        key = (seen, played)
+        if key not in self._land_memo:
+            self._land_memo[key] = self._land_options(seen, played)
+        return self._land_memo[key], oneshots, rituals
+
+    def _land_options(self, lands: Sequence[tuple[int, int, int]], played: int) -> list[list[str]]:
+        """Every multiset of land units that `played` of the seen lands give (`lands`: class, seen, forced);
+        when all of them enter tapped, one of the first such kind was played this turn and gives nothing.
+        Built kind by kind, keeping the distinct partial picks only (units counted per unit): a Commander
+        list has many kinds of land, and walking every pick of every kind is exponential in them."""
+        alphabet = sorted({u for i, _, _ in lands for u in self.classes[i].land or ()})
+        index = {u: j for j, u in enumerate(alphabet)}
+
+        def vector(land: tuple[str, ...]) -> tuple[int, ...]:
+            out = [0] * len(alphabet)
+            for unit in land:
+                out[index[unit]] += 1
+            return tuple(out)
+
+        # (lands picked, units per unit, the first tapped kind picked, whether an untapped one is).
+        empty = (0,) * len(alphabet)
+        states: set[tuple[int, tuple[int, ...], tuple[int, ...] | None, bool]] = {(0, empty, None, False)}
+        room = sum(n for _, n, _ in lands)
+        for i, seen, forced in lands:
+            c = self.classes[i]
+            step = vector(c.land or ())
+            room -= seen
+            grown: set[tuple[int, tuple[int, ...], tuple[int, ...] | None, bool]] = set()
+            for picked, units, first_tapped, untapped in states:
+                for k in range(forced, min(seen, played - picked) + 1):
+                    if picked + k + room < played:
+                        continue  # the kinds left cannot fill the land drops any more
+                    if not k:
+                        grown.add((picked, units, first_tapped, untapped))
+                        continue
+                    grown.add((picked + k, tuple(a + k * b for a, b in zip(units, step, strict=True)),
+                               first_tapped if first_tapped is not None or not c.tapped else step,
+                               untapped or not c.tapped))
+            states = grown
         options: set[tuple[str, ...]] = set()
-        ranges = [range(f, n + 1) for _, n, f in lands]
-        for pick in itertools.product(*ranges):
-            if sum(pick) != played:
+        for picked, units, first_tapped, untapped in states:
+            if picked != played:
                 continue
-            units: list[str] = []
-            tapped: list[tuple[str, ...]] = []
-            untapped = False
-            for (c, _, _), k in zip(lands, pick, strict=True):
-                if not k or c.land is None:
-                    continue
-                units += list(c.land) * k
-                if c.tapped:
-                    tapped.append(c.land)
-                else:
-                    untapped = True
-            if tapped and not untapped:
-                for unit in tapped[0]:
-                    units.remove(unit)  # one of them was played this turn
-            options.add(tuple(sorted(units)))
-        return [list(o) for o in options] or [[]], oneshots, rituals
+            if first_tapped is not None and not untapped:
+                # One of them was played this turn.
+                units = tuple(a - b for a, b in zip(units, first_tapped, strict=True))
+            options.add(tuple(u for u, n in zip(alphabet, units, strict=True) for _ in range(n)))
+        return [list(o) for o in options] or [[]]
 
     def _is_land_piece(self, i: int) -> bool:
         return i in self.land_pieces
@@ -350,7 +394,7 @@ class LineModel:
     # -- counts ----------------------------------------------------------------------------
 
     def capped(self, counts: Sequence[int]) -> tuple[int, ...]:
-        return tuple(min(n, c.cap) for n, c in zip(counts, self.classes, strict=True))
+        return tuple(map(min, counts, self._caps))
 
     def counts_of(self, cards: Mapping[str, int]) -> list[int]:
         counts = [0] * len(self.classes)
@@ -392,6 +436,7 @@ def first_possible(model: LineModel, order: Sequence[str], until: int, on_the_pl
 
 def _states(model: LineModel, remaining: Sequence[int], known: Sequence[int], max_draw: int,
             designated: int | None) -> dict[tuple[int, tuple[int, ...]], float]:
+    limit = MAX_STATES
     states: dict[tuple[int, tuple[int, ...]], float] = {(0, ()): 1.0}
     for i, cls in enumerate(model.classes):
         nxt: dict[tuple[int, tuple[int, ...]], float] = defaultdict(float)
@@ -405,6 +450,8 @@ def _states(model: LineModel, remaining: Sequence[int], known: Sequence[int], ma
                     w *= a
                     count -= 1
                 nxt[(drawn + a, (*vec, min(count, cls.cap)))] += w
+            if len(nxt) > limit:
+                raise StateSpaceTooLarge(f"{model.classes[i].label}: over {limit} count vectors")
         states = nxt
     return states
 
@@ -416,7 +463,17 @@ def _delayed(curve: list[float], delay: int, horizon: int) -> list[float]:
 
 def exact_curve(model: LineModel, horizon: int, *, on_the_play: bool = True,
                 known: Mapping[str, int] | None = None, hand_size: int = 7) -> list[float]:
-    """P(line online by turn T), T = 1..horizon; `known` cards are already in hand."""
+    """P(line online by turn T), T = 1..horizon; `known` cards are already in hand. Exact, unless the line
+    has more than `MAX_STATES` count vectors: then sampled with the same predicate (`monte_carlo_curve`)."""
+    try:
+        return _exact_curve(model, horizon, on_the_play=on_the_play, known=known, hand_size=hand_size)
+    except StateSpaceTooLarge:
+        return monte_carlo_curve(model, horizon, on_the_play=on_the_play, samples=FALLBACK_SAMPLES,
+                                 known=known, hand_size=hand_size)
+
+
+def _exact_curve(model: LineModel, horizon: int, *, on_the_play: bool, known: Mapping[str, int] | None,
+                 hand_size: int) -> list[float]:
     if model.delay:
         inner = _possible_curve(model, horizon - model.delay, on_the_play, known, hand_size) \
             if horizon > model.delay else []

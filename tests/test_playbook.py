@@ -464,6 +464,16 @@ def test_choice_table_reads_winding_way_from_the_ir() -> None:
         "library.composition"
 
 
+def test_choice_table_skips_bindings_whose_value_is_not_a_mapping() -> None:
+    # A binding's value is any IR expression: a bare integer or boolean, and a move of a bare value.
+    rules = [{"kind": "spellAbility", "effects": [
+        {"kind": "bind", "id": "n", "value": 3}, {"kind": "bind", "id": "flag", "value": True},
+        {"kind": "chooseOption", "id": "pick", "options": ["Creature", "Land"]},
+        {"kind": "moveCards", "cards": True, "to": {"kind": "hand"}}]}]
+
+    assert choice_table([{"name": "Odd Card", "rules": rules}]) == {}
+
+
 async def ww_agent(lands: int, creatures: int) -> ForgeReferenceAgent:
     lib = winding_way_library(lands, creatures)
     main = lib.decks["ww"].main
