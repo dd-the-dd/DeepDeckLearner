@@ -22,13 +22,14 @@ STRUCTURAL = frozenset(
         "shuffleZone", "recordLibrarySearch", "storeDecision", "emitAbilitySignal",
         "tryPayCost", "setEnteringState", "putEnteringCounters", "grantKeyword",
         "addCardType", "attachPermanent", "bind", "chooseCards", "chooseOption",
-        "replaceEntryDestination", "addSubtypeToPermanent",
+        "replaceEntryDestination", "addSubtypeToPermanent", "modifySubtypeSet", "setColors",
     }
 )
 STATIC_NEUTRAL = frozenset(
     {
         "grantKeyword", "additionalCastingCost", "prohibitActivation",
         "attackEachCombatIfAble", "setBasePowerToughness", "addSubtype", "addCardType", "grantFlashCasting",
+        "unpreventableDamage", "modifySubtypeSet", "loseKeywords",
     }
 )
 SPELLS = {"kind": "or", "operands": [{"kind": "cardTypeContains", "value": "Instant"},
@@ -41,6 +42,10 @@ COUNT_KINDS = {
 }
 BASIC_TYPES = ("Plains", "Island", "Swamp", "Mountain", "Forest")
 ZONES = {"hand", "library", "graveyard", "exile", "battlefield", "anyGraveyard"}
+KEYWORD_EDGES = frozenset({"cascade", "storm", "prowess", "flashback", "escape", "jumpStart", "retrace", "unearth",
+                           "dredge", "cycling"})
+"""Keywords whose rules move resources; the walker gives them an ability node and edges."""
+
 TRIGGER_LABELS = {
     "spellAbility": "Spell",
     "activatedAbility": "Activated ability",
@@ -52,10 +57,13 @@ TRIGGER_LABELS = {
 
 
 def _types_in(where: Any) -> set[str]:
+    """Card types a filter asks for; a negated type ("nonland") is not one of them."""
     found: set[str] = set()
 
     def visit(value: Any) -> None:
         if isinstance(value, Mapping):
+            if value.get("kind") == "not":
+                return
             if value.get("kind") == "cardTypeContains":
                 found.add(str(value.get("value")))
             elif value.get("kind") == "subtypeContains" and value.get("value") in BASIC_TYPES:
@@ -218,6 +226,9 @@ class CardWalker:
     def rule(self, i: int, rule: Mapping[str, Any]) -> None:
         kind = str(rule.get("kind", ""))
         path = f"rules[{i}]"
+        if kind == "keywordAbility" and isinstance(rule.get("ability"), Mapping):
+            self.keyword(i, rule["ability"], path)
+            return
         if kind in {"keywordAbility", "keywordAbilityGroup", "rulesMarker"}:
             return
         if kind not in TRIGGER_LABELS:
@@ -254,6 +265,47 @@ class CardWalker:
         self.effects(rule.get(key) or [], f"{path}.{key}")
         if kind == "triggeredAbility":
             self.rider(rule)
+
+    def keyword(self, i: int, ability: Mapping[str, Any], path: str) -> None:
+        """Keywords that move resources (CR 702): the keyword kind is the IR node, its rules give the
+        edges. Evasion and combat keywords move nothing and stay with `cuts`/`lethal`."""
+        kind = str(ability.get("kind", ""))
+        res = self.b.resource
+        me = self.side
+        one = {"kind": "integer", "value": 1}
+        path = f"{path}.ability"
+        if kind not in KEYWORD_EDGES:
+            return
+        self.bindings = {}
+        self.ability_node(i, "keywordAbility", kind, keyword=kind)
+        if kind == "cascade":
+            # CR 702.85: on cast, exile from the top until a cheaper nonland card, cast it free.
+            self.emit("moves", res(me, "library"), res(me, "stack"), path, via=self.ability, quantity=one, free=True,
+                      filter={"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}}, keyword=kind)
+        elif kind == "storm":
+            # CR 702.40: a copy for each spell cast before it this turn.
+            self.emit("reads", res(me, "stack"), self.ability, path, expression="spellsCastThisTurn", keyword=kind)
+            self.emit("produces", self.ability, res(me, "stack"), path, effect="copyStackItem", keyword=kind,
+                      quantity={"kind": "spellsCastThisTurn"})
+        elif kind == "prowess":
+            # CR 702.108: +1/+1 until end of turn per noncreature spell its controller casts.
+            self.emit("reads", res(me, "stack"), self.ability, path, expression="noncreatureSpellsCast", keyword=kind)
+            self.emit("produces", self.ability, res(me, "creatures"), path, power=one, untilEndOfTurn=True, keyword=kind)
+        elif kind in {"flashback", "escape", "jumpStart", "retrace"}:
+            # Cast from the graveyard (CR 702.34 flashback, 702.138 escape).
+            self.emit("moves", res(me, "graveyard"), res(me, "stack"), path, via=self.ability, quantity=one, keyword=kind)
+        elif kind == "unearth":
+            self.emit("moves", res(me, "graveyard"), res(me, "creatures"), path, via=self.ability, quantity=one,
+                      keyword=kind)
+        elif kind == "dredge":
+            # CR 702.52: instead of a draw, mill N and return this card to hand.
+            self.emit("moves", res(me, "library"), res(me, "graveyard"), path, via=self.ability,
+                      quantity=ability.get("count") or one, keyword=kind)
+            self.emit("recurs", self.ability, res(me, "graveyard"), path, to=res(me, "hand"), keyword=kind)
+        elif kind == "cycling":
+            # Discard it from hand, then its effects (a draw, a land search...).
+            self.emit("moves", res(me, "hand"), res(me, "graveyard"), path, via=self.ability, quantity=one, keyword=kind)
+            self.effects(ability.get("effects") or [], f"{path}.effects")
 
     def additional_cost(self, cost: Mapping[str, Any], path: str) -> None:
         """"As an additional cost, sacrifice a creature" (Life's Legacy): the creature's power is bound
@@ -370,6 +422,33 @@ class CardWalker:
             self.emit("moves", self.b.resource(self.side, "hand"), self.b.resource(self.side, "graveyard"), path, via=self.ability)
         elif kind == "tapPermanentsWithTotalPower":
             self.emit("reads", self.b.resource(self.side, "creatures"), self.ability, path)
+        elif kind == "payLoyalty":
+            # A planeswalker ability: a minus spends loyalty, a plus adds it.
+            amount = int((cost.get("amount") or {}).get("value", 0) or 0)
+            edge, ends = (("produces", (self.ability, self.b.resource(self.side, "counters"))) if amount > 0
+                          else ("consumes", (self.b.resource(self.side, "counters"), self.ability)))
+            self.emit(edge, ends[0], ends[1], path, counter="loyalty", selfTarget=True,
+                      quantity={"kind": "integer", "value": abs(amount)})
+        elif kind == "conditional":
+            # An optional extra cost (buyback, kicker paid as a mode): its costs, as an option.
+            for c, inner in enumerate(cost.get("then") or []):
+                if isinstance(inner, Mapping):
+                    self.cost(inner, f"{path}.then[{c}]")
+        elif kind == "returnPermanentToOwnersHand":
+            # Bounce one of yours as a cost (Deprive, the karoo lands).
+            chosen = self.bindings.get(str((cost.get("permanent") or {}).get("id", "")), {})
+            origin = battlefield_resource(chosen.get("where"))
+            self.emit("moves", self.b.resource(self.side, origin), self.b.resource(self.side, "hand"), path,
+                      via=self.ability, quantity={"kind": "integer", "value": 1})
+        elif kind == "exileObject":
+            chosen = self.bindings.get(str((cost.get("object") or {}).get("id", "")).split(":")[0]) or \
+                self.bindings.get(str((cost.get("object") or {}).get("id", "")), {})
+            origins = self.zone_resources(chosen.get("zone")) if chosen.get("zone") else []
+            if not origins:
+                self.missing("cost:exileObject", path)
+            for origin in origins:
+                self.emit("moves", origin, self.b.resource(self.side, "exile"), path, via=self.ability,
+                          quantity={"kind": "integer", "value": 1})
         elif kind in {"removeCounters", "payPlayerCounters"}:
             self.emit("consumes", self.b.resource(self.side, "counters"), self.ability, path,
                       quantity=cost.get("count"), counter=cost.get("counter"))
@@ -440,6 +519,46 @@ class CardWalker:
                 self.emit("affects", self.ability, self.b.resource(s, resource), path, effect=kind)
         elif kind == "grantWard":
             self.protection("ward", (modifier.get("objects") or {}).get("where"), path, target="creatures")
+        elif kind == "replaceGraveyardDestination":
+            # Cards bound for these graveyards are exiled instead (Leyline of the Void, Rest in Peace):
+            # a hoser on the opponent's graveyard, a drawback on one's own.
+            for s in self.sides(modifier.get("graveyardOwners") or {"kind": "eachPlayer"}):
+                edge = "targets" if s != self.side else "affects"
+                self.emit(edge, self.ability, self.b.resource(s, "graveyard"), path, effect=kind,
+                          filter=modifier.get("where"), destination=(modifier.get("to") or {}).get("kind"))
+        elif kind == "setLandSubtype":
+            # Lands become a basic type and lose their abilities (Blood Moon): the matching lands
+            # of both sides now tap for one colour only.
+            where = (modifier.get("objects") or {}).get("where")
+            self.emit("targets", self.ability, self.b.resource(other(self.side), "lands"), path, effect=kind,
+                      filter=where, subtype=modifier.get("subtype"))
+            self.emit("affects", self.ability, self.b.resource(self.side, "lands"), path, effect=kind,
+                      filter=where, subtype=modifier.get("subtype"))
+        elif kind in {"prohibitPlayerAction", "prohibitDraw"}:
+            # A player may not do something (gain life, draw extra): a hoser on what it names.
+            resource = {"gainLife": "life", "draw": "hand", "search": "library"}.get(
+                str(modifier.get("action", "draw" if kind == "prohibitDraw" else "")), "permanents")
+            for s in self.sides(modifier.get("players") or {"kind": "eachPlayer"}):
+                self.emit("targets" if s != self.side else "affects", self.ability, self.b.resource(s, resource),
+                          path, effect=kind, action=modifier.get("action"))
+        elif kind == "doesNotUntap":
+            # Matching permanents skip their untap (Choke on Islands).
+            where = (modifier.get("objects") or {}).get("where")
+            self.emit("targets", self.ability, self.b.resource(other(self.side), battlefield_resource(where)),
+                      path, effect=kind, filter=where)
+        elif kind == "replaceDraw":
+            # An opponent's extra draws become something else (Hullbreacher): a hoser on their hand,
+            # and the replacement's effects for its controller.
+            for s in self.sides(modifier.get("player")):
+                self.emit("targets", self.ability, self.b.resource(s, "hand"), path, effect=kind,
+                          exceptFirstInDrawStep=modifier.get("exceptFirstInDrawStep"))
+            self.effects(modifier.get("effects") or [], f"{path}.effects")
+        elif kind == "minimumCastingMana":
+            # A floor on what spells cost (Trinisphere): a tax on cheap spells, whoever casts them.
+            for s in self.sides(modifier.get("players") or {"kind": "eachPlayer"}):
+                edge = "targets" if s != self.side else "affects"
+                self.emit(edge, self.ability, self.b.resource(s, "stack"), path, effect=kind,
+                          amount=modifier.get("amount"), filter=modifier.get("where"))
         elif kind not in STATIC_NEUTRAL:
             self.missing(f"modifier:{kind}", path)
 
@@ -479,6 +598,11 @@ class CardWalker:
                 self.condition(effect["condition"], f"{path}.condition")
             self.effects(effect.get("then") or [], f"{path}.then", optional=optional)
             self.effects(effect.get("else") or [], f"{path}.else", optional=optional)
+        elif kind == "chooseOneEffect":
+            # Modal: each option may be the one chosen (Pestermite: tap or untap).
+            for o, option in enumerate(effect.get("options") or []):
+                if isinstance(option, Mapping):
+                    self.effects(option.get("effects") or [], f"{path}.options[{o}].effects", optional=True)
         elif kind == "forEachPlayer":
             self.players[str(effect.get("bind", ""))] = effect.get("players")
             self.effects(effect.get("effects") or [], f"{path}.effects", optional=optional)
@@ -560,8 +684,50 @@ class CardWalker:
             self.emit("targets", self.ability, res(other(me), "permanents"), path, effect=kind)
         elif kind == "becomeCreature":
             self.emit("produces", self.ability, res(me, "creatures"), path, power=effect.get("basePower"))
-        elif kind == "copyStackItem":
+        elif kind in {"copyStackItem", "copyResolvingStackObject"}:
             self.emit("produces", self.ability, res(me, "stack"), path, effect=kind)
+        elif kind == "transformPermanent":
+            # The permanent turns into its other face (Delver of Secrets): the back face's stats are
+            # not in the IR, so only the change is recorded.
+            own = (effect.get("object") or {}).get("kind") == "self" or None
+            self.emit("affects", self.ability, res(me, battlefield_resource(None)), path, effect=kind, selfTarget=own)
+        elif kind == "setBasePowerToughness":
+            # A land or artifact that becomes a creature (Mutavault): a body of that power.
+            self.emit("produces", self.ability, res(me, "creatures"), path, power=effect.get("power"),
+                      untilEndOfTurn=bool(effect.get("duration")) or None, effect=kind)
+        elif kind == "winGame":
+            for s in self.sides(effect.get("player")):
+                self.emit("produces", self.ability, res(s, "win"), path, effect=kind)
+        elif kind == "grantExtraTurn":
+            for s in self.sides(effect.get("player")):
+                self.emit("produces", self.ability, res(s, "turns"), path, effect=kind)
+        elif kind == "dealDividedDamage":
+            # Damage split among targets (Fury): the targets' kinds from the declaration.
+            target = self.bindings.get(str(effect.get("targetsDecisionId", "")), {})
+            name = battlefield_resource(target.get("where")) if target.get("targets") == "permanents" else "creatures"
+            self.emit("targets", self.ability, res(other(me), name), path, effect="dealDamage",
+                      filter=target.get("where"), divided=True)
+        elif kind in {"putPermanentOnOwnerLibrary", "installLoseAllAbilities"}:
+            # Tuck (Vanish from Sight) or blank (Merfolk Trickster) a permanent.
+            target = self.bindings.get(str((effect.get("permanent") or effect.get("object") or {}).get("id", "")), {})
+            self.emit("targets", self.ability, res(other(me), battlefield_resource(target.get("where"))), path,
+                      effect=kind, filter=target.get("where"), temporary=bool(effect.get("duration")) or None)
+        elif kind == "gainControlPermanent":
+            # Steal a permanent (Zealous Conscripts, Threaten): it leaves the opponent's board,
+            # for this turn only when the effect has a duration.
+            target = self.bindings.get(str((effect.get("permanent") or {}).get("id", "")), {})
+            name = battlefield_resource(target.get("where"))
+            self.emit("targets", self.ability, res(other(me), name), path, effect=kind,
+                      filter=target.get("where"), temporary=bool(effect.get("duration")) or None)
+        elif kind == "grantPermission" and (effect.get("action") or {}).get("kind") == "cast":
+            # Cast a chosen card from where it is (Emry: an artifact card from the graveyard).
+            source = self.bound((effect.get("action") or {}).get("card") or {}) or {}
+            origins = self.zone_resources(source.get("zone"), source.get("where")) if source.get("zone") else []
+            if not origins:
+                self.missing("grantPermission:cast", path)
+            for origin in origins:
+                self.emit("moves", origin, res(me, "stack"), path, via=self.ability,
+                          quantity={"kind": "integer", "value": 1}, filter=source.get("where"), optional=opt)
         elif kind == "castAnyNumber":
             zone = {"kind": str(effect.get("sourceZone") or "hand"), "player": effect.get("player")}
             for origin in self.zone_resources(zone, effect.get("where")):
@@ -642,6 +808,10 @@ class CardWalker:
         elif kind in REMOVAL:
             chosen_target = self.bindings.get(str((effect.get("permanent") or effect.get("object") or {}).get("id", "")), {})
             name = battlefield_resource(chosen_target.get("where"))
+            if effect.get("bind") and kind == "exilePermanent":
+                # The exiled permanent may come back (a blink: Eldrazi Confluence, Ephemerate).
+                self.bindings[str(effect["bind"])] = {"zone": {"kind": "exile"}, "where": chosen_target.get("where"),
+                                                      "count": {"kind": "integer", "value": 1}}
             for s in (other(me), me) if chosen_target else (other(me),):
                 self.emit("targets", self.ability, res(s, name), path, effect=kind, filter=chosen_target.get("where"))
         elif kind in COUNTERS:
@@ -720,6 +890,9 @@ class CardWalker:
             return self.bindings.get(str(cards.get("id", "")))
         if kind == "cardsInZone":
             return {"zone": cards.get("zone"), "where": cards.get("where")}
+        if kind == "cardsExiledWithSource":
+            # What this card exiled (Oblivion Ring): it comes back when the card leaves.
+            return {"zone": {"kind": "exile"}, "where": None, "exiledWithSource": True}
         if kind == "self":
             # The card itself, from wherever it is (a spell going back to the library, a dredger).
             return {"zone": {"kind": "graveyard" if "Instant" in self.type_line or "Sorcery" in self.type_line
@@ -753,6 +926,11 @@ class CardWalker:
             options = self.options.get(str(where.get("decisionId", ""))) or []
             where = {"kind": "or", "operands": [{"kind": "cardTypeContains", "value": o} for o in options], "chosen": True}
         filter_ = where or source.get("where")
+        if source.get("exiledWithSource"):
+            # The exile was temporary: the opponent's permanent returns when this card leaves.
+            self.emit("affects", self.ability, self.b.resource(other(self.side), "permanents"), path,
+                      effect="returnExiledWithSource")
+            return
         targets = self.zone_resources(to, filter_)
         if "look" in source:
             # Top N cards looked at: the matching ones are taken (Mulch), the rest go elsewhere.
