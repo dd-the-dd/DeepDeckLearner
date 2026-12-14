@@ -712,7 +712,18 @@ button { color: inherit; }
 .replay-theater-header summary { cursor:pointer;white-space:nowrap; }
 .replay-theater-header details > div { position:absolute;right:10px;top:100%;width:min(480px,calc(100vw - 20px));max-height:70dvh;overflow:auto;border:1px solid var(--dd-line);border-radius:6px;background:var(--dd-paper);box-shadow:var(--dd-shadow);padding:18px; }
 .replay-theater > .replay-stage { flex:1;min-height:0;display:grid;padding:8px; }
-.live-match-theater > .replay-stage { position:relative;overflow:hidden; }
+.live-match-theater > .replay-stage { position:relative;overflow:hidden;padding:0;background:#0f1215; }
+/* The live viewer's header is one slim dark bar in the table's colours: the table keeps the height. */
+.live-match-theater { background:#0f1215; }
+.live-match-theater .live-theater-bar { min-height:0;gap:14px;padding:5px 12px;border-bottom:1px solid #2a2f36;background:#14181d;color:#e8e2d6; }
+.live-match-theater .live-theater-bar > div { display:flex;align-items:baseline;gap:10px; }
+.live-match-theater .live-theater-bar small { flex:none;color:#9a958a;font-size:10px; }
+.live-match-theater .live-theater-bar h2 { margin:0;font-size:15px;color:#f3ede2; }
+.live-match-theater .live-theater-bar > button { padding:4px 10px;font-size:12px;border-color:#3a4048;background:transparent;color:#e8e2d6; }
+.live-match-theater .live-theater-bar > button:hover { background:#232931; }
+.live-view-notice { flex:none;max-width:34%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#c9a24a;font-size:12px; }
+.live-match-theater .live-view-progress { color:#9a958a; }
+.live-match-theater > .inline-error,.live-match-theater > .muted { margin:0;padding:4px 12px;font-size:12px; }
 .replay-theater > .spectator-perspective,.replay-theater > .match-sound-controls,.replay-theater > .live-playback-controls {flex:none;}
 .replay-theater .pixi-replay { height:100%;gap:5px; }
 .replay-theater .pixi-replay-stage { height:100%;min-height:0; }
