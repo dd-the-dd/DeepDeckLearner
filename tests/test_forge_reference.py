@@ -466,13 +466,26 @@ def test_board_assessment_recognizes_a_noncombat_mill_clock() -> None:
         "mill-engine",
         "Mill Engine",
         "Artifact",
-        rules=[{"text": "At the beginning of your upkeep, target opponent mills four cards."}],
+        # Its Engine IR: "At the beginning of your upkeep, target opponent mills four cards."
+        rules=[{"kind": "triggeredAbility", "source": {"kind": "self"},
+                "event": {"kind": "stepBegan", "step": "upkeep"},
+                "effects": [{"kind": "mill", "count": {"kind": "integer", "value": 4},
+                             "player": {"kind": "chosenTarget", "id": "targetPlayer"}}]}],
     )
     assessment = assess_board(game(battlefield=[mill_engine]), StrategyPolicy.from_mapping(None))
 
     assert assessment.our_clock.kind == "mill"
     assert assessment.our_clock.turns < 99
     assert assessment.our_clock.sources == ("Mill Engine",)
+    # The rate is the IR's four cards: a 40-card library falls in ten turns.
+    assert assessment.our_clock.turns == 10
+
+
+def test_board_assessment_recognizes_a_poison_clock() -> None:
+    infect = card("blight", "Blighted Agent", "Creature", power=4, toughness=1,
+                  rules=[{"ability": {"kind": "infect"}, "kind": "keywordAbility", "source": {"kind": "self"}}])
+    assessment = assess_board(game(battlefield=[infect]), StrategyPolicy.from_mapping(None))
+    assert assessment.our_clock.kind == "poison" and assessment.our_clock.turns == 3  # 4 poison a turn
 
 
 def test_opening_hand_scores_plan_and_early_action_not_only_land_count() -> None:

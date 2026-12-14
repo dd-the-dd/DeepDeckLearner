@@ -532,7 +532,13 @@ class CardWalker:
             self.effects(effect.get("onPerformed") or [], f"{path}.onPerformed", optional=optional)
         elif kind == "grantAdditionalLandPlays":
             self.land_plays(effect.get("count"), path, per_turn=False)
-        elif kind in {"removeCounters", "addPlayerCounters", "proliferate"}:
+        elif kind == "addPlayerCounters":
+            # A player's counters (poison: Vraska's Fall) go to that player, often the opponent.
+            count = effect.get("count")
+            for s in self.sides(effect.get("player")):
+                self.emit("produces", self.ability, res(s, "counters"), path, counter=effect.get("counter"),
+                          quantity=count if isinstance(count, Mapping) else {"kind": "integer", "value": int(count or 1)})
+        elif kind in {"removeCounters", "proliferate"}:
             edge = "consumes" if kind == "removeCounters" else "produces"
             ends = (res(me, "counters"), self.ability) if edge == "consumes" else (self.ability, res(me, "counters"))
             count = effect.get("count")

@@ -347,7 +347,7 @@ def plan_lock(me: Side, them: Side, index: int) -> LockPlan | None:
         return None
     under = LineSearch(search.graph, search.side, chains=search.chains, horizon=search.horizon,
                        threshold=search.threshold, on_the_play=search.on_the_play, samples=search.samples,
-                       definitions=search.definitions, deck=locked.deck)
+                       definitions=search.definitions, deck=locked.deck, win=search.win)
     found, _ = under.run(budget=10.0)
     lines = [taxed for line_ in found for taxed in [_under(under, line_, locked)] if taxed is not None][:8]
     clock = Clock(under, lines, horizon=LETHAL_HORIZON)

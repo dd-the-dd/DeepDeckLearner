@@ -243,13 +243,15 @@ def test_reanimator_search_finds_entomb_then_reanimate_first(reanimator_lines: t
 
 def test_known_hands_against_the_reanimator_lines(reanimator_lines: tuple[Any, list[Any], list[Any]]) -> None:
     search, lines, _ = reanimator_lines
-    blanks = ["Spoils of the Vault", "Spoils of the Vault", "Stitcher's Supplier", "Stitcher's Supplier"]
+    # Cards that are no threat by themselves (Stitcher's Supplier is a 1/1: a small clock now).
+    blanks = ["Spoils of the Vault", "Spoils of the Vault", "Unmask", "Unmask"]
     # Entomb on turn 1 with the Sea, Reanimate on turn 2 with the same Sea: the fatty attacks from turn 3
     # until the opponent is dead (lethal turns now, to turn 10).
     result = evaluate_hand(["Underground Sea", "Entomb", "Reanimate", *blanks], found=(search, lines))
     assert result["lineMethod"] == "exact" and len(result["curve"]) == 10
     first = result["curve"].index(1.0)
-    assert result["curve"][:first] == [0.0] * first and first >= 3
+    # Before it only a lucky draw (Dark Ritual for a turn-1 Reanimate) kills: well under 1%.
+    assert max(result["curve"][:first]) < 0.01 and first >= 3
     assert result["verdict"] == "keep"
     # A Dark Ritual makes it a turn-1 line: lethal a turn earlier.
     ritual = evaluate_hand(["Underground Sea", "Entomb", "Reanimate", "Dark Ritual", *blanks[:3]], found=(search, lines))

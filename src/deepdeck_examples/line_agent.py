@@ -119,41 +119,50 @@ def online_turn(evaluator: HandEvaluator, order: Sequence[str], hand_size: int) 
     return min((t for t in evaluator.clock.row(order, hand_size) if t is not None), default=None)
 
 
+def online_value(evaluator: HandEvaluator, order: Sequence[str], hand_size: int) -> list[float]:
+    """Per turn T, the size of the plan online by then: the largest impact (`win.impact`) of a line
+    online by T. A 1/1 online is 0.15 of a plan, the combo 1: small threats do not pass for the plan."""
+    row = evaluator.clock.row(order, hand_size)
+    lines = evaluator.clock.lines
+    out = []
+    for turn in range(1, evaluator.horizon + 1):
+        out.append(max((lines[i].impact for i, t in enumerate(row) if t is not None and t <= turn and i < len(lines)),
+                       default=0.0))
+    return out
+
+
 def mulligan_baseline(evaluator: HandEvaluator, size: int, *, samples: int = MULLIGAN_SAMPLES,
                       seed: int = 20261212) -> list[float]:
-    """P(some line by turn T) after a London mulligan to `size` cards, sampled: draw
-    seven, bottom 7 - size cards with `HandEvaluator.bottom`, play the rest."""
+    """The expected plan online by turn T (`online_value`) after a London mulligan to `size` cards,
+    sampled: draw seven, bottom 7 - size cards with `HandEvaluator.bottom`, play the rest."""
     deck = evaluator.deck
     library = [n for n, k in deck.copies.items() for _ in range(k)]
     rng = random.Random(seed + size)
-    hits = [0] * evaluator.horizon
+    hits = [0.0] * evaluator.horizon
     for _ in range(samples):
         rng.shuffle(library)
         hand = library[:7]
         bottomed: list[str] = []
         while len(hand) > size:
             bottomed.append(hand.pop(evaluator.bottom(hand)))
-        turn = online_turn(evaluator, hand + library[7:] + bottomed, size)
-        if turn is not None:
-            for t in range(turn - 1, evaluator.horizon):
-                hits[t] += 1
+        for t, value in enumerate(online_value(evaluator, hand + library[7:] + bottomed, size)):
+            hits[t] += value
     return [round(h / samples, 4) for h in hits]
 
 
 def kept_hand_curve(evaluator: HandEvaluator, kept: Sequence[str], seen: Sequence[str], *,
                     samples: int = KEPT_HAND_SAMPLES, seed: int = 7) -> list[float]:
-    """P(some line by turn T | these `kept` cards), the other `seen` cards on the bottom."""
+    """The expected plan online by turn T (`online_value`) with these `kept` cards, the other `seen`
+    cards on the bottom."""
     rest = Counter(evaluator.deck.copies) - Counter(seen)
     library = list(rest.elements())
     bottom = [card for card in (Counter(seen) - Counter(kept)).elements()]
     rng = random.Random(seed)
-    hits = [0] * evaluator.horizon
+    hits = [0.0] * evaluator.horizon
     for _ in range(samples):
         rng.shuffle(library)
-        turn = online_turn(evaluator, [*kept, *library, *bottom], len(kept))
-        if turn is not None:
-            for t in range(turn - 1, evaluator.horizon):
-                hits[t] += 1
+        for t, value in enumerate(online_value(evaluator, [*kept, *library, *bottom], len(kept))):
+            hits[t] += value
     return [round(h / samples, 4) for h in hits]
 
 

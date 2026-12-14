@@ -199,6 +199,38 @@ def _walk_strings(value: Any) -> Iterable[str]:
             yield from _walk_strings(child)
 
 
+def _ir_nodes(value: Any) -> Iterable[Mapping[str, Any]]:
+    if isinstance(value, Mapping):
+        yield value
+        for child in value.values():
+            yield from _ir_nodes(child)
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        for child in value:
+            yield from _ir_nodes(child)
+
+
+def _ir_count(node: Mapping[str, Any]) -> float:
+    count = node.get("count")
+    value = count.get("value") if isinstance(count, Mapping) else count
+    return float(value) if isinstance(value, (int, float)) else 1.0
+
+
+def alternate_clock(value: Card | Mapping[str, Any]) -> tuple[float, float]:
+    """(cards it mills, poison counters it gives) per use, read from the Engine IR: `mill` effects,
+    `addPlayerCounters` poison, an infect body's power and toxic N. Never from the card's text."""
+    rules = value.rules if isinstance(value, Card) else _definition(value).get("rules", [])
+    mill = poison = 0.0
+    for node in _ir_nodes(rules):
+        kind = node.get("kind")
+        if kind == "mill":
+            mill += _ir_count(node)
+        elif kind == "addPlayerCounters" and node.get("counter") == "poison" or kind == "toxic":
+            poison += _ir_count(node)
+        elif kind == "infect" and isinstance(value, Card):
+            poison += max(0, value.power)
+    return mill, poison
+
+
 def _definition(value: Card | Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(value, Card):
         return value.definition
@@ -542,8 +574,11 @@ def _base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
         tags.add("discard")
     if any(token in text for token in ("all creatures", "each creature", "destroyall", "exileall")):
         tags.add("sweeper")
-    if any(token in text for token in ("mill", "put the top", "cards of their library")):
+    mill, poison = alternate_clock(value)
+    if mill:
         tags.update(("mill", "alternate_clock"))
+    if poison:
+        tags.update(("poison", "alternate_clock"))
     if any(token in text for token in ("deal damage", "dealdamage", "loses life", "loselife")):
         tags.add("burn")
     if any(token in text for token in ("gain life", "gainlife", "lifelink")):
@@ -1064,6 +1099,7 @@ def _clock(
     library_size: int = 0,
     hand: Sequence[Card] = (),
     patterns: Sequence[PolicyPattern] = (),
+    poison: int = 0,
 ) -> Clock:
     candidates: list[Clock] = []
     damage = _combat_damage(battlefield, blockers)
@@ -1083,7 +1119,7 @@ def _clock(
     payoffs = [
         card
         for card, tags in tagged
-        if tags & {"combo_payoff", "alternate_clock"} and "mill" not in tags
+        if tags & {"combo_payoff", "alternate_clock"} and not tags & {"mill", "poison"}
     ]
     if enablers and payoffs:
         sources = tuple(dict.fromkeys(card.name for card in (*enablers, *payoffs)))
@@ -1091,11 +1127,10 @@ def _clock(
 
     mill_sources = [card for card, tags in tagged if "mill" in tags]
     if mill_sources:
-        # Exact card text can later override this conservative generic rate through
-        # a policy pattern. Even without hidden library size, the state recognizes
-        # that an alternate clock exists and should be protected or disrupted.
+        # The rate is what the permanents' IR mills per use, about once a turn. Even without a
+        # known library size, the state recognizes an alternate clock to protect or disrupt.
         cards_remaining = library_size if library_size > 0 else 40
-        estimated_rate = 4 * len(mill_sources)
+        estimated_rate = max(1.0, sum(alternate_clock(card)[0] for card in mill_sources))
         candidates.append(
             Clock(
                 owner,
@@ -1103,6 +1138,20 @@ def _clock(
                 max(1, math.ceil(cards_remaining / estimated_rate)),
                 0.55 if library_size else 0.4,
                 tuple(card.name for card in mill_sources),
+            )
+        )
+
+    poison_sources = [card for card, tags in tagged if "poison" in tags]
+    if poison_sources:
+        # Ten poison counters lose the game (CR 704.5c): infect power, toxic and poison effects a turn.
+        rate = max(1.0, sum(alternate_clock(card)[1] for card in poison_sources))
+        candidates.append(
+            Clock(
+                owner,
+                "poison",
+                max(1, math.ceil(max(1, 10 - poison) / rate)),
+                min(0.9, 0.6 + 0.05 * len(poison_sources)),
+                tuple(card.name for card in poison_sources),
             )
         )
 
@@ -1145,6 +1194,12 @@ def known_to_viewer(card: Card) -> bool:
     return isinstance(flags, dict) and flags.get("knownToViewer") is True
 
 
+def _poison(player: Any) -> int:
+    raw = getattr(player, "raw", None)
+    value = raw.get("poisonCounters") if isinstance(raw, Mapping) else None
+    return int(value) if isinstance(value, (int, float)) else 0
+
+
 def assess_board(game: Game, policy: StrategyPolicy) -> BoardAssessment:
     me = game.me
     opponents = game.opponents
@@ -1166,6 +1221,7 @@ def assess_board(game: Game, policy: StrategyPolicy) -> BoardAssessment:
         library_size=opponent_library,
         hand=me.hand,
         patterns=policy.patterns,
+        poison=max((_poison(opponent) for opponent in opponents), default=0),
     )
     opposing_clock = _clock(
         "opponent",
@@ -1177,6 +1233,7 @@ def assess_board(game: Game, policy: StrategyPolicy) -> BoardAssessment:
         # looked at). Never read an opposing hand from an unfiltered state.
         hand=[card for opponent in opponents for card in opponent.hand if known_to_viewer(card)],
         patterns=policy.patterns,
+        poison=_poison(me),
     )
     tempo = max(-1.0, min(1.0, (opposing_clock.turns - our_clock.turns) / 6.0))
     aggression = policy.archetype_mix.get("aggro", 0.0) + policy.archetype_mix.get("tempo", 0.0)
