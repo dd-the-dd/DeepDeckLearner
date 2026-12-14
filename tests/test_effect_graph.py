@@ -229,6 +229,18 @@ def test_creatures_entering_with_counters_are_no_turn_one_clock_and_dreadnought_
     assert {"Karn, Argent Defender", "Torpor Orb"} <= {a.card for g in stopper.groups for a in g.alternatives}
 
 
+def test_a_land_with_a_variable_amount_of_mana_counts_one_unit() -> None:
+    from deepdeck_examples.effect_graph.cast_profile import cast_profile
+
+    # "Add X mana of any one color, where X is your devotion to that color": the amount is an expression.
+    devotion = {"kind": "devotionToChosenColor", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}
+    land = {"name": "Shrine", "typeLine": "Legendary Land", "rules": [
+        {"kind": "manaAbility", "effects": [{"kind": "addMana", "mana": {"kind": "chooseColor", "amount": devotion}}]},
+        {"kind": "manaAbility", "effects": [{"kind": "addMana", "mana": "{C}"}]}]}
+
+    assert cast_profile(land)["mana"]["units"] == ["BCGRUW"]  # one mana: any colour or colourless
+
+
 def test_a_delayed_line_is_the_undelayed_curve_shifted() -> None:
     from deepdeck_examples.effect_graph.cast_profile import cast_profile
     from deepdeck_examples.effect_graph.line_odds import (

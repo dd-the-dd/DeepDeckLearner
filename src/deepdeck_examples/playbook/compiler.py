@@ -415,8 +415,9 @@ def _top_cards(effects: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     """Bindings of a fixed number of cards from the top of the controller's library."""
     found = {}
     for effect in effects:
-        value = effect.get("value") or {}
-        count = value.get("count") or {}
+        # A binding's value is any IR expression: a mapping, or a bare integer or boolean.
+        value = effect.get("value")
+        count = value.get("count") if isinstance(value, Mapping) else None
         if (effect.get("kind") == "bind" and isinstance(value, Mapping) and value.get("kind") == "libraryTopCards"
                 and isinstance(count, Mapping) and count.get("kind") == "integer" and isinstance(count.get("value"), int)):
             found[str(effect.get("id"))] = int(count["value"])
@@ -445,9 +446,9 @@ def choice_table(cards: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]
                     continue
                 decision = str(effect.get("id"))
                 for move in effects:
-                    chosen = move.get("cards") or {}
-                    where = chosen.get("where") or {} if isinstance(chosen, Mapping) else {}
-                    objects = chosen.get("objects") or {} if isinstance(chosen, Mapping) else {}
+                    chosen = move.get("cards")
+                    where = chosen.get("where") if isinstance(chosen, Mapping) else None
+                    objects = chosen.get("objects") if isinstance(chosen, Mapping) else None
                     to = move.get("to") or {}
                     if (move.get("kind") == "moveCards" and isinstance(where, Mapping)
                             and where.get("kind") == "chosenCardType" and where.get("decisionId") == decision

@@ -160,6 +160,57 @@ def test_a_setup_turn_matches_its_monte_carlo() -> None:
     assert monte_carlo_curve(model, 4, samples=12000) == pytest.approx(curve, abs=0.012)
 
 
+def test_a_line_with_too_many_count_vectors_is_sampled(monkeypatch: pytest.MonkeyPatch) -> None:
+    from deepdeck_examples.effect_graph import line_odds
+
+    deck = DeckView.from_graph_cards(synthetic(Tomb=4, Mountain=16, Spell=4, Other=36))
+    model = LineModel([piece("Spell", (2, ()))], deck, 4)
+    exact = exact_curve(model, 4)
+    monkeypatch.setattr(line_odds, "MAX_STATES", 5)
+
+    sampled = exact_curve(LineModel([piece("Spell", (2, ()))], deck, 4), 4)
+    assert sampled == monte_carlo_curve(model, 4, samples=line_odds.FALLBACK_SAMPLES)
+    assert sampled == pytest.approx(exact, abs=0.02)
+
+
+def test_land_options_with_many_kinds_of_land_are_every_pick() -> None:
+    """The kind-by-kind land options equal the walk of every pick (a Commander list: many kinds)."""
+    import itertools
+    from types import SimpleNamespace
+
+    from deepdeck_examples.effect_graph.line_odds import DrawClass
+
+    def every_pick(model: Any, lands: list[tuple[int, int, int]], played: int) -> list[tuple[str, ...]]:
+        options = set()
+        for pick in itertools.product(*[range(f, n + 1) for _, n, f in lands]):
+            if sum(pick) != played:
+                continue
+            units: list[str] = []
+            tapped = [model.classes[i].land for (i, _, _), k in zip(lands, pick, strict=True)
+                      if k and model.classes[i].tapped]
+            untapped = any(k and not model.classes[i].tapped for (i, _, _), k in zip(lands, pick, strict=True))
+            for (i, _, _), k in zip(lands, pick, strict=True):
+                units += list(model.classes[i].land) * k
+            if tapped and not untapped:
+                for unit in tapped[0]:
+                    units.remove(unit)
+            options.add(tuple(sorted(units)))
+        return sorted(options) or [()]
+
+    rng = random.Random(11)
+    kinds = [("W",), ("U",), ("WU",), ("C",), ("G", "G"), ("WUG",)]
+    for _ in range(400):
+        classes = [DrawClass(f"k{j}", (f"k{j}",), 4, 4, rng.choice(kinds), rng.random() < 0.4)
+                   for j in range(rng.randint(1, 6))]
+        model = SimpleNamespace(classes=classes)
+        lands = [(j, rng.randint(1, 4), 0) for j in range(len(classes))]
+        if rng.random() < 0.3:
+            lands[0] = (0, lands[0][1], 1)
+        played = min(rng.randint(1, 6), sum(n for _, n, _ in lands))
+        found = sorted(tuple(o) for o in LineModel._land_options(model, lands, played))  # type: ignore[arg-type]
+        assert found == every_pick(model, lands, played)
+
+
 # -- the search on real lists ------------------------------------------------------------------------
 
 

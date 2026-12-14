@@ -53,7 +53,7 @@ from .lethal import (
     line_lethal,
     mean_turn,
 )
-from .line_odds import DeckView, LineModel, seen_cards
+from .line_odds import DeckView, seen_cards
 from .line_sim import ConditionLine
 from .lines import FoundLine, LineSearch, line_dict
 from .locks import LockPlan, engine_lines, lock_lines, plan_lock
@@ -170,14 +170,27 @@ class UnionOdds:
                    if line.condition or any(c in line.model.class_of for c in cards)]
         if not touched:
             return list(self.lethal_turns), list(self.online)
-        models = {i: LineModel(self.lines[i].groups, deck, self.search.horizon) for i in touched}
+        # The real deck's line models give the same predicate: a blanked card is never counted, so every
+        # class count stays within the blanked deck's copies and caps the same way; and their memos are
+        # shared by every card value (a Commander list blanks some ninety cards per seat).
+        models = {i: self.lines[i].model for i in touched}
         conditions = {i: c for i, c in self._conditions(deck).items() if i in models}
         engine = self.search.land_engine()
         # Blanking a card the land play-out never uses keeps each order's trace, minus that card.
         replay = engine.active and engine.relevant(cards)
+        # An order where no blanked card is seen keeps its turns: the one-land-a-turn play and the clock
+        # read the cards seen by the horizon only, and an engine trace that never shows them loses nothing.
+        # A condition line's own play-out (no engine) and a replayed engine may dig deeper: always replayed.
+        depth = seen_cards(self.clock.horizon, self.search.on_the_play)
+        deep = replay or (not engine.active and bool(conditions))
         out: list[int | None] = []
         online: list[int | None] = []
-        for base, order in zip(self.turns, self.orders, strict=True):
+        for k, (base, order) in enumerate(zip(self.turns, self.orders, strict=True)):
+            if not deep and not any(c in cards for c in order[:depth]) and not (
+                    engine.active and any(c in seen for seen in engine.trace(order).visible for c in cards)):
+                out.append(self.lethal_turns[k])
+                online.append(self.online[k])
+                continue
             o = [BLANK if c in cards else c for c in order]
             row = list(base)
             trace = None
