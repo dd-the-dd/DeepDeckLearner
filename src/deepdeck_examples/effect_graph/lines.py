@@ -24,7 +24,7 @@ import itertools
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .cast_profile import parse_cost
 from .cast_report import card_condition, card_effect, card_rider
@@ -45,6 +45,9 @@ from .line_odds import (
 )
 from .line_sim import condition_curve, support_effect
 from .win import Push, WinTargets, combat_push, impact, toxic_of
+
+if TYPE_CHECKING:
+    from .factors import Grower
 
 HORIZON = 6
 THRESHOLD = 0.02
@@ -174,6 +177,15 @@ class LineSearch:
         self.expanded = 0
         self.seconds = 0.0
         self._engine: LandEngine | None = None
+        self._growers: list[Grower] | None = None
+
+    def growers(self) -> list[Grower]:
+        """Threats whose body grows with an event the deck produces (`factors.growers`), built once."""
+        if self._growers is None:
+            from .factors import growers
+
+            self._growers = growers(self)
+        return self._growers
 
     def land_engine(self) -> LandEngine:
         """The deck's land engines (`land_play.LandEngine`), built once; `.active` says whether it has any."""
@@ -475,10 +487,10 @@ class LineSearch:
         return list(self.cards[name]["profile"].get("enters") or []) if name in self.cards else []
 
     def enter_delay(self, name: str, option: Mapping[str, Any]) -> int:
-        """Turns after it enters before it is the clock counted for it: its stun counters, plus one turn
-        per counter it is expected to shed (`card_growth`: about one card to the graveyard a turn)."""
-        growth = card_effect(self.graph, self.nodes, f"{self.side}:{name}").get("growth", 0.0)
-        return int(option.get("delay", 0)) + int(growth)
+        """Turns after it enters before it is the clock counted for it: its stun counters. A body that
+        grows with events (-1/-1 counters shed as cards reach the graveyard) is online when it lands; the
+        lethal clock counts its growth per game (`factors.growers`)."""
+        return int(option.get("delay", 0))
 
     def enter_note(self, name: str, option: Mapping[str, Any]) -> str | None:
         counters = ", ".join(f"{n} {c} counter{'s' if n > 1 else ''}"
@@ -493,8 +505,8 @@ class LineSearch:
         if printed.isdigit() and option.get("power"):
             parts.append(f"power {max(0, int(printed) + int(option['power']))} instead of {printed}")
         if effect.get("growth"):
-            parts.append(f"counted +{effect['growth']:g}: it removes a counter when cards go to the graveyard"
-                         " (estimate: one per turn)")
+            parts.append("it removes a counter when cards go to the graveyard: the lethal clock counts the"
+                         " events the deck produces in each game")
         delay = self.enter_delay(name, option)
         if delay:
             parts.append(f"a threat {delay} turn{'s' if delay > 1 else ''} after it enters")

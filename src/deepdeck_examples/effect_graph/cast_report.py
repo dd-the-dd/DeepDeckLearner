@@ -100,8 +100,9 @@ def _fills_graveyard(graph: Mapping[str, Any], side: str) -> bool:
 
 def card_growth(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]], key: str) -> float:
     """Power a creature that enters with -1/-1 counters gets back by removing them when cards reach a
-    graveyard (Moonshadow): an honest estimate, `GROWTH_EVENTS` such cards while it is in play when the
-    deck bins its own cards, one otherwise, never more than the counters it entered with."""
+    graveyard: a static estimate for ranking lines and the simple cast-layer clock only, `GROWTH_EVENTS`
+    such cards when the deck bins its own cards, one otherwise. The lethal clock does not use it: it
+    counts the events the deck's feeders produce in each game (`factors.growers`)."""
     side, name = key.split(":", 1)
     entered = 0
     for edge in graph["edges"]:
@@ -122,11 +123,11 @@ def card_growth(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]]
 
 
 def enter_delay(card: Mapping[str, Any], growth: float = 0.0) -> int:
-    """Turns before the card is a clock once castable: its stun counters, each extra X mana counted as a
-    turn of mana (the best X of `cast_profile.entering_options`), and a turn per counter it is expected
-    to shed (`card_growth`)."""
+    """Turns before the card is a clock once castable: its stun counters and each extra X mana counted as
+    a turn of mana (the best X of `cast_profile.entering_options`). Shedding counters (`growth`) is no
+    delay: the body is a clock when it lands and grows as the events come (`factors`)."""
     options = (card.get("profile") or {}).get("enters") or []
-    return min((int(o["x"]) + int(o["delay"]) for o in options), default=0) + int(growth)
+    return min((int(o["x"]) + int(o["delay"]) for o in options), default=0)
 
 
 def card_rider(nodes: Mapping[str, Mapping[str, Any]], key: str) -> dict[str, Any] | None:

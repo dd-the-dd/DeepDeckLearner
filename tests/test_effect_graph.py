@@ -216,7 +216,9 @@ def test_creatures_entering_with_counters_are_no_turn_one_clock_and_dreadnought_
     found = lines + pruned
     moonshadow = next(line for line in found if line.goal == ("Moonshadow",))
     trudge = next(line for line in found if line.goal == ("Slumbering Trudge",))
-    assert moonshadow.curve[0] == 0 and moonshadow.curve[1] == 0 and moonshadow.curve[2] > 0.2
+    # Moonshadow is a 1/1 the turn it lands (no delay per counter): the lethal clock counts its growth
+    # from the events the deck produces (`factors`).
+    assert moonshadow.curve[0] > 0.2
     assert moonshadow.impact < 1 and any("6 -1/-1 counters" in n for n in moonshadow.notes)
     threat = next(g for g in trudge.groups if g.role == "threat")
     # The best X: the stun counters and the extra mana trade off. Turn one only with X = 3 off Ancient Tomb

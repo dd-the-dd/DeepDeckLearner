@@ -168,7 +168,8 @@ class UnionOdds:
         # Only the lines that use one of these cards move; the others keep their online turns.
         touched = [i for i, line in enumerate(self.lines)
                    if line.condition or any(c in line.model.class_of for c in cards)]
-        if not touched:
+        # A card that feeds a growing threat (`Clock.feeders`) moves the clock even outside every line.
+        if not touched and not cards & self.clock.feeders:
             return list(self.lethal_turns), list(self.online)
         # The real deck's line models give the same predicate: a blanked card is never counted, so every
         # class count stays within the blanked deck's copies and caps the same way; and their memos are
