@@ -39,6 +39,7 @@ RESOURCES = {
     "landDrops": "Extra land drops",
     "turns": "Extra turns",
     "win": "Wins the game",
+    "sideboard": "Cards outside the game",
 }
 WIN_RESOURCES = {"creatures", "win"}
 """Producing these for a side advances its clock."""

@@ -107,3 +107,53 @@ def test_costs_that_move_cards() -> None:
                if (e.get("provenance") or {}).get("card") == "Deprive")
     assert any(e["type"] == "moves" and e["to"] == "res:me:exile" for e in found
                if (e.get("provenance") or {}).get("card") == "Abhorrent Oculus")
+
+
+def moves(card: str, found: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    return {(e["from"], e["to"]) for e in found if e["type"] == "moves" and (e.get("provenance") or {}).get("card") == card}
+
+
+def test_hidden_lands_exile_until_found_then_cast_it_free_or_take_it() -> None:
+    found = edges(["Hidden Necropolis"])
+    assert {("res:me:library", "res:me:exile"), ("res:me:exile", "res:me:stack"),
+            ("res:me:exile", "res:me:hand")} <= moves("Hidden Necropolis", found)
+    cast = next(e for e in found if e["type"] == "moves" and e["to"] == "res:me:stack")
+    assert cast["free"] is True
+
+
+def test_wishes_fetch_from_the_sideboard_and_milled_picks_come_back() -> None:
+    found = edges(["Burning Wish", "Barrowgoyf"])
+    assert ("res:me:sideboard", "res:me:hand") in moves("Burning Wish", found)
+    assert ("res:me:graveyard", "res:me:hand") in moves("Barrowgoyf", found)
+
+
+def test_monarch_initiative_and_emblems() -> None:
+    found = edges(["Court of Cunning", "Seasoned Dungeoneer", "Kaito, Bane of Nightmares"])
+    assert ("produces", "res:me:hand", "becomeMonarch") in by("Court of Cunning", found)
+    assert ("produces", "res:me:permanents", "takeInitiative") in by("Seasoned Dungeoneer", found)
+    kaito = by("Kaito, Bane of Nightmares", found)
+    assert ("produces", "res:me:creatures", "setCardTypes") in kaito  # a creature on my turn
+    assert ("res:me:hand", "res:me:creatures") in moves("Kaito, Bane of Nightmares", found)  # ninjutsu
+
+
+def test_lion_eye_diamond_discards_the_hand_and_mystic_forge_plays_the_top() -> None:
+    found = edges(["Lion's Eye Diamond", "Mystic Forge"])
+    assert ("res:me:hand", "res:me:graveyard") in moves("Lion's Eye Diamond", found)
+    assert ("res:me:library", "res:me:stack") in moves("Mystic Forge", found)
+
+
+def test_stax_hosers_target_the_opponent() -> None:
+    found = edges(["Moonshadow"], ["Teferi, Time Raveler", "Narset, Parter of Veils", "Containment Priest",
+                                   "Dress Down", "Orim's Chant"])
+    assert ("targets", "res:me:stack", "castOnlyAtSorceryTiming") in by("Teferi, Time Raveler", found)
+    assert ("targets", "res:me:hand", "drawLimitPerTurn") in by("Narset, Parter of Veils", found)
+    assert ("targets", "res:me:creatures", "prohibitUncastBattlefieldEntry") in by("Containment Priest", found)
+    assert ("targets", "res:me:creatures", "loseAllAbilities") in by("Dress Down", found)
+    assert ("targets", "res:me:stack", "restrictPlayerActions") in by("Orim's Chant", found)
+
+
+def test_hexmage_removes_counters_and_the_one_ring_protects() -> None:
+    found = edges(["Vampire Hexmage", "The One Ring"])
+    assert ("consumes", "res:me:counters") in {(e["type"], e["from"]) for e in found
+                                               if (e.get("provenance") or {}).get("card") == "Vampire Hexmage"}
+    assert ("protects", "res:me:life", None) in by("The One Ring", found)

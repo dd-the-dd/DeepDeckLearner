@@ -23,13 +23,16 @@ STRUCTURAL = frozenset(
         "tryPayCost", "setEnteringState", "putEnteringCounters", "grantKeyword",
         "addCardType", "attachPermanent", "bind", "chooseCards", "chooseOption",
         "replaceEntryDestination", "addSubtypeToPermanent", "modifySubtypeSet", "setColors",
+        "setPrepared", "choosePlayers", "chooseNumber", "unattachPermanent",
     }
 )
 STATIC_NEUTRAL = frozenset(
     {
         "grantKeyword", "additionalCastingCost", "prohibitActivation",
         "attackEachCombatIfAble", "setBasePowerToughness", "addSubtype", "addCardType", "grantFlashCasting",
-        "unpreventableDamage", "modifySubtypeSet", "loseKeywords",
+        "unpreventableDamage", "modifySubtypeSet", "loseKeywords", "optionalUntap", "setColor", "skipDrawStep",
+        "maximumHandSize", "castAsThoughFlash", "activateAsThoughInstant", "legendRuleDoesNotApply",
+        "increaseOwnCastingCost", "convertUnspentMana",
     }
 )
 SPELLS = {"kind": "or", "operands": [{"kind": "cardTypeContains", "value": "Instant"},
@@ -41,7 +44,7 @@ COUNT_KINDS = {
     "countDistinctPermanentNames", "countCounters",
 }
 BASIC_TYPES = ("Plains", "Island", "Swamp", "Mountain", "Forest")
-ZONES = {"hand", "library", "graveyard", "exile", "battlefield", "anyGraveyard"}
+ZONES = {"hand", "library", "graveyard", "exile", "battlefield", "anyGraveyard", "outsideGame"}
 KEYWORD_EDGES = frozenset({"cascade", "storm", "prowess", "flashback", "escape", "jumpStart", "retrace", "unearth",
                            "dredge", "cycling"})
 """Keywords whose rules move resources; the walker gives them an ability node and edges."""
@@ -143,7 +146,7 @@ class CardWalker:
         kind = str(zone["kind"])
         if kind == "anyGraveyard":
             return [self.b.resource(s, "graveyard") for s in (self.side, other(self.side))]
-        name = battlefield_resource(where) if kind == "battlefield" else kind
+        name = battlefield_resource(where) if kind == "battlefield" else "sideboard" if kind == "outsideGame" else kind
         return [self.b.resource(s, name) for s in self.sides(zone.get("player"))]
 
     def emit(self, kind: str, source: str, target: str, path: str, **extra: Any) -> None:
@@ -457,7 +460,14 @@ class CardWalker:
             for origin in self.zone_resources(zone if isinstance(zone, Mapping) else {"kind": str(zone)}):
                 self.emit("moves", origin, self.b.resource(self.side, "exile"), path, via=self.ability,
                           quantity=cost.get("count"))
-        elif kind not in {"tap", "exileSource"}:
+        elif kind == "chosenObjectsCost" and cost.get("action") == "tap":
+            # Tap X untapped creatures (convoke-like): reads the board.
+            self.emit("reads", self.b.resource(self.side, "creatures"), self.ability, path)
+        elif kind == "discardHand":
+            # Discard the whole hand as a cost (Lion's Eye Diamond).
+            self.emit("moves", self.b.resource(self.side, "hand"), self.b.resource(self.side, "graveyard"), path,
+                      via=self.ability, quantity={"kind": "all", "of": "hand"})
+        elif kind not in {"tap", "exileSource", "revealCard"}:
             self.missing(f"cost:{kind}", path)
 
     def modifier(self, modifier: Mapping[str, Any], path: str) -> None:
@@ -559,6 +569,46 @@ class CardWalker:
                 edge = "targets" if s != self.side else "affects"
                 self.emit(edge, self.ability, self.b.resource(s, "stack"), path, effect=kind,
                           amount=modifier.get("amount"), filter=modifier.get("where"))
+        elif kind in {"loseAllAbilities", "setCardTypes"} and (modifier.get("objects") or {}).get("kind") != "self":
+            # Every matching permanent is blanked (Dress Down) or turned into another type (Amphibian
+            # Downpour): a hoser on the opponent's matching permanents, a cost on mine.
+            where = (modifier.get("objects") or {}).get("where")
+            self.emit("targets", self.ability, self.b.resource(other(self.side), battlefield_resource(where)), path,
+                      effect=kind, filter=where)
+            self.emit("affects", self.ability, self.b.resource(self.side, battlefield_resource(where)), path,
+                      effect=kind, filter=where)
+        elif kind == "setCardTypes":
+            # The card itself becomes a creature (Kaito on my turn): a body of its printed power.
+            if "Creature" in (modifier.get("cardTypes") or []):
+                self.emit("produces", self.ability, self.b.resource(self.side, "creatures"), path, effect=kind,
+                          power=self.definition.get("power"))
+        elif kind in {"playerHexproof", "cardsCantBeTargeted"}:
+            # Players (Leyline of Sanctity) or my graveyard cards (Dennick) can't be targeted.
+            target = "life" if kind == "playerHexproof" else "graveyard"
+            self.emit("protects", self.ability, self.b.resource(self.side, target), path, protection=kind)
+        elif kind in {"attackTax", "cantAttackSourceController"}:
+            # Creatures can't attack me, or only for a tax (Elephant Grass, Ghostly Prison).
+            self.emit("protects", self.ability, self.b.resource(self.side, "life"), path, protection=kind)
+        elif kind in {"lookAtTopLibrary", "revealLibraryTop"}:
+            self.emit("reads", self.b.resource(self.side, "library"), self.ability, path, expression=kind)
+        elif kind == "playCardsFromTopLibrary":
+            # Play the top card (Mystic Forge, Future Sight): the library is a second hand.
+            self.emit("moves", self.b.resource(self.side, "library"), self.b.resource(self.side, "stack"), path,
+                      via=self.ability, filter=modifier.get("where"), quantity={"kind": "integer", "value": 1})
+        elif kind in {"castOnlyAtSorceryTiming", "drawLimitPerTurn", "prohibitUncastBattlefieldEntry",
+                      "modifyActivationCost"}:
+            # A hoser on the opponent: no instant-speed spells (Teferi), one draw a turn (Narset), no
+            # creatures put onto the battlefield without casting (Containment Priest), taxed abilities.
+            resource = {"castOnlyAtSorceryTiming": "stack", "drawLimitPerTurn": "hand",
+                        "prohibitUncastBattlefieldEntry": "creatures"}.get(kind, "permanents")
+            self.emit("targets", self.ability, self.b.resource(other(self.side), resource), path,
+                      effect=kind, filter=modifier.get("where"))
+        elif kind == "increaseDrawReplacementCount":
+            self.emit("produces", self.ability, self.b.resource(self.side, "hand"), path, effect=kind,
+                      quantity={"kind": "integer", "value": int(modifier.get("amount") or 1)})
+        elif kind == "untapLimitPerUntapStep":
+            # Players untap only so many lands (Winter Moon): a hoser on the opponent's lands.
+            self.emit("targets", self.ability, self.b.resource(other(self.side), "lands"), path, effect=kind)
         elif kind not in STATIC_NEUTRAL:
             self.missing(f"modifier:{kind}", path)
 
@@ -592,6 +642,9 @@ class CardWalker:
         if kind in {"optionalAction", "optionalEffects"}:
             key = "actions" if "actions" in effect else "effects"
             self.effects(effect.get(key) or [], f"{path}.{key}", optional=True)
+            if isinstance(effect.get("action"), Mapping):
+                # One optional action ("you may mill X"): walked like the list form.
+                self.effect(effect["action"], f"{path}.action", True)
             self.effects(effect.get("onPerformed") or [], f"{path}.onPerformed", optional=True)
         elif kind == "conditional":
             if isinstance(effect.get("condition"), Mapping):
@@ -830,6 +883,94 @@ class CardWalker:
         elif kind == "mill":
             for s in self.sides(effect.get("player")):
                 self.emit("moves", res(s, "library"), res(s, "graveyard"), path, via=self.ability, quantity=effect.get("count"))
+                if effect.get("bind") and s == me:
+                    # The milled cards, for a pick among them (Barrowgoyf, Leyline Dowser).
+                    self.bindings[str(effect["bind"])] = {"zone": {"kind": "graveyard", "player": effect.get("player")},
+                                                          "where": None, "count": effect.get("count")}
+        elif kind == "exileFromTopUntil":
+            # Exile from the top until a matching card (the Hidden lands, discover, cascade-likes): the
+            # found card is bound for a cast or a move to hand.
+            zone = effect.get("zone") or {}
+            for s in self.sides(zone.get("player")):
+                self.emit("moves", res(s, "library"), res(s, "exile"), path, via=self.ability,
+                          quantity={"kind": "untilFound", "where": effect.get("stopWhere")}, optional=opt)
+            found = {"zone": {"kind": "exile"}, "where": effect.get("stopWhere"), "count": {"kind": "integer", "value": 1}}
+            if effect.get("stopCardBind"):
+                self.bindings[str(effect["stopCardBind"])] = found
+            if effect.get("bind"):
+                self.bindings[str(effect["bind"])] = {**found, "where": None, "count": None}
+        elif kind == "castOneCard":
+            # Cast one of the bound cards (the found card), free unless normal costs apply.
+            source = self.bound(effect.get("cards") or {}) or {"zone": {"kind": str(effect.get("sourceZone") or "exile")}}
+            for origin in self.zone_resources(source.get("zone") or {"kind": "exile"}, source.get("where")) or [res(me, "exile")]:
+                self.emit("moves", origin, res(me, "stack"), path, via=self.ability, quantity={"kind": "integer", "value": 1},
+                          filter=effect.get("spellWhere") or source.get("where"),
+                          free=(effect.get("normalCostsApply") is False) or None, optional=bool(effect.get("optional")) or opt)
+        elif kind == "shuffleLibrariesHolding":
+            # Shuffle the bound cards into their owners' libraries (Stream of Thought, Shape Anew).
+            self.move({"cards": effect.get("cards") or {}, "to": {"kind": "library", "player": {"kind": "controllerOf",
+                       "object": {"kind": "self"}}}}, path, opt)
+        elif kind == "becomeMonarch":
+            # The monarch draws a card each end step until a creature hits them.
+            self.emit("produces", self.ability, res(me, "hand"), path, quantity={"kind": "integer", "value": 1},
+                      perTurn=True, effect=kind)
+        elif kind == "takeInitiative":
+            # The initiative ventures into the Undercity each upkeep: value each turn while kept.
+            self.emit("produces", self.ability, res(me, "permanents"), path, perTurn=True, effect=kind)
+        elif kind == "createEmblem":
+            # An emblem's abilities are permanent static rules for its owner.
+            for a, ability in enumerate(effect.get("abilities") or []):
+                if not isinstance(ability, Mapping):
+                    continue
+                for m, modifier in enumerate(ability.get("modifiers") or []):
+                    self.modifier(modifier, f"{path}.abilities[{a}].modifiers[{m}]")
+                self.effects(ability.get("effects") or [], f"{path}.abilities[{a}].effects")
+        elif kind == "endTurn":
+            # End the turn (Sundial, Time Stop): what is on the stack is exiled, triggers fizzle.
+            self.emit("affects", self.ability, res(other(me), "stack"), path, effect=kind)
+        elif kind in {"installUntapRestriction", "phaseOutPermanent"}:
+            target = self.bindings.get(str((effect.get("permanent") or effect.get("object") or {}).get("id", "")), {})
+            name = battlefield_resource(target.get("where"))
+            if kind == "phaseOutPermanent":
+                # Phase out a permanent (Talon Gates): out of reach of answers until my next turn.
+                self.emit("protects", self.ability, res(me, name), path, protection=kind)
+            else:
+                # Keep a permanent tapped (Ice Floe): a lock on an opponent's attacker.
+                self.emit("targets", self.ability, res(other(me), name), path, effect=kind, filter=target.get("where"))
+        elif kind == "moveAbilitySourceToBattlefield":
+            # Ninjutsu-likes: the card goes from where it is (hand) onto the battlefield.
+            origin = str(effect.get("from") or "hand")
+            self.emit("moves", res(me, origin if origin in ZONES else "hand"), res(me, "creatures"), path, via=self.ability,
+                      quantity={"kind": "integer", "value": 1}, tapped=bool(effect.get("tapped")) or None)
+        elif kind == "payCost" and isinstance(effect.get("cost"), Mapping):
+            self.cost(effect["cost"], f"{path}.cost")
+        elif kind == "restrictPlayerActions":
+            # The target can't cast spells (Orim's Chant) or activate abilities this turn.
+            resource = "stack" if effect.get("castSpells") else "permanents"
+            self.emit("targets", self.ability, res(other(me), resource), path, effect=kind,
+                      temporary=bool(effect.get("duration")) or None)
+        elif kind == "removeAllCounters":
+            # Remove every counter from a permanent (Vampire Hexmage): turns on a counter gate (Dark Depths)
+            # or kills a planeswalker.
+            self.emit("consumes", res(me, "counters"), self.ability, path, effect=kind, counter="any")
+            self.emit("targets", self.ability, res(other(me), "permanents"), path, effect=kind)
+        elif kind == "installGraveyardDestinationReplacement":
+            self.modifier(effect.get("replacement") or {}, f"{path}.replacement")
+        elif kind == "changeTargets":
+            # Redirect a spell (Misdirection): an answer to an opponent's targeted spell.
+            self.emit("targets", self.ability, res(other(me), "stack"), path, effect=kind)
+        elif kind in {"fightPermanents", "switchPowerToughness", "removeKeywordsFromPermanents"}:
+            # Fight (Polukranos), shrink by switching (Twisted Image), strip protection (Shadowspear).
+            self.emit("targets", self.ability, res(other(me), "creatures"), path, effect=kind,
+                      temporary=bool(effect.get("duration")) or None)
+        elif kind == "lookAtHand":
+            self.emit("reads", res(other(me), "hand"), self.ability, path, expression=kind)
+        elif kind == "grantPlayerProtection":
+            # Protection from everything (The One Ring): no damage, no targets until my next turn.
+            self.emit("protects", self.ability, res(me, "life"), path, protection=kind)
+        elif kind == "grantPlayerKeyword":
+            # Hexproof for a player (Veil of Summer).
+            self.emit("protects", self.ability, res(me, "life"), path, protection=str(effect.get("keyword") or kind))
         elif kind in {"putCounters", "modifyPowerToughness"}:
             self.emit("produces", self.ability, res(me, "counters" if kind == "putCounters" else "creatures"), path, quantity=effect.get("count") or effect.get("power"))
         elif kind == "sacrificePermanent":
