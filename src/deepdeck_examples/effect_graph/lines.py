@@ -74,6 +74,9 @@ ROLE_TEXT = {
     "pitch": "Have {alts} in hand to exile",
     "support": "Cast {alts}",
     "supportLand": "Play {alts}",
+    "loopPiece": "Have {alts} on the battlefield",
+    "loopBinner": "Put {label} into the graveyard with {alts}",
+    "loopOutlet": "Discard {label} with {alts}",
 }
 
 
@@ -100,6 +103,8 @@ class Node:
     notes: list[str] = field(compare=False, default_factory=list)
     damage: float = field(compare=False, default=0.0)
     """Non-combat damage (a fling) or cards drawn (`powerToCards`) the family converts the goal into."""
+    gain: Push | None = field(compare=False, default=None)
+    """A loop line's gain per iteration (`loops.Loop.gain`): the axis it wins on."""
 
 
 @dataclass
@@ -119,6 +124,8 @@ class FoundLine:
     """Non-combat damage (a fling) or cards drawn (`powerToCards`): see `Node.damage`."""
     lock: tuple[Any, ...] = ()
     """A lock line's effects (`locks.LockEffect`)."""
+    gain: Push | None = None
+    """A loop line's gain per iteration: see `Node.gain`."""
     exact: list[float] | None = None
     """With land engines: the one-land-a-turn curve (exact, or the names condition's own simulation)."""
 
@@ -424,6 +431,43 @@ class LineSearch:
             if notes:
                 node.notes = notes
             nodes.append(node)
+        return nodes + self.loop_lines()
+
+    def loop_lines(self) -> list[Node]:
+        """Free repeatable loops (`loops.find_loops`, from the IR): unbounded on an axis, impact 1, a kill
+        the turn the pieces are in place. A piece on the battlefield is cast (a setup piece when a creature
+        without haste taps in the loop: in play since the turn before); a piece in the graveyard needs a
+        card that puts it there, as a reanimation route's "bin" step: a search into the graveyard (Goblin
+        Engineer) or a discard outlet with the piece in hand. Self-mill and a piece cast then sacrificed
+        are not counted (approximation): a loop with no binner for its graveyard piece is no line."""
+        from .cast_profile import matches
+        from .loops import GRAVEYARD, find_loops
+        from .routes import RouteFinder
+
+        definitions = {n: d for n, d in self.definitions.items() if n in self.cards}
+        if not definitions:
+            return []
+        loops = find_loops(definitions, self.deck.copies)
+        binners = RouteFinder(self.graph).binners(self.side) if any(
+            p.zone == GRAVEYARD for loop in loops for p in loop.pieces) else []
+        nodes = []
+        for loop in loops:
+            groups: list[Group] = []
+            open_items: list[tuple[str, Any]] = []
+            for piece in loop.pieces:
+                if piece.zone == GRAVEYARD:
+                    usable = tuple(b for b in binners if b["card"] != piece.card
+                                   and cost_total(cost_key(b["mana"])) < self.horizon
+                                   and matches(definitions[piece.card], b.get("filter")))
+                    open_items += [("loopBin", (piece.card, usable))] * piece.count
+                    continue
+                phase = "setup" if piece.card in loop.sick else "deploy"
+                groups += [Group("loopPiece", piece.card, (Alternative(piece.card, self.cost(piece.card)),),
+                                 phase=phase)] * piece.count
+            node = self._node(loop.cards(), "loop", tuple(groups), tuple(open_items), 1.0)
+            node.notes = loop.notes()
+            node.gain = loop.gain
+            nodes.append(node)
         return nodes
 
     def enter_options(self, name: str) -> list[dict[str, Any]]:
@@ -500,6 +544,17 @@ class LineSearch:
             if outlet:
                 group = Group("outlet", "discard outlet", outlet, phase="setup")
                 children.append(self._child(node, (*node.groups, group, self._in_hand(node.goal, "setup")), rest))
+        elif kind == "loopBin":
+            piece, binners = payload
+            search = tuple(Alternative(b["card"], cost_key(b["mana"])) for b in binners if b["kind"] == "search")
+            outlet = tuple(Alternative(b["card"], cost_key(b["mana"])) for b in binners if b["kind"] == "outlet")
+            if search:
+                group = Group("loopBinner", piece, search, phase="setup")
+                children.append(self._child(node, (*node.groups, group), rest))
+            if outlet:
+                held = Group("inHand", piece, (Alternative(piece),), phase="setup")
+                group = Group("loopOutlet", piece, outlet, phase="setup")
+                children.append(self._child(node, (*node.groups, group, held), rest))
         elif kind == "condition":
             children.append(self._child(node, node.groups, rest))
             for cards in self.supports(node.goal[0]):
@@ -537,6 +592,7 @@ class LineSearch:
                            supports=supports or node.supports)
         child.notes = list(node.notes)
         child.damage = node.damage
+        child.gain = node.gain
         return child
 
     # -- odds ----------------------------------------------------------------------------
@@ -602,7 +658,7 @@ class LineSearch:
                 if support_effect(self.graph, self.side, card)["kind"] == "none":
                     notes.append(f"The effect of {card} is not simulated: only its presence counts.")
         found = FoundLine(node.goal, node.family, node.groups, node.impact, curve, method, model,
-                          node.condition, node.supports, notes, damage=node.damage)
+                          node.condition, node.supports, notes, damage=node.damage, gain=node.gain)
         engine = self.land_engine()
         if engine.active:
             found.exact = curve
@@ -729,7 +785,7 @@ def _steps(line: FoundLine) -> list[dict[str, Any]]:
         if group.role != "inHand":
             cards += 1
             mana += min(cost_total(a.cost) + cost_total(a.then) for a in group.alternatives)
-        steps.append({"phase": group.phase, "text": ROLE_TEXT.get(group.role, "{alts}").format(alts=alts, goal=goal),
+        steps.append({"phase": group.phase, "text": ROLE_TEXT.get(group.role, "{alts}").format(alts=alts, goal=goal, label=group.label),
                       "committed": {"cards": cards, "mana": mana}, "reveals": []})
     if line.condition:
         steps.append({"phase": "deploy", "text": f"Reach {line.condition['atLeast']} different land names"
@@ -741,6 +797,8 @@ def _steps(line: FoundLine) -> list[dict[str, Any]]:
 def line_label(line: FoundLine) -> str:
     if line.family == "lock":
         return " + ".join(" / ".join(g.cards()) for g in line.groups) + " (lock)"
+    if line.family == "loop":
+        return " + ".join(line.goal) + " (loop)"
     parts = [" / ".join(g.cards()) for g in sorted(line.groups, key=lambda g: g.phase != "setup")
              if g.role not in {"threat", "land", "inHand"}]
     goal = " / ".join(line.goal)
@@ -975,4 +1033,8 @@ APPROXIMATIONS = [
     "A line's curve is the turn its threat is online (a clock installed), not a win; the lethal layer"
     " (lethal.py) turns it into the turn the opponent is dead: exact for one line alone (its curve shifted by"
     " the hits it needs), Monte Carlo for the deck's cumulative clock (one new threat a turn).",
+    "Loops (loops.py): a free repeatable loop with a gain is a kill the turn its pieces are in place; the"
+    " search covers untap, token-copy, return-from-graveyard, sacrifice, damage and mana effects of my own"
+    " objects only; a creature that must tap is a setup piece, but the odds still let setup and deploy share"
+    " one turn; a graveyard piece needs a search-to-graveyard card or a discard outlet (no self-mill).",
 ]
