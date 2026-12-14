@@ -92,9 +92,9 @@ def unmapped(cards: list[Mapping[str, Any]]) -> tuple[Counter[str], Counter[str]
     examples: dict[str, list[str]] = defaultdict(list)
     for item in graph.get("unmapped", []):
         missing[item["kind"]] += 1
-        card = str((item.get("provenance") or item).get("card", ""))
-        if card and card not in examples[item["kind"]] and len(examples[item["kind"]]) < 3:
-            examples[item["kind"]].append(card)
+        name = str((item.get("provenance") or item).get("card", ""))
+        if name and name not in examples[item["kind"]] and len(examples[item["kind"]]) < 3:
+            examples[item["kind"]].append(name)
     return seen, missing, examples
 
 
