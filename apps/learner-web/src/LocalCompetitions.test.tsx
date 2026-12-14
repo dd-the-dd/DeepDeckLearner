@@ -4,7 +4,7 @@ import CompetitionHistory, { BracketStage, CompetitionBuilder, RoundRobinMatrix 
 import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
 
-vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), setCompetitionParallelMatches: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
+vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), setCompetitionParallelMatches: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
 /** The entrant's compact DeckPicker: open its typeahead and click the deck. */
 function chooseDeck(label: string, name: string) { fireEvent.focus(screen.getByRole('combobox', {name: label})); fireEvent.click(screen.getByRole('option', {name: new RegExp(`^${name}`)})); }
 /** Enter just the two plain pilots (Add all agents also enters their Playbook variants). */
@@ -765,4 +765,14 @@ test('the number of matches at once can be changed on a running competition', as
   fireEvent.change(select, {target: {value: '1'}});
   expect(api.setCompetitionParallelMatches).toHaveBeenCalledWith('c1', 1);
   await waitFor(() => expect(screen.getByRole('combobox', {name: 'Matches at once'})).toHaveValue('1'));
+});
+
+test('a failed match can be retried from scratch', async () => {
+  const failed = {...competition, status: 'paused', matches: [{...competition.matches[0], status: 'error', jobId: null, attempts: [{jobId: 'j1', error: 'timeout'}]}]} as unknown as LocalCompetition;
+  vi.mocked(api.loadLocalCompetition).mockResolvedValue(failed);
+  vi.mocked(api.retryCompetitionMatch).mockResolvedValue({...failed, matches: [{...failed.matches[0], status: 'ready', attempts: []}]} as unknown as LocalCompetition);
+  render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', {name: 'Retry match'}));
+  expect(api.retryCompetitionMatch).toHaveBeenCalledWith('c1', 'm1');
+  await waitFor(() => expect(screen.queryByRole('button', {name: 'Retry match'})).not.toBeInTheDocument());
 });

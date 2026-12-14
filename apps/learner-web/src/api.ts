@@ -980,6 +980,9 @@ export async function planLocalCompetition(payload: Record<string, unknown>, sig
 export async function deleteLocalCompetition(id: string, force = false): Promise<{ id: string; deleted: boolean; kept: string[] }> {
   return json(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}${force ? '?force=true' : ''}`, { method: 'DELETE' }));
 }
+export async function retryCompetitionMatch(id: string, matchId: string): Promise<LocalCompetition> {
+  return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}/matches/${encodeURIComponent(matchId)}/retry`, { method: 'POST' }));
+}
 export async function setCompetitionParallelMatches(id: string, parallelMatches: number): Promise<LocalCompetition> {
   return json<LocalCompetition>(await authorizedFetch(`/api/v1/local-competitions/${encodeURIComponent(id)}`, { method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({parallel_matches: parallelMatches}) }));
 }

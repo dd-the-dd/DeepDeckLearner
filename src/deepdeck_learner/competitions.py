@@ -1161,6 +1161,21 @@ class CompetitionService:
             self._start()
             return self.get(key)
 
+    def retry_match(self, key: str, match_id: str) -> dict[str, Any]:
+        """Forget a failed match's attempts and queue it again (it plays on the next resume,
+        or at once while the event runs). Its interrupted recordings stay in Replays."""
+        with self.lock:
+            c = self.get(key)
+            match = next((m for m in c["matches"] if m["id"] == match_id), None)
+            if match is None:
+                raise KeyError(match_id)
+            if match["status"] != "error":
+                raise ValueError("Only a failed match can be retried from scratch.")
+            match.update(status="ready", attempts=[])
+            self._save(c)
+            self._start()
+            return self.get(key)
+
     def set_parallel_matches(self, key: str, value: Any) -> dict[str, Any]:
         """Change how many matches play at once, at any point of an unfinished event.
 

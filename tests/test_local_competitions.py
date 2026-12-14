@@ -691,3 +691,17 @@ def test_parallel_matches_change_while_the_event_runs(tmp_path: Path, monkeypatc
     assert len(manager.requests) == 5  # the four finished; only one starts after them
     with pytest.raises(ValueError, match="Parallel matches"):
         store.set_parallel_matches(c["id"], 9)
+
+
+def test_a_failed_match_can_be_retried_from_scratch(tmp_path: Path, monkeypatch: Any) -> None:
+    store, _ = service(tmp_path)
+    monkeypatch.setattr(store, "_start", lambda: None)
+    c = event("round_robin", 4)
+    m = c["matches"][0]
+    m.update(status="error", attempts=[{"jobId": "j1", "error": "timeout"}] * 4)
+    store._save(c)
+
+    retried = next(x for x in store.retry_match(c["id"], m["id"])["matches"] if x["id"] == m["id"])
+    assert retried["status"] == "ready" and retried["attempts"] == []
+    with pytest.raises(ValueError, match="Only a failed match"):
+        store.retry_match(c["id"], m["id"])

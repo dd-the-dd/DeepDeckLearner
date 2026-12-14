@@ -538,6 +538,18 @@ def create_app(root: Path | None = None) -> FastAPI:
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    @app.post("/api/v1/local-competitions/{competition_id}/matches/{match_id}/retry")
+    def retry_local_competition_match(
+        competition_id: str, match_id: str, x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return local_competitions.retry_match(competition_id, match_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Competition or match not found.") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
     @app.post("/api/v1/local-competitions/{competition_id}/{action}")
     def control_local_competition(
         competition_id: str, action: str, x_deepdeck_token: str | None = Header(default=None)
