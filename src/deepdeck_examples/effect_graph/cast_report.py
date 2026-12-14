@@ -47,13 +47,19 @@ def _label(turn: int | None) -> str:
 def card_effect(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]], key: str) -> dict[str, float]:
     """What `side:name` does to the clock and the cards: power, damage, cards drawn, answers."""
     side, name = key.split(":", 1)
-    power = damage = cards = answers = 0.0
+    power = damage = cards = answers = poison = mill = 0.0
     for edge in graph["edges"]:
         if edge["provenance"].get("card") != name or edge["side"] != side:
             continue
         target = nodes.get(edge["to"], {})
         resource = target.get("resource")
-        if edge["type"] == "produces" and resource == "creatures":
+        theirs = target.get("side") not in {None, side}
+        if edge["type"] == "produces" and resource == "counters" and theirs and edge.get("counter") == "poison":
+            poison += edge.get("expected") or 0.0
+        elif edge["type"] == "moves" and theirs and resource == "graveyard" \
+                and nodes.get(edge["from"], {}).get("resource") == "library":
+            mill += edge.get("expected") or 0.0
+        elif edge["type"] == "produces" and resource == "creatures":
             value = _number(edge.get("power")) or 0.0
             power += value * (_number(edge.get("expected")) or 1.0 if edge.get("token") else 1.0)
         elif edge["type"] == "produces" and resource == "hand":
@@ -71,7 +77,8 @@ def card_effect(graph: Mapping[str, Any], nodes: Mapping[str, Mapping[str, Any]]
         # kept for the lines that stop the trigger or turn the death into damage.
         lost, power = power, 0.0
     return {"power": power, "damage": damage, "cards": cards, "answers": answers,
-            "total": power + damage + cards + answers, "riderPower": lost, "growth": growth}
+            "total": power + damage + cards + answers, "riderPower": lost, "growth": growth,
+            "poison": poison, "mill": mill}
 
 
 GROWTH_EVENTS = 2

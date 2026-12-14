@@ -9,7 +9,8 @@ group (any of its alternatives) with its mana; see `line_odds`.
 
 Search: a node is a partial line (the goal, the groups chosen so far, the
 requirements still open). Its priority is an upper bound of its value,
-impact x mean P(by turn 1..H), because adding a piece or mana can only lower
+impact x mean P(by turn 1..H) (impact: the absolute share of a win the threat
+delivers, `win.impact`), because adding a piece or mana can only lower
 the odds; turns before the earliest turn its mana allows (a lower bound) count
 as zero. Nodes are expanded best first; a node whose bound is below the
 threshold by the horizon is pruned with the reason. Complete lines come out in
@@ -43,6 +44,7 @@ from .line_odds import (
     exact_curve,
 )
 from .line_sim import condition_curve, support_effect
+from .win import Push, WinTargets, combat_push, impact, toxic_of
 
 HORIZON = 6
 THRESHOLD = 0.02
@@ -135,9 +137,10 @@ class LineSearch:
                  horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
                  samples: int = 2000, max_nodes: int = MAX_NODES,
                  definitions: Sequence[Mapping[str, Any]] | Mapping[str, Mapping[str, Any]] | None = None,
-                 deck: DeckView | None = None) -> None:
+                 deck: DeckView | None = None, win: WinTargets | None = None) -> None:
         """`definitions`: the compiled cards (with `rules`) of this side, for the lethal layer (tokens,
-        keywords); `deck`: a changed decklist view (an opponent's lock applied to my mana)."""
+        keywords); `deck`: a changed decklist view (an opponent's lock applied to my mana); `win`: the
+        opponent's thresholds (life, poison, library; Commander's 40 life and 21 commander damage)."""
         self.graph = graph
         self.side = side
         self.horizon = horizon
@@ -150,6 +153,7 @@ class LineSearch:
         self.deck = deck or DeckView.from_graph_cards(list(self.cards.values()))
         self.definitions: dict[str, Mapping[str, Any]] = {}
         self.set_definitions(definitions)
+        self.win = win or WinTargets.for_deck(self.deck.size)
         self.routes: dict[str, list[dict[str, Any]]] = {}
         for node in graph["nodes"]:
             if node["type"] == "route" and node["side"] == side:
@@ -190,19 +194,31 @@ class LineSearch:
 
     # -- goals and first steps ---------------------------------------------------------
 
-    def threats(self) -> dict[str, float]:
-        clocks = {}
-        for name in self.cards:
-            effect = card_effect(self.graph, self.nodes, f"{self.side}:{name}")
-            clocks[name] = effect["power"] + effect["damage"]
-        # A combo threat (Marit Lage's 20 power behind a copy) sets no floor for the fair ones.
-        fair = [v for n, v in clocks.items()
-                if (card_condition(self.graph, f"{self.side}:{n}") or {}).get("kind") != "counterGate"]
-        top = max(fair, default=0.0)
-        floor = max(1.0, 0.3 * top)
-        return {n: 0.5 + 0.5 * min(1.0, v / top) for n, v in clocks.items() if v >= floor and top > 0}
+    def push(self, name: str) -> tuple[Push, Push]:
+        """(what the card does to the opponent's axes the turn it lands, what it does each turn after):
+        its power attacks each turn (as poison with infect, plus toxic), its damage hits once; poison
+        counters and milled cards come once from a spell, each turn from a permanent's ability."""
+        effect = card_effect(self.graph, self.nodes, f"{self.side}:{name}")
+        rules = (self.definitions.get(name) or {}).get("rules") or []
+        from .lethal import keywords_of
 
-    def rider_lines(self, top: float) -> list[Node]:
+        attack = combat_push(effect["power"], keywords_of(rules), toxic_of(rules))
+        extra = Push(poison=effect.get("poison", 0.0), mill=effect.get("mill", 0.0))
+        spell = any(t in str((self.cards.get(name) or {}).get("typeLine") or "") for t in ("Instant", "Sorcery"))
+        once = Push(life=effect["damage"]) + (extra if spell else Push())
+        return once, attack + (Push() if spell else extra)
+
+    def threats(self) -> dict[str, float]:
+        """Every card that moves an axis of the win, with its absolute impact (`win.impact`)."""
+        out = {}
+        for name in self.cards:
+            once, per_turn = self.push(name)
+            size = impact(once, per_turn, self.win)
+            if size > 0:
+                out[name] = size
+        return out
+
+    def rider_lines(self) -> list[Node]:
         """Lines for a creature that loses itself as it enters (Phyrexian Dreadnought): never a threat
         alone, but one with a piece that stops enter triggers (Torpor Orb), turns its death into damage
         (Stalking Vengeance) or flings it in response to the trigger (Self-Destruct)."""
@@ -232,7 +248,8 @@ class LineSearch:
             value = effect.get("riderPower", 0.0)
             if rider is None or value <= 0:
                 continue
-            impact = 0.5 + 0.5 * min(1.0, value / top) if top > 0 else 1.0
+            kept = impact(Push(), Push(life=value), self.win)
+            dealt = impact(Push(life=value), Push(), self.win)
             threat = Group("threat", name, (Alternative(name, self.cost(name)),))
             options = [("stopper", stoppers if rider["when"] == "enters" else {}, "setup"),
                        ("deathTrigger", converters, "setup"), ("fling", flings, "deploy"),
@@ -244,7 +261,8 @@ class LineSearch:
                 group = Group(family, family, tuple(Alternative(c, cost) for c, cost in sorted(pieces.items())),
                               phase=phase)
                 # Cards are an advantage, not a win: half the weight of a clock of the same size.
-                weight = 0.5 * min(1.0, value / 12) if family == "powerToCards" else impact
+                weight = 0.5 * min(1.0, value / 12) if family == "powerToCards" else \
+                    kept if family == "stopper" else dealt
                 node = self._node((name,), family, (group, threat), (), weight)
                 node.damage = value
                 nodes.append(node)
@@ -254,7 +272,7 @@ class LineSearch:
                         " (card advantage, not a win)."]
         return nodes
 
-    def pump_lines(self, top: float) -> list[Node]:
+    def pump_lines(self) -> list[Node]:
         """A creature that deals its power as damage when it dies (Heartfire Hero, Cacophony Scamp) plus a
         pump whose X is the mana value of a card exiled from hand (Blazing Shoal): the pitched card's mana
         value becomes damage. The fodder is whatever matches the pitch filter (a red card for Shoal)."""
@@ -291,14 +309,14 @@ class LineSearch:
                 text = str(self.cards[name].get("power") or "")
                 return float(text) if text.isdigit() else 0.0
 
-            impact = 0.5 + 0.5 * min(1.0, (value + max(power(c) for c in dying)) / top) if top > 0 else 1.0
+            size = impact(Push(life=value + max(power(c) for c in dying)), Push(), self.win)
             creatures = tuple(sorted(dying))
             groups = (
                 Group("dyingCreature", "creature", tuple(Alternative(c, dying[c]) for c in creatures), phase="setup"),
                 Group("pump", pump, (Alternative(pump),)),
                 Group("pitch", "card to exile", tuple(Alternative(n) for n in sorted(chosen))),
             )
-            node = self._node(creatures, "pumpToDamage", groups, (), impact)
+            node = self._node(creatures, "pumpToDamage", groups, (), size)
             node.damage = value + max(power(c) for c in dying)
             nodes.append(node)
             # The pitch group above needs the fodder seen; a pilot keeps it for the line (and the big
@@ -338,11 +356,10 @@ class LineSearch:
             if not condition or condition["kind"] != "counterGate" or not enablers:
                 continue
             power = card_effect(self.graph, self.nodes, f"{side}:{name}")["power"]
-            top = max(threats.values(), default=0.0)
-            impact = threats.get(name, 0.5 + 0.5 * min(1.0, power / top) if top else 1.0)
+            size = threats.get(name) or impact(Push(), Push(life=power), self.win)
             gate = Group("land", name, (Alternative(name),), land=True)
             copy = Group("copy", "copy", tuple(Alternative(c, cost) for c, cost in sorted(enablers.items())), land=True)
-            nodes.append(self._node((name,), "copy", (gate, copy), (), impact))
+            nodes.append(self._node((name,), "copy", (gate, copy), (), size))
         return nodes
 
     def cost(self, name: str) -> Cost:
@@ -350,40 +367,40 @@ class LineSearch:
 
     def starts(self) -> list[Node]:
         threats = self.threats()
-        clocks = {n: card_effect(self.graph, self.nodes, f"{self.side}:{n}") for n in self.cards}
-        top = max((c["power"] + c["damage"] for c in clocks.values()), default=0.0)
-        nodes: list[Node] = self.rider_lines(top) + self.copy_lines(threats) + self.pump_lines(top)
+        nodes: list[Node] = self.rider_lines() + self.copy_lines(threats) + self.pump_lines()
         open_items: tuple[tuple[str, Any], ...]
-        families: dict[tuple[str, str, int], dict[str, Any]] = {}
-        for threat, impact in threats.items():
+        families: dict[tuple[str, str, int, float], dict[str, Any]] = {}
+        for threat, size in threats.items():
             for route in self.routes.get(threat, []):
                 kind = route["routeKind"]
                 deploy = cost_key(route.get("deploy"))
                 if kind in {"hardCast", "delve"} or (kind == "alternativeCost" and not route.get("pitch")):
                     if kind == "delve":
                         deploy = (max(0, deploy[0] - (self.horizon - 1)), deploy[1])
-                    nodes.append(self.cast_node(threat, kind, deploy, impact))
+                    nodes.append(self.cast_node(threat, kind, deploy, size))
                 elif kind == "landDrop":
                     group = Group("land", threat, (Alternative(threat),), land=True)
                     condition = card_condition(self.graph, f"{self.side}:{threat}")
                     if condition and condition["kind"] == "counterGate":
                         continue  # never online by itself: see copy_lines
                     open_items = (("condition", condition),) if condition else ()
-                    nodes.append(self._node((threat,), kind, (group,), open_items, impact, condition=condition))
+                    nodes.append(self._node((threat,), kind, (group,), open_items, size, condition=condition))
                 elif kind in CHEAT_KINDS and route.get("enabler"):
                     # Put onto the battlefield or cast for free: X is 0, it enters with its most counters.
                     options = self.enter_options(threat)
                     delay = self.enter_delay(threat, options[0]) if options else 0
-                    family = families.setdefault((kind, str(route["enabler"]), delay),
+                    # Threats of one size share a cheat line: reanimating a 1/1 is not the line that
+                    # reanimates Griselbrand, so each impact is its own line.
+                    family = families.setdefault((kind, str(route["enabler"]), delay, round(size, 2)),
                                                  {"threats": {}, "routes": []})
-                    family["threats"][threat] = impact
+                    family["threats"][threat] = size
                     family["routes"].append(route)
         merged: dict[tuple[str, frozenset[str], int], list[dict[str, Any]]] = {}
-        for (kind, _enabler, delay), family in families.items():
+        for (kind, _enabler, delay, _size), family in families.items():
             merged.setdefault((kind, frozenset(family["threats"]), delay), []).append(family)
         for (kind, goal_set, delay), parts in merged.items():
             goal = tuple(sorted(goal_set))
-            impact = max(i for p in parts for i in p["threats"].values())
+            best = max(i for p in parts for i in p["threats"].values())
             alternatives = []
             routes = [r for p in parts for r in p["routes"]]
             for part in parts:
@@ -402,7 +419,7 @@ class LineSearch:
                 open_items = (("bin", tuple(binners.values())),)
             else:
                 groups += (self._in_hand(goal, "deploy"),)
-            node = self._node(goal, kind, groups, open_items, impact)
+            node = self._node(goal, kind, groups, open_items, best)
             notes = [n for t in goal for o in self.enter_options(t)[:1] for n in [self.enter_note(t, o)] if n]
             if notes:
                 node.notes = notes
@@ -840,10 +857,11 @@ def dig_laws(search: LineSearch) -> list[dict[str, Any]]:
 def run_lines(graph: Mapping[str, Any], side: str = "me", *, chains: Sequence[Mapping[str, Any]] | None = None,
               horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
               samples: int = 2000, definitions: Sequence[Mapping[str, Any]] | None = None,
-              ) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
-    """`definitions`: the side's compiled cards (with `rules`): tokens and keywords for the lethal layer."""
+              win: WinTargets | None = None) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
+    """`definitions`: the side's compiled cards (with `rules`): tokens and keywords for the lethal layer
+    (infect, toxic); `win`: the opponent's thresholds (default: a duel of decks the size of mine)."""
     search = LineSearch(graph, side, chains=chains, horizon=horizon, threshold=threshold,
-                        on_the_play=on_the_play, samples=samples, definitions=definitions)
+                        on_the_play=on_the_play, samples=samples, definitions=definitions, win=win)
     if not search.cards:
         return search, [], []
     lines, pruned = search.run()

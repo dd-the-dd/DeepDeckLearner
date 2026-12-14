@@ -1,7 +1,9 @@
 """When is the opponent dead: a line's threat turned into a lethal turn, and a deck's cumulative clock.
 
 Deploying a creature is not winning: it installs a clock, an advantage like extra cards or extra mana.
-A line *kills* on the turn the opponent reaches 0 life. Everything here is read from the Rule IR (power,
+A line *kills* on the turn the opponent loses (`win.WinTargets`): 0 life (40 in Commander), 10 poison
+counters (infect, toxic, poison spells), an empty library to draw from (mill), or 21 combat damage from
+one commander. Everything here is read from the Rule IR (power,
 toughness, keywords, tokens, repeated token makers, damage), never from card names.
 
 - `Threat` (per line): its bodies (the creatures and tokens it puts in play), a repeated token maker
@@ -37,12 +39,12 @@ from .cast_report import card_effect
 from .cuts import DENY, Target, matches, targets_of
 from .line_odds import LineModel, exact_curve, first_possible, seen_cards
 from .line_sim import ConditionLine, condition_curve
+from .win import LIFE, Push, WinTargets, combat_push, toxic_of
 
 if TYPE_CHECKING:
     from .land_play import LandEngine
     from .lines import FoundLine, LineSearch
 
-LIFE = 20
 LETHAL_HORIZON = 10
 """Lethal turns are followed to turn 10 so clocks installed in the first turns can finish."""
 MID_TURN = 6
@@ -81,6 +83,12 @@ class Body:
     types: frozenset[str] = frozenset({"Creature"})
     goal: str = ""
     """The line goal it comes from (removal is matched on it)."""
+    toxic: float = 0.0
+    """Poison counters added by each combat hit to a player (toxic N); infect is in `keywords`."""
+
+    def hits(self, amount: float | None = None) -> Push:
+        """What `amount` of its combat damage (all its power when None) does to the player."""
+        return combat_push(self.power if amount is None else amount, self.keywords, self.toxic)
 
     @property
     def haste(self) -> bool:
@@ -115,7 +123,7 @@ def bodies_of(card: Mapping[str, Any]) -> tuple[list[Body], Body | None]:
             continue
         keywords = own if not target.token else frozenset(target.keywords) | _token_keywords(card, target.name)
         body = Body(target.name, float(target.power or 0), float(target.toughness or 0), keywords, target.types,
-                    str(card["name"]))
+                    str(card["name"]), 0.0 if target.token else toxic_of(card.get("rules") or []))
         if target.token and repeats and spawn is None:
             spawn = body
         else:
@@ -149,6 +157,12 @@ class Threat:
     unique: bool = False
     """Legendary or a repeated maker: one in play at a time (a second copy adds nothing)."""
     label: str = ""
+    poison: float = 0.0
+    """Poison counters given once, on arrival (Vraska's Fall)."""
+    mill: float = 0.0
+    """Opponent's cards milled once, on arrival (Glimpse the Unthinkable)."""
+    tick: Push = field(default_factory=Push)
+    """Poison or mill each of my turns after it lands, outside combat (a permanent's ability: Hedron Crab)."""
 
     @property
     def per_turn(self) -> float:
@@ -158,7 +172,8 @@ class Threat:
     def kind(self) -> str:
         if self.family == "lock":
             return "lock"
-        if self.family in ADVANTAGE or (not self.bodies and not self.spawn and not self.burn):
+        if self.family in ADVANTAGE or (not self.bodies and not self.spawn and not self.burn
+                                        and not self.poison and not self.mill and not self.tick.any()):
             return "advantage"
         offset = self.offset()
         if offset is not None and offset <= self.hit:
@@ -167,22 +182,33 @@ class Threat:
             return "burn"
         return "clock"
 
-    def damage(self, k: int) -> float:
-        """Damage dealt `k` turns after the line is online (k = 0: that turn), alone and unopposed."""
-        total = self.burn if k == 0 else 0.0
+    def push(self, k: int) -> Push:
+        """What it does to the opponent `k` turns after the line is online (k = 0: that turn), alone and
+        unopposed: on arrival its burn, poison and mill; each later turn its ability's tick; from its
+        first hit its bodies' combat (damage, or poison with infect and toxic), spawned tokens adding up."""
+        total = Push(self.burn, self.poison, self.mill) if k == 0 else self.tick
         if k >= self.hit:
-            total += self.per_turn
+            for body in self.bodies:
+                total = total + body.hits()
             if self.spawn is not None:
                 sick = 0 if self.spawn.haste else 1
-                total += self.spawn.power * max(0, k - sick + 1)
+                total = total + self.spawn.hits().scaled(max(0, k - sick + 1))
         return total
 
-    def offset(self, life: float = LIFE, horizon: int = LETHAL_HORIZON) -> int | None:
-        """Alone and unopposed, lethal `offset` turns after the line is online (None: not by the horizon)."""
-        dealt = 0.0
+    def damage(self, k: int) -> float:
+        """Damage dealt `k` turns after the line is online (k = 0: that turn), alone and unopposed."""
+        return self.push(k).life
+
+    def offset(self, life: float | None = None, horizon: int = LETHAL_HORIZON, *,
+               targets: WinTargets | None = None, dealt: Push | None = None) -> int | None:
+        """Alone and unopposed, lethal `offset` turns after the line is online (None: not by the horizon):
+        the first turn one axis of `targets` is reached (`life` overrides its life), from `dealt` already."""
+        targets = targets or WinTargets()
+        need = targets.life if life is None else life
+        total = dealt or Push()
         for k in range(horizon):
-            dealt += self.damage(k)
-            if dealt >= life:
+            total = total + self.push(k)
+            if total.life >= need or total.poison >= targets.poison or total.mill >= targets.library:
                 return k
         return None
 
@@ -194,11 +220,16 @@ class Threat:
             return f"{what}: draws {self.cards:g} cards (card advantage, no damage)"
         if self.kind == "lock":
             return f"{what}: a lock piece, no damage (its effect on the other deck is in the verdict)"
-        if self.kind == "burn":
+        if not self.burn and not self.per_turn and not self.spawn and (self.poison or self.mill or self.tick.any()):
+            parts = [f"{v:g} {what_} once" for v, what_ in ((self.poison, "poison"), (self.mill, "milled")) if v]
+            parts += [f"{v:g} {what_}/turn" for v, what_ in ((self.tick.poison, "poison"), (self.tick.mill, "milled")) if v]
+            dmg = ", ".join(parts)
+        elif self.kind == "burn":
             dmg = f"{self.burn:g} damage once"
         else:
             rate = self.per_turn + (self.spawn.power if self.spawn else 0.0)
-            dmg = f"{rate:g} dmg/turn" + (" and one more token a turn" if self.spawn else "")
+            poison = any("infect" in b.keywords for b in self.bodies)
+            dmg = f"{rate:g} {'poison' if poison else 'dmg'}/turn" + (" and one more token a turn" if self.spawn else "")
             if self.burn:
                 dmg += f" + {self.burn:g} on arrival"
         if offset is None:
@@ -240,6 +271,11 @@ def threat_of(search: LineSearch, line: FoundLine, index: int = 0) -> Threat:
     threat.bodies = tuple(once)
     threat.spawn = spawn
     threat.burn = float(effect.get("damage") or 0.0)
+    extra = Push(poison=float(effect.get("poison") or 0.0), mill=float(effect.get("mill") or 0.0))
+    if any(t in str(card.get("typeLine") or "") for t in ("Instant", "Sorcery")):
+        threat.poison, threat.mill = extra.poison, extra.mill
+    else:
+        threat.tick = extra
     haste = any(b.haste for b in once) or _grants_haste(search, line)
     threat.hit = max(0, (0 if haste else 1) - line.model.delay)
     profile = (graph_cards.get(goal) or {}).get("profile") or {}
@@ -291,7 +327,7 @@ def online_curve(search: LineSearch, line: FoundLine, horizon: int, *, known: Ma
 def alone_curve(search: LineSearch, line: FoundLine, threat: Threat, horizon: int = LETHAL_HORIZON, *,
                 known: Mapping[str, int] | None = None) -> list[float]:
     """P(this line alone has killed by turn T), unopposed: its online curve shifted by `offset` (exact)."""
-    offset = threat.offset(LIFE, horizon)
+    offset = threat.offset(horizon=horizon, targets=search.win)
     if offset is None or threat.kind in {"advantage", "lock"}:
         return [0.0] * horizon
     inner = online_curve(search, line, horizon - offset, known=known)
@@ -354,6 +390,7 @@ class Clock:
         self.search = search
         self.lines = list(lines)
         self.horizon = horizon
+        self.win: WinTargets = search.win
         self.threats = [threat_of(search, line, i) for i, line in enumerate(self.lines)]
         self.conditions = {i: ConditionLine(search.graph, search.side, search.deck, line.groups, line.condition, line.goal[0])
                            for i, line in enumerate(self.lines) if line.condition}
@@ -396,7 +433,11 @@ class Clock:
         """The turn the opponent is dead (None: alive at the horizon), and what was deployed when."""
         phases = list(phases or [Phase(1, self.threats, row)])
         play = self.search.on_the_play
-        life = float(LIFE)
+        win = self.win
+        life = float(win.life)
+        dealt = Push(0.0, 0.0, 0.0)  # poison and milled cards so far (life is `life`)
+        ticks: list[Push] = []
+        commander: dict[str, float] = {}
         deployed: Counter[str] = Counter()
         board: list[list[Any]] = []  # [body, ready turn]
         spawners: list[tuple[Body, int]] = []
@@ -423,6 +464,9 @@ class Clock:
             for body, _start in spawners:
                 board.append([body, turn + (0 if body.haste else 1)])
                 deploys.append((turn, body))
+            # Abilities that poison or mill each turn (Hedron Crab), from the turn after they landed.
+            for tick in ticks:
+                dealt = dealt + tick
             # One new threat a turn.
             best: tuple[float, Threat] | None = None
             for i, threat in enumerate(phase.threats):
@@ -434,7 +478,7 @@ class Clock:
                     continue
                 left = max(0, self.horizon - turn - threat.hit + 1)
                 value = threat.burn + threat.per_turn * left + (threat.spawn.power * left * left / 2 if threat.spawn else 0)
-                offset = threat.offset(life, self.horizon)
+                offset = threat.offset(life, self.horizon, targets=win, dealt=dealt)
                 if offset is not None and offset <= threat.hit:
                     value += 1000.0
                 if best is None or value > best[0]:
@@ -447,6 +491,9 @@ class Clock:
                 else:
                     life -= threat.burn
                     burn_total += threat.burn
+                    dealt = dealt + Push(0.0, threat.poison, threat.mill)
+                    if threat.tick.any():
+                        ticks.append(threat.tick)
                     for body in threat.bodies:
                         board.append([body, turn + threat.hit])
                         deploys.append((turn, body))
@@ -456,8 +503,19 @@ class Clock:
                         deploys.append((turn, threat.spawn))
             # Combat.
             attackers = [entry for entry in board if entry[1] <= turn]
-            life -= self._combat(attackers, board, defense, turn, dead)
-            if life <= 0 and killed_at is None:
+            for body, amount in self._combat(attackers, board, defense, turn, dead):
+                hit = body.hits(amount)
+                life -= hit.life
+                dealt = dealt + Push(0.0, hit.poison, 0.0)
+                if body.goal in win.commanders:
+                    commander[body.goal] = commander.get(body.goal, 0.0) + amount
+            # Their draws before my turn `turn + 1`: on the play they skip their first draw, on the draw
+            # they have had one turn fewer; either way `turn - 1`. An empty library loses at the next draw.
+            draws = turn - 1
+            lost = (life <= 0 or dealt.poison >= win.poison or dealt.mill + draws >= win.library
+                    or (win.commander_damage is not None
+                        and any(v >= win.commander_damage for v in commander.values())))
+            if lost and killed_at is None:
                 killed_at = turn
                 if not full:
                     break
@@ -498,12 +556,12 @@ class Clock:
         return False
 
     def _combat(self, attackers: list[list[Any]], board: list[list[Any]], defense: Defense | None, turn: int,
-                dead: set[int]) -> float:
-        """Damage to the player this combat; `dead`: indices of their blockers already dead."""
+                dead: set[int]) -> list[tuple[Body, float]]:
+        """Combat damage to the player this combat, per attacker; `dead`: their blockers already dead."""
         if not attackers:
-            return 0.0
+            return []
         if defense is None:
-            return float(sum(e[0].power for e in attackers))
+            return [(e[0], e[0].power) for e in attackers]
         last = defense.before(turn)
         attacking = sorted(attackers, key=lambda e: -e[0].power)
         # Attack taxes: each one in play neutralises the biggest attacker it can target.
@@ -515,17 +573,17 @@ class Clock:
                     attacking.remove(entry)
                     break
         alive = [i for i, (d, _) in enumerate(defense.blockers) if d <= last and i not in dead]
-        damage = 0.0
+        damage: list[tuple[Body, float]] = []
         for entry in attacking:
             body: Body = entry[0]
             if "unblockable" in body.keywords or "shadow" in body.keywords:
-                damage += body.power
+                damage.append((body, body.power))
                 continue
             able = [i for i in alive
                     if "flying" not in body.keywords or {"flying", "reach"} & defense.blockers[i][1].keywords]
             need = 2 if "menace" in body.keywords else 1
             if len(able) < need:
-                damage += body.power
+                damage.append((body, body.power))
                 continue
             # The blocker that survives, else the smallest chump.
             def key(i: int, attacker: Body = body) -> tuple[bool, float, float]:
@@ -535,7 +593,7 @@ class Clock:
             chosen = sorted(able, key=key)[:need]
             blockers = [defense.blockers[i][1] for i in chosen]
             if "trample" in body.keywords:
-                damage += max(0.0, body.power - sum(b.toughness for b in blockers))
+                damage.append((body, max(0.0, body.power - sum(b.toughness for b in blockers))))
             for i, b in zip(chosen, blockers, strict=True):
                 alive.remove(i)  # a blocker blocks once a combat
                 if body.power >= b.toughness and not b.indestructible:
@@ -601,7 +659,7 @@ def typical(curve: Sequence[float]) -> int | None:
 def line_lethal(search: LineSearch, line: FoundLine, threat: Threat, horizon: int = LETHAL_HORIZON) -> dict[str, Any]:
     """The JSON of a line's threat: kind, damage, alone lethal curve (exact, unopposed), its sentence."""
     curve = alone_curve(search, line, threat, horizon)
-    offset = threat.offset(LIFE, horizon)
+    offset = threat.offset(horizon=horizon, targets=search.win)
     deploy = typical(line.curve)
     return {
         "kind": threat.kind,

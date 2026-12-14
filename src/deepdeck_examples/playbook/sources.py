@@ -36,13 +36,18 @@ def analyse_deck(cards: Sequence[Mapping[str, Any]]) -> DeckAnalysis:
     from ..effect_graph.analysis import GraphIndex, chains
     from ..effect_graph.lines import line_dict, run_lines
     from ..effect_graph.matchup_report import build_side
+    from ..effect_graph.win import WinTargets
 
     compiled = graph_cards(cards)
     graph = build_effect_graph(compiled)
     found = chains(GraphIndex(graph))
     analysis = DeckAnalysis(compiled)
+    # A Commander deck (`isCommander`) plays against 40 life and 21 commander damage.
+    commanders = sorted({str(c.get("name")) for c in cards if c.get("isCommander") and c.get("name")})
+    size = sum(int(c.get("copies", 1)) for c in compiled if not c.get("isSideboard"))
+    win = WinTargets.for_deck(size, commanders)
     for seat, on_the_play in SEATS:
-        search, lines, _ = run_lines(graph, chains=found, on_the_play=on_the_play)
+        search, lines, _ = run_lines(graph, chains=found, on_the_play=on_the_play, definitions=compiled, win=win)
         side = build_side("me", search, lines, compiled)
         analysis.sides[seat] = side
         base = side.odds.base
