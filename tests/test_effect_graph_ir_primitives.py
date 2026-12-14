@@ -57,3 +57,26 @@ def test_steal_copy_transform_and_cast_permission() -> None:
 def test_exiled_then_returned_is_a_blink() -> None:
     moves = [e for e in edges(["Eldrazi Confluence"]) if e["type"] == "moves"]
     assert any(e["from"] == "res:me:exile" for e in moves)
+
+
+def keyword_edges(name: str) -> list[tuple[str, str, Any]]:
+    graph = build_effect_graph([CARDS[name]])
+    assert not graph["unmapped"], graph["unmapped"]
+    return [(e["type"], e["to"], e.get("keyword")) for e in graph["edges"] if e.get("keyword")]
+
+
+def test_resource_keywords_get_edges() -> None:
+    assert ("moves", "res:me:stack", "cascade") in keyword_edges("Bloodbraid Elf")
+    assert ("produces", "res:me:creatures", "prowess") in keyword_edges("Monastery Swiftspear")
+    assert ("produces", "res:me:stack", "storm") in keyword_edges("Grapeshot")
+    assert ("moves", "res:me:stack", "flashback") in keyword_edges("Faithless Looting")
+    assert ("moves", "res:me:graveyard", "dredge") in keyword_edges("Stinkweed Imp")
+    assert ("moves", "res:me:graveyard", "cycling") in keyword_edges("Gempalm Incinerator")
+
+
+def test_nonland_removal_is_not_land_removal() -> None:
+    graph = build_effect_graph([CARDS["Oblivion Ring"]])
+    assert not graph["unmapped"]
+    removal = [e["to"] for e in graph["edges"] if e.get("effect") == "exilePermanent"]
+    assert removal and not any(to.endswith(":lands") for to in removal)
+    assert any(e.get("effect") == "returnExiledWithSource" for e in graph["edges"])

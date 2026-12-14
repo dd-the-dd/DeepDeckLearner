@@ -41,6 +41,10 @@ COUNT_KINDS = {
 }
 BASIC_TYPES = ("Plains", "Island", "Swamp", "Mountain", "Forest")
 ZONES = {"hand", "library", "graveyard", "exile", "battlefield", "anyGraveyard"}
+KEYWORD_EDGES = frozenset({"cascade", "storm", "prowess", "flashback", "escape", "jumpStart", "retrace", "unearth",
+                           "dredge", "cycling"})
+"""Keywords whose rules move resources; the walker gives them an ability node and edges."""
+
 TRIGGER_LABELS = {
     "spellAbility": "Spell",
     "activatedAbility": "Activated ability",
@@ -52,10 +56,13 @@ TRIGGER_LABELS = {
 
 
 def _types_in(where: Any) -> set[str]:
+    """Card types a filter asks for; a negated type ("nonland") is not one of them."""
     found: set[str] = set()
 
     def visit(value: Any) -> None:
         if isinstance(value, Mapping):
+            if value.get("kind") == "not":
+                return
             if value.get("kind") == "cardTypeContains":
                 found.add(str(value.get("value")))
             elif value.get("kind") == "subtypeContains" and value.get("value") in BASIC_TYPES:
@@ -218,6 +225,9 @@ class CardWalker:
     def rule(self, i: int, rule: Mapping[str, Any]) -> None:
         kind = str(rule.get("kind", ""))
         path = f"rules[{i}]"
+        if kind == "keywordAbility" and isinstance(rule.get("ability"), Mapping):
+            self.keyword(i, rule["ability"], path)
+            return
         if kind in {"keywordAbility", "keywordAbilityGroup", "rulesMarker"}:
             return
         if kind not in TRIGGER_LABELS:
@@ -254,6 +264,47 @@ class CardWalker:
         self.effects(rule.get(key) or [], f"{path}.{key}")
         if kind == "triggeredAbility":
             self.rider(rule)
+
+    def keyword(self, i: int, ability: Mapping[str, Any], path: str) -> None:
+        """Keywords that move resources (CR 702): the keyword kind is the IR node, its rules give the
+        edges. Evasion and combat keywords move nothing and stay with `cuts`/`lethal`."""
+        kind = str(ability.get("kind", ""))
+        res = self.b.resource
+        me = self.side
+        one = {"kind": "integer", "value": 1}
+        path = f"{path}.ability"
+        if kind not in KEYWORD_EDGES:
+            return
+        self.bindings = {}
+        self.ability_node(i, "keywordAbility", kind, keyword=kind)
+        if kind == "cascade":
+            # CR 702.85: on cast, exile from the top until a cheaper nonland card, cast it free.
+            self.emit("moves", res(me, "library"), res(me, "stack"), path, via=self.ability, quantity=one, free=True,
+                      filter={"kind": "not", "operand": {"kind": "cardTypeContains", "value": "Land"}}, keyword=kind)
+        elif kind == "storm":
+            # CR 702.40: a copy for each spell cast before it this turn.
+            self.emit("reads", res(me, "stack"), self.ability, path, expression="spellsCastThisTurn", keyword=kind)
+            self.emit("produces", self.ability, res(me, "stack"), path, effect="copyStackItem", keyword=kind,
+                      quantity={"kind": "spellsCastThisTurn"})
+        elif kind == "prowess":
+            # CR 702.108: +1/+1 until end of turn per noncreature spell its controller casts.
+            self.emit("reads", res(me, "stack"), self.ability, path, expression="noncreatureSpellsCast", keyword=kind)
+            self.emit("produces", self.ability, res(me, "creatures"), path, power=one, untilEndOfTurn=True, keyword=kind)
+        elif kind in {"flashback", "escape", "jumpStart", "retrace"}:
+            # Cast from the graveyard (CR 702.34 flashback, 702.138 escape).
+            self.emit("moves", res(me, "graveyard"), res(me, "stack"), path, via=self.ability, quantity=one, keyword=kind)
+        elif kind == "unearth":
+            self.emit("moves", res(me, "graveyard"), res(me, "creatures"), path, via=self.ability, quantity=one,
+                      keyword=kind)
+        elif kind == "dredge":
+            # CR 702.52: instead of a draw, mill N and return this card to hand.
+            self.emit("moves", res(me, "library"), res(me, "graveyard"), path, via=self.ability,
+                      quantity=ability.get("count") or one, keyword=kind)
+            self.emit("recurs", self.ability, res(me, "graveyard"), path, to=res(me, "hand"), keyword=kind)
+        elif kind == "cycling":
+            # Discard it from hand, then its effects (a draw, a land search...).
+            self.emit("moves", res(me, "hand"), res(me, "graveyard"), path, via=self.ability, quantity=one, keyword=kind)
+            self.effects(ability.get("effects") or [], f"{path}.effects")
 
     def additional_cost(self, cost: Mapping[str, Any], path: str) -> None:
         """"As an additional cost, sacrifice a creature" (Life's Legacy): the creature's power is bound
@@ -771,6 +822,9 @@ class CardWalker:
             return self.bindings.get(str(cards.get("id", "")))
         if kind == "cardsInZone":
             return {"zone": cards.get("zone"), "where": cards.get("where")}
+        if kind == "cardsExiledWithSource":
+            # What this card exiled (Oblivion Ring): it comes back when the card leaves.
+            return {"zone": {"kind": "exile"}, "where": None, "exiledWithSource": True}
         if kind == "self":
             # The card itself, from wherever it is (a spell going back to the library, a dredger).
             return {"zone": {"kind": "graveyard" if "Instant" in self.type_line or "Sorcery" in self.type_line
@@ -804,6 +858,11 @@ class CardWalker:
             options = self.options.get(str(where.get("decisionId", ""))) or []
             where = {"kind": "or", "operands": [{"kind": "cardTypeContains", "value": o} for o in options], "chosen": True}
         filter_ = where or source.get("where")
+        if source.get("exiledWithSource"):
+            # The exile was temporary: the opponent's permanent returns when this card leaves.
+            self.emit("affects", self.ability, self.b.resource(other(self.side), "permanents"), path,
+                      effect="returnExiledWithSource")
+            return
         targets = self.zone_resources(to, filter_)
         if "look" in source:
             # Top N cards looked at: the matching ones are taken (Mulch), the rest go elsewhere.
