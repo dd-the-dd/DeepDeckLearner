@@ -462,11 +462,88 @@ def _threshold(expr: Mapping[str, Any], rules: Sequence[Any], keywords: set[str]
             return [(None, None, "unsupported:compare")]
         stat, status = count_stat(counted, rules, keywords)
         n = _int(value)
+        if n is None and stat is not None:
+            colors = _bound_devotion(value, rules)
+            if colors is not None:
+                # Against my devotion (Thassa's Oracle): its value is set by the card (`devotion_floor`).
+                return [(stat, {"operator": op, "value": None, "devotion": colors}, status)]
         return [(stat, {"operator": op, "value": n} if n is not None else None, status)]
     if kind == "controlsPermanent":
         return [({"stat": "count", "of": "permanents", "controller": "me", "where": expr.get("where")},
                  {"operator": ">=", "value": 1}, "ok")]
     return [(None, None, f"unsupported:{kind}")]
+
+
+def _bound_devotion(value: Any, rules: Sequence[Any]) -> list[str] | None:
+    """The colors of a devotion the value reads, directly or through a `bind` (whereX)."""
+    if not isinstance(value, Mapping):
+        return None
+    if value.get("kind") == "boundValue":
+        for node in _walk(rules):
+            if node.get("kind") == "bind" and node.get("id") == value.get("id"):
+                return _bound_devotion(node.get("value"), rules)
+        return None
+    if value.get("kind") == "devotion" and _side(value.get("player")) == "me":
+        return [str(c) for c in value.get("colors") or []]
+    return None
+
+
+def devotion_floor(card: Mapping[str, Any], colors: Sequence[str]) -> int:
+    """The devotion a permanent gives by itself once on the battlefield: its own pips of those colors."""
+    if not _is_permanent_card(card):
+        return 0
+    pips = (parse_cost(str(card.get("manaCost") or "")) or {}).get("pips") or {}
+    letters = {"White": "W", "Blue": "U", "Black": "B", "Red": "R", "Green": "G"}
+    wanted = {letters.get(c, c) for c in colors}
+    return sum(int(n) for pip, n in pips.items() if any(w in str(pip) for w in wanted))
+
+
+def library_setter(card: Mapping[str, Any]) -> int | None:
+    """Cards left in my library by the card (Doomsday: choose five from library and graveyard, exile the
+    rest, put the five back): a fixed choice from my library plus a move of the library minus that choice."""
+    rules = [r for r in card.get("rules") or [] if isinstance(r, Mapping)]
+
+    def library(zone_set: Any) -> bool:
+        sets = zone_set.get("sets") if isinstance(zone_set, Mapping) and zone_set.get("kind") == "union" \
+            else [zone_set]
+        return any(isinstance(z, Mapping) and z.get("kind") == "cardsInZone"
+                   and (z.get("zone") or {}).get("kind") == "library" and _side((z.get("zone") or {}).get("player")) == "me"
+                   for z in sets or [])
+
+    chosen: dict[str, int] = {}
+    for node in _walk(rules):
+        if node.get("kind") == "chooseCards" and library(node.get("from")):
+            low, high = _int(node.get("minimum")), _int(node.get("maximum"))
+            if low is not None and low == high:
+                chosen[str(node.get("id"))] = low
+    for node in _walk(rules):
+        cards = node.get("cards") if node.get("kind") == "moveCards" else None
+        if isinstance(cards, Mapping) and cards.get("kind") == "setDifference" and library(cards.get("left")) \
+                and (node.get("to") or {}).get("kind") in {"exile", "graveyard"}:
+            right = cards.get("right") or {}
+            if str(right.get("decisionId")) in chosen:
+                return chosen[str(right["decisionId"])]
+    return None
+
+
+def net_draws(card: Mapping[str, Any]) -> int:
+    """Cards the card draws me, minus the cards it puts back from my hand (Brainstorm: 3 - 2)."""
+    rules = [r for r in card.get("rules") or [] if isinstance(r, Mapping)]
+    drawn = back = 0
+    for node in _walk(rules):
+        if node.get("kind") == "drawCards" and _side(node.get("player")) == "me":
+            drawn += _int(node.get("count")) or 1
+        elif node.get("kind") == "chooseCards" and _hand_set(node.get("from")):
+            count = node.get("count") or node.get("maximum")
+            if isinstance(count, Mapping) and count.get("kind") == "minimum":
+                count = next((o for o in count.get("operands") or [] if _int(o) is not None), None)
+            back += _int(count) or 0
+    return max(0, drawn - back)
+
+
+def _hand_set(objects: Any) -> bool:
+    return isinstance(objects, Mapping) and objects.get("kind") == "cardsInZone" \
+        and (objects.get("zone") or {}).get("kind") == "hand" and _side((objects.get("zone") or {}).get("player")) == "me"
 
 
 def card_factors(card: Mapping[str, Any], *, life: int = LIFE) -> list[Factor]:
@@ -614,6 +691,8 @@ def card_factors(card: Mapping[str, Any], *, life: int = LIFE) -> list[Factor]:
                         push(Factor(name, "unsupported", note=f"condition {status.split(':', 1)[-1]} not read"))
                     continue
                 goal = None
+                if limit is not None and limit.get("devotion") is not None:
+                    limit = {**limit, "value": devotion_floor(card, limit["devotion"])}
                 if win.get("win") and limit is not None:
                     goal = {"stat": stat_key(stat), "value": limit["value"], "operator": limit["operator"],
                             "axis": "win"}
