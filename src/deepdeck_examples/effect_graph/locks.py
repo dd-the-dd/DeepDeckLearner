@@ -419,7 +419,7 @@ def _under(search: LineSearch, line: FoundLine, locked: LockedDeck) -> FoundLine
     if curve[-1] <= 0:
         return None
     return FoundLine(line.goal, line.family, tuple(groups), line.impact, curve, line.method, model, line.condition,
-                     line.supports, list(line.notes), damage=line.damage)
+                     line.supports, list(line.notes), damage=line.damage, gain=line.gain)
 
 
 def _answers(me: Side, them: Side, line: FoundLine, under: LineSearch,

@@ -216,6 +216,9 @@ class Threat:
         """"Wastescape Battlemage, 2 dmg/turn → lethal T11 unopposed"."""
         offset = self.offset(life, 40)
         what = self.goal
+        if self.family == "loop":
+            when = f" → lethal T{online}" if online is not None else " → lethal the turn it is online"
+            return f"{self.label or what}: an unbounded loop{when}"
         if self.kind == "advantage":
             return f"{what}: draws {self.cards:g} cards (card advantage, no damage)"
         if self.kind == "lock":
@@ -245,6 +248,8 @@ def threat_of(search: LineSearch, line: FoundLine, index: int = 0) -> Threat:
     graph_cards = search.cards
     if line.family == "lock":
         return Threat(index, " + ".join(line.goal), "lock")
+    if line.family == "loop":
+        return loop_threat(search, line, index)
     goal = max(line.goal, key=lambda g: (card_effect(search.graph, search.nodes, f"{search.side}:{g}")["power"]
                                           + card_effect(search.graph, search.nodes, f"{search.side}:{g}")["riderPower"], g))
     card: Mapping[str, Any] = definitions.get(goal) or {"name": goal, "rules": [], **(graph_cards.get(goal) or {})}
@@ -282,6 +287,24 @@ def threat_of(search: LineSearch, line: FoundLine, index: int = 0) -> Threat:
     threat.unique = bool(profile.get("legendary")) or spawn is not None or line.family == "copy" \
         or any(b.name != goal and "Legendary" in str(card.get("typeLine")) for b in once) \
         or _legendary_token(card)
+    return threat
+
+
+def loop_threat(search: LineSearch, line: FoundLine, index: int = 0) -> Threat:
+    """A free repeatable loop (`loops.Loop`) is unbounded on the axis its gain moves most: the whole axis
+    on the turn it is online (offset 0, `kind` kill). Hasty token attackers count as damage that turn
+    (unopposed: blockers and removal in response are not modelled for a loop)."""
+    win = search.win
+    gain = line.gain or Push(life=1.0)
+    threat = Threat(index, line.goal[0], "loop", hit=0, unique=True, label=" + ".join(line.goal))
+    shares = {"life": gain.life / win.life, "poison": gain.poison / win.poison, "mill": gain.mill / win.library}
+    axis = max(("life", "poison", "mill"), key=lambda a: (shares[a], a == "life"))
+    if axis == "poison":
+        threat.poison = float(win.poison)
+    elif axis == "mill":
+        threat.mill = float(win.library)
+    else:
+        threat.burn = float(win.life)
     return threat
 
 
