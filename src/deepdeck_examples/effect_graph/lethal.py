@@ -224,6 +224,9 @@ class Threat:
         """"Wastescape Battlemage, 2 dmg/turn → lethal T11 unopposed"."""
         offset = self.offset(life, 40)
         what = self.goal
+        if self.family == "altWin":
+            when = f" → wins T{online}" if online is not None else " → wins the turn it is online"
+            return f"{self.label or what}: wins the game{when}"
         if self.family == "loop":
             when = f" → lethal T{online}" if online is not None else " → lethal the turn it is online"
             return f"{self.label or what}: an unbounded loop{when}"
@@ -256,7 +259,7 @@ def threat_of(search: LineSearch, line: FoundLine, index: int = 0) -> Threat:
     graph_cards = search.cards
     if line.family == "lock":
         return Threat(index, " + ".join(line.goal), "lock")
-    if line.family == "loop":
+    if line.family in {"loop", "altWin"}:
         return loop_threat(search, line, index)
     goal = max(line.goal, key=lambda g: (card_effect(search.graph, search.nodes, f"{search.side}:{g}")["power"]
                                           + card_effect(search.graph, search.nodes, f"{search.side}:{g}")["riderPower"], g))
@@ -303,7 +306,7 @@ def loop_threat(search: LineSearch, line: FoundLine, index: int = 0) -> Threat:
     (unopposed: blockers and removal in response are not modelled for a loop)."""
     win = search.win
     gain = line.gain or Push(life=1.0)
-    threat = Threat(index, line.goal[0], "loop", hit=0, unique=True, label=" + ".join(line.goal))
+    threat = Threat(index, line.goal[0], line.family, hit=0, unique=True, label=" + ".join(line.goal))
     shares = {"life": gain.life / win.life, "poison": gain.poison / win.poison, "mill": gain.mill / win.library}
     axis = max(("life", "poison", "mill"), key=lambda a: (shares[a], a == "life"))
     if axis == "poison":

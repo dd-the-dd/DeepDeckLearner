@@ -78,6 +78,8 @@ ROLE_TEXT = {
     "support": "Cast {alts}",
     "supportLand": "Play {alts}",
     "loopPiece": "Have {alts} on the battlefield",
+    "librarySetter": "Cast {alts}, putting the win card and draws in the pile",
+    "draw": "Draw into the pile with {alts}",
     "loopBinner": "Put {label} into the graveyard with {alts}",
     "loopOutlet": "Discard {label} with {alts}",
 }
@@ -443,7 +445,7 @@ class LineSearch:
             if notes:
                 node.notes = notes
             nodes.append(node)
-        return nodes + self.loop_lines()
+        return nodes + self.loop_lines() + self.library_lines()
 
     def loop_lines(self) -> list[Node]:
         """Free repeatable loops (`loops.find_loops`, from the IR): unbounded on an axis, impact 1, a kill
@@ -480,6 +482,47 @@ class LineSearch:
             node.notes = loop.notes()
             node.gain = loop.gain
             nodes.append(node)
+        return nodes
+
+    def library_lines(self) -> list[Node]:
+        """Alternate wins gated on my library size (Thassa's Oracle: library <= devotion, `factors` goal
+        axis "win"), with a card that leaves N cards in it (Doomsday, `factors.library_setter`). The setter
+        chooses the N cards: the win card and draws go there, so the line needs the setter, mana for the win
+        card and, while N exceeds the win card's floor, one draw in hand to start drawing the pile (the pile
+        holds the rest of the draws). Impact 1: a win the turn it resolves."""
+        from .factors import card_factors, library_setter, net_draws
+
+        library_key = '{"of": "cards", "owner": "me", "stat": "count", "where": null, "zone": "library"}'
+        wins: dict[str, int] = {}
+        setters: dict[str, int] = {}
+        drawers: dict[str, Cost] = {}
+        for name in self.cards:
+            definition = self.definitions.get(name)
+            if not definition:
+                continue
+            for factor in card_factors(definition):
+                goal = factor.goal or {}
+                if goal.get("axis") == "win" and goal.get("stat") == library_key and goal.get("operator") == "<=":
+                    wins[name] = max(wins.get(name, 0), int(goal.get("value") or 0))
+            left = library_setter(definition)
+            if left is not None:
+                setters[name] = left
+            if net_draws(definition) > 0:
+                drawers[name] = self.cost(name)
+        nodes = []
+        for win, floor in sorted(wins.items()):
+            for setter, left in sorted(setters.items()):
+                pay = add_costs((self.cost(setter), self.cost(win)))
+                groups = [Group("librarySetter", setter, (Alternative(setter, pay),))]
+                draws = {c: cost for c, cost in drawers.items() if c not in {setter, win}}
+                if left > floor:
+                    if not draws:
+                        continue
+                    groups.append(Group("draw", "draw", tuple(Alternative(c, cost) for c, cost in sorted(draws.items()))))
+                node = self._node((win, setter), "altWin", tuple(groups), (), 1.0)
+                node.notes = [f"{setter} leaves {left} cards in the library, {win} among them; {win} wins with at"
+                              f" most {floor} (its own devotion): draw {max(0, left - floor)} of the pile first."]
+                nodes.append(node)
         return nodes
 
     def enter_options(self, name: str) -> list[dict[str, Any]]:
@@ -811,6 +854,9 @@ def line_label(line: FoundLine) -> str:
         return " + ".join(" / ".join(g.cards()) for g in line.groups) + " (lock)"
     if line.family == "loop":
         return " + ".join(line.goal) + " (loop)"
+    if line.family == "altWin":
+        return " → ".join((*line.goal[1:], *(c for g in line.groups if g.role == "draw" for c in g.cards()[:1]),
+                           line.goal[0])) + " (wins the game)"
     parts = [" / ".join(g.cards()) for g in sorted(line.groups, key=lambda g: g.phase != "setup")
              if g.role not in {"threat", "land", "inHand"}]
     goal = " / ".join(line.goal)
