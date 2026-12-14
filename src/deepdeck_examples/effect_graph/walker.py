@@ -440,6 +440,27 @@ class CardWalker:
                 self.emit("affects", self.ability, self.b.resource(s, resource), path, effect=kind)
         elif kind == "grantWard":
             self.protection("ward", (modifier.get("objects") or {}).get("where"), path, target="creatures")
+        elif kind == "replaceGraveyardDestination":
+            # Cards bound for these graveyards are exiled instead (Leyline of the Void, Rest in Peace):
+            # a hoser on the opponent's graveyard, a drawback on one's own.
+            for s in self.sides(modifier.get("graveyardOwners") or {"kind": "eachPlayer"}):
+                edge = "targets" if s != self.side else "affects"
+                self.emit(edge, self.ability, self.b.resource(s, "graveyard"), path, effect=kind,
+                          filter=modifier.get("where"), destination=(modifier.get("to") or {}).get("kind"))
+        elif kind == "setLandSubtype":
+            # Lands become a basic type and lose their abilities (Blood Moon): the matching lands
+            # of both sides now tap for one colour only.
+            where = (modifier.get("objects") or {}).get("where")
+            self.emit("targets", self.ability, self.b.resource(other(self.side), "lands"), path, effect=kind,
+                      filter=where, subtype=modifier.get("subtype"))
+            self.emit("affects", self.ability, self.b.resource(self.side, "lands"), path, effect=kind,
+                      filter=where, subtype=modifier.get("subtype"))
+        elif kind == "minimumCastingMana":
+            # A floor on what spells cost (Trinisphere): a tax on cheap spells, whoever casts them.
+            for s in self.sides(modifier.get("players") or {"kind": "eachPlayer"}):
+                edge = "targets" if s != self.side else "affects"
+                self.emit(edge, self.ability, self.b.resource(s, "stack"), path, effect=kind,
+                          amount=modifier.get("amount"), filter=modifier.get("where"))
         elif kind not in STATIC_NEUTRAL:
             self.missing(f"modifier:{kind}", path)
 
@@ -479,6 +500,11 @@ class CardWalker:
                 self.condition(effect["condition"], f"{path}.condition")
             self.effects(effect.get("then") or [], f"{path}.then", optional=optional)
             self.effects(effect.get("else") or [], f"{path}.else", optional=optional)
+        elif kind == "chooseOneEffect":
+            # Modal: each option may be the one chosen (Pestermite: tap or untap).
+            for o, option in enumerate(effect.get("options") or []):
+                if isinstance(option, Mapping):
+                    self.effects(option.get("effects") or [], f"{path}.options[{o}].effects", optional=True)
         elif kind == "forEachPlayer":
             self.players[str(effect.get("bind", ""))] = effect.get("players")
             self.effects(effect.get("effects") or [], f"{path}.effects", optional=optional)
@@ -560,8 +586,29 @@ class CardWalker:
             self.emit("targets", self.ability, res(other(me), "permanents"), path, effect=kind)
         elif kind == "becomeCreature":
             self.emit("produces", self.ability, res(me, "creatures"), path, power=effect.get("basePower"))
-        elif kind == "copyStackItem":
+        elif kind in {"copyStackItem", "copyResolvingStackObject"}:
             self.emit("produces", self.ability, res(me, "stack"), path, effect=kind)
+        elif kind == "transformPermanent":
+            # The permanent turns into its other face (Delver of Secrets): the back face's stats are
+            # not in the IR, so only the change is recorded.
+            own = (effect.get("object") or {}).get("kind") == "self" or None
+            self.emit("affects", self.ability, res(me, battlefield_resource(None)), path, effect=kind, selfTarget=own)
+        elif kind == "gainControlPermanent":
+            # Steal a permanent (Zealous Conscripts, Threaten): it leaves the opponent's board,
+            # for this turn only when the effect has a duration.
+            target = self.bindings.get(str((effect.get("permanent") or {}).get("id", "")), {})
+            name = battlefield_resource(target.get("where"))
+            self.emit("targets", self.ability, res(other(me), name), path, effect=kind,
+                      filter=target.get("where"), temporary=bool(effect.get("duration")) or None)
+        elif kind == "grantPermission" and (effect.get("action") or {}).get("kind") == "cast":
+            # Cast a chosen card from where it is (Emry: an artifact card from the graveyard).
+            source = self.bound((effect.get("action") or {}).get("card") or {}) or {}
+            origins = self.zone_resources(source.get("zone"), source.get("where")) if source.get("zone") else []
+            if not origins:
+                self.missing("grantPermission:cast", path)
+            for origin in origins:
+                self.emit("moves", origin, res(me, "stack"), path, via=self.ability,
+                          quantity={"kind": "integer", "value": 1}, filter=source.get("where"), optional=opt)
         elif kind == "castAnyNumber":
             zone = {"kind": str(effect.get("sourceZone") or "hand"), "player": effect.get("player")}
             for origin in self.zone_resources(zone, effect.get("where")):
@@ -642,6 +689,10 @@ class CardWalker:
         elif kind in REMOVAL:
             chosen_target = self.bindings.get(str((effect.get("permanent") or effect.get("object") or {}).get("id", "")), {})
             name = battlefield_resource(chosen_target.get("where"))
+            if effect.get("bind") and kind == "exilePermanent":
+                # The exiled permanent may come back (a blink: Eldrazi Confluence, Ephemerate).
+                self.bindings[str(effect["bind"])] = {"zone": {"kind": "exile"}, "where": chosen_target.get("where"),
+                                                      "count": {"kind": "integer", "value": 1}}
             for s in (other(me), me) if chosen_target else (other(me),):
                 self.emit("targets", self.ability, res(s, name), path, effect=kind, filter=chosen_target.get("where"))
         elif kind in COUNTERS:
