@@ -200,6 +200,10 @@
 .competition-bracket { --bracket-gap:44px; position:relative; display:grid; column-gap:var(--bracket-gap); row-gap:0; width:100%; }
 .competition-bracket > h4 { margin:0 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.08em; color:var(--dd-muted); }
 .bracket-slot { position:relative; z-index:1; display:flex; flex-direction:column; justify-content:center; min-width:0; padding:8px 0; }
+/* An opened log floats over the bracket: the card keeps its size, so its row (and every other card) does not grow. */
+.bracket-slot:has(details[open]) { z-index:30; }
+.bracket-slot details { position:relative; }
+.bracket-slot details > .match-log-popover { position:absolute; z-index:30; top:100%; left:0; width:max(100%, 340px); max-height:320px; overflow:auto; padding:8px 10px; background:var(--dd-card); border:1px solid var(--dd-line); border-radius:8px; box-shadow:0 8px 24px rgb(0 0 0 / 18%); }
 .bracket-connector { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; }
 .bracket-connector path { fill:none; stroke:var(--dd-muted); stroke-opacity:.55; stroke-width:1.5; }
 .bracket-connector path.is-advanced { stroke:var(--dd-burgundy); stroke-opacity:1; stroke-width:2.5; }
