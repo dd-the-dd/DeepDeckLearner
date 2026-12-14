@@ -31,7 +31,7 @@ from __future__ import annotations
 import random
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import ceil
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +42,7 @@ from .line_sim import ConditionLine, condition_curve
 from .win import LIFE, Push, WinTargets, combat_push, toxic_of
 
 if TYPE_CHECKING:
+    from .factors import Grower
     from .land_play import LandEngine
     from .lines import FoundLine, LineSearch
 
@@ -163,6 +164,9 @@ class Threat:
     """Opponent's cards milled once, on arrival (Glimpse the Unthinkable)."""
     tick: Push = field(default_factory=Push)
     """Poison or mill each of my turns after it lands, outside combat (a permanent's ability: Hedron Crab)."""
+    grow: Grower | None = None
+    """Its first body grows with an event the deck produces (`factors.Grower`): alone, at the expected
+    rate; in `Clock.lethal`, by the events counted in each library order."""
 
     @property
     def per_turn(self) -> float:
@@ -188,8 +192,12 @@ class Threat:
         first hit its bodies' combat (damage, or poison with infect and toxic), spawned tokens adding up."""
         total = Push(self.burn, self.poison, self.mill) if k == 0 else self.tick
         if k >= self.hit:
-            for body in self.bodies:
-                total = total + body.hits()
+            for i, body in enumerate(self.bodies):
+                if i == 0 and self.grow is not None:
+                    gain = self.grow.gain(self.grow.rate * (k + 1)) * self.grow.power
+                    total = total + body.hits(body.power + gain)
+                else:
+                    total = total + body.hits()
             if self.spawn is not None:
                 sick = 0 if self.spawn.haste else 1
                 total = total + self.spawn.hits().scaled(max(0, k - sick + 1))
@@ -269,10 +277,9 @@ def threat_of(search: LineSearch, line: FoundLine, index: int = 0) -> Threat:
         toughness = _number(card.get("toughness"))
         if power and not once:
             once = [Body(goal, power, toughness or power, keywords_of(card.get("rules") or []), goal=goal)]
-    growth = float(effect.get("growth") or 0.0)
-    if growth and once:
-        first = once[0]
-        once[0] = Body(first.name, first.power + growth, first.toughness + growth, first.keywords, first.types, goal)
+    # A body that grows with events (sheds -1/-1 counters as my cards reach my graveyard) is counted from
+    # its printed state; the growth comes from the events (`factors.growers`), not a fixed estimate.
+    threat.grow = next((g for g in search.growers() if g.goal == goal), None) if once and once[0].name == goal else None
     threat.bodies = tuple(once)
     threat.spawn = spawn
     threat.burn = float(effect.get("damage") or 0.0)
@@ -415,6 +422,12 @@ class Clock:
         self.horizon = horizon
         self.win: WinTargets = search.win
         self.threats = [threat_of(search, line, i) for i, line in enumerate(self.lines)]
+        self.growers = [g for g in search.growers() if any(t.grow is g for t in self.threats)]
+        self.feeders: set[str] = set().union(*(g.feeders for g in self.growers)) if self.growers else set()
+        """Cards whose events grow a threat: blanking one changes the clock even outside every line."""
+        self.starved: set[str] = set()
+        """Growth stats switched off (a fed-vs-starved measure, or a negator in play)."""
+        self.lands = {n for n, c in search.cards.items() if (c.get("profile") or {}).get("isLand")}
         self.conditions = {i: ConditionLine(search.graph, search.side, search.deck, line.groups, line.condition, line.goal[0])
                            for i, line in enumerate(self.lines) if line.condition}
 
@@ -473,6 +486,8 @@ class Clock:
         goal_copies = {t.goal for p in phases for t in p.threats}
         seen: Counter[str] = Counter()
         drawn = 0
+        schedules = self._schedules(order, hand_size)
+        growing: list[tuple[list[Any], Grower, int, Body]] = []
         for turn in range(1, self.horizon + 1):
             n = seen_cards(turn, play, hand_size)
             while drawn < min(n, len(order)):
@@ -482,7 +497,8 @@ class Clock:
             phase = max((p for p in phases if p.start <= turn), key=lambda p: p.start)
             # Their removal on their turns since my last turn (before this turn's combat).
             if defense is not None:
-                self._remove(defense, turn, board, deployed, used_removal, rng)
+                removed = self._remove(defense, turn, board, deployed, used_removal, rng)
+                self._died([e for e, effect in removed if effect not in {"exile", "bounce"}], turn, schedules)
             # Spawners make one more token each of my turns.
             for body, _start in spawners:
                 board.append([body, turn + (0 if body.haste else 1)])
@@ -517,16 +533,28 @@ class Clock:
                     dealt = dealt + Push(0.0, threat.poison, threat.mill)
                     if threat.tick.any():
                         ticks.append(threat.tick)
-                    for body in threat.bodies:
-                        board.append([body, turn + threat.hit])
+                    for j, body in enumerate(threat.bodies):
+                        entry: list[Any] = [body, turn + threat.hit]
+                        board.append(entry)
                         deploys.append((turn, body))
+                        if j == 0 and threat.grow is not None and threat.grow.key in schedules:
+                            growing.append((entry, threat.grow, turn, body))
                     if threat.spawn is not None:
                         spawners.append((threat.spawn, turn))
                         board.append([threat.spawn, turn + (0 if threat.spawn.haste else 1)])
                         deploys.append((turn, threat.spawn))
+            # Growth: the events since it landed (that turn's included: a fetch is cracked after it).
+            for entry, grower, start, base in growing:
+                events = grower.gain(sum(schedules[grower.key][start - 1:turn]))
+                entry[0] = replace(base, power=base.power + events * grower.power,
+                                   toughness=base.toughness + events * grower.toughness)
             # Combat.
             attackers = [entry for entry in board if entry[1] <= turn]
-            for body, amount in self._combat(attackers, board, defense, turn, dead):
+            before = list(board) if schedules else []
+            fought = self._combat(attackers, board, defense, turn, dead)
+            if before:
+                self._died([e for e in before if not any(e is b for b in board)], turn, schedules)
+            for body, amount in fought:
                 hit = body.hits(amount)
                 life -= hit.life
                 dealt = dealt + Push(0.0, hit.poison, 0.0)
@@ -544,12 +572,46 @@ class Clock:
                     break
         return Outcome(killed_at, deploys, burn_total)
 
+    def _schedules(self, order: Sequence[str], hand_size: int) -> dict[str, list[float]]:
+        """Per growth stat, the events per turn the deck's feeders produce in this order (`factors`)."""
+        if not self.growers:
+            return {}
+        from .factors import event_schedule
+
+        out: dict[str, list[float]] = {}
+        for grower in self.growers:
+            if grower.key in out:
+                continue
+            out[grower.key] = [0.0] * self.horizon if grower.key in self.starved else event_schedule(
+                order, grower, self.lands, horizon=self.horizon, on_the_play=self.search.on_the_play,
+                hand_size=hand_size)
+        return out
+
+    def _died(self, entries: Sequence[list[Any]], turn: int, schedules: dict[str, list[float]]) -> None:
+        """My creature cards that died this turn (blocked, or destroyed): one event each for a growth stat
+        whose filter they match, counted from the next combat on (tokens are no card)."""
+        if not schedules or turn >= self.horizon:
+            return
+        from .factors import card_matches
+
+        for entry in entries:
+            body: Body = entry[0]
+            if body.name != body.goal:
+                continue
+            card = self.search.definitions.get(body.goal) or self.search.cards.get(body.goal) or {}
+            for grower in self.growers:
+                if grower.key in self.starved or not card_matches(card, grower.stat.get("where")):
+                    continue
+                schedules[grower.key][turn] += 1.0
+
     def _copies_matter(self, threat: Threat) -> bool:
         return threat.family not in {"copy", "landDrop"} and threat.spawn is None
 
     def _remove(self, defense: Defense, turn: int, board: list[list[Any]], deployed: Counter[str],
-                used: set[int], rng: random.Random | None) -> None:
+                used: set[int], rng: random.Random | None) -> list[tuple[list[Any], str]]:
+        """Their removal since my last turn; returns the (entry, effect) removed."""
         last = defense.before(turn)
+        removed: list[tuple[list[Any], str]] = []
         for k, (available, removal) in enumerate(defense.removal):
             if k in used or removal.effect == "counter" or available > last or max(available, removal.ready) > last:
                 continue
@@ -563,9 +625,11 @@ class Clock:
             if removal.effect == "destroy" and target[0].indestructible:
                 continue
             board.remove(target)
+            removed.append((target, removal.effect))
             used.add(k)
             if removal.effect == "bounce":
                 deployed[target[0].goal] = max(0, deployed[target[0].goal] - 1)
+        return removed
 
     def _countered(self, defense: Defense, turn: int, threat: Threat, used: set[int], rng: random.Random | None) -> bool:
         last = defense.before(turn)
