@@ -177,3 +177,10 @@ def ensure_deck_playbook(root: Path, deck_id: str, name: str, cards: Sequence[Ma
                           compileSeconds=round(time.perf_counter() - started, 1))
             _write(folder / STATUS_FILE, status)
     return {**deck_playbook_status(root, deck_id), "folder": str(folder), "compiled": reason is not None}
+
+
+if __name__ == "__main__":  # The Learner's background compile, run apart (format_pilots).
+    import sys
+
+    spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    ensure_deck_playbook(Path(spec["root"]), spec["deckId"], spec["name"], spec["cards"])

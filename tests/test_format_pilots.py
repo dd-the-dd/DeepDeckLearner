@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from deepdeck_learner import deck_workshop, format_pilots
@@ -252,3 +253,12 @@ def test_the_backlog_waits_while_games_play_but_imports_do_not(tmp_path: Path) -
     precompiler._drain()
     assert compiled == ["imported", "old"]
     assert checks == [True, True, False]  # Only the backlog deck asked, and waited.
+
+
+def test_a_background_compile_runs_apart_and_reports_its_failure(tmp_path: Path) -> None:
+    from deepdeck_learner.format_pilots import compile_in_child
+
+    with pytest.raises(RuntimeError):
+        compile_in_child(tmp_path, "not a deck/..", "Broken", [], timeout=120)
+    with pytest.raises(TimeoutError):
+        compile_in_child(tmp_path, "deck-1", "Slow", [], timeout=0.001)

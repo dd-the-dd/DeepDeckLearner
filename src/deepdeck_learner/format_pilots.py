@@ -22,7 +22,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -45,6 +49,9 @@ logger = logging.getLogger(__name__)
 PILOT_NAMES = {"legacy": "Legacy pilot", "commander": "Commander pilot"}
 REGISTRY_FILE = "format-pilots.json"
 BACKGROUND = True
+# A background compile runs in its own process, under the per-match memory cap, and is
+# stopped after this long: one runaway deck can no longer swell the Learner itself.
+PLAYBOOK_COMPILE_TIMEOUT_SECONDS = 600.0
 """Background work (compiles, startup backfill). Tests switch it off (`tests/conftest.py`)."""
 BACKFILL_DELAY_SECONDS = 30.0
 """Startup compiles wait for the Engine to come up, and never compete with the first requests."""
@@ -244,9 +251,50 @@ def compile_deck_playbook(manager: Any, deck_id: str, engine_url: str) -> dict[s
         raise ValueError("Compiling a playbook requires a loopback Engine URL.")
     name, cards = manager._cached_playtest_deck(deck_id, game_format)
     cards = manager._refresh_playtest_deck_rules(engine_url, deck_id, cards)
-    return ensure_deck_playbook(
-        manager.root, deck_id, name.rsplit(" · ", 2)[0], cards, log=logger.info
-    )
+    if not BACKGROUND:  # Tests compile in-process.
+        return ensure_deck_playbook(
+            manager.root, deck_id, name.rsplit(" · ", 2)[0], cards, log=logger.info
+        )
+    return compile_in_child(Path(manager.root), deck_id, name.rsplit(" · ", 2)[0], cards)
+
+
+def compile_in_child(
+    root: Path,
+    deck_id: str,
+    name: str,
+    cards: Any,
+    *,
+    timeout: float = PLAYBOOK_COMPILE_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Compile one playbook in a child process capped like a match worker, then stop it if
+    it runs past `timeout`. The compile's memory goes back to the system when it ends."""
+    from .deck_playbooks import deck_playbook_status
+    from .memory_guard import cap_process_memory
+
+    with tempfile.TemporaryDirectory(prefix="deepdeck-playbook-") as folder:
+        spec = Path(folder) / "spec.json"
+        spec.write_text(
+            json.dumps({"root": str(root), "deckId": deck_id, "name": name, "cards": cards}),
+            encoding="utf-8",
+        )
+        process = subprocess.Popen(
+            [sys.executable, "-m", "deepdeck_learner.deck_playbooks", str(spec)],
+            env=dict(os.environ),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        cap_process_memory(process.pid)
+        try:
+            _, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise TimeoutError(f"The compile ran past {timeout:.0f} s and was stopped.") from None
+    if process.returncode != 0:
+        lines = stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(lines[-1] if lines else f"The compile exited with {process.returncode}.")
+    return deck_playbook_status(root, deck_id)
 
 
 class PlaybookPrecompiler:
