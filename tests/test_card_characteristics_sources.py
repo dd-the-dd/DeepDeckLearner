@@ -125,3 +125,52 @@ def test_scryfall_gives_up_after_repeated_429(
     with pytest.raises(card_models.CardModelError, match="429"):
         card_models.enrich_card_characteristics(tmp_path, [_creature(GIANT_ID, "Giant")])
     assert len(calls) == scryfall.MAX_ATTEMPTS
+
+
+def test_a_placeholder_id_is_asked_by_name_so_the_batch_is_not_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list
+) -> None:
+    def post(url: str, **kwargs: object) -> httpx.Response:
+        calls.append((url, kwargs["json"]))
+        body: dict[str, object] = {"data": []}
+        if "scryfall" in url:
+            body = {"data": [{"id": GIANT_ID, "name": "Giant", "power": "5", "toughness": "5"}]}
+        return httpx.Response(200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(card_models.httpx, "post", post)
+    monkeypatch.setattr(scryfall.httpx, "post", post)
+    [giant] = card_models.enrich_card_characteristics(
+        tmp_path, [_creature("workspace-card-0-Giant", "Giant")]
+    )
+
+    assert (giant["power"], giant["toughness"]) == ("5", "5")
+    assert calls[-1][1] == {"identifiers": [{"name": "Giant"}]}
+
+
+def test_a_scryfall_failure_does_not_stop_cards_that_have_their_stats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list
+) -> None:
+    def post(url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(400, json={}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(card_models.httpx, "post", post)
+    monkeypatch.setattr(scryfall.httpx, "post", post)
+    flip = {"cardId": "flip", "scryfallId": BEAR_ID, "name": "Flip", "typeLine": "Creature",
+            "power": "1", "toughness": "1", "layout": "transform"}
+    [card] = card_models.enrich_card_characteristics(tmp_path, [flip])
+    assert card["power"] == "1"
+
+
+def test_a_card_nobody_knows_is_not_asked_again_at_every_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list
+) -> None:
+    def post(url: str, **kwargs: object) -> httpx.Response:
+        calls.append((url, kwargs["json"]))
+        return httpx.Response(200, json={"data": []}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(card_models.httpx, "post", post)
+    monkeypatch.setattr(scryfall.httpx, "post", post)
+    for _ in range(2):
+        with pytest.raises(card_models.CardModelError):
+            card_models.enrich_card_characteristics(tmp_path, [_creature(GIANT_ID, "Giant")])
+    assert len(calls) == 2  # site + Scryfall once; the second match asks nobody

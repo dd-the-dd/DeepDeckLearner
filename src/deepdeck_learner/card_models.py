@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -16,6 +18,8 @@ from .league_connection import platform_url
 class CardModelError(RuntimeError):
     pass
 
+
+logger = logging.getLogger(__name__)
 
 def card_identifier(card: dict[str, Any]) -> str:
     return str(
@@ -119,6 +123,14 @@ def _request_site_characteristics(scryfall_ids: list[str]) -> dict[str, dict[str
     return found
 
 
+UNAVAILABLE_RETRY_SECONDS = 7 * 24 * 3600
+
+
+def _recently_unavailable(cached: Any) -> bool:
+    stamp = cached.get("unavailableAt") if isinstance(cached, dict) else None
+    return isinstance(stamp, (int, float)) and time.time() - stamp < UNAVAILABLE_RETRY_SECONDS
+
+
 def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fill absent printed P/T from Scryfall without trusting stale deck snapshots."""
     cache_path = root / ".deepdeck" / "scryfall-card-characteristics.json"
@@ -151,6 +163,8 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
                 for face in cached["faces"]
             )
         )
+        if _recently_unavailable(cached):
+            continue  # Neither the site nor Scryfall knew it lately: do not ask every match.
         if scryfall_id and (
             (
                 requires_power_toughness(card)
@@ -175,12 +189,24 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
             from_site.add(card_id)
     scryfall_wanted = [card_id for card_id in missing if card_id not in from_site]
 
+    # A deck-workspace card can carry a placeholder id ("workspace-card-0-Aether Vial"):
+    # Scryfall answers a whole batch with 400 for one malformed id, so such cards are
+    # asked by name and their answer is cached under the placeholder.
+    by_name: dict[str, list[str]] = {}
+    for card_id in scryfall_wanted:
+        if not _is_uuid(card_id):
+            name = str(missing[card_id].get("name") or "").strip()
+            if name:
+                by_name.setdefault(name.casefold(), []).append(card_id)
+    requests = [{"id": card_id} for card_id in scryfall_wanted if _is_uuid(card_id)] + [
+        {"name": str(missing[ids[0]].get("name")).strip()} for ids in by_name.values()
+    ]
+
     scryfall_error: CardModelError | None = None
-    for start in range(0, len(scryfall_wanted), 75):
-        identifiers = scryfall_wanted[start : start + 75]
+    for start in range(0, len(requests), 75):
         try:
             body = scryfall.post_collection(
-                [{"id": card_id} for card_id in identifiers],
+                requests[start : start + 75],
                 user_agent="DeepDeckLearner/0.2",
                 timeout=30.0,
             )
@@ -240,7 +266,13 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
                 if len(normalized_faces) >= 2:
                     facts["faces"] = normalized_faces
                 cached_cards[scryfall_id] = facts
+                for placeholder in by_name.get(str(result.get("name") or "").casefold(), []):
+                    cached_cards[placeholder] = facts
 
+    if scryfall_error is None:
+        for card_id in missing:
+            if card_id not in cached_cards:
+                cached_cards[card_id] = {"unavailableAt": time.time()}
     if missing:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         pending = cache_path.with_suffix(".pending")
@@ -258,8 +290,9 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
         )
         pending.replace(cache_path)
     if scryfall_error is not None:
-        # Cards the site already answered are cached above; only the rest fail.
-        raise scryfall_error
+        # Cards the site already answered are cached above. Missing faces only make a
+        # card less precise; a match stops below only when a printed P/T is still absent.
+        logger.warning("%s", scryfall_error)
 
     enriched: list[dict[str, Any]] = []
     unresolved: list[str] = []
@@ -282,7 +315,8 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
         enriched.append(current)
     if unresolved:
         names = ", ".join(sorted(set(unresolved))[:5])
-        raise CardModelError(f"Missing printed power/toughness for: {names}.")
+        reason = f" ({scryfall_error})" if scryfall_error is not None else ""
+        raise CardModelError(f"Missing printed power/toughness for: {names}{reason}.")
     return enriched
 
 

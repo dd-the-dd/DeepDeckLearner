@@ -704,7 +704,7 @@ def test_playtest_restores_missing_creature_stats_from_scryfall(
                 "cards": [
                     {
                         "cardId": "large-creature",
-                        "scryfallId": "scryfall-large-creature",
+                        "scryfallId": "33333333-3333-4333-8333-333333333333",
                         "name": "Large Creature",
                         "typeLine": "Legendary Creature — Eldrazi",
                     }
@@ -722,7 +722,7 @@ def test_playtest_restores_missing_creature_stats_from_scryfall(
             json={
                 "data": [
                     {
-                        "id": "scryfall-large-creature",
+                        "id": "33333333-3333-4333-8333-333333333333",
                         "power": "15",
                         "toughness": "15",
                     }
@@ -748,13 +748,13 @@ def test_playtest_restores_missing_creature_stats_from_scryfall(
         ],
     )
 
-    assert requests == [{"identifiers": [{"id": "scryfall-large-creature"}]}]
+    assert requests == [{"identifiers": [{"id": "33333333-3333-4333-8333-333333333333"}]}]
     assert refreshed[0]["power"] == "15"
     assert refreshed[0]["toughness"] == "15"
     cache = json.loads(
         (tmp_path / ".deepdeck" / "scryfall-card-characteristics.json").read_text(encoding="utf-8")
     )
-    assert cache["cards"]["scryfall-large-creature"] == {
+    assert cache["cards"]["33333333-3333-4333-8333-333333333333"] == {
         "power": "15",
         "toughness": "15",
     }
