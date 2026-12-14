@@ -111,7 +111,7 @@ def test_delver_reads_the_top_card_and_an_uncompiled_card_says_so() -> None:
     rows = deck_factors(counted({"Delver of Secrets": 4, "Brainstorm": 15}, "Island"))
     top = next(s for s in rows["stats"] if s["stat"].get("top"))
     assert top["measured"]["pTrue"] == 0.25
-    assert [f.family for f in card_factors(CARDS["Thassa's Oracle"])] == ["uncompiled"]
+    assert [f.family for f in card_factors({"name": "Not compiled", "typeLine": "Creature", "rules": []})] == ["uncompiled"]
 
 
 def test_moonshadow_feeders_are_lands_that_bin_themselves_and_surveil_not_sorceries_or_token_makers() -> None:

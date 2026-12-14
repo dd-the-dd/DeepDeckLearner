@@ -22,13 +22,14 @@ STRUCTURAL = frozenset(
         "shuffleZone", "recordLibrarySearch", "storeDecision", "emitAbilitySignal",
         "tryPayCost", "setEnteringState", "putEnteringCounters", "grantKeyword",
         "addCardType", "attachPermanent", "bind", "chooseCards", "chooseOption",
-        "replaceEntryDestination", "addSubtypeToPermanent",
+        "replaceEntryDestination", "addSubtypeToPermanent", "modifySubtypeSet", "setColors",
     }
 )
 STATIC_NEUTRAL = frozenset(
     {
         "grantKeyword", "additionalCastingCost", "prohibitActivation",
         "attackEachCombatIfAble", "setBasePowerToughness", "addSubtype", "addCardType", "grantFlashCasting",
+        "unpreventableDamage", "modifySubtypeSet", "loseKeywords",
     }
 )
 SPELLS = {"kind": "or", "operands": [{"kind": "cardTypeContains", "value": "Instant"},
@@ -421,6 +422,33 @@ class CardWalker:
             self.emit("moves", self.b.resource(self.side, "hand"), self.b.resource(self.side, "graveyard"), path, via=self.ability)
         elif kind == "tapPermanentsWithTotalPower":
             self.emit("reads", self.b.resource(self.side, "creatures"), self.ability, path)
+        elif kind == "payLoyalty":
+            # A planeswalker ability: a minus spends loyalty, a plus adds it.
+            amount = int((cost.get("amount") or {}).get("value", 0) or 0)
+            edge, ends = (("produces", (self.ability, self.b.resource(self.side, "counters"))) if amount > 0
+                          else ("consumes", (self.b.resource(self.side, "counters"), self.ability)))
+            self.emit(edge, ends[0], ends[1], path, counter="loyalty", selfTarget=True,
+                      quantity={"kind": "integer", "value": abs(amount)})
+        elif kind == "conditional":
+            # An optional extra cost (buyback, kicker paid as a mode): its costs, as an option.
+            for c, inner in enumerate(cost.get("then") or []):
+                if isinstance(inner, Mapping):
+                    self.cost(inner, f"{path}.then[{c}]")
+        elif kind == "returnPermanentToOwnersHand":
+            # Bounce one of yours as a cost (Deprive, the karoo lands).
+            chosen = self.bindings.get(str((cost.get("permanent") or {}).get("id", "")), {})
+            origin = battlefield_resource(chosen.get("where"))
+            self.emit("moves", self.b.resource(self.side, origin), self.b.resource(self.side, "hand"), path,
+                      via=self.ability, quantity={"kind": "integer", "value": 1})
+        elif kind == "exileObject":
+            chosen = self.bindings.get(str((cost.get("object") or {}).get("id", "")).split(":")[0]) or \
+                self.bindings.get(str((cost.get("object") or {}).get("id", "")), {})
+            origins = self.zone_resources(chosen.get("zone")) if chosen.get("zone") else []
+            if not origins:
+                self.missing("cost:exileObject", path)
+            for origin in origins:
+                self.emit("moves", origin, self.b.resource(self.side, "exile"), path, via=self.ability,
+                          quantity={"kind": "integer", "value": 1})
         elif kind in {"removeCounters", "payPlayerCounters"}:
             self.emit("consumes", self.b.resource(self.side, "counters"), self.ability, path,
                       quantity=cost.get("count"), counter=cost.get("counter"))
@@ -506,6 +534,25 @@ class CardWalker:
                       filter=where, subtype=modifier.get("subtype"))
             self.emit("affects", self.ability, self.b.resource(self.side, "lands"), path, effect=kind,
                       filter=where, subtype=modifier.get("subtype"))
+        elif kind in {"prohibitPlayerAction", "prohibitDraw"}:
+            # A player may not do something (gain life, draw extra): a hoser on what it names.
+            resource = {"gainLife": "life", "draw": "hand", "search": "library"}.get(
+                str(modifier.get("action", "draw" if kind == "prohibitDraw" else "")), "permanents")
+            for s in self.sides(modifier.get("players") or {"kind": "eachPlayer"}):
+                self.emit("targets" if s != self.side else "affects", self.ability, self.b.resource(s, resource),
+                          path, effect=kind, action=modifier.get("action"))
+        elif kind == "doesNotUntap":
+            # Matching permanents skip their untap (Choke on Islands).
+            where = (modifier.get("objects") or {}).get("where")
+            self.emit("targets", self.ability, self.b.resource(other(self.side), battlefield_resource(where)),
+                      path, effect=kind, filter=where)
+        elif kind == "replaceDraw":
+            # An opponent's extra draws become something else (Hullbreacher): a hoser on their hand,
+            # and the replacement's effects for its controller.
+            for s in self.sides(modifier.get("player")):
+                self.emit("targets", self.ability, self.b.resource(s, "hand"), path, effect=kind,
+                          exceptFirstInDrawStep=modifier.get("exceptFirstInDrawStep"))
+            self.effects(modifier.get("effects") or [], f"{path}.effects")
         elif kind == "minimumCastingMana":
             # A floor on what spells cost (Trinisphere): a tax on cheap spells, whoever casts them.
             for s in self.sides(modifier.get("players") or {"kind": "eachPlayer"}):
@@ -644,6 +691,27 @@ class CardWalker:
             # not in the IR, so only the change is recorded.
             own = (effect.get("object") or {}).get("kind") == "self" or None
             self.emit("affects", self.ability, res(me, battlefield_resource(None)), path, effect=kind, selfTarget=own)
+        elif kind == "setBasePowerToughness":
+            # A land or artifact that becomes a creature (Mutavault): a body of that power.
+            self.emit("produces", self.ability, res(me, "creatures"), path, power=effect.get("power"),
+                      untilEndOfTurn=bool(effect.get("duration")) or None, effect=kind)
+        elif kind == "winGame":
+            for s in self.sides(effect.get("player")):
+                self.emit("produces", self.ability, res(s, "win"), path, effect=kind)
+        elif kind == "grantExtraTurn":
+            for s in self.sides(effect.get("player")):
+                self.emit("produces", self.ability, res(s, "turns"), path, effect=kind)
+        elif kind == "dealDividedDamage":
+            # Damage split among targets (Fury): the targets' kinds from the declaration.
+            target = self.bindings.get(str(effect.get("targetsDecisionId", "")), {})
+            name = battlefield_resource(target.get("where")) if target.get("targets") == "permanents" else "creatures"
+            self.emit("targets", self.ability, res(other(me), name), path, effect="dealDamage",
+                      filter=target.get("where"), divided=True)
+        elif kind in {"putPermanentOnOwnerLibrary", "installLoseAllAbilities"}:
+            # Tuck (Vanish from Sight) or blank (Merfolk Trickster) a permanent.
+            target = self.bindings.get(str((effect.get("permanent") or effect.get("object") or {}).get("id", "")), {})
+            self.emit("targets", self.ability, res(other(me), battlefield_resource(target.get("where"))), path,
+                      effect=kind, filter=target.get("where"), temporary=bool(effect.get("duration")) or None)
         elif kind == "gainControlPermanent":
             # Steal a permanent (Zealous Conscripts, Threaten): it leaves the opponent's board,
             # for this turn only when the effect has a duration.

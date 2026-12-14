@@ -80,3 +80,30 @@ def test_nonland_removal_is_not_land_removal() -> None:
     removal = [e["to"] for e in graph["edges"] if e.get("effect") == "exilePermanent"]
     assert removal and not any(to.endswith(":lands") for to in removal)
     assert any(e.get("effect") == "returnExiledWithSource" for e in graph["edges"])
+
+
+def test_planeswalker_loyalty_land_creatures_and_alternate_wins() -> None:
+    found = edges(["Jace Beleren", "Mutavault", "Thassa's Oracle", "Emrakul, the Aeons Torn"])
+    jace = [(e["type"], e.get("quantity", {}).get("value")) for e in found
+            if (e.get("provenance") or {}).get("card") == "Jace Beleren" and e.get("counter") == "loyalty"]
+    assert ("produces", 2) in jace and ("consumes", 1) in jace and ("consumes", 10) in jace
+    assert ("produces", "res:me:creatures", "setBasePowerToughness") in by("Mutavault", found)
+    assert ("produces", "res:me:win", "winGame") in by("Thassa's Oracle", found)
+    assert ("produces", "res:me:turns", "grantExtraTurn") in by("Emrakul, the Aeons Torn", found)
+
+
+def test_more_hosers_and_answers() -> None:
+    found = edges(["Choke", "Hullbreacher", "Leyline of Punishment", "Fury", "Vanish from Sight"])
+    assert ("targets", "res:opponent:lands", "doesNotUntap") in by("Choke", found)
+    assert ("targets", "res:opponent:hand", "replaceDraw") in by("Hullbreacher", found)
+    assert ("targets", "res:opponent:life", "prohibitPlayerAction") in by("Leyline of Punishment", found)
+    assert any(t == "targets" and k == "dealDamage" for t, _, k in by("Fury", found))
+    assert any(k == "putPermanentOnOwnerLibrary" for _, _, k in by("Vanish from Sight", found))
+
+
+def test_costs_that_move_cards() -> None:
+    found = edges(["Deprive", "Abhorrent Oculus"])
+    assert any(e["type"] == "moves" and e["to"] == "res:me:hand" for e in found
+               if (e.get("provenance") or {}).get("card") == "Deprive")
+    assert any(e["type"] == "moves" and e["to"] == "res:me:exile" for e in found
+               if (e.get("provenance") or {}).get("card") == "Abhorrent Oculus")

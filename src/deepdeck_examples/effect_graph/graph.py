@@ -37,8 +37,10 @@ RESOURCES = {
     "counters": "Counters",
     "stack": "Spells on the stack",
     "landDrops": "Extra land drops",
+    "turns": "Extra turns",
+    "win": "Wins the game",
 }
-WIN_RESOURCES = {"creatures"}
+WIN_RESOURCES = {"creatures", "win"}
 """Producing these for a side advances its clock."""
 OPPONENT_WIN_RESOURCES = {"life"}
 """Targeting these on the other side advances a clock (damage, life loss)."""
