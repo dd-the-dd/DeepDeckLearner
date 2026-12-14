@@ -8,7 +8,7 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
-import { ApiError, controlLocalCompetition, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
+import { ApiError, controlLocalCompetition, retryCompetitionMatch, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
   type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
 export const COMPETITION_FORMATS: Array<{id: LocalCompetitionKind; name: string; description: string}> = [
@@ -476,6 +476,18 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
       detail => { if (fresh()) setSelected(detail); }, fail) : (setSelected(null), () => {});
     return () => {active = false; viewEpoch.current += 1; stopList(); stopDetail();};
   }, [selectedId, retry]);
+  async function retryMatch(matchId: string) {
+    if (!selected) return;
+    const view = viewEpoch.current;
+    setActionError('');
+    try {
+      const updated = await retryCompetitionMatch(selected.id, matchId);
+      if (view === viewEpoch.current) setSelected(updated);
+    }
+    catch (reason) {
+      if (view === viewEpoch.current) setActionError(reason instanceof Error ? reason.message : 'Could not retry the match.');
+    }
+  }
   async function changeParallel(value: number) {
     if (!selected || !Number.isInteger(value) || value < 1 || value > 8) return;
     const view = viewEpoch.current;
@@ -556,6 +568,7 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
           {m.projected && m.slotStates?.some(state => state === 'projected' || state === 'clinched') && <small className="projection-note">Projection · subject to change</small>}
           {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary>{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</details>}
           {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary>{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</details>}
+          {m.status === 'error' && <button type="button" className="secondary" title="Forget this match's failed attempts and queue it again; their recordings stay in Replays" onClick={() => void retryMatch(m.id)}>Retry match</button>}
           {m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}
         </article> : null;
   return <div className="competition-history">
