@@ -84,7 +84,9 @@ export type Job = {
     replayId?: string | null;
     recordingStatus?: 'complete' | 'completed' | 'gameOver' | 'error' | 'timeout' | 'interrupted';
     agents?: string[];
-    seats?: Array<{agentId: string; playbook?: boolean | 'v2'}>;
+    seats?: Array<{agentId: string; name?: string; playbook?: boolean | 'v2'}>;
+    competitionId?: string | null;
+    competitionMatchId?: string | null;
     /** Playbook seats: the worker prepares each deck's shared playbook before the first game. */
     playbook?: { state: 'preparing' | 'ready' | 'fallback'; deck?: string; index?: number; total?: number; compiled?: number; note?: string | null };
     selectionOrder?: string;
@@ -105,6 +107,54 @@ export type DeckPresentation = {
   name: string;
   cards: Array<Record<string, unknown>>;
 };
+
+/** Contract 2: the spectator match context Pixi receives as its `matchContext` prop. */
+export type MatchContext = {
+  status: 'ready' | 'pending' | 'unavailable';
+  // keyed by the engine player id of the seat (the host maps decks to seats)
+  players: Record<string, MatchContextPlayer>;
+  /** `source`: real recorded games between the two decks (`samples` = games) or the analysis estimate. */
+  favourite: { playerId: string; winRate: number; samples: number; source: 'results' | 'estimate' } | null;
+  event: { label: string; stage: string | null; score: string | null } | null;
+};
+
+export type MatchContextPlayer = {
+  deckVersionId: string;
+  deckName: string;
+  archetype: string | null;
+  colors: string[];
+  pilot: { label: string; kind: 'ai' | 'human' };
+  record: { wins: number; losses: number } | null;
+  rating: number | null;
+  main: Array<{ name: string; count: number; imageUrl: string; tone: 'good' | 'neutral' | 'bad' | null; rank: number | null }>;
+  sideboard: Array<{ name: string; count: number; imageUrl: string }>;
+  top: Array<{ name: string; imageUrl: string; reason: string }>;
+  plans: Array<{ id: string; label: string; kind: string; typicalTurn: number | null; share: number; pieces: string[] }>;
+  answers: Array<{ card: string; cuts: string[]; text: string }>;
+};
+
+/** `GET /api/v1/match-context`: the per-deck part, keyed by deck version id; the host maps decks to seats. */
+export type MatchContextResponse = {
+  status: MatchContext['status'];
+  decks: Record<string, Omit<MatchContextPlayer, 'pilot' | 'record' | 'rating'>>;
+  favourite: { deckVersionId: string; winRate: number; samples: number; source: 'results' | 'estimate' } | null;
+  event: (NonNullable<MatchContext['event']> & {
+    seats: Array<{ deckVersionId: string | null; pilot: MatchContextPlayer['pilot'] | null; record: MatchContextPlayer['record'] }>;
+  }) | null;
+  reason?: string;
+};
+
+export async function loadMatchContext(
+  deckVersionIds: string[],
+  options: { competition?: string | null; match?: string | null; signal?: AbortSignal } = {},
+): Promise<MatchContextResponse> {
+  const query = new URLSearchParams({ decks: deckVersionIds.join(',') });
+  if (options.competition && options.match) {
+    query.set('competition', options.competition);
+    query.set('match', options.match);
+  }
+  return json<MatchContextResponse>(await authorizedFetch(`/api/v1/match-context?${query}`, { signal: options.signal }));
+}
 
 export type DeckCover = { name: string; cardId?: string | null; imageUrl: string; reason?: string };
 

@@ -12,6 +12,7 @@ import {
 import { decisionKindLabel, stepLabel } from "./engineLabels";
 import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation, SavedReplay } from "./api";
+import { replaySeats, useMatchContext } from "./matchContext";
 import ReplayRecorder from "./ReplayRecorder";
 
 const LocalPixiRenderer = lazyWithReload(() => import("./LocalPixiRenderer"));
@@ -147,6 +148,13 @@ export default function LocalPixiReplay({
   const [deckSelections, setDeckSelections] = useState<DeckPresentation[]>([]);
   const [artworkWarning, setArtworkWarning] = useState("");
   const deckVersionIdsKey = [...new Set(deckVersionIds.filter(Boolean))].join("|");
+  const seatDeckIds = deckVersionIds.join("|");
+  // The table's seats (Engine player id + deck), for the spectator match context.
+  const seats = useMemo(() => replaySeats(replay, seatDeckIds.split("|").filter(Boolean)), [replay, seatDeckIds]);
+  const matchContext = useMatchContext(seats, {
+    competition: typeof replay.metadata.competitionId === "string" ? replay.metadata.competitionId : null,
+    match: typeof replay.metadata.competitionMatchId === "string" ? replay.metadata.competitionMatchId : null,
+  });
   const lastFrame = Math.max(0, replay.frames.length - 1);
   const view = useMemo(
     () => replayFrameView(replay, Math.min(frameIndex, lastFrame)),
@@ -233,6 +241,7 @@ export default function LocalPixiReplay({
             <LocalPixiRenderer
               deckSelections={deckSelections}
               cardCatalog={replay.cardCatalog}
+              matchContext={matchContext}
               matchup={String(replay.metadata.matchupId ?? replay.id)}
               mode="replay"
               spectatorPerspective={perspective}

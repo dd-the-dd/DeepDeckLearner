@@ -16,7 +16,7 @@ import { createPortal } from 'react-dom';
 import * as DeepDeckPixi from "@deepdeck/pixi";
 
 import type { EngineView } from "./LocalPixiTable";
-import type { DeckPresentation } from "./api";
+import type { DeckPresentation, MatchContext } from "./api";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
 import { ambientLayer, cueAmount, type AmbientLayer } from './match-audio';
@@ -332,18 +332,22 @@ export const PIXI_HOST_PROPS = {
   showDiagnostics: false,
 } as const;
 
-function mountPixi(
+// eslint-disable-next-line react-refresh/only-export-components -- exported for the spectator context regression test.
+export function mountPixi(
   host: HTMLDivElement,
   initialScene: Record<string, unknown>,
   events: PixiEventRefs,
   mode: "play" | "replay",
 ) {
   const currentScene = shallowRef(initialScene);
+  // Contract 2, set by the host after mounting: spectators only, a player's table never passes it on.
+  const currentMatchContext = shallowRef<MatchContext | null>(null);
   const vue = createApp({
     render: () => h(pixi.PixiGame, {
       ...PIXI_HOST_PROPS,
       mode,
       scene: currentScene.value,
+      matchContext: mode === "replay" ? currentMatchContext.value : null,
       onControlsReady: (element: HTMLElement | null) => events.controls.current(element),
       onDecisionHostReady: (element: HTMLElement | null) => events.decision.current(element),
       onVisualSettled: (scene: Record<string, any>) => events.settled.current(scene),
@@ -364,7 +368,7 @@ function mountPixi(
     console.warn("Pixi table runtime error", error);
   };
   vue.mount(host);
-  return { currentScene, vue };
+  return { currentScene, currentMatchContext, vue };
 }
 
 /** The one place for the current decision: docked in Pixi's side column when
@@ -530,9 +534,11 @@ function abstractResolutionLabel(action: any, projection: Projection) {
   return label;
 }
 
-export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls }: {
+export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchContext = null, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls }: {
   deckSelections: DeckPresentation[];
   cardCatalog?: Record<string, unknown>;
+  /** Spectator views only (`mode="replay"`): decklists, top cards, plans and answers per seat. */
+  matchContext?: MatchContext | null;
   matchup: string;
   mode?: "play" | "replay";
   controlledPlayerId?: string;
@@ -554,6 +560,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const host = useRef<HTMLDivElement>(null);
   const vue = useRef<VueApp<Element> | null>(null);
   const sceneRef = useRef<ShallowRef<Record<string, unknown>> | null>(null);
+  const matchContextRef = useRef<ShallowRef<MatchContext | null> | null>(null);
   const [controlsHost, setControlsHost] = useState<HTMLElement | null>(null);
   const [resolvedArtwork, setResolvedArtwork] = useState<Record<string, unknown>>({});
   const controlsRef = useRef(setControlsHost);
@@ -1043,6 +1050,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       }, mode);
       vue.current = mounted.vue;
       sceneRef.current = mounted.currentScene;
+      matchContextRef.current = mounted.currentMatchContext;
     } catch (reason) {
       setVisualError(reason instanceof Error ? reason.message : "Pixi could not start.");
     }
@@ -1050,8 +1058,13 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       vue.current?.unmount();
       vue.current = null;
       sceneRef.current = null;
+      matchContextRef.current = null;
     };
   }, [mode]);
+  // Declared after the mount effect: it also fills a freshly mounted table.
+  useEffect(() => {
+    if (matchContextRef.current) matchContextRef.current.value = matchContext;
+  }, [matchContext, mode]);
   useEffect(() => {
     if (sceneRef.current) sceneRef.current.value = scene;
   }, [scene]);
