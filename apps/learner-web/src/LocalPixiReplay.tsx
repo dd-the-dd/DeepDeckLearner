@@ -129,6 +129,15 @@ async function loadDeckPresentation(versionId: string) {
   return response.json() as Promise<DeckPresentation>;
 }
 
+/**
+ * The end of the director's hold after a new hold(ms) at `now`. Holds stack to the later end: the
+ * opening's hold(1500) behind the brand sting is not cut short by the shot's own, shorter hold.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export function extendHold(currentEnd: number, now: number, ms: number): number {
+  return Math.max(currentEnd, now + Math.max(0, Number.isFinite(ms) ? ms : 0));
+}
+
 export default function LocalPixiReplay({
   deckVersionIds,
   frameIndex,
@@ -147,7 +156,7 @@ export default function LocalPixiReplay({
   // The broadcast director's time-lapse rate for the shown frame, and its full-screen holds.
   const [directorRate, setDirectorRate] = useState(1);
   const [holdUntil, setHoldUntil] = useState(0);
-  const holdFor = useCallback((ms: number) => setHoldUntil(Date.now() + Math.max(0, ms)), []);
+  const holdFor = useCallback((ms: number) => setHoldUntil(current => extendHold(current, Date.now(), ms)), []);
   const rateFor = useCallback((rate: number) => setDirectorRate(Number.isFinite(rate) && rate > 0 ? rate : 1), []);
   const [perspective, setPerspective] = useState('global');
   const [soundEpoch, setSoundEpoch] = useState(0);
