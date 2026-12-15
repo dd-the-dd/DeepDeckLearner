@@ -18,6 +18,7 @@ from deepdeck_learner.match_context import (
     favourite,
     head_to_head,
     plain_lands,
+    possessive,
     results_favourite,
     top_reason,
     with_report,
@@ -401,3 +402,10 @@ def test_a_duel_never_waits_behind_a_multiplayer_table(tmp_path: Path) -> None:
         assert wait_ready(contexts, ["aggro", "reanimator"])["status"] == "ready"
     finally:
         release.set()
+
+
+def test_a_deck_name_ending_in_s_takes_a_bare_apostrophe() -> None:
+    assert possessive("Reanimator") == "Reanimator's"
+    assert possessive("Boros Humains") == "Boros Humains'"
+    row = {"card": "Bolt", "dropEarly": [0, 0, 0], "cutValue": 0.1, "cutEarly": [0, 0, 0], "cuts": [], "turnShift": 0}
+    assert top_reason(row, [], {}, "Boros Humains") == "Takes 10 pts off Boros Humains' wins"

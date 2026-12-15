@@ -41,6 +41,8 @@ describe("Pixi table text", () => {
       expect(text).not.toMatch(/[àâçéèêëîïôûùü]|BATTLEFIELD|Retour|Passer|Joueur|Continuer|Rust/u);
     }
     expect(PIXI_LABELS.exitToMenu).toBe("Back to lab");
+    // A name never takes "'s": "Boros Humains's wins" reads wrong, so templates say "the wins for {deck}".
+    expect(texts(PIXI_LABELS).filter((text) => /\}['’]s\b/u.test(text))).toEqual([]);
   });
 
   test("has an English value for every label key of the pinned renderer", () => {

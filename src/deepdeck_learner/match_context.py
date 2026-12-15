@@ -483,7 +483,7 @@ def top_reason(row: Mapping[str, Any], deploy: Sequence[float], their_plans: Map
     if cut > carried and row.get("cuts"):
         plan = min((their_plans[c] for c in row["cuts"] if c in their_plans),
                    key=lambda p: p.get("rank", 99), default=None)
-        target = f"{their_name}'s {_plan_name(plan)}" if plan else f"{their_name}'s plan"
+        target = f"{possessive(their_name)} {_plan_name(plan)}" if plan else f"{possessive(their_name)} plan"
         return f"Cuts {target} ({_pts(cut)} pts of their wins)"
     if carried > 0 and drops:
         turn = EARLY_TURNS[drops.index(carried)]
@@ -492,12 +492,17 @@ def top_reason(row: Mapping[str, Any], deploy: Sequence[float], their_plans: Map
             return f"Carries {min(1.0, carried / base):.0%} of the plan online by turn {turn}"
         return f"Without it, the plan is online by turn {turn} {_pts(carried)} pts less often"
     if cut > 0:
-        return f"Takes {_pts(cut)} pts off {their_name}'s wins"
+        return f"Takes {_pts(cut)} pts off {possessive(their_name)} wins"
     shift = float(row.get("turnShift") or 0.0)
     if shift > 0:
         return f"Brings the kill {shift:g} turn{'s' if shift != 1 else ''} earlier"
     first = str(row.get("reason") or "").split(";")[0].strip()
     return first[:1].upper() + first[1:] if first else "Key card in this matchup"
+
+
+def possessive(name: str) -> str:
+    """English possessive of a deck name: "Reanimator's", but "Boros Humains'"."""
+    return f"{name}'" if name.endswith(("s", "S")) else f"{name}'s"
 
 
 def _plan_name(plan: Mapping[str, Any]) -> str:
