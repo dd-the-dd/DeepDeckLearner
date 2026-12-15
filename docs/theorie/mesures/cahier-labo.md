@@ -74,3 +74,16 @@ Leçons de méthode : (a) toujours rapporter un **intervalle de confiance** (boo
   - C2 : « copies départagées par `total` » bat le témoin des copies en Spearman, avec un IC 95 % de la différence qui exclut 0.
   - C3 (descriptif) : la part des cartes notées 0 tombe sous 30 %.
 - **Réserves connues.** Adversaires pondérés également faute de parts de méta fiables ; un seul côté de la pièce (le tirage) ; la vérité terrain garde les limites de E5.
+- **Résultat** (15 archétypes, 4 à 5 adversaires chacun, 70 rapports ; moyenne et IC 95 % par bootstrap) :
+
+| Mesure | Valeur |
+|---|---|
+| Paires bien ordonnées, moteur E5 | 0,60 [0,52 ; 0,69] |
+| Paires bien ordonnées, `total` E6 | **0,70** [0,65 ; 0,75] |
+| Spearman, copies seules | 0,40 [0,29 ; 0,49] |
+| Spearman, copies départagées par `total` | 0,47 [0,40 ; 0,56] |
+| Part des cartes notées 0 | 0,61 [0,55 ; 0,67] (E5 : 0,73) |
+
+- **Critères.** C1 **réussi** : +0,10 [+0,03 ; +0,17]. C2 **réussi, de peu** : +0,07 [+0,01 ; +0,13]. C3 **échoué** : 61 % des cartes restent à 0.
+- **Les trous, par les cartes.** Cartes jouées à 3 copies ou plus par la communauté mais notées 0 : Brainstorm et Ponder (5 decks), Green Sun's Zenith (3), Chalice of the Void (2), puis Natural Order, Crop Rotation, Once Upon a Time, Recruiter of the Guard, Burning Wish, Aether Vial, Chrome Mox, Mox Opal, Thoughtseize ; et des **pièces de combo de leur propre deck** : Food Chain, Doomsday, Animate Dead.
+- **Verdict.** Confirmé : la valeur contre le méta améliore le classement, et c'est la bonne direction. Il manque trois familles, dans cet ordre de poids : (1) **la sélection et les tuteurs**, qui ne font ni dégâts ni interaction directe mais trouvent les pièces (valeur = gain de probabilité d'assembler une ligne) ; (2) **les verrous et la défausse** (Chalice, Thoughtseize), dont la valeur passe par le retard du plan adverse, pas par une coupure de ligne ; (3) **des lignes manquées** : Food Chain, Doomsday et Animate Dead à 0 dans leur propre deck signalent des trous dans la recherche de lignes, à corriger en premier car ce sont des bugs.
