@@ -175,6 +175,21 @@ def matchup_lines_report(manager: JobManager, payload: dict[str, Any], default_e
     return {**report, "cached": False}
 
 
+def matchup_digest(manager: JobManager, payload: dict[str, Any], default_engine_url: str) -> str:
+    """What `matchup_lines_report` depends on besides the deck ids: both decks' compiled rules (Engine build
+    and rule fixes) and the code version. Compiling reuses the rule cache, so this is cheap once warm."""
+    deck_a = str(payload.get("deckA", "")).strip()
+    deck_b = str(payload.get("deckB", "")).strip()
+    if not deck_a or not deck_b:
+        raise JobValidationError("Choose two decks to analyse.")
+    game_format = str(payload.get("format", "legacy")).casefold()
+    engine_url = str(payload.get("engineUrl") or default_engine_url)
+    if not is_loopback_url(engine_url):
+        raise JobValidationError("The matchup analysis requires a loopback Engine URL.")
+    cards = [_compiled_deck(manager, deck, game_format, engine_url)[1] for deck in (deck_a, deck_b)]
+    return f"{_rules_digest(*cards)}-{CODE_VERSION}"
+
+
 def _build_report(
     manager: JobManager,
     payload: dict[str, Any],
