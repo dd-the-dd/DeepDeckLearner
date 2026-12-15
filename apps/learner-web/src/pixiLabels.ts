@@ -111,6 +111,8 @@ export const PIXI_LABELS = {
     ward: "Spells and abilities that target it are countered unless their controller pays the ward cost.",
   },
   libraryShort: "Library",
+  linkedExile: "Linked exile",
+  linkedExileShort: "LINKED",
   liveHint: "",
   localBattlefield: "Your battlefield",
   log: "Game log",
@@ -288,6 +290,8 @@ export const PIXI_LABELS = {
     momentum: "Momentum of the game",
     momentumAi: "AI evaluation",
     momentumEstimate: "Estimate",
+    // Outro momentum chart: neither side ahead.
+    momentumEven: "even",
     momentumLead: "{player} now leads the momentum estimate at {percent}%.",
     odds: "{name} · {percent}",
     oddsSamples: "from {count} simulated games",
