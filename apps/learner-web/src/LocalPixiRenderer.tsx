@@ -17,6 +17,14 @@ import * as DeepDeckPixi from "@deepdeck/pixi";
 
 import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation, MatchContext } from "./api";
+import BroadcastViewControls from "./BroadcastViewControls";
+import {
+  broadcastSettingsInput,
+  loadBroadcastView,
+  saveBroadcastView,
+  type BroadcastSettingsInput,
+  type BroadcastView,
+} from "./broadcastView";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
 import { ambientLayer, cueAmount, type AmbientLayer } from './match-audio';
@@ -55,6 +63,10 @@ import {
 type Projection = Record<string, any>;
 type PixiRuntime = {
   PixiGame: any;
+  /** The table with the broadcast director and its overlays (spectator modes). */
+  PixiBroadcastStage: any;
+  BROADCAST_PRESETS: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  BROADCAST_SETTING_KEYS: readonly string[];
   gameSessionActionPresentations: (actions: any[]) => any[];
   gameSessionCardCatalogFromDeckSelections: (
     selections: DeckPresentation[],
@@ -322,7 +334,20 @@ type PixiEventRefs = {
   sequence: RefObject<(payload: { actionIds?: string[] }) => void>;
   // Director cues (Contract 4): tension and stingers for the match audio.
   broadcast?: RefObject<(cue: unknown) => void>;
+  // Broadcast stage: the director's time-lapse rate for the shown frame, and full-screen holds (ms).
+  playbackRate?: RefObject<((rate: number) => void) | undefined>;
+  hold?: RefObject<((ms: number) => void) | undefined>;
 };
+
+/** What the spectator stage receives besides the table props (`PixiBroadcastStage`). */
+export type BroadcastStageProps = {
+  /** Replay: every frame as a light scene, for the director; null live. */
+  scenes: Record<string, unknown>[] | null;
+  frameIndex: number;
+  playing: boolean;
+  settings: BroadcastSettingsInput;
+};
+const SPECTATOR_STAGE: BroadcastStageProps = { scenes: null, frameIndex: 0, playing: true, settings: 'spectator' };
 
 /** Host settings for every Pixi table: Learner branding, English text, no diagnostics. */
 export const PIXI_HOST_PROPS = {
@@ -338,16 +363,26 @@ export function mountPixi(
   initialScene: Record<string, unknown>,
   events: PixiEventRefs,
   mode: "play" | "replay",
+  initialStage: BroadcastStageProps = SPECTATOR_STAGE,
 ) {
   const currentScene = shallowRef(initialScene);
   // Contract 2, set by the host after mounting: spectators only, a player's table never passes it on.
   const currentMatchContext = shallowRef<MatchContext | null>(null);
+  // Spectator modes render the broadcast stage (the table plus the director); a player's table stays PixiGame.
+  // Mounted with the director's frames already there, so the first frame's intro and cold open play.
+  const currentStage = shallowRef<BroadcastStageProps>(initialStage);
+  const spectator = mode === "replay";
   const vue = createApp({
-    render: () => h(pixi.PixiGame, {
+    render: () => h(spectator ? pixi.PixiBroadcastStage : pixi.PixiGame, {
       ...PIXI_HOST_PROPS,
       mode,
       scene: currentScene.value,
-      matchContext: mode === "replay" ? currentMatchContext.value : null,
+      matchContext: spectator ? currentMatchContext.value : null,
+      ...(spectator ? {
+        ...currentStage.value,
+        "onUpdate:playbackRate": (rate: number) => events.playbackRate?.current?.(rate),
+        onHold: (ms: number) => events.hold?.current?.(ms),
+      } : {}),
       onControlsReady: (element: HTMLElement | null) => events.controls.current(element),
       onDecisionHostReady: (element: HTMLElement | null) => events.decision.current(element),
       onVisualSettled: (scene: Record<string, any>) => events.settled.current(scene),
@@ -368,7 +403,7 @@ export function mountPixi(
     console.warn("Pixi table runtime error", error);
   };
   vue.mount(host);
-  return { currentScene, currentMatchContext, vue };
+  return { currentScene, currentMatchContext, currentStage, vue };
 }
 
 /** The one place for the current decision: docked in Pixi's side column when
@@ -534,7 +569,7 @@ function abstractResolutionLabel(action: any, projection: Projection) {
   return label;
 }
 
-export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchContext = null, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls }: {
+export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayCardCatalog, matchContext = null, matchup, mode = "play", view, onAction, onActionSequence, actionsBusy = false, onExit, spectatorPerspective, onSpectatorPerspectiveChange, soundEpoch = 0, controlledPlayerId, onHideHand, playbackControls, directorViews, frameIndex = 0, playing = true, onPlaybackRate, onHold }: {
   deckSelections: DeckPresentation[];
   cardCatalog?: Record<string, unknown>;
   /** Spectator views only (`mode="replay"`): decklists, top cards, plans and answers per seat. */
@@ -547,6 +582,16 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   onSpectatorPerspectiveChange?: (value: string) => void;
   soundEpoch?: number;
   playbackControls?: ReactNode;
+  /** Replay: every frame's view, for the broadcast director (memoize once per replay). */
+  directorViews?: EngineView[];
+  /** Replay: the index of `view` in `directorViews`. */
+  frameIndex?: number;
+  /** Live: false pauses the stage's delayed clock. */
+  playing?: boolean;
+  /** Replay: the director's time-lapse rate for the shown frame (1 = normal). */
+  onPlaybackRate?: (rate: number) => void;
+  /** Replay: hold the frame this many ms (cold open, intro). */
+  onHold?: (ms: number) => void;
   view: EngineView;
   onAction: (actionId: string, extra?: Record<string, unknown>) => void;
   /** Submits Engine actions one step at a time ("Attack all"); resolves when done. */
@@ -561,6 +606,15 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const vue = useRef<VueApp<Element> | null>(null);
   const sceneRef = useRef<ShallowRef<Record<string, unknown>> | null>(null);
   const matchContextRef = useRef<ShallowRef<MatchContext | null> | null>(null);
+  const stageRef = useRef<ShallowRef<BroadcastStageProps> | null>(null);
+  const [broadcastView, setBroadcastView] = useState<BroadcastView>(() => loadBroadcastView());
+  const chooseBroadcastView = useCallback((value: BroadcastView) => { setBroadcastView(value); saveBroadcastView(value); }, []);
+  const broadcastKey = JSON.stringify(broadcastSettingsInput(broadcastView));
+  // One settings object per choice: a new identity rebuilds the director.
+  const broadcastSettings = useMemo(() => JSON.parse(broadcastKey) as BroadcastSettingsInput, [broadcastKey]);
+  const playbackRateRef = useRef(onPlaybackRate);
+  const holdRef = useRef(onHold);
+  useEffect(() => { playbackRateRef.current = onPlaybackRate; holdRef.current = onHold; }, [onPlaybackRate, onHold]);
   const [controlsHost, setControlsHost] = useState<HTMLElement | null>(null);
   const [resolvedArtwork, setResolvedArtwork] = useState<Record<string, unknown>>({});
   const controlsRef = useRef(setControlsHost);
@@ -1030,6 +1084,19 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     }, activeStackPlayback.durationMs);
     return () => window.clearTimeout(timer);
   }, [activeStackPlayback, settledStackId, view.sessionId]);
+  // The director's frames: light scenes (no stack playback), built once per replay and catalog.
+  const directorScenes = useMemo(() => isReplay && directorViews
+    ? directorViews.map(frame => pixiScene(
+      pixi.projectGameSessionView(frame, { cardCatalog, playerRoleById: { "local-human": "human", "local-agent": "ai" } }),
+      { targeting: true }, "global", "spectator"))
+    : null, [cardCatalog, directorViews, isReplay]);
+  const stageProps = useMemo<BroadcastStageProps>(
+    () => ({ scenes: directorScenes, frameIndex, playing, settings: broadcastSettings }),
+    [broadcastSettings, directorScenes, frameIndex, playing],
+  );
+  // Declared before the mount effect, so a table mounts with the current stage.
+  const mountStage = useRef(stageProps);
+  useEffect(() => { mountStage.current = stageProps; }, [stageProps]);
   useEffect(() => {
     if (!host.current) return;
     try {
@@ -1047,10 +1114,13 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         sequence: sequenceRef,
         stack: stackRef,
         broadcast: broadcastRef,
-      }, mode);
+        playbackRate: playbackRateRef,
+        hold: holdRef,
+      }, mode, mountStage.current);
       vue.current = mounted.vue;
       sceneRef.current = mounted.currentScene;
       matchContextRef.current = mounted.currentMatchContext;
+      stageRef.current = mounted.currentStage;
     } catch (reason) {
       setVisualError(reason instanceof Error ? reason.message : "Pixi could not start.");
     }
@@ -1059,6 +1129,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       vue.current = null;
       sceneRef.current = null;
       matchContextRef.current = null;
+      stageRef.current = null;
     };
   }, [mode]);
   // Declared after the mount effect: it also fills a freshly mounted table.
@@ -1068,6 +1139,9 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   useEffect(() => {
     if (sceneRef.current) sceneRef.current.value = scene;
   }, [scene]);
+  useEffect(() => {
+    if (stageRef.current) stageRef.current.value = stageProps;
+  }, [stageProps, mode]);
 
   const visualDirectChoices = decisionPanels.visual;
   // The breakpoint choice shows four checkboxes instead of its 16 subset options.
@@ -1229,6 +1303,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     {controlsHost && createPortal(<>
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
+      {isReplay && <BroadcastViewControls value={broadcastView} onChange={chooseBroadcastView} presets={pixi.BROADCAST_PRESETS ?? {}} settingKeys={pixi.BROADCAST_SETTING_KEYS ?? []} />}
       <MatchSoundControls view={view} signal={soundSignal} ambient={ambient} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} broadcast={broadcastAudio} />
       {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
     </>, controlsHost)}

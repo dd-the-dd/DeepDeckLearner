@@ -2,6 +2,7 @@ import { lazyWithReload } from "./stale-build";
 import {
   Component,
   Suspense,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -143,6 +144,11 @@ export default function LocalPixiReplay({
 }) {
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
+  // The broadcast director's time-lapse rate for the shown frame, and its full-screen holds.
+  const [directorRate, setDirectorRate] = useState(1);
+  const [holdUntil, setHoldUntil] = useState(0);
+  const holdFor = useCallback((ms: number) => setHoldUntil(Date.now() + Math.max(0, ms)), []);
+  const rateFor = useCallback((rate: number) => setDirectorRate(Number.isFinite(rate) && rate > 0 ? rate : 1), []);
   const [perspective, setPerspective] = useState('global');
   const [soundEpoch, setSoundEpoch] = useState(0);
   const [deckSelections, setDeckSelections] = useState<DeckPresentation[]>([]);
@@ -160,6 +166,11 @@ export default function LocalPixiReplay({
     () => replayFrameView(replay, Math.min(frameIndex, lastFrame)),
     [frameIndex, lastFrame, replay],
   );
+  // Every frame for the broadcast director, once per replay.
+  const directorViews = useMemo(
+    () => replay.frames.flatMap((_, index) => replayFrameView(replay, index) ?? []),
+    [replay],
+  );
   const state = view?.state;
   const selectedAction = replay.frames[frameIndex]?.selectedAction as
     | Record<string, unknown>
@@ -175,12 +186,13 @@ export default function LocalPixiReplay({
       setPlaying(false);
       return;
     }
+    // The director speeds dead time up (rate > 1) and holds intros and cold opens.
     const timer = window.setTimeout(
       () => onFrameIndexChange(Math.min(lastFrame, frameIndex + 1)),
-      700 / speed,
+      Math.max(700 / (speed * directorRate), holdUntil - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [frameIndex, lastFrame, onFrameIndexChange, playing, speed]);
+  }, [directorRate, frameIndex, holdUntil, lastFrame, onFrameIndexChange, playing, speed]);
 
   useEffect(() => {
     let active = true;
@@ -248,6 +260,10 @@ export default function LocalPixiReplay({
               onSpectatorPerspectiveChange={setPerspective}
               soundEpoch={soundEpoch}
               playbackControls={playbackControls}
+              directorViews={directorViews}
+              frameIndex={Math.min(frameIndex, lastFrame)}
+              onPlaybackRate={rateFor}
+              onHold={holdFor}
               view={view}
               onAction={() => undefined}
               onExit={onExit ?? (() => undefined)}
