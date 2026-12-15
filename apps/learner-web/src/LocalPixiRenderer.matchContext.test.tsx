@@ -1,13 +1,23 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { defineComponent, nextTick } from "vue";
 
-const seen = vi.hoisted(() => ({ props: [] as Array<Record<string, unknown>> }));
+const seen = vi.hoisted(() => ({ props: [] as Array<Record<string, unknown>>, stage: null as null | { emit: (event: string, value: unknown) => void } }));
 
 vi.mock("@deepdeck/pixi", () => ({
   PixiGame: defineComponent({
+    name: "PixiGame",
     props: { matchContext: { type: Object, default: null }, scene: Object, mode: String },
     setup(props) {
-      return () => { seen.props.push({ ...props }); return null; };
+      return () => { seen.props.push({ component: "PixiGame", ...props }); return null; };
+    },
+  }),
+  PixiBroadcastStage: defineComponent({
+    name: "PixiBroadcastStage",
+    props: { matchContext: { type: Object, default: null }, scene: Object, scenes: Array, frameIndex: Number, playing: Boolean, settings: [String, Object] },
+    emits: ["hold", "update:playbackRate", "broadcast-cue"],
+    setup(props, { attrs, emit }) {
+      seen.stage = { emit: (event, value) => emit(event as "hold", value) };
+      return () => { seen.props.push({ component: "PixiBroadcastStage", ...props, mode: attrs.mode }); return null; };
     },
   }),
 }));
@@ -20,7 +30,7 @@ const events = { controls: noop, decision: noop, settled: noop, card: noop, exit
 const context: MatchContext = { status: "ready", players: {}, favourite: null, event: null };
 const mounted: Array<{ unmount: () => void }> = [];
 
-afterEach(() => { mounted.splice(0).forEach((vue) => vue.unmount()); seen.props = []; });
+afterEach(() => { mounted.splice(0).forEach((vue) => vue.unmount()); seen.props = []; seen.stage = null; });
 
 test("spectator tables pass the match context to Pixi, player tables never do", async () => {
   const replay = mountPixi(document.createElement("div"), {}, events as never, "replay");
@@ -35,5 +45,23 @@ test("spectator tables pass the match context to Pixi, player tables never do", 
   play.currentMatchContext.value = context;
   await nextTick();
   expect(seen.props.at(-1)?.mode).toBe("play");
+  expect(seen.props.at(-1)?.component).toBe("PixiGame");
   expect(seen.props.at(-1)?.matchContext).toBeNull();
+});
+
+test("spectator tables render the broadcast stage with the director's scenes, frame and settings", async () => {
+  const rate = vi.fn();
+  const hold = vi.fn();
+  const replay = mountPixi(document.createElement("div"), { id: "rich" }, { ...events, playbackRate: { current: rate }, hold: { current: hold } } as never, "replay");
+  mounted.push(replay.vue);
+  // The default is the plain spectator table: no scenes, the spectator preset.
+  expect(seen.props.at(-1)).toMatchObject({ component: "PixiBroadcastStage", mode: "replay", scene: { id: "rich" }, scenes: null, frameIndex: 0, settings: "spectator" });
+  const scenes = [{ id: "f0" }, { id: "f1" }];
+  replay.currentStage.value = { scenes, frameIndex: 1, playing: true, settings: { preset: "broadcast", casters: false } };
+  await nextTick();
+  expect(seen.props.at(-1)).toMatchObject({ scenes, frameIndex: 1, settings: { preset: "broadcast", casters: false } });
+  seen.stage?.emit("update:playbackRate", 3);
+  seen.stage?.emit("hold", 7000);
+  expect(rate).toHaveBeenCalledWith(3);
+  expect(hold).toHaveBeenCalledWith(7000);
 });
