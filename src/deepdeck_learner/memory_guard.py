@@ -20,6 +20,8 @@ import sys
 
 import psutil
 
+from deepdeck_learner import job_objects
+
 logger = logging.getLogger(__name__)
 
 MIB = 1024 * 1024
@@ -70,80 +72,11 @@ def cap_process_memory(pid: int, limit_bytes: int | None = None) -> bool:
 
 
 def _assign_to_capped_job(pid: int, limit: int) -> bool:
-    import ctypes
-    from ctypes import wintypes
-
-    # WinDLL exists only on Windows: mypy on Linux does not know it.
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
-
-    def _last_error() -> OSError:
-        code = ctypes.get_last_error()  # type: ignore[attr-defined,unused-ignore]
-        return OSError(code, f"Windows error {code}")
-
-    class IoCounters(ctypes.Structure):
-        _fields_ = [
-            (name, ctypes.c_ulonglong)
-            for name in (
-                "ReadOperationCount",
-                "WriteOperationCount",
-                "OtherOperationCount",
-                "ReadTransferCount",
-                "WriteTransferCount",
-                "OtherTransferCount",
-            )
-        ]
-
-    class BasicLimits(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_longlong),
-            ("PerJobUserTimeLimit", ctypes.c_longlong),
-            ("LimitFlags", wintypes.DWORD),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", wintypes.DWORD),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", wintypes.DWORD),
-            ("SchedulingClass", wintypes.DWORD),
-        ]
-
-    class ExtendedLimits(ctypes.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", BasicLimits),
-            ("IoInfo", IoCounters),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    job_object_limit_process_memory = 0x00000100
-    job_object_extended_limit_information = 9
-    process_set_quota, process_terminate = 0x0100, 0x0001
-
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    job = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        raise _last_error()
-    process = None
+    job = job_objects.create_job(job_objects.JOB_OBJECT_LIMIT_PROCESS_MEMORY, limit)
     try:
-        info = ExtendedLimits()
-        info.BasicLimitInformation.LimitFlags = job_object_limit_process_memory
-        info.ProcessMemoryLimit = limit
-        if not kernel32.SetInformationJobObject(
-            wintypes.HANDLE(job),
-            job_object_extended_limit_information,
-            ctypes.byref(info),
-            ctypes.sizeof(info),
-        ):
-            raise _last_error()
-        process = kernel32.OpenProcess(process_set_quota | process_terminate, False, pid)
-        if not process:
-            raise _last_error()
-        if not kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(process)):
-            raise _last_error()
+        job_objects.assign_to_job(job, pid)
         return True
     finally:
-        if process:
-            kernel32.CloseHandle(wintypes.HANDLE(process))
-        kernel32.CloseHandle(wintypes.HANDLE(job))
+        # No kill-on-close here: the process keeps the job alive, and a Learner restart
+        # must not end durable games.
+        job_objects.close_handle(job)
