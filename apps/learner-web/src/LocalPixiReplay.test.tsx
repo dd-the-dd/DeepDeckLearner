@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { render, screen } from "@testing-library/react";
-import { ReplayCaption, replayFrameView } from "./LocalPixiReplay";
+import { ReplayCaption, extendHold, replayFrameView } from "./LocalPixiReplay";
 import type { SavedReplay } from "./api";
 
 describe("Pixi replay frame adapter", () => {
@@ -66,5 +66,18 @@ describe("Replay caption", () => {
   it("says the game is over when there is no decision left", () => {
     render(<ReplayCaption turn={undefined} step={undefined} decision={undefined} action={undefined} />);
     expect(screen.getByText("Game over")).toBeInTheDocument();
+  });
+});
+
+describe("Director holds", () => {
+  it("extend to the later end, so a shorter second hold does not cut the first short", () => {
+    // The opening: hold(1500) behind the brand sting, then the shot's own hold(600) 100 ms later.
+    const first = extendHold(0, 10_000, 1500);
+    expect(first).toBe(11_500);
+    expect(extendHold(first, 10_100, 600)).toBe(11_500);
+    // A longer later hold still wins, and a stale end never shortens a new hold.
+    expect(extendHold(first, 10_100, 3000)).toBe(13_100);
+    expect(extendHold(5_000, 10_000, 200)).toBe(10_200);
+    expect(extendHold(first, 10_100, -50)).toBe(11_500);
   });
 });
