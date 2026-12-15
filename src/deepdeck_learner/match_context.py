@@ -14,8 +14,15 @@ The favourite comes from real recorded games between the two decks when there ar
 `MIN_GAMES` (`source: 'results'`), otherwise from the analysis (`source: 'estimate'`, bounded, and left
 out when a deck has no real plan).
 
-Three or four decks: the pairwise analysis does not apply, so the context is `ready` with decklists
-only (no tones, ranks, top cards, plans or answers) and no favourite.
+Three or four decks: every pair of seats gets the same two-deck report (cached, so a pair already
+analysed for a duel costs nothing). Each deck's ranks, tones and top three come from its average score
+over its opponents, its plans from its first report (a line's kill curve is unopposed, so it does not
+depend on the opponent), and its answers are the union of what it cuts at the table (against the
+field). The context is `pending` while a pair is still computing, with what is ready filled in. No
+favourite: the pairwise estimate does not apply to a multiplayer game.
+
+Top cards never include a land that does nothing but tap for mana (basic lands, dual lands): they count,
+but they are not what a spectator should watch.
 """
 
 from __future__ import annotations
@@ -82,6 +89,8 @@ class MatchContexts:
         self._running: set[tuple[str, ...]] = set()
         self._results: dict[tuple[str, str], tuple[dict[str, Any] | None, float]] = {}
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="match-context")
+        # Multiplayer tables queue up to six pair reports: their own worker, so a duel never waits behind them.
+        self._field_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="match-context-field")
 
     def get(self, deck_ids: Sequence[str], game_format: str | None = None,
             event: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -90,6 +99,7 @@ class MatchContexts:
         if not 1 <= len(ids) <= MAX_DECKS or not all(DECK_ID.fullmatch(i) for i in ids):
             raise JobValidationError(f"Give one to {MAX_DECKS} deck version ids.")
         decks: dict[str, dict[str, Any]] = {}
+        plain: dict[str, set[str]] = {}
         for deck_id in dict.fromkeys(ids):
             snapshot = _snapshot(self.root, deck_id)
             if snapshot is None:
@@ -97,20 +107,47 @@ class MatchContexts:
                         "reason": "A deck of this match is not downloaded on this computer."}
             game_format = game_format or str(snapshot.get("format") or "legacy")
             decks[deck_id] = decklist(snapshot, deck_id, _images(self.root, deck_id))
+            plain[deck_id] = plain_lands(snapshot)
         game_format = (game_format or "legacy").casefold()
+        if len(set(ids)) > 2:
+            return self._field(ids, decks, plain, game_format, event)
         if len(ids) != 2:
             return {"status": "ready", "decks": decks, "favourite": None, "event": event}
         played = self._played(ids[0], ids[1])
         key = (ids[0], ids[1], game_format)
         state, value = self._state(key)
         if state == "ready":
-            completed = with_report(decks, ids, value)
+            completed = with_report(decks, ids, value, plain=plain)
             return {"status": "ready", "decks": completed["decks"], "favourite": played or completed["favourite"],
                     "event": event}
         if state == "unavailable":
             return {"status": "unavailable", "decks": decks, "favourite": played, "event": event,
                     "reason": str(value)}
         return {"status": "pending", "decks": decks, "favourite": played, "event": event}
+
+    def _field(self, ids: Sequence[str], decks: Mapping[str, dict[str, Any]], plain: Mapping[str, set[str]],
+               game_format: str, event: dict[str, Any] | None) -> dict[str, Any]:
+        """Three or four decks: every pair of distinct decks in seat order, filled in as their reports arrive."""
+        seats = list(dict.fromkeys(ids))
+        pairs = [(a, b) for i, a in enumerate(seats) for b in seats[i + 1:]]
+        reports: list[tuple[str, str, Mapping[str, Any]]] = []
+        pending = failed = 0
+        reason = ""
+        for a, b in pairs:
+            state, value = self._state((a, b, game_format), field=True)
+            if state == "ready":
+                reports.append((a, b, value))
+            elif state == "unavailable":
+                failed += 1
+                reason = str(value)
+            else:
+                pending += 1
+        filled = with_field(decks, reports, plain=plain)
+        if pending:
+            return {"status": "pending", "decks": filled, "favourite": None, "event": event}
+        if failed == len(pairs):
+            return {"status": "unavailable", "decks": filled, "favourite": None, "event": event, "reason": reason}
+        return {"status": "ready", "decks": filled, "favourite": None, "event": event}
 
     def _played(self, deck_a: str, deck_b: str) -> dict[str, Any] | None:
         """The favourite from real games between the two decks, re-read at most every `RESULTS_SECONDS`."""
@@ -124,7 +161,7 @@ class MatchContexts:
             self._results[pair] = (value, time.monotonic())
         return value
 
-    def _state(self, key: tuple[str, ...]) -> tuple[str, Any]:
+    def _state(self, key: tuple[str, ...], *, field: bool = False) -> tuple[str, Any]:
         with self._lock:
             found = self._done.get(key)
             if found is not None:
@@ -135,7 +172,7 @@ class MatchContexts:
                 del self._done[key]
             if key not in self._running:
                 self._running.add(key)
-                self._pool.submit(self._compute, key)
+                (self._field_pool if field else self._pool).submit(self._compute, key)
         return "pending", None
 
     def _compute(self, key: tuple[str, ...]) -> None:
@@ -312,7 +349,61 @@ def decklist(snapshot: Mapping[str, Any], deck_id: str, images: Mapping[str, str
 # -- the matchup part ----------------------------------------------------------------------------------
 
 
-def with_report(decks: Mapping[str, dict[str, Any]], ids: Sequence[str], report: Mapping[str, Any]) -> dict[str, Any]:
+def plain_lands(snapshot: Mapping[str, Any]) -> set[str]:
+    """The deck's lands that only tap for mana (basics, duals): never a top card.
+
+    Reminder text is ignored, and so are "enters tapped" lines; a land with any other ability (Wasteland,
+    a fetch land, a surveil land) is kept.
+    """
+    out: set[str] = set()
+    for entry in snapshot.get("cards") or []:
+        if not isinstance(entry, dict):
+            continue
+        type_line = str(entry.get("typeLine") or "")
+        name = str(entry.get("name") or "").strip()
+        if not name or "Land" not in type_line.split("//")[0]:
+            continue
+        if "Basic" in type_line:
+            out.add(name)
+            continue
+        text = _REMINDER.sub("", str(entry.get("oracleText") or ""))
+        rest = [line.strip() for line in text.splitlines() if line.strip()]
+        if all(_MANA_ONLY.fullmatch(line) for line in rest):
+            out.add(name)
+    return out
+
+
+_REMINDER = re.compile(r"\([^)]*\)")
+_MANA_ONLY = re.compile(r"(\{T\}: Add [^.]*\.|This land enters tapped\.|.* enters (the battlefield )?tapped\.)",
+                        re.IGNORECASE)
+
+
+def _fill(deck: dict[str, Any], scored: Sequence[tuple[Mapping[str, Any], float, str]],
+          plan_rows: Sequence[Mapping[str, Any]], plain: set[str]) -> None:
+    """Ranks, tones, top three and plans of one deck.
+
+    `scored`: one entry per card, best first: (the report row that explains it, its score, its reason).
+    """
+    ranks = {str(row["card"]): (index, row) for index, (row, _, _) in enumerate(scored, start=1)}
+    images = {card["name"]: card["imageUrl"] for card in deck["main"]}
+    deck["main"] = [{**card, "tone": ranks[card["name"]][1].get("tone") if card["name"] in ranks else None,
+                     "rank": ranks[card["name"]][0] if card["name"] in ranks else None} for card in deck["main"]]
+    deck["main"].sort(key=lambda card: (card["rank"] is None, card["rank"] or 0, card["name"]))
+    deck["top"] = [{"name": str(row["card"]), "imageUrl": images.get(str(row["card"]), ""), "reason": reason}
+                   for row, value, reason in scored if value > 0 and str(row["card"]) not in plain][:TOP_CARDS]
+    deck["plans"] = plans(plan_rows)
+
+
+def _side_view(report: Mapping[str, Any], side: str, their_name: str) -> list[tuple[Mapping[str, Any], float, str]]:
+    other = "opponent" if side == "me" else "me"
+    rows = list((report.get("cards") or {}).get(side) or [])
+    their_plans = {p["id"]: p for p in (report.get("plans") or {}).get(other) or []}
+    deploy = (((report.get("verdict") or {}).get(side) or {}).get("deploy") or {}).get("curve") or []
+    return [(row, score(row), top_reason(row, deploy, their_plans, their_name)) for row in rows]
+
+
+def with_report(decks: Mapping[str, dict[str, Any]], ids: Sequence[str], report: Mapping[str, Any],
+                plain: Mapping[str, set[str]] | None = None) -> dict[str, Any]:
     """The decklists completed from the report of `ids[0]` (me, on the play) against `ids[1]` (opponent).
 
     A mirror (the same deck twice) keeps one entry: the `me` side.
@@ -322,21 +413,61 @@ def with_report(decks: Mapping[str, dict[str, Any]], ids: Sequence[str], report:
     for side in ("opponent", "me"):  # `me` last: it wins a mirror
         other = "opponent" if side == "me" else "me"
         deck = out[sides[side]]
-        rows = list((report.get("cards") or {}).get(side) or [])
-        their_plans = {p["id"]: p for p in (report.get("plans") or {}).get(other) or []}
-        their_name = decks[sides[other]]["deckName"]
-        deploy = (((report.get("verdict") or {}).get(side) or {}).get("deploy") or {}).get("curve") or []
-        ranks = {row["card"]: (index, row) for index, row in enumerate(rows, start=1)}
-        images = {card["name"]: card["imageUrl"] for card in deck["main"]}
-        deck["main"] = [{**card, "tone": ranks[card["name"]][1].get("tone") if card["name"] in ranks else None,
-                         "rank": ranks[card["name"]][0] if card["name"] in ranks else None} for card in deck["main"]]
-        deck["main"].sort(key=lambda card: (card["rank"] is None, card["rank"] or 0, card["name"]))
-        deck["top"] = [{"name": row["card"], "imageUrl": images.get(row["card"], ""),
-                        "reason": top_reason(row, deploy, their_plans, their_name)}
-                       for row in rows if score(row) > 0][:TOP_CARDS]
-        deck["plans"] = plans((report.get("plans") or {}).get(side) or [])
+        # The report's own order (its ranking), not re-sorted by score.
+        _fill(deck, _side_view(report, side, decks[sides[other]]["deckName"]),
+              (report.get("plans") or {}).get(side) or [], (plain or {}).get(sides[side], set()))
         deck["answers"] = answers(report.get("cuts") or [], side)
     return {"decks": out, "favourite": favourite(report, sides)}
+
+
+def with_field(decks: Mapping[str, dict[str, Any]], reports: Sequence[tuple[str, str, Mapping[str, Any]]],
+               plain: Mapping[str, set[str]] | None = None) -> dict[str, dict[str, Any]]:
+    """Three or four decks, from the pair reports that are ready: `(deck on the play, opponent, report)`."""
+    out = {deck_id: dict(deck) for deck_id, deck in decks.items()}
+    for deck_id, deck in out.items():
+        views: list[list[tuple[Mapping[str, Any], float, str]]] = []
+        plan_rows: Sequence[Mapping[str, Any]] | None = None
+        found: list[Mapping[str, Any]] = []
+        for a, b, report in reports:
+            if deck_id not in (a, b):
+                continue
+            side, opponent = ("me", b) if deck_id == a else ("opponent", a)
+            views.append(_side_view(report, side, decks[opponent]["deckName"]))
+            if plan_rows is None:
+                plan_rows = (report.get("plans") or {}).get(side) or []
+            found.extend(answers(report.get("cuts") or [], side))
+        if not views:
+            continue
+        # The average score over the opponents analysed; the reason from the pairing where it matters most.
+        total: dict[str, list[float]] = {}
+        best: dict[str, tuple[Mapping[str, Any], float, str]] = {}
+        for view in views:
+            for row, value, reason in view:
+                card = str(row["card"])
+                total.setdefault(card, []).append(value)
+                if card not in best or value > best[card][1]:
+                    best[card] = (row, value, reason)
+        mean = {card: sum(values) / len(views) for card, values in total.items()}
+        scored = sorted(((best[card][0], mean[card], best[card][2]) for card in total),
+                        key=lambda entry: (-entry[1], str(entry[0]["card"])))
+        _fill(deck, scored, plan_rows or [], (plain or {}).get(deck_id, set()))
+        deck["answers"] = _merge_answers(found)
+    return out
+
+
+def _merge_answers(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One answer per card across the table's opponents."""
+    merged: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        card = str(entry["card"])
+        if card not in merged:
+            merged[card] = {"card": card, "cuts": list(entry["cuts"]), "text": entry["text"]}
+            continue
+        target = merged[card]
+        target["cuts"] += [line for line in entry["cuts"] if line not in target["cuts"]]
+        if entry["text"] and entry["text"] not in target["text"]:
+            target["text"] = "; ".join(part for part in (target["text"], entry["text"]) if part)
+    return list(merged.values())
 
 
 def _pts(p: float) -> int:
@@ -352,7 +483,7 @@ def top_reason(row: Mapping[str, Any], deploy: Sequence[float], their_plans: Map
     if cut > carried and row.get("cuts"):
         plan = min((their_plans[c] for c in row["cuts"] if c in their_plans),
                    key=lambda p: p.get("rank", 99), default=None)
-        target = f"{their_name}'s {_plan_name(plan)}" if plan else f"{their_name}'s plan"
+        target = f"{possessive(their_name)} {_plan_name(plan)}" if plan else f"{possessive(their_name)} plan"
         return f"Cuts {target} ({_pts(cut)} pts of their wins)"
     if carried > 0 and drops:
         turn = EARLY_TURNS[drops.index(carried)]
@@ -361,12 +492,17 @@ def top_reason(row: Mapping[str, Any], deploy: Sequence[float], their_plans: Map
             return f"Carries {min(1.0, carried / base):.0%} of the plan online by turn {turn}"
         return f"Without it, the plan is online by turn {turn} {_pts(carried)} pts less often"
     if cut > 0:
-        return f"Takes {_pts(cut)} pts off {their_name}'s wins"
+        return f"Takes {_pts(cut)} pts off {possessive(their_name)} wins"
     shift = float(row.get("turnShift") or 0.0)
     if shift > 0:
         return f"Brings the kill {shift:g} turn{'s' if shift != 1 else ''} earlier"
     first = str(row.get("reason") or "").split(";")[0].strip()
     return first[:1].upper() + first[1:] if first else "Key card in this matchup"
+
+
+def possessive(name: str) -> str:
+    """English possessive of a deck name: "Reanimator's", but "Boros Humains'"."""
+    return f"{name}'" if name.endswith(("s", "S")) else f"{name}'s"
 
 
 def _plan_name(plan: Mapping[str, Any]) -> str:

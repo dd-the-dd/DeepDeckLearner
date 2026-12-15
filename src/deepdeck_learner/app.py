@@ -18,7 +18,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import chatgpt_auth
+from . import card_images, chatgpt_auth
 from .agent_studio import (
     AgentRevisionConflict,
     agent_revisions,
@@ -1564,6 +1564,26 @@ def create_app(root: Path | None = None) -> FastAPI:
         except CatalogError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
         headers = {"Cache-Control": "public, max-age=604800, immutable", "ETag": etag(content)}
+        if request.headers.get("if-none-match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+        return Response(content=content, media_type=content_type, headers=headers)
+
+    @app.get("/api/scryfall-symbols/{symbol_path:path}", include_in_schema=False)
+    def mana_symbol(symbol_path: str, request: Request) -> Response:
+        """Mana symbol SVGs for the table, so the browser never calls svgs.scryfall.io itself."""
+        if not symbol_path.startswith("card-symbols/") or not symbol_path.endswith(".svg"):
+            raise HTTPException(status_code=404, detail="Unknown mana symbol.")
+        try:
+            content, content_type = card_images.symbol_cache(resolved_root).get(symbol_path)
+        except card_images.CardImageError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        headers = {
+            "Cache-Control": "public, max-age=604800, immutable",
+            "ETag": etag(content),
+            # An SVG is a document: never let one run script or load anything if opened directly.
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            "X-Content-Type-Options": "nosniff",
+        }
         if request.headers.get("if-none-match") == headers["ETag"]:
             return Response(status_code=304, headers=headers)
         return Response(content=content, media_type=content_type, headers=headers)

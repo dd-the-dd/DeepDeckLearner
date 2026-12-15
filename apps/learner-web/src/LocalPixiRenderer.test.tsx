@@ -54,6 +54,16 @@ describe("Pixi local-seat projection", () => {
       expect(global.players[1].hand[1].imageUrl).toBe('');
     }
   });
+  test("a finished game's scene names its winner for the outcome banner and the to-play tag", () => {
+    const players = [
+      { key: "a", name: "Ada", role: "ai", zones: {} },
+      { key: "b", name: "Bea", role: "ai", zones: {} },
+    ];
+    const over = pixiScene({ players, state: { outcome: { winner: "b" } } } as never, {}, "global", "spectator");
+    expect(over.outcome).toMatchObject({ draw: false, winnerId: "b", winnerName: "Bea" });
+    const draw = pixiScene({ players, state: { outcome: { winner: null } } } as never, {}, "global", "spectator");
+    expect(draw.outcome).toMatchObject({ draw: true, winnerName: null });
+  });
   test("watching or replaying uses the spectator view mode, with the host evaluation only there", () => {
     const players = [
       { key: "a", name: "Ada", role: "ai", zones: {} },

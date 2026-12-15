@@ -34,6 +34,8 @@ from . import scryfall
 LOGGER = logging.getLogger(__name__)
 
 SCRYFALL_IMAGE_ORIGIN = "https://cards.scryfall.io/"
+SCRYFALL_SYMBOL_ORIGIN = "https://svgs.scryfall.io/"
+"""Mana symbols (`card-symbols/R.svg`), cached like card images in their own folder."""
 IMAGE_HEADERS = {"Accept": "image/*", "User-Agent": "DeepDeckLearner/0.2"}
 DEFAULT_DISK_BUDGET = 2 * 1024 * 1024 * 1024
 DEFAULT_MEMORY_BUDGET = 32 * 1024 * 1024
@@ -66,6 +68,7 @@ _MEDIA_TYPES = {
     "png": "image/png",
     "webp": "image/webp",
     "gif": "image/gif",
+    "svg": "image/svg+xml",
 }
 
 
@@ -81,8 +84,10 @@ class CardImageCache:
         *,
         disk_budget: int = DEFAULT_DISK_BUDGET,
         memory_budget: int = DEFAULT_MEMORY_BUDGET,
+        origin: str = SCRYFALL_IMAGE_ORIGIN,
     ) -> None:
         self.directory = directory
+        self.origin = origin
         self.disk_budget = disk_budget
         self.memory_budget = memory_budget
         self._memory: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
@@ -249,7 +254,7 @@ class CardImageCache:
         with self._upstream:
             try:
                 response = scryfall.get_paced(
-                    SCRYFALL_IMAGE_ORIGIN + image_path, headers=IMAGE_HEADERS, timeout=20.0
+                    self.origin + image_path, headers=IMAGE_HEADERS, timeout=20.0
                 )
             except httpx.HTTPError as error:
                 raise CardImageError(f"The Scryfall image request failed: {error}") from error
@@ -277,6 +282,21 @@ def image_cache(root: Path | None) -> CardImageCache:
             directory = root / ".deepdeck" / "cache" / "images" if root is not None else None
             cache = CardImageCache(directory)
             _caches[key] = cache
+        return cache
+
+
+_symbol_caches: dict[str, CardImageCache] = {}
+
+
+def symbol_cache(root: Path | None) -> CardImageCache:
+    """Mana symbol SVGs from `svgs.scryfall.io`: memory, then `.deepdeck/cache/mana-symbols`, then Scryfall."""
+    key = str(root.resolve()) if root is not None else ""
+    with _caches_lock:
+        cache = _symbol_caches.get(key)
+        if cache is None:
+            directory = root / ".deepdeck" / "cache" / "mana-symbols" if root is not None else None
+            cache = CardImageCache(directory, origin=SCRYFALL_SYMBOL_ORIGIN)
+            _symbol_caches[key] = cache
         return cache
 
 

@@ -1062,7 +1062,22 @@ button { color: inherit; }
    (see idleControls.ts) so it does not cover the bottom player; any mouse or
    keyboard input brings it back. A focused control keeps it in place. */
 .local-pixi-layer .pixi-spectator-controls { transition:opacity .25s ease,translate .25s ease; }
-.local-pixi-layer.controls-idle .pixi-spectator-controls:not(.pixi-dock-collapsed):not(:focus-within) { opacity:0;translate:0 calc(100% + 12px);pointer-events:none; }
+.local-pixi-layer.controls-idle:not(.watch-dock-below) .pixi-spectator-controls:not(.pixi-dock-collapsed):not(:focus-within) { opacity:0;translate:0 calc(100% + 12px);pointer-events:none; }
+
+/* Spectator tables (replays, live viewer): the open watch bar sits in a strip below the table instead of
+   over it. The table area shrinks by the bar's measured height (--pixi-toolbar-height) while the bar is
+   open, so no hand, plate or caption is ever under it; folded into its pill, the table takes the full
+   height again. The table's clipping is extended over that strip only (clip-path), so a camera zoom still
+   stays inside the table. The bar is also kept on one compact row where it fits. */
+/* Short (9:16, .pixi-portrait) keeps the table's own dock, shown on hover only: it is a recording frame. */
+.local-pixi-layer.watch-dock-below:not(:has(.pixi-portrait)):has(.pixi-spectator-controls:not(.pixi-dock-collapsed)) { --watch-dock-reserve:calc(var(--pixi-toolbar-height, 44px) + 10px); }
+.local-pixi-layer.watch-dock-below .replay-pixi-vue-host { height:calc(100% - var(--watch-dock-reserve, 0px));overflow:visible; }
+.local-pixi-layer.watch-dock-below .pixi-broadcast-stage,
+.local-pixi-layer.watch-dock-below .pixi-broadcast-stage__frame,
+.local-pixi-layer.watch-dock-below .pixi-game-prototype { overflow:visible !important;clip-path:inset(0 0 calc(-1 * var(--watch-dock-reserve, 0px)) 0); }
+.local-pixi-layer.watch-dock-below .pixi-game-prototype:not(.pixi-portrait) > .pixi-actions.pixi-spectator-controls:not(.pixi-dock-collapsed) { top:auto !important;bottom:calc(5px - var(--watch-dock-reserve, 0px)) !important;max-width:98cqw;gap:.4cqh .6cqh;padding:.4cqh .8cqh; }
+.local-pixi-layer.watch-dock-below .pixi-spectator-controls .spectator-perspective small,
+.local-pixi-layer.watch-dock-below .pixi-spectator-controls .match-sound-controls small { display:none; }
 @media (prefers-reduced-motion: reduce) { .local-pixi-layer .pixi-spectator-controls { transition:none; } }
 
 /* Spectator "View" (broadcast presets) and its settings popover. */
@@ -1070,3 +1085,7 @@ button { color: inherit; }
 .broadcast-view-controls label { display:flex;align-items:center;gap:4px; }
 .broadcast-view-settings { position:absolute;bottom:calc(100% + 6px);right:0;z-index:20;display:grid;gap:4px;min-width:210px;margin:0;padding:10px 12px;border:1px solid rgba(255,255,255,.14);border-radius:10px;background:rgba(12,14,18,.96);color:#ebe7dd;box-shadow:0 10px 30px rgba(0,0,0,.45); }
 .broadcast-view-settings label { gap:8px;font-size:.85rem; }
+.local-pixi-layer.watch-dock-below .pixi-spectator-controls .pixi-playback-controls > input[type=range] { flex:0 1 auto;width:clamp(70px,7vw,140px); }
+.local-pixi-layer.watch-dock-below .pixi-spectator-controls .pixi-extension-controls select { max-width:170px; }
+.local-pixi-layer.watch-dock-below .pixi-spectator-controls .pixi-extension-controls input[type=range] { width:72px; }
+.local-pixi-layer.watch-dock-below .pixi-spectator-controls .pixi-extension-controls .match-music input[type=range] { width:52px; }

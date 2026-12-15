@@ -182,6 +182,36 @@ def test_scryfall_image_proxy_returns_cacheable_image(
     assert revalidated.status_code == 304
 
 
+def test_mana_symbol_proxy_serves_cached_svgs_from_svgs_scryfall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deepdeck_learner import card_images, scryfall
+
+    calls: list[str] = []
+
+    class Upstream:
+        headers = {"content-type": "image/svg+xml"}
+        content = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+
+    def fetch(url: str, **_: object) -> Upstream:
+        calls.append(url)
+        return Upstream()
+
+    monkeypatch.setattr(scryfall, "get_paced", fetch)
+    monkeypatch.setattr(card_images, "_symbol_caches", {})
+    client = TestClient(create_app(tmp_path))
+
+    response = client.get("/api/scryfall-symbols/card-symbols/R.svg")
+    assert response.status_code == 200 and response.headers["content-type"].startswith("image/svg+xml")
+    assert "sandbox" in response.headers["content-security-policy"]
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert client.get("/api/scryfall-symbols/card-symbols/R.svg").content == Upstream.content
+    assert calls == ["https://svgs.scryfall.io/card-symbols/R.svg"]  # once, then the cache
+    assert (tmp_path / ".deepdeck" / "cache" / "mana-symbols").is_dir()
+    assert client.get("/api/scryfall-symbols/../secrets.svg").status_code == 404
+    assert client.get("/api/scryfall-symbols/card-symbols/R.png").status_code == 404
+
+
 def test_public_deck_catalog_works_without_an_agent_key_but_league_stays_authenticated(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -28,6 +28,23 @@ const matchTitle = (item: ReplayItem) => item.deckNames?.filter(Boolean).join(' 
 const dateLabel = (value: number | null) => value ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(value) : 'Unknown date';
 const bytesLabel = (value: number) => `${(value / 1024 ** 3).toFixed(2)} GB`;
 const complete = (item: ReplayItem) => ['complete', 'completed', 'gameOver'].includes(item.gameStatus ?? '');
+// Recording statuses in words: the raw Engine/batch status never reaches the page.
+const RECORDING_STATUS: Record<string, { label: string; notice: string }> = {
+  interrupted: { label: 'Interrupted recording', notice: 'was interrupted before the end' },
+  timeout: { label: 'Time limit reached', notice: 'stopped at the time limit' },
+  error: { label: 'Stopped by an error', notice: 'stopped because of an error' },
+  inProgress: { label: 'Recording in progress', notice: 'is still in progress' },
+  cancelled: { label: 'Cancelled', notice: 'was cancelled' },
+  stopped: { label: 'Stopped', notice: 'was stopped' },
+};
+// eslint-disable-next-line react-refresh/only-export-components -- shared with its unit test.
+export function recordingStatusLabel(status: string | null | undefined): string {
+  return (status && RECORDING_STATUS[status]?.label) || 'Completion not recorded';
+}
+// eslint-disable-next-line react-refresh/only-export-components -- shared with its unit test.
+export function recordingStatusNotice(status: string | null | undefined): string {
+  return `This recording ${(status && RECORDING_STATUS[status]?.notice) || 'is not confirmed complete'}.`;
+}
 
 export default function ReplayHub({ agents, localDecks = [], settings, jobs = [], activeGames = [], onWatch, initialReplayId = '',agentLibraryReady=true,onRefreshAgents,onSettingsSaved,onReplayChange }: { agents: ProgrammaticAgent[]; localDecks?: DeckSummary[]; settings: ExperienceSettings | null; jobs?: Job[]; activeGames?: ActiveGame[]; onWatch?: (job: Job) => void; initialReplayId?: string;openSettings?:()=>void;agentLibraryReady?:boolean;onRefreshAgents?:()=>Promise<void>;onSettingsSaved?:(value:ExperienceSettings)=>void;onReplayChange?:(id:string)=>void }) {
   const [items, setItems] = useState<ReplayItem[]>([]);
@@ -193,14 +210,14 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
         return <div className="replay-competitor" key={`${id}:${index}`}><DeckArtwork deck={deck} /><div><small>Seat {index + 1} · {item.participants?.[index]?.kind === 'human' ? 'Player' : 'Pilot'}</small><strong>{item.deckNames?.[index] || deck.name}</strong><span>{item.participants?.[index]?.name || item.modelName}</span>{decks.has(id) && <ManaColors colors={deck.colors} />}</div></div>;
       })}</div>
       <ReplayMatchFacts summary={item.matchSummary} names={item.participants?.map((participant) => participant.name)} />
-      <footer><div><strong className={complete(item) ? 'recording-complete' : 'recording-partial'}>{complete(item) ? 'Completed match' : item.gameStatus === 'interrupted' ? 'Interrupted recording' : item.gameStatus === 'timeout' ? 'Time limit reached' : item.gameStatus || 'Completion not recorded'}</strong><small>{dateLabel(item.createdAtUnixMs)}{item.durationSeconds != null ? ` · ${Math.round(item.durationSeconds)}s recorded` : ''} · {item.frameCount} steps</small></div><button type="button" className="primary-action replay-watch" onClick={() => { setSelected(item); setOpenError(''); }}>Watch match <span aria-hidden="true">↗</span></button></footer>
+      <footer><div><strong className={complete(item) ? 'recording-complete' : 'recording-partial'}>{complete(item) ? 'Completed match' : recordingStatusLabel(item.gameStatus)}</strong><small>{dateLabel(item.createdAtUnixMs)}{item.durationSeconds != null ? ` · ${Math.round(item.durationSeconds)}s recorded` : ''} · {item.frameCount} steps</small></div><button type="button" className="primary-action replay-watch" onClick={() => { setSelected(item); setOpenError(''); }}>Watch match <span aria-hidden="true">↗</span></button></footer>
     </article>)}</section>}
     {!loading && !visible.length && libraryError && <div className="dd-empty"><h3>Recordings could not be confirmed in this view</h3><p>Retry the unavailable libraries. A read failure does not mean your recordings were removed.</p></div>}
     {!loading && hasSnapshot && !libraryError && !visible.length && <div className="dd-empty"><h3>{favoritesOnly ? 'No favorite in this view' : 'No recording in this view'}</h3><p>{favoritesOnly ? 'Star a match to find it here and keep it safe.' : 'Choose All games or Local to see playtests. League recordings arrive after your agent plays online.'}</p></div>}
     {selected && <dialog className="replay-theater" ref={dialog} aria-labelledby="replay-theater-title" onCancel={(event) => { event.preventDefault(); setSelected(null); }}>
       <header className="replay-theater-header"><button type="button" className="secondary-action" onClick={() => setSelected(null)}>← Back to replays</button><div><small>{selected.source === 'league' ? 'League server' : 'Local Engine'} · {selected.gameMode || 'Magic'}</small><h2 id="replay-theater-title">{matchTitle(selected)}</h2></div>{star(selected)}<details><summary>Match details</summary><div><p>{selected.participants?.map((participant) => participant.name).join(' vs ') || selected.modelName}</p>{replay && <ReplayPlaySettings metadata={replay.metadata} />}<small>{dateLabel(selected.createdAtUnixMs)}</small></div></details></header>
       <ReplayMatchFacts summary={selected.matchSummary} names={selected.participants?.map((participant) => participant.name)} />
-      {!complete(selected) && <p className="replay-partial-notice" role="status">This recording is {selected.gameStatus || 'not confirmed complete'}. You can watch every saved step, but the rest of the match was not recorded.</p>}
+      {!complete(selected) && <p className="replay-partial-notice" role="status">{recordingStatusNotice(selected.gameStatus)} You can watch every saved step, but the rest of the match was not recorded.</p>}
       {openError && <p className="inline-error" role="alert">{openError}</p>}
       <div className="replay-stage">{replay ? <Suspense fallback={<p className="stage-loading">Opening table…</p>}><LocalPixiReplay key={replay.id} replay={replay} deckVersionIds={selected.decks} frameIndex={frame} onFrameIndexChange={setFrame} onExit={() => setSelected(null)} /></Suspense> : <p className="stage-loading" role="status">{openError ? 'The recording could not be loaded.' : 'Opening recording…'}</p>}</div>
     </dialog>}
