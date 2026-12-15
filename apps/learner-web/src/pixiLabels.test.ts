@@ -6,6 +6,20 @@ import { PIXI_HOST_PROPS } from "./LocalPixiRenderer";
 import { PIXI_LABELS } from "./pixiLabels";
 // The renderer's French defaults, read from source: the package itself is mocked above.
 import { defaultPixiLabels } from "../../../external/deepdeck-pixi/src/helpers/PixiLabels.mjs";
+import { defaultBroadcastLabels } from "../../../external/deepdeck-pixi/src/helpers/PixiBroadcastLabels.mjs";
+
+/** `{name}`, `{de:name}` and `{count|one|other}` placeholders of a template. */
+const placeholders = (text: string) => [...new Set([...text.matchAll(/\{(?:[a-z]+:)?([A-Za-z]+)(?:\|[^}]*)?\}/g)].map((m) => m[1]))].sort();
+
+/** Templates whose English text asks for a value the renderer does not give, or drops one it gives. */
+function mismatched(defaults: unknown, ours: unknown, path = ""): string[] {
+  if (typeof defaults === "string") {
+    return typeof ours === "string" && placeholders(defaults).join() !== placeholders(ours).join() ? [path] : [];
+  }
+  if (typeof defaults !== "object" || defaults === null) return [];
+  return Object.entries(defaults).flatMap(([key, value]) =>
+    mismatched(value, (ours as Record<string, unknown> | undefined)?.[key], path ? `${path}.${key}` : key));
+}
 
 function missingKeys(defaults: unknown, ours: unknown, path = ""): string[] {
   if (typeof defaults !== "object" || defaults === null) return [];
@@ -31,6 +45,12 @@ describe("Pixi table text", () => {
 
   test("has an English value for every label key of the pinned renderer", () => {
     expect(missingKeys(defaultPixiLabels, PIXI_LABELS)).toEqual([]);
+    expect(missingKeys(defaultBroadcastLabels, PIXI_LABELS.broadcast)).toEqual([]);
+  });
+
+  test("fills the same values as the renderer's templates, so no reason comes out half empty", () => {
+    expect(mismatched(defaultPixiLabels, PIXI_LABELS)).toEqual([]);
+    expect(mismatched(defaultBroadcastLabels, PIXI_LABELS.broadcast, "broadcast")).toEqual([]);
   });
 
   test("hides developer text from players", () => {
@@ -38,5 +58,8 @@ describe("Pixi table text", () => {
     expect(PIXI_LABELS.replayHint).toBe("");
     expect(PIXI_HOST_PROPS.showDiagnostics).toBe(false);
     expect(PIXI_HOST_PROPS.labels).toBe(PIXI_LABELS);
+    // F-08: images and mana symbols only through the Learner's proxies.
+    expect(PIXI_HOST_PROPS.cardBackUrl).toBe("/api/scryfall-images/back.png");
+    expect(PIXI_HOST_PROPS.manaSymbolBaseUrl).toBe("/api/scryfall-symbols/card-symbols/");
   });
 });

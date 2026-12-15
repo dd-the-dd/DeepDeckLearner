@@ -353,6 +353,8 @@ const SPECTATOR_STAGE: BroadcastStageProps = { scenes: null, frameIndex: 0, play
 export const PIXI_HOST_PROPS = {
   brandName: "Deep Deck Learner",
   cardBackUrl: "/api/scryfall-images/back.png",
+  // Mana symbols through the Learner's own cache: the browser never calls svgs.scryfall.io.
+  manaSymbolBaseUrl: "/api/scryfall-symbols/card-symbols/",
   labels: PIXI_LABELS,
   showDiagnostics: false,
 } as const;

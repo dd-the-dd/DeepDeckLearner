@@ -1069,11 +1069,13 @@ button { color: inherit; }
    open, so no hand, plate or caption is ever under it; folded into its pill, the table takes the full
    height again. The table's clipping is extended over that strip only (clip-path), so a camera zoom still
    stays inside the table. The bar is also kept on one compact row where it fits. */
-.local-pixi-layer.watch-dock-below:has(.pixi-spectator-controls:not(.pixi-dock-collapsed)) { --watch-dock-reserve:calc(var(--pixi-toolbar-height, 44px) + 10px); }
+/* Short (9:16, .pixi-portrait) keeps the table's own dock, shown on hover only: it is a recording frame. */
+.local-pixi-layer.watch-dock-below:not(:has(.pixi-portrait)):has(.pixi-spectator-controls:not(.pixi-dock-collapsed)) { --watch-dock-reserve:calc(var(--pixi-toolbar-height, 44px) + 10px); }
 .local-pixi-layer.watch-dock-below .replay-pixi-vue-host { height:calc(100% - var(--watch-dock-reserve, 0px));overflow:visible; }
 .local-pixi-layer.watch-dock-below .pixi-broadcast-stage,
+.local-pixi-layer.watch-dock-below .pixi-broadcast-stage__frame,
 .local-pixi-layer.watch-dock-below .pixi-game-prototype { overflow:visible !important;clip-path:inset(0 0 calc(-1 * var(--watch-dock-reserve, 0px)) 0); }
-.local-pixi-layer.watch-dock-below .pixi-actions.pixi-spectator-controls:not(.pixi-dock-collapsed) { top:auto !important;bottom:calc(5px - var(--watch-dock-reserve, 0px)) !important;max-width:98cqw;gap:.4cqh .6cqh;padding:.4cqh .8cqh; }
+.local-pixi-layer.watch-dock-below .pixi-game-prototype:not(.pixi-portrait) > .pixi-actions.pixi-spectator-controls:not(.pixi-dock-collapsed) { top:auto !important;bottom:calc(5px - var(--watch-dock-reserve, 0px)) !important;max-width:98cqw;gap:.4cqh .6cqh;padding:.4cqh .8cqh; }
 .local-pixi-layer.watch-dock-below .pixi-spectator-controls .spectator-perspective small,
 .local-pixi-layer.watch-dock-below .pixi-spectator-controls .match-sound-controls small { display:none; }
 @media (prefers-reduced-motion: reduce) { .local-pixi-layer .pixi-spectator-controls { transition:none; } }
