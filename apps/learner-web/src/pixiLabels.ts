@@ -124,6 +124,8 @@ export const PIXI_LABELS = {
   passPriority: "Pass priority",
   passStack: "Pass the whole stack",
   passTurn: "Pass the turn",
+  // Every percentage on the table, e.g. the win bar: "65%".
+  percent: "{value}%",
   phaseNames: {
     combat: "Combat",
     end: "End of turn",
