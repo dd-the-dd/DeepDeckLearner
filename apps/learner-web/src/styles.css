@@ -2978,3 +2978,23 @@ button[aria-busy="true"] {
   background: rgba(14, 17, 22, .88);
   color: #a99f8c;
 }
+
+/* Replay video recorder: its toolbar sits under the table, outside the recorded crop. */
+.replay-recorder { position: relative; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.replay-recorder button { min-height: 30px; }
+.replay-recorder-message { color: var(--muted); }
+.replay-recorder-setup {
+  position: absolute; z-index: 90; bottom: 100%; left: 0; display: grid; gap: 8px; width: min(420px, 92vw);
+  border: 1px solid #b68b5c; background: rgba(24, 21, 18, .97); padding: 12px; color: #f2e8d7;
+}
+.replay-recorder-setup label { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.replay-recorder-setup p { margin: 0; color: #cfc4b4; font-size: 12px; line-height: 1.4; }
+.replay-recorder-actions { display: flex; gap: 8px; }
+.replay-recorder-live { display: inline-flex; align-items: center; gap: 6px; font-weight: 800; }
+.replay-recorder-live i { width: 9px; height: 9px; border-radius: 50%; background: #d23b3b; }
+.replay-recorder-countdown {
+  position: absolute; z-index: 95; inset: 0; display: grid; place-items: center; pointer-events: none;
+  background: rgba(8, 10, 12, .45); color: #fff; font-size: clamp(5rem, 14vw, 11rem); font-weight: 900;
+}
+/* While recording, the playback buttons are kept out of the video. */
+.pixi-replay-stage[data-recording] .pixi-playback-controls { visibility: hidden; }

@@ -62,3 +62,11 @@ test('the final frame can be reached directly and playback can restart', async (
   expect(screen.getByRole('slider', { name: 'Replay frame' })).toHaveValue('0');
   expect(screen.getByRole('button', { name: 'Pause' })).toBeVisible();
 });
+
+test('the Record video control sits under the table, outside the recorded area', async () => {
+  render(<Player />);
+  await act(async () => {});
+  const button = screen.getByRole('button', { name: 'Record video' });
+  expect(button.closest('.pixi-replay')).not.toBeNull();
+  expect(button.closest('.pixi-replay-stage')).toBeNull();
+});

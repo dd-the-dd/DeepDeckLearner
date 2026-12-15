@@ -43,7 +43,15 @@ export function createSoundGraph(context: AudioContext): SoundGraph {
   effects.connect(master);
   master.connect(limiter);
   limiter.connect(context.destination);
-  return { context, master, music, effects, duck, limiter };
+  const graph = { context, master, music, effects, duck, limiter };
+  liveGraphs.push(graph);
+  return graph;
+}
+
+const liveGraphs: SoundGraph[] = [];
+/** The newest graph still playing, so the video recorder can tap the mix. */
+export function currentSoundGraph(): SoundGraph | null {
+  return liveGraphs.at(-1) ?? null;
 }
 
 /** Sets the three bus levels from the 0–100 preferences; sound off silences the master. */
@@ -65,6 +73,8 @@ export function duckMusic(graph: SoundGraph, seconds = DUCK_SECONDS): void {
 }
 
 export function disposeSoundGraph(graph: SoundGraph): void {
+  const index = liveGraphs.indexOf(graph);
+  if (index >= 0) liveGraphs.splice(index, 1);
   for (const node of [graph.duck, graph.music, graph.effects, graph.master, graph.limiter]) {
     try { node.disconnect(); } catch { /* Already disconnected. */ }
   }

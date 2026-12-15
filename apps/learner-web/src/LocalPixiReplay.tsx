@@ -12,6 +12,7 @@ import {
 import { decisionKindLabel, stepLabel } from "./engineLabels";
 import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation, SavedReplay } from "./api";
+import ReplayRecorder from "./ReplayRecorder";
 
 const LocalPixiRenderer = lazyWithReload(() => import("./LocalPixiRenderer"));
 
@@ -252,6 +253,7 @@ export default function LocalPixiReplay({
         decision={view.decision?.kind}
         action={selectedAction?.label ?? selectedAction?.id}
       />
+      <ReplayRecorder replay={replay} frameIndex={frameIndex} lastFrame={lastFrame} playback={{ seek, play: rate => { setSpeed(rate); setPlaying(true); } }} />
     </section>
   );
 }
