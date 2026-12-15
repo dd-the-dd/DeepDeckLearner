@@ -65,3 +65,10 @@ test("spectator tables render the broadcast stage with the director's scenes, fr
   expect(rate).toHaveBeenCalledWith(3);
   expect(hold).toHaveBeenCalledWith(7000);
 });
+
+test("a replay table mounts with the director's frames already there, so frame 0's intro plays", () => {
+  const scenes = [{ id: "f0" }];
+  const replay = mountPixi(document.createElement("div"), {}, events as never, "replay", { scenes, frameIndex: 0, playing: true, settings: "broadcast" });
+  mounted.push(replay.vue);
+  expect(seen.props[0]).toMatchObject({ component: "PixiBroadcastStage", scenes, settings: "broadcast" });
+});

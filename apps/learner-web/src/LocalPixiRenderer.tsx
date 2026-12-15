@@ -363,12 +363,14 @@ export function mountPixi(
   initialScene: Record<string, unknown>,
   events: PixiEventRefs,
   mode: "play" | "replay",
+  initialStage: BroadcastStageProps = SPECTATOR_STAGE,
 ) {
   const currentScene = shallowRef(initialScene);
   // Contract 2, set by the host after mounting: spectators only, a player's table never passes it on.
   const currentMatchContext = shallowRef<MatchContext | null>(null);
   // Spectator modes render the broadcast stage (the table plus the director); a player's table stays PixiGame.
-  const currentStage = shallowRef<BroadcastStageProps>(SPECTATOR_STAGE);
+  // Mounted with the director's frames already there, so the first frame's intro and cold open play.
+  const currentStage = shallowRef<BroadcastStageProps>(initialStage);
   const spectator = mode === "replay";
   const vue = createApp({
     render: () => h(spectator ? pixi.PixiBroadcastStage : pixi.PixiGame, {
@@ -1082,6 +1084,19 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     }, activeStackPlayback.durationMs);
     return () => window.clearTimeout(timer);
   }, [activeStackPlayback, settledStackId, view.sessionId]);
+  // The director's frames: light scenes (no stack playback), built once per replay and catalog.
+  const directorScenes = useMemo(() => isReplay && directorViews
+    ? directorViews.map(frame => pixiScene(
+      pixi.projectGameSessionView(frame, { cardCatalog, playerRoleById: { "local-human": "human", "local-agent": "ai" } }),
+      { targeting: true }, "global", "spectator"))
+    : null, [cardCatalog, directorViews, isReplay]);
+  const stageProps = useMemo<BroadcastStageProps>(
+    () => ({ scenes: directorScenes, frameIndex, playing, settings: broadcastSettings }),
+    [broadcastSettings, directorScenes, frameIndex, playing],
+  );
+  // Declared before the mount effect, so a table mounts with the current stage.
+  const mountStage = useRef(stageProps);
+  useEffect(() => { mountStage.current = stageProps; }, [stageProps]);
   useEffect(() => {
     if (!host.current) return;
     try {
@@ -1101,7 +1116,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         broadcast: broadcastRef,
         playbackRate: playbackRateRef,
         hold: holdRef,
-      }, mode);
+      }, mode, mountStage.current);
       vue.current = mounted.vue;
       sceneRef.current = mounted.currentScene;
       matchContextRef.current = mounted.currentMatchContext;
@@ -1124,15 +1139,9 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   useEffect(() => {
     if (sceneRef.current) sceneRef.current.value = scene;
   }, [scene]);
-  // The director's frames: light scenes (no stack playback), built once per replay and catalog.
-  const directorScenes = useMemo(() => isReplay && directorViews
-    ? directorViews.map(frame => pixiScene(
-      pixi.projectGameSessionView(frame, { cardCatalog, playerRoleById: { "local-human": "human", "local-agent": "ai" } }),
-      { targeting: true }, "global", "spectator"))
-    : null, [cardCatalog, directorViews, isReplay]);
   useEffect(() => {
-    if (stageRef.current) stageRef.current.value = { scenes: directorScenes, frameIndex, playing, settings: broadcastSettings };
-  }, [broadcastSettings, directorScenes, frameIndex, playing, mode]);
+    if (stageRef.current) stageRef.current.value = stageProps;
+  }, [stageProps, mode]);
 
   const visualDirectChoices = decisionPanels.visual;
   // The breakpoint choice shows four checkboxes instead of its 16 subset options.
