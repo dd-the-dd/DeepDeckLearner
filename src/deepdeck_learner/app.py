@@ -115,6 +115,7 @@ from .llm_gateway import chat as agent_chat
 from .llm_gateway import llm_settings, provider_models, save_llm_settings
 from .local_diagnostics import DiagnosticStore, LocalDiagnosticsMiddleware
 from .local_statistics import local_statistics
+from .match_context import MatchContexts, competition_event
 from .matchup_analysis import deck_lines, hand_analysis, matchup_effect_graph, matchup_lines_report
 from .models import deck_statistics, local_models, training_statistics
 from .playbooks import (
@@ -160,6 +161,9 @@ def create_app(root: Path | None = None) -> FastAPI:
     from .competitions import CompetitionService
 
     local_competitions = CompetitionService(resolved_root, manager)
+    match_contexts = MatchContexts(
+        resolved_root, lambda payload: matchup_lines_report(manager, payload, local_engine_url())
+    )
     from .benchmarks import BenchmarkService
 
     local_benchmarks = BenchmarkService(resolved_root, manager)
@@ -1644,6 +1648,27 @@ def create_app(root: Path | None = None) -> FastAPI:
         authorize(x_deepdeck_token)
         try:
             return matchup_lines_report(manager, payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.get("/api/v1/match-context")
+    def match_context(
+        decks: str,
+        format: str | None = None,
+        competition: str | None = None,
+        match: str | None = None,
+        x_deepdeck_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        """Spectator context of a table's decks (seat order); never waits for the analysis."""
+        authorize(x_deepdeck_token)
+        event = None
+        if competition and match:
+            try:
+                event = competition_event(local_competitions.get(competition), match)
+            except KeyError:
+                event = None
+        try:
+            return match_contexts.get(decks.split(","), format, event)
         except JobValidationError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
