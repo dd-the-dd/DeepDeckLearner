@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { cachedScryfallImage } from './scryfall-image';
 import type { DeckCover, DeckSummary } from './api';
 
 const labels: Record<string, string> = { W: 'White', U: 'Blue', B: 'Black', R: 'Red', G: 'Green', C: 'Colorless' };
@@ -54,9 +55,9 @@ export function DeckArtwork({ deck, className = '' }: { deck: DeckSummary; class
     if (container.current) observer?.observe(container.current);
     return () => { active = false; observer?.disconnect(); };
   }, [deck.id, deck.version, deck.coverCard, deck.unavailable, key]); // Versioned snapshots are immutable.
-  const image = cover?.imageUrl;
+  const image = cachedScryfallImage(cover?.imageUrl);
   return <span ref={container} className={`deck-artwork ${className}`} title={cover ? `Representative card: ${cover.name}` : 'No card artwork available'}>
-    {image && image !== failedImage
+    {cover && image && image !== failedImage
       ? <img src={image} alt={cover.name} loading="lazy" decoding="async" onError={() => setFailedImage(image)} />
       : <span className="deck-artwork-empty" role="img" aria-label="No card artwork available"><svg viewBox="0 0 40 56" aria-hidden="true"><rect x="3" y="3" width="34" height="50" rx="4" /><path d="M10 13h20v20H10zM11 40h18M11 45h12M14 28l6-10 6 10z" /></svg></span>}
   </span>;

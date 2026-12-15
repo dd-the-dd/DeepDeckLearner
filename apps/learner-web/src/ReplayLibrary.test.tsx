@@ -255,3 +255,22 @@ test('the first agent-library read can be retried without assuming the replay li
   expect(retry).toHaveBeenCalledOnce();
   expect(screen.queryByText('No recording in this view')).not.toBeInTheDocument();
 });
+
+test('the library opens on the filter that has recordings, until the user picks one', async () => {
+  vi.mocked(api.loadSavedReplays).mockResolvedValue([]);
+  vi.mocked(api.loadLocalTableReplays).mockResolvedValue([row]);
+  render(<ReplayHub agents={[agent]} settings={null} />);
+  await screen.findByRole('button', { name: /Watch match/ });
+  expect(screen.getByRole('button', { name: 'Local' })).toHaveClass('active');
+  fireEvent.click(screen.getByRole('button', { name: 'League' }));
+  expect(screen.getByRole('button', { name: 'League' })).toHaveClass('active');
+  expect(screen.queryByRole('button', { name: /Watch match/ })).toBeNull();
+});
+
+test('with league and local recordings the library opens on every game', async () => {
+  vi.mocked(api.loadSavedReplays).mockResolvedValue([{ ...row, id: 'league-one', source: 'league' }]);
+  vi.mocked(api.loadLocalTableReplays).mockResolvedValue([row]);
+  render(<ReplayHub agents={[agent]} settings={null} />);
+  await waitFor(() => expect(screen.getAllByRole('button', { name: /Watch match/ })).toHaveLength(2));
+  expect(screen.getByRole('button', { name: 'All games' })).toHaveClass('active');
+});

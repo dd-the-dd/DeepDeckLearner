@@ -37,7 +37,7 @@ from .agent_studio import (
 from .agent_studio import (
     update_agent as update_programmatic_agent,
 )
-from .card_images import etag
+from .card_images import etag, prefetch_in_background
 from .catalogs import (
     CatalogAuthenticationError,
     CatalogError,
@@ -1547,11 +1547,15 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.get("/api/v1/catalog/decks/{version_id}/presentation")
     def deck_presentation(version_id: str) -> dict[str, Any]:
         try:
-            return local_deck_presentation(resolved_root, version_id)
+            presentation = local_deck_presentation(resolved_root, version_id)
         except CatalogNotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         except CatalogError as error:
             raise HTTPException(status_code=500, detail=str(error)) from error
+        # Viewers (live and replay) load each deck's presentation when they
+        # open: warm both decklists' images before the table asks for them.
+        prefetch_in_background(resolved_root, presentation)
+        return presentation
 
     @app.get("/api/scryfall-images/{image_path:path}", include_in_schema=False)
     def card_image(image_path: str, request: Request) -> Response:

@@ -21,6 +21,14 @@ class LiveTableBoundary extends Component<{children: ReactNode}, {failed: boolea
   }
 }
 
+/** The last frame of a match: the whole match is over, not only one of its games. */
+function matchFinished(view: EngineView): boolean {
+  const match = (view as EngineView & { matchState?: { phase?: string } | null }).matchState;
+  if (match) return match.phase === 'complete';
+  const state = view.state;
+  return Boolean(state?.outcome?.winner) || ['complete', 'completed', 'gameOver'].includes(String(state?.status ?? ''));
+}
+
 export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: Job; onClose: () => void }) {
   const [job, setJob] = useState(initialJob);
   const [view, setView] = useState<EngineView | null>(null);
@@ -39,6 +47,8 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
   const snapshotCursors = useRef(new Map<string, number>());
   const recoveryAttempts = useRef(new Map<string, number>());
   const recovered = useRef(new Set<string>());
+  // Sessions whose final frame already arrived live: no saved tail to fetch.
+  const streamedToEnd = useRef(new Set<string>());
   const sessions = useRef(new Map<number, string>());
   useEffect(() => {
     if (paused) return;
@@ -77,6 +87,7 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
       if (prior !== undefined && incoming.revision <= prior) return;
       const safe = {...incoming, schemaVersion: 'mtg-game-session/v1', decision: null};
       positions.set(safe.sessionId, safe.revision);
+      if (streamed && matchFinished(safe)) streamedToEnd.current.add(safe.sessionId);
       if (!newest.current) setView(safe);
       else queue.current.push(safe);
       newest.current = safe;
@@ -94,6 +105,7 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
       if (!details?.batchId || !model) return true;
       for (const [index, session] of sessions.current) {
         if (index > completed || recovered.current.has(session)) continue;
+        if (streamedToEnd.current.has(session)) { recovered.current.add(session); continue; }
         try {
           const id = `batch-${details.batchId}-${String(index).padStart(4, '0')}`;
           const replay = await loadSavedReplay(model, id);

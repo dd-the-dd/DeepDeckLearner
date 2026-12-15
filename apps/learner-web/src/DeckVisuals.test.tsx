@@ -44,3 +44,8 @@ test('empty decks and failed images show an honest card placeholder, not a broke
   fireEvent.error(screen.getByRole('img', { name: 'Threat' }));
   expect(screen.getByRole('img', { name: 'No card artwork available' })).toBeInTheDocument();
 });
+
+test('a Scryfall cover goes through the Learner image cache, like the table', () => {
+  render(<DeckArtwork deck={{ ...deck, coverCard: { name: 'Sneak Attack', imageUrl: 'https://cards.scryfall.io/normal/front/a/b/sneak.jpg?1' } }} />);
+  expect(screen.getByRole('img', { name: 'Sneak Attack' })).toHaveAttribute('src', '/api/scryfall-images/normal/front/a/b/sneak.jpg?1');
+});

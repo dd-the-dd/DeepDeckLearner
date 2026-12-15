@@ -878,7 +878,7 @@ button { color: inherit; }
 .chatgpt-connection label { display:grid;gap:6px; }
 .replay-match-facts { display:flex;flex-wrap:wrap;gap:12px 24px;padding:12px 16px;border-top:1px solid var(--dd-line);background:#fffaf3;color:var(--dd-muted); }
 .replay-match-facts > div { display:grid;gap:4px; }.replay-match-facts small { font-size:11px; }.replay-match-facts strong { font-size:19px;color:var(--dd-burgundy);font-variant-numeric:tabular-nums; }.replay-match-facts strong > span { font-size:12px;font-weight:400;color:var(--dd-muted); }.replay-turns-note { flex-basis:100%; }
-.live-now-card > header { display:flex;align-items:center;gap:12px; }.live-now-card h2 { margin:4px 0; }.live-now-card p { margin:0;color:var(--dd-muted);font-size:13px; }
+.live-now-card { padding:16px 18px; }.live-now-card > header { display:flex;align-items:center;justify-content:flex-start;gap:12px;margin-bottom:0; }.live-now-card h2 { margin:4px 0; }.live-now-card p { margin:0;color:var(--dd-muted);font-size:13px; }
 .live-now-row { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-top:14px;margin-top:14px;border-top:1px solid var(--dd-line); }.live-now-row > div { display:grid;gap:5px;min-width:0; }.live-now-row small { color:var(--dd-muted);font-size:12px; }.live-now-row strong { overflow-wrap:anywhere; }
 .live-view-status { display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--dd-line);background:#fffaf3;color:var(--dd-burgundy);font-size:13px; }.live-view-status small { color:var(--dd-muted); }.live-view-progress { font-size:12px;color:var(--dd-muted);white-space:nowrap; }
 .chatgpt-connection .chatgpt-sign-in { background:#111;color:#fff;border:1px solid #111;border-radius:6px;min-height:44px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer; }
@@ -1058,3 +1058,9 @@ button { color: inherit; }
 .competition-match button.match-icon.replay svg { width:9px; height:9px; fill:currentColor; }
 @keyframes match-live-pulse { 50% { opacity:.45; } }
 @media (prefers-reduced-motion: reduce) { .competition-history .competition-match button.match-icon.live { animation:none; } }
+/* Spectator tables: the open watch dock slides away after a few idle seconds
+   (see idleControls.ts) so it does not cover the bottom player; any mouse or
+   keyboard input brings it back. A focused control keeps it in place. */
+.local-pixi-layer .pixi-spectator-controls { transition:opacity .25s ease,translate .25s ease; }
+.local-pixi-layer.controls-idle .pixi-spectator-controls:not(.pixi-dock-collapsed):not(:focus-within) { opacity:0;translate:0 calc(100% + 12px);pointer-events:none; }
+@media (prefers-reduced-motion: reduce) { .local-pixi-layer .pixi-spectator-controls { transition:none; } }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -98,8 +99,12 @@ def test_card_name_autocomplete_uses_scryfall_without_game_state(
 
 
 def test_local_deck_presentation_keeps_normal_token_and_double_faced_art(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    warmed: list[Any] = []
+    monkeypatch.setattr(
+        learner_app, "prefetch_in_background", lambda root, decks: warmed.append(decks)
+    )
     deck_dir = tmp_path / ".deepdeck" / "decks"
     deck_dir.mkdir(parents=True)
     (deck_dir / "deck-version.json").write_text(
@@ -149,6 +154,8 @@ def test_local_deck_presentation_keeps_normal_token_and_double_faced_art(
         "Witch Enchanter",
         "Witch-Blessed Meadow",
     ]
+    # Opening a viewer loads the presentation: its images are warmed at once.
+    assert warmed == [response.json()]
 
 
 def test_scryfall_image_proxy_returns_cacheable_image(

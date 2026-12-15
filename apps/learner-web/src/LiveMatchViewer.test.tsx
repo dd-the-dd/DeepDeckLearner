@@ -132,3 +132,22 @@ test('watch dock controls: summary, speed radios with arrow keys, and jump to li
   expect(screen.getByText('0 actions buffered')).toBeVisible();
   expect(screen.getByRole('button',{name:'Jump to live'})).toBeDisabled();
 });
+
+test('a match streamed to its last frame is not downloaded again from the saved replay', async () => {
+  vi.useFakeTimers({shouldAdvanceTime:true});
+  const calls:string[]=[];
+  const batch = {...job, details: {...job.details, batchId: 'b1', agents: ['programmatic-a']}} as Job;
+  vi.mocked(api.loadJob).mockResolvedValue(batch);
+  vi.stubGlobal('fetch',vi.fn(async (url:string) => {
+    calls.push(url);
+    const sequences = url.endsWith('/spectator') ? [40] : url.endsWith('/40') ? [41] : [];
+    return {ok:true,status:200,json:async()=>({frames:sequences.map(sequence=>({sequence,revision:sequence,state:{turnNumber:sequence,players:[],...(sequence === 41 ? {status:'complete',outcome:{winner:'p1'}} : {})}})),hasMore:false})};
+  }));
+  render(<LiveMatchViewer initialJob={batch} onClose={vi.fn()} />);
+  await screen.findByText('Frame 40');
+  await act(async()=>{await vi.advanceTimersByTimeAsync(800);});
+  vi.mocked(api.loadJob).mockResolvedValue({...batch,status:'completed',details:{...batch.details,completed:1}} as Job);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(1600);});
+  expect(screen.getByText(/Session finished/)).toBeVisible();
+  expect(calls.filter(url => url.includes('/replays/'))).toEqual([]);
+});

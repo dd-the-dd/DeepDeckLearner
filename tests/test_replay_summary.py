@@ -127,3 +127,14 @@ def test_cached_summary_reuses_compact_facts_without_loading_frame_objects():
     assert (
         replay_match_summary({"metadata": {"matchSummary": expected}, "frames": None}) == expected
     )
+
+
+def test_interrupted_single_game_ignores_a_stale_turn_one_frame():
+    stale = {"version": "deepdeck-replay-match-summary/v1", "roundTurns": [{}, {}]}
+    value = {
+        "metadata": {"roundNumber": 1, "gameMode": "commander", "matchSummary": stale},
+        "frames": [frame(turn) for turn in range(1, 16)] + [frame(1)],
+    }
+    result = replay_match_summary(value)
+    assert result["roundTurns"] == [{"round": 1, "turns": 15, "complete": False}]
+    assert result["totalTurns"] == 15

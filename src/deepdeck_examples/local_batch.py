@@ -943,6 +943,16 @@ async def _one_game(
                         frame[key] = deepcopy(audit[key])
         # Keep the final match result/sideboard phase even if completion followed
         # the last decision before the observer read the new match state.
+        # An interrupted table may hold a stale player view (older revision
+        # than the spectator feed): appending it would rewind the replay to
+        # an earlier turn and read as a second game.
+        newest_revision = result[-1].get("revision") if result else None
+        if (
+            type(view.get("revision")) is int
+            and type(newest_revision) is int
+            and view["revision"] < newest_revision
+        ):
+            return result
         final = compact_view(view)
         final["state"]["events"] = _spectator_event_summaries(
             view.get("state") or {}, spectator_event_cursor
