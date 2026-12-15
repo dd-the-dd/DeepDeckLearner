@@ -1044,3 +1044,59 @@ def test_ai_only_tables_poll_the_session_view_less_often() -> None:
     # The Engine keeps 512 spectator frames and one pass pages up to 4 x 128,
     # so the slower AI-only cadence cannot skip recorded frames.
     assert local_batch.AI_TABLE_OBSERVATION_SECONDS <= 0.5
+
+
+@pytest.mark.asyncio
+async def test_interrupted_table_does_not_append_a_stale_player_view(tmp_path):
+    import random
+
+    seats = [
+        {
+            "kind": "agent",
+            "agentId": key,
+            "name": key,
+            "decks": [{"id": key, "name": key, "cards": []}],
+        }
+        for key in ("alpha", "beta")
+    ]
+    # The player view is still the opening one (revision 0, turn 1) while the
+    # spectator feed has reached turn 2: a frozen Engine, then a stop request.
+    stale = {
+        "sessionId": "stale-view",
+        "revision": 0,
+        "state": {"status": "inProgress", "turnNumber": 1, "players": [{"id": "batch-seat-1"}]},
+    }
+    stop = tmp_path / ".deepdeck" / "batches" / "stale" / "stop.request"
+    stop.parent.mkdir(parents=True)
+    stop.write_text("stop", encoding="utf-8")
+
+    def respond(request):
+        if "/spectator/" in request.url.path:
+            sequence = int(request.url.path.rsplit("/", 1)[-1]) + 1
+            frame = {
+                "sequence": sequence,
+                "revision": 40 + sequence,
+                "state": {"turnNumber": sequence, "players": [{"id": "batch-seat-1"}]},
+            }
+            return httpx.Response(200, json={"frames": [frame], "hasMore": sequence == 1})
+        return httpx.Response(200, json=stale)
+
+    async with httpx.AsyncClient(
+        base_url="http://127.0.0.1:8787", transport=httpx.MockTransport(respond)
+    ) as client:
+        await _one_game(
+            client,
+            tmp_path,
+            "stale",
+            1,
+            {"format": "commander", "seed": 1, "seats": seats},
+            {key: SimpleNamespace(controller_id=key) for key in ("alpha", "beta")},
+            random.Random(1),
+        )
+    replay = json.loads(
+        next((tmp_path / ".deepdeck" / "agents" / "alpha" / "replays").glob("*.json")).read_text()
+    )
+    assert [f["state"]["turnNumber"] for f in replay["frames"]] == [1, 2]
+    assert replay["metadata"]["matchSummary"]["roundTurns"] == [
+        {"round": 1, "turns": 2, "complete": False}
+    ]

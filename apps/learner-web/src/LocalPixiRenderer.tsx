@@ -24,6 +24,7 @@ import { useBroadcastAudio } from './broadcast-audio';
 import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import { PIXI_LABELS } from './pixiLabels';
+import { useIdleControls } from './idleControls';
 import { gameLogEntries } from './gameLog';
 import SideboardScreen, { matchScoreLabel, sideboardDecision } from './SideboardScreen';
 import {
@@ -549,6 +550,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   onExit: () => void;
 }) {
   const isReplay = mode === "replay";
+  const idleControls = useIdleControls(isReplay);
   const host = useRef<HTMLDivElement>(null);
   const vue = useRef<VueApp<Element> | null>(null);
   const sceneRef = useRef<ShallowRef<Record<string, unknown>> | null>(null);
@@ -1210,7 +1212,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   </>;
   const dock = dockContent && hasDockContent(dockContent) ? dockContent : null;
 
-  return <div className="local-pixi-layer" style={toolbarStyle}>
+  return <div className={`local-pixi-layer${idleControls.idle ? " controls-idle" : ""}`} style={toolbarStyle} {...idleControls.handlers}>
     {controlsHost && createPortal(<>
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}

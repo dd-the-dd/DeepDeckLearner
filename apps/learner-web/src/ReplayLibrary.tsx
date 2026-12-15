@@ -18,6 +18,12 @@ const LocalPixiReplay = lazyWithReload(() => import('./LocalPixiReplay'));
 type ReplayItem = SavedReplaySummary & { modelId: string; modelName: string };
 const keyOf = (item: ReplayItem) => `${item.modelId}:${item.id}`;
 const sharedReplay = (item: ReplayItem) => item.source === 'league' || item.id.startsWith('batch-');
+/** League only or local only when just one kind exists; every game otherwise. */
+const defaultSource = (items: ReplayItem[]): 'all' | 'league' | 'local' => {
+  const league = items.some(item => item.source === 'league');
+  const local = items.some(item => item.source !== 'league');
+  return league && !local ? 'league' : local && !league ? 'local' : 'all';
+};
 const matchTitle = (item: ReplayItem) => item.deckNames?.filter(Boolean).join(' vs ') || 'Magic match';
 const dateLabel = (value: number | null) => value ? new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(value) : 'Unknown date';
 const bytesLabel = (value: number) => `${(value / 1024 ** 3).toFixed(2)} GB`;
@@ -29,7 +35,10 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
   const [selected, setSelected] = useState<ReplayItem | null>(null);
   const [replay, setReplay] = useState<SavedReplay | null>(null);
   const [frame, setFrame] = useState(0);
-  const [source, setSource] = useState<'all' | 'league' | 'local'>('league');
+  const [source, setSource] = useState<'all' | 'league' | 'local'>('all');
+  // Until the user picks a filter, show the one that has recordings.
+  const sourcePicked = useRef(false);
+  const pickSource = (value: 'all' | 'league' | 'local') => { sourcePicked.current = true; setSource(value); };
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [loading, setLoading] = useState(true);
   const [hasSnapshot,setHasSnapshot]=useState(false);
@@ -80,7 +89,9 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
           else { existing.saved ||= item.saved; if (!existing.modelName.split(' · ').includes(item.modelName)) existing.modelName += ` · ${item.modelName}`; }
         }
       }
-      setItems([...unique.values()].sort((a, b) => (b.createdAtUnixMs ?? 0) - (a.createdAtUnixMs ?? 0)));
+      const sorted = [...unique.values()].sort((a, b) => (b.createdAtUnixMs ?? 0) - (a.createdAtUnixMs ?? 0));
+      setItems(sorted);
+      if (!sourcePicked.current) setSource(defaultSource(sorted));
       setLoading(false);
       const failed=groups.filter(group=>group.status==='rejected').length;
       setHasSnapshot(current=>current || failed===0 || [...libraries.current.values()].some(group=>group.length>0));
@@ -96,6 +107,7 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
     const item = items.find(candidate => candidate.id === initialReplayId);
     if(!item && libraryError)return;
     openedInitial.current = initialReplayId;
+    sourcePicked.current = true;
     setSource('local');
     if (item) setSelected(item);
     else setError('This competition recording is no longer in local storage. It may have been removed by your replay quota. Competition results remain available.');
@@ -165,7 +177,7 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
     <ReplayStorageControl settings={settings} jobs={jobs} onSaved={onSettingsSaved} onRecovered={()=>setRefreshKey(value=>value+1)}/>
     {(localLive.length > 0 || leagueLive.length > 0) && <section className="feature-card live-now-card" aria-label="Live matches"><header><span className="live-dot" /><div><span className="section-kicker">Live now</span><h2>Watch your agents play</h2><p>Open a read-only table. Leaving the viewer keeps the match running.</p></div></header>{localLive.map((job) => <div className="live-now-row" key={job.id}><div><strong>{job.details?.deckNames?.join(' vs ') || job.label}</strong><small>Local Engine · {job.details?.completed ?? 0}/{job.details?.total ?? 1} completed{job.details?.participantNames?.length ? ` · ${job.details.participantNames.join(' vs ')}` : ''}</small></div><button className="primary-action" type="button" disabled={!onWatch} onClick={() => onWatch?.(job)}>Watch live</button></div>)}{leagueLive.map((game) => <div className="live-now-row" key={game.id}><div><strong>{game.decks.filter(Boolean).join(' vs ') || game.modelName}</strong><small>League · opens the server's live viewer</small></div><a className="primary-action" href={game.watchUrl!} target="_blank" rel="noreferrer">Watch on League ↗</a></div>)}</section>}
     <section className="replay-toolbar">
-      <div className="segmented compact">{(['all', 'league', 'local'] as const).map((value) => <button key={value} type="button" className={source === value ? 'active' : ''} onClick={() => setSource(value)}>{value === 'all' ? 'All games' : value === 'league' ? 'League' : 'Local'}</button>)}</div>
+      <div className="segmented compact">{(['all', 'league', 'local'] as const).map((value) => <button key={value} type="button" className={source === value ? 'active' : ''} onClick={() => pickSource(value)}>{value === 'all' ? 'All games' : value === 'league' ? 'League' : 'Local'}</button>)}</div>
       <label className="replay-favorite-filter"><input type="checkbox" checked={favoritesOnly} onChange={(event) => setFavoritesOnly(event.target.checked)} />★ Favorites only</label>
       <button type="button" disabled={refreshingAgents} onClick={() => void retryLibrary()}>{refreshingAgents?'Reloading agent libraries…':!agentLibraryReady?'Reload agent libraries':loading?'Restart library check':'Refresh library'}</button>
       <div className="storage-meter">{settings?<><span><strong>{bytesLabel(settings.replayStorageUsedBytes)}</strong> / {bytesLabel(settings.replayStorageLimitBytes)}</span><i><b style={{ width: `${Math.min(100,settings.replayStorageUsedBytes/Math.max(1,settings.replayStorageLimitBytes)*100)}%` }} /></i><small>Oldest non-favorites are removed first</small></>:<span>Checking replay storage…</span>}</div>

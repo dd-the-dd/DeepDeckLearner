@@ -6,7 +6,8 @@ from collections.abc import Iterator
 from copy import deepcopy
 from typing import Any
 
-SUMMARY_VERSION = "deepdeck-replay-match-summary/v1"
+# v2: a single-game match (Commander) never counts a turn reset as a new game.
+SUMMARY_VERSION = "deepdeck-replay-match-summary/v2"
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -92,6 +93,7 @@ def replay_match_summary(value: dict[str, Any]) -> dict[str, Any]:
             player_ids.append(player_id)
     rounds: dict[int, dict[str, Any]] = {}
     current_round, previous_turn = 1, 0
+    single_game = scope == "match" and _integer(metadata.get("roundNumber"), 1) == 1
     wins: dict[str, int] | None = None
     games_to_win = None
     latest_outcome: dict[str, Any] = {}
@@ -125,6 +127,8 @@ def replay_match_summary(value: dict[str, Any]) -> dict[str, Any]:
                 continue  # An older polled view must not move the trace backwards.
             current_round = explicit
         elif turn == 1 and previous_turn > 1:
+            if single_game:
+                continue  # A stale restart frame, not another game.
             current_round += 1
         record_score(match)
         if turn is None:
