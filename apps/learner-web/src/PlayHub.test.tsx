@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { PlayHub } from './PlayerApp';
-import { ReplayPlaySettings } from './PlaySettings';
+import { ReplayPlaySettings, aiRhythmLabel } from './PlaySettings';
 import * as api from './api';
 import type { CapabilityStatus, DeckSummary, Job, ProgrammaticAgent } from './api';
 
@@ -326,4 +326,13 @@ test('a Legacy pilot also offers Playbook v2, sent as playbook "v2" on the seat'
   chooseDeck(aiSeat, mastered.name);
   fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
   await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ seats: [{ kind: 'human', agent_id: '', deck_id: human.id }, { kind: 'agent', agent_id: agent.id, deck_id: mastered.id, playbook: 'v2' }] })));
+});
+
+test('the AI rhythm says when it paces decisions and when it is only a decision budget', () => {
+  expect(aiRhythmLabel('100ms')).toBe('100 ms minimum per decision');
+  expect(aiRhythmLabel('10s')).toBe('10 s decision budget · no pacing');
+  expect(aiRhythmLabel(undefined)).toBe('Not recorded');
+  render(<ReplayPlaySettings metadata={{ playSettings: { aiSpeed: '10s', maxTurns: 60, humanDecisionTimeoutSeconds: null, matchTimeoutSeconds: 600 } }} />);
+  fireEvent.click(screen.getByText('Match setup & limits'));
+  expect(screen.getByText('10 s decision budget · no pacing')).toBeVisible();
 });

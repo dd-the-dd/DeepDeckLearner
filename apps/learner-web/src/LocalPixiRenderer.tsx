@@ -1299,7 +1299,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   </>;
   const dock = dockContent && hasDockContent(dockContent) ? dockContent : null;
 
-  return <div className={`local-pixi-layer${idleControls.idle ? " controls-idle" : ""}`} style={toolbarStyle} {...idleControls.handlers}>
+  // Spectator tables dock the open watch bar below the table (player-app.css), so it covers no hand.
+  return <div className={`local-pixi-layer${isReplay ? " watch-dock-below" : ""}${idleControls.idle ? " controls-idle" : ""}`} style={toolbarStyle} {...idleControls.handlers}>
     {controlsHost && createPortal(<>
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}

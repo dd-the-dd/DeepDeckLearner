@@ -17,17 +17,27 @@ from deepdeck_learner.match_context import (
     competition_event,
     favourite,
     head_to_head,
+    plain_lands,
     results_favourite,
     top_reason,
     with_report,
 )
+
+TYPES = {
+    "Mountain": ("Basic Land — Mountain", "({T}: Add {R}.)"),
+    "Swamp": ("Basic Land — Swamp", "({T}: Add {B}.)"),
+    "Badlands": ("Land — Swamp Mountain", "({T}: Add {B} or {R}.)"),
+    "Wasteland": ("Land", "{T}: Add {C}.\n{T}, Sacrifice this land: Destroy target nonbasic land."),
+    "Goblin Guide": ("Creature — Goblin Scout", "Haste"),
+}
 
 
 def snapshot(root: Path, deck_id: str, name: str, cards: list[tuple[str, int, str]], **extra: Any) -> None:
     folder = root / ".deepdeck" / "decks"
     folder.mkdir(parents=True, exist_ok=True)
     rows = [{"cardId": f"{deck_id}-{i}", "name": card, "quantity": count, "section": section,
-             "imageUri": f"https://cards.scryfall.io/normal/front/{deck_id}{i}.jpg?1"}
+             "imageUri": f"https://cards.scryfall.io/normal/front/{deck_id}{i}.jpg?1",
+             **dict(zip(("typeLine", "oracleText"), TYPES.get(card, ("Instant", "")), strict=True))}
             for i, (card, count, section) in enumerate(cards)]
     (folder / f"{deck_id}.json").write_text(json.dumps({"name": name, "format": "legacy", "colors": ["B"],
                                                          "archetype": None, "cards": rows, **extra}), encoding="utf-8")
@@ -92,7 +102,7 @@ def wait_ready(contexts: MatchContexts, ids: list[str]) -> dict[str, Any]:
 def test_decklists_count_cards_by_name_and_use_the_cached_image_route(tmp_path: Path) -> None:
     two_decks(tmp_path)
     value = MatchContexts(tmp_path, lambda payload: report()).get(["aggro", "reanimator", "aggro"], "legacy")
-    assert value["status"] == "ready" and value["favourite"] is None  # three seats: decklists only
+    assert value["status"] == "ready" and value["favourite"] is None  # one deck twice: no pair to analyse, decklists only
     deck = value["decks"]["aggro"]
     assert deck["deckName"] == "Aggro Deck" and deck["colors"] == ["B"] and deck["archetype"] is None
     bolt = next(card for card in deck["main"] if card["name"] == "Lightning Bolt")
@@ -120,7 +130,9 @@ def test_the_first_request_is_pending_then_the_report_completes_the_decks(tmp_pa
     ready = wait_ready(contexts, ["aggro", "reanimator"])
     assert len(calls) == 1 and calls[0] == {"deckA": "aggro", "deckB": "reanimator", "format": "legacy", "onThePlay": True}
     aggro = ready["decks"]["aggro"]
-    assert [card["name"] for card in aggro["top"]] == ["Goblin Guide", "Lightning Bolt", "Mountain"]
+    # Mountain scores but never makes the top three: a land that only taps for mana.
+    assert [card["name"] for card in aggro["top"]] == ["Goblin Guide", "Lightning Bolt"]
+    assert next(card for card in aggro["main"] if card["name"] == "Mountain")["rank"] == 3
     assert aggro["top"][0]["reason"] == "Carries 33% of the plan online by turn 4"
     assert aggro["top"][1]["reason"] == "Cuts Reanimator's main line (12 pts of their wins)"
     assert [(c["name"], c["rank"], c["tone"]) for c in aggro["main"][:2]] == [("Goblin Guide", 1, "good"), ("Lightning Bolt", 2, "good")]
@@ -289,3 +301,103 @@ def test_recorded_games_between_the_two_decks_give_the_favourite(tmp_path: Path)
     assert contexts.get(["aggro", "reanimator"])["favourite"]["source"] == "results"
     release.set()
     assert wait_ready(contexts, ["aggro", "reanimator"])["favourite"]["source"] == "results"
+
+
+def test_plain_lands_are_lands_that_only_tap_for_mana() -> None:
+    cards = [{"name": name, "typeLine": kind, "oracleText": text} for name, (kind, text) in TYPES.items()]
+    cards.append({"name": "Tundra", "typeLine": "Land — Plains Island", "oracleText": ""})
+    cards.append({"name": "Gemstone Caverns", "typeLine": "Legendary Land",
+                  "oracleText": "If this card is in your opening hand...\n{T}: Add {C}."})
+    assert plain_lands({"cards": cards}) == {"Mountain", "Swamp", "Badlands", "Tundra"}
+
+
+def field(root: Path) -> None:
+    two_decks(root)
+    snapshot(root, "control", "Control", [("Wasteland", 4, "main"), ("Counterspell", 4, "main")])
+    snapshot(root, "elves", "Elves", [("Llanowar Elves", 4, "main"), ("Badlands", 4, "main")])
+
+
+def pair_report(payload: dict[str, Any]) -> dict[str, Any]:
+    """`report()` with the decks of the payload: the same cards for every opponent."""
+    value = report()
+    rows = {"aggro": value["cards"]["me"], "reanimator": value["cards"]["opponent"],
+            "control": [{**value["cards"]["me"][2], "card": "Wasteland", "dropEarly": [0.2, 0.2, 0.2], "tone": "good"},
+                        {**value["cards"]["me"][1], "card": "Counterspell", "cuts": ["line-1"]}],
+            "elves": [{**value["cards"]["me"][0], "card": "Llanowar Elves"},
+                      {**value["cards"]["me"][0], "card": "Badlands"}]}
+    plans = {"aggro": value["plans"]["me"], "reanimator": value["plans"]["opponent"],
+             "control": [], "elves": [{**value["plans"]["me"][0], "label": "Elves", "cards": ["Llanowar Elves"]}]}
+    cuts = {"control": [{"card": "Counterspell", "line": "line-1", "text": f"counters {payload['deckB']}"}],
+            "aggro": [{"card": "Lightning Bolt", "line": "line-1", "text": "kills Griselbrand"}]}
+    a, b = payload["deckA"], payload["deckB"]
+    value["cards"] = {"me": rows[a], "opponent": rows[b]}
+    value["plans"] = {"me": plans[a], "opponent": plans[b]}
+    value["cuts"] = ([{**cut, "side": "me"} for cut in cuts.get(a, [])]
+                     + [{**cut, "side": "opponent", "text": f"counters {a}" if b == "control" else cut["text"]}
+                        for cut in cuts.get(b, [])])
+    return value
+
+
+def test_four_decks_get_top_cards_plans_and_answers_against_the_field(tmp_path: Path) -> None:
+    field(tmp_path)
+    calls: list[tuple[str, str]] = []
+
+    def run(payload: dict[str, Any]) -> dict[str, Any]:
+        calls.append((payload["deckA"], payload["deckB"]))
+        return pair_report(payload)
+
+    seats = ["aggro", "reanimator", "control", "elves"]
+    ready = wait_ready(MatchContexts(tmp_path, run), seats)
+    assert ready["status"] == "ready" and ready["favourite"] is None
+    # Every pair once, in seat order: six reports for four decks.
+    assert sorted(calls) == sorted([("aggro", "reanimator"), ("aggro", "control"), ("aggro", "elves"),
+                                    ("reanimator", "control"), ("reanimator", "elves"), ("control", "elves")])
+    decks = ready["decks"]
+    assert [card["name"] for card in decks["aggro"]["top"]] == ["Goblin Guide", "Lightning Bolt"]
+    assert [plan["id"] for plan in decks["aggro"]["plans"]] == ["line-1", "line-2"]
+    assert [card["name"] for card in decks["control"]["top"]] == ["Wasteland", "Counterspell"]  # Wasteland does something
+    assert [card["name"] for card in decks["elves"]["top"]] == ["Llanowar Elves"]  # never the dual land
+    assert decks["elves"]["plans"][0]["label"] == "Elves"
+    counter = decks["control"]["answers"]
+    assert len(counter) == 1 and counter[0]["card"] == "Counterspell" and counter[0]["cuts"] == ["line-1"]
+    assert {"aggro", "reanimator", "elves"} <= {part.split()[-1] for part in counter[0]["text"].split("; ")}
+    assert decks["reanimator"]["answers"] == []
+
+
+def test_a_multiplayer_context_is_pending_until_every_pair_is_ready_and_fills_what_is_ready(tmp_path: Path) -> None:
+    field(tmp_path)
+    release = threading.Event()
+
+    def run(payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["deckB"] == "control":
+            release.wait(5)
+        return pair_report(payload)
+
+    contexts = MatchContexts(tmp_path, run, workers=2)
+    seats = ["aggro", "reanimator", "control"]
+    for _ in range(200):
+        value = contexts.get(seats, "legacy")
+        if value["decks"]["aggro"]["top"]:
+            break
+        time.sleep(0.01)
+    assert value["status"] == "pending" and value["decks"]["aggro"]["top"]  # aggro vs reanimator is in
+    release.set()
+    ready = wait_ready(contexts, seats)
+    assert ready["status"] == "ready" and ready["decks"]["control"]["top"]
+
+
+def test_a_duel_never_waits_behind_a_multiplayer_table(tmp_path: Path) -> None:
+    field(tmp_path)
+    release = threading.Event()
+
+    def run(payload: dict[str, Any]) -> dict[str, Any]:
+        if "elves" in (payload["deckA"], payload["deckB"]):
+            release.wait(5)
+        return pair_report(payload)
+
+    contexts = MatchContexts(tmp_path, run)
+    assert contexts.get(["control", "elves", "aggro"], "legacy")["status"] == "pending"  # blocked on elves
+    try:
+        assert wait_ready(contexts, ["aggro", "reanimator"])["status"] == "ready"
+    finally:
+        release.set()

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import ReplayHub from './ReplayLibrary';
+import ReplayHub, { recordingStatusLabel, recordingStatusNotice } from './ReplayLibrary';
 import * as api from './api';
 import type { ProgrammaticAgent, SavedReplaySummary } from './api';
 
@@ -273,4 +273,13 @@ test('with league and local recordings the library opens on every game', async (
   render(<ReplayHub agents={[agent]} settings={null} />);
   await waitFor(() => expect(screen.getAllByRole('button', { name: /Watch match/ })).toHaveLength(2));
   expect(screen.getByRole('button', { name: 'All games' })).toHaveClass('active');
+});
+
+test('recording statuses read as English, never the raw status', () => {
+  expect(recordingStatusLabel('error')).toBe('Stopped by an error');
+  expect(recordingStatusNotice('error')).toBe('This recording stopped because of an error.');
+  expect(recordingStatusNotice('timeout')).toBe('This recording stopped at the time limit.');
+  expect(recordingStatusNotice('inProgress')).toBe('This recording is still in progress.');
+  expect(recordingStatusLabel('somethingNew')).toBe('Completion not recorded');
+  expect(recordingStatusNotice(null)).toBe('This recording is not confirmed complete.');
 });
