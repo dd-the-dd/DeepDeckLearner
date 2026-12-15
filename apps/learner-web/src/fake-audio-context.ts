@@ -55,6 +55,8 @@ export function createFakeAudioContext({ state = 'running', currentTime = 10 }: 
     createOscillator: () => source('oscillator', { type: 'sine', frequency: param(440), detune: param(0) }),
     createBiquadFilter: () => node('filter', { type: 'lowpass', frequency: param(350), Q: param(1) }),
     createDynamicsCompressor: () => node('compressor', { threshold: param(-24), knee: param(30), ratio: param(12), attack: param(0.003), release: param(0.25) }),
+    createStereoPanner: () => node('panner', { pan: param(0) }),
+    createDelay: () => node('delay', { delayTime: param(0) }),
     createBuffer: (_channels: number, length: number) => ({ length, getChannelData: () => new Float32Array(length) }),
     createBufferSource: () => source('bufferSource', { buffer: null }),
     nodes,

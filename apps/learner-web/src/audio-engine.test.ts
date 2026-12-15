@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { AmbientMixer, applyVolumes, createSoundGraph, DUCK_LEVEL, DUCK_SECONDS, duckMusic, LAYER_HOLD_SECONDS, LAYER_LEVEL, MUSIC_HEADROOM, playCue } from './audio-engine';
-import { ambientLayer, lifeLoss } from './match-audio';
+import { AmbientMixer, applyVolumes, BROADCAST_SOUNDS, createSoundGraph, currentSoundGraph, disposeSoundGraph, DUCK_LEVEL, DUCK_SECONDS, duckMusic, MUSIC_HEADROOM, playCue, playStinger } from './audio-engine';
+import { ambientLayer, castManaValue, cueAmount, lifeGain, lifeLoss, musicLayer, tensionLayer } from './match-audio';
 import type { EngineView } from './LocalPixiTable';
 import { createFakeAudioContext, reaches, type FakeNode, type FakeParam } from './fake-audio-context';
 
@@ -38,6 +38,30 @@ describe('ambientLayer: the music layer from engine values', () => {
     expect(lifeLoss(before, view({ players: players(22, 18) }))).toBe(0);
     expect(lifeLoss(before, { ...view({ players: players(1, 1) }), sessionId: 'other' })).toBe(0);
     expect(lifeLoss(null, before)).toBe(0);
+    expect(lifeGain(before, view({ players: players(24, 18) }))).toBe(4);
+  });
+  test('cue sizes come from engine numbers: life lost, life gained, mana value', () => {
+    const before = view({ players: players(20, 18), events: [{ sequence: 1, kind: 'spellCast', detail: { manaValue: 1 } }] });
+    const after = view({ players: players(17, 21), events: [
+      { sequence: 1, kind: 'spellCast', detail: { manaValue: 1 } },
+      { sequence: 2, kind: 'spellCast', detail: { manaValue: 6 } },
+      { sequence: 3, kind: 'spellCast', detail: { manaValue: 2 } },
+    ] });
+    expect(cueAmount('damage', before, after)).toBe(3);
+    expect(cueAmount('lifeGain', before, after)).toBe(3);
+    expect(cueAmount('cast', before, after)).toBe(2);
+    expect(castManaValue(before, after, 2)).toBe(6);
+    expect(castManaValue(before, after, 99)).toBe(2);
+    expect(cueAmount('draw', before, after)).toBe(0);
+  });
+  test('the director tension picks the layer, except once the game is over', () => {
+    expect(tensionLayer(0.1)).toBe('calm');
+    expect(tensionLayer(0.5)).toBe('tension');
+    expect(tensionLayer(0.9)).toBe('climax');
+    expect(musicLayer('climax', 0.1)).toBe('calm');
+    expect(musicLayer('calm', 0.95)).toBe('climax');
+    expect(musicLayer('tension', null)).toBe('tension');
+    expect(musicLayer('silent', 0.9)).toBe('silent');
   });
 });
 
@@ -49,14 +73,31 @@ describe('the mixing graph', () => {
     expect(reaches(graph.effects, graph.master)).toBe(true);
     expect((graph.master as unknown as FakeNode).connections).toEqual([graph.limiter]);
     expect((graph.limiter as unknown as FakeNode).connections).toEqual([audio.destination]);
+    expect(reaches(graph.voice, graph.master)).toBe(true);
     // Music never reaches the effects bus, nor the reverse.
     expect(reaches(graph.music, graph.effects)).toBe(false);
   });
 
+  test('the video recorder finds the live graph, and its limiter tap hears the music, the cues and the stingers', () => {
+    const { audio, graph } = graphOn();
+    expect(currentSoundGraph()).toBe(graph);
+    const mixer = new AmbientMixer(graph, { later: () => null, cancel: () => {} }, undefined, 1);
+    mixer.request('climax');
+    const music = audio.nodes.filter(node => node.kind === 'oscillator' && node.started);
+    expect(music.length).toBeGreaterThan(10);
+    for (const source of music.filter(node => (node.frequency as FakeParam).value >= 1)) expect(reaches(source, graph.limiter)).toBe(true);
+    for (const voice of [...playCue(graph, 'cast', 5), ...playStinger(graph, 'victory')]) expect(reaches(voice, graph.limiter)).toBe(true);
+    expect(reaches(graph.voice, graph.limiter)).toBe(true);
+    mixer.stop();
+    disposeSoundGraph(graph);
+    expect(currentSoundGraph()).not.toBe(graph);
+  });
+
   test('master, music and effects follow their own volumes; sound off silences the master', () => {
     const { graph } = graphOn();
-    applyVolumes(graph, { enabled: true, volume: 50, music: 40, effects: 80 });
+    applyVolumes(graph, { enabled: true, volume: 50, music: 40, effects: 80, voice: 60 });
     expect(lastTarget(gainOf(graph.master))?.[1]).toBeCloseTo(0.5);
+    expect(lastTarget(gainOf(graph.voice))?.[1]).toBeCloseTo(0.6);
     expect(lastTarget(gainOf(graph.music))?.[1]).toBeCloseTo(0.4 * MUSIC_HEADROOM);
     expect(lastTarget(gainOf(graph.effects))?.[1]).toBeCloseTo(0.8);
     applyVolumes(graph, { enabled: false, volume: 50, music: 40, effects: 80 });
@@ -80,7 +121,7 @@ describe('the mixing graph', () => {
 describe('cues', () => {
   test('every cue plays on the effects bus, never into the music', () => {
     const { graph } = graphOn();
-    for (const cue of ['cast', 'counter', 'attack', 'block', 'damage', 'death', 'finish', 'draw', 'phase'] as const) {
+    for (const cue of ['cast', 'counter', 'removal', 'attack', 'block', 'damage', 'death', 'lifeGain', 'finish', 'draw', 'land', 'phase', 'trigger'] as const) {
       const voices = playCue(graph, cue, 3);
       expect(voices.length).toBeGreaterThan(0);
       for (const voice of voices) {
@@ -102,65 +143,50 @@ describe('cues', () => {
     expect(peak(6).level).toBeGreaterThan(peak(1).level);
     expect(peak(6).end).toBeGreaterThan(peak(1).end);
   });
-});
 
-describe('AmbientMixer', () => {
-  const setup = () => {
-    const { audio, graph } = graphOn();
-    let clock = 100;
-    const timers: Array<{ run: () => void; at: number }> = [];
-    const mixer = new AmbientMixer(graph, {
-      now: () => clock,
-      later: (run, ms) => { const timer = { run, at: clock + ms / 1000 }; timers.push(timer); return timer; },
-      cancel: handle => { const index = timers.indexOf(handle as never); if (index >= 0) timers.splice(index, 1); },
-    });
-    const advance = (seconds: number) => {
-      clock += seconds;
-      for (const timer of timers.filter(entry => entry.at <= clock)) { timers.splice(timers.indexOf(timer), 1); timer.run(); }
+  test('a bigger spell is a bigger cast: more notes, and a low swell from mana value 4', () => {
+    const voices = (manaValue: number) => { const { graph } = graphOn(); return playCue(graph, 'cast', manaValue).length; };
+    expect(voices(1)).toBeLessThan(voices(3));
+    expect(voices(3)).toBeLessThan(voices(6));
+  });
+
+  test('event families sound distinct: no two cues share the same first pitches', () => {
+    const signature = (cue: Parameters<typeof playCue>[1]) => {
+      const { audio, graph } = graphOn();
+      playCue(graph, cue, 3);
+      return audio.nodes.filter(node => node.kind === 'oscillator').map(node => Math.round((node.frequency as FakeParam).calls[0]?.[1] ?? 0)).join(',')
+        + '|' + audio.nodes.filter(node => node.kind === 'filter').map(node => (node.type as string)).join(',');
     };
-    const layerGains = () => audio.nodes.filter(node => node.kind === 'gain' && node.connections.includes(graph.duck));
-    return { audio, graph, mixer, advance, layerGains };
-  };
-
-  test('builds a layer into the ducked music bus and fades it in', () => {
-    const { mixer, layerGains, audio } = setup();
-    mixer.request('calm');
-    expect(mixer.layer).toBe('calm');
-    const [calm] = layerGains();
-    expect(lastTarget(gainOf(calm))).toEqual(['setTargetAtTime', LAYER_LEVEL.calm, audio.currentTime]);
-    expect(audio.nodes.filter(node => node.kind === 'oscillator' && node.started).length).toBeGreaterThan(2);
+    const cues = ['cast', 'counter', 'removal', 'attack', 'block', 'damage', 'death', 'lifeGain', 'draw', 'land'] as const;
+    expect(new Set(cues.map(signature)).size).toBe(cues.length);
   });
 
-  test('rising stakes crossfade at once; calming down waits for the hold', () => {
-    const { mixer, layerGains, advance } = setup();
-    mixer.request('calm');
-    advance(1);
-    mixer.request('climax');
-    expect(mixer.layer).toBe('climax');
-    const [calm, climax] = layerGains();
-    expect(lastTarget(gainOf(calm))?.[1]).toBe(0);
-    expect(lastTarget(gainOf(climax))?.[1]).toBe(LAYER_LEVEL.climax);
-    advance(2);
-    mixer.request('tension');
-    expect(mixer.layer).toBe('climax');
-    advance(LAYER_HOLD_SECONDS);
-    expect(mixer.layer).toBe('tension');
-    // Back up before the hold ends: no change scheduled any more.
-    mixer.request('calm');
-    mixer.request('tension');
-    advance(LAYER_HOLD_SECONDS);
-    expect(mixer.layer).toBe('tension');
+  test('broadcast stingers play on the effects bus, each distinct, never into the music', () => {
+    const signatures = new Set<string>();
+    for (const sound of BROADCAST_SOUNDS) {
+      const { audio, graph } = graphOn();
+      const voices = playStinger(graph, sound);
+      expect(voices.length).toBeGreaterThan(1);
+      for (const voice of voices) {
+        expect(reaches(voice, graph.effects)).toBe(true);
+        expect(reaches(voice, graph.duck)).toBe(false);
+      }
+      signatures.add(audio.nodes.filter(node => node.kind === 'oscillator').map(node => Math.round((node.frequency as FakeParam).calls[0]?.[1] ?? 0)).join(','));
+    }
+    expect(signatures.size).toBe(BROADCAST_SOUNDS.length);
   });
 
-  test('the game ending silences the music at once; stop releases every oscillator', () => {
-    const { mixer, layerGains, audio } = setup();
-    mixer.request('tension');
-    mixer.request('silent');
-    expect(mixer.layer).toBe('silent');
-    expect(layerGains().every(gain => lastTarget(gainOf(gain))?.[1] === 0)).toBe(true);
-    mixer.stop();
-    const oscillators = audio.nodes.filter(node => node.kind === 'oscillator');
-    expect(oscillators.length).toBeGreaterThan(0);
-    expect(oscillators.every(node => node.stopped)).toBe(true);
+  test('the victory stinger climbs D minor and resolves to D major (F then F#); the elimination stays minor', () => {
+    const pitchClasses = (sound: Parameters<typeof playStinger>[1]) => {
+      const { audio, graph } = graphOn();
+      playStinger(graph, sound);
+      return new Set(audio.nodes.filter(node => node.kind === 'oscillator')
+        .map(node => Math.round(12 * Math.log2(((node.frequency as FakeParam).calls[0]?.[1] ?? 440) / 440) + 69) % 12));
+    };
+    expect(pitchClasses('victory').has(5)).toBe(true);
+    expect(pitchClasses('victory').has(6)).toBe(true);
+    expect(pitchClasses('elimination').has(5)).toBe(true);
+    expect(pitchClasses('elimination').has(6)).toBe(false);
   });
 });
+

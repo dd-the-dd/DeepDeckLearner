@@ -2,21 +2,22 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EngineView } from './LocalPixiTable';
 import { useSoundSettings } from './sound-settings';
-import { AmbientMixer, applyVolumes, createSoundGraph, disposeSoundGraph, duckMusic, playCue, STINGER_CUES, type MatchCue, type SoundGraph } from './audio-engine';
-import { ambientLayer, lifeLoss, type AmbientLayer } from './match-audio';
+import { AmbientMixer, applyVolumes, createSoundGraph, disposeSoundGraph, duckMusic, playCue, playStinger, STINGER_CUES, STINGER_SECONDS, type BroadcastSound, type MatchCue, type SoundGraph } from './audio-engine';
+import { ambientLayer, cueAmount, musicLayer, type AmbientLayer } from './match-audio';
+import type { BroadcastAudio } from './broadcast-audio';
 
 export type { MatchCue } from './audio-engine';
-/** One cue to play now; `amount` is the life lost, for a damage cue. */
+/** One cue to play now; `amount` sizes it: life lost (damage), life gained (lifeGain) or mana value (cast). */
 export type SoundSignal = {id: number; cue: MatchCue; amount?: number};
 const eventCues: Record<string, MatchCue> = {
   spellCast:'cast', landPlayed:'land', attackersDeclared:'attack', attackerDeclared:'attack', blockersDeclared:'block', blockerDeclared:'block',
-  damageDealt:'damage', creatureDied:'death', permanentDied:'death', permanentDestroyed:'death',
+  damageDealt:'damage', creatureDied:'death', permanentDied:'death', permanentDestroyed:'removal', permanentExiled:'removal', lifeGained:'lifeGain',
   cardMovedToBattlefield:'arrival', permanentEnteredBattlefield:'arrival',
   activatedAbilityPutOnStack:'ability', triggeredAbilityPutOnStack:'trigger', reflexiveTriggeredAbilityPutOnStack:'trigger',
   spellCountered:'counter', stackObjectCountered:'counter', cardDrawn:'draw', cardsMilled:'mill', cardMilled:'mill', libraryShuffled:'shuffle',
   zoneShuffled:'shuffle', graveyardShuffledIntoLibrary:'shuffle', handAndGraveyardShuffledIntoLibrary:'shuffle',
 };
-const importance: Record<MatchCue, number> = {finish:10,damage:8,death:7,counter:7,attack:6,block:6,land:5,cast:5,arrival:5,ability:4,trigger:4,draw:3,mill:3,shuffle:3,turn:2,phase:1};
+const importance: Record<MatchCue, number> = {finish:10,damage:8,removal:7,death:7,counter:7,attack:6,block:6,lifeGain:6,land:5,cast:5,arrival:5,ability:4,trigger:4,draw:3,mill:3,shuffle:3,turn:2,phase:1};
 export function matchCue(previous: EngineView | null, next: EngineView): MatchCue | null {
   if (!previous || previous.sessionId !== next.sessionId || next.revision <= previous.revision) return null;
   if (next.state?.outcome?.winner && !previous.state?.outcome?.winner) return 'finish';
@@ -28,6 +29,10 @@ export function matchCue(previous: EngineView | null, next: EngineView): MatchCu
   const cues = (next.state?.events ?? []).filter(e => Number(e.sequence ?? 0) > priorSequence)
     .map(e => eventCues[String(e.kind)]).filter((cue): cue is MatchCue => Boolean(cue));
   if (cues.length) return cues.sort((a,b) => importance[b] - importance[a])[0];
+  if (next.state?.players?.some(p => {
+    const prior = previous.state?.players?.find(player => player.id === p.id);
+    return typeof p.life === 'number' && typeof prior?.life === 'number' && p.life > prior.life;
+  })) return 'lifeGain';
   const action = next.state?.events?.length ? '' : (next as EngineView & {selectedAction?: {kind?: string}}).selectedAction?.kind ?? '';
   if (/attack/i.test(action)) return 'attack';
   if (/block/i.test(action)) return 'block';
@@ -43,14 +48,20 @@ export function matchCue(previous: EngineView | null, next: EngineView): MatchCu
 export function phaseForStep(step?: string): string | undefined {
   return ({untap:'beginning',upkeep:'beginning',draw:'beginning',precombatMain:'precombatMain',main1:'precombatMain',beginCombat:'combat',beginningOfCombat:'combat',declareAttackers:'combat',declareBlockers:'combat',firstStrikeDamage:'combat',combatDamage:'combat',endCombat:'combat',endOfCombat:'combat',postcombatMain:'postcombatMain',main2:'postcombatMain',end:'ending',endStep:'ending',cleanup:'ending'} as Record<string,string>)[step ?? ''];
 }
+/** A game-ending stinger and the engine's finish cue within this window play only once. */
+export const ENDING_WINDOW_SECONDS = 4;
+const ENDINGS: ReadonlySet<BroadcastSound> = new Set(['victory', 'elimination']);
 /**
- * The table's sound: effects for each cue and, under them, ambient music
+ * The table's sound: effects for each cue and, under them, adaptive music
  * whose layer follows the game (see ambientLayer). Synchronized tables pass
  * `signal` and `ambient` from what is on screen, so a replay stays in step.
+ * `broadcast` carries the director's cues (Contract 4): its tension, once
+ * given, leads the music instead of the life heuristic, and its stingers
+ * play over everything with the music ducked.
  */
-export default function MatchSoundControls({view, signal, ambient, synchronized = false, resetKey = ''}: {view: EngineView | null; signal?: SoundSignal | null; ambient?: AmbientLayer; synchronized?: boolean; resetKey?: string}) {
+export default function MatchSoundControls({view, signal, ambient, synchronized = false, resetKey = '', broadcast = null}: {view: EngineView | null; signal?: SoundSignal | null; ambient?: AmbientLayer; synchronized?: boolean; resetKey?: string; broadcast?: BroadcastAudio | null}) {
   const [sound, setSound] = useSoundSettings();
-  const { enabled, volume, chimes, music, effects } = sound;
+  const { enabled, volume, chimes, music, effects, voice } = sound;
   const setEnabled = (value: boolean) => setSound({ enabled: value });
   const setVolume = (value: number) => setSound({ volume: value });
   const setMusic = (value: number) => setSound({ music: value });
@@ -64,12 +75,24 @@ export default function MatchSoundControls({view, signal, ambient, synchronized 
   const previous = useRef<EngineView | null>(null);
   const consumedSignal = useRef<number | undefined>(undefined);
   const voices = useRef(new Set<AudioScheduledSourceNode>());
+  const stingerVoices = useRef(new Set<AudioScheduledSourceNode>());
+  const consumedStinger = useRef<number | undefined>(broadcast?.sound?.id);
+  const lastEnding = useRef(-Infinity);
   const lastSound = useRef({time:-Infinity, priority:0});
-  const volumes = useRef({ enabled, volume, music, effects });
-  volumes.current = { enabled, volume, music, effects };
+  const volumes = useRef({ enabled, volume, music, effects, voice });
+  volumes.current = { enabled, volume, music, effects, voice };
   const stop = () => {
-    for (const voice of voices.current) {try {voice.stop();} catch {/* Already ended. */}}
-    voices.current.clear();
+    for (const set of [voices.current, stingerVoices.current]) {
+      for (const node of set) {try {node.stop();} catch {/* Already ended. */}}
+      set.clear();
+    }
+  };
+  const track = (set: Set<AudioScheduledSourceNode>, played: AudioScheduledSourceNode[]) => {
+    for (const node of played) {
+      set.add(node);
+      const ended = node.onended;
+      node.onended = (event) => { set.delete(node); if (typeof ended === 'function') ended.call(node, event); };
+    }
   };
   function initializeAudio() {
     if (!context.current || context.current.state === 'closed') {
@@ -116,17 +139,37 @@ export default function MatchSoundControls({view, signal, ambient, synchronized 
     return () => document.removeEventListener('visibilitychange', follow);
   }, []);
   useEffect(() => {
-    if (graph.current) applyVolumes(graph.current, { enabled, volume, music, effects });
+    if (graph.current) applyVolumes(graph.current, { enabled, volume, music, effects, voice });
     if (!volume || !effects) stop();
-  }, [volume, enabled, music, effects]);
+  }, [volume, enabled, music, effects, voice]);
   // The music: only once audio runs (after a gesture), with sound and music on, and the tab in view.
-  const layer: AmbientLayer = synchronized ? (ambient ?? 'silent') : ambientLayer(view);
+  // The director's tension leads once it is known; the end of the game still silences it.
+  const heuristic: AmbientLayer = synchronized ? (ambient ?? 'silent') : ambientLayer(view);
+  const tension = broadcast?.tension ?? null;
+  const layer = musicLayer(heuristic, tension);
   useEffect(() => {
     const ambientMixer = mixer.current;
     if (!ambientMixer) return;
     if (!enabled || !running || !volume || !music || hidden) { ambientMixer.stop(); return; }
+    ambientMixer.setIntensity(tension ?? 0.5);
     ambientMixer.request(layer);
-  }, [layer, enabled, running, volume, music, hidden]);
+  }, [layer, tension, enabled, running, volume, music, hidden]);
+  // Director stingers: each id plays once, over the cues, with the music ducked.
+  const stingerId = broadcast?.sound?.id;
+  const stingerCue = broadcast?.sound?.cue;
+  useEffect(() => {
+    if (stingerId === undefined || stingerId === consumedStinger.current || !stingerCue) return;
+    consumedStinger.current = stingerId;
+    const audio = context.current;
+    const mix = graph.current;
+    if (!enabled || !audio || !mix || !volume || !effects || audio.state !== 'running') return;
+    if (ENDINGS.has(stingerCue)) {
+      if (audio.currentTime - lastEnding.current < ENDING_WINDOW_SECONDS) return;
+      lastEnding.current = audio.currentTime;
+    }
+    duckMusic(mix, STINGER_SECONDS[stingerCue]);
+    track(stingerVoices.current, playStinger(mix, stingerCue));
+  }, [stingerId, stingerCue, enabled, volume, effects]);
   useEffect(() => {stop(); previous.current = view;}, [resetKey]);
   useEffect(() => {
     const prior = previous.current;
@@ -138,7 +181,7 @@ export default function MatchSoundControls({view, signal, ambient, synchronized 
       consumedSignal.current = signal?.id;
     } else if (view) {
       cue = matchCue(prior, view);
-      if (cue === 'damage') amount = lifeLoss(prior, view);
+      amount = cueAmount(cue, prior, view);
     }
     const audio = context.current;
     const mix = graph.current;
@@ -148,14 +191,17 @@ export default function MatchSoundControls({view, signal, ambient, synchronized 
     // At most one short gesture at a time, prioritizing important events.
     if (audio.currentTime - lastSound.current.time < .10 && importance[cue] <= lastSound.current.priority) return;
     if (voices.current.size && importance[cue] < lastSound.current.priority) return;
-    stop();
+    if (cue === 'finish') {
+      // The director's victory fanfare already ended the game.
+      if (audio.currentTime - lastEnding.current < ENDING_WINDOW_SECONDS) return;
+      lastEnding.current = audio.currentTime;
+    }
+    // A new cue cuts the previous cue, never a director stinger.
+    for (const node of voices.current) {try {node.stop();} catch {/* Already ended. */}}
+    voices.current.clear();
     lastSound.current = {time:audio.currentTime, priority:importance[cue]};
     if (STINGER_CUES.has(cue)) duckMusic(mix, cue === 'finish' ? 2.2 : undefined);
-    for (const voice of playCue(mix, cue, amount)) {
-      voices.current.add(voice);
-      const ended = voice.onended;
-      voice.onended = (event) => { voices.current.delete(voice); if (typeof ended === 'function') ended.call(voice, event); };
-    }
+    track(voices.current, playCue(mix, cue, amount));
   }, [view, signal, synchronized, enabled, volume, effects, chimes]);
   useEffect(() => () => {
     stop();
