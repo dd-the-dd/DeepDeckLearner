@@ -53,3 +53,24 @@ Chaque entrée : hypothèse, protocole, résultat, verdict (gardé ou rejeté). 
 - **Lecture.** Le moteur seul classe à l'envers du consensus : il ne note que les pièces de ses lignes (1 à 14 cartes par deck), et donne 0 à Force of Will, Daze, Swords to Plowshares, Aether Vial, Brainstorm. Il apporte un peu en départageant les copies (+0,06), mais ne sait pas distinguer le cœur de l'appoint parmi les 4-of (≈ 0).
 - **Verdict.** Le classement actuel n'est pas une quotation des cartes, c'est une liste de pièces de plan. Il manque les composantes interaction (contre le méta), sélection et défense. Prochain test (E6) : ajouter une valeur d'interaction contre le méta, pesée par les parts de méta de MTGTop8, calculée depuis l'IR.
 - **Données.** `D:\User\Documents\Projet\DeepDeckLearner-recherche\` (`mtgtop8/decks.json`, `legacy/*.json`, `bench_eval2.py`).
+
+### E5 — revue critique (2026-12-15)
+
+Trois faiblesses de E5, vérifiées par les chiffres :
+
+1. **Les ex aequo faussent le Spearman.** Le moteur donne 0 à 73 % des cartes hors terrains. Avec autant d'égalités, la corrélation de rang mesure surtout « quelles cartes ont un plan », pas l'ordre. Mesure plus juste, l'**exactitude par paires** (part des paires de cartes ordonnées comme la communauté, en ignorant les égalités) : moteur **0,60** (IC 95 % [0,52 ; 0,69]), témoin des copies 0,81 [0,77 ; 0,85]. Quand le moteur note deux cartes, il les ordonne un peu mieux que le hasard : il n'est pas « à l'envers », il est **muet** sur la plupart des cartes.
+2. **Le témoin des copies est en partie circulaire.** Tes listes suivent le consensus (écart moyen de 1,3 copie par carte). Le seul test équitable est le départage **à nombre de copies égal** ; il porte sur peu de cartes, donc il est bruité.
+3. **La vérité terrain n'en est qu'une approximation.** Le nombre moyen de copies mesure combien on veut une carte, pas ce qu'elle rapporte ; il plafonne à 4 ; il ignore la réserve. Et 33 % de tes cartes ne figurent dans aucune liste communautaire : elles reçoivent une vérité de 0, qui pèse lourd.
+
+Leçons de méthode : (a) toujours rapporter un **intervalle de confiance** (bootstrap sur les archétypes) ; (b) préférer l'exactitude par paires aux corrélations quand il y a beaucoup d'égalités ; (c) **fixer le critère de réussite avant** de regarder les résultats (la variante « sélection » de E5 a été ajoutée après coup).
+
+## E6 — Valeur d'interaction contre le méta (protocole fixé avant le calcul, 2026-12-15)
+
+- **Hypothèse.** La valeur d'une carte contre le méta, lue dans les rapports de matchup (`cutValue` : ce que la carte retire au plan adverse ; `dropEarly` : ce que son absence coûte à notre plan), rapproche le classement du moteur du consensus.
+- **Protocole.** Chacun des 15 decks de E5, sur le tirage, contre 5 adversaires fixés d'avance (Dimir Tempo, Reanimator, Eldrazi Aggro, Death & Taxes, Doomsday), pondérés également. 70 rapports, calculés par l'analyse (pas de simulation d'agents) ; la qualité des agents n'entre donc pas en jeu.
+- **Scores.** `interaction` = moyenne de `cutValue` sur les adversaires ; `plan` = moyenne de `dropEarly` ; `total` = interaction + plan.
+- **Critères, fixés d'avance.**
+  - C1 : l'exactitude par paires de `total` dépasse celle du moteur de E5 (0,60), avec un IC 95 % de la différence qui exclut 0.
+  - C2 : « copies départagées par `total` » bat le témoin des copies en Spearman, avec un IC 95 % de la différence qui exclut 0.
+  - C3 (descriptif) : la part des cartes notées 0 tombe sous 30 %.
+- **Réserves connues.** Adversaires pondérés également faute de parts de méta fiables ; un seul côté de la pièce (le tirage) ; la vérité terrain garde les limites de E5.
