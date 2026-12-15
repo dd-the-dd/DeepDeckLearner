@@ -4,7 +4,7 @@ import MatchSoundControls, { matchCue } from './MatchSoundControls';
 import type { EngineView } from './LocalPixiTable';
 import SoundSettingsSection from './SoundSettingsSection';
 import { DEFAULT_SOUND_SETTINGS, loadSoundSettings, SOUND_SETTINGS_KEY } from './sound-settings';
-import { DUCK_LEVEL } from './audio-engine';
+import { DUCK_LEVEL, STINGER_SECONDS } from './audio-engine';
 import { startedSources, stubAudioContext, type FakeAudio, type FakeParam } from './fake-audio-context';
 
 const frame = (revision: number, extra: Partial<EngineView> = {}): EngineView => ({sessionId:'game:1', revision, state:{turnNumber:1, players:[{id:'a',life:20}]}, ...extra});
@@ -62,11 +62,13 @@ test('phase cues follow real phase boundaries, not priority or individual beginn
 test('public event cues are deduplicated and important effects win simultaneous bursts', () => {
   const previous = frame(1,{state:{events:[{sequence:1,kind:'cardDrawn'}]}});
   expect(matchCue(previous,frame(2,{state:{events:[{sequence:1,kind:'cardDrawn'}]}}))).toBeNull();
-  for (const [kind,cue] of [['cardDrawn','draw'],['cardMilled','mill'],['triggeredAbilityPutOnStack','trigger'],['permanentDestroyed','death'],['permanentDied','death'],['spellCountered','counter'],['blockerDeclared','block'],['zoneShuffled','shuffle'],['cardMovedToBattlefield','arrival']] as const) {
+  for (const [kind,cue] of [['cardDrawn','draw'],['cardMilled','mill'],['triggeredAbilityPutOnStack','trigger'],['permanentDestroyed','removal'],['permanentExiled','removal'],['lifeGained','lifeGain'],['permanentDied','death'],['spellCountered','counter'],['blockerDeclared','block'],['zoneShuffled','shuffle'],['cardMovedToBattlefield','arrival']] as const) {
     expect(matchCue(previous,frame(2,{state:{events:[{sequence:2,kind}]}}))).toBe(cue);
   }
   expect(matchCue(previous,frame(2,{state:{events:[{sequence:2,kind:'cardDrawn'},{sequence:3,kind:'spellCountered'}]}}))).toBe('counter');
   expect(matchCue(previous,{...frame(2,{state:{events:[{sequence:1,kind:'cardDrawn'}]}}),selectedAction:{kind:'castSpell'}} as EngineView)).toBeNull();
+  // Life going up without an event still sounds like life gain; going down is damage first.
+  expect(matchCue(frame(1),frame(2,{state:{turnNumber:1, players:[{id:'a',life:23}]}}))).toBe('lifeGain');
 });
 
 test('synchronized audio waits for visual completion and never plays stale muted cues', async () => {
@@ -116,7 +118,7 @@ test('phase and turn chimes are off by default, and Settings and the table share
   expect(started()).toBe(3);
   fireEvent.click(screen.getByRole('checkbox',{name:'Play match sounds'}));
   expect(screen.getByRole('button',{name:'Sound off'})).toHaveAttribute('aria-pressed','false');
-  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:false, volume:25, chimes:true, music:20, effects:100});
+  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:false, volume:25, chimes:true, music:20, effects:100, voice:100});
 });
 
 const gainParams = (audio: FakeAudio) => audio.nodes.filter(node => node.kind === 'gain').map(node => node.gain as FakeParam);
@@ -153,14 +155,53 @@ test('an unsynchronized table picks the layer from its own view, and stingers du
 
 test('music and effects volumes persist, old settings migrate, and less motion means no music by default', () => {
   window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:40, chimes:false}));
-  expect(loadSoundSettings()).toEqual({enabled:true, volume:40, chimes:false, music:DEFAULT_SOUND_SETTINGS.music, effects:100});
+  expect(loadSoundSettings()).toEqual({enabled:true, volume:40, chimes:false, music:DEFAULT_SOUND_SETTINGS.music, effects:100, voice:100});
   render(<SoundSettingsSection />);
   fireEvent.change(screen.getByRole('slider',{name:'Music volume'}),{target:{value:55}});
   fireEvent.change(screen.getByRole('slider',{name:'Effects volume'}),{target:{value:70}});
-  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:true, volume:40, chimes:false, music:55, effects:70});
+  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:true, volume:40, chimes:false, music:55, effects:70, voice:100});
   window.localStorage.clear();
   vi.stubGlobal('matchMedia', (query: string) => ({matches: query.includes('reduce'), media: query}));
   expect(loadSoundSettings().music).toBe(0);
   window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({music:35}));
   expect(loadSoundSettings().music).toBe(35);
+});
+
+const duckedFor = (audio: FakeAudio, seconds: number) => gainParams(audio).some(param => {
+  const down = param.calls.findIndex(([method, value]) => method === 'setTargetAtTime' && value === DUCK_LEVEL);
+  return down >= 0 && param.calls.slice(down + 1).some(([method, value, time]) => method === 'setTargetAtTime' && value === 1 && Math.abs(time - param.calls[down][2] - seconds) < 1e-9);
+});
+
+test('director stingers play once each, duck the music, and the engine finish does not repeat a victory', async () => {
+  window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:25, chimes:false, music:30}));
+  const made = stubAudioContext();
+  const {rerender} = render(<MatchSoundControls view={frame(1)} synchronized ambient="calm" broadcast={{tension:null, sound:null}} />);
+  await waitFor(() => expect(startedSources(made[0]).length).toBeGreaterThan(10));
+  const audio = made[0];
+  const music = startedSources(audio).length;
+  rerender(<MatchSoundControls view={frame(2)} synchronized ambient="calm" broadcast={{tension:0.8, sound:{id:1, cue:'lethal'}}} />);
+  const afterLethal = startedSources(audio).length;
+  expect(afterLethal).toBeGreaterThan(music);
+  expect(duckedFor(audio, STINGER_SECONDS.lethal)).toBe(true);
+  // The same stinger id never plays twice.
+  rerender(<MatchSoundControls view={frame(3)} synchronized ambient="calm" broadcast={{tension:0.8, sound:{id:1, cue:'lethal'}}} />);
+  expect(startedSources(audio).length).toBe(afterLethal);
+  // A cue does not cut the stinger.
+  rerender(<MatchSoundControls view={frame(4)} synchronized ambient="calm" signal={{id:1, cue:'damage', amount:2}} broadcast={{tension:0.8, sound:{id:1, cue:'lethal'}}} />);
+  const stinger = startedSources(audio).slice(music, afterLethal);
+  // Only their own scheduled stop: nothing cut them short.
+  expect(stinger.every(node => (node.stop as {mock: {calls: unknown[]}}).mock.calls.length === 1)).toBe(true);
+  rerender(<MatchSoundControls view={frame(5)} synchronized ambient="silent" broadcast={{tension:0.8, sound:{id:2, cue:'victory'}}} />);
+  const afterVictory = startedSources(audio).length;
+  expect(duckedFor(audio, STINGER_SECONDS.victory)).toBe(true);
+  rerender(<MatchSoundControls view={frame(6)} synchronized ambient="silent" signal={{id:2, cue:'finish'}} broadcast={{tension:0.8, sound:{id:2, cue:'victory'}}} />);
+  expect(startedSources(audio).length).toBe(afterVictory);
+});
+
+test('stinger ids seen before the audio started are not replayed', async () => {
+  window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:25, chimes:false, music:0}));
+  const made = stubAudioContext();
+  render(<MatchSoundControls view={frame(1)} synchronized broadcast={{tension:null, sound:{id:4, cue:'highlight'}}} />);
+  await waitFor(() => expect(screen.getByRole('button',{name:'Sound on'})).toHaveAttribute('aria-pressed','true'));
+  expect(startedSources(made[0])).toHaveLength(0);
 });

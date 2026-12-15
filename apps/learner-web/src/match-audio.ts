@@ -50,3 +50,50 @@ export function lifeLoss(previous: EngineView | null | undefined, next: EngineVi
       : total;
   }, 0);
 }
+
+/** Total life the players gained between two views of one game. */
+export function lifeGain(previous: EngineView | null | undefined, next: EngineView | null | undefined): number {
+  if (!previous || !next || previous.sessionId !== next.sessionId) return 0;
+  const before = new Map((previous.state?.players ?? []).map(player => [player.id, player.life]));
+  return (next.state?.players ?? []).reduce((total, player) => {
+    const prior = before.get(player.id);
+    return typeof prior === 'number' && typeof player.life === 'number' && player.life > prior
+      ? total + player.life - prior
+      : total;
+  }, 0);
+}
+
+type EngineEvent = { sequence?: unknown; kind?: unknown; detail?: unknown };
+
+/** The mana value the engine recorded for a cast: the event at `sequence`, else the newest cast since `previous`. */
+export function castManaValue(previous: EngineView | null | undefined, next: EngineView | null | undefined, sequence?: number): number {
+  const events = (next?.state?.events ?? []) as EngineEvent[];
+  const after = Math.max(0, ...((previous?.state?.events ?? []) as EngineEvent[]).map(event => Number(event.sequence ?? 0)));
+  const cast = (sequence !== undefined ? events.find(event => Number(event.sequence) === sequence && event.kind === 'spellCast') : undefined)
+    ?? events.filter(event => event.kind === 'spellCast' && Number(event.sequence ?? 0) > after).at(-1);
+  const value = Number((cast?.detail as { manaValue?: unknown } | undefined)?.manaValue);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** The engine number that sizes a cue: life lost, life gained or mana value; 0 for the others. */
+export function cueAmount(cue: string | null, previous: EngineView | null | undefined, next: EngineView | null | undefined, sequence?: number): number {
+  if (cue === 'damage') return lifeLoss(previous, next);
+  if (cue === 'lifeGain') return lifeGain(previous, next);
+  if (cue === 'cast') return castManaValue(previous, next, sequence);
+  return 0;
+}
+
+/** Broadcast tension (0–1, from the director) as a music layer. */
+export const TENSION_THRESHOLD = 0.34;
+export const CLIMAX_THRESHOLD = 0.7;
+export function tensionLayer(level: number): AmbientLayer {
+  if (!Number.isFinite(level)) return 'calm';
+  if (level >= CLIMAX_THRESHOLD) return 'climax';
+  if (level >= TENSION_THRESHOLD) return 'tension';
+  return 'calm';
+}
+
+/** The layer to play: the director's tension when it has spoken, else the heuristic; a finished game stays silent. */
+export function musicLayer(heuristic: AmbientLayer, tension: number | null | undefined): AmbientLayer {
+  return heuristic !== 'silent' && typeof tension === 'number' ? tensionLayer(tension) : heuristic;
+}

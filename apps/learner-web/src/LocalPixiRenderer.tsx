@@ -19,7 +19,8 @@ import type { EngineView } from "./LocalPixiTable";
 import type { DeckPresentation } from "./api";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
-import { ambientLayer, lifeLoss, type AmbientLayer } from './match-audio';
+import { ambientLayer, cueAmount, type AmbientLayer } from './match-audio';
+import { useBroadcastAudio } from './broadcast-audio';
 import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import { PIXI_LABELS } from './pixiLabels';
@@ -318,6 +319,8 @@ type PixiEventRefs = {
   stack: RefObject<(item: any) => void>;
   // Pixi "Attack all" / "Clear attackers": `{ actionIds }` to declare or withdraw.
   sequence: RefObject<(payload: { actionIds?: string[] }) => void>;
+  // Director cues (Contract 4): tension and stingers for the match audio.
+  broadcast?: RefObject<(cue: unknown) => void>;
 };
 
 /** Host settings for every Pixi table: Learner branding, English text, no diagnostics. */
@@ -353,6 +356,7 @@ function mountPixi(
       onStackClick: (item: any) => events.stack.current(item),
       onAttackAll: (payload: any) => events.sequence.current(payload),
       onClearAttackers: (payload: any) => events.sequence.current(payload),
+      onBroadcastCue: (cue: unknown) => events.broadcast?.current?.(cue),
     }),
   });
   vue.config.errorHandler = (error) => {
@@ -562,6 +566,9 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const audioEpoch = useRef(soundEpoch);
   const settledStack = useRef('');
   const soundSequence = useRef(0);
+  const [broadcastAudio, onBroadcastCue] = useBroadcastAudio(`${view.sessionId}:${soundEpoch}`);
+  const broadcastRef = useRef(onBroadcastCue);
+  broadcastRef.current = onBroadcastCue;
   const settledRef = useRef<(scene: Record<string, any>) => void>(() => {});
   const [targetPlan, setTargetPlan] = useState<TargetPlan | null>(null);
   const [sourceChoices, setSourceChoices] = useState<any[]>([]);
@@ -780,7 +787,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       settledStack.current = stackKey;
     }
     setAmbient(ambientLayer(marker.view));
-    if (cue) setSoundSignal({ id: ++soundSequence.current, cue, ...(cue === 'damage' ? { amount: lifeLoss(prior, marker.view) } : {}) });
+    if (cue) setSoundSignal({ id: ++soundSequence.current, cue, amount: cueAmount(cue, prior, marker.view, marker.stack?.firstSequence) });
   };
   const initialScene = useRef(scene);
   const initialSelectionKey = JSON.stringify(
@@ -1030,6 +1037,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         player: playerRef,
         sequence: sequenceRef,
         stack: stackRef,
+        broadcast: broadcastRef,
       }, mode);
       vue.current = mounted.vue;
       sceneRef.current = mounted.currentScene;
@@ -1206,7 +1214,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     {controlsHost && createPortal(<>
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
-      <MatchSoundControls view={view} signal={soundSignal} ambient={ambient} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} />
+      <MatchSoundControls view={view} signal={soundSignal} ambient={ambient} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} broadcast={broadcastAudio} />
       {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
     </>, controlsHost)}
     <div className={`local-pixi-vue-host${isReplay ? " replay-pixi-vue-host" : ""}`} ref={host} />

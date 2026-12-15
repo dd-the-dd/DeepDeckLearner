@@ -3,14 +3,15 @@ import { useEffect, useState } from 'react';
 /**
  * Match sound preferences, shared by Settings and every table, kept in this
  * browser. `volume` is the master; `music` (the ambient layers) and
- * `effects` (the cues) are mixed under it, each 0–100.
+ * `effects` (the cues and broadcast stingers) are mixed under it, each
+ * 0–100. `voice` is reserved for the future commentators.
  */
-export type SoundSettings = { enabled: boolean; volume: number; chimes: boolean; music: number; effects: number };
+export type SoundSettings = { enabled: boolean; volume: number; chimes: boolean; music: number; effects: number; voice: number };
 
 export const SOUND_SETTINGS_KEY = 'deepdeck.matchSound.v1';
 const CHANGED = 'deepdeck-sound-settings';
 /** Phase and turn chimes are off by default: they play many times per turn. Music starts low. */
-export const DEFAULT_SOUND_SETTINGS: SoundSettings = { enabled: true, volume: 25, chimes: false, music: 20, effects: 100 };
+export const DEFAULT_SOUND_SETTINGS: SoundSettings = { enabled: true, volume: 25, chimes: false, music: 20, effects: 100, voice: 100 };
 
 /** Visitors who ask for less motion get no music unless they turn it up. */
 function prefersQuiet(): boolean {
@@ -32,6 +33,7 @@ export function loadSoundSettings(): SoundSettings {
       // Settings saved before music existed keep working, with the defaults.
       music: percent(raw.music, prefersQuiet() ? 0 : DEFAULT_SOUND_SETTINGS.music),
       effects: percent(raw.effects, DEFAULT_SOUND_SETTINGS.effects),
+      voice: percent(raw.voice, DEFAULT_SOUND_SETTINGS.voice),
     };
   } catch {
     return { ...DEFAULT_SOUND_SETTINGS, music: prefersQuiet() ? 0 : DEFAULT_SOUND_SETTINGS.music };
