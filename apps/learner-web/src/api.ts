@@ -113,7 +113,8 @@ export type MatchContext = {
   status: 'ready' | 'pending' | 'unavailable';
   // keyed by the engine player id of the seat (the host maps decks to seats)
   players: Record<string, MatchContextPlayer>;
-  favourite: { playerId: string; winRate: number; samples: number } | null;
+  /** `source`: real recorded games between the two decks (`samples` = games) or the analysis estimate. */
+  favourite: { playerId: string; winRate: number; samples: number; source: 'results' | 'estimate' } | null;
   event: { label: string; stage: string | null; score: string | null } | null;
 };
 
@@ -136,7 +137,7 @@ export type MatchContextPlayer = {
 export type MatchContextResponse = {
   status: MatchContext['status'];
   decks: Record<string, Omit<MatchContextPlayer, 'pilot' | 'record' | 'rating'>>;
-  favourite: { deckVersionId: string; winRate: number; samples: number } | null;
+  favourite: { deckVersionId: string; winRate: number; samples: number; source: 'results' | 'estimate' } | null;
   event: (NonNullable<MatchContext['event']> & {
     seats: Array<{ deckVersionId: string | null; pilot: MatchContextPlayer['pilot'] | null; record: MatchContextPlayer['record'] }>;
   }) | null;

@@ -12,9 +12,12 @@ from fastapi.testclient import TestClient
 from deepdeck_learner import app as app_module
 from deepdeck_learner.jobs import JobValidationError
 from deepdeck_learner.match_context import (
+    MIN_GAMES,
     MatchContexts,
     competition_event,
     favourite,
+    head_to_head,
+    results_favourite,
     top_reason,
     with_report,
 )
@@ -127,6 +130,7 @@ def test_the_first_request_is_pending_then_the_report_completes_the_decks(tmp_pa
     assert aggro["answers"] == [{"card": "Lightning Bolt", "cuts": ["line-1"], "text": "Kills Griselbrand"}]
     assert ready["decks"]["reanimator"]["answers"] == []
     assert ready["favourite"]["deckVersionId"] == "reanimator" and ready["favourite"]["samples"] == 1500
+    assert ready["favourite"]["source"] == "estimate"
     assert contexts.get(["aggro", "reanimator"], "legacy") == ready
 
 
@@ -176,9 +180,14 @@ def test_a_cut_names_a_short_line() -> None:
 
 def test_favourite_reads_both_lethal_curves() -> None:
     even = {"samples": 10, "verdict": {"me": {"lethalCurve": [0.5]}, "opponent": {"lethalCurve": [0.5]}}}
-    assert favourite(even, {"me": "a", "opponent": "b"}) == {"deckVersionId": "a", "winRate": 0.5, "samples": 10}
+    assert favourite(even, {"me": "a", "opponent": "b"}) == {"deckVersionId": "a", "winRate": 0.5, "samples": 10,
+                                                             "source": "estimate"}
     fast = {"samples": 10, "verdict": {"me": {"lethalCurve": [0.9, 1]}, "opponent": {"lethalCurve": [0, 0.1]}}}
-    assert favourite(fast, {"me": "a", "opponent": "b"})["winRate"] > 0.9
+    assert favourite(fast, {"me": "a", "opponent": "b"})["winRate"] == 0.85  # never beyond 15-85 %
+    # Burn against Doomsday as analysed: Doomsday's kill line is not modelled, so no estimate at all.
+    no_plan = {"samples": 10, "verdict": {"me": {"lethalCurve": [0, 0.14, 0.59]},
+                                          "opponent": {"lethalCurve": [0, 0.001, 0.009]}}}
+    assert favourite(no_plan, {"me": "a", "opponent": "b"}) is None
     assert favourite({"verdict": {"me": {"lethalCurve": [0]}, "opponent": {"lethalCurve": [0]}}},
                      {"me": "a", "opponent": "b"}) is None
 
@@ -207,6 +216,7 @@ def test_competition_event_gives_stage_score_and_seat_records() -> None:
 def test_match_context_route_needs_the_token_and_answers_pending_first(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     two_decks(tmp_path)
     monkeypatch.setattr(app_module, "matchup_lines_report", lambda manager, payload, url: report())
+    monkeypatch.setattr(app_module, "matchup_digest", lambda manager, payload, url: "rules-code")
     client = TestClient(app_module.create_app(tmp_path))
     token = {"X-DeepDeck-Token": client.get("/api/v1/session").json()["token"]}
     url = "/api/v1/match-context?decks=aggro,reanimator"  # the format comes from the snapshots
@@ -221,3 +231,61 @@ def test_match_context_route_needs_the_token_and_answers_pending_first(monkeypat
     assert client.get("/api/v1/match-context?decks=", headers=token).status_code == 422
     unknown = client.get(url + "&competition=none&match=m1", headers=token).json()
     assert unknown["event"] is None
+
+
+def test_a_computed_context_survives_a_restart_on_disk(tmp_path: Path) -> None:
+    two_decks(tmp_path)
+    calls: list[str] = []
+
+    def counted(payload: dict[str, Any]) -> dict[str, Any]:
+        calls.append(payload["deckA"])
+        return report()
+
+    first = wait_ready(MatchContexts(tmp_path, counted, digest=lambda payload: "rules-1"), ["aggro", "reanimator"])
+    assert first["status"] == "ready" and calls == ["aggro"]
+    assert len(list((tmp_path / ".deepdeck" / "cache" / "match-context").glob("*.json"))) == 1
+
+    def broken(payload: dict[str, Any]) -> dict[str, Any]:
+        raise AssertionError("a restart must read the disk")
+
+    restarted = wait_ready(MatchContexts(tmp_path, broken, digest=lambda payload: "rules-1"), ["aggro", "reanimator"])
+    assert restarted == first
+    # New rules (an Engine build or a rule fix): computed again.
+    wait_ready(MatchContexts(tmp_path, counted, digest=lambda payload: "rules-2"), ["aggro", "reanimator"])
+    assert calls == ["aggro", "aggro"]
+
+
+def results(root: Path, games: list[tuple[str, str]], *, legacy: bool = False) -> None:
+    """Recorded games: (result of aggro, result of reanimator)."""
+    folder = root / ".deepdeck" / "statistics" / "matches"
+    folder.mkdir(parents=True, exist_ok=True)
+    for index, (a, b) in enumerate(games):
+        rows = {"batch-seat-1": {"replayId": f"r{index}", "playerId": "batch-seat-1", "deckVersionId": "aggro", "result": a},
+                "batch-seat-2": {"replayId": f"r{index}", "playerId": "batch-seat-2", "deckVersionId": "reanimator", "result": b}}
+        (folder / f"{index}.json").write_text(json.dumps({"rows": rows}), encoding="utf-8")
+        if legacy:  # the same game in an older per-agent results file: counted once
+            agent = root / ".deepdeck" / "agents" / "agent-1"
+            agent.mkdir(parents=True, exist_ok=True)
+            with (agent / "local-results.jsonl").open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(rows["batch-seat-1"]) + "\n")
+
+
+def test_recorded_games_between_the_two_decks_give_the_favourite(tmp_path: Path) -> None:
+    two_decks(tmp_path)
+    results(tmp_path, [("loss", "win")] * 13 + [("win", "loss")] * 6 + [("draw", "draw")], legacy=True)
+    counts = head_to_head(tmp_path, "aggro", "reanimator")
+    assert counts == {"aggro": 6, "reanimator": 13, "draws": 1, "games": 20}
+    assert results_favourite(counts) == {"deckVersionId": "reanimator", "winRate": 0.65, "samples": 20, "source": "results"}
+    assert head_to_head(tmp_path, "aggro", "aggro")["games"] == 0
+    assert results_favourite({**counts, "games": MIN_GAMES - 1}) is None
+    # Shown even before the analysis is done, and preferred over the estimate once it is.
+    release = threading.Event()
+
+    def slow(payload: dict[str, Any]) -> dict[str, Any]:
+        release.wait(5)
+        return report()
+
+    contexts = MatchContexts(tmp_path, slow)
+    assert contexts.get(["aggro", "reanimator"])["favourite"]["source"] == "results"
+    release.set()
+    assert wait_ready(contexts, ["aggro", "reanimator"])["favourite"]["source"] == "results"

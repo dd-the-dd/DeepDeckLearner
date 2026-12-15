@@ -116,7 +116,13 @@ from .llm_gateway import llm_settings, provider_models, save_llm_settings
 from .local_diagnostics import DiagnosticStore, LocalDiagnosticsMiddleware
 from .local_statistics import local_statistics
 from .match_context import MatchContexts, competition_event
-from .matchup_analysis import deck_lines, hand_analysis, matchup_effect_graph, matchup_lines_report
+from .matchup_analysis import (
+    deck_lines,
+    hand_analysis,
+    matchup_digest,
+    matchup_effect_graph,
+    matchup_lines_report,
+)
 from .models import deck_statistics, local_models, training_statistics
 from .playbooks import (
     agent_playbooks,
@@ -162,7 +168,9 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     local_competitions = CompetitionService(resolved_root, manager)
     match_contexts = MatchContexts(
-        resolved_root, lambda payload: matchup_lines_report(manager, payload, local_engine_url())
+        resolved_root,
+        lambda payload: matchup_lines_report(manager, payload, local_engine_url()),
+        digest=lambda payload: matchup_digest(manager, payload, local_engine_url()),
     )
     from .benchmarks import BenchmarkService
 

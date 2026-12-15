@@ -65,7 +65,7 @@ export function buildMatchContext(response: MatchContextResponse | null, seats: 
     players,
     // A mirror has no favourite seat.
     favourite: response.favourite && favouriteSeats.length === 1
-      ? { playerId: favouriteSeats[0].playerId, winRate: response.favourite.winRate, samples: response.favourite.samples }
+      ? { playerId: favouriteSeats[0].playerId, winRate: response.favourite.winRate, samples: response.favourite.samples, source: response.favourite.source }
       : null,
     event: response.event ? { label: response.event.label, stage: response.event.stage, score: response.event.score } : null,
   };

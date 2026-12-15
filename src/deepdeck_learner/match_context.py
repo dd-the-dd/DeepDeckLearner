@@ -10,12 +10,17 @@ the first request starts it on one background worker and answers `pending` with 
 requests answer `ready` from memory, or `unavailable` (with the decklists) when it failed. A failure is
 retried after `RETRY_SECONDS`.
 
+The favourite comes from real recorded games between the two decks when there are at least
+`MIN_GAMES` (`source: 'results'`), otherwise from the analysis (`source: 'estimate'`, bounded, and left
+out when a deck has no real plan).
+
 Three or four decks: the pairwise analysis does not apply, so the context is `ready` with decklists
 only (no tones, ranks, top cards, plans or answers) and no favourite.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -30,6 +35,7 @@ from deepdeck_examples.effect_graph.lethal import EARLY_TURNS
 from deepdeck_examples.effect_graph.matchup_report import score
 
 from .jobs import JobValidationError
+from .statistics_store import iter_rows
 
 MAX_DECKS = 4
 CACHE_SIZE = 16
@@ -43,19 +49,38 @@ STAGES = {
 }
 DECK_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
+MIN_GAMES = 20
+"""Recorded games between the two decks from which their results, not the estimate, give the favourite."""
+RESULTS_SECONDS = 60.0
+ESTIMATE_RANGE = (0.15, 0.85)
+"""The estimate is never shown beyond these odds: it rests on independent lethal curves."""
+MIN_KILL = 0.10
+"""A deck whose opposed lethal curve stays under this by the horizon has no real plan in the analysis
+(e.g. a combo deck whose kill line it does not model): no estimate then."""
+CACHE_SCHEMA = "match-context/v1"
+Digest = Callable[[dict[str, Any]], str]
+"""`matchup_digest` bound to the manager and Engine URL: payload -> compiled rules and code version."""
 Report = Callable[[dict[str, Any]], dict[str, Any]]
 """`matchup_lines_report` bound to the manager and Engine URL: payload -> report."""
 
 
 class MatchContexts:
-    """Background computation and memory of the matchup part, by deck pair and format."""
+    """Background computation of the matchup part, remembered in memory and on disk, by deck pair and format.
 
-    def __init__(self, root: Path, report: Report, *, workers: int = 1) -> None:
+    `digest(payload)`: what the report depends on besides the deck ids (`matchup_digest`: compiled rules and
+    code version). With it, a computed report is also written to `.deepdeck/cache/match-context/`, so a
+    restarted Learner answers from disk after recompiling the decks (rule cache) instead of re-running the
+    analysis.
+    """
+
+    def __init__(self, root: Path, report: Report, *, digest: Digest | None = None, workers: int = 1) -> None:
         self.root = root
         self.report = report
+        self.digest = digest
         self._lock = threading.Lock()
         self._done: OrderedDict[tuple[str, ...], tuple[str, Any, float]] = OrderedDict()
         self._running: set[tuple[str, ...]] = set()
+        self._results: dict[tuple[str, str], tuple[dict[str, Any] | None, float]] = {}
         self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="match-context")
 
     def get(self, deck_ids: Sequence[str], game_format: str | None = None,
@@ -75,14 +100,29 @@ class MatchContexts:
         game_format = (game_format or "legacy").casefold()
         if len(ids) != 2:
             return {"status": "ready", "decks": decks, "favourite": None, "event": event}
+        played = self._played(ids[0], ids[1])
         key = (ids[0], ids[1], game_format)
         state, value = self._state(key)
         if state == "ready":
-            return {"status": "ready", **with_report(decks, ids, value), "event": event}
+            completed = with_report(decks, ids, value)
+            return {"status": "ready", "decks": completed["decks"], "favourite": played or completed["favourite"],
+                    "event": event}
         if state == "unavailable":
-            return {"status": "unavailable", "decks": decks, "favourite": None, "event": event,
+            return {"status": "unavailable", "decks": decks, "favourite": played, "event": event,
                     "reason": str(value)}
-        return {"status": "pending", "decks": decks, "favourite": None, "event": event}
+        return {"status": "pending", "decks": decks, "favourite": played, "event": event}
+
+    def _played(self, deck_a: str, deck_b: str) -> dict[str, Any] | None:
+        """The favourite from real games between the two decks, re-read at most every `RESULTS_SECONDS`."""
+        pair = (deck_a, deck_b)
+        with self._lock:
+            found = self._results.get(pair)
+            if found is not None and time.monotonic() - found[1] < RESULTS_SECONDS:
+                return found[0]
+        value = results_favourite(head_to_head(self.root, deck_a, deck_b))
+        with self._lock:
+            self._results[pair] = (value, time.monotonic())
+        return value
 
     def _state(self, key: tuple[str, ...]) -> tuple[str, Any]:
         with self._lock:
@@ -100,8 +140,14 @@ class MatchContexts:
 
     def _compute(self, key: tuple[str, ...]) -> None:
         deck_a, deck_b, game_format = key
+        payload = {"deckA": deck_a, "deckB": deck_b, "format": game_format, "onThePlay": True}
         try:
-            value: Any = self.report({"deckA": deck_a, "deckB": deck_b, "format": game_format, "onThePlay": True})
+            path = self._path(key, self.digest(payload)) if self.digest else None
+            value: Any = _read_cache(path) if path else None
+            if value is None:
+                value = slim(self.report(payload))
+                if path:
+                    _write_cache(path, value)
             state = "ready"
         except JobValidationError as error:
             state, value = "unavailable", str(error)
@@ -113,6 +159,105 @@ class MatchContexts:
             self._done.move_to_end(key)
             while len(self._done) > CACHE_SIZE:
                 self._done.popitem(last=False)
+
+    def _path(self, key: tuple[str, ...], digest: str) -> Path:
+        name = hashlib.sha256(json.dumps([*key, digest, CACHE_SCHEMA]).encode("utf-8")).hexdigest()[:32]
+        return self.root / ".deepdeck" / "cache" / "match-context" / f"{name}.json"
+
+
+def slim(report: Mapping[str, Any]) -> dict[str, Any]:
+    """The part of a matchup report the context reads (the full report also holds curves per card)."""
+    verdict = report.get("verdict") or {}
+    rows = ("card", "tone", "dropEarly", "cutValue", "cutEarly", "turnShift", "cuts", "reason")
+    plan_fields = ("id", "rank", "label", "kind", "typicalTurn", "cards", "lethal")
+    return {
+        "samples": report.get("samples"),
+        "verdict": {side: {"lethalCurve": (verdict.get(side) or {}).get("lethalCurve") or [],
+                           "deploy": {"curve": ((verdict.get(side) or {}).get("deploy") or {}).get("curve") or []}}
+                    for side in ("me", "opponent")},
+        "plans": {side: [{k: ({"curve": (p.get("lethal") or {}).get("curve") or []} if k == "lethal" else p.get(k))
+                          for k in plan_fields} for p in (report.get("plans") or {}).get(side) or []]
+                  for side in ("me", "opponent")},
+        "cards": {side: [{k: row.get(k) for k in rows} for row in (report.get("cards") or {}).get(side) or []]
+                  for side in ("me", "opponent")},
+        "cuts": [{k: cut.get(k) for k in ("side", "card", "line", "text")} for cut in report.get("cuts") or []],
+    }
+
+
+def _read_cache(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _write_cache(path: Path, value: Mapping[str, Any]) -> None:
+    """Best effort: a full disk only costs the next restart a recomputation."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pending = path.with_suffix(".pending")
+        pending.write_text(json.dumps(value, separators=(",", ":")), encoding="utf-8")
+        pending.replace(path)
+    except OSError:
+        pass
+
+
+# -- real results ------------------------------------------------------------------------------------
+
+
+def head_to_head(root: Path, deck_a: str, deck_b: str) -> dict[str, int]:
+    """Games the Learner recorded between exactly these two deck versions: wins per deck and draws.
+
+    Sources: the statistics store (`.deepdeck/statistics/matches`: every local batch and competition game,
+    one file per game) and the older per-agent `local-results.jsonl` files, merged by match id. A mirror
+    counts nothing (it cannot favour one deck).
+    """
+    counts = {deck_a: 0, deck_b: 0, "draws": 0, "games": 0}
+    if deck_a == deck_b:
+        return counts
+    games: dict[str, dict[str, dict[str, Any]]] = {}
+    for row in iter_rows(root):
+        match = str(row.get("replayId") or f"{row.get('batchId')}:{row.get('gameIndex')}")
+        games.setdefault(match, {})[str(row.get("playerId") or row.get("actorId"))] = row
+    for path in (*root.glob(".deepdeck/agents/*/local-results.jsonl"), *root.glob(".deepdeck/players/*/local-results.jsonl")):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or not (row.get("replayId") or row.get("batchId")):
+                continue
+            match = str(row.get("replayId") or f"{row.get('batchId')}:{row.get('gameIndex')}")
+            games.setdefault(match, {}).setdefault(str(row.get("playerId") or path.parent.name), row)
+    for rows in games.values():
+        decks = [str(row.get("deckVersionId")) for row in rows.values()]
+        if len(decks) != 2 or set(decks) != {deck_a, deck_b}:
+            continue
+        results = {str(row.get("deckVersionId")): row.get("result") for row in rows.values()}
+        if not all(r in {"win", "loss", "draw"} for r in results.values()):
+            continue
+        counts["games"] += 1
+        winner = next((deck for deck, result in results.items() if result == "win"), None)
+        if winner is None:
+            counts["draws"] += 1
+        else:
+            counts[winner] += 1
+    return counts
+
+
+def results_favourite(counts: Mapping[str, int]) -> dict[str, Any] | None:
+    """The deck with more wins over at least `MIN_GAMES` recorded games (draws count as games)."""
+    games = int(counts.get("games", 0))
+    decks = [key for key in counts if key not in {"games", "draws"}]
+    if games < MIN_GAMES or len(decks) != 2:
+        return None
+    deck = max(decks, key=lambda d: (counts[d], d == decks[0]))
+    return {"deckVersionId": deck, "winRate": round(counts[deck] / games, 4), "samples": games, "source": "results"}
 
 
 # -- decklists ---------------------------------------------------------------------------------------
@@ -275,19 +420,23 @@ def favourite(report: Mapping[str, Any], sides: Mapping[str, str]) -> dict[str, 
     The curves are P(this deck has killed by its turn T) against the other deck's defense. Taken as
     independent, a deck wins when it kills before the other one has; the two play orders are averaged,
     and games where nobody kills by the horizon are left out. `samples`: the report's library orders.
+
+    Left out when a deck has no real plan (its curve stays under `MIN_KILL`); kept within `ESTIMATE_RANGE`.
     """
     verdict = report.get("verdict") or {}
     a = list((verdict.get("me") or {}).get("lethalCurve") or [])
     b = list((verdict.get("opponent") or {}).get("lethalCurve") or [])
-    if not a or not b:
+    if not a or not b or a[-1] < MIN_KILL or b[-1] < MIN_KILL:
         return None
     wins_a = (_first(a, b) + (1 - _first(b, a) - _nobody(a, b))) / 2
     decided = 1 - _nobody(a, b)
     if decided <= 0:
         return None
-    rate_a = min(1.0, max(0.0, wins_a / decided))
+    low, high = ESTIMATE_RANGE
+    rate_a = min(high, max(low, wins_a / decided))
     deck, rate = (sides["me"], rate_a) if rate_a >= 0.5 else (sides["opponent"], 1 - rate_a)
-    return {"deckVersionId": deck, "winRate": round(rate, 4), "samples": int(report.get("samples") or 0)}
+    return {"deckVersionId": deck, "winRate": round(rate, 4), "samples": int(report.get("samples") or 0),
+            "source": "estimate"}
 
 
 def _first(x: Sequence[float], y: Sequence[float]) -> float:

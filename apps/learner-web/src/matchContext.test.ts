@@ -16,7 +16,7 @@ const deck = (id: string, name: string) => ({
 const response = (status: MatchContextResponse['status'] = 'ready'): MatchContextResponse => ({
   status,
   decks: { aggro: deck('aggro', 'Aggro'), reanimator: deck('reanimator', 'Reanimator') },
-  favourite: { deckVersionId: 'reanimator', winRate: 0.62, samples: 1500 },
+  favourite: { deckVersionId: 'reanimator', winRate: 0.62, samples: 40, source: 'results' },
   event: null,
 });
 const seats: MatchSeat[] = [
@@ -57,11 +57,11 @@ test('the context is keyed by player id, with the favourite seat and the event s
   expect(Object.keys(context!.players)).toEqual(['batch-seat-1', 'local-human']);
   expect(context!.players['batch-seat-1']).toMatchObject({ deckName: 'Aggro', pilot: { label: 'Alpha', kind: 'ai' }, record: { wins: 3, losses: 1 }, rating: null });
   expect(context!.players['local-human'].pilot).toEqual({ label: 'AI', kind: 'ai' });
-  expect(context!.favourite).toEqual({ playerId: 'local-human', winRate: 0.62, samples: 1500 });
+  expect(context!.favourite).toEqual({ playerId: 'local-human', winRate: 0.62, samples: 40, source: 'results' });
   expect(context!.event).toEqual({ label: 'Legacy Challenge', stage: 'Grand final', score: '1-0' });
   expect(buildMatchContext(null, seats)).toBeNull();
   expect(buildMatchContext(response(), [])).toBeNull();
-  const mirror = buildMatchContext({ ...response(), favourite: { deckVersionId: 'aggro', winRate: 0.5, samples: 1 } },
+  const mirror = buildMatchContext({ ...response(), favourite: { deckVersionId: 'aggro', winRate: 0.5, samples: 1, source: 'estimate' } },
     [{ ...seats[0] }, { ...seats[1], deckVersionId: 'aggro' }]);
   expect(mirror!.favourite).toBeNull();
 });
