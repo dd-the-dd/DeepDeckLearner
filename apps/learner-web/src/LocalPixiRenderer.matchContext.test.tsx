@@ -13,7 +13,7 @@ vi.mock("@deepdeck/pixi", () => ({
   }),
   PixiBroadcastStage: defineComponent({
     name: "PixiBroadcastStage",
-    props: { matchContext: { type: Object, default: null }, scene: Object, scenes: Array, frameIndex: Number, playing: Boolean, settings: [String, Object] },
+    props: { labels: Object, matchContext: { type: Object, default: null }, scene: Object, scenes: Array, frameIndex: Number, playing: Boolean, settings: [String, Object] },
     emits: ["hold", "update:playbackRate", "broadcast-cue"],
     setup(props, { attrs, emit }) {
       seen.stage = { emit: (event, value) => emit(event as "hold", value) };
@@ -71,4 +71,13 @@ test("a replay table mounts with the director's frames already there, so frame 0
   const replay = mountPixi(document.createElement("div"), {}, events as never, "replay", { scenes, frameIndex: 0, playing: true, settings: "broadcast" });
   mounted.push(replay.vue);
   expect(seen.props[0]).toMatchObject({ component: "PixiBroadcastStage", scenes, settings: "broadcast" });
+});
+
+test("the broadcast stage receives the English labels as a prop, for the table and the director", () => {
+  const replay = mountPixi(document.createElement("div"), {}, events as never, "replay");
+  mounted.push(replay.vue);
+  const labels = seen.props.at(-1)?.labels as { broadcast?: { fastForward?: string }; story?: { title?: string } } | undefined;
+  expect(labels?.broadcast?.fastForward).toMatch(/^Fast-forward/);
+  expect(labels?.story?.title).toBeTruthy();
+  expect(labels?.story?.title).not.toMatch(/récit/i);
 });
