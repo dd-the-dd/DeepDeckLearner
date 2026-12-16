@@ -287,6 +287,17 @@ class LineSearch:
                 node = self._node((name,), family, (group, threat), (), weight)
                 node.damage = value
                 nodes.append(node)
+                if family == "stopper":
+                    # The same line with the threat searched onto the battlefield (Urza's Saga, chapter III):
+                    # it never enters from the stack, so a stopper in play still keeps its rider off.
+                    for tutor, delay in sorted(self.tutors(name).items()):
+                        searched = Group("threat", f"{tutor} (searches {name})", (Alternative(tutor, self.cost(tutor)),),
+                                         land=bool(self.cards[tutor]["profile"].get("isLand")), delay=delay)
+                        found = self._node((name,), family, (group, searched), (), weight)
+                        found.damage = value
+                        found.notes = [f"{tutor} puts {name} onto the battlefield from the library"
+                                       + (f", {delay} turn{'s' if delay > 1 else ''} after it enters." if delay else ".")]
+                        nodes.append(found)
                 if family == "powerToCards":
                     node.notes = [
                         f"Sacrificed as an additional cost, trigger on the stack: draws {value:g} cards"
@@ -308,6 +319,15 @@ class LineSearch:
         nodes: list[Node] = []
         if not dying:
             return nodes
+        # A dying creature that sacrifices itself when it deals combat damage to a player (Cacophony
+        # Scamp): its power is spent twice, once in combat and once as it dies.
+        hit_abilities = {e["to"] for e in self.graph["edges"] if e["side"] == side and e["type"] == "triggersOn"
+                         and self.nodes.get(e["from"], {}).get("event") == "combatDamageToPlayer"}
+        attack_sacrifice = {
+            str((e.get("provenance") or {}).get("card")) for e in self.graph["edges"]
+            if e["side"] == side and e["type"] == "consumes" and e["to"] in hit_abilities
+            and e["from"] in {f"res:{side}:permanents", f"res:{side}:creatures"}
+        } & set(dying)
         for pump, info in self.cards.items():
             pumps = any(e["side"] == side and e["type"] == "produces" and e["to"] == f"res:{side}:creatures"
                         and (e.get("provenance") or {}).get("card") == pump
@@ -340,6 +360,20 @@ class LineSearch:
             node = self._node(creatures, "pumpToDamage", groups, (), size)
             node.damage = value + max(power(c) for c in dying)
             nodes.append(node)
+            if attack_sacrifice:
+                # Cast on one turn, attack on the next: pumped in combat, the hit triggers its own sacrifice.
+                attackers = tuple(sorted(attack_sacrifice))
+                twice = 2 * (value + max(power(c) for c in attackers))
+                attack = (Group("dyingCreature", "creature", tuple(Alternative(c, dying[c]) for c in attackers),
+                                phase="setup", delay=1),) + groups[1:]
+                hit = self._node(attackers, "pumpToDamage", attack, (), impact(Push(life=twice), Push(), self.win))
+                hit.damage = twice
+                hit.notes = [
+                    f"{' / '.join(attackers)} attacks the turn after it is cast, {pump} pumps it by {value} or more,"
+                    f" it deals {twice // 2:g} combat damage, sacrifices itself on the hit and deals"
+                    f" {twice // 2:g} more as it dies: {twice:g} in all. Needs the attack unblocked.",
+                ]
+                nodes.append(hit)
             # The pitch group above needs the fodder seen; a pilot keeps it for the line (and the big
             # fodder worth pitching can rarely be cast first). Shown: the plain hand odds of `pitch_odds`.
             from .interaction import describe_filter, pitch_fodder, pitch_odds
@@ -382,6 +416,29 @@ class LineSearch:
             copy = Group("copy", "copy", tuple(Alternative(c, cost) for c, cost in sorted(enablers.items())), land=True)
             nodes.append(self._node((name,), "copy", (gate, copy), (), size))
         return nodes
+
+    def tutors(self, name: str) -> dict[str, int]:
+        """Cards that put `name` onto the battlefield from the library (a search whose filter it
+        matches), with the turns before it arrives: a Saga's chapter N fires N - 1 turns after it enters."""
+        from .cast_profile import matches
+
+        side, found = self.side, {}
+        battlefield = {f"res:{side}:{r}" for r in ("permanents", "artifacts", "creatures", "lands")}
+        for edge in self.graph["edges"]:
+            origin = edge.get("provenance") or {}
+            tutor = str(origin.get("card") or "")
+            if (edge["side"] != side or edge["type"] != "moves" or edge["from"] != f"res:{side}:library"
+                    or edge["to"] not in battlefield or tutor == name or tutor not in self.cards
+                    or not edge.get("filter") or not matches(self.cards[name], edge["filter"])):
+                continue
+            rules = (self.definitions.get(tutor) or {}).get("rules") or []
+            index = origin.get("ability")
+            rule = rules[index] if isinstance(index, int) and index < len(rules) else {}
+            event = rule.get("event") or {}
+            chapters = [c.get("value") for c in event.get("chapters") or [] if isinstance(c, Mapping)]
+            delay = int(chapters[0]) - 1 if event.get("kind") == "sagaChapterReached" and chapters else 0
+            found[tutor] = min(delay, found.get(tutor, delay))
+        return found
 
     def cost(self, name: str) -> Cost:
         return cost_key(self.cards[name]["profile"]["cost"]) if name in self.cards else ZERO

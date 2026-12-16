@@ -24,12 +24,12 @@ Plan B is therefore audited on its closest lines in each list.
 
 | Gold case | Found? | Line and P(online by turn 1…6), on the play | Where it breaks |
 |---|---|---|---|
-| Bullies A: Karn or Torpor Orb, then Dreadnought | **yes** (stopper family) | Stopper → Dreadnought: 2.2%, 15%, 24%, 30%, 36%, 42%. A 12/12 trample: lethal turn 5 unopposed (2 hits) | Urza's Saga does not tutor Dreadnought: its chapter abilities have **no edge** (gap W1) |
+| Bullies A: Karn or Torpor Orb, then Dreadnought | **yes** (stopper family) | Stopper → Dreadnought: 2.2%, 15%, 24%, 30%, 36%, 42%. A 12/12 trample: lethal turn 5 unopposed (2 hits) | The Saga search was not a route (gap T1, fixed; timing O1 open) |
 | Bullies B analogue (Dreadnought's trigger as a sacrifice outlet) | **partly** | Self-Destruct → Dreadnought: 12 damage once, "never lethal alone". Life's Legacy / Momentous Fall → Dreadnought: draws 12 | The fling is found. Combining it with the combat of another creature is not (gap L1) |
-| Bullies C: a 1-drop, Blazing Shoal, then Blood for the Blood God! or Volcanic Salvo pitched | **partly** (pumpToDamage family) | Scamp / Fireblade Charger / Hero → Shoal pitching an 11–12 card: assembled 7%, 13%, 19%, 25% (turns 1–4) | Counted as "12 damage once, never lethal". The 12 combat damage of the attack before the sacrifice is missed (gap L1), and Scamp's "sacrifice on combat damage" is not read as the outlet (gap W3) |
+| Bullies C: a 1-drop, Blazing Shoal, then Blood for the Blood God! or Volcanic Salvo pitched | **partly** (pumpToDamage family) | Scamp / Fireblade Charger / Hero → Shoal pitching an 11–12 card: assembled 7%, 13%, 19%, 25% (turns 1–4) | Counted as "12 damage once, never lethal": the attack before the sacrifice was missed (gap L1, fixed). After the fix: Scamp attacks, then sacrifices itself, 24 damage, lethal; online 3.1%, 6.1%, 9.3% by turns 2–4, if unblocked |
 | Dark Depths + Thespian's Stage (Marit Lage) | **yes** (copy family) | 0%, 1.4%, 4.1%, 18%, 24%, 31% with the land engines (Monte Carlo); one land a turn: 17% by turn 6 | none. Vesuva is rightly not a copy combo |
 | Field of the Dead early | **yes** (names payoff, land engines simulated) | Field active: 0%, 0.6%, 4.7%, 18%, 33%, 51% (turns 1–6). One land a turn: 0% by turn 6 | Field by turn 5 in 33%: the user's "easy on turn 4 or 5" does not hold on this list. P(turn ≤ 3 given Manabond + Treasure Hunt in hand) is not yet asked of the search (step 3) |
-| Treasure Hunt → lands in hand | **yes** | Exact law of lands revealed: mean 1.77, P(≥ 2) 42%, P(≥ 3) 27%, plus the nonland card (2.70 cards in all) | Manabond has **no edge** (gap W2), although the land simulation plays it |
+| Treasure Hunt → lands in hand | **yes** | Exact law of lands revealed: mean 1.77, P(≥ 2) 42%, P(≥ 3) 27%, plus the nonland card (2.70 cards in all) | Manabond's edge (hand → lands in play) is in the graph, and the land simulation plays it |
 | Mystic Sanctuary rebuy | **partly** | "Puts a dig back on top by turn 6": 25.5% | `find_loops` finds no loop: Loam + Sanctuary + Wasteland is an engine of one land drop a turn, not a free loop (gap S1) |
 | Mana explosion (Lands) | yes | ≥ 4 lands on turn 2: 36%; ≥ 6 on turn 3: 37% | — |
 
@@ -40,23 +40,43 @@ The other Mulch-type digs (Mulch, Winding Way) reveal four cards and give a mean
 
 ## Gaps, classified
 
-**Gaps in our classifier.** These are ours to fix. The IR is complete for each of them.
+Correction. A first reading of the graph used the wrong edge keys and reported Saga chapters,
+Manabond and Scamp's sacrifice as missing. Rebuilt card by card, the graph has all three edges:
 
-- **W1. Saga chapters.** `sagaChapterReached` triggers that grant abilities, and a chapter that
-  searches the library with `chooseCards` then moves the card to the battlefield, give no edge.
-  As a result Urza's Saga is neither a mana source nor a tutor for {0}/{1} artifacts
-  (Dreadnought).
-- **W2. Actions nested in `optionalAction`.** Manabond's "put all lands from hand onto the
-  battlefield" and Scamp's "sacrifice it" produce no edge. This leaves two consumers missing:
-  lands in hand → lands in play, and a self-sacrifice outlet.
-- **W3. The combat-damage trigger (`combatDamageToPlayer`)** is not an event a line can chain on.
-- **L1. Lethal layer: power spent twice.** A creature that attacks for its power and then dies
-  for its power (Scamp, Fireblade Charger, Heartfire Hero) should count combat damage plus death
-  damage. Today pumpToDamage lines count the death damage only, so 12 + 12 = 24 reads as "12,
-  never lethal".
+- Urza's Saga's chapter III: library → artifacts, filtered on mana cost {0}/{1};
+- Manabond: hand → lands in play, all the land cards in hand;
+- Cacophony Scamp: combat damage to a player → its own ability, which consumes a permanent (the
+  sacrifice).
+
+The gaps were in what the line search does with those edges.
+
+**Gaps in our classifier and search.** These are ours to fix.
+
+- **T1. Tutors as a threat route.** A search that puts the threat onto the battlefield was not
+  an alternative way to get the threat. **Fixed:** `LineSearch.tutors` reads every library →
+  battlefield move whose filter the threat matches. The filter matcher learned
+  `manaCostEquals`. A Saga's delay is read from its chapter number.
+- **L1. Power spent twice.** A creature that sacrifices itself on combat damage (an edge from
+  `combatDamageToPlayer` to an ability consuming a permanent) and deals its power as it dies
+  now gives an attack variant of the pump line. It is cast on one turn, attacks on the next,
+  and deals 2 × (pump + power). **Fixed.**
+- **C1. Alternative cost "sacrifice a creature" is unmapped in `cast_profile`.** Flare of
+  Duplication's alternative cost shows `unmapped: ["sacrificePermanent"]`. Open: it is a free
+  sacrifice outlet, Heartfire Hero's way to die after the pump.
+- **G1. Granted abilities.** `grantAbility` changes no resource in the walker, so Urza's Saga
+  chapters I and II (a mana ability, a Construct maker) are not read. Open.
+- **O1. Per-alternative timing.** In the Saga route, the stopper and the Saga are both needed
+  on the deploy turn, while in play the stopper may come up to two turns later. The graph's
+  Saga line therefore underestimates.
+  - Graph: 0.2% by turn 3.
+  - Independent Monte Carlo of the union of both routes, 200,000 shuffles, on the play: 2.2%,
+    14%, 31%, 38% by turns 1–4. The hand route alone gives 2.2%, 14%, 22%, 29%, so the Saga
+    adds about 8 points from turn 3.
+  - On the draw: 3.9%, 20%, 38%, 45%.
+  - Open.
 - **S1. Per-turn engines.** Repeatable value that costs one land drop a turn (Loam plus a
   self-binning land, Sanctuary re-entering) is not a free loop, so `find_loops` is right to miss
-  it. The search needs an "engine per turn" class with its yield per turn.
+  it. The search needs an "engine per turn" class. Open.
 
 **IR gaps, for the Oracle compiler.**
 
@@ -65,8 +85,21 @@ The other Mulch-type digs (Mulch, Winding Way) reveal four cards and give a mean
 - Spider-Punk's riot choice (`applyRiotChoice`) is unmapped by our walker. It is IR the walker
   does not read yet, not a compiler gap.
 
-The basic lands (Forest, Island, Mountain, Swamp) carry no rules. They are read through their
-land types, so this is expected and not a gap.
+The basic lands carry no rules. They are read through their land types, as expected.
+
+**What the Oracle texts say about the user's sequences.**
+
+- Blood for the Blood God! ({8}{B}{B}{R}, mana value 11) and Volcanic Salvo ({10}{R}{R}, mana
+  value 12) do not sacrifice anything. They are the red cards Blazing Shoal exiles for X = 11 or
+  12.
+- The sacrifice comes from elsewhere:
+  - Cacophony Scamp's own trigger when it deals combat damage (path C);
+  - Phyrexian Dreadnought's entering trigger, "sacrifice creatures with total power 12" (path B);
+  - Flare of Duplication's alternative cost.
+- Heartfire Hero gets +1 from valiant when Shoal targets it, and deals its power to each opponent
+  as it dies. Without one of the outlets above, it does not die after combat.
+- Path B (Scamp pumped, then sacrificed to Dreadnought's trigger) works under the Oracle text,
+  but it needs Dreadnought and Shoal in the same list. None of the user's three lists has both.
 
 ## Plan that follows
 

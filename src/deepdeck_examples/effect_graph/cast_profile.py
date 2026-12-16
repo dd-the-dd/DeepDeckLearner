@@ -326,6 +326,9 @@ def matches(card: Mapping[str, Any], where: Mapping[str, Any] | None) -> bool:
         return "Instant" not in type_line and "Sorcery" not in type_line
     if kind == "colorContains":
         return COLOR_NAMES.get(str(where.get("value")), "") in card_colors(card)
+    if kind == "manaCostEquals":
+        # Urza's Saga: "an artifact card with mana cost {0} or {1}" (the printed cost, not the mana value).
+        return str(card.get("manaCost") or "").replace(" ", "") == str(where.get("value") or "").replace(" ", "")
     if kind == "and":
         return all(matches(card, w) for w in where.get("operands") or [])
     if kind == "or":
