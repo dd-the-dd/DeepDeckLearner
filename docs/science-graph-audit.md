@@ -229,3 +229,24 @@ London mulligans. Each mulligan bottoms a card, a land first.
 - Two things are not modelled yet and may raise it: Sanctuary's rebuy of Treasure Hunt, and
   keeping lands rather than playing them.
 - The opponent can redirect Storm by discarding their own lands, which this model ignores.
+
+### Round 8: Echoing Deeps, and the Sanctuary rebuy in the hand play-out
+
+- **Echoing Deeps is an IR gap, not a walker gap.** Its compiled rules hold only `{T}: Add {C}`;
+  "enter as a copy of a land card in a graveyard" is not in the IR. The walker already maps
+  `copyEnteringPermanent`, so the edge will appear once the compiler emits the replacement.
+- **Sanctuary rebuy in `hand_kill_turns`.** Once a land dig is in the graveyard, the play-out
+  plays lands that count toward the rebuy land's untapped condition. That test is read through
+  `enters_tapped`, with no land types in the code. The rebuy land is played as soon as it would
+  enter untapped, and the dig goes back on top of the library. `rebuy=False` turns this off.
+- **What-if Lightning Storm, mulligan for Treasure Hunt or Gamble:**
+
+  | Case | T4 | T5 | T6 | T8 |
+  |---|---|---|---|---|
+  | Without the rebuy | 1.5% | 3.0% | 4.2% | 8.6% |
+  | With the rebuy | 1.1% | 1.9% | 2.9% | 7.3% |
+
+- **The rebuy costs the hand plan.** Each Island played to turn on Sanctuary is 2 damage taken
+  out of the hand. A recast Treasure Hunt returns about 1.8 lands, so 3.5 damage. The user's
+  fallback, "play a Maze or a Wasteland and recast Treasure Hunt", is the better line in this
+  model. For the Field plan (`land_play`), the rebuy fires by turn 10 in 28.5% of games.

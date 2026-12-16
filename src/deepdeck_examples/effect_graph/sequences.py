@@ -142,12 +142,15 @@ def other(side: str) -> str:
 
 def hand_kill_turns(search: Any, orders: Iterable[Sequence[str]], *, life: int = 20, horizon: int = 8,
                     mulligan_for: Sequence[str] = (), max_mulligans: int = 0,
-                    damage: Any = None, finishers: Sequence[str] | None = None) -> list[int | None]:
+                    damage: Any = None, finishers: Sequence[str] | None = None,
+                    rebuy: bool = True) -> list[int | None]:
     """The turn a hand-size finisher deals `life` damage, per shuffle (no opponent, colours ignored).
 
     Policy: play the hand-size guard first, other lands until the finisher is castable, cast land
     digs whenever possible (their reveal or take read from the graph), keep every other card;
-    discard down to seven at end of turn unless a guard is in play. `mulligan_for`: take London
+    discard down to seven at end of turn unless a guard is in play. A rebuy land (Mystic Sanctuary)
+    is played when it would enter untapped with a dig in the graveyard: the dig goes back on top
+    (`rebuy=False` plays it as a plain land). `mulligan_for`: take London
     mulligans, up to `max_mulligans`, until one of these cards is in the seven (the extra cards go
     to the bottom, lands first). `damage(hand)` and `finishers` override the graph's reading (a what-if for
     an effect the IR does not carry yet)."""
@@ -175,6 +178,7 @@ def hand_kill_turns(search: Any, orders: Iterable[Sequence[str]], *, life: int =
             worst = next((c for c in hand if c in deck.lands), hand[-1])
             hand.remove(worst)
         lands: list[str] = []
+        grave: list[str] = []
         kill = None
         for turn in range(1, horizon + 1):
             if (turn > 1 or not search.on_the_play) and top < len(order):
@@ -182,17 +186,31 @@ def hand_kill_turns(search: Any, orders: Iterable[Sequence[str]], *, life: int =
                 top += 1
             held = [c for c in hand if c in deck.lands]
             pick = next((c for c in held if c in guards and c not in lands), None)
+            if pick is None and grave and rebuy:
+                pick = next((c for c in held if c in play.rebuyers and not play.enters_tapped(c, lands)
+                             and any(play._match(g, play.rebuyers[c]["filter"]) for g in grave)), None)
+            waiting = [c for c in held if c in play.rebuyers] if rebuy and grave else []
+            if pick is None and waiting:  # build toward the rebuy land's untapped condition
+                pick = next((c for c in held if c not in play.rebuyers
+                             and any(not play.enters_tapped(w, [c] * 3) for w in waiting)), None)
             if pick is None and held and len(lands) < need:
                 pick = held[0]
             if pick is not None:
                 hand.remove(pick)
+                untapped = not play.enters_tapped(pick, lands)
                 lands.append(pick)
+                rebuyer = play.rebuyers.get(pick) if rebuy else None
+                back = next((g for g in grave if rebuyer and play._match(g, rebuyer["filter"])), None)
+                if rebuyer and back and (untapped or not rebuyer["untapped"]):
+                    grave.remove(back)
+                    order.insert(top, back)
             mana = len(lands)
             for name in sorted((c for c in hand if c in diggers), key=lambda n: cost[n]):
                 if name not in hand or cost[name] > mana:
                     continue
                 mana -= cost[name]
                 hand.remove(name)
+                grave.append(name)
                 detail = play.behaviour[name]["actions"][play.spells[name]]
                 if play.spells[name] == "reveal":
                     while top < len(order):
