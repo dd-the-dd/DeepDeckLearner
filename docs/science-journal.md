@@ -1167,3 +1167,51 @@ wins 3 times in 4.
 - Never let a piece the line needs die for nothing: here, decline casting Dreadnought until a
   stopper is in play.
 - Cast the stopper first.
+
+### The agent plays the graph's guards (2026-12-16)
+
+**What it does.** `line_guards.read_guards` reads, from the line search's rider lines:
+
+- each card that loses itself as it enters (here Phyrexian Dreadnought);
+- its unlockers, in play first: stoppers and death-trigger converters (Karn, Torpor Orb);
+- its helpers, cast in response: fling or draw (Self-Destruct, Life's Legacy, Momentous Fall).
+
+`GuardedAgent` is the reference agent with two changes, and no card is named in the code:
+
+1. It never casts a guarded card while no unlocker is in play and no helper can follow it with
+   the mana left.
+2. Holding a guarded card with no unlocker in play, it casts an unlocker as soon as it can,
+   unless it plays its land first.
+
+It is bench variant `guards`.
+
+**Same 40 deals** (38 read; 2 Engine timeouts, one more than before):
+
+| | Reference (39) | Guards (38) |
+|---|---|---|
+| Line deployed by own turn 3 / 4 / 6 / 8 | 0 / 0 / 1 / 2 | 4 / 5 / 8 / 9 |
+| Stopper in play by own turn 4 | 12 | 17 |
+| Dreadnought sacrificed on entering | 31 games | 16 games |
+| Wins (Maverick / UWx Control) | 5 / 8 | 11 / 11 |
+| Won by own turn 6 / 8 / 10 | 5% / 18% / 31% | 26% / 34% / 53% |
+| Games where the line is deployed: results | 3 W, 1 L | 12 W, 1 D |
+
+**Model against Engine.** By turns 6 and 8, the model (goldfish, unblocked) says 30% and 42%.
+The Engine now says 26% and 34% against real opponents, down from 5% and 18%. Most of the gap
+was the agent.
+
+**No regression.** On 8 bench deals (Dimir Tempo against the four opponents), every decision
+trace is identical to the reference. No other bench deck has a rider card, so the guards are
+empty and the agent is the reference.
+
+**Still lost:**
+
+- 8 Dreadnoughts are searched onto the battlefield by Urza's Saga chapter III with no stopper
+  in play. The tutor's choice is not guarded yet; that is the next lever.
+- 4 come from deliberate fling lines (Self-Destruct in response).
+
+**Mosswort Bridge.** Its hideaway is in the IR, and the graph has the edges: library → exile
+(look at 4, keep 1), then exile → stack without paying, under the condition "creatures with total
+power 10 or more". This is not an IR gap. For Bullies the route cannot reach Dreadnought, since
+it needs ten power in play before it. Hiding Dreadnought (9 reference games) takes a piece of the
+line away.

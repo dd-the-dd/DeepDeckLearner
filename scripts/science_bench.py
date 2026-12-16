@@ -79,6 +79,7 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     "soft-counter": lambda: ForgeReferenceAgent(soft_counters=True),
     # E2: Brainstorm puts back the cards worth least in hand and keeps a shuffle outlet.
     "put-back": lambda: ForgeReferenceAgent(put_back_equity=True),
+    "guards": lambda: _guarded(),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 
@@ -227,6 +228,12 @@ class Auditor(Agent):
         })
 
 
+def _guarded() -> Agent:
+    from deepdeck_examples.line_guards import GuardedAgent
+
+    return GuardedAgent()
+
+
 # -- prepare ----------------------------------------------------------------------------------
 
 
@@ -264,7 +271,11 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
     from deepdeck_examples.local_batch import _terminal, _winner
 
     cache = Path(spec["cache"])
-    auditors = [Auditor(VARIANTS[spec["variant"]]()), Auditor(ForgeReferenceAgent())]
+    subject_agent = VARIANTS[spec["variant"]]()
+    if hasattr(subject_agent, "use_deck"):  # the graph's guards, read from the subject's compiled list
+        deck_id = spec.get("subjectDeck") or BENCH["subject"]["id"]
+        subject_agent.use_deck(json.loads((cache / "cards" / f"{deck_id}.json").read_text("utf-8")))
+    auditors = [Auditor(subject_agent), Auditor(ForgeReferenceAgent())]
     runners = [lab._runner(a, spec["engineUrl"], f"science{i}") for i, a in enumerate(auditors)]
     tasks = [asyncio.create_task(r.serve()) for r in runners]
     started = time.monotonic()
@@ -315,6 +326,8 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
         "decisions": len(subject.trace), "trace": subject.trace,
         "opponentTrace": hashlib.blake2s("".join(opponent.trace).encode(), digest_size=6).hexdigest(),
         "audit": subject.audit, "opponentAudit": opponent.audit, "snapshots": subject.snapshots,
+        "guards": ([subject.delegate.held, subject.delegate.unlocked]
+                   if hasattr(subject.delegate, "held") else None),
         "msPerDecision": round(1000 * subject.seconds / max(1, len(subject.trace)), 1),
         "fallbacks": [subject.fallbacks, opponent.fallbacks],
         "seconds": round(time.monotonic() - started, 1),
