@@ -276,6 +276,10 @@ def regime_outlook(us: Deck, them: Deck) -> str:
     if theirs and theirs.path.kind in {"combo", "reanimation"} and theirs.p >= 0.3:
         return (f"combo imminent: {them.name}'s {theirs.path.label} is assembled by turn {theirs.path.turn} in "
                 f"{round(100 * theirs.p)}% of games; our answers must be ready by then")
+    if theirs.path.kind in {"combo", "reanimation"}:
+        return (f"combo, not yet imminent: {them.name}'s {theirs.path.label} is assembled by turn "
+                f"{theirs.path.turn} in only {round(100 * theirs.p)}% of games, so it plays a longer game around it; "
+                "our answers to its pieces matter more than our clock")
     if ours and ours.path.kind in {"combo", "reanimation"} and ours.p >= 0.3:
         return f"combo imminent on our side: our {ours.path.label} by turn {ours.path.turn} in {round(100 * ours.p)}%"
     if theirs and theirs.path.kind == "altWin" and not any(d.path.kind == "combat" for d in them.paths):

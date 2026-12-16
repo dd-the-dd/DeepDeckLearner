@@ -556,6 +556,27 @@ combat path from 93% to 64% by turn 3 (Death's Shadow, Cecil) and turns off 24 o
 against 0 of its own. The composition alone thus names one cause of the Eldrazi gap of the
 matchup sheets (model 57% against Engine 36%).
 
+**Dark Depths with Thespian's Stage, read as a combo path.** Two IR shapes:
+
+- `counter_gated_token`: a card that enters with counters and, once none are left, makes a token
+  of power 10 or more (Marit Lage);
+- `copies_a_land_in_play`: a land that *becomes* a copy of a land already in play, so the copy
+  has no counters.
+
+Vesuva *enters* as a copy and so gets the ten ice counters. It does not complete the combo; the
+IR reading and the rules agree. The path needs Depths, Stage and two more lands for the {2}, so
+it is read at turn 4. What breaks it is land destruction, ability counters (Stifle on the trigger
+or the Stage ability) and naming a card. Counterspells and hand disruption do not touch lands.
+
+Bench result. Against the constructed Lands list, Dimir's Wasteland is **weak against its mana**
+(100% → 100%) but **strong against its win** (it needs a second Dark Depths). This is the kind of
+split a video can show.
+
+The constructed list (1 Depths, 2 Stage, no land tutors such as Crop Rotation) assembles it by
+turn 4 in only 5% of games. A real list with tutors would read higher. Answers to the 20/20
+token itself (Swords to Plowshares, bounce) are not read; Marit Lage is indestructible, so
+destroy effects do not count anyway.
+
 ### Engine confirmation of a comparator verdict: Surgical Extraction (`scripts/science_confirm.py`)
 
 Question: the comparator says that removing a piece is strong against Reanimator and weak

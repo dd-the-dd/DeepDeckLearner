@@ -60,7 +60,12 @@ ANSWER_WORDS = {
     "removal": "creature removal", "counter": "counterspells", "discard": "hand disruption",
     "graveyardHate": "graveyard hate", "nameCard": "cards that name a card",
     "manaValueLock": "Chalice-type locks",
+    "landDestruction": "land destruction", "abilityCounter": "ability counters",
 }
+LAND_COMBO_TURN = 4
+"""Dark Depths + Thespian's Stage on its own lands: the pair plus two more for the {2}."""
+BIG_TOKEN = 10
+"""A token at least this big wins on its own (Marit Lage, 20/20 flying indestructible)."""
 LOCK_VALUES = (0, 1, 2)
 """The mana values a Chalice of the Void is set on in practice."""
 
@@ -71,6 +76,9 @@ LOCK_VALUES = (0, 1, 2)
 def answer_kinds(card: Mapping[str, Any]) -> set[str]:
     """What a card can answer with, read from its IR."""
     kinds: set[str] = set()
+    land_hit = {"wasteland": "landDestruction", "stifle": "abilityCounter"}.get(str(disruptor_kind(card)))
+    if land_hit:
+        kinds.add(land_hit)
     if is_land(card):
         return kinds
     if disruptor_kind(card) == "graveyardHate":
@@ -129,6 +137,35 @@ def printed_mana_value(card: Mapping[str, Any]) -> int:
     return total
 
 
+def counter_gated_token(card: Mapping[str, Any]) -> bool:
+    """Dark Depths: enters with counters; when none are left, it makes a token big enough to win."""
+    rules = _rules(card)
+    enters_with = any(r.get("kind") == "replacementEffect" and "putEnteringCounters" in _kinds(r) for r in rules)
+    for rule in rules:
+        event = rule.get("event") or {}
+        if rule.get("kind") != "triggeredAbility" or event.get("kind") != "stateConditionMet":
+            continue
+        if not any(n.get("kind") == "countCounters" for n in _walk(event)):
+            continue
+        for node in _walk(rule.get("effects") or []):
+            power = ((node.get("token") or {}).get("power") or {}) if node.get("kind") == "createTokens" else {}
+            value = power.get("value") if isinstance(power, Mapping) else power
+            if enters_with and isinstance(value, int) and value >= BIG_TOKEN:
+                return True
+    return False
+
+
+def copies_a_land_in_play(card: Mapping[str, Any]) -> bool:
+    """Thespian's Stage: becomes a copy of a land already in play, so the copy has no counters.
+    Vesuva enters as a copy and gets the entering counters: it does not count."""
+    for rule in _rules(card):
+        if rule.get("kind") != "activatedAbility" or "becomeCopyOfPermanent" not in _kinds(rule):
+            continue
+        if any(n.get("kind") == "cardTypeContains" and n.get("value") == "Land" for n in _walk(rule)):
+            return True
+    return False
+
+
 def _tutor_target(card: Mapping[str, Any]) -> str | None:
     """"any" for a tutor to hand or play, "graveyard" for one to the graveyard (Entomb)."""
     if is_land(card):
@@ -163,7 +200,7 @@ class Role:
     def words(self) -> str:
         names = ", ".join(f"{n} {name}" for name, n in self.cards[:4])
         more = f" and {len(self.cards) - 4} more" if len(self.cards) > 4 else ""
-        return f"{self.label}: {self.copies} cards ({names}{more})"
+        return f"{self.label}: {self.copies} card{'s' if self.copies != 1 else ''} ({names}{more})"
 
 
 @dataclass(frozen=True)
@@ -273,6 +310,14 @@ def deck_paths(cards: Sequence[Mapping[str, Any]]) -> list[Path]:
                 {"counter", "discard", "nameCard"})
             roles.append(_role(" / ".join(sorted(group)), group, copies, answers))
         paths.append(Path("combo", "combo: " + " + ".join(r.label for r in roles), tuple(roles), tutors["any"], size))
+    gates = [n for n, c in by_name.items() if counter_gated_token(c)]
+    copiers = [n for n, c in by_name.items() if copies_a_land_in_play(c)]
+    if gates and copiers:
+        land_answers = ("landDestruction", "abilityCounter", "nameCard")
+        roles_ = (_role(" / ".join(gates), gates, copies, land_answers),
+                  _role(" / ".join(copiers), copiers, copies, land_answers))
+        paths.append(Path("combo", "combo: " + " + ".join(r.label for r in roles_), roles_, tutors["any"], size,
+                          LAND_COMBO_TURN))
     for c in spells:
         if "winGame" in _kinds(_rules(c)) and not loops:
             role = _role(str(c["name"]), [str(c["name"])], copies, ("counter", "discard", "nameCard"))
