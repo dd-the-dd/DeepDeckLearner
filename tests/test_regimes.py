@@ -7,6 +7,7 @@ Each position is built by hand and labelled with the regime a player would name.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -59,7 +60,23 @@ def custom(definition, owner, n=0):
             "definition": {"id": definition["name"], **definition}}
 
 
-def game(ours=(), theirs=(), *, turn=8, life=20, their_life=20, opponents=1, hand=()):
+GUTTERSNIPE = {
+    "name": "Guttersnipe", "typeLine": "Creature — Goblin Shaman", "manaCost": "{2}{R}",
+    "power": 2, "toughness": 2,
+    "rules": [{
+        "kind": "triggeredAbility", "source": {"kind": "self"},
+        "event": {"kind": "spellCast", "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+                  "where": {"kind": "or", "operands": [{"kind": "cardTypeContains", "value": "Instant"},
+                                                         {"kind": "cardTypeContains", "value": "Sorcery"}]}},
+        "effects": [{"kind": "dealDamage", "amount": {"kind": "integer", "value": 2}, "source": {"kind": "self"},
+                     "recipient": {"kind": "opponentsOf",
+                                   "player": {"kind": "controllerOf", "object": {"kind": "self"}}}}],
+    }],
+}
+
+
+def game(ours=(), theirs=(), *, turn=8, life=20, their_life=20, opponents=1, hand=(), active=1):
+    """`active` is the index of the player whose turn it is: 0 is us, 1 the first opponent."""
     players = [{"id": "p1", "life": life, "hand": list(hand), "battlefield": list(ours),
                 "library": [], "graveyard": [], "exile": []}]
     for index in range(opponents):
@@ -67,7 +84,7 @@ def game(ours=(), theirs=(), *, turn=8, life=20, their_life=20, opponents=1, han
         battlefield = [dict(c, owner=pid, controller=pid) for c in theirs] if index == 0 or opponents > 1 else []
         players.append({"id": pid, "life": their_life, "hand": [], "battlefield": battlefield,
                         "library": [], "graveyard": [], "exile": []})
-    return Game({"turnNumber": turn, "activePlayer": 1, "step": "precombatMain", "players": players,
+    return Game({"turnNumber": turn, "activePlayer": active, "step": "precombatMain", "players": players,
                  "stack": [], "combat": {"attackers": [], "blockers": []}}, "p1")
 
 
@@ -117,6 +134,31 @@ POSITIONS = [
      game([custom(TALRAND, "p1")], [bear("p2", 1)], life=40, their_life=40, opponents=3),
      "value_engine", "us", None),
     ("turn 12, both boards swept", game(turn=12), "attrition", "both", None),
+    # Forced defense: we win every exchange, but the counterattack kills us if we attack.
+    ("our three 3/3s at 4 life against four bears: attacking lets two bears through",
+     game([bear("p1", i, 3, 3) for i in range(3)], [bear("p2", i) for i in range(4)], life=4),
+     "forced_defense", "us", None),
+    ("their three 3/3s at 4 life against our four bears",
+     game([bear("p1", i) for i in range(4)], [bear("p2", i, 3, 3) for i in range(3)], their_life=4),
+     "forced_defense", "them", None),
+    # Locks: one permanent stops every attack while the other side does not need to attack.
+    ("our 3/3 against their 0/5 wall",
+     game([bear("p1", 1, 3, 3)], [bear("p2", 1, 0, 5, "Defender")]), "lock", "us", None),
+    ("their 3/3 against our 0/5 wall",
+     game([bear("p1", 1, 0, 5, "Defender")], [bear("p2", 1, 3, 3)]), "lock", "them", None),
+    # Initiative: equal clocks, the side whose turn it is hits first and wins the race.
+    ("unblockable bears both at 4 life, our turn",
+     game([bear("p1", 1, 2, 2, "Can't be blocked")], [bear("p2", 1, 2, 2, "Can't be blocked")],
+          life=4, their_life=4, active=0),
+     "awaiting_answer", "them", None),
+    ("unblockable bears both at 4 life, their turn",
+     game([bear("p1", 1, 2, 2, "Can't be blocked")], [bear("p2", 1, 2, 2, "Can't be blocked")],
+          life=4, their_life=4, active=1),
+     "awaiting_answer", "us", None),
+    # Several ways to win: their Guttersnipe is walled, but its triggers kill us anyway.
+    ("their walled Guttersnipe burns us at 4 life",
+     game([bear("p1", 1, 3, 3)], [custom(GUTTERSNIPE, "p2")], life=4),
+     "awaiting_answer", "us", None),
     ("their Griselbrand against our Murktide: we must answer it",
      game([ir("Murktide Regent", "p1")], [ir("Griselbrand", "p2")], life=7),
      "awaiting_answer", "us", None),
@@ -154,3 +196,22 @@ def test_combat_reads_keyword_groups():
 
     assert {"flying", "lifelink"} <= combat_keywords(Card(ir("Griselbrand", "p1")))
     assert {"trample", "haste"} <= combat_keywords(Card(ir("Reality Smasher", "p1")))
+
+
+def test_lock_gives_the_chance_to_draw_an_answer():
+    position = game([bear("p1", 1, 3, 3)], [bear("p2", 1, 0, 5, "Defender"), bear("p2", 2, 1, 1, "Flying")])
+    found = detect_regime(position, answers=4, library=40)
+    assert (found.name, found.side) == ("lock", "us"), found.sentence
+    # Their 1/1 flier needs 20 turns: 19 draws to find one of 4 answers in 40 cards.
+    assert found.signals["theirClock"] == 20
+    assert found.signals["pAnswer"] == pytest.approx(1 - math.comb(36, 19) / math.comb(40, 19), abs=1e-3)
+    assert "answers" in found.sentence
+
+
+def test_repeated_damage_counts_every_opponent():
+    from deepdeck_examples.combat_game import repeated_damage
+
+    damage, reason = repeated_damage(Card(custom(GUTTERSNIPE, "p1")), 3)
+    assert damage == 6 and "each opponent" in reason
+    found = detect_regime(game([bear("p1", 1, 3, 3)], [custom(GUTTERSNIPE, "p2")], life=4))
+    assert found.signals["theirFastestPath"] == "repeated damage"

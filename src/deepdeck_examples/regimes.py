@@ -22,7 +22,18 @@ from typing import Any
 
 from deepdeck_agent import Card, Game
 
-from .strategic_graph import _can_combat_block, combat_keywords
+from .combat_game import (
+    NEVER,
+    Body,
+    Lock,
+    bodies,
+    combat_clock,
+    coupled_race,
+    forced_defense,
+    lock_piece,
+    p_answer,
+    side_clocks,
+)
 
 DEVELOPMENT_TURNS = 2
 """Rounds (each player's turns) during which an empty board still counts as the opening."""
@@ -74,6 +85,24 @@ REGIMES: dict[str, RegimeSpec] = {
             ("small_ground_creature",),
             (("blockers arrive but some damage still gets through", True),),
             (("the last attacker is walled", True), ("the blockers fall", True)),
+        ),
+        RegimeSpec(
+            "forced_defense", "Forced defense",
+            "We win the exchanges, but any attack that gains something leaves too few blockers home: "
+            "the counterattack would kill us. Hold the ground until the attack is safe.",
+            ("blocker", "life_gain", "removal", "fog", "vigilance"),
+            ("haste", "card_flow"),
+            (("our life falls below what our home blockers can protect", True),),
+            (("a removal or a new blocker makes an attack safe", False), ("their attackers die in blocks", True)),
+        ),
+        RegimeSpec(
+            "lock", "Lock",
+            "Our damage is zero because of one permanent of theirs: the game is a race to draw an "
+            "answer to it before their clock runs out.",
+            ("removal_of_piece", "search", "card_draw", "evasion"),
+            ("ground_creature", "slow_value"),
+            (("a blocker or lock piece walls every attacker we have", True),),
+            (("the piece is removed", False), ("we find a way around it", False)),
         ),
         RegimeSpec(
             "ground_stall", "Ground stall",
@@ -211,64 +240,12 @@ def engine_of(card: Card) -> str | None:
 
 
 def _creatures(cards: Sequence[Card]) -> list[Card]:
-    return [c for c in cards if c.is_type("Creature") and c.power > 0]
+    return [c for c in cards if c.is_type("Creature")]
 
 
 def _ready(cards: Sequence[Card]) -> list[Card]:
     """The same creatures untapped: a regime is about the next combats, not this instant."""
     return [Card({**c.raw, "tapped": False}) for c in cards]
-
-
-@dataclass(frozen=True)
-class Pressure:
-    """What one side's creatures do to the other's life over the next turns."""
-
-    through: int
-    """Damage a turn from attackers no blocker can stop for good."""
-    turns: int
-    """Turns to kill once chump blocks are spent (99: never)."""
-    held: int
-    """Power of attackers a blocker holds: it survives the block or trades with the attacker."""
-    hitters: tuple[Card, ...] = ()
-
-
-def _holds(blocker: Card, attacker: Card) -> bool:
-    """The blocker stops this attacker every turn: it survives, or the exchange kills the attacker."""
-    if not _can_combat_block(blocker, attacker):
-        return False
-    attack, block = combat_keywords(attacker), combat_keywords(blocker)
-    if "trample" in attack and attacker.power > blocker.toughness:
-        return False
-    survives = blocker.toughness > attacker.power and "deathtouch" not in attack
-    trades = blocker.power >= attacker.toughness or "deathtouch" in block
-    return survives or (trades and "indestructible" not in attack)
-
-
-def pressure(attackers: Sequence[Card], defenders: Sequence[Card], life: int) -> Pressure:
-    """Greedy and explainable: each defender holds at most one attacker (biggest first); the
-    attackers left over hit, and the defenders left over chump block the biggest of them once."""
-    attackers = sorted(_ready(attackers), key=lambda c: -c.power)
-    free = _ready(defenders)
-    held = 0
-    hitters: list[Card] = []
-    for attacker in attackers:
-        holder = next((d for d in sorted(free, key=lambda d: d.power + d.toughness) if _holds(d, attacker)), None)
-        if holder is not None:
-            free.remove(holder)
-            held += attacker.power
-        else:
-            hitters.append(attacker)
-    through = sum(c.power * (2 if "doublestrike" in combat_keywords(c) else 1) for c in hitters)
-    if through <= 0:
-        return Pressure(0, 99, held, ())
-    chumps = [d for d in free if any(_can_combat_block(d, a) for a in hitters)]
-    remaining, turns = max(1, life), 0
-    while remaining > 0 and turns < 99:
-        turns += 1
-        blocked = sorted(hitters, key=lambda c: -c.power)[:len(chumps)]
-        chumps = chumps[len(blocked):]
-        remaining -= through - sum(c.power for c in blocked)
-    return Pressure(through, turns, held, tuple(hitters))
 
 
 def _plural(cards: Sequence[Card], one: str, many: str) -> str:
@@ -294,35 +271,79 @@ def damage_to_deal(game: Game) -> int:
 # -- the detector ------------------------------------------------------------------------------
 
 
-def detect_regime(game: Game, *, combo_pieces: Mapping[str, str] | None = None) -> Regime:
+def _turns(n: int) -> str:
+    return "never" if n >= NEVER else f"in {n} turn{'s' if n > 1 else ''}"
+
+
+def _bodies_names(items: Sequence[Body], limit: int = 2) -> str:
+    counts: dict[str, int] = {}
+    for b in sorted(items, key=lambda b: -b.power):
+        counts[b.name] = counts.get(b.name, 0) + 1
+    names = [f"{n} {name}" if n > 1 else name for name, n in counts.items()]
+    return " and ".join(names[:limit]) + (" and more" if len(names) > limit else "")
+
+
+def _owned(owner: str, name: str) -> str:
+    """"Their One Ring", not "Their The One Ring"."""
+    return f"{owner} {name[4:] if name.startswith('The ') else name}"
+
+
+def _other_clock(who: str, turns: int, killer_turns: int) -> str:
+    """The losing side's clock: none, slower, or as fast but the other side strikes first."""
+    subject = {"our": "we have", "their": "they have"}[who]
+    if turns >= NEVER:
+        return f"{subject} no clock"
+    tie = ", and the other side strikes first" if turns == killer_turns else ""
+    return f"{who} clock needs {turns} turn{'s' if turns > 1 else ''}{tie}"
+
+
+def detect_regime(game: Game, *, combo_pieces: Mapping[str, str] | None = None,
+                  answers: int | None = None, library: int | None = None) -> Regime:
     """The regime of `game` from its viewer's side, with a one-sentence explanation.
 
     `combo_pieces` names cards that complete an unbounded loop when all are on one battlefield
     (card name -> its loop's id), as `effect_graph.loops.find_loops` gives them for a deck.
+    `answers` is how many cards in our library answer the threat or the lock piece, and
+    `library` its size (default: the library the observation shows); with them the sentence
+    gives P_answer, the chance to draw an answer before it is too late.
     """
     me, opponents = game.me, game.opponents
-    ours = _creatures(me.battlefield)
-    theirs = [c for p in opponents for c in _creatures(p.battlefield)]
-    our_power = sum(c.power for c in ours)
-    their_power = sum(c.power for c in theirs)
-    opponent_life = min((p.life for p in opponents), default=20)
-    ours_push = pressure(ours, theirs, opponent_life)
-    theirs_push = pressure(theirs, ours, me.life)
-    our_through, their_through = ours_push.through, theirs_push.through
-    our_turns, their_turns = ours_push.turns, theirs_push.turns
+    ours = bodies(_ready(_creatures(me.battlefield)))
+    theirs = bodies(_ready([c for p in opponents for c in _creatures(p.battlefield)]))
+    our_power = sum(b.power for b in ours)
+    their_power = sum(b.power for b in theirs)
+    to_deal = damage_to_deal(game) or 20
+    our_clock = combat_clock(ours, theirs, to_deal)
+    their_clock = combat_clock(theirs, ours, me.life)
+    our_paths = side_clocks(me.battlefield, [c for p in opponents for c in p.battlefield], to_deal,
+                            len(opponents))
+    their_paths = side_clocks([c for p in opponents for c in p.battlefield], me.battlefield, me.life, 1)
+    our_t, their_t = our_paths.turns, their_paths.turns
+    we_win_race = our_t < their_t or (our_t == their_t and game.is_my_turn)
     our_engines = [(c, why) for c in me.battlefield if (why := engine_of(c))]
     their_engines = [(c, why) for p in opponents for c in p.battlefield if (why := engine_of(c))]
     rounds = math.ceil(max(1, game.turn) / max(1, len(game.players)))
-    signals = {
+    library_size = library if library is not None else len(me.zone("library"))
+    signals: dict[str, Any] = {
         "round": rounds, "ourPower": our_power, "theirPower": their_power,
-        "ourThrough": our_through, "theirThrough": their_through,
-        "ourTurnsToKill": our_turns, "theirTurnsToKill": their_turns,
-        "damageToDeal": damage_to_deal(game),
+        "ourDamage": our_clock.damage, "theirDamage": their_clock.damage,
+        "ourClock": our_t, "theirClock": their_t,
+        "ourFastestPath": our_paths.fastest.path, "theirFastestPath": their_paths.fastest.path,
+        "damageToDeal": to_deal, "weAreActive": game.is_my_turn,
         "ourEngines": [c.name for c, _ in our_engines], "theirEngines": [c.name for c, _ in their_engines],
     }
 
     def regime(name: str, side: str, sentence: str) -> Regime:
         return Regime(name, side, sentence, signals)
+
+    def answer_odds(turns: int) -> str:
+        if answers is None or library_size <= 0:
+            return ""
+        draws = max(0, turns - 1)
+        chance = p_answer(library_size, answers, draws)
+        signals["pAnswer"] = round(chance, 3)
+        return (f" We have {chance:.0%} to draw one of our {answers} answers in the {draws} "
+                f"draw{'s' if draws != 1 else ''} before then.")
 
     # 1. A loop whose pieces are all on one battlefield wins now.
     if combo_pieces:
@@ -339,54 +360,100 @@ def detect_regime(game: Game, *, combo_pieces: Mapping[str, str] | None = None) 
                     state = (f"are one piece ({missing[0]}) short of" if missing else "can go off now with")
                     return regime("combo_imminent", side,
                                   f"{who} {state} an unbounded loop: {', '.join(sorted(names | needed))}.")
-    # 2. A threat we can neither block nor outrace.
-    if their_through > 0 and their_turns <= FAST_CLOCK and their_turns < our_turns:
-        hitters = list(theirs_push.hitters)
+    # 2. A clock we can neither block nor outrace: the game is a race to the answer.
+    if their_t <= FAST_CLOCK and not we_win_race:
+        path = their_paths.fastest
+        what = (f"Their {_bodies_names(their_clock.hitters)} put{'s' if len(their_clock.hitters) == 1 else ''} "
+                f"{their_clock.damage} a turn through our blockers"
+                if path.path == "combat" else _owned("Their", path.reason))
         return regime(
             "awaiting_answer", "us",
-            f"Their {_names(hitters)} {_plural(hitters, 'deals', 'deal')} {their_through} a turn that our blockers "
-            "cannot hold, and kill us in "
-            f"{their_turns} turn{'s' if their_turns > 1 else ''}, before we can win the race: we need an "
-            "answer, and cards that find one are worth more.")
-    if our_through > 0 and our_turns <= FAST_CLOCK and our_turns < their_turns:
-        hitters = list(ours_push.hitters)
+            f"{what}, killing us {_turns(their_t)}, while {_other_clock('our', our_t, their_t)}: we need an "
+            f"answer, and cards that find one are worth more.{answer_odds(their_t)}")
+    if our_t <= FAST_CLOCK and we_win_race:
+        path = our_paths.fastest
+        what = (f"Our {_bodies_names(our_clock.hitters)} put{'s' if len(our_clock.hitters) == 1 else ''} "
+                f"{our_clock.damage} a turn through their blockers"
+                if path.path == "combat" else _owned("Our", path.reason))
         return regime(
             "awaiting_answer", "them",
-            f"Our {_names(hitters)} {_plural(hitters, 'kills', 'kill')} them in {our_turns} "
-            f"turn{'s' if our_turns > 1 else ''} and they cannot hold it: they need an answer; we keep up "
-            "protection and pressure.")
-    # 3. A race: damage gets through on at least one side within the horizon.
-    racing = [(s, through, power) for s, through, power, turns in
-              (("us", our_through, our_power, our_turns), ("them", their_through, their_power, their_turns))
-              if through > 0 and turns <= RACE_HORIZON]
+            f"{what}, killing them {_turns(our_t)}, while {_other_clock('their', their_t, our_t)}: they need "
+            "an answer; we keep up protection and pressure.")
+    # 3. Forced defense: the attack we would make lets the counterattack kill us.
+    for side, mine, yours, my_life, your_life in (("us", ours, theirs, me.life, to_deal),
+                                                  ("them", theirs, ours, to_deal, me.life)):
+        wanted = forced_defense(mine, yours, my_life, your_life)
+        if wanted is None:
+            continue
+        signals["forcedAttack"] = [str(b) for b in wanted.combat.attackers]
+        signals["riposte"] = wanted.riposte.through
+        if side == "us":
+            sentence = (f"Attacking with {_bodies_names(wanted.combat.attackers, 3)} would deal "
+                        f"{wanted.combat.through}, but their counterattack of {wanted.riposte.through} "
+                        f"would then kill us at {me.life} life: we keep blockers home until a removal "
+                        "or a new blocker makes the attack safe.")
+        else:
+            sentence = (f"They would win the exchanges, but any attack leaves them too few blockers: "
+                        f"our counterattack of {wanted.riposte.through} would kill them. They must sit back; "
+                        "we keep enough attackers to make that threat real.")
+        return regime("forced_defense", side, sentence)
+    # 4. A race: damage gets through on at least one side within the horizon.
+    racing = [(s, clock, power) for s, clock, power in
+              (("us", our_clock, our_power), ("them", their_clock, their_power))
+              if clock.damage > 0 and clock.turns <= RACE_HORIZON]
     if racing:
         side = "both" if len(racing) == 2 else racing[0][0]
-        open_race = all(through >= OPEN_SHARE * power for _, through, power in racing)
-        if open_race:
+        race = coupled_race(ours, theirs, me.life, to_deal, we_start=game.is_my_turn)
+        signals["raceWinner"] = race.winner
+        verdict = {"us": f"we win it in {race.turns} of our turns",
+                   "them": f"they win it in {race.turns} of their turns",
+                   None: "nobody wins it soon"}[race.winner]
+        if all(clock.damage >= OPEN_SHARE * power for _, clock, power in racing):
             return regime(
                 "open_race", side,
-                f"Damage gets through: {_clock_words('we', our_through, our_turns, 'them')}, "
-                f"{_clock_words('they', their_through, their_turns, 'us')}. "
-                "The faster clock wins; blockers hardly matter.")
+                f"Damage gets through: {_clock_words('we', our_clock.damage, our_clock.turns, 'them')}, "
+                f"{_clock_words('they', their_clock.damage, their_clock.turns, 'us')}. "
+                f"The faster clock wins; with the counterattack counted, {verdict}.")
         return regime(
             "contested_race", side,
-            f"Blockers absorb most attacks (we push {our_through} of {our_power}, they push {their_through} of "
-            f"{their_power}): removing the key blocker or attacking in the air decides the race.")
-    # 4. An engine that makes value every turn or every spell.
+            f"Blockers absorb most attacks (we push {our_clock.damage} of {our_power}, they push "
+            f"{their_clock.damage} of {their_power}): removing the key blocker or attacking in the air "
+            f"decides the race; with the counterattack counted, {verdict}.")
+    # 5. An engine that makes value every turn or every spell.
     if our_engines or their_engines:
         side = "both" if our_engines and their_engines else "us" if our_engines else "them"
         card, why = (our_engines or their_engines)[0]
         owner = "Our" if our_engines else "Their"
         follow = {"us": "we feed it and protect it", "them": "we must remove it or race it",
                   "both": "both sides have one: the bigger engine wins unless it is removed"}[side]
-        return regime("value_engine", side, f"{owner} {card.name} {why}: {follow}.")
-    # 5. Creatures on both sides, none can attack.
-    if ours and theirs:
+        return regime("value_engine", side, f"{_owned(owner, card.name)} {why}: {follow}.")
+    our_attackers = [b for b in ours if b.can_attack]
+    their_attackers = [b for b in theirs if b.can_attack]
+    # 6. Creatures on both sides, no damage gets through either way.
+    if our_attackers and their_attackers and our_clock.damage == 0 and their_clock.damage == 0:
+        key = lock_piece(ours, theirs, to_deal)
+        breaker = f" Removing their {key.piece.name} would let {key.damage_without} through." if key else ""
         return regime(
             "ground_stall", "both",
-            f"Our {_names(ours)} and their {_names(theirs)} wall each other: nobody can attack. "
-            "The first to find a breaker (removal, a flier, more cards) wins, so draw and search "
-            "gain value.")
+            f"Our {_bodies_names(ours)} and their {_bodies_names(theirs)} wall each other: nobody can "
+            "attack. The first to find a breaker (removal, a flier, more cards) wins, so draw and "
+            f"search gain value.{breaker}")
+    # 7. One side walled by one permanent while the other does not need to attack.
+    for side, attackers, walls, life in (("us", ours, theirs, to_deal), ("them", theirs, ours, me.life)):
+        piece: Lock | None = lock_piece(attackers, walls, life)
+        if piece is None:
+            continue
+        signals["lockPiece"] = piece.piece.name
+        clock = their_t if side == "us" else our_t
+        if side == "us":
+            return regime("lock", "us",
+                          f"{_owned('Their', piece.piece.name)} stops every attack we have; without it {piece.damage_without} "
+                          "would get through. The game is a race to an answer"
+                          + (f" before their clock ({_turns(clock)})." if clock < NEVER else
+                             ", with no clock against us.")
+                          + (answer_odds(clock) if clock < NEVER else ""))
+        return regime("lock", "them",
+                      f"{_owned('Our', piece.piece.name)} stops every attack they have: they need an answer to it.")
     if rounds <= DEVELOPMENT_TURNS:
         return regime("development", "both",
                       "The opening: land drops, mana and card flow come first; nothing threatens yet.")

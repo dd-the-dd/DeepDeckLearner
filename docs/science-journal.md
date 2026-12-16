@@ -8,36 +8,189 @@ version, never an edit in place.
 The bench code is `scripts/science_bench.py`. Its raw results (JSONL, one game per line) stay
 outside the repository, in the bench's work folder.
 
-## Current direction: game regimes and graph gaps
+## Guiding principle
+
+> Magic is Turing-complete, but as we restrict ourselves to one precise matchup at a time, that
+> gives us more power to predict the outcome of a match, the strong cards and the weak cards.
+> — the user
+
+Consequences for every model in this journal:
+
+- models are built **per matchup**, from regimes and local simplifications, not for Magic in
+  general;
+- **a card's value is relative to the matchup**;
+- the **gap between a model's prediction and paired Engine matches is a discovery tool**: a
+  large gap points at a missing regime or interaction. Every matchup sheet reports that gap.
 
 **Match experiments are paused.** The protocol, the frozen bench and entries E0 to E2 below stay
 as they are, and nothing is thrown away. Full matches come back only at the end, to confirm
-what positions and unit tests have already shown.
+what positions, unit tests and fast models have already shown. The Engine stays the authority
+on rules: a card it does not know is noted and worked around, never patched here.
 
-The main axis is **game regimes**. Players feel the state of a game ("this is a race", "the
-board is stalled, whoever finds the removal wins") and change their short-term goal to match.
-The work turns that feeling into small, explainable models:
+## Regime grid (validated by the user)
 
-1. **Regime taxonomy**, built from the combat pass (`docs/strategy-graph-changelog.md`, the
-   combat code in `strategic_graph.py`). For each regime: observable signals, short-term goal,
-   card families it raises and lowers, entry and exit transitions, marking those combat causes.
-2. **Regime detector** on positions, with one plain sentence of explanation, validated on
-   hand-built annotated positions and tests.
-3. **Regime-conditioned objectives**: in a stall, draw and search come before adding pressure.
-4. **Regime probabilities from the deck's composition**, then a per-card score weighted by
-   regime, with the reason for each card.
-5. **Phase plan and combos** (Zaffai) stay in scope: "combo imminent" and "value engine" are
-   regimes. The plan counts the damage to deal by format: 20 in a duel, 120 against three
-   Commander opponents at 40.
+Players feel the state of a game ("this is a race", "the board is stalled, whoever finds the
+removal wins") and change their short-term goal to match. The grid turns that feeling into
+quantities and regimes that can be computed and checked.
 
-KPIs:
+### Base quantities (m = me, a = the opponent)
 
-- regimes with a tested detector;
-- accuracy on the annotated position set;
-- decks with a regime profile and explained card scores.
+| Symbol | Meaning | Status |
+|---|---|---|
+| **D** | Damage per turn against the opponent's best blocks: the value of a small min-max game, attackers against blocks | built (`combat_game.best_blocks`, `combat_clock`) |
+| **T = ⌈V_opp / D⌉** | The clock in turns. V = 20 in a duel, 120 against three Commander opponents. T = ∞ when D = 0 | built; simulated turn by turn (trades, chump blocks) |
+| **k, P_combo(t)** | Distance to a known winning line, and the chance to assemble it within t turns, tutors included | k from `find_loops` pieces in play; P_combo to do |
+| **P_answer = 1 − C(N−a, n) / C(N, n)** | Chance to draw one of a answers in n draws, before dying | built (`combat_game.p_answer`) |
+| **R** | Resource differential: hand, useful permanents, mana | to do |
+| **M** | Available mana against the costs in hand | to do |
 
-The Engine stays the authority on rules. A card the Engine does not know is noted and worked
-around, never patched here.
+### Regimes
+
+| Regime | Definition in the grid | Status |
+|---|---|---|
+| **Race** | T_m and T_a both finite, with who plays first counted; attack and defense coupled (below) | built: `open_race`, `contested_race`, `coupled_race` |
+| **Stall** | The combat game is worth ≤ 0 for both sides | built: `ground_stall` (D = 0 both ways) |
+| **Lock / race to the answer** | D = 0 because of one specific permanent; the value is exactly P_answer before T_a | built for creature walls: `lock`; non-creature locks (Ensnaring Bridge, Moat) need their IR read |
+| **Combo imminent** | P_combo(1 or 2 turns) above a threshold | built on pieces in play (k ≤ 1); P_combo to do |
+| **Attrition** | Both clocks beyond a horizon H; R decides | built on empty boards; R to do |
+| **Mana problem** | Shortage or flood | to do (with mana resilience) |
+
+**Card score** = Σ over regimes of P(regime) × the card's effect (on T, P_answer, P_combo or R),
+with the explanation in plain words.
+
+### The user's additions
+
+1. **Forced defense.** A side can win the exchanges and still have too little life to attack
+   without keeping enough blockers for every enemy creature. The counterattack clock is T_a
+   recomputed with my attackers tapped: attackers stay tapped through the opponent's next turn
+   unless they have vigilance. **Forced defense** = every profitable attack makes T_a ≤ 1, while
+   staying home does not. The race regime includes this coupling. *Built*: `forced_defense`,
+   `coupled_race`, regime `forced_defense`.
+2. **Several ways to win.** The opponent can ignore combat and play only its combo. The
+   effective clock is the minimum over paths: combat, combo, burn, mill… The regime follows each
+   player's fastest path. *Built*: `side_clocks` (combat, repeated damage to every opponent,
+   combo given by the caller); mill and poison to do.
+3. **Structural weaknesses.** Few lands make a deck weak to Wasteland and land destruction, and
+   not only by slowing the plan: **every later draw goes dead** for lack of mana.
+   - **Mana resilience**: the chance of a mana shortage, from land density, basics, the
+     opponent's land destruction count and draws;
+   - its cost: the share of future draws that go dead;
+   - more generally a **vulnerability profile** per deck: mana, graveyard (graveyard hate), a
+     single way to win…
+4. **Rational matchups.** For a pair of decks:
+   - the distribution of each side's clocks;
+   - the probability of each regime;
+   - **who should be the aggressor** ("who's the beatdown?"): the side whose clock wins the
+     comparison and whose R loses the attrition;
+   - the **key cards** of the matchup: those with the largest effect on the likely regimes;
+   - cross vulnerabilities (my Wastelands against their mana base).
+
+   The deliverable is an explainable, numbered **matchup sheet**, checked afterwards by paired
+   matches, with the model-versus-Engine gap reported.
+
+### Control decks: an economy of threats and answers
+
+- **Coverage matrix**: each kind of enemy threat (creature, ritual or combo, enchantment or
+  artifact, planeswalker, spell on the stack) is covered by some kinds of answer (counter,
+  targeted removal, sweeper, discard, graveyard hate).
+- **Coverage probability on turn t**: the chance to hold a fitting answer *and* the mana for it
+  when the threat lands (hypergeometric, with draws and card filtering).
+- **Card balance**: what an answer returns in cards (1 for 1, 2 for 1 with a sweeper) against
+  the tempo it costs.
+- **Control's win condition**: cover the threats until the opponent runs out (attrition, R),
+  then win with a finisher.
+
+The **control** regime exists while coverage holds. It breaks on an uncovered threat or a mana
+lag.
+
+### A model of ideal deck proportions
+
+Players set the number of lands, threats, answers by kind, card draw and counters by feel. The
+goal is to find simplifications that give the ideal proportions per archetype (aggro, control,
+combo, tempo, midrange), or at least for one matchup.
+
+- A **fast simplified model without the Engine**: a Markov chain or an abstract simulation whose
+  state is (clocks, mana, hand by card kind, threats in play).
+- Cards reduced to their kinds and their effects on clocks, P_answer, P_combo and R.
+- Then an **optimisation of the proportions** by kind, to maximise the chance to win against one
+  opponent or a weighted metagame.
+- **Precedent to recover first**: the hypergeometric count of lands and coloured sources is a
+  special case of this model; the model must reproduce its known results before anything else.
+
+Deliverables, after the matchup sheets:
+
+- the **marginal value curve of each kind** (what the 9th answer is worth against the 10th
+  threat);
+- the optimal proportions per archetype and per matchup;
+- the comparison with the real Legacy lists of the bench, with the gaps explained in plain
+  words;
+- the key predictions validated by paired Engine matches.
+
+### Reuse, options, timing
+
+1. **Card reuse** (flashback, blink, return from the graveyard, copies): the number of
+   **effective uses** of a card, u ≥ 1, from the engines in the deck. R counts uses, not cards.
+   A reuse synergy multiplies the value of the cards it touches; it is the basis of value
+   engines (Zaffai, blink) and of attrition. Graveyard hate brings u back to 1: a vulnerability
+   for the profile.
+2. **Option advantage**: having more useful choices than the opponent. Its measure is the
+   **option value**: the expected maximum over the available options minus the maximum of the
+   expectations, over the likely future states. A simple first indicator: the number of
+   distinct relevant actions per turn for each player, counting only actions that change the
+   regime or the clocks.
+3. **Timing and information**: acting in response rather than at sorcery speed. The **value of
+   information** is the value of acting after seeing the opponent's action minus the value of
+   acting before. Sub-cases:
+   - flash and instants at the end of the opponent's turn;
+   - open mana that threatens a counter, bluff included (the opponent plays around a
+     distribution);
+   - priority in response on the stack.
+
+   The timing advantage is the share of my decisions taken with more information than the
+   opponent.
+
+These come after the matchup sheets and the proportions model, unless one is needed earlier.
+Reuse is: the Zaffai diagnostic needs it.
+
+### Order of work
+
+1. Combat game with the counterattack (attack-defense coupling). **Done.**
+2. Multi-path clocks. **Done** for combat, repeated damage and combo pieces in play; mill,
+   poison and P_combo to do.
+3. Regime detectors on built positions, with tests. **Done** for race, forced defense, stall,
+   lock, waiting for an answer, combo imminent, value engine, attrition, development.
+4. Mana resilience and the vulnerability profile, from the composition alone (fast, no match).
+5. Matchup sheets for the bench decks, with the model-versus-Engine gap.
+6. Card scores weighted by regime, and regime-conditioned objectives in the agent's graph (in a
+   stall, draw and search before pressure).
+7. The ideal-proportions model (control economy included).
+8. Reuse (earlier for Zaffai), option value, value of information.
+
+The Zaffai work carried over from the first round (spell engines as lines, token copies, bounded
+loops such as blink or recursion with a mana cost, Zaffai's free cast, a phase plan, the deck
+diagnostic) is done alongside steps 4 and 8. Full matches only confirm, starting with a replay
+of the E0 control (agent revision 2).
+
+### Combat game: what is built (`src/deepdeck_examples/combat_game.py`)
+
+- **Exchanges** read first strike, double strike, deathtouch, trample and indestructible.
+- **Best blocks**: an exact assignment by dynamic programming. The defender first takes the
+  blocks that cost nothing (the blocker survives, or it kills the attacker), taking the most
+  damage off and then the best trades. Chump blocks come in only when the damage would be
+  lethal.
+- **D and T**: the attacker picks, each turn, the attack with the most damage among those that
+  lose no material (or are lethal); trades and chumps change the boards from turn to turn. D
+  leaves chump blocks out: they delay the clock once, they do not slow it.
+- **Counterattack and forced defense**: every attack subset is tried up to 7 attackers, then
+  nested subsets. The counterattack is the opponent's all-out attack against the creatures left
+  home (vigilant attackers included).
+- **Coupled race**: both sides attack in turn, each holding back what it needs not to die; the
+  winner depends on who starts.
+- **Multi-path clocks**: combat, repeated damage to every opponent (Guttersnipe counts ×3 at a
+  Commander table), combo.
+- Named simplifications: one blocker per attacker (menace counts as unblockable), no pump or
+  combat tricks, no summoning sickness, greedy attack choice per turn, opponents' creatures and
+  life pooled at a multiplayer table.
 
 ### Graph gaps per deck (Engine pin `4402cd52`)
 
@@ -60,37 +213,22 @@ not when or in what regime the deck wants to be.
 
 ### Regime taxonomy (`src/deepdeck_examples/regimes.py`)
 
-Eight regimes. "C" marks a transition combat causes.
+Ten regimes. "C" marks a transition combat causes.
 
 | Regime | Short-term goal | Cards it raises | Cards it lowers | Enters when | Leaves when |
 |---|---|---|---|---|---|
 | Development | Land drops, mana, card flow; no threat matters yet | land, ramp, card flow, cheap threat | removal, counter | the game starts | a creature or engine lands; a turn passes on empty boards |
 | Open race | Deal damage faster than you take it | threat, haste, evasion, burn, blocker removal | card flow, slow value | attackers outnumber or outsize blockers (C) | blockers absorb most damage (C); a side dies (C) |
 | Race through blockers | Win the exchanges, remove the key blocker | removal, evasion, pump, bigger threat | small ground creature | blockers arrive, some damage still gets through (C) | the last attacker is walled (C); the blockers fall (C) |
+| Forced defense | Hold the ground until an attack is safe | blocker, life gain, removal, fog, vigilance | haste, card flow | our life falls below what our home blockers protect (C) | a removal or new blocker makes an attack safe; their attackers die in blocks (C) |
+| Lock | Race to an answer to the one permanent that walls us | piece removal, search, card draw, evasion | ground creature, slow value | a blocker or lock piece walls every attacker (C) | the piece is removed; we find a way around it |
 | Ground stall | First to find a breaker wins | **card draw, search**, removal, evasion, alternate win | ground creature, cheap threat | both sides' attackers are walled (C) | an evasive threat, a removal or a mass pump breaks the wall (C) |
 | Waiting for an answer | Find the specific answer, buy time | removal, search, card draw, chump blocker, life gain | slow value, own threat | an evasive or oversized threat hits us (C); a lock resolves | the threat is answered; we race it after all (C) |
 | Combo imminent | The combo side assembles and protects; the other disrupts now | counter, discard, piece removal, protection, search | threat, slow value | the last piece but one lands | a piece is answered; the combo resolves |
 | Value engine | Feed the engine, or remove it or race it | engine fuel, protection, engine removal | one-shot value | a repeating engine resolves | the engine is removed; a race starts (C) |
 | Attrition | Card advantage and sticky threats decide | card advantage, resilient threat, two-for-one | narrow answer | both boards traded off or swept (C) | a threat sticks |
 
-Combat causes 12 of the 23 transitions.
-
-**Signals.** The detector reads only the visible position:
-
-- **Pressure**, per side. Each attacker is held by a defender that survives it or trades with
-  it (trample, deathtouch and indestructible counted). Leftover defenders chump the biggest
-  hitters once. The result is the damage through per turn and the number of turns to kill.
-  This replaces the combat pass's assumption that a blocker stops an attacker every turn.
-- **The damage to deal**: the sum of the opponents' life, 20 in a duel and 120 against three
-  Commander opponents.
-- **Engines read from the IR** (`engine_of`): a trigger on a repeating event (spell cast or
-  copied, upkeep, attack, landfall…) that makes tokens, draws, or damages opponents; an
-  activated draw that does not sacrifice; a free-cast permission (Zaffai).
-- **Combo pieces** from `find_loops`.
-
-Order of checks: combo imminent → waiting for an answer (us, then them) → race (open if every
-racing side pushes at least half its power, else contested) → value engine → ground stall →
-development (rounds 1–2) → attrition (empty boards).
+Combat causes 15 of the 29 transitions.
 
 **Combat fix that came with it.** `combat_keywords` in `strategic_graph.py` ignored keywords
 printed on one line (`keywordAbilityGroup`): Griselbrand had no flying or lifelink, and Reality
@@ -98,42 +236,46 @@ Smasher no trample or haste. The fix changes the reference agent everywhere, so 
 bench run must replay the E0 control first** (agent revision 2) before it is compared with
 E0 to E2.
 
-### Results so far
+### Regime detector: order and results
+
+Order of checks:
+
+1. combo imminent;
+2. waiting for an answer, from each side's **fastest path**, with initiative (on equal clocks
+   the side whose turn it is strikes first);
+3. forced defense (us, then them);
+4. race (open if every racing side pushes at least half its power, else contested; the
+   sentence gives the coupled-race winner);
+5. value engine;
+6. stall (D = 0 both ways);
+7. lock (one side walled by one permanent);
+8. development (rounds 1–2);
+9. attrition (empty boards).
+
+With `answers` and `library`, the waiting-for-an-answer and lock sentences give P_answer.
 
 | KPI | Value |
 |---|---|
-| Regimes with a tested detector | **8 / 8** |
-| Annotated positions classified right (regime and side) | **17 / 17** (`tests/test_regimes.py`) |
-| Decks with a regime profile and explained card scores | 0 / 6 (step 4) |
+| Regimes with a tested detector | **10 / 10** |
+| Annotated positions classified right (regime and side) | **24 / 24** (`tests/test_regimes.py`) |
+| Combat-game unit tests | 6 (`tests/test_combat_game.py`), including P_answer against the classic 4-of in 7 cards from 60 (39.95%) |
+| Decks with a regime profile and explained card scores | 0 / 6 |
 
-The 17 positions cover every regime, both sides where it applies, a Commander table (3 × 40
-life, 120 damage to deal) and the Zaffai table with Talrand. Sample sentences:
+The 24 positions cover every regime, both sides where it applies, a Commander table, the Zaffai
+table with Talrand, initiative on equal clocks and a walled Guttersnipe that kills through its
+triggers. Sample sentences:
 
-- *Our Bear 3/3 and their Bear 3/3 wall each other: nobody can attack. The first to find a
-  breaker (removal, a flier, more cards) wins, so draw and search gain value.*
-- *Their Griselbrand deals 7 a turn that our blockers cannot hold, and kill us in 2 turns,
-  before we can win the race: we need an answer, and cards that find one are worth more.*
-- *We are one piece (Splinter Twin) short of an unbounded loop: Pestermite, Splinter Twin.*
+- *Attacking with 3 Bear 3/3 would deal 9, but their counterattack of 8 would then kill us at 4
+  life: we keep blockers home until a removal or a new blocker makes the attack safe.*
+- *Their Guttersnipe deals 2 to each opponent per spell, killing us in 2 turns, while our clock
+  needs 8 turns: we need an answer, and cards that find one are worth more.*
+- *Their Bear 0/5 Defender stops every attack we have; without it 3 would get through. The game
+  is a race to an answer before their clock (in 20 turns). We have 93% to draw one of our 4
+  answers in the 19 draws before then.*
 
-17 positions is a small set chosen by the person who wrote the detector: 17/17 shows the
-detector does what its rules say, not that it agrees with players. The next accuracy figure
-needs positions from replays, annotated before the detector sees them.
-
-### Next steps
-
-1. **Regime-conditioned objectives**: the graph reads the regime and reweights its objectives
-   (in a stall, draw and search before pressure). Test: one hand-built decision per regime
-   where the choice flips.
-2. **Regime profile per deck**: the probability of each regime from the composition (creature
-   sizes, evasion, engines, answers), then a card score weighted by regime with its reason.
-   Start with Zaffai and the five bench decks.
-3. **Combos and phase plan**: spell-trigger engines as lines, token copies, bounded loops
-   (blink or recursion with a mana cost), Zaffai's free cast, multiplayer damage (Guttersnipe
-   ×3), and an early / switch / win plan per deck.
-4. **Deck diagnostic**: "this deck has / has no global plan; its engines; its holes".
-5. **Annotated replay positions**, to give accuracy a real denominator.
-6. Only then, matches: replay the E0 control (agent revision 2), then E3 to E6.
-
+These positions were built by the person who wrote the detector: 24/24 shows the detector does
+what its rules say, not that it agrees with players. A real accuracy figure needs positions
+from replays, annotated before the detector sees them.
 
 ## 1. Diagnostic (main at `73348ef`, Engine pin `4402cd52`)
 
