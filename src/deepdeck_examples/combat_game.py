@@ -489,3 +489,16 @@ __all__ = [
     "coupled_race", "evaluate_attack", "exchange", "forced_defense", "lock_piece", "p_answer",
     "repeated_damage", "side_clocks",
 ]
+
+
+def clock_under_maze(attackers: Sequence[Body], defenders: Sequence[Body], life: int, mazes: int = 1) -> Clock:
+    """The clock when the defender has `mazes` Maze of Ith-like lands: each turn one attacker per land
+    is untapped and deals no combat damage, so the biggest hitters never connect (steady state)."""
+    if mazes <= 0:
+        return combat_clock(attackers, defenders, life)
+    hitters = sorted((a for a in attackers if a.can_attack), key=unblocked_damage, reverse=True)
+    stopped = hitters[:mazes]
+    left = list(attackers)
+    for body in stopped:
+        left.remove(body)
+    return combat_clock(left, defenders, life)

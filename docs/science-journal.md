@@ -475,6 +475,73 @@ report ranking are in `docs/science-matchups.md`. What the weights change:
 - The regime-conditioned objectives in the agent's graph (in a stall, draw and search before
   pressure) are not done: the scores are not used by any agent yet.
 
+### Fast comparator: dependency, fragility, cross hits (`dependency.py`, `comparator.py`)
+
+User's long-term goal: compare our deck to several metagame decks quickly and in depth, to
+explain in videos why a deck is good or not. Example from the user: removing a key piece from
+the opponent's deck is very good against combo, but against tempo there is so much redundancy
+that it is not effective.
+
+**Dependency profile** (`dependency.py`). A deck's ways to win are **paths** made of **roles**,
+sets of interchangeable cards:
+
+- combat: the creatures it casts, power 2 or more;
+- reanimation: a reanimation spell plus a creature too big to cast;
+- combo: the free loops `find_loops` finds. Two cards share a role when swapping one for the
+  other in a loop gives another loop (Splinter Twin / Kiki-Jiki; Deceiver Exarch / Pestermite);
+- alternative win: a card that says "you win the game".
+
+A path is **assembled by turn t** when every role has its pieces among the cards seen, tutors
+filling the gaps (exact multivariate hypergeometric). **Fragility** = the share of that chance
+one answer removes, when the answer hits the role that hurts most. **Naming a card** removes
+every copy of the worst card.
+
+**Comparator** (`comparator.py`, `scripts/science_compare.py`). For each opponent, from the lists
+alone:
+
+- regime outlook;
+- both sides' paths;
+- what each kind of our answers (creature removal, counterspells, hand disruption, graveyard
+  hate, cards that name a card) really takes from their main path, and the reverse;
+- our land disruption against their mana base (the deck profiles);
+- Maze of Ith against their combat path;
+- the sideboard answers apart.
+
+A hit is **strong** when it leaves at most 60% of the path and **weak** at 85% or more. "Low
+value here" lists our answers that barely touch them. Answers are read from the IR. The output
+is in `docs/science-comparator.md`.
+
+**Golden cases** (`tests/test_comparator.py`, on the real IR of the test fixture):
+
+| Case | The comparator finds | Verdict |
+|---|---|---|
+| Removing a key piece (Surgical Extraction) against combo vs tempo | Twin: naming Splinter Twin takes the combo from 41% to 12% by turn 3 (fragility 0.74). Twelve interchangeable threats: naming one leaves 81% of 89% (fragility 0.35) | strong vs combo, weak vs tempo ✔ |
+| Same, on the bench | Surgical as graveyard hate cuts Reanimator from 75% to 44% (strong). As a named card it only leaves Eldrazi at 97% of 99% and Maverick at 95% of 98% (weak) | ✔ |
+| 40-land deck against Wasteland and Stifle | One Wasteland or Stifle moves its key mana by turn 3 by under 1 point (weak). One Wasteland costs a 2-mana-land deck over 25 points (bench Eldrazi: 75% → 44%, strong) | ✔ |
+| Maze of Ith against aggression | A lone Reality Smasher never connects (`clock_under_maze`: lock), four bears still kill. Against a deck of six big creatures the clock is off in 62% of games by turn 4 (strong); against 32 bears in 0.3% (weak) | ✔ |
+
+Hand disruption ("Chancellor" in the user's example, read here as Thoughtseize-type discard) is
+the same "one answer" hit. Against the bench: Thoughtseize hits Twin's combo hard (strong) but
+leaves Eldrazi's 21 threats at 90% (weak).
+
+| KPI | Value |
+|---|---|
+| Time to compare our deck to 6 decks (4 bench, 2 built from real IR), reading included | **1.6 s**, no Engine, no match |
+| Golden cases found with the right conclusion and a sentence | **3 / 3** (4 tests) |
+| Agreement with the Engine on a small match sample | not measured yet: needs a confirmation batch |
+
+**Limits, named.**
+
+- Mana is outside the paths. It is in the deck profile.
+- A tutor fills any missing piece of a path it can find a card of.
+- A reanimation target in hand counts as already binned.
+- Answers hit once and in time. Their own mana and timing are not modelled.
+- Some answers are not read yet: Orcish Bowmasters (damage to any target), sweepers without a
+  creature filter (Wrath of the Skies), Chalice of the Void.
+- The Lands deck's way to win (Dark Depths + Thespian's Stage) is not read as a loop.
+- The bench Death & Taxes list mixes its sideboard into its main deck (95 cards), so it is left
+  out.
+
 ## 1. Diagnostic (main at `73348ef`, Engine pin `4402cd52`)
 
 ### What already measures something reliably
