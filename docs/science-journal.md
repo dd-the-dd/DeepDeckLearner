@@ -168,6 +168,8 @@ Reuse is: the Zaffai diagnostic needs it.
    2 of 4.
 6. Card scores weighted by regime, and regime-conditioned objectives in the agent's graph (in a
    stall, draw and search before pressure).
+   **Done for the scores** (`regime_scores.py`, 5/6 decks); the objectives in the agent's graph
+   are to do.
 7. The ideal-proportions model (control economy included).
 8. Reuse (earlier for Zaffai), option value, value of information.
 
@@ -432,6 +434,46 @@ on a board but the effect-graph lines do not.
 - The Engine score is from agent revision 1, before the `combat_keywords` fix, and each matchup
   has 25 games, so the intervals are wide (±18 points).
 - Zaffai has no Commander opponent on the bench, so it has no sheet.
+
+### Card scores weighted by regime (`src/deepdeck_examples/regime_scores.py`)
+
+Grid step 6. Score = Σ over regimes P(regime) × effect, each effect in points of win chance from
+the report's card rows:
+
+- **combo imminent**: for the side facing the combo, the points of the combo plan the card cuts
+  by turn 3; for the combo side, the points of its own plan its copies carry by turn 3;
+- **race**: the points of our plan the card carries early, plus its shift of our lethal turn
+  (0.05 per turn), plus the points of the opponent's win chance it removes;
+- **attrition**: the points of the opponent's win chance it removes, plus the cards it gains in
+  its exchange (0.05 per card).
+
+Every score prints its terms, for example *Fatal Push: 22.6 pts = combo 18% × 19.5 + race 49%
+× 23.3 + late game 33% × 23.3* (against Reanimator). The scores and the moves against the plain
+report ranking are in `docs/science-matchups.md`. What the weights change:
+
+- **Against Maverick and UWx** (70% late game), cards that answer threats or gain cards move up,
+  and fetchlands move down. For Maverick: Grist (17th to 6th), Karakas (8th to 3rd),
+  Prismatic Ending (10th to 5th). For Dimir against UWx: Wasteland (9th to 5th), Fatal Push
+  (11th to 7th).
+- **Against Reanimator** (18% combo imminent), Force of Will gains from the combo term, and
+  Reanimator's big targets (Griselbrand, Atraxa) move up three to five places. Orcish Bowmasters
+  moves from 9th to 5th for Dimir.
+- **Fatal Push** leads Dimir's scores against Reanimator, Eldrazi and Maverick, both plain and
+  weighted. Against UWx, which has no creature, Death's Shadow leads instead (9.6 points, all
+  from the race).
+
+| KPI | Value |
+|---|---|
+| Decks with explained card scores in at least one matchup | **5 / 6** (Dimir in 4, each opponent in 1; Zaffai has no bench opponent) |
+| Card-score unit tests | 2 (`tests/test_regime_scores.py`) |
+
+**Limits, named.**
+
+- The conversions of turns and cards into points (0.05 each) are assumptions to calibrate against
+  the Engine.
+- The regime weights inherit the late-game bias of the sheets.
+- The regime-conditioned objectives in the agent's graph (in a stall, draw and search before
+  pressure) are not done: the scores are not used by any agent yet.
 
 ## 1. Diagnostic (main at `73348ef`, Engine pin `4402cd52`)
 
