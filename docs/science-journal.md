@@ -1104,3 +1104,16 @@ names for those plays.
 The next confirmation should add Karn, Torpor Orb, Dreadnought and Urza's Saga to the bench's
 watched cards, then replay the same deals. That gives P(line deployed by turn t) in the Engine,
 against the model's 15% / 24% / 30% online by turns 2 / 3 / 4.
+
+### The 100-card list (2026-12-16)
+
+The 34 s on Zaffai and the Tempests (100 cards, 81 names) came from a single line: Pigment
+Wrangler // Striking Palette, family "permission". Its exact curve has 12 card classes and a
+staged predicate, which checks every (previous, new) pair once per designated class.
+
+`line_odds` now samples such a line with the same predicate, 4,000 shuffles, once count vectors
+× (classes + 1) passes `MAX_STAGED_WORK = 200,000`. This is the existing fallback for state
+spaces that are too large.
+
+**Result:** the list goes from 34 s to **1.5 s**. The sweep of the 14 lists gives the same
+paths as before.
