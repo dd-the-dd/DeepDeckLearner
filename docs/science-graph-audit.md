@@ -174,3 +174,58 @@ role-based, not tied to a card name, and adds 3–7 points from turn 3 given tho
   and the rebuy metric uses it: 25.5% by turn 6. P(≥ 3 other Islands by turn t) is not reported
   separately yet.
 - The Loam + Sanctuary + self-binning land engine is gap S1.
+
+## Funny lands (localdeck-fa9a61ca7db6, 61 cards, 42 lands): hand size as a resource
+
+The list has no Fateful Showdown. Its red spells are 2 Lightning Storm ({1}{R}{R}: 3 damage, plus
+2 for each land card discarded while it is on the stack) and 1 Spiraling Embers ({3}{R}: damage
+equal to the cards in hand). Its tutor is 4 Gamble.
+
+**What the graph reads, unaided:**
+
+- Spiraling Embers: damage to the opponent's life = the count of cards in hand. A reads-hand
+  edge; `sequences.hand_finishers` finds it.
+- Reliquary Tower: enables "No maximum hand size" over the hand-size cap rule;
+  `sequences.hand_guards` finds it.
+- Boseiju, Who Shelters All and Mistrise Village: a `protects` edge on instant and sorcery spells
+  (can't be countered). The guard against counterspells is in the graph.
+- Treasure Hunt: a land dig into hand. Gamble: a tutor to hand. Mystic Sanctuary: a rebuy to the
+  top of the library.
+
+**IR gap for the Oracle compiler. This one decides the plan.** Lightning Storm's IR has only its
+spell ability (3 + charge counters). The activated ability "Discard a land card: put two charge
+counters on Lightning Storm", usable by any player while the spell is on the stack, is **not
+compiled**. Without it, nothing can find the "lands in hand → damage" line.
+
+**Gaps of ours:**
+
+- Echoing Deeps (enters as a copy of a land card in a graveyard) has no copy edge.
+- The line search has no hand-size burn family. `sequences.hand_kill_turns` is a first,
+  generic play-out of it.
+
+**P(20 damage by turn t)**, on the play, 3,000 shuffles, colours ignored (optimistic), no
+opponent, Sanctuary's rebuy not played:
+
+| Case | T3 | T4 | T5 | T6 | T8 |
+|---|---|---|---|---|---|
+| Spiraling Embers (the finisher in the IR), keep 7 | 0 | 0 | 0.07% | 0.07% | 0.27% |
+| Same, mulligan up to twice for Treasure Hunt | 0 | 0.03% | 0.1% | 0.1% | 0.4% |
+| **What-if** Lightning Storm as printed (3 + 2 per land in hand), keep 7 | 0.4% | 1.5% | 2.7% | 3.9% | 8.7% |
+| What-if, mulligan up to twice for Treasure Hunt or Gamble | 0.5% | 1.5% | 3.1% | 4.4% | 8.3% |
+
+The what-if rows are a manual measurement written from the Oracle text, in a scratch script.
+They are not a discovery: the search cannot see Lightning Storm's discard ability until it is
+compiled.
+
+Mulligans for Treasure Hunt: P(in the opening 7) = 39.4%, then 63%, 78% and 87% after 1, 2 and 3
+London mulligans. Each mulligan bottoms a card, a land first.
+
+**Reading.**
+
+- Twenty damage from Storm needs 9 lands in hand at once.
+- Without Reliquary Tower in play, the end-of-turn discard to seven caps the hand.
+- Even with Treasure Hunt cast every turn it can be, the plan reaches 20 damage by turn 4 in
+  about 1.5% of games in this model.
+- Two things are not modelled yet and may raise it: Sanctuary's rebuy of Treasure Hunt, and
+  keeping lands rather than playing them.
+- The opponent can redirect Storm by discarding their own lands, which this model ignores.

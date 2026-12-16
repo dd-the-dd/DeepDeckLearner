@@ -53,3 +53,16 @@ def test_opening_odds_are_exact():
     assert math.isclose(one, 1 - math.comb(56, 7) / math.comb(60, 7))
     two = sq.opening_odds({"A": 3, "B": 4}, [["A"], ["B"]], 61)
     assert 0.1 < two < 0.12  # Manabond and Treasure Hunt on the user's list: 11.1%
+
+
+def test_hand_size_finisher_guard_and_uncounterable_mana_are_read_from_the_graph():
+    funny = dict(LIST, **{"Spiraling Embers": 1, "Reliquary Tower": 3, "Gamble": 4, "Lightning Storm": 2,
+                          "Boseiju, Who Shelters All": 3})
+    deck = [{"name": n, **{k: v for k, v in IR[n].items() if v is not None}} for n, k in funny.items() for _ in range(k)]
+    s = LineSearch(build_effect_graph(deck), "me", horizon=8, definitions=deck)
+    assert sq.hand_finishers(s) == ["Spiraling Embers"]  # Lightning Storm's land-discard ability is not in the IR
+    assert sq.hand_guards(s) == ["Reliquary Tower"]
+    protects = {(e.get("provenance") or {}).get("card") for e in s.graph["edges"] if e["type"] == "protects"}
+    assert "Boseiju, Who Shelters All" in protects
+    turns = sq.hand_kill_turns(s, sq.shuffles(s, 300), mulligan_for=["Treasure Hunt"], max_mulligans=2)
+    assert sq.curve(turns, 8)[3] < 0.05  # twenty cards in hand is far off: one Embers is no plan by turn 4

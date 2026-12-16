@@ -110,3 +110,111 @@ def opening_odds(copies: Mapping[str, int], groups: Sequence[Sequence[str]], siz
 
     walk(0, 0, 1)
     return total / math.comb(size, hand)
+
+
+# -- hand-size finishers --------------------------------------------------------------------------
+
+
+def hand_finishers(search: Any) -> list[str]:
+    """Cards whose damage to the opponent counts the cards in their caster's hand (Spiraling Embers)."""
+    side = search.side
+    found = set()
+    for edge in search.graph["edges"]:
+        quantity = edge.get("quantity") or {}
+        zone = (quantity.get("zone") or {}).get("kind")
+        if (edge["side"] == side and edge["type"] == "targets" and edge["to"] == f"res:{other(side)}:life"
+                and quantity.get("kind") == "countCards" and zone == "hand"):
+            found.add(str((edge.get("provenance") or {}).get("card")))
+    return sorted(found & set(search.deck.copies))
+
+
+def hand_guards(search: Any) -> list[str]:
+    """Cards that lift the maximum hand size (Reliquary Tower)."""
+    side = search.side
+    return sorted({str((e.get("provenance") or {}).get("card")) for e in search.graph["edges"]
+                   if e["side"] == side and e["type"] == "enables" and e["to"] == f"perm:{side}:noMaximumHandSize"}
+                  & set(search.deck.copies))
+
+
+def other(side: str) -> str:
+    return "opponent" if side == "me" else "me"
+
+
+def hand_kill_turns(search: Any, orders: Iterable[Sequence[str]], *, life: int = 20, horizon: int = 8,
+                    mulligan_for: Sequence[str] = (), max_mulligans: int = 0,
+                    damage: Any = None, finishers: Sequence[str] | None = None) -> list[int | None]:
+    """The turn a hand-size finisher deals `life` damage, per shuffle (no opponent, colours ignored).
+
+    Policy: play the hand-size guard first, other lands until the finisher is castable, cast land
+    digs whenever possible (their reveal or take read from the graph), keep every other card;
+    discard down to seven at end of turn unless a guard is in play. `mulligan_for`: take London
+    mulligans, up to `max_mulligans`, until one of these cards is in the seven (the extra cards go
+    to the bottom, lands first). `damage(hand)` and `finishers` override the graph's reading (a what-if for
+    an effect the IR does not carry yet)."""
+    from .line_odds import cost_total
+
+    play = search.land_engine().play_out
+    deck = search.deck
+    finishers = list(finishers) if finishers is not None else hand_finishers(search)
+    guards = set(hand_guards(search))
+    diggers = {n for n, a in play.spells.items() if a in {"reveal", "take"}}
+    cost = {n: cost_total(search.cost(n)) for n in set(finishers) | diggers}
+    need = max((cost[f] for f in finishers), default=0)
+    out: list[int | None] = []
+    for order in orders:
+        order = list(order)
+        mulligans = 0
+        if mulligan_for:
+            rng = random.Random(hash(tuple(order[:10])) & 0xFFFF)
+            while mulligans < max_mulligans and not any(c in order[:7] for c in mulligan_for):
+                rng.shuffle(order)
+                mulligans += 1
+        hand = order[:7]
+        top = 7
+        for _ in range(mulligans):  # bottom the extra cards, lands first
+            worst = next((c for c in hand if c in deck.lands), hand[-1])
+            hand.remove(worst)
+        lands: list[str] = []
+        kill = None
+        for turn in range(1, horizon + 1):
+            if (turn > 1 or not search.on_the_play) and top < len(order):
+                hand.append(order[top])
+                top += 1
+            held = [c for c in hand if c in deck.lands]
+            pick = next((c for c in held if c in guards and c not in lands), None)
+            if pick is None and held and len(lands) < need:
+                pick = held[0]
+            if pick is not None:
+                hand.remove(pick)
+                lands.append(pick)
+            mana = len(lands)
+            for name in sorted((c for c in hand if c in diggers), key=lambda n: cost[n]):
+                if name not in hand or cost[name] > mana:
+                    continue
+                mana -= cost[name]
+                hand.remove(name)
+                detail = play.behaviour[name]["actions"][play.spells[name]]
+                if play.spells[name] == "reveal":
+                    while top < len(order):
+                        card = order[top]
+                        top += 1
+                        hand.append(card)
+                        if card not in deck.cards or play._match(card, detail.get("stop")):
+                            break
+                else:
+                    looked = order[top:top + detail["amount"]]
+                    top += len(looked)
+                    hand += [c for c in looked if play._match(c, detail.get("take"))]
+            for name in finishers:
+                if name in hand and cost[name] <= mana:
+                    rest = list(hand)
+                    rest.remove(name)
+                    if (damage(rest) if damage else len(rest)) >= life:
+                        kill = turn
+                        break
+            if kill:
+                break
+            if not any(g in lands for g in guards) and len(hand) > 7:
+                hand = sorted(hand, key=lambda c: (c in finishers or c in diggers, c not in deck.lands))[-7:]
+        out.append(kill)
+    return out
