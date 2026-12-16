@@ -59,7 +59,7 @@ BENCH: dict[str, Any] = {
 }
 """The frozen bench. Never edit it in place: a new panel is `legacy-bench-v2`."""
 
-WATCHED = ("Brainstorm", "Force of Will", "Daze")
+WATCHED = ("Brainstorm", "Force of Will", "Daze", "Surgical Extraction")
 FETCHES = frozenset({"Polluted Delta", "Flooded Strand", "Marsh Flats", "Scalding Tarn",
                      "Misty Rainforest", "Bloodstained Mire", "Verdant Catacombs", "Arid Mesa",
                      "Windswept Heath", "Wooded Foothills", "Prismatic Vista"})
@@ -251,7 +251,8 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
     try:
         await asyncio.gather(*(r.wait_until_connected(timeout=60) for r in runners))
         players = []
-        for index, deck_id in enumerate((BENCH["subject"]["id"], spec["opponent"]), start=1):
+        subject_deck = spec.get("subjectDeck") or BENCH["subject"]["id"]
+        for index, deck_id in enumerate((subject_deck, spec["opponent"]), start=1):
             cards = json.loads((cache / "cards" / f"{deck_id}.json").read_text("utf-8"))
             players.append({"id": f"batch-seat-{index}", "name": f"seat {index}",
                             "startingLife": 20, "cards": cards})
@@ -322,7 +323,8 @@ def run(arguments: argparse.Namespace) -> None:
     specs = [{"bench": BENCH["id"], "variant": arguments.variant, "opponent": o["id"],
               "opponentName": o["name"], "index": index, "seed": game_seed(i, index),
               "subjectStarts": index % 2 == 0, "cache": str(work / "cache"),
-              "engineUrl": arguments.engine_url}
+              "engineUrl": arguments.engine_url,
+              **({"subjectDeck": arguments.deck} if arguments.deck else {})}
              for index in range(arguments.start, arguments.start + arguments.games)
              for i, o in opponents]
     done = set()
@@ -511,6 +513,7 @@ def main() -> None:
     r.add_argument("--start", type=int, default=0)
     r.add_argument("--opponent", action="append", help="restrict to these opponent names")
     r.add_argument("--parallel", type=int, default=4)
+    r.add_argument("--deck", help="a variant list of the subject in WORK/cache/cards (default: the bench's)")
     s = sub.add_parser("report")
     s.add_argument("--work", type=Path, required=True)
     s.add_argument("--variant", default="reference")

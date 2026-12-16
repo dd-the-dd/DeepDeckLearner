@@ -528,7 +528,7 @@ leaves Eldrazi's 21 threats at 90% (weak).
 |---|---|
 | Time to compare our deck to 6 decks (4 bench, 2 built from real IR), reading included | **1.6 s**, no Engine, no match |
 | Golden cases found with the right conclusion and a sentence | **3 / 3** (4 tests) |
-| Agreement with the Engine on a small match sample | not measured yet: needs a confirmation batch |
+| Agreement with the Engine on a small match sample | **2 / 2** predictions inside the Engine's 95% interval (40 paired games, below) |
 
 **Limits, named.**
 
@@ -536,11 +536,62 @@ leaves Eldrazi's 21 threats at 90% (weak).
 - A tutor fills any missing piece of a path it can find a card of.
 - A reanimation target in hand counts as already binned.
 - Answers hit once and in time. Their own mana and timing are not modelled.
-- Some answers are not read yet: Orcish Bowmasters (damage to any target), sweepers without a
-  creature filter (Wrath of the Skies), Chalice of the Void.
+- Damage removal ignores toughness: Orcish Bowmasters counts as removal against a 7/7
+  Griselbrand. Plague Engineer (a static -1/-1) is not read.
 - The Lands deck's way to win (Dark Depths + Thespian's Stage) is not read as a loop.
 - The bench Death & Taxes list mixes its sideboard into its main deck (95 cards), so it is left
   out.
+
+**Answers read since** (`answer_kinds`, tests on the real IR now in the fixture):
+
+- damage to any target (Lightning Bolt, Orcish Bowmasters);
+- sweepers that destroy each creature (Wrath of the Skies, Mogg Infestation);
+- edicts (Sheoldred's Edict) and -X/-X to each creature (Massacre);
+- **Chalice-type locks**: a spell of the chosen mana value never resolves. The comparator sets
+  Chalice on 0, 1 or 2, wherever it cuts the path most. Those cards stay in the deck, dead. The
+  sentence also counts the spells it turns off on both sides.
+
+New finding on the bench. Eldrazi's Chalice set on 1 is its best hit on Dimir: it takes the
+combat path from 93% to 64% by turn 3 (Death's Shadow, Cecil) and turns off 24 of Dimir's spells,
+against 0 of its own. The composition alone thus names one cause of the Eldrazi gap of the
+matchup sheets (model 57% against Engine 36%).
+
+### Engine confirmation of a comparator verdict: Surgical Extraction (`scripts/science_confirm.py`)
+
+Question: the comparator says that removing a piece is strong against Reanimator and weak
+against Eldrazi. Do full games agree?
+
+Method:
+
+- Dimir with **4 Surgical Extraction in place of the 4 Street Wraith** (`--deck dimir-surgical4`)
+  against its own list (`e3-control`);
+- 10 deals per opponent, on the play in half;
+- same seeds on both sides (the libraries differ, so the pairing is loose);
+- reference agent on both seats, private Engine, 4 games at a time, $0.
+
+Determinism check: 18 of the 20 control games repeat E0 exactly (same result, same decisions).
+
+The agent does cast Surgical: 9 times against Reanimator (most on turn 1, against a binned
+creature) and 5 against Eldrazi.
+
+The model's predicted change is a plain net of comparator numbers, in points of games: what our
+new answers take from their path (P(held) × cut), minus what their answers gain on us, minus what
+our own path loses (14 threats become 10).
+
+| Opponent | Own list | With 4 Surgical | Engine change [95%] | Model | Inside the interval |
+|---|---|---|---|---|---|
+| Reanimator | 6 / 10 | 7.5 / 10 | +0.15 [−0.26, +0.56] (3 better, 2 worse) | +0.00 | yes |
+| Eldrazi Aggro | 4 / 10 | 1 / 10 | −0.30 [−0.60, −0.00] (0 better, 3 worse) | −0.27 | yes |
+
+Reading:
+
+- Against Eldrazi the model and the Engine agree in sign and size. Surgical takes nothing from
+  21 threats, the deck loses four bodies, and Chalice on 1 hurts more.
+- Against Reanimator the Engine leans positive, but 10 deals do not separate +0.15 from 0. The
+  model says neutral: the graveyard hate gained (+0.15) is paid for by the threats lost and by
+  Reanimator's hand disruption hitting a thinner path.
+- To separate them takes far more deals (`games_needed`). Keep it as a confirmation, not a
+  measure.
 
 ## 1. Diagnostic (main at `73348ef`, Engine pin `4402cd52`)
 
