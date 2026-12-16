@@ -71,6 +71,34 @@ def available_places(
     return int(max(0, min(capacity["available"] - pending, capacity["limit"] - seats)))
 
 
+def unconfirmed_turn_error(job: dict[str, Any] | None) -> str:
+    """Name what the worker itself reported when a turn left no receipt.
+
+    Only the worker's own last League error, or the last line it logged before
+    failing, is quoted. Nothing is inferred: no match or duration is charged.
+    """
+    cause = None
+    if job is None:
+        cause = "The local worker record is missing."
+    else:
+        run = (job.get("details") or {}).get("leagueRun") or {}
+        if isinstance(run.get("lastError"), str) and run["lastError"].strip():
+            cause = run["lastError"].strip()
+        elif job.get("status") == "failed":
+            lines = [line.strip() for line in job.get("logs") or [] if isinstance(line, str)]
+            last = next((line for line in reversed(lines) if line), None)
+            if last:
+                # A traceback's last line reads "module.Error: message".
+                cause = last.split(": ", 1)[1] if "Error: " in last else last
+    base = "This turn stopped without a confirmed receipt."
+    tail = " No match or duration was guessed. Review before retrying."
+    if not cause:
+        return base + tail
+    if len(cause) > 300:
+        cause = cause[:297] + "..."
+    return f"{base} Worker reported: {cause}{'' if cause.endswith(('.', '!', '?')) else '.'}{tail}"
+
+
 class LeagueQueueService:
     def __init__(
         self,
@@ -394,7 +422,7 @@ class LeagueQueueService:
             result = read_result(result_path, turn["dispatchId"])
             error = None
             if result is None:
-                error = "This turn stopped without a confirmed receipt. No match or duration was guessed. Review before retrying."
+                error = unconfirmed_turn_error(job)
             elif job and job["status"] == "failed":
                 error = "The worker reported an error after its receipt. Review before retrying."
             elif result["outcome"] == "failed":

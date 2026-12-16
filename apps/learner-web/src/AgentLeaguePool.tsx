@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
+import AgentPicker from './AgentPicker';
 import LeagueCapacityHelp from './LeagueCapacityHelp';
 import LeagueNotice from './LeagueNotice';
 import {
@@ -76,6 +77,9 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,c
   const agent=agents.find(item=>item.id===agentId);
   const eligible=competitions.filter(item=>item.status.trim().toLowerCase()==='active'&&(!agent||sameFormat(item.format,agent.format)));
   const occupied=new Set([...(queue?.entries.map(entry=>entry.agentId)??[]),...jobs.filter(activeJob).map(job=>job.model_id)]);
+  const activeFormats=new Set(competitions.filter(item=>item.status.trim().toLowerCase()==='active').map(item=>item.format.trim().toLowerCase()));
+  // Every saved agent is listed through the shared AgentPicker; one that cannot join now says why.
+  const poolNote=(item:ProgrammaticAgent)=>queue?.entries.some(entry=>entry.agentId===item.id)?'already in the pool':occupied.has(item.id)?'already connected':!activeFormats.has(item.format.trim().toLowerCase())?`no active ${item.format} League`:undefined;
   const localDrafts=agent?.decks.filter(deck=>deck.id.startsWith('localdeck-')&&deck.syncStatus?.needsPublishing!==false)??[];
   const deckProblem=agent&&(!agent.deckVersionIds.length||agent.decks.some(deck=>deck.unavailable))?'Update this agent’s mastered decks in Agents before joining.':'';
   const reported=queue?.capacity??capacity;
@@ -153,7 +157,7 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,c
     <div className="agent-pool-grid" role="table" aria-label="Agents and Leagues">
       <div className="agent-pool-row agent-pool-columns" role="row"><span role="columnheader">Agent</span><span role="columnheader">League</span><span role="columnheader">Status</span><span role="columnheader" className="sr-only">Actions</span></div>
       <div className="agent-pool-row agent-pool-add" role="row">
-        <label role="cell"><span className="sr-only">Agent</span><select aria-label="Agent" disabled={locked||!account?.valid} value={agentId} onChange={event=>chooseAgent(event.target.value)}><option value="">+ Add an agent</option>{agents.filter(item=>!occupied.has(item.id)).map(item=><option value={item.id} key={item.id}>{item.name} · {item.format}</option>)}</select></label>
+        <span role="cell"><AgentPicker label="" ariaLabel="Agent" placeholder="+ Add an agent" disabled={locked||!account?.valid} agents={agents} agentId={agentId} variants={false} blocked={item=>!!poolNote(item)} note={poolNote} onChange={choice=>chooseAgent(choice.agentId)}/></span>
         <label role="cell"><span className="sr-only">League</span><select aria-label="League" disabled={locked||!account?.valid||!agent} value={leagueId} onChange={event=>chooseLeague(event.target.value)}><option value="">Choose a League</option>{eligible.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.timeControl}</option>)}</select></label>
         <span role="cell" className="agent-pool-add-status">{busy?progress||'Saving…':reconcile?'Refresh to reconcile':agent&&leagueId&&localDrafts.length?'Deck publication needed':'Adds automatically'}</span><span role="cell"/>
       </div>

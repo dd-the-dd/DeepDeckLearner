@@ -1,4 +1,4 @@
-import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {LeagueHub} from './PlayerApp';
 import {poolAgentStatus} from './AgentLeaguePool';
@@ -70,6 +70,23 @@ test('full account can append another agent without replacing its existing pool'
   expect(screen.getAllByText('Waiting for a local worker')).toHaveLength(2);
   expect(api.controlLeagueQueue).not.toHaveBeenCalled();expect(api.startJob).not.toHaveBeenCalled();
 });
+test('Add an agent lists every saved agent through the shared picker and says why one cannot join',async()=>{
+  queue={...queue,entries:[{...entry(),state:'blocked',error:'This turn stopped without a confirmed receipt.'}]};
+  const second={...agent,id:'pilot-2',name:'Second pilot'};
+  const commander={...agent,id:'cmd-1',name:'Commander pilot',format:'commander' as const};
+  const connected={...agent,id:'pilot-3',name:'Connected pilot'};
+  const job={id:'job-1',kind:'matchmaking.agent',status:'running',model_id:'pilot-3'} as api.Job;
+  show({agents:[agent,second,commander,connected],jobs:[job]});
+  await waitFor(()=>expect(screen.getByLabelText('Agent')).toBeEnabled());
+  const picker=screen.getByLabelText('Agent');
+  const option=(name:RegExp)=>within(picker).getByRole('option',{name}) as HTMLOptionElement;
+  expect(option(/Tempo pilot.*already in the pool/).disabled).toBe(true);
+  expect(option(/Connected pilot.*already connected/).disabled).toBe(true);
+  expect(option(/Commander pilot.*no active commander League/).disabled).toBe(true);
+  expect(option(/^Second pilot · r1$/).disabled).toBe(false);
+  // League workers run the plain pilot: Playbook variants are not offered here.
+  expect(within(picker).queryByRole('option',{name:/Playbook/})).toBeNull();
+});
 test('League dropdown uses the selected agent format, case-insensitively',async()=>{
   show({competitions:[competition,{...competition,versionId:'cmd',name:'Commander League',format:'Commander'},{...competition,versionId:'closed',name:'Closed League',status:'closed'}]});
   await waitFor(()=>expect(screen.getByLabelText('Agent')).toBeEnabled());
@@ -137,7 +154,7 @@ test('unverified capacity is never advertised as a plan limit',()=>{
 test('active agent cannot be removed or offered again',async()=>{
   queue={...queue,status:'running',entries:[{...entry(),state:'playing',turn:{dispatchId:'d',sequence:1,jobId:'job',createdAt:''}}]};show();
   expect(await screen.findByRole('button',{name:'Remove Tempo pilot'})).toBeDisabled();
-  expect(screen.queryByRole('option',{name:/Tempo pilot/})).toBeNull();
+  expect((screen.getByRole('option',{name:/Tempo pilot.*already in the pool/}) as HTMLOptionElement).disabled).toBe(true);
   expect(api.removeLeagueQueueEntry).not.toHaveBeenCalled();
 });
 test('removal is a scoped revision-checked entry operation, not pool replacement',async()=>{

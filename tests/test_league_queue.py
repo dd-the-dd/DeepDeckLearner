@@ -311,6 +311,46 @@ def test_missing_receipt_is_not_a_win_duration_or_automatic_retry(rotation):
     assert "No match or duration was guessed" in entry["error"]
 
 
+def test_missing_receipt_names_the_workers_own_league_error(rotation):
+    service, manager = rotation
+    service.control("resume", revision=1)
+    service.tick()
+    first = next(iter(manager.jobs.values()))
+    first["status"] = "failed"
+    first["details"]["leagueRun"] = {
+        "lastError": "League competitions are not enabled on this server yet."
+    }
+    first["logs"] = ["deepdeck_agent.league.LeagueUnavailableError: ignored when lastError exists"]
+    service.tick()
+    entry = service.get()["entries"][0]
+    assert entry["state"] == "blocked" and entry["completedMatches"] == 0
+    assert (
+        "Worker reported: League competitions are not enabled on this server yet." in entry["error"]
+    )
+    assert "No match or duration was guessed" in entry["error"]
+
+
+def test_unconfirmed_turn_error_quotes_the_last_logged_failure_only():
+    from deepdeck_learner.league_queue import unconfirmed_turn_error
+
+    failed = {
+        "status": "failed",
+        "details": {},
+        "logs": [
+            "Traceback (most recent call last):",
+            "deepdeck_agent.league.LeagueUnavailableError: League competition execution is disabled on this server",
+            "",
+        ],
+    }
+    assert (
+        "Worker reported: League competition execution is disabled on this server."
+        in unconfirmed_turn_error(failed)
+    )
+    assert "Worker reported" not in unconfirmed_turn_error({"status": "stopped", "logs": ["x"]})
+    assert "local worker record is missing" in unconfirmed_turn_error(None)
+    assert len(unconfirmed_turn_error({"status": "failed", "logs": ["E" * 900]})) <= 430
+
+
 def test_configuration_conflicts_and_unsafe_decks_are_rejected(rotation):
     service, manager = rotation
     queue = service.get()
