@@ -30,3 +30,23 @@ def test_dreadnought_waits_for_a_stopper_or_a_fling():
 
 def test_a_deck_without_riders_has_no_guards():
     assert read_guards(copies("Torpor Orb", 4) + copies("Swamp", 20)) == {}
+
+
+def test_urzas_saga_is_a_guarded_tutor_of_dreadnought():
+    deck = (copies("Karn, Argent Defender", 4) + copies("Phyrexian Dreadnought", 4) + copies("Urza's Saga", 2)
+            + copies("Ancient Tomb", 4) + copies("Swamp", 46))
+    assert read_guards(deck)["Phyrexian Dreadnought"].tutors == {"Urza's Saga"}
+
+
+def test_the_land_drop_follows_the_land_model():
+    from deepdeck_examples.line_guards import pick_land, read_land_play
+
+    deck = (copies("Mystic Sanctuary", 3) + copies("Breeding Pool", 4) + copies("Forest", 6)
+            + copies("Field of the Dead", 4) + copies("Treasure Hunt", 4) + copies("Wasteland", 4)
+            + copies("Island", 6) + copies("Swamp", 29))
+    play = read_land_play(deck)
+    assert play is not None and "Mystic Sanctuary" in play.rebuyers
+    # two Islands in play: Sanctuary would enter tapped, its rebuy lost
+    assert pick_land(play, ["Mystic Sanctuary", "Forest"], ["Island", "Breeding Pool"], ["Treasure Hunt"]) == "Forest"
+    three = ["Island", "Breeding Pool", "Breeding Pool"]
+    assert pick_land(play, ["Mystic Sanctuary", "Forest"], three, ["Treasure Hunt"]) == "Mystic Sanctuary"

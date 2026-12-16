@@ -326,7 +326,8 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
         "decisions": len(subject.trace), "trace": subject.trace,
         "opponentTrace": hashlib.blake2s("".join(opponent.trace).encode(), digest_size=6).hexdigest(),
         "audit": subject.audit, "opponentAudit": opponent.audit, "snapshots": subject.snapshots,
-        "guards": ([subject.delegate.held, subject.delegate.unlocked]
+        "guards": ([subject.delegate.held, subject.delegate.unlocked, subject.delegate.searched,
+                    subject.delegate.relanded]
                    if hasattr(subject.delegate, "held") else None),
         "msPerDecision": round(1000 * subject.seconds / max(1, len(subject.trace)), 1),
         "fallbacks": [subject.fallbacks, opponent.fallbacks],

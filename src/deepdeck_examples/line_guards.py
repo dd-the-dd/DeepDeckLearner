@@ -15,7 +15,13 @@ else, so no card is named in the code:
 1. it never casts a guarded card while no unlocker is in play and no helper can be cast after it
    with the mana left;
 2. holding a guarded card (in hand) with no unlocker in play, it casts an unlocker the turn it can,
-   unless the reference plays its land first.
+   unless the reference plays its land first;
+3. its land drop is the land model's pick (`pick_land`) when the deck has a names payoff, a rebuy
+   land or a copy combo: fresh names for Field of the Dead, a rebuy land only once it enters
+   untapped (Mystic Sanctuary's three other Islands), Thespian's Stage after Dark Depths;
+4. a tutor that puts a guarded card onto the battlefield from the library (a card selection whose
+   source is one of the guard's tutors) takes an unlocker, another card, or nothing instead while
+   the guard is not ready.
 """
 
 from __future__ import annotations
@@ -42,6 +48,8 @@ class Guard:
     """(card, its mana total), cast in response."""
     cost: int
     """The guarded card's own mana total."""
+    tutors: frozenset[str] = frozenset()
+    """Cards that put it onto the battlefield from the library (Urza's Saga): their choice is guarded."""
 
 
 def read_guards(cards: Sequence[Mapping[str, Any]]) -> dict[str, Guard]:
@@ -50,8 +58,8 @@ def read_guards(cards: Sequence[Mapping[str, Any]]) -> dict[str, Guard]:
     from .effect_graph.line_odds import cost_total
     from .effect_graph.lines import LineSearch
 
-    deck = [dict(c) for c in cards if c.get("rules")]
-    if not deck:
+    deck = [dict(c) for c in cards if c.get("name")]
+    if not any(c.get("rules") for c in deck):  # basic lands may carry no rules: keep them
         return {}
     search = LineSearch(build_effect_graph(deck), "me", definitions=deck)
     unlock: dict[str, set[str]] = {}
@@ -64,11 +72,54 @@ def read_guards(cards: Sequence[Mapping[str, Any]]) -> dict[str, Guard]:
             elif group.role in HELP_FAMILIES:
                 helpers.setdefault(name, {}).update({a.card: cost_total(a.cost) for a in group.alternatives})
     return {name: Guard(name, frozenset(unlock.get(name, ())), tuple(sorted(helpers.get(name, {}).items())),
-                        cost_total(search.cost(name)))
+                        cost_total(search.cost(name)), frozenset(search.tutors(name)))
             for name in set(unlock) | set(helpers)}
 
 
+def read_land_play(cards: Sequence[Mapping[str, Any]]) -> Any:
+    """The deck's land play-out (`land_play.LandPlay`) when it has a land engine, a names payoff or a
+    rebuy land: the agent then picks its land drop as the model plays it out."""
+    from .effect_graph import build_effect_graph
+    from .effect_graph.lines import LineSearch
+
+    deck = [dict(c) for c in cards if c.get("name")]
+    if not any(c.get("rules") for c in deck):  # basic lands may carry no rules: keep them
+        return None
+    play = LineSearch(build_effect_graph(deck), "me", definitions=deck).land_engine().play_out
+    return play if (play.fields or play.rebuyers or play.gates) else None
+
+
 _CACHE: dict[tuple[str, ...], dict[str, Guard]] = {}
+_LANDS: dict[tuple[str, ...], Any] = {}
+
+
+def land_play_for(cards: Sequence[Mapping[str, Any]]) -> Any:
+    key = tuple(sorted(str(c.get("name")) for c in cards))
+    if key not in _LANDS:
+        _LANDS[key] = read_land_play(cards)
+    return _LANDS[key]
+
+
+def pick_land(play: Any, options: Sequence[str], in_play: Sequence[str], graveyard: Sequence[str]) -> str | None:
+    """The land drop among `options` (names): a rebuy land that enters untapped with a target in the
+    graveyard first; a rebuy land that would enter tapped (its trigger lost) last; else the model's
+    own pick (`LandPlay._land`: the names payoff, fresh names, untapped lands)."""
+    from collections import Counter
+
+    held = [n for n in options if n in play.deck.lands]
+    if not held:
+        return None
+    for name in held:
+        rebuy = play.rebuyers.get(name)
+        if rebuy and not play.enters_tapped(name, list(in_play)) \
+                and any(g in play.spells and play._match(g, rebuy["filter"]) for g in graveyard):
+            return name
+    wasted = {n for n in held if n in play.rebuyers and play.rebuyers[n]["untapped"]
+              and play.enters_tapped(n, list(in_play))}
+    pool = [u for n in in_play for u in play.deck.lands.get(n, ())]
+    choice: str | None = play._land(Counter(n for n in held if n not in wasted) or Counter(held), list(in_play),
+                                    pool, False)
+    return choice
 
 
 def guards_for(cards: Sequence[Mapping[str, Any]]) -> dict[str, Guard]:
@@ -92,13 +143,19 @@ class GuardedAgent(ForgeReferenceAgent):
     def __init__(self, *args: Any, cards: Sequence[Mapping[str, Any]] | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.guards: dict[str, Guard] = guards_for(cards) if cards else {}
+        self.lands: Any = land_play_for(cards) if cards else None
+        self.relanded = 0
+        """Land drops changed to the model's pick."""
         self.held = 0
         """Casts of a guarded card withheld."""
         self.unlocked = 0
         """Unlockers cast in place of the reference's choice."""
+        self.searched = 0
+        """Tutor choices turned away from a guarded card."""
 
     def use_deck(self, cards: Sequence[Mapping[str, Any]]) -> None:
         self.guards = guards_for(cards)
+        self.lands = land_play_for(cards)
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         await super().on_game_start(game, known_deck)
@@ -130,6 +187,9 @@ class GuardedAgent(ForgeReferenceAgent):
 
     async def choose_priority(self, decision: Decision) -> DecisionResult:
         selected = await super().choose_priority(decision)
+        chosen_action = selected if isinstance(selected, Action) else None
+        if self.lands is not None and chosen_action is not None and chosen_action.kind == "playLand":
+            selected = self._land_drop(decision, chosen_action)
         if not self.guards or not decision.game.is_my_turn:
             return selected
         me = decision.game.me
@@ -148,3 +208,58 @@ class GuardedAgent(ForgeReferenceAgent):
             return selected
         self.unlocked += 1
         return unlock
+
+    async def choose_resolution(self, decision: Decision) -> DecisionResult:
+        selected = await super().choose_resolution(decision)
+        choice = decision.choice or {}
+        ids = list(getattr(selected, "card_instance_ids", None) or [])
+        source = _source_name(decision)
+        if not self.guards or choice.get("kind") != "cardSelection" or not ids or not source:
+            return selected
+        me = decision.game.me
+        in_play, hand = [c.name for c in me.battlefield], [c.name for c in me.hand]
+        blocked = {g.card for g in self.guards.values() if source in g.tutors
+                   and not ready(g, in_play, hand, me.available_mana_count)}
+        names = {i: (card.name if (card := decision.game.card(i)) is not None else "") for i in
+                 [str(v) for v in choice.get("candidateCardInstanceIds") or []]}
+        if not blocked or not any(names.get(i) in blocked for i in ids):
+            return selected
+        wanted = set().union(*(g.unlockers for g in self.guards.values() if g.card in blocked))
+        others = [i for i, n in names.items() if n and n not in blocked and i not in ids]
+        others.sort(key=lambda i: names[i] not in wanted)
+        kept = [i for i in ids if names.get(i) not in blocked]
+        need = max(0, int(choice.get("minimum", 0)))
+        while len(kept) < max(need, len(ids) if others else need) and others:
+            kept.append(others.pop(0))
+        if len(kept) < need:
+            return selected
+        self.searched += 1
+        return decision.choose_cards(*kept)
+
+
+    def _land_drop(self, decision: Decision, reference: Action) -> Action:
+        """The reference plays a land: play the one the land model picks (names, rebuy condition)."""
+        options = {self._name(decision, a): a for a in decision.actions if a.kind == "playLand"}
+        me = decision.game.me
+        pick = pick_land(self.lands, [n for n in options if n], [c.name for c in me.battlefield if c.is_type("Land")],
+                         [c.name for c in me.zone("graveyard")])
+        action = options.get(pick) if pick else None
+        if action is None or self._name(decision, reference) == pick:
+            return reference
+        self.relanded += 1
+        return action
+
+
+def _source_name(decision: Decision) -> str:
+    """The card whose ability asks: the decision's `sourceCard`, else its options' card."""
+    raw = decision.raw.get("sourceCard")
+    if isinstance(raw, Mapping):
+        inner = raw.get("definition")
+        definition: Mapping[str, Any] = inner if isinstance(inner, Mapping) else raw
+        if definition.get("name"):
+            return str(definition["name"])
+    source = decision.raw.get("sourceCardInstanceId")
+    card = decision.game.card(str(source)) if source else None
+    if card is None and decision.actions:
+        card = decision.card_for(decision.actions[0])
+    return card.name if card is not None else ""

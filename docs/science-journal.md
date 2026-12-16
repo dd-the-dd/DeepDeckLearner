@@ -1215,3 +1215,22 @@ empty and the agent is the reference.
 power 10 or more". This is not an IR gap. For Bullies the route cannot reach Dreadnought, since
 it needs ten power in play before it. Hiding Dreadnought (9 reference games) takes a piece of the
 line away.
+
+### Guarding the tutor's choice (2026-12-16)
+
+When a card selection comes from one of a guarded card's tutors (Urza's Saga chapter III, read
+by `LineSearch.tutors`) and the guard is not ready, the agent picks something else. It takes an
+unlocker if one is offered, else another card, else nothing when the choice allows it. The
+source card comes from the decision's `sourceCard`.
+
+**Same 40 deals** (38 read):
+
+| | Guards | Guards + tutor choice |
+|---|---|---|
+| Dreadnought sacrificed on entering | 16 games | 8 games |
+| Tutor choices turned away | 0 | 9 |
+| Wins (Maverick / UWx Control) | 11 / 11 | 11 / 12 |
+| Won by own turn 6 / 8 / 10 | 26% / 34% / 53% | 32% / 39% / 55% |
+
+The model (goldfish) says 30% and 42% by turns 6 and 8, so the Engine now matches it within
+3 points.
