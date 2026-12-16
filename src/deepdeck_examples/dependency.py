@@ -89,8 +89,6 @@ def answer_kinds(card: Mapping[str, Any]) -> set[str]:
             kinds.add("discard")  # Thoughtseize, Cabal Therapy: look at their hand, they discard
         if "sharesCharacteristic" in found and "library" in found and "exile" in found:
             kinds.add("nameCard")
-        if _mana_value_lock(rule, found):
-            kinds.add("manaValueLock")
         if rule.get("kind") not in {"spellAbility", "triggeredAbility", "activatedAbility"}:
             continue
         if "moveCards" in found and "battlefield" in found:
@@ -112,14 +110,27 @@ def answer_kinds(card: Mapping[str, Any]) -> set[str]:
         if (targets_creature and found & {"destroyPermanent", "exilePermanent", "dealDamage",
                                           "returnPermanentToOwnersHand"}) or sweeper or edict or shrink:
             kinds.add("removal")
+    if mana_value_lock(card):
+        kinds.add("manaValueLock")
     return kinds
 
 
-def _mana_value_lock(rule: Mapping[str, Any], found: set[str]) -> bool:
-    """Chalice of the Void: counters every spell whose mana value equals its counters."""
-    event = rule.get("event") or {}
-    return (rule.get("kind") == "triggeredAbility" and event.get("kind") == "spellCast" and "counterSpell" in found
-            and any(n.get("kind") == "manaValueOf" for n in _walk(event)))
+def mana_value_lock(card: Mapping[str, Any]) -> bool:
+    """Read from the effect graph: an ability that counters the opponent's spells, triggered by a
+    spell cast under a guard on that spell's mana value (Chalice of the Void)."""
+    from .effect_graph import build_effect_graph
+
+    name = str(card.get("name"))
+    if name not in _LOCKS:
+        graph = build_effect_graph([dict(card)])
+        guarded = {e["to"] for e in graph["edges"] if e["type"] == "triggersOn"
+                   and any(n.get("kind") == "manaValueOf" for n in _walk(e.get("guard") or {}))}
+        _LOCKS[name] = any(e["type"] == "targets" and e.get("effect") == "counterSpell" and e["from"] in guarded
+                           and e["to"].startswith("res:opponent:") for e in graph["edges"])
+    return _LOCKS[name]
+
+
+_LOCKS: dict[str, bool] = {}
 
 
 def printed_mana_value(card: Mapping[str, Any]) -> int:

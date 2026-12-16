@@ -388,7 +388,10 @@ class CardWalker:
             if shared is not None:
                 for s in sides:
                     node = self.b.node(f"event:{s}:{shared[0]}", "event", shared[1], s, event=shared[0])
-                    self.emit("triggersOn", node, self.ability, sub)
+                    # the event's own filter guards the trigger (Chalice: a spell whose mana value equals
+                    # its counters)
+                    guard = {"guard": item["where"]} if isinstance(item.get("where"), Mapping) else {}
+                    self.emit("triggersOn", node, self.ability, sub, **guard)
             else:
                 label = str(kind)
                 if kind == "stateConditionMet" and isinstance(item.get("condition"), Mapping):

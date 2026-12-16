@@ -1028,3 +1028,15 @@ become paths:
 found, and the Reanimator duplicate is gone.
 
 **Still slow:** a 100-card list outside the comparator takes 34 s. It was not profiled.
+
+### Chalice read from the graph (2026-12-16)
+
+The walker now keeps a triggered event's own filter as a `guard` on the `triggersOn` edge.
+Chalice of the Void's guard is "a spell whose mana value equals its charge counters".
+`dependency.mana_value_lock` reads the lock from the graph: an ability that counters the
+opponent's spells, triggered by a spell cast under a guard on its mana value.
+
+**Removed:** the dedicated IR reader `_mana_value_lock`.
+
+**Checked:** across the 196 cards of the fixture, only Chalice of the Void reads as a lock, so
+no false positives. The comparator's Chalice tests pass unchanged.
