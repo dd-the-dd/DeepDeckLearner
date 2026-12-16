@@ -334,7 +334,11 @@ class LandPlay:
                 # play plus next turn's land drop): the dump discards the hand, the dig would fill it.
                 untapped = [u for name, _, copy in played for u in deck.lands.get(copy or name, ())]
                 if in_hand:  # next turn's land drop, from the hand
-                    untapped += max((list(deck.lands.get(n, ())) for n in in_hand), key=len)
+                    best: list[str] = []
+                    for n in in_hand:
+                        if len(deck.lands.get(n, ())) > len(best):
+                            best = list(deck.lands.get(n, ()))
+                    untapped += best
                 dig_next = turn < TRACE_HORIZON and any(
                     k > 0 and self.spells.get(n) in {"reveal", "take"} and spend(self.costs[n], list(untapped)) is not None
                     for n, k in hand.items())
