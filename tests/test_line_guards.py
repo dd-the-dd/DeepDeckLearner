@@ -50,3 +50,17 @@ def test_the_land_drop_follows_the_land_model():
     assert pick_land(play, ["Mystic Sanctuary", "Forest"], ["Island", "Breeding Pool"], ["Treasure Hunt"]) == "Forest"
     three = ["Island", "Breeding Pool", "Breeding Pool"]
     assert pick_land(play, ["Mystic Sanctuary", "Forest"], three, ["Treasure Hunt"]) == "Mystic Sanctuary"
+
+
+def test_the_scamp_line_waits_for_blockers():
+    from deepdeck_agent import Game
+
+    from deepdeck_examples.line_guards import read_combat_lines, unblocked_attackers
+
+    deck = (copies("Cacophony Scamp", 4) + copies("Heartfire Hero", 4) + copies("Blazing Shoal", 4)
+            + copies("Volcanic Salvo", 3) + copies("Blood for the Blood God!", 3) + copies("Mountain", 42))
+    [line] = read_combat_lines(deck)
+    assert line.attackers == {"Cacophony Scamp"} and line.pump == "Blazing Shoal"
+    assert line.fodder == {"Volcanic Salvo", "Blood for the Blood God!"}
+    combat = {"attackers": [{"attackerId": "a"}, {"attackerId": "b"}], "blockers": [{"blockerId": "x", "attackerId": "a"}]}
+    assert unblocked_attackers(Game({"combat": combat}, "me")) == {"b"}
