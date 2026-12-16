@@ -1070,3 +1070,37 @@ Field is active by turn 6 in 53% of games on the play, so the army needs about t
 to deal twenty.
 
 **Funny lands:** 3% by turn 6, 11% by turn 8, 27% by turn 10.
+
+### Engine confirmation: Dune Bullies, the assembled threat (2026-12-16)
+
+**Setup.** Dune Bullies as the subject against UWx Control and Maverick: 20 deals each, 4 games
+at a time, the Forge reference agent on both seats. Results are in
+`results/reference.bullies.jsonl` under the work folder.
+
+- One game timed out, against UWx Control.
+- The Engine's `turnNumber` counts both players' turns, so game turn 12 is Bullies' turn 6.
+
+**Results** (39 games without error):
+
+| Opponent | Games | Wins | Draws | Losses | Win game turns |
+|---|---|---|---|---|---|
+| Maverick | 20 | 5 | 1 | 14 | 12, 15, 18, 19, 21 |
+| UWx Control | 19 | 8 | 5 | 6 | 12, 13, 13, 15, 15, 17, 17, 19 |
+
+**Model against Engine, P(Bullies has won by its own turn t):**
+
+| t | Model (goldfish, Karn / Torpor Orb → Dreadnought line, no blocker) | Engine (both opponents, 39 games) |
+|---|---|---|
+| 6 | 30% | 5% (2) |
+| 8 | 42% | 18% (7) |
+| 10 | 52% | 31% (12) |
+
+**Reading.** The goldfish curve is an upper bound: no answers, no blockers, and the opponent
+never wins first. Against Maverick, Bullies loses by game turn 12–13 in half its games. The gap
+is too large to blame on interaction alone, but this run cannot say whether the reference agent
+plays the line, that is, puts the stopper down before Dreadnought. The bench records no card
+names for those plays.
+
+The next confirmation should add Karn, Torpor Orb, Dreadnought and Urza's Saga to the bench's
+watched cards, then replay the same deals. That gives P(line deployed by turn t) in the Engine,
+against the model's 15% / 24% / 30% online by turns 2 / 3 / 4.
