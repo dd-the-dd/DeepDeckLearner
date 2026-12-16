@@ -109,3 +109,68 @@ The basic lands carry no rules. They are read through their land types, as expec
 4. Have the comparator read the lines (pieces, alternatives, P(turn)) in place of the dedicated
    readers of `dependency.py`.
 5. Keep these gold cases as acceptance tests.
+
+## Land sequence: Field of the Dead early (`effect_graph/sequences.py`)
+
+The resource chain is read from the graph. `land_play` classifies the deck's cards by role, with
+no card names:
+
+```
+Mulch → +2.6 lands in hand on average (P(≥ 2) 88%, P(≥ 3) 56%)
+Winding Way → +2.6 lands in hand on average (P(≥ 2) 88%, P(≥ 3) 56%)
+Treasure Hunt → +1.77 lands in hand on average (P(≥ 2) 42%, P(≥ 3) 27%)
+Manabond → every land in hand onto the battlefield at end of turn
+Exploration / Summer Bloom → extra land drops
+lands in play with 7 different names → Field of the Dead active: a token for each land after
+Mystic Sanctuary → a dig back on top of the library → drawn again
+```
+
+**P(Field active by turn t)** on the user's list: Monte Carlo of 4,000 shuffles (2,000 when the
+hand is conditioned), the deck's own greedy play, no opponent.
+
+| Case | T2 | T3 | T4 | T5 | T6 |
+|---|---|---|---|---|---|
+| On the play | 0.5% | 5.6% | 20% | 36% | 52% |
+| On the draw | 1.4% | 9.5% | 27% | 45% | 61% |
+| On the play, accelerators blanked (Manabond, Exploration, Summer Bloom) | 0 | 0 | 0 | 0 | 0 |
+| On the play, digs blanked (Treasure Hunt, Mulch, Winding Way) | 0.1% | 0.9% | 4.6% | 10% | 19% |
+| Opening hand holds Manabond + Treasure Hunt (11.1% of hands), on the play | 0.7% | 7.8% | 23% | 42% | 60% |
+| Opening hand holds Manabond (31.1%) | 1.6% | 11% | 26% | 41% | 56% |
+| Opening hand holds Exploration (31.1%) | 0.7% | 6.8% | 26% | 42% | 56% |
+
+**The user's hypotheses, with numbers.**
+
+- "Field easy on turn 4 or 5": **does not hold**. It comes by turn 5 in 36% of games on the play
+  and 45% on the draw.
+- "Field on turn 2 or 3 with Manabond and Treasure Hunt": **does not hold**. Given both in hand,
+  it comes by turn 3 in 7.8% of games.
+
+**Where it breaks.** Given Manabond + Treasure Hunt in hand, on the play, by turn 3:
+
+- 19% of games have 7 lands in play;
+- 13% have 7 different names;
+- Field itself has been seen in 53%.
+
+So two things hold it back:
+
+1. **The count of lands.** A dump on turn 2 puts down what the hand holds, about 2–4 lands.
+2. **The names.** The list has 17 land names for 39 lands, with four copies each of Breeding
+   Pool, Field, Maze and Wasteland, so the names lag the lands by 6 to 15 points.
+
+Holding Treasure Hunt with Manabond is not better than Manabond alone by turn 3 (7.8% against
+11%). Two spells in the opening hand leave fewer lands in it.
+
+Without the accelerators Field never comes by turn 6: one land a turn gives seven lands on turn
+7 at best. The digs bring about a third of the curve (20% against 4.6% by turn 4).
+
+**Policy fix found on the way.** The play-out used to fire Manabond at the first end step, which
+discards the hand, Treasure Hunt included. It now holds the dump one turn while a dig for lands
+in hand can be cast next turn, counting the lands in play plus next turn's land drop. This is
+role-based, not tied to a card name, and adds 3–7 points from turn 3 given those cards.
+
+**Open:**
+
+- Mystic Sanctuary's "three other Islands" condition is read from the IR as entering untapped,
+  and the rebuy metric uses it: 25.5% by turn 6. P(≥ 3 other Islands by turn t) is not reported
+  separately yet.
+- The Loam + Sanctuary + self-binning land engine is gap S1.
