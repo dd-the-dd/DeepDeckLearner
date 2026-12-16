@@ -1234,3 +1234,35 @@ source card comes from the decision's `sourceCard`.
 
 The model (goldfish) says 30% and 42% by turns 6 and 8, so the Engine now matches it within
 3 points.
+
+### Extending the guards: land drops (Final Land) and the unblocked guard (Scamp) (2026-12-16)
+
+**What it does.** For a deck whose land model has a names payoff, a rebuy land or a copy combo,
+`GuardedAgent` now plays the land drop the land model picks (`line_guards.pick_land`):
+
+- a rebuy land that enters untapped with a target in the graveyard comes first;
+- a rebuy land that would enter tapped, losing its trigger, comes last;
+- otherwise it is `LandPlay`'s own rule: fresh names for the payoff, untapped lands first.
+
+**Final land decks, paired deals.** Reference against guards, 10 deals each against Maverick
+and UWx Control, 40 games, no errors:
+
+| | Reference | Guards |
+|---|---|---|
+| Wins / draws / losses vs Maverick | 0 / 1 / 9 | 1 / 0 / 9 |
+| Wins / draws / losses vs UWx Control | 5 / 4 / 1 | 4 / 5 / 1 |
+| Land drops changed | 0 | 71 |
+| Games with Zombie tokens | 4 | 7 |
+| Field with 8 names in play by own turn 8 | 3 | 4 |
+
+**Reading.** No measurable effect at this size: 5 wins against 5. The land pick changes 19 of
+the 20 decision traces, but the deck's engine still waits on how the reference casts Manabond,
+Exploration and the digs. Nothing points to a regression.
+
+**Mono Red Blazing Scamp.** No guard or land model applies, so the agent is the reference. The
+"unblocked" guard of path C is not implemented. It needs the pump (Shoal) held until blockers
+are declared and the Scamp is unblocked, which is combat timing the guard layer does not reach
+yet.
+
+**CI.** The branch had failed CI since commit 3e4616e on one mypy error in `land_play.py`.
+Fixed in 6bf1137.
