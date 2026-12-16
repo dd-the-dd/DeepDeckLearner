@@ -53,7 +53,7 @@ quantities and regimes that can be computed and checked.
 | **Lock / race to the answer** | D = 0 because of one specific permanent; the value is exactly P_answer before T_a | built for creature walls: `lock`; non-creature locks (Ensnaring Bridge, Moat) need their IR read |
 | **Combo imminent** | P_combo(1 or 2 turns) above a threshold | built on pieces in play (k ≤ 1); P_combo to do |
 | **Attrition** | Both clocks beyond a horizon H; R decides | built on empty boards; R to do |
-| **Mana problem** | Shortage or flood | to do (with mana resilience) |
+| **Mana problem** | Shortage or flood | odds per deck built (`deck_profile`); in-game detector to do |
 
 **Card score** = Σ over regimes of P(regime) × the card's effect (on T, P_answer, P_combo or R),
 with the explanation in plain words.
@@ -77,6 +77,8 @@ with the explanation in plain words.
    - its cost: the share of future draws that go dead;
    - more generally a **vulnerability profile** per deck: mana, graveyard (graveyard hate), a
      single way to win…
+
+   *Built* from the composition alone: `deck_profile.profile_deck` (below, "Deck profiles").
 4. **Rational matchups.** For a pair of decks:
    - the distribution of each side's clocks;
    - the probability of each regime;
@@ -160,6 +162,7 @@ Reuse is: the Zaffai diagnostic needs it.
 3. Regime detectors on built positions, with tests. **Done** for race, forced defense, stall,
    lock, waiting for an answer, combo imminent, value engine, attrition, development.
 4. Mana resilience and the vulnerability profile, from the composition alone (fast, no match).
+   **Done**: `deck_profile.py`, 6/6 decks profiled with a plain sentence.
 5. Matchup sheets for the bench decks, with the model-versus-Engine gap.
 6. Card scores weighted by regime, and regime-conditioned objectives in the agent's graph (in a
    stall, draw and search before pressure).
@@ -276,6 +279,87 @@ triggers. Sample sentences:
 These positions were built by the person who wrote the detector: 24/24 shows the detector does
 what its rules say, not that it agrees with players. A real accuracy figure needs positions
 from replays, annotated before the detector sees them.
+
+### Deck profiles from composition (`src/deepdeck_examples/deck_profile.py`)
+
+Grid step 4. No match and no Engine: exact hypergeometric odds over the decklist, each card read
+from its Engine IR. All six decks are profiled in under a second.
+
+**Quantities.**
+
+- **Land kinds**: the mana a land adds (0, 1 or 2: Ancient Tomb, Eldrazi Temple), whether
+  Wasteland can hit it (a basic, or a fetch that can find one of the deck's basics, is safe),
+  whether it is a fetch (a Stifle target).
+- **K, the key mana**: the 95th percentile of the cheapest way to cast each spell copy (hard
+  cost, alternative cost, delve, miracle, an ability from hand), among copies costing at most 6.
+  Bigger cards are meant to be cheated in and counted as such.
+- **Mana on turn t**: one land a turn, best lands first; 7 cards plus one a turn, the first draw
+  skipped on the play. The odds are exact sums over the multivariate hypergeometric law of the
+  lands seen.
+- **Land disruption**: P(K mana by turn K + 1) after one hit. Wasteland destroys the best
+  nonbasic land in play; Rishadan Port taps the best land; Daze asks for one more mana; Stifle
+  counters one fetch. The baseline is the same odds untouched (column "K by K+1").
+- **Surplus lands**: the lands beyond K + 1 among the first 12 cards (turn 6 on the play).
+- **Ways to win**: combat (creatures cast normally, evasive ones), reanimation (spells that move
+  a card from a graveyard onto the battlefield, and the creatures above 6 mana they target),
+  tokens, planeswalkers, repeated damage, burn spells, an alternative win (`winGame` in the IR).
+
+**Validation**: the land odds of an all-basic deck equal the closed-form hypergeometric sums
+(24 lands in 60, 3 lands by turn 3 on the play and on the draw; 17 in 40, 2 in the opening
+seven). This is the precedent the ideal-proportions model must recover first (step 7).
+`tests/test_deck_profile.py` also checks the land kinds, cheapest costs and ways to win on the
+IR of real cards (Polluted Delta, Ancient Tomb, Force of Will, Daze, Murktide Regent, Simian
+Spirit Guide, Reanimate, Goryo's Vengeance, Griselbrand).
+
+| Deck | Lands (fetch/basic/2-mana) | K | K on turn K | K by K+1 | Wasteland | Port | Daze | Stifle | Stuck <2 on T2 | Surplus lands | Ways to win |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Dimir Tempo | 18 (8/3/0) | 2 | 76% | 83% | 65% | 55% | 55% | 63% | 24% | 8% | combat 16 |
+| Reanimator | 14 (8/2/0) | 2 | 59% | 67% | 50% | 34% | 34% | 39% | 41% | 3% | reanimate: 12 spells for 11 targets; combat 8 |
+| Eldrazi Aggro | 24 (0/0/10) | 5 | 68% | 75% | 44% | 44% | 60% | 75% | 9% | 2% | combat 21, tokens 8 |
+| Maverick | 21 (8/1/0) | 3 | 68% | 76% | 51% | 49% | 49% | 55% | 15% | 6% | combat 25, tokens 4, 1 planeswalker |
+| UWx Control | 20 (8/5/0) | 3 | 64% | 72% | 51% | 44% | 44% | 50% | 18% | 5% | Jace's alternative win, 3 planeswalkers, Entreat |
+| Zaffai (Commander, 99 + 1) | 29 (2/21/1) | 6 | 12% | 17% | 6% | 4% | 6% | 13% | 25% | 0% | combat 22, tokens 11, Guttersnipe ×3, burn 5 |
+
+**What the numbers say, in plain words.**
+
+- **Eldrazi Aggro is the deck Wasteland hurts most**: 10 of its 24 lands make 2 mana and none is
+  basic, so one Wasteland on a Temple or a Tomb takes its 5-mana turn from 75% to 44%. Stifle
+  does nothing to it (no fetch). Players know this; the profile finds it from the list alone.
+- **Reanimator runs the fewest lands (14)** and misses 2 mana on turn 2 from lands alone 41% of
+  the time; its 4 Lotus Petals and 4 Dark Rituals fill that gap and are not in the odds, so this
+  is an upper bound on its risk. A Port or a Daze cuts it to 34%; 16 of its cards feed on the
+  graveyard, its other structural weakness.
+- **Dimir Tempo** can fetch basics (11 of 18 lands are Wasteland-safe), yet Wasteland still
+  costs it 18 points: its own Wastelands and its duals are the lands in play. Its cheap curve
+  (K = 2) keeps surplus lands at 8% of its first 12 cards.
+- **Maverick** has a single basic: Wasteland costs it 25 points, the most after Eldrazi. Its 6
+  mana creatures are not counted, so its real odds are higher.
+- **UWx Control** has no creature: it wins through Jace, Wielder of Mysteries, two other
+  planeswalkers and Entreat the Angels. Few ways to win is its structural weakness (an answer to
+  Jace or a counter war on it).
+- **Zaffai** reaches 6 mana on turn 6 from lands only 12% of the time (29 lands for a deck that
+  wants 6). Its 3 rocks, 2 rituals and many cantrips are not counted, but this already points to
+  the **mana problem** regime as the first thing the Zaffai diagnostic must measure.
+
+Sample sentence (generated, `describe`):
+
+- *Eldrazi Aggro plays 24 lands (10 lands making 2 mana, 3 making none) for spells that need up
+  to 5 mana: on the play it has 5 mana on turn 5 in 68% of games (10 one-shot mana spells not
+  counted). Against a Wasteland it still has 5 mana by turn 6 in 44% of games, its worst land
+  disruption (untouched: 75%); 2% of its first 12 cards are surplus lands. It wins by combat
+  (21 creatures, 7 evasive) and tokens (8 cards).*
+
+| KPI | Value |
+|---|---|
+| Bench decks with a profile and a plain sentence | **6 / 6** |
+| Hypergeometric precedents recovered exactly | 3 / 3 (`tests/test_deck_profile.py`) |
+
+**Limits, named.** No mulligan. No card draw or selection: Brainstorm and Ponder find lands the
+odds do not see, so cantrip decks look worse than they are. Mana creatures, rocks, one-shot
+mana and lands entering tapped are counted and named, not in the odds. `{C}` costs count as
+generic. Each disruption hits once and early, and we play our best lands first without hiding
+them from Wasteland. The Animate Dead IR in the test fixture is older than the bench's (a static
+ability only); the bench cache reads it as reanimation.
 
 ## 1. Diagnostic (main at `73348ef`, Engine pin `4402cd52`)
 
