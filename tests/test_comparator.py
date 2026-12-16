@@ -99,3 +99,29 @@ def test_golden_3_maze_locks_a_lone_attacker_not_a_wide_board():
     lock, wide = maze_hits(actor, few_big)[0], maze_hits(actor, go_wide)[0]
     assert lock.verdict == "strong" and wide.verdict == "weak"
     assert "stops one attacker a turn" in lock.sentence()
+
+
+def test_answers_read_any_target_damage_sweepers_edicts_and_chalice():
+    from deepdeck_examples.dependency import answer_kinds
+
+    for name in ("Orcish Bowmasters", "Lightning Bolt", "Wrath of the Skies", "Mogg Infestation", "Sheoldred's Edict",
+                 "Massacre"):
+        assert "removal" in answer_kinds(card(name)), name
+    assert answer_kinds(card("Chalice of the Void")) == {"manaValueLock"}
+    assert not answer_kinds(card("Reanimate")) and not answer_kinds(card("Splinter Twin"))
+
+
+def test_chalice_locks_a_one_drop_deck_not_a_curve_of_threes():
+    def threat(i, cost):
+        return {**bear(f"Threat {i}"), "manaCost": cost}
+
+    actor = deck("Chalice", copies("Chalice of the Void", 4) + copies("Ancient Tomb", 20) + filler(36, "{3}{C}"))
+    cheap = deck("One drops", [threat(i, "{B}") for i in range(4) for _ in range(4)] + copies("Swamp", 18)
+                 + filler(26, "{U}"))
+    curve = deck("Threes", [threat(i, "{2}{G}") for i in range(4) for _ in range(4)] + copies("Forest", 22)
+                 + filler(22, "{1}{G}"))
+    lock = next(h for h in compare(actor, cheap).strengths if h.kind == "manaValueLock")
+    assert lock.verdict == "strong" and lock.target == "mana value 1"
+    assert "turns off 42 of One drops's spells in all, and 0 of Chalice's own" in lock.sentence()
+    found = compare(actor, curve)
+    assert not [h for h in found.strengths if h.kind == "manaValueLock"]

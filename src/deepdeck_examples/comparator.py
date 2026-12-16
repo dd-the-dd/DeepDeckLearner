@@ -42,11 +42,15 @@ from .deck_profile import (
 )
 from .dependency import (
     ANSWER_WORDS,
+    LOCK_VALUES,
     Dependency,
+    Hit,
     after_answer,
+    after_lock,
     after_naming,
     answer_kinds,
     dependency_profile,
+    printed_mana_value,
 )
 
 STRONG = 0.6
@@ -86,6 +90,10 @@ class Deck:
         return cls(name, cards, side, profile_deck(name, cards, opponents=opponents), dependency_profile(cards))
 
     @property
+    def mana_values(self) -> dict[str, int]:
+        return {str(c.get("name")): printed_mana_value(c) for c in self.cards if not is_land(c)}
+
+    @property
     def library(self) -> int:
         return sum(1 for c in self.cards if not c.get("isCommander"))
 
@@ -110,6 +118,7 @@ class CrossHit:
     after: float
     turn: int
     sideboard: bool = False
+    note: str = ""
 
     @property
     def residual(self) -> float:
@@ -137,7 +146,23 @@ class CrossHit:
         return (f"{self.actor}'s {ANSWER_WORDS[self.kind]}{where} ({names}; {round(100 * self.p_held)}% held by "
                 f"turn {self.turn}) hit {self.victim}'s {self.path} on {self.target}: from "
                 f"{round(100 * self.before)}% to {round(100 * self.after)}% assembled by turn {self.turn}, "
-                f"{self.verdict}.")
+                f"{self.verdict}{self.note}.")
+
+
+def hit_of(kind: str, dep: Dependency, actor: Deck, victim: Deck) -> tuple[Hit, str]:
+    """One answer of `kind` on the path, and a note for the sentence."""
+    if kind == "nameCard":
+        return after_naming(dep.path), ""
+    if kind != "manaValueLock":
+        return after_answer(dep.path, {kind}), ""
+    values = victim.mana_values
+    hit = min((after_lock(dep.path, values, v) for v in LOCK_VALUES), key=lambda h: h.after)
+    value = int(hit.target.rsplit(" ", 1)[1])
+    own = sum(1 for c in actor.cards if not is_land(c) and printed_mana_value(c) == value
+              and not answer_kinds(c) & {"manaValueLock"})
+    theirs = sum(1 for c in victim.cards if not is_land(c) and printed_mana_value(c) == value)
+    return hit, (f"; set on {value} it turns off {theirs} of {victim.name}'s spells in all, and {own} of "
+                 f"{actor.name}'s own")
 
 
 PRIORITY = ("combo", "reanimation", "altWin", "combat")
@@ -162,12 +187,12 @@ def answer_hits(actor: Deck, victim: Deck, *, sideboard: bool = False) -> list[C
             continue  # the sideboard pass only adds the kinds the main deck lacks
         best: CrossHit | None = None
         for dep in primary(victim):
-            hit = after_naming(dep.path) if kind == "nameCard" else after_answer(dep.path, {kind})
+            hit, note = hit_of(kind, dep, actor, victim)
             if hit.after >= hit.before:
                 continue
             held = at_least_one(sum(names.values()), actor.library, cards_seen(dep.path.turn))
             candidate = CrossHit(actor.name, victim.name, kind, names, held, dep.path.label, hit.target,
-                                 hit.before, hit.after, dep.path.turn, sideboard and kind not in main)
+                                 hit.before, hit.after, dep.path.turn, sideboard and kind not in main, note)
             if best is None or candidate.before - candidate.after > best.before - best.after:
                 best = candidate
         if best is not None:
@@ -184,12 +209,12 @@ def card_hits(card: Mapping[str, Any], actor: Deck, victim: Deck) -> list[CrossH
     for kind in sorted(answer_kinds(card)):
         best: CrossHit | None = None
         for dep in primary(victim):
-            hit = after_naming(dep.path) if kind == "nameCard" else after_answer(dep.path, {kind})
+            hit, note = hit_of(kind, dep, actor, victim)
             if hit.after >= hit.before:
                 continue
             candidate = CrossHit(actor.name, victim.name, kind, Counter({name: 1}),
                                  at_least_one(1, probe.library, cards_seen(dep.path.turn)), dep.path.label,
-                                 hit.target, hit.before, hit.after, dep.path.turn)
+                                 hit.target, hit.before, hit.after, dep.path.turn, note=note)
             if best is None or candidate.residual < best.residual:
                 best = candidate
         if best is not None:

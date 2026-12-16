@@ -28,6 +28,7 @@ assumed binned; answers act once, in time.
 from __future__ import annotations
 
 import math
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -58,7 +59,10 @@ ANSWERS = ("removal", "counter", "discard", "graveyardHate", "nameCard")
 ANSWER_WORDS = {
     "removal": "creature removal", "counter": "counterspells", "discard": "hand disruption",
     "graveyardHate": "graveyard hate", "nameCard": "cards that name a card",
+    "manaValueLock": "Chalice-type locks",
 }
+LOCK_VALUES = (0, 1, 2)
+"""The mana values a Chalice of the Void is set on in practice."""
 
 
 # -- reading the cards ------------------------------------------------------------------------
@@ -81,20 +85,48 @@ def answer_kinds(card: Mapping[str, Any]) -> set[str]:
             kinds.add("discard")  # Thoughtseize, Cabal Therapy: look at their hand, they discard
         if "sharesCharacteristic" in found and "library" in found and "exile" in found:
             kinds.add("nameCard")
+        if _mana_value_lock(rule, found):
+            kinds.add("manaValueLock")
         if rule.get("kind") not in {"spellAbility", "triggeredAbility", "activatedAbility"}:
             continue
         if "moveCards" in found and "battlefield" in found:
             continue  # reanimation or blink, not removal
         targets_creature = any(
-            n.get("kind") == "chooseTargets" and any(m.get("kind") == "cardTypeContains" and m.get("value") == "Creature"
-                                                     for m in _walk(n))
+            n.get("kind") == "chooseTargets" and (
+                (n.get("candidates") or {}).get("kind") == "anyTarget"  # Lightning Bolt, Orcish Bowmasters
+                or any(m.get("kind") == "cardTypeContains" and m.get("value") == "Creature" for m in _walk(n)))
             for n in nodes)
-        sweeper = "destroyPermanents" in found and any(
-            n.get("kind") == "cardTypeContains" and n.get("value") == "Creature" for n in nodes)
+        sweeper = any(  # Wrath of the Skies, Mogg Infestation: destroy each creature (of a player)
+            n.get("kind") in {"destroyPermanent", "destroyPermanents", "exilePermanent"}
+            and (n.get("permanent") or {}).get("kind") == "eachPermanent"
+            and any(m.get("kind") == "cardTypeContains" and m.get("value") == "Creature" for m in _walk(n))
+            for n in nodes)
+        creature = any(n.get("kind") == "cardTypeContains" and n.get("value") == "Creature" for n in nodes)
+        edict = "sacrificePermanents" in found and "opponentsOf" in found and creature  # Sheoldred's Edict
+        shrink = (rule.get("kind") == "spellAbility" and "modifyPowerToughness" in found  # Massacre
+                  and "eachPermanent" in found and creature)
         if (targets_creature and found & {"destroyPermanent", "exilePermanent", "dealDamage",
-                                          "returnPermanentToOwnersHand"}) or sweeper:
+                                          "returnPermanentToOwnersHand"}) or sweeper or edict or shrink:
             kinds.add("removal")
     return kinds
+
+
+def _mana_value_lock(rule: Mapping[str, Any], found: set[str]) -> bool:
+    """Chalice of the Void: counters every spell whose mana value equals its counters."""
+    event = rule.get("event") or {}
+    return (rule.get("kind") == "triggeredAbility" and event.get("kind") == "spellCast" and "counterSpell" in found
+            and any(n.get("kind") == "manaValueOf" for n in _walk(event)))
+
+
+def printed_mana_value(card: Mapping[str, Any]) -> int:
+    """Mana value of the front face's printed cost (X counts 0), what Chalice of the Void reads."""
+    total = 0
+    for symbol in re.findall(r"\{([^}]+)\}", str(card.get("manaCost") or "").split("//")[0]):
+        if symbol.isdigit():
+            total += int(symbol)
+        elif symbol.upper() not in {"X", "Y", "Z"}:
+            total += max((int(part) for part in symbol.split("/") if part.isdigit()), default=1)
+    return total
 
 
 def _tutor_target(card: Mapping[str, Any]) -> str | None:
@@ -283,6 +315,17 @@ def after_answer(path: Path, kinds: Iterable[str], answers: int = 1, turn: int |
         current = min(options, key=lambda p: p.p(turn))
         target = next(r.label for r, o in zip(current.roles, path.roles, strict=True) if r.need != o.need)
     return Hit(",".join(sorted(kinds)), target, before, current.p(turn))
+
+
+def after_lock(path: Path, mana_values: Mapping[str, int], value: int, turn: int | None = None) -> Hit:
+    """The path when no spell of mana value `value` resolves (Chalice of the Void on `value`): those
+    cards stay in the deck but are dead."""
+    before = path.p(turn)
+    roles = tuple(replace(r, cards=tuple((c, k) for c, k in r.cards if mana_values.get(c) != value))
+                  for r in path.roles)
+    dead = sum(k for r in path.roles for c, k in r.cards if mana_values.get(c) == value)
+    after = replace(path, roles=roles).p(turn) if dead else before
+    return Hit("manaValueLock", f"mana value {value}", before, after)
 
 
 def after_naming(path: Path, turn: int | None = None) -> Hit:
