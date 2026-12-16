@@ -980,3 +980,35 @@ trigger, so the generic search cannot use it as a lock yet. The fix is a guard o
 
 **Cost:** the comparator report takes 38 s instead of 2.5 s. Nearly all of it is one deck's line
 search (17 s); the keep/mulligan profiles are not computed.
+
+## Gold cases on lists the search was never tuned on (2026-12-16)
+
+`deck_paths` was run on every compiled list in the work cache: 14 lists, the user's, the
+bench's and other local lists. Nothing card-specific is left in the path readers except the
+Chalice IR-shape reader. Assembled threats are a new path kind, `giantThreat`: a clock line with
+two pieces or more by turn 6. They set a "single giant threat" regime in the outlook.
+
+| Gold case | List | Found automatically | Path, P(by its turn) |
+|---|---|---|---|
+| Marit Lage (Dark Depths + Thespian's Stage) | Final land decks | yes | combo, 17% by turn 6 |
+| Bullies A (Karn / Torpor Orb + Dreadnought) | Dune Bullies | yes | giantThreat, 44% by turn 6 |
+| Bullies A via Urza's Saga | Dune Bullies | yes | giantThreat, 27% by turn 6 |
+| Bullies C (Scamp + Shoal + pitched red card) | Mono red Blazing scamp | yes | combo, 24% by turn 6 (needs the attack unblocked) |
+| Bullies B (Shoal on Dreadnought) | none of the lists holds both cards | n/a | |
+| Field of the Dead | Final land decks | as a land sequence (`sequences.py`), not as a path | typical turn 9 as a clock |
+| Splinter Twin loop | constructed Twin | yes, by `find_loops`; the graph's split lines are dropped | combo |
+| Hand-size burn (Lightning Storm) | Funny lands | **no**: Storm's discard ability is not in the IR | |
+
+**KPI.** Six of the seven gold cases present in the lists are found automatically, or seven of
+eight counting the Saga route on its own. The one missed is the hand-size burn, blocked by an
+IR gap (Lightning Storm).
+
+**False positives:**
+
+- Before the subset rule: 2, the Twin loop split by substitute. After it: 0.
+- Self-Destruct → Dreadnought (12 damage) and Life's Legacy → Dreadnought (cards) are lines, but
+  not win paths, so they are rightly not counted.
+- One duplicate, not a false positive: on a Reanimator list the graph's "Goryo's Vengeance /
+  Reanimate + Cabal Therapy / Unmask + Atraxa" line comes in beside the reader's reanimation
+  path. It is the same plan with its discard outlet named.
+- The other lists (combat decks) get no combo path.

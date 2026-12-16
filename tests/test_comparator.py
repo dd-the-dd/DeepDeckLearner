@@ -155,3 +155,15 @@ def test_card_scores_follow_the_regime():
     # a clock matters only in the games that are races: less against a combo on time
     assert against_combo["Threat 0"].threat < against_tempo["Threat 0"].threat
     assert "x" in against_combo["Threat 0"].why and "races" in against_combo["Threat 0"].why
+
+
+def test_bullies_giant_threat_comes_from_the_graph_and_sets_the_regime():
+    """Gold case: Karn / Torpor Orb + Phyrexian Dreadnought, found by the line search, no reader."""
+    bullies = deck("Bullies", copies("Karn, Argent Defender", 4) + copies("Torpor Orb", 2)
+                   + copies("Phyrexian Dreadnought", 4) + copies("Ancient Tomb", 4) + copies("Lotus Petal", 3)
+                   + copies("City of Traitors", 2) + copies("Swamp", 16) + filler(25))
+    giant = [d for d in bullies.paths if d.path.kind == "giantThreat"]
+    assert giant and {r.label for r in giant[0].path.roles} == {"Karn, Argent Defender / Torpor Orb",
+                                                                "Phyrexian Dreadnought"}
+    actor = deck("Us", copies("Island", 20) + filler(40))
+    assert compare(actor, bullies).outlook.startswith("single giant threat")

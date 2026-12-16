@@ -299,7 +299,8 @@ GRAPH_SAMPLES = 600
 
 def graph_paths(cards: Sequence[Mapping[str, Any]], copies: Mapping[str, int], by_name: Mapping[str, Mapping[str, Any]],
                 tutors: int, size: int) -> list[Path]:
-    """Win paths read from the effect graph's line search: each fast kill line becomes a path, its
+    """Win paths read from the effect graph's line search: each fast kill line becomes a path (a
+    "giantThreat" for a clock that needs two pieces or more, Karn + Dreadnought, by turn 6), its
     pieces become roles (alternatives pooled), the answers by what each piece is (land, creature,
     spell) and its turn the line's typical kill turn. No card names: the line search reads the IR."""
     from .effect_graph import build_effect_graph
@@ -312,7 +313,10 @@ def graph_paths(cards: Sequence[Mapping[str, Any]], copies: Mapping[str, int], b
     for i, found_line in enumerate(found):
         lethal = line_lethal(search, found_line, threat_of(search, found_line, i))
         line = line_dict(found_line, search.deck, i + 1, lethal)
-        if lethal.get("kind") != "kill" or not line.get("pieces"):
+        typical = lethal.get("typicalTurn")
+        giant = lethal.get("kind") == "clock" and len(line.get("pieces") or ()) >= 2 \
+            and typical is not None and typical <= LATE_TURN
+        if not line.get("pieces") or not (lethal.get("kind") == "kill" or giant):
             continue
         roles = []
         for piece in line["pieces"]:
@@ -329,7 +333,8 @@ def graph_paths(cards: Sequence[Mapping[str, Any]], copies: Mapping[str, int], b
             roles.append(_role(" / ".join(names), names, copies, answers))
         if roles:
             turn = int(lethal.get("typicalTurn") or LATE_TURN)
-            out.append(Path("combo", "combo: " + " + ".join(r.label for r in roles), tuple(roles), tutors, size,
+            kind, words = ("giantThreat", "assembled threat: ") if giant else ("combo", "combo: ")
+            out.append(Path(kind, words + " + ".join(r.label for r in roles), tuple(roles), tutors, size,
                             min(turn, LATE_TURN)))
     return out
 
