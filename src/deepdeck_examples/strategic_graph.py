@@ -850,6 +850,11 @@ def combat_keywords(card: Card) -> frozenset[str]:
             ability = rule.get("ability", {})
             if isinstance(ability, Mapping):
                 result.add(key(ability.get("kind", "")))
+        elif isinstance(rule, Mapping) and rule.get("kind") == "keywordAbilityGroup":
+            # Several keywords printed on one line (Griselbrand: flying, lifelink).
+            for ability in rule.get("abilities") or []:
+                if isinstance(ability, Mapping):
+                    result.add(key(ability.get("kind", "")))
     known = {
         "flying",
         "reach",

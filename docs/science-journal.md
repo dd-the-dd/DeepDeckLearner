@@ -8,6 +8,133 @@ version, never an edit in place.
 The bench code is `scripts/science_bench.py`. Its raw results (JSONL, one game per line) stay
 outside the repository, in the bench's work folder.
 
+## Current direction: game regimes and graph gaps
+
+**Match experiments are paused.** The protocol, the frozen bench and entries E0 to E2 below stay
+as they are, and nothing is thrown away. Full matches come back only at the end, to confirm
+what positions and unit tests have already shown.
+
+The main axis is **game regimes**. Players feel the state of a game ("this is a race", "the
+board is stalled, whoever finds the removal wins") and change their short-term goal to match.
+The work turns that feeling into small, explainable models:
+
+1. **Regime taxonomy**, built from the combat pass (`docs/strategy-graph-changelog.md`, the
+   combat code in `strategic_graph.py`). For each regime: observable signals, short-term goal,
+   card families it raises and lowers, entry and exit transitions, marking those combat causes.
+2. **Regime detector** on positions, with one plain sentence of explanation, validated on
+   hand-built annotated positions and tests.
+3. **Regime-conditioned objectives**: in a stall, draw and search come before adding pressure.
+4. **Regime probabilities from the deck's composition**, then a per-card score weighted by
+   regime, with the reason for each card.
+5. **Phase plan and combos** (Zaffai) stay in scope: "combo imminent" and "value engine" are
+   regimes. The plan counts the damage to deal by format: 20 in a duel, 120 against three
+   Commander opponents at 40.
+
+KPIs:
+
+- regimes with a tested detector;
+- accuracy on the annotated position set;
+- decks with a regime profile and explained card scores.
+
+The Engine stays the authority on rules. A card the Engine does not know is noted and worked
+around, never patched here.
+
+### Graph gaps per deck (Engine pin `4402cd52`)
+
+Inventory read from the effect graph (`build_effect_graph` + `analyze_effect_graph`) on the
+Commander deck Izzet Zaffai and the five bench decks. "Lines" are the graph's threat lines
+(hard cast, delve, reanimation, land drop). "Loops" are the free unbounded loops `find_loops`
+returns.
+
+| Deck | Expected plan (early / mid / late) | Engines and combos a player sees | What the graph expresses | Missing |
+|---|---|---|---|---|
+| Izzet Zaffai (Commander, 100) | Ramp and cheap cantrips / land Zaffai or a spell engine, chain spells / copy and recast spells, burn 3 opponents | Zaffai free-casts an instant or sorcery each turn; Talrand, Young Pyromancer (tokens per spell); Guttersnipe (2 to **each** opponent per spell); Kiln Fiend, Blistercoil Weird, Erratic Cyclops (pump per spell); Archaeomancer/Scrivener + Ghostly Flicker or Peel from Reality (recursion, mana-bounded); Cackling Counterpart, Stolen Identity (token copies) | 3 lines (single hard-cast threats: Tenacious Tomeseeker, Lavaleaper, Talrand); 40 pairwise spell→trigger synergies; 0 loops | No spell-engine line; no token-copy line; no bounded loop (blink/recursion with a mana cost); no Zaffai free-cast plan; no multiplayer damage (Guttersnipe counted once, not ×3); no phase plan. Engine gap: Repeated Reverberation has no rules. Unmapped IR: `prepareSpell` ×3, `installDelayedSpellCastTrigger`, `exchangeControl`, `installCreatedTrigger`, `modifyMaximumHandSize` |
+| Dimir Tempo (subject) | Cheap threat + cantrips / protect the threat with Daze, Force of Will, removal / close the race | No engine; tempo: one threat, many cheap answers | 9 lines (threats, Reanimate) | No tempo plan (protect one threat, deny mana); counters are not tied to the threat they protect |
+| Reanimator | Bin a fatty early / reanimate or Show and Tell on turns 1–2 / win with Griselbrand, Atraxa or Koma | Stitcher's Supplier, Chain of Smog → Reanimate, Animate Dead, Goryo's Vengeance; Show and Tell; Griselbrand draws 7 per activation | 7 lines, reanimation route found | No backup plan when the graveyard is hated; Griselbrand as an engine was invisible to combat (keyword group, fixed below) |
+| Eldrazi Aggro | Sol lands, a 3-drop on turn 1–2 / Thought-Knot Seer, Reality Smasher / race | Mana acceleration, not an engine | 7 hard-cast lines | Ramp tempo not in a phase plan; Reality Smasher's trample + haste invisible to combat (fixed below) |
+| Maverick | Mana dorks, hate bears (Thalia, Gaddock Teeg, Collector Ouphe) / Green Sun's Zenith toolbox / Knight of the Reliquary, Natural Order into Atraxa | GSZ toolbox; Knight of the Reliquary land engine; Sylvan Library card flow | 12 lines | No toolbox plan (GSZ fetches the answer the regime needs); hate bears not read as locks. Unmapped: `repeatableProcess`, `moveCards:boundObjects` |
+| UWx Control | Counters and cantrips / answer every threat / win late with Jace or Entreat | Jace draw/brainstorm; card advantage | 2 lines (Entreat the Angels, Jace) | No control plan (answer, then win late); no attrition reading |
+
+Common to all six decks: **0 loops** and **no per-phase plan**. The graph knows what can kill,
+not when or in what regime the deck wants to be.
+
+### Regime taxonomy (`src/deepdeck_examples/regimes.py`)
+
+Eight regimes. "C" marks a transition combat causes.
+
+| Regime | Short-term goal | Cards it raises | Cards it lowers | Enters when | Leaves when |
+|---|---|---|---|---|---|
+| Development | Land drops, mana, card flow; no threat matters yet | land, ramp, card flow, cheap threat | removal, counter | the game starts | a creature or engine lands; a turn passes on empty boards |
+| Open race | Deal damage faster than you take it | threat, haste, evasion, burn, blocker removal | card flow, slow value | attackers outnumber or outsize blockers (C) | blockers absorb most damage (C); a side dies (C) |
+| Race through blockers | Win the exchanges, remove the key blocker | removal, evasion, pump, bigger threat | small ground creature | blockers arrive, some damage still gets through (C) | the last attacker is walled (C); the blockers fall (C) |
+| Ground stall | First to find a breaker wins | **card draw, search**, removal, evasion, alternate win | ground creature, cheap threat | both sides' attackers are walled (C) | an evasive threat, a removal or a mass pump breaks the wall (C) |
+| Waiting for an answer | Find the specific answer, buy time | removal, search, card draw, chump blocker, life gain | slow value, own threat | an evasive or oversized threat hits us (C); a lock resolves | the threat is answered; we race it after all (C) |
+| Combo imminent | The combo side assembles and protects; the other disrupts now | counter, discard, piece removal, protection, search | threat, slow value | the last piece but one lands | a piece is answered; the combo resolves |
+| Value engine | Feed the engine, or remove it or race it | engine fuel, protection, engine removal | one-shot value | a repeating engine resolves | the engine is removed; a race starts (C) |
+| Attrition | Card advantage and sticky threats decide | card advantage, resilient threat, two-for-one | narrow answer | both boards traded off or swept (C) | a threat sticks |
+
+Combat causes 12 of the 23 transitions.
+
+**Signals.** The detector reads only the visible position:
+
+- **Pressure**, per side. Each attacker is held by a defender that survives it or trades with
+  it (trample, deathtouch and indestructible counted). Leftover defenders chump the biggest
+  hitters once. The result is the damage through per turn and the number of turns to kill.
+  This replaces the combat pass's assumption that a blocker stops an attacker every turn.
+- **The damage to deal**: the sum of the opponents' life, 20 in a duel and 120 against three
+  Commander opponents.
+- **Engines read from the IR** (`engine_of`): a trigger on a repeating event (spell cast or
+  copied, upkeep, attack, landfall…) that makes tokens, draws, or damages opponents; an
+  activated draw that does not sacrifice; a free-cast permission (Zaffai).
+- **Combo pieces** from `find_loops`.
+
+Order of checks: combo imminent → waiting for an answer (us, then them) → race (open if every
+racing side pushes at least half its power, else contested) → value engine → ground stall →
+development (rounds 1–2) → attrition (empty boards).
+
+**Combat fix that came with it.** `combat_keywords` in `strategic_graph.py` ignored keywords
+printed on one line (`keywordAbilityGroup`): Griselbrand had no flying or lifelink, and Reality
+Smasher no trample or haste. The fix changes the reference agent everywhere, so **any later
+bench run must replay the E0 control first** (agent revision 2) before it is compared with
+E0 to E2.
+
+### Results so far
+
+| KPI | Value |
+|---|---|
+| Regimes with a tested detector | **8 / 8** |
+| Annotated positions classified right (regime and side) | **17 / 17** (`tests/test_regimes.py`) |
+| Decks with a regime profile and explained card scores | 0 / 6 (step 4) |
+
+The 17 positions cover every regime, both sides where it applies, a Commander table (3 × 40
+life, 120 damage to deal) and the Zaffai table with Talrand. Sample sentences:
+
+- *Our Bear 3/3 and their Bear 3/3 wall each other: nobody can attack. The first to find a
+  breaker (removal, a flier, more cards) wins, so draw and search gain value.*
+- *Their Griselbrand deals 7 a turn that our blockers cannot hold, and kill us in 2 turns,
+  before we can win the race: we need an answer, and cards that find one are worth more.*
+- *We are one piece (Splinter Twin) short of an unbounded loop: Pestermite, Splinter Twin.*
+
+17 positions is a small set chosen by the person who wrote the detector: 17/17 shows the
+detector does what its rules say, not that it agrees with players. The next accuracy figure
+needs positions from replays, annotated before the detector sees them.
+
+### Next steps
+
+1. **Regime-conditioned objectives**: the graph reads the regime and reweights its objectives
+   (in a stall, draw and search before pressure). Test: one hand-built decision per regime
+   where the choice flips.
+2. **Regime profile per deck**: the probability of each regime from the composition (creature
+   sizes, evasion, engines, answers), then a card score weighted by regime with its reason.
+   Start with Zaffai and the five bench decks.
+3. **Combos and phase plan**: spell-trigger engines as lines, token copies, bounded loops
+   (blink or recursion with a mana cost), Zaffai's free cast, multiplayer damage (Guttersnipe
+   ×3), and an early / switch / win plan per deck.
+4. **Deck diagnostic**: "this deck has / has no global plan; its engines; its holes".
+5. **Annotated replay positions**, to give accuracy a real denominator.
+6. Only then, matches: replay the E0 control (agent revision 2), then E3 to E6.
+
+
 ## 1. Diagnostic (main at `73348ef`, Engine pin `4402cd52`)
 
 ### What already measures something reliably
