@@ -59,7 +59,9 @@ BENCH: dict[str, Any] = {
 }
 """The frozen bench. Never edit it in place: a new panel is `legacy-bench-v2`."""
 
-WATCHED = ("Brainstorm", "Force of Will", "Daze", "Surgical Extraction")
+WATCHED = ("Brainstorm", "Force of Will", "Daze", "Surgical Extraction",
+           # Dune Bullies' assembled threat: the stoppers, the threat and its tutor
+           "Karn, Argent Defender", "Torpor Orb", "Phyrexian Dreadnought", "Urza's Saga")
 FETCHES = frozenset({"Polluted Delta", "Flooded Strand", "Marsh Flats", "Scalding Tarn",
                      "Misty Rainforest", "Bloodstained Mire", "Verdant Catacombs", "Arid Mesa",
                      "Windswept Heath", "Wooded Foothills", "Prismatic Vista"})
@@ -123,6 +125,8 @@ class Auditor(Agent):
         self.fallbacks = 0
         self.seconds = 0.0
         self._brainstorm: dict[str, Any] | None = None
+        self.snapshots: list[dict[str, Any]] = []
+        """One per turn (the first decision seen in it): both sides' hand, battlefield and graveyard."""
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         await self.delegate.on_game_start(game, known_deck)
@@ -156,6 +160,7 @@ class Auditor(Agent):
         if decision.kind == "mulligan" and chosen is not None and chosen.kind == "takeMulligan":
             self.mulligans += 1
         self._note(decision, chosen, label)
+        self._snapshot(decision.game)
         choice = decision.choice or {}
         if self._brainstorm is not None and choice.get("decisionId") == "chosenZoneCards" \
                 and choice.get("minimum") == 2 and choice.get("maximum") == 2:
@@ -165,6 +170,21 @@ class Auditor(Agent):
             self.audit.append(self._brainstorm)
             self._brainstorm = None
         return response
+
+    def _snapshot(self, game: Game) -> None:
+        if self.snapshots and self.snapshots[-1]["turn"] == game.turn:
+            return
+        opponent = game.opponents[0] if game.opponents else None
+
+        def side(player: Any) -> dict[str, Any]:
+            return {"battlefield": _names(player.battlefield),
+                    "graveyard": [c.name for c in player.zone("graveyard")],
+                    "exile": [c.name for c in player.zone("exile")],
+                    "creatures": [f"{c.name} {c.power}" for c in player.battlefield if c.is_type("Creature")],
+                    "life": player.life}
+
+        self.snapshots.append({"turn": game.turn, "myTurn": game.is_my_turn, "hand": _names(game.me.hand),
+                               "me": side(game.me), "them": side(opponent) if opponent else None})
 
     def _note(self, decision: Decision, chosen: Any, label: str) -> None:
         game = decision.game
@@ -294,7 +314,7 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
         "mulligans": [subject.mulligans, opponent.mulligans],
         "decisions": len(subject.trace), "trace": subject.trace,
         "opponentTrace": hashlib.blake2s("".join(opponent.trace).encode(), digest_size=6).hexdigest(),
-        "audit": subject.audit, "opponentAudit": opponent.audit,
+        "audit": subject.audit, "opponentAudit": opponent.audit, "snapshots": subject.snapshots,
         "msPerDecision": round(1000 * subject.seconds / max(1, len(subject.trace)), 1),
         "fallbacks": [subject.fallbacks, opponent.fallbacks],
         "seconds": round(time.monotonic() - started, 1),

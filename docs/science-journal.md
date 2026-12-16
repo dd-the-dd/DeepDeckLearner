@@ -1117,3 +1117,53 @@ spaces that are too large.
 
 **Result:** the list goes from 34 s to **1.5 s**. The sweep of the 14 lists gives the same
 paths as before.
+
+### Engine replay with the line watched: the gap is the agent (2026-12-16)
+
+**Turn counting, checked in the Engine source.** `turnNumber` is one global counter.
+`players.rs::next_turn_number_for_player` adds 1 for each next live player, and `extra_turn.rs`
+reads `afterTurn == turn + 1`. The snapshots agree: Bullies on the play acts on game turns 1, 3,
+5… So game turn 12 is each player's turn 6.
+
+**Setup.** The same 40 deals were replayed with Karn, Torpor Orb, Phyrexian Dreadnought and
+Urza's Saga watched. The bench also took a snapshot on each turn: both sides' hand, battlefield,
+graveyard and exile. The replay is deterministic: all 40 decision traces and results match the
+first run. One game times out again; 39 are read.
+
+**Per game, by Bullies' own turn** (39 games):
+
+| Own turn | Pair held (a stopper and Dreadnought) | Reachable (+ Saga, + Mosswort Bridge) | Stopper in play | Line deployed (Dreadnought in play with a stopper) |
+|---|---|---|---|---|
+| 2 | 11 | 14 | 1 | 0 |
+| 3 | 12 | 17 | 6 | 0 |
+| 4 | 12 | 17 | 12 | 0 |
+| 6 | 13 | 19 | 16 | 1 |
+| 8 | 13 | 19 | 19 | 2 |
+
+**What stopped the line:**
+
+- **The agent, in nearly every game.** In 31 of 39 games it casts Dreadnought without a stopper
+  in play and declines the sacrifice payment, so Dreadnought dies on entering. In 12 of them a
+  stopper (Karn, {2}) was in hand at that moment.
+  - Example, Maverick #1: on the draw, Karn and two Dreadnoughts in the opening hand. Both
+    Dreadnoughts are cast on turn 1 with one mana open and sacrificed. Karn stays in hand
+    while the agent casts Hexing Squelcher and Slumbering Trudge. The Saga then fetches the
+    third Dreadnought, which is sacrificed too.
+  - On 6 more priority decisions, the agent cast something else while a stopper was castable
+    and Dreadnought sat in hand.
+- **Opposing interaction: not seen.** The line was deployed in 4 games, all against Maverick,
+  on own turns 5, 8, 9 and 11. In every one Dreadnought stayed: no removal and no counter, even
+  with 5–7 Maverick creatures able to block. Bullies won 3 of the 4.
+- **The model: one small gap.** Mosswort Bridge's hideaway exiles Dreadnought under it in 9
+  games, a route the graph does not count.
+
+**Conclusion.** The gap between the model (30% won by own turn 6) and the Engine (5%) comes from
+the agent. It holds the pair by turn 2 in 11 of 39 games (28%), in line with the model's 15–20%
+online including mana, but deploys it by turn 6 in 1 of 39. When the line is on the board, it
+wins 3 times in 4.
+
+**First concrete agent task:** play the lines the graph discovered.
+
+- Never let a piece the line needs die for nothing: here, decline casting Dreadnought until a
+  stopper is in play.
+- Cast the stopper first.
