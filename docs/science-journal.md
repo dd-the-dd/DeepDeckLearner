@@ -252,3 +252,65 @@ python scripts/science_bench.py report --work <work> --variant soft-counter --ag
   - Win rate 54% (44–63) against 52% (42–62).
 - **Decision: keep (neutral).** The mechanism works and the play is no worse: the lower bound
   of −1.7 is above −3. The switch is to become the default in its own pull request.
+
+### E2 — Brainstorm puts back what is worth least in hand (2026-12-15)
+
+- **Hypothesis**: when a selection moves cards from our hand to the top of our library (read
+  from the IR, through `chooseOrder` when the order is chosen separately), putting back the
+  cards worth least in hand (`ZoneValuer.in_hand`) stops Brainstorm from putting back its
+  lands and fetchlands.
+  - A card whose permanent ability shuffles our library (`shuffleZone` of the library: a
+    fetchland) is worth one fresh draw more, since it turns the put-back cards into new draws.
+  - Prediction: fetchlands put back and lands put back while short both fall; the paired win
+    rate is no worse.
+- **Variant**: `put-back` (`ForgeReferenceAgent(put_back_equity=True)`). The switch is in
+  `_puts_hand_on_library_top` and `_shuffles_our_library`. The resolving Brainstorm has left
+  the stack, so it is read from the decision's `sourceCard`.
+- **Bench**: `legacy-bench-v1`, the same 100 deals as E0.
+- **Mechanism gate: passed.**
+
+  | Measure | Control | `put-back` |
+  |---|---|---|
+  | Resolutions where a fetchland went back | 35 / 79 (44%) | 13 / 82 (16%) |
+  | Resolutions where a land went back although lands in play plus lands kept stay under three | 44 / 79 (56%) | 20 / 82 (24%) |
+- **Outcome**:
+  - 43 of the 100 deals diverge from the control, at a median of decision 12.
+  - Paired difference: **+1.0 point, 95% CI −2.7 to +4.7**, with 3 better, 2 worse and 95 the
+    same (sign test p = 1.0).
+  - Win rate 53% (43–63) against 52% (42–62).
+- **Decision: keep (neutral).** The lower bound of −2.7 is above −3.
+- **What it still gets wrong**:
+  - It now puts back Force of Will (21 times) and Daze (21 times) most often. `ZoneValuer`
+    values a counterspell in hand at almost nothing when the opponent shows no threat, which is
+    the "interaction is worth zero without an opponent model" gap of the direction report.
+  - Brainstorm is still cast in our upkeep or draw step (71 of 82) and never at the end of the
+    opponent's turn, nor with a fetchland ready.
+
+### What E0 to E2 say about measurement
+
+- **Decisions change far more often than results.** E1 changes the play in 27 of 100 deals,
+  and E2 in 43 of 100. Yet only 5 deals in each end with a different result.
+- At that discordance (D ≈ 0.05), proving a 2-point gain takes about 2.8² × 0.05 / 0.02² ≈ 980
+  paired deals. A 5-point gain takes about 160.
+- So narrow fixes are judged by their decision measure, with the outcome gate as a guard
+  against harm. Win-rate claims wait for stacked fixes, or for bigger runs once the Engine is
+  faster.
+
+### Next experiments (in order)
+
+1. **E3 — make E1 and E2 the default** in their own pull request. Replay the bench with both
+   switches on: this is the new control (`legacy-bench-v1`, agent revision 2). Gate: the paired
+   difference of the two together against revision 1 has its lower bound at or above −3 points.
+2. **E4 — Force of Will does not double a counter.** Hold Force of Will when our own
+   unanswered counter already targets the same spell and the opponent cannot pay or answer it
+   (9 of 62 Force casts in E0). Decision measure: Force casts on top of our own Daze, expected
+   to reach 0.
+3. **E5 — counter reserve in hand.** Value a counterspell in hand by the opponent's remaining
+   threats (their deck's playbook pieces), so that Brainstorm stops putting Force of Will back.
+   Decision measure: Force of Will and Daze put back by Brainstorm.
+4. **E6 — Brainstorm timing.** Cast Brainstorm at the end of the opponent's turn, or with a
+   shuffle ready, unless it is needed now. Decision measure: share cast in our upkeep or draw
+   step (about 85% today).
+5. **Measurement**: run the mirror control (Dimir Tempo against itself) to measure the
+   starting-player bias, and add the swap-one-card tool (−1 Daze, +1 Ponder) once E4 to E6 have
+   made the pilot play the card correctly.
