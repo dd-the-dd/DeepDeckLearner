@@ -308,7 +308,9 @@ def graph_paths(cards: Sequence[Mapping[str, Any]], copies: Mapping[str, int], b
     from .effect_graph.lines import line_dict, run_lines
 
     graph = build_effect_graph(list(cards))
-    search, found, _ = run_lines(graph, "me", definitions=list(cards), samples=GRAPH_SAMPLES)
+    search, found, _ = run_lines(graph, "me", definitions=list(cards), samples=GRAPH_SAMPLES,
+                                  # one creature from hand is the combat path, a reanimation the reanimation path
+                                  skip_families=("hardCast", "reanimation"))
     out: list[Path] = []
     for i, found_line in enumerate(found):
         lethal = line_lethal(search, found_line, threat_of(search, found_line, i))

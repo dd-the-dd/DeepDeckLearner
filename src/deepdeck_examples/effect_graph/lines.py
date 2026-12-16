@@ -22,7 +22,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -145,6 +145,9 @@ class FoundLine:
 
 
 class LineSearch:
+    skip_families: frozenset[str] = frozenset()
+    """Line families `run` does not start (`run_lines`)."""
+
     def __init__(self, graph: Mapping[str, Any], side: str = "me", *, chains: Sequence[Mapping[str, Any]] | None = None,
                  horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
                  samples: int = 2000, max_nodes: int = MAX_NODES,
@@ -799,6 +802,8 @@ class LineSearch:
         lines: dict[tuple[Any, ...], FoundLine] = {}
         pruned: dict[tuple[Any, ...], FoundLine] = {}
         for node in self.starts():
+            if node.family in self.skip_families:
+                continue
             node.order = next(counter)
             heapq.heappush(heap, node)
         while heap and len(lines) < max_lines and self.expanded < self.max_nodes and time.monotonic() - start < budget:
@@ -1030,11 +1035,15 @@ def dig_laws(search: LineSearch) -> list[dict[str, Any]]:
 def run_lines(graph: Mapping[str, Any], side: str = "me", *, chains: Sequence[Mapping[str, Any]] | None = None,
               horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
               samples: int = 2000, definitions: Sequence[Mapping[str, Any]] | None = None,
-              win: WinTargets | None = None) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
+              win: WinTargets | None = None, skip_families: Iterable[str] = ()
+              ) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
     """`definitions`: the side's compiled cards (with `rules`): tokens and keywords for the lethal layer
-    (infect, toxic); `win`: the opponent's thresholds (default: a duel of decks the size of mine)."""
+    (infect, toxic); `win`: the opponent's thresholds (default: a duel of decks the size of mine);
+    `skip_families`: line families not searched (a caller that only wants assembled lines skips
+    "hardCast", one creature cast from hand)."""
     search = LineSearch(graph, side, chains=chains, horizon=horizon, threshold=threshold,
                         on_the_play=on_the_play, samples=samples, definitions=definitions, win=win)
+    search.skip_families = frozenset(skip_families)
     if not search.cards:
         return search, [], []
     lines, pruned = search.run()

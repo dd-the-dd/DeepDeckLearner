@@ -1012,3 +1012,19 @@ IR gap (Lightning Storm).
   Reanimate + Cabal Therapy / Unmask + Atraxa" line comes in beside the reader's reanimation
   path. It is the same plan with its discard outlet named.
 - The other lists (combat decks) get no combo path.
+
+### Comparator speed (2026-12-16)
+
+The profile showed that 58 of the 60 profiled seconds were the exact curves of lines that never
+become paths:
+
+- single creatures cast from hand (`hardCast`), which the combat path already covers;
+- reanimation lines, which the reanimation path already covers. They were also the source of
+  the Reanimator duplicate.
+
+`run_lines(..., skip_families=...)` does not start those families, and `graph_paths` skips them.
+
+**Result:** the report goes from 37.4 s to **5.1 s** for the 6 decks. Every gold case is still
+found, and the Reanimator duplicate is gone.
+
+**Still slow:** a 100-card list outside the comparator takes 34 s. It was not profiled.
