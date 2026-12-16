@@ -285,6 +285,9 @@ def regime_outlook(us: Deck, them: Deck) -> str:
         return f"combo imminent on our side: our {ours.path.label} by turn {ours.path.turn} in {round(100 * ours.p)}%"
     if theirs and theirs.path.kind == "altWin" and not any(d.path.kind == "combat" for d in them.paths):
         return f"race then attrition: {them.name} has no creature clock and wins late with {theirs.path.label}"
+    if theirs.path.kind == "army":
+        return (f"land engine: {them.name}'s {theirs.path.label}; it wins late, so answers to its payoff "
+                "and its accelerators buy turns, and our clock must land before its army")
     giant = next((d for d in them.paths if d.path.kind == "giantThreat"), None)
     if giant:
         return (f"single giant threat: {them.name}'s {giant.path.label} lands by turn {giant.path.turn} in "

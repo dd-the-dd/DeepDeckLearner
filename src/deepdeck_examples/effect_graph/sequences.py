@@ -236,3 +236,47 @@ def hand_kill_turns(search: Any, orders: Iterable[Sequence[str]], *, life: int =
                 hand = sorted(hand, key=lambda c: (c in finishers or c in diggers, c not in deck.lands))[-7:]
         out.append(kill)
     return out
+
+
+# -- the names payoff as an army ----------------------------------------------------------
+
+
+def payoff_token_power(search: Any) -> int:
+    """Power of the token the names payoff makes for each land entering, read from the graph."""
+    payoff = set(roles(search)["payoff"])
+    side = search.side
+    return max((int((e.get("power") or {}).get("value") or 0) for e in search.graph["edges"]
+                if e["side"] == side and e["type"] == "produces" and e.get("token")
+                and e["to"] == f"res:{side}:creatures" and (e.get("provenance") or {}).get("card") in payoff),
+               default=0)
+
+
+def army_kill_turns(search: Any, orders: Iterable[Sequence[str]], *, life: int = 20) -> list[int | None]:
+    """The turn the payoff's tokens have dealt `life` combat damage, per shuffle: no opponent, no
+    blocker. One token for each land entering once the payoff is active; on the turn it turns on,
+    only the lands past the seventh name count; a token attacks from the next turn on. One payoff
+    copy counted: a second one in play doubles the tokens (a lower bound)."""
+    engine = search.land_engine()
+    power = payoff_token_power(search)
+    out: list[int | None] = []
+    for order in orders:
+        trace = engine.trace(order, cache=False)
+        if trace.field is None or power <= 0:
+            out.append(None)
+            continue
+        need = min(engine.play_out.fields.values())
+        army = dealt = 0
+        kill = None
+        for turn in range(1, len(trace.lands) + 1):
+            dealt += army * power
+            if dealt >= life:
+                kill = turn
+                break
+            if turn >= trace.field:
+                entered = trace.lands[turn - 1] - (trace.lands[turn - 2] if turn > 1 else 0)
+                if turn == trace.field:
+                    before = trace.names[turn - 2] if turn > 1 else 0
+                    entered = max(0, entered - max(0, need - before))
+                army += entered
+        out.append(kill)
+    return out

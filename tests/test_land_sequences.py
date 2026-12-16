@@ -66,3 +66,16 @@ def test_hand_size_finisher_guard_and_uncounterable_mana_are_read_from_the_graph
     assert "Boseiju, Who Shelters All" in protects
     turns = sq.hand_kill_turns(s, sq.shuffles(s, 300), mulligan_for=["Treasure Hunt"], max_mulligans=2)
     assert sq.curve(turns, 8)[3] < 0.05  # twenty cards in hand is far off: one Embers is no plan by turn 4
+
+
+def test_the_names_payoff_army_is_a_late_win_path():
+    s = search()
+    assert sq.payoff_token_power(s) == 2  # Field of the Dead's Zombie, read from the graph
+    base = sq.shuffles(s, 400)
+    win = sq.curve(sq.army_kill_turns(s, base), 6)
+    field = sq.curve(sq.payoff_turns(s, base), 6)
+    assert win[3] == 0.0 and win[5] < field[5]  # tokens need a turn to attack and ten hits to kill
+    from deepdeck_examples.dependency import army_paths
+    copies = dict(s.deck.copies)
+    path = army_paths(s, copies, 0, s.deck.size)[0]
+    assert path.kind == "army" and path.roles[0].label == "Field of the Dead" and len(path.win) == 10

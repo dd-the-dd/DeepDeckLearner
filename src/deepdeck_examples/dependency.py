@@ -189,6 +189,9 @@ class Path:
     tutors: int
     size: int
     turn: int = TURN
+    win: tuple[float, ...] = ()
+    """P(the path has won by turn t), t = 1.., when a play-out measured it (the names payoff's army);
+    `p` stays the odds of holding the roles, which answers change."""
 
     def p(self, turn: int | None = None) -> float:
         turn = self.turn if turn is None else turn
@@ -349,7 +352,27 @@ def graph_paths(cards: Sequence[Mapping[str, Any]], copies: Mapping[str, int], b
             kind, words = ("giantThreat", "assembled threat: ") if giant else ("combo", "combo: ")
             out.append(Path(kind, words + " + ".join(r.label for r in roles), tuple(roles), tutors, size,
                             min(turn, LATE_TURN)))
+    out += army_paths(search, copies, tutors, size)
     return out
+
+
+ARMY_SAMPLES = 600
+
+
+def army_paths(search: Any, copies: Mapping[str, int], tutors: int, size: int) -> list[Path]:
+    """The land-names payoff as a win path: its tokens attack, measured by the land play-out
+    (`sequences.army_kill_turns`). Roles: the payoff (land answers) and the accelerators (spell
+    answers) that make it come before turn 7."""
+    from .effect_graph import sequences as sq
+
+    found = sq.roles(search)
+    if not found["payoff"] or not found["accelerators"] or sq.payoff_token_power(search) <= 0:
+        return []
+    win = tuple(sq.curve(sq.army_kill_turns(search, sq.shuffles(search, ARMY_SAMPLES)), 10))
+    roles = (_role(" / ".join(found["payoff"]), found["payoff"], copies, LAND_ANSWERS),
+             _role(" / ".join(found["accelerators"]), found["accelerators"], copies, SPELL_ANSWERS))
+    by = ", ".join(f"turn {t} {round(100 * win[t - 1])}%" for t in (6, 8, 10))
+    return [Path("army", f"army: {roles[0].label} tokens, 20 damage by {by}", roles, tutors, size, LATE_TURN, win)]
 
 
 # -- fragility --------------------------------------------------------------------------------

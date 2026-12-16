@@ -1040,3 +1040,33 @@ opponent's spells, triggered by a spell cast under a guard on its mana value.
 
 **Checked:** across the 196 cards of the fixture, only Chalice of the Void reads as a lock, so
 no false positives. The comparator's Chalice tests pass unchanged.
+
+### Field of the Dead as a win path (2026-12-16)
+
+**How it is read.** The token comes from the graph: Field's `produces` edge to creatures has
+`token` and power 2.
+
+**How it is measured.** `sequences.army_kill_turns` plays the deck's lands out. Every land
+entering once Field is active makes a token; on the turn Field turns on, only the lands past
+the seventh name count. A token attacks from the next turn on. The opponent has no blockers. A
+second Field in play would double the tokens, which this lower bound does not count.
+
+**The path.** `dependency.army_paths` turns this into an "army" path with two roles:
+
+- Field (land answers);
+- the accelerators (spell answers).
+
+Its `win` curve is the measured P(20 damage by turn t). The outlook reads "land engine: it wins
+late".
+
+**Final land decks, P(20 damage by turn t):**
+
+| | T6 | T7 | T8 | T9 | T10 |
+|---|---|---|---|---|---|
+| On the play | 5.4% | 14% | 27% | 43% | 56% |
+| On the draw | 9.8% | 21% | 37% | 52% | 65% |
+
+Field is active by turn 6 in 53% of games on the play, so the army needs about three more turns
+to deal twenty.
+
+**Funny lands:** 3% by turn 6, 11% by turn 8, 27% by turn 10.
