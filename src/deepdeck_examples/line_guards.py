@@ -21,7 +21,11 @@ else, so no card is named in the code:
    untapped (Mystic Sanctuary's three other Islands), Thespian's Stage after Dark Depths;
 4. a tutor that puts a guarded card onto the battlefield from the library (a card selection whose
    source is one of the guard's tutors) takes an unlocker, another card, or nothing instead while
-   the guard is not ready.
+   the guard is not ready;
+5. a line timed "unblocked" (`Node.timing`: a creature that sacrifices itself on its own combat
+   damage, pumped by a pitch spell, Cacophony Scamp and Blazing Shoal) is played in combat: the
+   creature attacks while the pump and a pitch card are in hand, the pump waits for blockers and
+   goes on the unblocked creature with the biggest pitch, and the sacrifice is taken once pumped.
 """
 
 from __future__ import annotations
@@ -74,6 +78,56 @@ def read_guards(cards: Sequence[Mapping[str, Any]]) -> dict[str, Guard]:
     return {name: Guard(name, frozenset(unlock.get(name, ())), tuple(sorted(helpers.get(name, {}).items())),
                         cost_total(search.cost(name)), frozenset(search.tutors(name)))
             for name in set(unlock) | set(helpers)}
+
+
+@dataclass(frozen=True)
+class CombatLine:
+    """A line whose pump waits for blockers (`Node.timing == "unblocked"`)."""
+
+    attackers: frozenset[str]
+    pump: str
+    fodder: frozenset[str]
+    """The pitch cards worth the pump (within half of the biggest)."""
+
+
+def read_combat_lines(cards: Sequence[Mapping[str, Any]]) -> list[CombatLine]:
+    from .effect_graph import build_effect_graph
+    from .effect_graph.lines import LineSearch
+
+    deck = [dict(c) for c in cards if c.get("name")]
+    if not any(c.get("rules") for c in deck):
+        return []
+    lines = []
+    for node in LineSearch(build_effect_graph(deck), "me", definitions=deck).pump_lines():
+        if node.timing != "unblocked":
+            continue
+        roles = {g.role: g for g in node.groups}
+        if "pump" in roles and "pitch" in roles:
+            lines.append(CombatLine(frozenset(node.goal), roles["pump"].alternatives[0].card,
+                                    frozenset(a.card for a in roles["pitch"].alternatives)))
+    return lines
+
+
+_COMBAT: dict[tuple[str, ...], list[CombatLine]] = {}
+
+
+def combat_lines_for(cards: Sequence[Mapping[str, Any]]) -> list[CombatLine]:
+    key = tuple(sorted(str(c.get("name")) for c in cards))
+    if key not in _COMBAT:
+        _COMBAT[key] = read_combat_lines(cards)
+    return _COMBAT[key]
+
+
+def unblocked_attackers(game: Game) -> set[str]:
+    """Instance ids of my attacking creatures no blocker is declared on (after the blockers step began)."""
+    combat = game.raw.get("combat") or {}
+    blocked: set[str] = set()
+    for block in combat.get("blockers") or []:
+        for key in ("attackerId", "blockedAttackerId"):
+            if block.get(key):
+                blocked.add(str(block[key]))
+        blocked.update(str(i) for i in block.get("attackerIds") or [])
+    return {str(a.get("attackerId")) for a in combat.get("attackers") or [] if a.get("attackerId")} - blocked
 
 
 def read_land_play(cards: Sequence[Mapping[str, Any]]) -> Any:
@@ -146,6 +200,11 @@ class GuardedAgent(ForgeReferenceAgent):
         self.lands: Any = land_play_for(cards) if cards else None
         self.relanded = 0
         """Land drops changed to the model's pick."""
+        self.combat: list[CombatLine] = combat_lines_for(cards) if cards else []
+        self.pumped: set[str] = set()
+        """Instance ids pumped this game by a combat line."""
+        self.combat_moves = [0, 0, 0]
+        """Combat line moves that differ from the reference: [attacks declared, pumps cast, sacrifices taken]."""
         self.held = 0
         """Casts of a guarded card withheld."""
         self.unlocked = 0
@@ -156,9 +215,11 @@ class GuardedAgent(ForgeReferenceAgent):
     def use_deck(self, cards: Sequence[Mapping[str, Any]]) -> None:
         self.guards = guards_for(cards)
         self.lands = land_play_for(cards)
+        self.combat = combat_lines_for(cards)
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         await super().on_game_start(game, known_deck)
+        self.pumped = set()
         if not self.guards and any(isinstance(c, Mapping) and c.get("rules") for c in known_deck):
             self.use_deck(known_deck)
 
@@ -169,7 +230,10 @@ class GuardedAgent(ForgeReferenceAgent):
     def _blocked(self, decision: Decision, action: Action) -> bool:
         if action.kind != "castSpell":
             return False
-        guard = self.guards.get(self._name(decision, action) or "")
+        name = self._name(decision, action) or ""
+        if any(line.pump == name for line in self.combat):
+            return self._pump_target(decision, action) is None
+        guard = self.guards.get(name)
         if guard is None:
             return False
         me = decision.game.me
@@ -178,14 +242,68 @@ class GuardedAgent(ForgeReferenceAgent):
 
     def _strategic_actions(self, decision: Decision) -> list[Action]:  # type: ignore[override]
         actions = super()._strategic_actions(decision)
-        if not self.guards:
+        if not self.guards and not self.combat:
             return actions
         kept = [a for a in actions if not self._blocked(decision, a)]
         if len(kept) < len(actions):
             self.held += 1
         return kept or actions
 
+    # -- combat lines ---------------------------------------------------------------------
+
+    def _pump_target(self, decision: Decision, action: Action) -> str | None:
+        """The pump's target when it may be cast now: my blockers step, an unblocked attacker of the line."""
+        game = decision.game
+        if not game.is_my_turn or game.step != "declareBlockers":
+            return None
+        name = self._name(decision, action)
+        free = unblocked_attackers(game)
+        for ident in _target_ids(action.raw.get("targets")):
+            card = game.card(ident)
+            if ident in free and card is not None and any(
+                    line.pump == name and card.name in line.attackers for line in self.combat):
+                return ident
+        return None
+
+    def _armed(self, game: Game, attacker: str) -> bool:
+        """The pump and a pitch card worth it are in hand for this attacker's line."""
+        hand = [c.name for c in game.me.hand]
+        return any(attacker in line.attackers and line.pump in hand
+                   and any(n in line.fodder and (n != line.pump or hand.count(n) > 1) for n in hand)
+                   for line in self.combat)
+
+    def _combat_pump(self, decision: Decision) -> Action | None:
+        options = [(a, t) for a in decision.actions if a.kind == "castSpell"
+                   and (t := self._pump_target(decision, a)) is not None]
+        if not options:
+            return None
+        best, target = max(options, key=lambda o: int(o[0].raw.get("decisions", {}).get("alternativeExiledManaValue")
+                                                       or o[0].raw.get("decisions", {}).get("xValue") or 0))
+        pitched = decision.game.card(str(best.raw.get("decisions", {}).get("alternativeExileCard") or ""))
+        lines = [line for line in self.combat if line.pump == self._name(decision, best)]
+        if pitched is not None and not any(pitched.name in line.fodder for line in lines):
+            return None  # a small pitch: keep the pump for a card worth it
+        self.pumped.add(target)
+        self.combat_moves[1] += 1
+        return best
+
+    async def choose_attackers(self, decision: Decision) -> DecisionResult:
+        selected = await super().choose_attackers(decision)
+        if not self.combat:
+            return selected
+        for action in decision.actions:
+            card = decision.game.card(action.attacker_id) if action.kind == "declareAttacker" else None
+            if card is not None and self._armed(decision.game, card.name):
+                if not (isinstance(selected, Action) and selected.id == action.id):
+                    self.combat_moves[0] += 1
+                return action
+        return selected
+
     async def choose_priority(self, decision: Decision) -> DecisionResult:
+        if self.combat:
+            pump = self._combat_pump(decision)
+            if pump is not None:
+                return pump
         selected = await super().choose_priority(decision)
         chosen_action = selected if isinstance(selected, Action) else None
         if self.lands is not None and chosen_action is not None and chosen_action.kind == "playLand":
@@ -211,6 +329,13 @@ class GuardedAgent(ForgeReferenceAgent):
 
     async def choose_resolution(self, decision: Decision) -> DecisionResult:
         selected = await super().choose_resolution(decision)
+        if self.pumped and decision.raw.get("sourceCardInstanceId") in self.pumped:
+            take = next((a for a in decision.actions
+                         if (a.raw.get("decisions") or {}).get("performOptionalAction") is True), None)
+            if take is not None:
+                if not (isinstance(selected, Action) and selected.id == take.id):
+                    self.combat_moves[2] += 1
+                return take
         choice = decision.choice or {}
         ids = list(getattr(selected, "card_instance_ids", None) or [])
         source = _source_name(decision)
@@ -263,3 +388,13 @@ def _source_name(decision: Decision) -> str:
     if card is None and decision.actions:
         card = decision.card_for(decision.actions[0])
     return card.name if card is not None else ""
+
+
+def _target_ids(value: Any) -> list[str]:
+    """Every `instanceId` named in an action's targets, whatever its nesting."""
+    if isinstance(value, Mapping):
+        found = [str(value["instanceId"])] if value.get("instanceId") else []
+        return found + [i for v in value.values() for i in _target_ids(v)]
+    if isinstance(value, list):
+        return [i for v in value for i in _target_ids(v)]
+    return []

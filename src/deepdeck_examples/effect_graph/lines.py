@@ -107,6 +107,9 @@ class Node:
     supports: tuple[str, ...] = field(compare=False, default=())
     notes: list[str] = field(compare=False, default_factory=list)
     damage: float = field(compare=False, default=0.0)
+    timing: str = field(compare=False, default="")
+    """When the last piece is cast, if the line needs a window: "unblocked" = after blockers are declared,
+    on a goal creature that attacks and is not blocked (its own combat-damage trigger finishes the line)."""
     """Non-combat damage (a fling) or cards drawn (`powerToCards`) the family converts the goal into."""
     gain: Push | None = field(compare=False, default=None)
     """A loop line's gain per iteration (`loops.Loop.gain`): the axis it wins on."""
@@ -371,6 +374,7 @@ class LineSearch:
                                 phase="setup", delay=1),) + groups[1:]
                 hit = self._node(attackers, "pumpToDamage", attack, (), impact(Push(life=twice), Push(), self.win))
                 hit.damage = twice
+                hit.timing = "unblocked"
                 hit.notes = [
                     f"{' / '.join(attackers)} attacks the turn after it is cast, {pump} pumps it by {value} or more,"
                     f" it deals {twice // 2:g} combat damage, sacrifices itself on the hit and deals"

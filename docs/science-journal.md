@@ -1266,3 +1266,39 @@ yet.
 
 **CI.** The branch had failed CI since commit 3e4616e on one mypy error in `land_play.py`.
 Fixed in 6bf1137.
+
+### The "unblocked" guard: combat timing in the guard layer (2026-12-16)
+
+**What it does.**
+
+- **Graph.** The attack-sacrifice pump line now carries `Node.timing = "unblocked"`. It is read
+  from the edge where the creature's own combat damage triggers its sacrifice.
+- **Agent.** `GuardedAgent` plays such a line in combat, with no card named in the code:
+  - the creature attacks while the pump and a pitch card worth it are in hand;
+  - the pump is held until the blockers step, then cast on an unblocked attacker of the line, with
+    the biggest pitch (only a card the line lists as worth it);
+  - the sacrifice is taken once the creature is pumped.
+- **Engine data used.** Combat comes from the observation's `combat.attackers` and
+  `combat.blockers`. A cast action names its target and its pitched card
+  (`alternativeExiledManaValue`).
+- **SDK detail.** In live games `Action.targets` returned no target id, so the agent reads the
+  target ids from the raw action.
+
+**Mono Red Blazing Scamp, paired deals.** Reference against guards, 10 deals each against Maverick
+and UWx Control, 40 games, no errors:
+
+| | Reference | Guards |
+|---|---|---|
+| Wins / draws / losses vs Maverick | 1 / 0 / 9 | 2 / 0 / 8 |
+| Wins / draws / losses vs UWx Control | 3 / 6 / 1 | 4 / 5 / 1 |
+| Won by own turn 8 / 10 | 0 / 2 | 1 / 4 |
+| Games where the line was armed (Scamp in play, Shoal and an 11–12 pitch in hand) | 0 | 2 |
+| Pumps cast / attacks added | — | 2 / 2 |
+
+**Reading.**
+
+- The guard works when the line is there: deal Maverick 8 won on the pump, its combat damage was
+  lethal before the sacrifice.
+- The line is rarely armed: 2 games in 20. This matches the model's 3–9% by turns 2–4.
+- The 6 wins against 4 come from 20 deals per arm, so they are not significant.
+- The other changed games come from holding Shoal: the reference no longer pitches it for X = 1 or 2.
