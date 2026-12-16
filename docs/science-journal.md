@@ -954,3 +954,29 @@ python scripts/science_bench.py report --work <work> --variant soft-counter --ag
 5. **Measurement**: run the mirror control (Dimir Tempo against itself) to measure the
    starting-player bias, and add the swap-one-card tool (−1 Daze, +1 Ponder) once E4 to E6 have
    made the pilot play the card correctly.
+
+## Comparator on the effect graph's lines (2026-12-16)
+
+`dependency.deck_paths` no longer has a Dark Depths reader. `graph_paths` turns each fast kill
+line of the effect graph's line search into a path:
+
+- the line's pieces become roles, with their alternatives pooled;
+- each role's answers depend on what the piece is: land (land destruction, ability counter),
+  creature (its removals), spell (counter, discard);
+- the path's turn is the line's typical kill turn, capped at 6.
+
+A graph line whose cards all sit inside a path already read is dropped. Without this, Splinter
+Twin's loop came out again as "Exarch + Twin" and "Pestermite + Twin", with the substitutes
+lost: a false positive ("naming Exarch leaves 0%").
+
+**Removed:** `counter_gated_token`, `copies_a_land_in_play`, `LAND_COMBO_TURN`, `BIG_TOKEN`.
+Dark Depths + Thespian's Stage is now found by the graph's copy line. It is assembled by turn 6
+in 7% of games (the old reader gave 5% by turn 4). Vesuva alone still gives no combo.
+
+**Kept:** `_mana_value_lock` (Chalice). It reads an IR shape, not a card name. The graph has
+Chalice's `counterSpell` edge on the opponent's stack, but drops the mana-value condition of its
+trigger, so the generic search cannot use it as a lock yet. The fix is a guard on the
+`triggersOn` edge.
+
+**Cost:** the comparator report takes 38 s instead of 2.5 s. Nearly all of it is one deck's line
+search (17 s); the keep/mulligan profiles are not computed.

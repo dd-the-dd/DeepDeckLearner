@@ -62,10 +62,6 @@ ANSWER_WORDS = {
     "manaValueLock": "Chalice-type locks",
     "landDestruction": "land destruction", "abilityCounter": "ability counters",
 }
-LAND_COMBO_TURN = 4
-"""Dark Depths + Thespian's Stage on its own lands: the pair plus two more for the {2}."""
-BIG_TOKEN = 10
-"""A token at least this big wins on its own (Marit Lage, 20/20 flying indestructible)."""
 LOCK_VALUES = (0, 1, 2)
 """The mana values a Chalice of the Void is set on in practice."""
 
@@ -135,35 +131,6 @@ def printed_mana_value(card: Mapping[str, Any]) -> int:
         elif symbol.upper() not in {"X", "Y", "Z"}:
             total += max((int(part) for part in symbol.split("/") if part.isdigit()), default=1)
     return total
-
-
-def counter_gated_token(card: Mapping[str, Any]) -> bool:
-    """Dark Depths: enters with counters; when none are left, it makes a token big enough to win."""
-    rules = _rules(card)
-    enters_with = any(r.get("kind") == "replacementEffect" and "putEnteringCounters" in _kinds(r) for r in rules)
-    for rule in rules:
-        event = rule.get("event") or {}
-        if rule.get("kind") != "triggeredAbility" or event.get("kind") != "stateConditionMet":
-            continue
-        if not any(n.get("kind") == "countCounters" for n in _walk(event)):
-            continue
-        for node in _walk(rule.get("effects") or []):
-            power = ((node.get("token") or {}).get("power") or {}) if node.get("kind") == "createTokens" else {}
-            value = power.get("value") if isinstance(power, Mapping) else power
-            if enters_with and isinstance(value, int) and value >= BIG_TOKEN:
-                return True
-    return False
-
-
-def copies_a_land_in_play(card: Mapping[str, Any]) -> bool:
-    """Thespian's Stage: becomes a copy of a land already in play, so the copy has no counters.
-    Vesuva enters as a copy and gets the entering counters: it does not count."""
-    for rule in _rules(card):
-        if rule.get("kind") != "activatedAbility" or "becomeCopyOfPermanent" not in _kinds(rule):
-            continue
-        if any(n.get("kind") == "cardTypeContains" and n.get("value") == "Land" for n in _walk(rule)):
-            return True
-    return False
 
 
 def _tutor_target(card: Mapping[str, Any]) -> str | None:
@@ -310,19 +277,61 @@ def deck_paths(cards: Sequence[Mapping[str, Any]]) -> list[Path]:
                 {"counter", "discard", "nameCard"})
             roles.append(_role(" / ".join(sorted(group)), group, copies, answers))
         paths.append(Path("combo", "combo: " + " + ".join(r.label for r in roles), tuple(roles), tutors["any"], size))
-    gates = [n for n, c in by_name.items() if counter_gated_token(c)]
-    copiers = [n for n, c in by_name.items() if copies_a_land_in_play(c)]
-    if gates and copiers:
-        land_answers = ("landDestruction", "abilityCounter", "nameCard")
-        roles_ = (_role(" / ".join(gates), gates, copies, land_answers),
-                  _role(" / ".join(copiers), copiers, copies, land_answers))
-        paths.append(Path("combo", "combo: " + " + ".join(r.label for r in roles_), roles_, tutors["any"], size,
-                          LAND_COMBO_TURN))
+    # a graph line inside a path already read (a loop's line split by substitute) adds nothing
+    seen = [frozenset(c for r in p.roles for c in r.cards) for p in paths if p.kind != "combat"]
+    for path in graph_paths(cards, copies, by_name, tutors["any"], size):
+        key = frozenset(c for r in path.roles for c in r.cards)
+        if not any(key <= other for other in seen):
+            seen.append(key)
+            paths.append(path)
     for c in spells:
         if "winGame" in _kinds(_rules(c)) and not loops:
             role = _role(str(c["name"]), [str(c["name"])], copies, ("counter", "discard", "nameCard"))
             paths.append(Path("altWin", f"alternative win: {c['name']}", (role,), tutors["any"], size, LATE_TURN))
     return paths
+
+
+LAND_ANSWERS = ("landDestruction", "abilityCounter", "nameCard")
+SPELL_ANSWERS = ("counter", "discard", "nameCard")
+GRAPH_SAMPLES = 600
+"""Shuffles behind each graph line's curve in `graph_paths`: enough to rank, cheap per deck."""
+
+
+def graph_paths(cards: Sequence[Mapping[str, Any]], copies: Mapping[str, int], by_name: Mapping[str, Mapping[str, Any]],
+                tutors: int, size: int) -> list[Path]:
+    """Win paths read from the effect graph's line search: each fast kill line becomes a path, its
+    pieces become roles (alternatives pooled), the answers by what each piece is (land, creature,
+    spell) and its turn the line's typical kill turn. No card names: the line search reads the IR."""
+    from .effect_graph import build_effect_graph
+    from .effect_graph.lethal import line_lethal, threat_of
+    from .effect_graph.lines import line_dict, run_lines
+
+    graph = build_effect_graph(list(cards))
+    search, found, _ = run_lines(graph, "me", definitions=list(cards), samples=GRAPH_SAMPLES)
+    out: list[Path] = []
+    for i, found_line in enumerate(found):
+        lethal = line_lethal(search, found_line, threat_of(search, found_line, i))
+        line = line_dict(found_line, search.deck, i + 1, lethal)
+        if lethal.get("kind") != "kill" or not line.get("pieces"):
+            continue
+        roles = []
+        for piece in line["pieces"]:
+            names = [a["card"] for a in piece.get("alternatives", []) if a.get("card") in by_name]
+            if not names:
+                continue
+            first = by_name[names[0]]
+            if piece.get("land"):
+                answers: Iterable[str] = LAND_ANSWERS
+            elif "Creature" in _front(first.get("typeLine")):
+                answers = _creature_answers(first)
+            else:
+                answers = SPELL_ANSWERS
+            roles.append(_role(" / ".join(names), names, copies, answers))
+        if roles:
+            turn = int(lethal.get("typicalTurn") or LATE_TURN)
+            out.append(Path("combo", "combo: " + " + ".join(r.label for r in roles), tuple(roles), tutors, size,
+                            min(turn, LATE_TURN)))
+    return out
 
 
 # -- fragility --------------------------------------------------------------------------------
