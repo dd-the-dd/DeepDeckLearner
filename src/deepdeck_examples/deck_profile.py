@@ -199,6 +199,11 @@ def _reanimates(card: Mapping[str, Any]) -> bool:
     )
 
 
+def reanimation_cards(cards: Iterable[Mapping[str, Any]]) -> set[str]:
+    """Names of the cards that put a card from a graveyard onto the battlefield."""
+    return {str(c.get("name")) for c in cards if _reanimates(c)}
+
+
 def _uses_graveyard(card: Mapping[str, Any]) -> bool:
     """Feeds on its controller's graveyard: reanimation, delve, cards leaving the graveyard."""
     if _reanimates(card) or cast_profile(card).get("delve"):
@@ -222,6 +227,28 @@ def _burns_players(card: Mapping[str, Any]) -> bool:
                                                                            "chosenTargets", "targetPlayer"}:
                     return True
     return False
+
+
+def disruptor_kind(card: Mapping[str, Any]) -> str | None:
+    """What a card does to the opponent's mana or graveyard, read from its IR: "wasteland"
+    (destroys a land), "port" (taps a land), "daze" (counters unless they pay), "stifle"
+    (counters an ability, a fetch) or "graveyardHate" (exiles from a graveyard)."""
+    profile = cast_profile(card)
+    if profile.get("counters") == "abilities":
+        return "stifle"
+    if profile.get("counterTax"):
+        return "daze"
+    for rule in _rules(card):
+        nodes = list(_walk(rule))
+        kinds = {str(n.get("kind")) for n in nodes}
+        lands = any(n.get("kind") == "cardTypeContains" and n.get("value") == "Land" for n in nodes)
+        if "destroyPermanent" in kinds and lands and rule.get("kind") == "activatedAbility":
+            return "wasteland"
+        if "tapPermanent" in kinds and lands and rule.get("kind") == "activatedAbility":
+            return "port"
+        if {"moveCards", "exile"} <= kinds and kinds & {"graveyard", "anyGraveyard"}:
+            return "graveyardHate"
+    return None
 
 
 def _power(card: Mapping[str, Any]) -> int:
@@ -336,6 +363,8 @@ class DeckProfile:
     color_by_two: dict[str, float]
     win_paths: dict[str, Any] = field(default_factory=dict)
     graveyard_cards: int = 0
+    disruptors: dict[str, int] = field(default_factory=dict)
+    """Copies of the cards that attack the opponent's mana or graveyard, by `disruptor_kind`."""
     sentence: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -419,6 +448,7 @@ def profile_deck(name: str, cards: Sequence[Mapping[str, Any]], *, opponents: in
         dead_draws=round(base.expected_excess(key + 1, flood_seen) / flood_seen, 3),
         on_curve=round(on_curve, 3), one_late=round(base.p_mana(key, key + 1), 3), disruption=disruption, color_by_two=color_by_two,
         win_paths=paths, graveyard_cards=sum(1 for c in spells if _uses_graveyard(c)),
+        disruptors=dict(sorted(Counter(k for c in cards if (k := disruptor_kind(c))).items())),
     )
     profile.sentence = describe(profile)
     return profile

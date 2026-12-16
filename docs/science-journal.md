@@ -163,7 +163,9 @@ Reuse is: the Zaffai diagnostic needs it.
    lock, waiting for an answer, combo imminent, value engine, attrition, development.
 4. Mana resilience and the vulnerability profile, from the composition alone (fast, no match).
    **Done**: `deck_profile.py`, 6/6 decks profiled with a plain sentence.
-5. Matchup sheets for the bench decks, with the model-versus-Engine gap.
+5. Matchup sheets for the bench decks, with the model-versus-Engine gap. **Done**:
+   `matchup_sheet.py`, 4 sheets in `docs/science-matchups.md`; gap within the Engine interval in
+   2 of 4.
 6. Card scores weighted by regime, and regime-conditioned objectives in the agent's graph (in a
    stall, draw and search before pressure).
 7. The ideal-proportions model (control economy included).
@@ -262,7 +264,7 @@ With `answers` and `library`, the waiting-for-an-answer and lock sentences give 
 | Regimes with a tested detector | **10 / 10** |
 | Annotated positions classified right (regime and side) | **24 / 24** (`tests/test_regimes.py`) |
 | Combat-game unit tests | 6 (`tests/test_combat_game.py`), including P_answer against the classic 4-of in 7 cards from 60 (39.95%) |
-| Decks with a regime profile and explained card scores | 0 / 6 |
+| Decks with a regime profile and explained card scores | 5 / 6 (see "Card scores weighted by regime") |
 
 The 24 positions cover every regime, both sides where it applies, a Commander table, the Zaffai
 table with Talrand, initiative on equal clocks and a walled Guttersnipe that kills through its
@@ -360,6 +362,76 @@ mana and lands entering tapped are counted and named, not in the odds. `{C}` cos
 generic. Each disruption hits once and early, and we play our best lands first without hiding
 them from Wasteland. The Animate Dead IR in the test fixture is older than the bench's (a static
 ability only); the bench cache reads it as reanimation.
+
+### Matchup sheets (`src/deepdeck_examples/matchup_sheet.py`)
+
+Grid step 5. One sheet per bench matchup, Dimir Tempo against each opponent, with Dimir on the
+play and on the draw. Every number is computed without the Engine but the last column.
+
+- **Clocks**: each side's lethal curve from the effect-graph matchup report, P(its lines kill by
+  its turn t ≤ 10). The opponent's removal, counters and locks are already applied.
+- **The race**: both kill turns are drawn independently from the two curves. The side that kills
+  first wins; on equal turns the side on the play kills first. If neither kills by turn 10, the
+  game is the **late game**, counted as a coin flip. Model score = P(Dimir kills first) +
+  P(late) / 2.
+- **The beatdown** is the side that kills first more often.
+- **Regime weights**:
+  - combo imminent: P(the combo side's best line is online by its turn 3);
+  - race and attrition: the rest, split in the race's proportions.
+- **Key cards** come from the report's card values, each with its reason.
+- **Cross vulnerabilities**: for each disruption a deck carries (read from the IR:
+  `deck_profile.disruptor_kind`), the chance to hold one by turn 2, times what one hit costs the
+  victim according to its deck profile.
+- **The gap** is the model score minus the score of the E0 control (25 paired games per
+  opponent, a draw counting half), with the Engine's 95% interval (Wilson).
+
+| Opponent | P(Dimir kills first) | P(they kill first) | P(late game) | Model score | Engine score [95%] | Gap | Inside |
+|---|---|---|---|---|---|---|---|
+| Reanimator (combo) | 49% | 10% | 41% | 70% | 66% [46–81] | +4 | yes |
+| Eldrazi Aggro | 29% | 16% | 55% | 57% | 36% [20–55] | +21 | no |
+| Maverick | 28% | 1% | 71% | 63% | 42% [25–61] | +21 | no |
+| UWx Control | 31% | 0% | 69% | 66% | 64% [45–80] | +2 | yes |
+
+**What the gap says.** The model is right where the coin flip on the late game is right. Reading
+the Engine score backwards gives the share of late games Dimir actually takes: (Engine score −
+P(Dimir kills first)) / P(late).
+
+| Opponent | Late games Dimir takes (implied) |
+|---|---|
+| Reanimator | 41% |
+| UWx Control | 47% |
+| Maverick | 20% |
+| Eldrazi Aggro | 13% |
+
+Against the two creature decks, Dimir loses four late games in five. Players say the same: a
+tempo deck with one threat at a time loses the long game to a deck with more and bigger
+threats. The missing quantity is **R**, the attrition balance (threats left, card advantage),
+which the grid already names. The model also barely sees Maverick's clock (1%): its lines are
+single threats, while Maverick wins by adding many small creatures, which the combat game reads
+on a board but the effect-graph lines do not.
+
+**Other readings**:
+
+- Daze is the disruption that hurts Reanimator most: with 14 lands and a 2-mana plan, one Daze
+  costs it 33 points of having 2 mana by turn 3.
+- Dimir's Wastelands cost Eldrazi 32 points (its 2-mana lands), and Eldrazi's and Maverick's
+  Wastelands cost Dimir 18.
+- Dimir is the beatdown in all four matchups.
+
+| KPI | Value |
+|---|---|
+| Bench matchups with a sheet | **4 / 4** (`docs/science-matchups.md`) |
+| Model within the Engine's 95% interval | **2 / 4** (Reanimator, UWx) |
+| Mean absolute gap | 12 points |
+
+**Limits, named.**
+
+- The clocks are independent: no blocking between the two clocks.
+- The late game is a coin flip: this is the bias found above.
+- The combo regime uses the combo line's curve before interaction.
+- The Engine score is from agent revision 1, before the `combat_keywords` fix, and each matchup
+  has 25 games, so the intervals are wide (±18 points).
+- Zaffai has no Commander opponent on the bench, so it has no sheet.
 
 ## 1. Diagnostic (main at `73348ef`, Engine pin `4402cd52`)
 
