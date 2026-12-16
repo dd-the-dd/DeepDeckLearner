@@ -67,6 +67,15 @@ def main() -> None:
             "included). No Engine, no match. Method: `docs/science-journal.md`, \"Fast comparator\".", ""]
     for r in results:
         text += [f"## {r.us} vs {r.them}", ""] + [f"- {line}" for line in r.lines()] + [""]
+    names = [c.name for c in results[0].cards if not c.sideboard and c.name not in results[0].unscored]
+    by = [{c.name: c.score for c in r.cards} for r in results]
+    mean = {n: sum(b.get(n, 0.0) for b in by) / len(by) for n in names}
+    text += ["## Card scores across the metagame (main deck, points of games)", "",
+             "| Card | " + " | ".join(r.them for r in results) + " | Mean |",
+             "|---|" + "---|" * (len(results) + 1)]
+    for n in sorted(names, key=lambda n: -mean[n]):
+        text.append(f"| {n} | " + " | ".join(f"{100 * b.get(n, 0.0):.0f}" for b in by) + f" | {100 * mean[n]:.0f} |")
+    text.append("")
     args.out.write_text("\n".join(text), encoding="utf-8")
     print("\n".join(text))
 

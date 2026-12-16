@@ -145,3 +145,16 @@ def test_dark_depths_with_stage_is_a_combo_vesuva_alone_is_not():
     assert hits["landDestruction"].verdict == "strong" and hits["landDestruction"].target == "Dark Depths"
     assert hits["wasteland"].verdict == "weak"  # its mana does not care, its win does
     assert found.outlook.startswith("combo")
+
+
+def test_card_scores_follow_the_regime():
+    from deepdeck_examples.comparator import card_scores
+
+    actor = deck("Us", copies("Surgical Extraction", 4) + [bear(f"Threat {i}") for i in range(3) for _ in range(4)]
+                 + copies("Island", 20) + filler(24))
+    against_combo = {c.name: c for c in card_scores(actor, TWIN)}
+    against_tempo = {c.name: c for c in card_scores(actor, TEMPO)}
+    assert against_combo["Surgical Extraction"].score > 2 * against_tempo["Surgical Extraction"].score
+    # a clock matters only in the games that are races: less against a combo on time
+    assert against_combo["Threat 0"].threat < against_tempo["Threat 0"].threat
+    assert "x" in against_combo["Threat 0"].why and "races" in against_combo["Threat 0"].why

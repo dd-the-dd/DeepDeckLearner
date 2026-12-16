@@ -577,6 +577,40 @@ turn 4 in only 5% of games. A real list with tutors would read higher. Answers t
 token itself (Swords to Plowshares, bounce) are not read; Marit Lage is indestructible, so
 destroy effects do not count anyway.
 
+**Card scores weighted by regime, fast version** (`comparator.card_scores`). Each card of ours,
+all its copies, in points of games, sums three terms:
+
+- **answer**: P(a copy is held by the turn their main path needs) × the points one answer of its
+  best kind cuts from that path;
+- **threat**: the points our own path loses without it, × the share of games that are races,
+  that is 1 − P(their combo or reanimation is on time); a clock matters only in a race;
+- **mana**: P(a copy by turn 2) × the points one hit costs their key mana on time.
+
+Card flow (Brainstorm, Ponder) and late-game value are not scored. Each sheet of
+`docs/science-comparator.md` lists the five best cards, with the sum behind each, and the main
+deck cards read as doing nothing; a table gives every card across the six decks.
+
+Dimir's mean ranks Daze first: its counter on the opponent's key spell plus its tax on their
+mana. Next come Force of Will and Thoughtseize, then the threats. Against UWx, Fatal Push,
+Snuff Out and Bowmasters score 0 (no creature path to hit). Against the Lands deck, Daze, Force
+and Thoughtseize score 0.
+
+**Disagreement with the slow scores (step 6, effect graph).** Over the 21 cards both score, the
+two rankings correlate at Spearman 0.22 (Reanimator), 0.24 (Eldrazi), 0.25 (Maverick) and −0.10
+(UWx). They measure different things:
+
+- the slow one reads in-game lines (removal in a race, fetchlands paying for Death's Shadow);
+- the fast one reads what a card takes from the opponent's path and mana.
+
+Neither has been checked against the Engine card by card. Settling it takes an ablation batch:
+one variant per card under test (for example −4 Daze, −3 Fatal Push) against the bench, about 80
+games, so it needs a go-ahead.
+
+Known misreads:
+
+- Street Wraith counts as a threat; it is played as a free cycler;
+- Bowmasters counts as removal against 7/7s.
+
 ### Engine confirmation of a comparator verdict: Surgical Extraction (`scripts/science_confirm.py`)
 
 Question: the comparator says that removing a piece is strong against Reanimator and weak

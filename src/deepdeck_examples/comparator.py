@@ -51,6 +51,7 @@ from .dependency import (
     answer_kinds,
     dependency_profile,
     printed_mana_value,
+    without_card,
 )
 
 STRONG = 0.6
@@ -300,6 +301,9 @@ class Comparison:
     sideboard: list[CrossHit]
     """What our sideboard-only answers would do, strong or weak: cards to bring in, or not."""
     seconds: float
+    cards: list[CardScore] = field(default_factory=list)
+    unscored: frozenset[str] = frozenset()
+    """Lands and cards whose job the scores do not read (card flow), left out of "doing nothing"."""
 
     def lines(self) -> list[str]:
         out = [f"Regime outlook: {self.outlook}."]
@@ -308,6 +312,11 @@ class Comparison:
         out += ["Weakness: " + h.sentence() for h in self.weaknesses]
         out += ["Low value here: " + h.sentence() for h in self.blanks]
         out += ["Sideboard: " + h.sentence() for h in self.sideboard]
+        out += ["Card score: " + c.sentence() for c in self.cards[:5]]
+        idle = [f"{c.copies} {c.name}" for c in self.cards if c.score < 0.005 and not c.sideboard and c.why == ""
+                and c.name not in self.unscored]
+        if idle:
+            out.append("Read as doing nothing here (main deck): " + ", ".join(idle) + ".")
         return out
 
 
@@ -319,15 +328,91 @@ def compare(us: Deck, them: Deck, *, sideboard: bool = True, top: int = 4) -> Co
     ranked = sorted(ours, key=lambda h: -h.value)
     against = sorted(theirs, key=lambda h: -h.value)
     paths = {deck.name: [d.sentence() for d in deck.paths] for deck in (us, them)}
+    scores = card_scores(us, them)
+    unscored = frozenset(str(c.get("name")) for c in us.cards if not (
+        disruptor_kind(c) or (not is_land(c) and (answer_kinds(c) or "Creature" in str(c.get("typeLine") or "")))))
     return Comparison(us.name, them.name, regime_outlook(us, them), paths,
                       [h for h in ranked if h.value >= 0.01 and h.verdict != "weak"][:top],
                       [h for h in against if h.value >= 0.01 and h.verdict != "weak"][:top],
-                      [h for h in ours if h.verdict == "weak"][:top], extra, time.perf_counter() - start)
+                      [h for h in ours if h.verdict == "weak"][:top], extra, time.perf_counter() - start, scores,
+                      unscored)
+
+
+@dataclass
+class CardScore:
+    """What one card of ours (all its copies) is worth in one matchup, in points of games.
+
+    - answer: P(a copy is held by the turn their main path needs) x the points one answer of its
+      best kind cuts from that path (already weighted by how often they get there on time);
+    - threat: the points our own path loses without it, weighted by 1 - P(their main path is on
+      time): a clock matters only in the games that are races;
+    - mana: P(a copy by turn 2) x the points one hit costs their key mana on time.
+    Card flow (Brainstorm, Ponder) and late-game value are not scored."""
+
+    name: str
+    copies: int
+    answer: float
+    threat: float
+    mana: float
+    why: str
+    sideboard: bool = False
+
+    @property
+    def score(self) -> float:
+        return self.answer + self.threat + self.mana
+
+    def sentence(self) -> str:
+        where = " (sideboard)" if self.sideboard else ""
+        return f"{self.copies} {self.name}{where}: {100 * self.score:.0f} points ({self.why or 'nothing read here'})"
+
+
+def card_scores(us: Deck, them: Deck) -> list[CardScore]:
+    main_names = Counter(str(c.get("name")) for c in us.cards)
+    side_names = Counter(str(c.get("name")) for c in us.sideboard if str(c.get("name")) not in main_names)
+    by_name = {str(c.get("name")): c for c in [*us.cards, *us.sideboard]}
+    targets = primary(them)
+    theirs = max((d.p for d in targets), default=0.0)
+    race = 1 - theirs if any(d.path.kind in {"combo", "reanimation"} for d in targets) else 1.0
+    profile = them.profile
+    out = []
+    for names, sideboard in ((main_names, False), (side_names, True)):
+        for name, n in names.items():
+            card = by_name[name]
+            answer, threat, mana, why = 0.0, 0.0, 0.0, []
+            for kind in sorted(answer_kinds(card)):
+                for dep in targets:
+                    hit, _ = hit_of(kind, dep, us, them)
+                    value = at_least_one(n, us.library, cards_seen(dep.path.turn)) * hit.cut
+                    if value > answer:
+                        answer = value
+                        why_answer = (f"{ANSWER_WORDS[kind]}: {round(100 * value / hit.cut) if hit.cut else 0}% held "
+                                      f"by turn {dep.path.turn} x {round(100 * hit.cut)} points cut on {hit.target}")
+            if answer:
+                why.append(why_answer)
+            for dep in us.paths:
+                if any(name == c for r in dep.path.roles for c, _ in r.cards):
+                    lost = dep.p - without_card(dep.path, name)
+                    if race * lost > threat:
+                        threat = race * lost
+                        why_threat = (f"our {dep.path.label} loses {round(100 * lost)} points without it"
+                                      + (f", x {round(100 * race)}% of games that are races" if race < 1 else ""))
+            if threat:
+                why.append(why_threat)
+            disruptor = str(disruptor_kind(card))
+            if disruptor in MANA_WORDS and profile is not None:
+                cut = profile.one_late - profile.disruption[disruptor]
+                mana = at_least_one(n, us.library, cards_seen(2)) * cut
+                if mana > 0.005:
+                    why.append(f"{MANA_WORDS[disruptor]}: {round(100 * cut)} points off their key mana on time")
+                else:
+                    mana = 0.0
+            out.append(CardScore(name, n, answer, threat, mana, "; ".join(why), sideboard))
+    return sorted(out, key=lambda c: -c.score)
 
 
 def compare_all(us: Deck, opponents: Sequence[Deck], *, sideboard: bool = True) -> list[Comparison]:
     return [compare(us, them, sideboard=sideboard) for them in opponents]
 
 
-__all__ = ["Comparison", "CrossHit", "Deck", "best_verdict", "card_hits", "compare", "compare_all", "is_land",
-           "is_maze"]
+__all__ = ["CardScore", "Comparison", "CrossHit", "Deck", "best_verdict", "card_hits", "card_scores", "compare",
+           "compare_all", "is_land", "is_maze"]

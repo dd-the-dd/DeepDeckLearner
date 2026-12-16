@@ -373,6 +373,12 @@ def after_lock(path: Path, mana_values: Mapping[str, int], value: int, turn: int
     return Hit("manaValueLock", f"mana value {value}", before, after)
 
 
+def without_card(path: Path, name: str, turn: int | None = None) -> float:
+    """P(path) if every copy of `name` were another card (the deck keeps its size)."""
+    roles = tuple(replace(r, cards=tuple((c, k) for c, k in r.cards if c != name)) for r in path.roles)
+    return replace(path, roles=roles).p(turn)
+
+
 def after_naming(path: Path, turn: int | None = None) -> Hit:
     """The path after every copy of its most damaging card leaves the deck."""
     before = path.p(turn)
