@@ -425,7 +425,8 @@ class LineSearch:
         matches), with the turns before it arrives: a Saga's chapter N fires N - 1 turns after it enters."""
         from .cast_profile import matches
 
-        side, found = self.side, {}
+        side = self.side
+        found: dict[str, int] = {}
         battlefield = {f"res:{side}:{r}" for r in ("permanents", "artifacts", "creatures", "lands")}
         for edge in self.graph["edges"]:
             origin = edge.get("provenance") or {}
@@ -438,8 +439,9 @@ class LineSearch:
             index = origin.get("ability")
             rule = rules[index] if isinstance(index, int) and index < len(rules) else {}
             event = rule.get("event") or {}
-            chapters = [c.get("value") for c in event.get("chapters") or [] if isinstance(c, Mapping)]
-            delay = int(chapters[0]) - 1 if event.get("kind") == "sagaChapterReached" and chapters else 0
+            chapters = [int(c["value"]) for c in event.get("chapters") or []
+                        if isinstance(c, Mapping) and isinstance(c.get("value"), int)]
+            delay = chapters[0] - 1 if event.get("kind") == "sagaChapterReached" and chapters else 0
             found[tutor] = min(delay, found.get(tutor, delay))
         return found
 
