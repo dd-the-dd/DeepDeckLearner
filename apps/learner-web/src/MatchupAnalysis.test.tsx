@@ -125,3 +125,46 @@ test('swapping the decks goes through the URL', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Swap decks' }));
   expect(change).toHaveBeenCalledWith('b', 'a');
 });
+
+test('with plan.versus, Plans lists the lines against the answers and opens one line card', async () => {
+  const withVersus = report(true);
+  const swords = { card: 'Swords to Plowshares', target: 'Phyrexian Dreadnought', timing: 'after' as const, outcome: 'big' as const, curve: [0, 0.2, 0.3, 0.4, 0.5], text: 'exiles Dreadnought' };
+  const daze = { card: 'Daze', target: 'Karn, Argent Defender', timing: 'before' as const, outcome: 'slow' as const, curve: [0, 0.05, 0.1, 0.1, 0.1], text: 'counters Karn' };
+  const thoughtseize = { card: 'Thoughtseize', target: 'Phyrexian Dreadnought', timing: 'before' as const, outcome: 'small' as const, curve: [0, 0.01, 0.016, 0.026, 0.033], text: 'Thoughtseize takes Phyrexian Dreadnought from your hand before it is cast' };
+  // Science's real values (PR #189, f543847): Mono red bullies vs Mono-Black Tempo, on the play, line 1.
+  withVersus.plans.me[0].versus = {
+    horizon: 5, drop: [0.026, 0.146, 0.246, 0.316, 0.383], fatal: [0, 0, 0.011, 0.057, 0.076], cut: [0, 0.056, 0.155, 0.222, 0.283], bigCut: [0, 0.027, 0.058, 0.082, 0.104],
+    delay: 2, delayText: 'Dreadnought attacks twice', cuts: [swords, daze, thoughtseize],
+    misses: [{ card: 'Orcish Bowmasters', reason: "1 damage can't kill Karn, Argent Defender (1/3)" }],
+    protections: [{ cards: ['Force of Will'], text: 'counters the removal', curve: [0.1, 0.2, 0.3, 0.3, 0.4], converts: 'big>slow' }],
+  };
+  withVersus.plans.me.push({ ...withVersus.plans.me[0], id: 'm2', rank: 2, label: 'Blood Moon', versus: {
+    ...withVersus.plans.me[0].versus, fatal: null, delay: null, delayText: '', cut: [0, 0, 0, 0, 0], cuts: [], misses: [], protections: [],
+  } });
+  withVersus.versus = { me: { horizon: 5, anyFatal: [0, 0.013, 0.030, 0.075, 0.106], allCut: [0, 0.063, 0.117, 0.153, 0.178], samples: 4000,
+    unread: [{ card: 'Massacre', reason: 'sweepers are not read yet' }] } };
+  vi.mocked(api.analyzeMatchupReport).mockResolvedValue(withVersus);
+  render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
+  const row = await screen.findByRole('button', { name: /Dreadnought \/ Torpor Orb/ });
+  // Lines that kill come before the ones with no kill of their own, whatever the margin.
+  expect(within(screen.getByRole('list', { name: 'Your lines' })).getAllByRole('button')[0]).toBe(row);
+  expect(row).toHaveTextContent('In play T1 earliest · T3 typical → +2 turns → Fatal T3 earliest · T4 typical');
+  expect(row).toHaveTextContent('−21 pts');
+  expect(within(row).getByTitle('Dreadnought attacks twice')).toHaveTextContent('+2 turns');
+  expect(row).toHaveTextContent('Swords to Plowshares · 50%');
+  expect(screen.getByRole('button', { name: /Blood Moon/ })).toHaveTextContent('no kill of its own by T5');
+  expect(screen.getByText(/Some line is fatal by T5/)).toHaveTextContent('Some line is fatal by T5: 11%. Every line that lands is cut by T5: 18%.');
+  expect(screen.getByRole('table')).toHaveTextContent('not read yet: sweepers are not read yet');
+  expect(screen.getByRole('table')).toHaveTextContent('big cut · 50%');
+  expect(screen.getByRole('table')).toHaveTextContent('no cut');
+  expect(row).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(row);
+  expect(row).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('button', { name: /^T5: in play 38%, fatal 7.6%, cut 28%, big cut 10%/ })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByText("1 damage can't kill Karn, Argent Defender (1/3)")).toBeInTheDocument();
+  expect(screen.getAllByText('before the next piece is cast')).toHaveLength(2);
+  expect(screen.getAllByTitle(/Thoughtseize takes Phyrexian Dreadnought/).map(e => e.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('small cut · 3.3%')]));
+  expect(screen.getByText('big cut → slowed')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /^T2:/ }));
+  expect(screen.getByText('Their answers by T2')).toBeInTheDocument();
+});
