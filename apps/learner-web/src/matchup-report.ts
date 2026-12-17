@@ -263,3 +263,41 @@ export function answerTimingText(answer: Answer, horizon: number): string {
   const inTime = answer.lines.filter(l => l.inTime).length;
   return `In time against ${inTime} of these ${answer.lines.length} lines.`;
 }
+
+/** A resource in plain words: its name, what the cards that add to it do, and what the cards that use it do
+ * (plural verb, singular verb). Keyed by the server's resource label. */
+type Phrase = { noun: string; make: [string, string]; use: [string, string] };
+const RESOURCE_PHRASE: Record<string, Phrase> = {
+  'Hand': { noun: 'Cards in hand', make: ['put cards in hand', 'puts cards in hand'], use: ['need cards in hand', 'needs cards in hand'] },
+  'Library': { noun: 'The top of the library', make: ['set up the top of the library', 'sets up the top of the library'], use: ['dig into the library', 'digs into the library'] },
+  'Graveyard': { noun: 'The graveyard', make: ['fill the graveyard', 'fills the graveyard'], use: ['use the graveyard', 'uses the graveyard'] },
+  'Exile': { noun: 'Exiled cards', make: ['exile cards', 'exiles cards'], use: ['play or use exiled cards', 'plays or uses exiled cards'] },
+  'Lands in play': { noun: 'Lands in play', make: ['put lands into play', 'puts lands into play'], use: ['count or use your lands', 'counts or uses your lands'] },
+  'Creatures (clock)': { noun: 'Creatures', make: ['make creatures', 'makes creatures'], use: ['use your creatures', 'uses your creatures'] },
+  'Permanents': { noun: 'Permanents', make: ['put permanents into play', 'puts permanents into play'], use: ['use your permanents', 'uses your permanents'] },
+  'Artifacts': { noun: 'Artifacts', make: ['make artifacts', 'makes artifacts'], use: ['use your artifacts', 'uses your artifacts'] },
+  'Mana': { noun: 'Mana', make: ['make extra mana', 'makes extra mana'], use: ['spend it', 'spends it'] },
+  'Life': { noun: 'Life', make: ['gain life', 'gains life'], use: ['pay life', 'pays life'] },
+  'Counters': { noun: 'Counters', make: ['put counters', 'puts counters'], use: ['use those counters', 'uses those counters'] },
+  'Spells on the stack': { noun: 'Spells cast this turn', make: ['add to the spell count', 'adds to the spell count'], use: ['count the spells cast this turn', 'counts the spells cast this turn'] },
+  'Extra land drops': { noun: 'Extra land drops', make: ['give extra land drops', 'gives extra land drops'], use: ['use them', 'uses them'] },
+  'Extra turns': { noun: 'Extra turns', make: ['give extra turns', 'gives extra turns'], use: ['use them', 'uses them'] },
+  'Wins the game': { noun: 'Winning the game', make: ['win on the spot', 'wins on the spot'], use: ['need it', 'needs it'] },
+  'Cards outside the game': { noun: 'Cards outside the game', make: ['set aside cards', 'sets aside cards'], use: ['fetch cards from outside the game', 'fetches cards from outside the game'] },
+};
+
+/** How a synergy reads: a title, then "<users> <use verb>" and "<feeders> <make verb>", with verbs agreeing with the list. */
+export function synergyPhrase(group: DetailGroup): { title: string; use: string; make: string } {
+  const phrase = RESOURCE_PHRASE[group.resource]
+    ?? { noun: group.resource, make: [`add to ${group.resource.toLowerCase()}`, `adds to ${group.resource.toLowerCase()}`], use: ['use it', 'uses it'] } satisfies Phrase;
+  return {
+    title: phrase.noun,
+    use: phrase.use[group.to.length === 1 ? 1 : 0],
+    make: phrase.make[group.from.length === 1 ? 1 : 0],
+  };
+}
+
+/** A synergy's weight: cards that add to it times cards that use it. One-to-one links are "small". */
+export function synergySize(group: DetailGroup): number {
+  return group.from.length * group.to.length;
+}

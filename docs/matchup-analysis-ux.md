@@ -84,7 +84,9 @@ Seen in Ruby Storm vs Azorius Tempo, on the play, Engine e3fb1a0a:
 - In the Hands tab, every keep and mulligan profile reads "lethal 0.0% by turn 10", and a random seven is 0% on every turn: the profiles follow from the same single-card lines.
 - Details shows the right axis ("Spells on the stack": Grapeshot, Empty the Warrens and Storm of Memories read it), so the graph sees the synergy; the line search does not use it.
 
-These are the walker gaps the science team is fixing for rituals, impulse count and cost reducers (Learner draft PR #181). The page will show the fixed numbers once they land; nothing in the UI hides or patches them.
+- Azorius Tempo's synergies read "Swords to Plowshares gains life" and pair it with the fetchlands that pay life. Swords gives life to the exiled creature's controller, the other player, so this link should not exist. That is an effect-graph reading gap, not a wording problem.
+
+The storm gaps are the walker gaps the science team is fixing for rituals, impulse count and cost reducers (Learner draft PR #181). The page will show the fixed numbers once they land; nothing in the UI hides or patches them.
 
 ## Plan: ordered steps with go/no-go gates
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
+import { answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, synergyPhrase, synergySize, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
 
 const cut = (side: Cut['side'], card: string, line: string, weight: number): Cut => ({
   side, card, line, lineLabel: line, pieces: [], target: 'x', effect: 'damage', weight, text: '', castTurn: 2, lineTurn: 3, inTime: true,
@@ -92,5 +92,12 @@ describe('matchup report helpers', () => {
     expect(shortName('Ral, Monsoon Mage // Ral, Leyline Prodigy')).toBe('Ral, Monsoon Mage');
     expect(listText(['a'])).toBe('a');
     expect(listText(['a', 'b', 'c'])).toBe('a, b and c');
+  });
+
+  it('reads a synergy in plain words, verbs agreeing with the lists', () => {
+    const group = { side: 'me' as const, resource: 'Spells on the stack', from: ['Ral', 'Grapeshot'], to: ['Grapeshot'], relations: ['reads'] };
+    expect(synergyPhrase(group)).toEqual({ title: 'Spells cast this turn', use: 'counts the spells cast this turn', make: 'add to the spell count' });
+    expect(synergySize(group)).toBe(2);
+    expect(synergyPhrase({ ...group, resource: 'Mystery', from: ['A'], to: ['B', 'C'] })).toEqual({ title: 'Mystery', use: 'use it', make: 'adds to mystery' });
   });
 });
