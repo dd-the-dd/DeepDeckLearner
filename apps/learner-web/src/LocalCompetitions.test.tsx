@@ -466,20 +466,20 @@ test('the size estimate labels its default duration', async () => {
   expect(await screen.findByLabelText('Competition size')).toHaveTextContent('Default estimate of 150 s per match');
 });
 
-test('Supprimer asks for confirmation in French, then returns to the list', async () => {
+test('Delete asks for confirmation in the shared panel, then returns to the list', async () => {
   const select = vi.fn();
   vi.mocked(api.deleteLocalCompetition).mockResolvedValue({id: 'c1', deleted: true, kept: ['replays', 'statistics']});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} onSelect={select} />);
-  fireEvent.click(await screen.findByRole('button', {name: 'Supprimer'}));
-  const dialog = screen.getByRole('alertdialog', {name: 'Supprimer « My tournament » ?'});
-  expect(dialog).toHaveTextContent('irréversible');
-  expect(dialog).toHaveTextContent('Les replays des parties terminées, les favoris et les statistiques sont conservés.');
-  expect(dialog).toHaveTextContent('les matchs en cours seront arrêtés');
-  fireEvent.click(screen.getByRole('button', {name: 'Annuler'}));
+  fireEvent.click(await screen.findByRole('button', {name: 'Delete'}));
+  const dialog = screen.getByRole('alertdialog', {name: 'Delete “My tournament”?'});
+  expect(dialog).toHaveTextContent('This cannot be undone.');
+  expect(dialog).toHaveTextContent('Replays of finished games, favourites and statistics are kept.');
+  expect(dialog).toHaveTextContent('its running matches are stopped');
+  fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   expect(api.deleteLocalCompetition).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', {name: 'Supprimer'}));
-  fireEvent.click(screen.getByRole('button', {name: 'Supprimer définitivement'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Delete'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Delete permanently'}));
   await waitFor(() => expect(api.deleteLocalCompetition).toHaveBeenCalledWith('c1', false));
   await waitFor(() => expect(select).toHaveBeenCalledWith(''));
   expect(await screen.findByText('Competition history')).toBeInTheDocument();
@@ -488,10 +488,10 @@ test('Supprimer asks for confirmation in French, then returns to the list', asyn
 test('a live human match needs an explicit stop before deleting', async () => {
   vi.mocked(api.deleteLocalCompetition).mockRejectedValueOnce(new api.ApiError('A player is at a table.', 409)).mockResolvedValue({id: 'c1', deleted: true, kept: []});
   render(<CompetitionHistory initialId="c1" onCreate={vi.fn()} onWatch={vi.fn()} onReplays={vi.fn()} />);
-  fireEvent.click(await screen.findByRole('button', {name: 'Supprimer'}));
-  fireEvent.click(screen.getByRole('button', {name: 'Supprimer définitivement'}));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Un joueur est en train de jouer');
-  fireEvent.click(screen.getByRole('button', {name: 'Arrêter le match et supprimer'}));
+  fireEvent.click(await screen.findByRole('button', {name: 'Delete'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Delete permanently'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('A player is playing a match');
+  fireEvent.click(screen.getByRole('button', {name: 'Stop the match and delete'}));
   await waitFor(() => expect(api.deleteLocalCompetition).toHaveBeenLastCalledWith('c1', true));
 });
 

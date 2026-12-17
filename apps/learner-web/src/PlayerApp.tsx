@@ -1,5 +1,6 @@
 import { lazyWithReload } from "./stale-build";
 import { startPoll } from "./request-guard";
+import { confirmDiscard } from "./ConfirmPanel";
 import { routeMainPage, useRoute, type Route } from "./router";
 import {
   FormEvent,
@@ -675,8 +676,8 @@ export default function PlayerApp() {
   // The URL is the source of truth for the screen shown (see router.ts).
   const dirtyDrafts = useRef({ deck: false, agent: false });
   const confirmLeavingDrafts = useCallback(() => {
-    if (dirtyDrafts.current.deck && !window.confirm("Discard the unsaved deck draft before leaving?")) return false;
-    if (dirtyDrafts.current.agent && !window.confirm("Discard the unsaved agent draft before leaving?")) return false;
+    if (dirtyDrafts.current.deck && !confirmDiscard("Discard the unsaved deck draft before leaving?")) return false;
+    if (dirtyDrafts.current.agent && !confirmDiscard("Discard the unsaved agent draft before leaving?")) return false;
     return true;
   }, []);
   // Back/forward ask the same unsaved-draft question as the navigation buttons.
@@ -822,8 +823,8 @@ export default function PlayerApp() {
   function openJob(job: Job) {
     if (job.kind === 'playtest.batch') { openWatch(job); void refresh(); return true; }
     const opensTable = TABLE_KINDS.includes(job.kind);
-    if (opensTable && deckDraftDirty && !window.confirm('This table uses the saved deck. Discard your unsaved deck draft before opening it?')) return false;
-    if (opensTable && agentDraftDirty && !window.confirm('This table uses the saved strategy. Discard your unsaved agent draft before opening it?')) return false;
+    if (opensTable && deckDraftDirty && !confirmDiscard('This table uses the saved deck. Discard your unsaved deck draft before opening it?')) return false;
+    if (opensTable && agentDraftDirty && !confirmDiscard('This table uses the saved strategy. Discard your unsaved agent draft before opening it?')) return false;
     setActiveJob(job); void refresh();
     if (opensTable) go({ page: 'table', jobId: job.id, competitionId: route.page === 'competitions' ? route.competitionId : undefined });
     return true;

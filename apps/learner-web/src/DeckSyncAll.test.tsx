@@ -69,14 +69,14 @@ test('several decks are deleted after a confirmation that names them and keeps t
   fireEvent.click(screen.getByLabelText('Select Imported Delver'));
   fireEvent.click(screen.getByLabelText('Select Local Burn'));
   fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
-  const dialog = screen.getByRole('alertdialog', { name: 'Delete decks' });
+  const dialog = screen.getByRole('alertdialog', { name: /^Delete .*local decks?\?$/ });
   expect(within(dialog).getByText('Delete 2 local decks?')).toBeInTheDocument();
   expect(within(dialog).getByText(/copy on the League site is kept/)).toBeInTheDocument();
   expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
   expect(onDelete).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(onDelete).toHaveBeenCalledWith(['localdeck-aaaaaaaaaaaa', 'localdeck-bbbbbbbbbbbb'], { deleteSiteDrafts: false }));
-  expect(await within(dialog).findByText(/Local Burn kept: Unlink this deck/)).toBeInTheDocument();
+  expect(await screen.findByText(/Local Burn kept: Unlink this deck/)).toBeInTheDocument();
 });
 
 test('deleting the League site drafts too is an unchecked choice and each deck reports its site draft', async () => {
@@ -89,15 +89,15 @@ test('deleting the League site drafts too is an unchecked choice and each deck r
   fireEvent.click(screen.getByLabelText('Select Imported Delver'));
   fireEvent.click(screen.getByLabelText('Select Local Burn'));
   fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
-  const dialog = screen.getByRole('alertdialog', { name: 'Delete decks' });
+  const dialog = screen.getByRole('alertdialog', { name: /^Delete .*local decks?\?$/ });
   const box = within(dialog).getByRole('checkbox', { name: 'Also delete the draft on the League site' });
   expect(box).not.toBeChecked();
   fireEvent.click(box);
   expect(within(dialog).getByText(/A published deck stays published on the League/)).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(onDelete).toHaveBeenCalledWith(['localdeck-aaaaaaaaaaaa', 'localdeck-bbbbbbbbbbbb'], { deleteSiteDrafts: true }));
-  expect(await within(dialog).findByText('Imported Delver: site draft deleted')).toBeInTheDocument();
-  expect(within(dialog).getByText(/Local Burn: site draft kept \(This deck is published/)).toBeInTheDocument();
+  expect(await screen.findByText('Imported Delver: site draft deleted')).toBeInTheDocument();
+  expect(screen.getByText(/Local Burn: site draft kept \(This deck is published/)).toBeInTheDocument();
 });
 
 test('the site draft choice is not offered when no selected deck is linked', () => {
@@ -105,7 +105,7 @@ test('the site draft choice is not offered when no selected deck is linked', () 
   fireEvent.click(screen.getByRole('button', { name: 'Select decks' }));
   fireEvent.click(screen.getByLabelText('Select Local Burn'));
   fireEvent.click(screen.getByRole('button', { name: 'Delete selected' }));
-  expect(within(screen.getByRole('alertdialog', { name: 'Delete decks' })).queryByRole('checkbox')).not.toBeInTheDocument();
+  expect(within(screen.getByRole('alertdialog', { name: /^Delete .*local decks?\?$/ })).queryByRole('checkbox')).not.toBeInTheDocument();
 });
 
 test('every Legacy and Commander deck shows its Playbook status', async () => {
