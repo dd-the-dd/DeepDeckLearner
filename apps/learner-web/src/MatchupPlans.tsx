@@ -60,6 +60,19 @@ function CutChip({ cut, horizon }: { cut: Cut; horizon: number }) {
   );
 }
 
+export function PlanSteps({ plan }: { plan: Plan }) {
+  return (
+    <details>
+      <summary>Steps</summary>
+      <ol className="plan-steps">
+        {plan.steps.map((step, i) => <li key={i}><span className={`phase phase-${step.phase}`}>{step.phase}</span> {step.text}</li>)}
+      </ol>
+      <p className="plan-mana">Mana: {plan.mana.setup && plan.mana.setup !== '{0}' && plan.mana.setup !== '0' ? `setup ${plan.mana.setup}, ` : ''}deploy {plan.mana.deploy}</p>
+      {plan.notes.map((note, i) => <p key={i} className="plan-mana">{note}</p>)}
+    </details>
+  );
+}
+
 function PlanCard({ plan, cuts, horizon, deployHorizon }: { plan: Plan; cuts: Cut[]; horizon: number; deployHorizon: number }) {
   const lethal = plan.lethal;
   const kills = lethal && (lethal.kind === 'kill' || lethal.kind === 'clock' || lethal.kind === 'burn');
@@ -92,14 +105,7 @@ function PlanCard({ plan, cuts, horizon, deployHorizon }: { plan: Plan; cuts: Cu
         {' · '}{plan.method === 'exact' ? 'exact odds' : 'Monte Carlo'}
       </p>
       {cuts.length > 0 && <p className="plan-cuts">Cut by {cuts.map(c => <CutChip key={c.card} cut={c} horizon={horizon} />)}</p>}
-      <details>
-        <summary>Steps</summary>
-        <ol className="plan-steps">
-          {plan.steps.map((step, i) => <li key={i}><span className={`phase phase-${step.phase}`}>{step.phase}</span> {step.text}</li>)}
-        </ol>
-        <p className="plan-mana">Mana: {plan.mana.setup && plan.mana.setup !== '{0}' && plan.mana.setup !== '0' ? `setup ${plan.mana.setup}, ` : ''}deploy {plan.mana.deploy}</p>
-        {plan.notes.map((note, i) => <p key={i} className="plan-mana">{note}</p>)}
-      </details>
+      <PlanSteps plan={plan} />
     </li>
   );
 }

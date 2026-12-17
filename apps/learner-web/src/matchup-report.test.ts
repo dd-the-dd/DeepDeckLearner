@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, synergyPhrase, synergySize, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
+import { answerGrid, at, delayText, marginText, rankCuts, spanText, versusLines, versusSummary, worstCut, type PlanVersus, type Plan, type VersusCut, answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, synergyPhrase, synergySize, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
 
 const cut = (side: Cut['side'], card: string, line: string, weight: number): Cut => ({
   side, card, line, lineLabel: line, pieces: [], target: 'x', effect: 'damage', weight, text: '', castTurn: 2, lineTurn: 3, inTime: true,
@@ -99,5 +99,47 @@ describe('matchup report helpers', () => {
     expect(synergyPhrase(group)).toEqual({ title: 'Spells cast this turn', use: 'counts the spells cast this turn', make: 'add to the spell count' });
     expect(synergySize(group)).toBe(2);
     expect(synergyPhrase({ ...group, resource: 'Mystery', from: ['A'], to: ['B', 'C'] })).toEqual({ title: 'Mystery', use: 'use it', make: 'adds to mystery' });
+  });
+});
+
+describe('plan.versus helpers', () => {
+  const cut = (card: string, target: string, outcome: VersusCut['outcome'], curve: number[], extra: Partial<VersusCut> = {}): VersusCut =>
+    ({ card, target, timing: 'after', outcome, curve, text: `${card} on ${target}`, ...extra });
+  const versus = (fatal: number[], cutCurve: number[], cuts: VersusCut[]): PlanVersus => ({
+    horizon: 5, drop: [0.1, 0.4, 0.6, 0.8, 0.9], fatal, cut: cutCurve, bigCut: cutCurve.map(p => p / 2), delay: 2, delayText: 'attacks twice', cuts, protections: [],
+  });
+  const linePlan = (id: string, rank: number, v: PlanVersus) => ({ id, rank, label: id, versus: v }) as unknown as Plan;
+
+  it('spans, delays and margins read in plain words', () => {
+    expect(spanText([0, 0.1, 0.4, 0.6, 0.9], 5)).toBe('T2 earliest · T4 typical');
+    expect(spanText([0, 0, 0.1, 0.2, 0.3], 5)).toBe('T3 earliest · rarely by T5');
+    expect(spanText([0, 0, 0, 0, 0], 5)).toBe('not by T5');
+    expect([delayText(null), delayText(0), delayText(1), delayText(2)]).toEqual(['never alone', 'same turn', '+1 turn', '+2 turns']);
+    expect(marginText(0.124)).toBe('+12 pts');
+    expect(marginText(-0.08)).toBe('−8 pts');
+    expect(at([0.1, 0.2], 5)).toBe(0.2);
+  });
+
+  it('ranks cuts, finds the worst answer, sorts lines by margin and builds the grid', () => {
+    const big = cut('Swords to Plowshares', 'Dreadnought', 'big', [0, 0.2, 0.3, 0.4, 0.5]);
+    const slow = cut('Daze', 'Dreadnought', 'slow', [0.3, 0.5, 0.6, 0.7, 0.8], { timing: 'response' });
+    const none = cut('Orcish Bowmasters', 'Karn', 'none', [0, 0, 0, 0, 0], { reason: '1 damage kills neither' });
+    const unread = cut('Thoughtseize', 'Karn', 'big', [0.5, 0.5, 0.5, 0.5, 0.5], { unread: true });
+    const a = versus([0, 0, 0.2, 0.4, 0.6], [0, 0.2, 0.3, 0.5, 0.7], [none, big, slow, unread]);
+    const b = versus([0, 0.3, 0.5, 0.7, 0.8], [0, 0.1, 0.2, 0.3, 0.4], [cut('Swords to Plowshares', 'Mole Man', 'small', [0, 0.1, 0.2, 0.3, 0.4])]);
+    expect(rankCuts(a.cuts, 5).map(c => c.card)).toEqual(['Daze', 'Swords to Plowshares', 'Orcish Bowmasters', 'Thoughtseize']);
+    expect(worstCut(a)?.card).toBe('Swords to Plowshares');
+    const lines = versusLines([linePlan('a', 1, a), linePlan('b', 2, b), { id: 'c', rank: 3 } as unknown as Plan]);
+    expect(lines.map(l => l.plan.id)).toEqual(['b', 'a']);
+    expect(lines[0].margin).toBeCloseTo(0.4);
+    const summary = versusSummary(lines)!;
+    expect(summary.fatalAtLeast).toBe(0.8);
+    expect(summary.everyCutAtMost).toBe(0.4);
+    expect(summary.best).toEqual({ card: 'Swords to Plowshares', lines: 2, of: 2, p: 0.5 });
+    const grid = answerGrid(lines);
+    expect(grid[0].card).toBe('Swords to Plowshares');
+    expect(grid[0].cells.map(c => c?.outcome)).toEqual(['small', 'big']);
+    expect(grid.find(r => r.card === 'Thoughtseize')!.cells[1]?.unread).toBe(true);
+    expect(grid.find(r => r.card === 'Daze')!.cells[0]).toBeNull();
   });
 });

@@ -125,3 +125,30 @@ test('swapping the decks goes through the URL', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Swap decks' }));
   expect(change).toHaveBeenCalledWith('b', 'a');
 });
+
+test('with plan.versus, Plans lists the lines against the answers and opens one line card', async () => {
+  const withVersus = report(true);
+  const swords = { card: 'Swords to Plowshares', target: 'Phyrexian Dreadnought', timing: 'after' as const, outcome: 'big' as const, curve: [0, 0.2, 0.3, 0.4, 0.5], text: 'exiles Dreadnought' };
+  const bowmasters = { card: 'Orcish Bowmasters', target: 'Karn, Argent Defender', timing: 'after' as const, outcome: 'none' as const, curve: [0, 0, 0, 0, 0], text: '1 damage', reason: '1 damage kills neither Karn nor Dreadnought' };
+  withVersus.plans.me[0].versus = {
+    horizon: 5, drop: [0.026, 0.4, 0.6, 0.8, 0.9], fatal: [0, 0, 0.1, 0.3, 0.6], cut: [0, 0.2, 0.3, 0.4, 0.5], bigCut: [0, 0.1, 0.2, 0.2, 0.3],
+    delay: 2, delayText: 'Dreadnought attacks twice', cuts: [bowmasters, swords],
+    protections: [{ cards: ['Force of Will'], text: 'counters the removal', curve: [0.1, 0.2, 0.3, 0.3, 0.4], converts: 'big>slow' }],
+  };
+  vi.mocked(api.analyzeMatchupReport).mockResolvedValue(withVersus);
+  render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
+  const row = await screen.findByRole('button', { name: /Dreadnought \/ Torpor Orb/ });
+  expect(row).toHaveTextContent('In play T1 earliest · T3 typical → +2 turns (Dreadnought attacks twice) → Fatal T3 earliest · T5 typical');
+  expect(row).toHaveTextContent('+10 pts');
+  expect(row).toHaveTextContent('Swords to Plowshares · 50%');
+  expect(screen.getByText(/at least 60%/)).toBeInTheDocument();
+  expect(screen.getByRole('table')).toHaveTextContent('big cut · 50%');
+  expect(row).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(row);
+  expect(row).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('button', { name: /^T5: in play 90%, fatal 60%, cut 50%, big cut 30%/ })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByText('1 damage kills neither Karn nor Dreadnought')).toBeInTheDocument();
+  expect(screen.getByText('big cut → slowed')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /^T2:/ }));
+  expect(screen.getByText('Their answers by T2')).toBeInTheDocument();
+});
