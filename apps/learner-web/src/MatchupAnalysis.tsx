@@ -4,11 +4,12 @@ import { CardImages } from './matchup-card-images';
 import MatchupCards from './MatchupCards';
 import MatchupGraph from './MatchupGraph';
 import MatchupInteractions from './MatchupInteractions';
+import MatchupLines from './MatchupLines';
 import MatchupPlans from './MatchupPlans';
 import MatchupSynergies from './MatchupSynergies';
 import MatchupVerdict from './MatchupVerdict';
 import {
-  SIDE_TITLE, SIDES,
+  hasVersus, SIDE_TITLE, SIDES,
   type MatchupGraph as Graph, type Side,
 } from './matchup-report';
 import './matchup-report.css';
@@ -126,7 +127,7 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
             </nav>
             <div role="tabpanel" className="report-panel">
               {tab === 'Cards' && (r ? <MatchupCards report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
-              {tab === 'Plans' && (r ? <MatchupPlans report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
+              {tab === 'Plans' && (r ? (hasVersus(r) ? <MatchupLines report={r} /> : <MatchupPlans report={r} />) : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Interactions' && (r ? <MatchupInteractions report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Graph' && (g ? <><MatchupGraph graph={g.view.graph} lines={r ? SIDES.flatMap(side => r.plans[side].map(p => ({ id: p.id, side, label: p.label, cards: p.cards }))) : []} /><Coverage graph={g} /></> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
               {tab === 'Synergies' && (g ? <MatchupSynergies groups={g.view.details} /> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
