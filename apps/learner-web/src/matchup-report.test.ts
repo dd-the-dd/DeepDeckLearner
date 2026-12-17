@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerGrid, at, delayText, versusMargin, marginText, rankCuts, spanText, versusLines, versusSummary, worstCut, type PlanVersus, type Plan, type VersusCut, answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, synergyPhrase, synergySize, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
+import { answerGrid, at, convertText, delayText, versusMargin, marginText, rankCuts, spanText, versusLines, versusSummary, worstCut, type PlanVersus, type Plan, type VersusCut, answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, synergyPhrase, synergySize, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
 
 const cut = (side: Cut['side'], card: string, line: string, weight: number): Cut => ({
   side, card, line, lineLabel: line, pieces: [], target: 'x', effect: 'damage', weight, text: '', castTurn: 2, lineTurn: 3, inTime: true,
@@ -118,6 +118,7 @@ describe('plan.versus helpers', () => {
     expect(marginText(0.124)).toBe('+12 pts');
     expect(marginText(-0.08)).toBe('−8 pts');
     expect(at([0.1, 0.2], 5)).toBe(0.2);
+    expect([convertText('big>none'), convertText('small>slow')]).toEqual(['big cut → no cut', 'small cut → slowed']);
   });
 
   it('ranks cuts, finds the worst answer, sorts lines by margin and builds the grid', () => {

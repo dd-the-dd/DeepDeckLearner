@@ -2,7 +2,7 @@ import { useState } from 'react';
 import CardName from './MatchupCardName';
 import { LineLabel, PlanSteps } from './MatchupPlans';
 import {
-  answerGrid, at, CONVERT_LABEL, delayText, marginText, missAsCut, OUTCOME_LABEL, percent, rankCuts, SIDE_TITLE, SIDES, shortName, spanText,
+  answerGrid, at, convertText, delayText, marginText, missAsCut, OUTCOME_LABEL, percent, rankCuts, SIDE_TITLE, SIDES, shortName, spanText,
   versusLines, versusSummary, worstCut, type MatchupReport, type PlanVersus, type Side, type VersusCut, type VersusLine, type VersusMiss,
 } from './matchup-report';
 
@@ -90,7 +90,7 @@ function LineCard({ line, side }: { line: VersusLine; side: Side }) {
             <li key={i} className="vs-row" title={p.text}>
               <span>{p.cards.map((card, j) => <span key={card}>{j > 0 && ' + '}<CardName name={card}>{shortName(card)}</CardName></span>)}</span>
               <span className="vs-when">{p.text}</span>
-              <span className="vs-tag is-protect">{CONVERT_LABEL[p.converts]}</span>
+              <span className="vs-tag is-protect">{convertText(p.converts)}</span>
               <ChanceBar p={at(p.curve, turn)} />
             </li>
           ))}
@@ -112,11 +112,11 @@ function LineRow({ line, side, open, onToggle }: { line: VersusLine; side: Side;
           <strong className="plan-label"><LineLabel label={plan.label} /></strong>
           <small className="vs-journey">
             In play {spanText(versus.drop, versus.horizon)} → {versus.fatal
-              ? <>{delay}{versus.delayText ? ` (${versus.delayText})` : ''} → Fatal {spanText(versus.fatal, versus.horizon)}</>
-              : <>no kill (a lock or an engine){versus.delayText ? `: ${versus.delayText}` : ''}</>}
+              ? <><span className="vs-delay" title={versus.delayText ?? undefined}>{delay}</span> → Fatal {spanText(versus.fatal, versus.horizon)}</>
+              : <span className="vs-delay" title={versus.delayText ?? undefined}>no kill of its own by T{versus.horizon}</span>}
           </small>
         </span>
-        <span className={`vs-margin ${margin >= 0 ? 'is-ahead' : 'is-behind'}`}
+        <span className={`vs-margin ${!versus.fatal ? 'is-neutral' : margin >= 0 ? 'is-ahead' : 'is-behind'}`}
           title={`Chance the line is ${versus.fatal ? 'fatal' : 'in play'} by T${versus.horizon} minus the chance it is cut by then.`}>{marginText(margin)}</span>
         {worst
           ? <span className={`vs-tag is-${worst.outcome}`} title={`Worst answer: ${worst.text}`}>{shortName(worst.card)} · {percent(at(worst.curve, versus.horizon))}</span>

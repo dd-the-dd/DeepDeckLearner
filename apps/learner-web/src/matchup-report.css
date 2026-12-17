@@ -212,3 +212,5 @@
 .matchup-plans > .plans-side { min-width: 0; }
 .vs-reason { grid-column: 3 / -1; }
 .vs-cell.is-unread { white-space: normal; text-align: left; }
+.vs-margin.is-neutral { color: var(--muted); background: color-mix(in srgb, var(--line) 45%, transparent); }
+.vs-delay[title] { border-bottom: 1px dotted var(--muted); cursor: help; }

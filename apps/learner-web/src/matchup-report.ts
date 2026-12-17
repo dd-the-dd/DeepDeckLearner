@@ -36,12 +36,12 @@ export type VersusMiss = { card: string; reason: string };
  * `allCut` = P(some line landed by T and every landed line is cut by T). `unread` = the other deck's answers the model
  * does not read yet (sweepers, edicts), blind on every line. */
 export type VersusTotals = { horizon: number; anyFatal: number[]; allCut: number[]; samples: number; unread: VersusMiss[] };
-export type VersusProtection = { cards: string[]; text: string; curve: number[]; converts: 'big>slow' | 'small>slow' };
+export type VersusProtection = { cards: string[]; text: string; curve: number[]; converts: string };
 /** The line against the other deck's answers, T1 to `horizon`. `drop` = P(in play by T) (plan.curve cut to the horizon),
  * `fatal` = P(opponent dead by T despite their answers), null for a line with no lethal (a lock or an engine), `cut` = P(cut by T), `bigCut` = the losing-trade part of `cut`. */
 export type PlanVersus = {
   horizon: number; drop: number[]; fatal: number[] | null; cut: number[]; bigCut: number[];
-  delay: number | null; delayText: string; cuts: VersusCut[]; misses?: VersusMiss[]; protections: VersusProtection[];
+  delay: number | null; delayText: string | null; cuts: VersusCut[]; misses?: VersusMiss[]; protections: VersusProtection[];
 };
 export type Reach = { share: number; points: number; cut: number; of: number };
 export type Advantage = { kind: 'clock' | 'cards' | 'mana'; line: string | null; turn: number | null; p: number; text: string };
@@ -328,7 +328,12 @@ export function synergySize(group: DetailGroup): number {
 
 export const OUTCOME_LABEL: Record<VersusOutcome, string> = { big: 'big cut', small: 'small cut', slow: 'slows', none: 'no cut' };
 const OUTCOME_WEIGHT: Record<VersusOutcome, number> = { big: 1, small: 0.5, slow: 0.25, none: 0 };
-export const CONVERT_LABEL: Record<VersusProtection['converts'], string> = { 'big>slow': 'big cut → slowed', 'small>slow': 'small cut → slowed' };
+const CONVERTED: Record<string, string> = { big: 'big cut', small: 'small cut', slow: 'slowed', none: 'no cut' };
+/** "big>none" -> "big cut → no cut": what a protection turns an answer's outcome into. */
+export function convertText(converts: string): string {
+  const [from, to] = converts.split('>');
+  return `${CONVERTED[from] ?? from} → ${CONVERTED[to] ?? to}`;
+}
 
 /** P by turn `turn` (1-based); past the end of the curve, its last value. */
 export function at(curve: number[], turn: number): number {
@@ -389,10 +394,10 @@ export function hasVersus(report: MatchupReport): boolean {
 
 export type VersusLine = { plan: Plan; versus: PlanVersus; margin: number };
 
-/** The lines that carry `versus`, best margin first. */
+/** The lines that carry `versus`: the lines that kill first, best margin first; then the ones with no kill of their own. */
 export function versusLines(plans: Plan[]): VersusLine[] {
   return plans.flatMap(plan => plan.versus ? [{ plan, versus: plan.versus, margin: versusMargin(plan.versus) }] : [])
-    .sort((a, b) => b.margin - a.margin || a.plan.rank - b.plan.rank);
+    .sort((a, b) => Number(!a.versus.fatal) - Number(!b.versus.fatal) || b.margin - a.margin || a.plan.rank - b.plan.rank);
 }
 
 export type VersusSummary = {

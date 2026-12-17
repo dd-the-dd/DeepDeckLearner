@@ -146,10 +146,13 @@ test('with plan.versus, Plans lists the lines against the answers and opens one 
   vi.mocked(api.analyzeMatchupReport).mockResolvedValue(withVersus);
   render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
   const row = await screen.findByRole('button', { name: /Dreadnought \/ Torpor Orb/ });
-  expect(row).toHaveTextContent('In play T1 earliest · T3 typical → +2 turns (Dreadnought attacks twice) → Fatal T3 earliest · T4 typical');
+  // Lines that kill come before the ones with no kill of their own, whatever the margin.
+  expect(within(screen.getByRole('list', { name: 'Your lines' })).getAllByRole('button')[0]).toBe(row);
+  expect(row).toHaveTextContent('In play T1 earliest · T3 typical → +2 turns → Fatal T3 earliest · T4 typical');
   expect(row).toHaveTextContent('−21 pts');
+  expect(within(row).getByTitle('Dreadnought attacks twice')).toHaveTextContent('+2 turns');
   expect(row).toHaveTextContent('Swords to Plowshares · 50%');
-  expect(screen.getByRole('button', { name: /Blood Moon/ })).toHaveTextContent('no kill (a lock or an engine)');
+  expect(screen.getByRole('button', { name: /Blood Moon/ })).toHaveTextContent('no kill of its own by T5');
   expect(screen.getByText(/Some line is fatal by T5/)).toHaveTextContent('Some line is fatal by T5: 11%. Every line that lands is cut by T5: 18%.');
   expect(screen.getByRole('table')).toHaveTextContent('not read yet: sweepers are not read yet');
   expect(screen.getByRole('table')).toHaveTextContent('big cut · 50%');
