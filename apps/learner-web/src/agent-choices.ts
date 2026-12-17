@@ -8,6 +8,8 @@ import { agentChoiceLabel, agentOptionValue, agentUnavailable, PLAYBOOK_VARIANTS
 export type AgentChoiceContext = {
   /** Keep only these formats, in this order (one optgroup each when more than one is listed). Omit for every format. */
   format?: string | readonly string[];
+  /** Keep only the agents that master this deck (an available copy): the deck is chosen first. */
+  masters?: string;
   /** An extra screen filter, for example the Play seat's tag and collection filters. */
   include?: (agent: ProgrammaticAgent) => boolean;
   /** true lists the Playbook and Playbook v2 variants next to each pilot that supports them; false hides them;
@@ -31,15 +33,18 @@ export type AgentChoiceOption = {
 };
 
 const UNAVAILABLE = 'unavailable';
+
+/** The agent can pilot this deck: it masters an available copy of it. */
+export const mastersDeck = (agent: ProgrammaticAgent, deckId: string) => agent.decks.some(deck => deck.id === deckId && !deck.unavailable);
 const formatsOf = (format: AgentChoiceContext['format']) => format === undefined ? undefined : typeof format === 'string' ? [format] : format;
 
 /** Every pilot of the context and its variants, grouped by format in the context's order (else the
  * library's), each format keeping the library's agent order. */
 export function agentChoices(agents: ProgrammaticAgent[], context: AgentChoiceContext = {}): AgentChoiceOption[] {
-  const { include, variants = true, disabledReason, note } = context;
+  const { masters, include, variants = true, disabledReason, note } = context;
   const wanted = formatsOf(context.format);
   const formats = wanted ?? [...new Set(agents.map(agent => agent.format))];
-  return formats.flatMap(format => agents.filter(agent => agent.format === format && (!include || include(agent))).flatMap(agent => {
+  return formats.flatMap(format => agents.filter(agent => agent.format === format && (!masters || mastersDeck(agent, masters)) && (!include || include(agent))).flatMap(agent => {
     const playbooks: PlaybookChoice[] = [false, ...(variants !== false && supportsPlaybookVariant(agent) ? PLAYBOOK_VARIANTS : [])];
     return playbooks.map(playbook => {
       const reason = (agentUnavailable(agent) ? UNAVAILABLE : undefined)
@@ -51,10 +56,6 @@ export function agentChoices(agents: ProgrammaticAgent[], context: AgentChoiceCo
     });
   }));
 }
-
-/** The League queue runs the plain pilot only (no `playbook_variant` field): its Playbook variants
- * are listed, disabled, with this reason. */
-export const LEAGUE_VARIANTS = 'Playbook variants do not play in the League yet';
 
 /** The server tags its automatic "Legacy pilot" / "Commander pilot" (`format_pilots.py`) this way. */
 export const FORMAT_PILOT_TAG = 'format-pilot';

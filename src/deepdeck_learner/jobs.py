@@ -2506,6 +2506,16 @@ class JobManager:
         if not isinstance(league_format, str) or league_format not in {"legacy", "commander"}:
             raise JobValidationError("Choose Legacy or Commander for this League competition.")
         bindings: dict[str, str] = {}
+        # The pilot's Playbook variant (as in Play and Competitions): the worker steers it
+        # with each deck's shared generic playbook, compiled before the first match.
+        variant = playbook_variant(raw.get("playbook"))
+        if variant and (
+            metadata.get("architecture") != "programmatic" or league_format not in PLAYBOOK_FORMATS
+        ):
+            raise JobValidationError(
+                "The Playbook variant needs a Legacy or Commander programmatic agent."
+            )
+        local_decks = list(decks)
         if metadata.get("architecture") == "programmatic":
             allowed = {
                 str(deck.get("id")) for deck in metadata.get("decks", []) if isinstance(deck, dict)
@@ -2584,8 +2594,31 @@ class JobManager:
                 mapping_path = deployment / "deck-bindings.json"
                 mapping_path.write_text(json.dumps(bindings, indent=2) + "\n", encoding="utf-8")
                 argv.extend(["--league-deck-id-map", str(mapping_path)])
+                if variant:
+                    spec_path = deployment / "playbook.json"
+                    spec_path.write_text(
+                        json.dumps(self._league_playbook_spec(variant, local_decks, league_format))
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    argv.extend(["--league-playbook-spec", str(spec_path)])
+        elif variant:
+            raise JobValidationError(
+                "The Playbook variant requires the bundled DeepDeck SDK worker."
+            )
         argv.extend([checkpoint_argument, str(checkpoint_path)])
-        return argv, f"{model_name} · Deep Deck League", None
+        return argv, f"{model_name}{playbook_suffix(variant)} · Deep Deck League", None
+
+    def _league_playbook_spec(
+        self, variant: str, deck_ids: list[str], league_format: str
+    ) -> dict[str, Any]:
+        """What the League worker needs to prepare a Playbook variant: the Learner root and each
+        local deck it may play (`deepdeck_examples.run --league-playbook-spec`)."""
+        decks = []
+        for deck_id in deck_ids:
+            name, cards = self._cached_playtest_deck(deck_id, league_format)
+            decks.append({"id": deck_id, "name": name.rsplit(" · ", 2)[0], "cards": cards})
+        return {"root": str(self.root), "variant": variant, "decks": decks}
 
     def _owned_model(self, raw: dict[str, Any]) -> tuple[list[str], Path, str, str]:
         model_id = str(raw.get("model_id", "")).strip()

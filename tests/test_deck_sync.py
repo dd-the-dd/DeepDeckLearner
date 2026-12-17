@@ -254,6 +254,56 @@ def test_deployment_maps_all_published_decks_without_modifying_local_agent(
     assert list_agents(tmp_path)[0]["decks"][0]["syncStatus"]["needsPublishing"] is True
 
 
+def test_league_playbook_variant_reaches_the_worker_with_each_local_deck(
+    tmp_path: Path, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import deepdeck_examples.run as run
+
+    deck = _deck(tmp_path)
+    policy = create_agent(
+        tmp_path, {"name": "Tempo", "format": "legacy", "deckVersionIds": [deck["id"]]}
+    )
+    deck_sync.publish_deck(tmp_path, deck["id"])
+    manager = JobManager(tmp_path)
+    monkeypatch.setattr(
+        manager, "_cached_playtest_deck", lambda key, fmt: (f"{key} · legacy · r1", [{"id": "c"}])
+    )
+    payload = {
+        "model_id": policy["id"],
+        "competition_version_id": "competition-1",
+        "deck_version_ids": [deck["id"]],
+        "playbook": "v2",
+    }
+    argv, label, _ = manager._matchmaking_command(payload)
+    assert label.endswith(" · Playbook v2 · Deep Deck League")
+    spec_path = Path(argv[argv.index("--league-playbook-spec") + 1])
+    spec = json.loads(spec_path.read_text())
+    assert spec["variant"] == "v2" and spec["root"] == str(tmp_path)
+    assert [item["id"] for item in spec["decks"]] == [deck["id"]]
+    compiled: list[str] = []
+
+    def ensure(root, deck_id, name, cards, log=None):
+        compiled.append(deck_id)
+        return {"folder": str(root / "playbooks" / deck_id), "compiled": True}
+
+    folders, cast_equity = run._league_playbooks(spec_path, ensure)
+    assert compiled == [deck["id"]] and cast_equity is True
+    assert folders == [tmp_path / "playbooks" / deck["id"]]
+    seen: dict = {}
+    original = run.load_programmatic_agent
+
+    def load(path, **options):
+        seen.update(options)
+        return original(path)
+
+    monkeypatch.setattr(run, "load_programmatic_agent", load)
+    monkeypatch.setattr(run, "_league_playbooks", lambda path: (folders, True))
+    run._agent_and_config(parser().parse_args(argv[3:]))
+    assert seen == {"shared_playbooks": folders, "cast_equity": True}
+    plain, _, _ = manager._matchmaking_command({**payload, "playbook": None})
+    assert "--league-playbook-spec" not in plain
+
+
 def test_prepare_league_activates_owned_selected_decks_but_never_replaces_slots(
     tmp_path: Path, site: Site
 ) -> None:

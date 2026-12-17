@@ -253,6 +253,8 @@ export async function loadLeagueCapacity(): Promise<LeagueCapacity> {
 export type LeagueLease = {mode:'continuous'} | {mode:'matches';matches:number} | {mode:'duration';minutes:number};
 export type LeagueQueueEntry = {
   id:string;agentId:string;name:string;format:string;competitionVersionId:string;deckVersionIds:string[];lease:LeagueLease;
+  /** The pilot's Playbook variant (true: Playbook, 'v2': Playbook v2); absent for the plain pilot. */
+  playbook?:boolean|'v2';
   completedMatches:number;elapsedSeconds:number;state:'queued'|'playing'|'blocked'|'done';error:string|null;
   turn:{dispatchId:string;sequence:number;jobId:string|null;createdAt:string}|null;
 };
@@ -278,7 +280,7 @@ export type LeagueQueue = {
 export async function loadLeagueQueue():Promise<LeagueQueue> {
   return json<LeagueQueue>(await fetch('/api/v1/league-queue'));
 }
-export type LeagueQueueEntryDraft=Pick<LeagueQueueEntry,'agentId'|'competitionVersionId'|'deckVersionIds'|'lease'>;
+export type LeagueQueueEntryDraft=Pick<LeagueQueueEntry,'agentId'|'competitionVersionId'|'deckVersionIds'|'lease'|'playbook'>;
 export async function appendLeagueQueueEntry(revision:number,entry:LeagueQueueEntryDraft):Promise<LeagueQueue> {
   return json<LeagueQueue>(await authorizedFetch('/api/v1/league-queue/entries',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,entry})}));
 }

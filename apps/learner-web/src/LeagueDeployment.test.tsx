@@ -3,7 +3,7 @@ import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {LeagueHub} from './PlayerApp';
 import {poolAgentStatus} from './AgentLeaguePool';
 import * as api from './api';
-import {agentChoices,LEAGUE_VARIANTS} from './agent-choices';
+import {agentChoices} from './agent-choices';
 
 vi.mock('./api', async original => ({
   ...await original<typeof import('./api')>(),
@@ -25,7 +25,14 @@ const entry=(id='pilot-1'):api.LeagueQueueEntry=>({id:`entry-${id}`,agentId:id,n
 function show(overrides:Partial<React.ComponentProps<typeof LeagueHub>>={}) {
   return render(<LeagueHub account={account} siteAccount={null} agents={[agent]} competitions={[competition]} jobs={[]} refresh={vi.fn()} openSettings={vi.fn()} {...overrides}/>);
 }
+/** Deck first: open the Deck field and click the deck's option. */
+async function pickDeck(name:RegExp=/^Tempo/) {
+  await waitFor(()=>expect(screen.getByText('Adds automatically')).toBeInTheDocument());
+  fireEvent.focus(screen.getByRole('combobox',{name:'Deck'}));
+  fireEvent.click(within(screen.getByRole('listbox',{name:'Deck choices'})).getByRole('option',{name}));
+}
 async function choose(id=agent.id,league=competition.versionId) {
+  await pickDeck();
   await waitFor(()=>expect(screen.getByLabelText('Agent')).toBeEnabled());
   fireEvent.change(screen.getByLabelText('Agent'),{target:{value:id}});
   fireEvent.change(screen.getByLabelText('League'),{target:{value:league}});
@@ -47,8 +54,9 @@ beforeEach(()=>{
 afterEach(cleanup);
 
 test('first row is blank and mounting never publishes, appends or launches',async()=>{
-  show();await waitFor(()=>expect(screen.getByLabelText('Agent')).toBeEnabled());
-  expect(screen.getByLabelText('Agent')).toHaveValue('');
+  show();await waitFor(()=>expect(screen.getByText('Adds automatically')).toBeInTheDocument());
+  // Deck first: the agent waits for a deck.
+  expect(screen.getByLabelText('Agent')).toHaveValue('');expect(screen.getByLabelText('Agent')).toBeDisabled();
   expect(screen.getByLabelText('League')).toBeDisabled();
   expect(screen.getByRole('button',{name:'Resume pool'})).toBeDisabled();
   expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();expect(api.syncDeckWorkspace).not.toHaveBeenCalled();expect(api.startJob).not.toHaveBeenCalled();
@@ -71,32 +79,55 @@ test('full account can append another agent without replacing its existing pool'
   expect(screen.getAllByText('Waiting for a local worker')).toHaveLength(2);
   expect(api.controlLeagueQueue).not.toHaveBeenCalled();expect(api.startJob).not.toHaveBeenCalled();
 });
-test('Add an agent lists every saved agent through the shared picker and says why one cannot join',async()=>{
+test('choosing a deck lists the agents that master it, with every Playbook variant, and says why one cannot join',async()=>{
   queue={...queue,entries:[{...entry(),state:'blocked',error:'This turn stopped without a confirmed receipt.'}]};
   const second={...agent,id:'pilot-2',name:'Second pilot'};
-  const commander={...agent,id:'cmd-1',name:'Commander pilot',format:'commander' as const};
+  const other={...agent,id:'pilot-4',name:'Other pilot',decks:[{...deck,id:'other-deck',name:'Burn'}],deckVersionIds:['other-deck']};
   const connected={...agent,id:'pilot-3',name:'Connected pilot'};
   const job={id:'job-1',kind:'matchmaking.agent',status:'running',model_id:'pilot-3'} as api.Job;
-  show({agents:[agent,second,commander,connected],jobs:[job]});
-  await waitFor(()=>expect(screen.getByLabelText('Agent')).toBeEnabled());
+  const library=[agent,second,other,connected];
+  show({agents:library,jobs:[job]});
+  await pickDeck();
   const picker=screen.getByLabelText('Agent');
+  // The free pilot of the deck is preselected; Other pilot does not master Tempo.
+  expect(picker).toHaveValue('pilot-2');
   const option=(name:RegExp)=>within(picker).getByRole('option',{name}) as HTMLOptionElement;
-  expect(option(/Tempo pilot.*already in the pool/).disabled).toBe(true);
-  expect(option(/Connected pilot.*already connected/).disabled).toBe(true);
-  expect(option(/Commander pilot.*no active commander League/).disabled).toBe(true);
-  expect(option(/^Second pilot · r1$/).disabled).toBe(false);
-  // League workers run the plain pilot: Playbook variants are listed, disabled, with the reason.
-  const variants=within(picker).getAllByRole('option',{name:/Playbook/}) as HTMLOptionElement[];
-  expect(variants.length).toBeGreaterThan(0);
-  expect(variants.every(item=>item.disabled&&item.textContent?.includes(LEAGUE_VARIANTS))).toBe(true);
-  // The same entries as every other agent picker, for the same library.
-  const library=[agent,second,commander,connected];
-  expect((within(picker).getAllByRole('option') as HTMLOptionElement[]).map(item=>item.value).filter(Boolean)).toEqual(agentChoices(library).map(choice=>choice.value));
+  expect(option(/^Tempo pilot · r1.*already in the pool/).disabled).toBe(true);
+  expect(option(/^Connected pilot · r1.*already connected/).disabled).toBe(true);
+  expect(option(/^Second pilot · Playbook v2 · r1$/).disabled).toBe(false);
+  expect(within(picker).queryByRole('option',{name:/Other pilot/})).toBeNull();
+  // The same entries as every other agent picker, for the same library and deck.
+  expect((within(picker).getAllByRole('option') as HTMLOptionElement[]).map(item=>item.value).filter(Boolean)).toEqual(agentChoices(library,{masters:deck.id}).map(choice=>choice.value));
+});
+test('the chosen Playbook variant is sent with the League entry',async()=>{
+  show();await pickDeck();
+  fireEvent.change(screen.getByLabelText('Agent'),{target:{value:`${agent.id}::playbook-v2`}});
+  fireEvent.change(screen.getByLabelText('League'),{target:{value:competition.versionId}});
+  await waitFor(()=>expect(api.appendLeagueQueueEntry).toHaveBeenCalledExactlyOnceWith(0,{agentId:agent.id,competitionVersionId:competition.versionId,deckVersionIds:[deck.id],lease:{mode:'continuous'},playbook:'v2'}));
+});
+test('the deck list marks League errors and warnings before anything is sent',async()=>{
+  const illegal={...deck,id:'illegal',name:'Banned',legality:{status:'illegal' as const,problems:['Too many copies of Brainstorm'],changes:[]}};
+  const adjusted={...deck,id:'adjusted',name:'Trimmed',legality:{status:'adjusted' as const,problems:[],changes:[{name:'Mana Drain',section:'main',reason:'banned',quantity:1}]}};
+  const draft={...deck,id:'localdeck-new',name:'Draft',legality:{status:'ok' as const,problems:[],changes:[]}};
+  const orphan={...deck,id:'orphan',name:'Orphan',legality:{status:'ok' as const,problems:[],changes:[]}};
+  const pilot={...agent,decks:[deck,illegal,adjusted,draft],deckVersionIds:[deck.id,'illegal','adjusted','localdeck-new']};
+  show({agents:[pilot],decks:[orphan]});
+  await waitFor(()=>expect(screen.getByText('Adds automatically')).toBeInTheDocument());
+  fireEvent.focus(screen.getByRole('combobox',{name:'Deck'}));
+  const list=screen.getByRole('listbox',{name:'Deck choices'});
+  const row=(name:string)=>within(list).getByRole('option',{name:new RegExp(`^${name}`)});
+  expect(row('Banned')).toHaveAttribute('aria-disabled','true');expect(row('Banned')).toHaveTextContent('⛔ Not legal in Legacy: Too many copies of Brainstorm');
+  expect(row('Trimmed')).toHaveAttribute('aria-disabled','true');expect(row('Trimmed')).toHaveTextContent('⛔ Cards not legal in Legacy: Mana Drain');
+  expect(row('Draft')).toHaveAttribute('aria-disabled','true');expect(row('Draft')).toHaveTextContent('⛔ Private: sign in to the League site to publish it');
+  expect(row('Orphan')).toHaveAttribute('aria-disabled','true');expect(row('Orphan')).toHaveTextContent('⛔ No agent masters this deck');
+  expect(row('Tempo')).not.toHaveAttribute('aria-disabled');expect(row('Tempo')).toHaveTextContent('⚠ Legality not checked yet');
+  fireEvent.click(row('Banned'));
+  expect(screen.getByLabelText('Agent')).toBeDisabled();expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
 });
 test('League dropdown uses the selected agent format, case-insensitively',async()=>{
   show({competitions:[competition,{...competition,versionId:'cmd',name:'Commander League',format:'Commander'},{...competition,versionId:'closed',name:'Closed League',status:'closed'}]});
-  await waitFor(()=>expect(screen.getByLabelText('Agent')).toBeEnabled());
-  fireEvent.change(screen.getByLabelText('Agent'),{target:{value:agent.id}});
+  await pickDeck();
+  expect(screen.getByLabelText('Agent')).toHaveValue(agent.id);
   expect(screen.getByRole('option',{name:/Legacy League/})).toBeInTheDocument();
   expect(screen.queryByRole('option',{name:/Commander League|Closed League/})).toBeNull();
 });
@@ -110,13 +141,19 @@ test('local drafts require explicit publication consent before joining',async()=
   expect(api.prepareLeagueDecks).toHaveBeenCalledWith(['localdeck-abc']);
 });
 test('API key alone does not authorize publication of private drafts',async()=>{
-  const openSettings=vi.fn();show({agents:[{...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]}],openSettings});await choose();
-  fireEvent.click(screen.getByRole('button',{name:'Sign in to publish decks'}));
-  expect(openSettings).toHaveBeenCalledOnce();expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
+  show({agents:[{...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]}]});
+  await waitFor(()=>expect(screen.getByText('Adds automatically')).toBeInTheDocument());
+  fireEvent.focus(screen.getByRole('combobox',{name:'Deck'}));
+  const draft=within(screen.getByRole('listbox',{name:'Deck choices'})).getByRole('option',{name:/^Tempo/});
+  expect(draft).toHaveAttribute('aria-disabled','true');expect(draft).toHaveTextContent('sign in to the League site');
+  fireEvent.click(draft);
+  expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();expect(api.syncDeckWorkspace).not.toHaveBeenCalled();
 });
 test('missing mastered deck blocks append and publication',async()=>{
-  show({agents:[{...agent,decks:[{...deck,unavailable:true}]}]});await choose();
-  expect(screen.getByRole('alert')).toHaveTextContent('mastered decks');
+  show({agents:[{...agent,decks:[{...deck,unavailable:true}]}]});
+  await waitFor(()=>expect(screen.getByText('Adds automatically')).toBeInTheDocument());
+  fireEvent.focus(screen.getByRole('combobox',{name:'Deck'}));
+  expect(within(screen.getByRole('listbox',{name:'Deck choices'})).getByRole('option',{name:/^Tempo/})).toHaveTextContent('⛔ Not on this computer');
   expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();expect(api.syncDeckWorkspace).not.toHaveBeenCalled();
 });
 test('deck preparation failure does not append and requires explicit reconciliation',async()=>{
@@ -160,7 +197,7 @@ test('unverified capacity is never advertised as a plan limit',()=>{
 test('active agent cannot be removed or offered again',async()=>{
   queue={...queue,status:'running',entries:[{...entry(),state:'playing',turn:{dispatchId:'d',sequence:1,jobId:'job',createdAt:''}}]};show();
   expect(await screen.findByRole('button',{name:'Remove Tempo pilot'})).toBeDisabled();
-  expect((screen.getByRole('option',{name:/Tempo pilot.*already in the pool/}) as HTMLOptionElement).disabled).toBe(true);
+  expect((screen.getByRole('option',{name:/^Tempo pilot · r1 · already in the pool/}) as HTMLOptionElement).disabled).toBe(true);
   expect(api.removeLeagueQueueEntry).not.toHaveBeenCalled();
 });
 test('removal is a scoped revision-checked entry operation, not pool replacement',async()=>{

@@ -1,17 +1,20 @@
 import {useEffect,useRef,useState} from 'react';
 import AgentPicker from './AgentPicker';
-import {LEAGUE_VARIANTS} from './agent-choices';
+import DeckPicker from './DeckPicker';
+import {defaultAgentChoice,mastersDeck} from './agent-choices';
+import {deckIssues,isLocalDraft,issueText,type DeckIssue} from './deck-readiness';
+import {formatAgents,type PlaybookChoice} from './playbook-variant';
 import LeagueCapacityHelp from './LeagueCapacityHelp';
 import LeagueNotice from './LeagueNotice';
 import {
   ApiError,appendLeagueQueueEntry,controlLeagueQueue,loadLeagueQueue,prepareLeagueDecks,
   removeLeagueQueueEntry,saveLeagueQueue,syncDeckWorkspace,
   type AccountStatus,type CompetitionSummary,type Job,type LeagueAccount,type LeagueCapacity,
-  type LeagueConnection,type LeagueQueue,type LeagueQueueEntry,type ProgrammaticAgent,
+  type DeckSummary,type LeagueConnection,type LeagueQueue,type LeagueQueueEntry,type ProgrammaticAgent,
 } from './api';
 import './league-agent-grid.css';
 
-export type AgentLeaguePoolProps={account:AccountStatus|null;siteAccount:LeagueAccount|null;connection?:LeagueConnection|null;agents:ProgrammaticAgent[];competitions:CompetitionSummary[];jobs:Job[];refresh:()=>void|Promise<void>;openSettings:()=>void;preferredAgentId?:string;capacity?:LeagueCapacity|null};
+export type AgentLeaguePoolProps={account:AccountStatus|null;siteAccount:LeagueAccount|null;connection?:LeagueConnection|null;agents:ProgrammaticAgent[];decks?:DeckSummary[];competitions:CompetitionSummary[];jobs:Job[];refresh:()=>void|Promise<void>;openSettings:()=>void;preferredAgentId?:string;capacity?:LeagueCapacity|null};
 const activeJob=(job:Job)=>job.kind==='matchmaking.agent'&&['queued','running'].includes(job.status);
 const sameFormat=(a:string,b:string)=>a.trim().toLowerCase()===b.trim().toLowerCase();
 export function poolAgentStatus(entry:LeagueQueueEntry,jobs:Job[],queue?:LeagueQueue|null):string {
@@ -57,9 +60,12 @@ function AgentStatus({entry,jobs,queue}:{entry:LeagueQueueEntry;jobs:Job[];queue
   return <><span className={`agent-pool-status ${entry.state}`} role="status">{poolAgentStatus(entry,jobs,queue)}</span>{run?.eventRegistered&&run.phase==='registration'&&seconds!==null&&<small role="timer" aria-label={`Tournament registration closes in ${Math.floor(seconds/60)} minutes ${seconds%60} seconds`}>{seconds>0?`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} until registration closes`:'Registration closed — checking tournament start'}</small>}{entry.error&&<small className="inline-error">{entry.error}</small>}{run?.lastError&&<small className="inline-error">{run.lastError}</small>}{run?.statusReason&&run.interventionRequired&&<small>{run.statusReason}</small>}</>;
 }
 
-export default function AgentLeaguePool({account,siteAccount,connection,agents,competitions,jobs,refresh,openSettings,preferredAgentId='',capacity=null}:AgentLeaguePoolProps){
+export default function AgentLeaguePool({account,siteAccount,connection,agents,decks=[],competitions,jobs,refresh,openSettings,preferredAgentId='',capacity=null}:AgentLeaguePoolProps){
   const [queue,setQueue]=useState<LeagueQueue|null>(null);
+  // Deck first, then the agent that pilots it (an agent sent from Agents starts on its first deck).
+  const [deckId,setDeckId]=useState(()=>agents.find(item=>item.id===preferredAgentId)?.decks.find(deck=>!deck.unavailable)?.id??'');
   const [agentId,setAgentId]=useState(preferredAgentId);
+  const [playbook,setPlaybook]=useState<PlaybookChoice>(false);
   const [leagueId,setLeagueId]=useState('');
   const [busy,setBusy]=useState(false);
   const [readError,setReadError]=useState('');
@@ -76,13 +82,18 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,c
     void poll();return()=>{active=false;clearTimeout(timer);};
   },[reload]);
   const agent=agents.find(item=>item.id===agentId);
+  // The League's decks: the library's Legacy and Commander decks, and any deck an agent masters.
+  const leagueDecks=[...new Map([...decks,...agents.flatMap(item=>item.decks)].filter(item=>item.format==='legacy'||item.format==='commander').map(item=>[item.id,item] as const)).values()];
+  const deck=leagueDecks.find(item=>item.id===deckId);
+  const issuesOf=(item:DeckSummary):DeckIssue[]=>[...deckIssues(item,{kind:'league',signedIn:!!siteAccount?.valid}),...(agents.some(pilot=>mastersDeck(pilot,item.id))?[]:[{level:'error' as const,reason:'No agent masters this deck'}])];
+  const deckErrors=deck?issuesOf(deck).filter(issue=>issue.level==='error'):[];
   const eligible=competitions.filter(item=>item.status.trim().toLowerCase()==='active'&&(!agent||sameFormat(item.format,agent.format)));
   const occupied=new Set([...(queue?.entries.map(entry=>entry.agentId)??[]),...jobs.filter(activeJob).map(job=>job.model_id)]);
   const activeFormats=new Set(competitions.filter(item=>item.status.trim().toLowerCase()==='active').map(item=>item.format.trim().toLowerCase()));
   // Every saved agent is listed through the shared AgentPicker; one that cannot join now says why.
   const poolNote=(item:ProgrammaticAgent)=>queue?.entries.some(entry=>entry.agentId===item.id)?'already in the pool':occupied.has(item.id)?'already connected':!activeFormats.has(item.format.trim().toLowerCase())?`no active ${item.format} League`:undefined;
-  const localDrafts=agent?.decks.filter(deck=>deck.id.startsWith('localdeck-')&&deck.syncStatus?.needsPublishing!==false)??[];
-  const deckProblem=agent&&(!agent.deckVersionIds.length||agent.decks.some(deck=>deck.unavailable))?'Update this agent’s mastered decks in Agents before joining.':'';
+  const localDrafts=deck&&isLocalDraft(deck)?[deck]:[];
+  const deckProblem=deckErrors.length?`This deck cannot join the League: ${issueText(deckErrors)}`:'';
   const reported=queue?.capacity??capacity;
   const editable=!!queue&&queue.status==='paused'&&!queue.entries.some(entry=>entry.turn);
   const locked=busy||!queue||!!readError||reconcile||!!queue.controllerError;
@@ -95,11 +106,12 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,c
     finally{epoch.current+=1;pending.current=false;if(mounted.current){setBusy(false);setProgress('');}}
   }
   async function reloadPool(){if(pending.current)return;await act(async()=>{const value=await loadLeagueQueue();setQueue(value);setReadError('');setReconcile(false);});setReload(value=>value+1);}
-  async function add(id:string,competitionId:string,publish=false){
+  async function add(id:string,competitionId:string,publish=false,variant:PlaybookChoice=playbook,chosenDeck:string=deckId){
     const selected=agents.find(item=>item.id===id);
+    const entryDeck=leagueDecks.find(item=>item.id===chosenDeck);
     const league=competitions.find(item=>item.versionId===competitionId&&item.status.trim().toLowerCase()==='active');
-    if(locked||!account?.valid||!selected||!league||!sameFormat(selected.format,league.format)||!selected.deckVersionIds.length||selected.decks.some(deck=>deck.unavailable)||occupied.has(id))return;
-    const drafts=selected.decks.filter(deck=>deck.id.startsWith('localdeck-')&&deck.syncStatus?.needsPublishing!==false);
+    if(locked||!account?.valid||!selected||!league||!entryDeck||!sameFormat(selected.format,league.format)||!mastersDeck(selected,entryDeck.id)||issuesOf(entryDeck).some(issue=>issue.level==='error')||occupied.has(id))return;
+    const drafts=isLocalDraft(entryDeck)?[entryDeck]:[];
     // Selecting a league never silently publishes private local deck drafts.
     if(drafts.length&&(!publish||!siteAccount?.valid))return;
     await act(async()=>{
@@ -108,12 +120,12 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,c
         let current=await loadLeagueQueue();
         if(current.entries.some(entry=>entry.agentId===id))throw new Error('This agent is already in the pool. Refresh to see its status.');
         for(const deck of drafts){setProgress(`Publishing ${deck.name}…`);await syncDeckWorkspace(deck.id,'publish',false,deck.version);published+=1;}
-        if(siteAccount?.valid){setProgress('Checking League decks…');await prepareLeagueDecks(selected.deckVersionIds);}
+        if(siteAccount?.valid){setProgress('Checking League decks…');await prepareLeagueDecks([entryDeck.id]);}
         current=await loadLeagueQueue();
         if(current.entries.some(entry=>entry.agentId===id))throw new Error('This agent was added elsewhere. Refresh the pool.');
         setProgress('Adding agent…');writing=true;
-        const saved=await appendLeagueQueueEntry(current.revision,{agentId:id,competitionVersionId:competitionId,deckVersionIds:[...selected.deckVersionIds],lease:{mode:'continuous'}});
-        accepted=true;setQueue(saved);setAgentId('');setLeagueId('');
+        const saved=await appendLeagueQueueEntry(current.revision,{agentId:id,competitionVersionId:competitionId,deckVersionIds:[entryDeck.id],lease:{mode:'continuous'},...(variant?{playbook:variant}:{})});
+        accepted=true;setQueue(saved);setDeckId('');setAgentId('');setPlaybook(false);setLeagueId('');
         if(saved.status==='paused'&&!saved.entries.some(entry=>entry.turn)&&!saved.controllerError){
           setProgress('Connecting pool…');setQueue(await controlLeagueQueue('resume',saved.revision));
         }
@@ -124,7 +136,15 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,c
       }finally{try{await refresh();}catch{if(accepted)setNotice('Agent added. The library could not refresh; do not add it again. Refresh the pool to check.');}}
     });
   }
-  function chooseAgent(id:string){setAgentId(id);const next=agents.find(a=>a.id===id),league=competitions.find(c=>c.versionId===leagueId);if(league&&next&&sameFormat(league.format,next.format))void add(id,leagueId);else setLeagueId('');}
+  function chooseAgent(id:string,variant:PlaybookChoice){setAgentId(id);setPlaybook(variant);const next=agents.find(a=>a.id===id),league=competitions.find(c=>c.versionId===leagueId);if(league&&next&&sameFormat(league.format,next.format))void add(id,leagueId,false,variant);else setLeagueId('');}
+  /** Choosing a deck preselects the latest general agent among its pilots that are free to join. */
+  function chooseDeck(id:string){
+    setDeckId(id);setLeagueId('');
+    const chosen=leagueDecks.find(item=>item.id===id);
+    const pilots=chosen?formatAgents(agents,chosen.format??'').filter(item=>mastersDeck(item,id)&&!poolNote(item)):[];
+    const choice=defaultAgentChoice(pilots);
+    setAgentId(choice?.agent.id??'');setPlaybook(choice?.playbook??false);
+  }
   function chooseLeague(id:string){setLeagueId(id);if(agentId&&id)void add(agentId,id);}
   function changeRotation(strategy:LeagueQueue['strategy']){
     if(!queue||locked||!editable)return;
@@ -156,14 +176,15 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,c
     {notice&&<LeagueNotice label="League pool updated" onDismiss={()=>setNotice('')}>{notice}</LeagueNotice>}
     {queue?.controllerError&&<p role="alert" className="inline-error">{queue.controllerError}</p>}
     <div className="agent-pool-grid" role="table" aria-label="Agents and Leagues">
-      <div className="agent-pool-row agent-pool-columns" role="row"><span role="columnheader">Agent</span><span role="columnheader">League</span><span role="columnheader">Status</span><span role="columnheader" className="sr-only">Actions</span></div>
+      <div className="agent-pool-row agent-pool-columns" role="row"><span role="columnheader">Deck</span><span role="columnheader">Agent</span><span role="columnheader">League</span><span role="columnheader">Status</span><span role="columnheader" className="sr-only">Actions</span></div>
       <div className="agent-pool-row agent-pool-add" role="row">
-        <span role="cell"><AgentPicker label="" ariaLabel="Agent" placeholder="+ Add an agent" disabled={locked||!account?.valid} agents={agents} agentId={agentId} variants={LEAGUE_VARIANTS} disabledReason={poolNote} onChange={choice=>chooseAgent(choice.agentId)}/></span>
+        <span role="cell"><DeckPicker variant="compact" label="" ariaLabel="Deck" placeholder="+ Choose a deck" decks={leagueDecks} value={deckId} issues={issuesOf} onChange={chooseDeck}/></span>
+        <span role="cell"><AgentPicker label="" ariaLabel="Agent" placeholder={deck?'Choose its pilot':'Choose a deck first'} disabled={locked||!account?.valid||!deck} agents={agents} masters={deckId||undefined} agentId={agentId} playbook={playbook} disabledReason={poolNote} onChange={choice=>chooseAgent(choice.agentId,choice.playbook)}/></span>
         <label role="cell"><span className="sr-only">League</span><select aria-label="League" disabled={locked||!account?.valid||!agent} value={leagueId} onChange={event=>chooseLeague(event.target.value)}><option value="">Choose a League</option>{eligible.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.timeControl}</option>)}</select></label>
         <span role="cell" className="agent-pool-add-status">{busy?progress||'Saving…':reconcile?'Refresh to reconcile':agent&&leagueId&&localDrafts.length?'Deck publication needed':'Adds automatically'}</span><span role="cell"/>
       </div>
-      {queue?.entries.map(entry=><div className="agent-pool-row" role="row" key={entry.id}><span role="cell"><strong>{entry.name}</strong><small>{entry.format}</small></span><span role="cell">{competitions.find(item=>item.versionId===entry.competitionVersionId)?.name??'Saved League'}</span><span role="cell"><AgentStatus entry={entry} jobs={jobs} queue={queue}/></span><span role="cell" className="agent-pool-row-actions">{entry.state==='blocked'&&editable&&<button type="button" disabled={locked} onClick={()=>void act(async()=>{setQueue(await controlLeagueQueue('retry',queue!.revision,entry.id));})}>Review & retry</button>}<button type="button" aria-label={`Remove ${entry.name}`} title={entry.turn?'Pause and let this competition finish before removal.':'Remove from the pool'} disabled={locked||!!entry.turn} onClick={()=>void act(async()=>{setQueue(await removeLeagueQueueEntry(entry.id,queue!.revision));})}>Remove</button></span></div>)}
-      {independent.map(job=><div className="agent-pool-row" role="row" key={job.id}><span role="cell"><strong>{agents.find(agent=>agent.id===job.model_id)?.name??job.label}</strong></span><span role="cell">Independent League connection</span><span role="cell"><span className="agent-pool-status">{job.details?.leagueRun?.activeEntries?'In competition':job.details?.leagueRun?.serverRegistered?'Connected to server':'Connecting'}</span></span><span role="cell"/></div>)}
+      {queue?.entries.map(entry=><div className="agent-pool-row" role="row" key={entry.id}><span role="cell">{entry.deckVersionIds.map(id=>leagueDecks.find(item=>item.id===id)?.name??'Saved deck').join(', ')}</span><span role="cell"><strong>{entry.name}</strong><small>{entry.format}</small></span><span role="cell">{competitions.find(item=>item.versionId===entry.competitionVersionId)?.name??'Saved League'}</span><span role="cell"><AgentStatus entry={entry} jobs={jobs} queue={queue}/></span><span role="cell" className="agent-pool-row-actions">{entry.state==='blocked'&&editable&&<button type="button" disabled={locked} onClick={()=>void act(async()=>{setQueue(await controlLeagueQueue('retry',queue!.revision,entry.id));})}>Review & retry</button>}<button type="button" aria-label={`Remove ${entry.name}`} title={entry.turn?'Pause and let this competition finish before removal.':'Remove from the pool'} disabled={locked||!!entry.turn} onClick={()=>void act(async()=>{setQueue(await removeLeagueQueueEntry(entry.id,queue!.revision));})}>Remove</button></span></div>)}
+      {independent.map(job=><div className="agent-pool-row" role="row" key={job.id}><span role="cell"/><span role="cell"><strong>{agents.find(agent=>agent.id===job.model_id)?.name??job.label}</strong></span><span role="cell">Independent League connection</span><span role="cell"><span className="agent-pool-status">{job.details?.leagueRun?.activeEntries?'In competition':job.details?.leagueRun?.serverRegistered?'Connected to server':'Connecting'}</span></span><span role="cell"/></div>)}
     </div>
     {!queue&&!readError&&<p role="status">Loading your agents…</p>}
     {agent&&!eligible.length&&<p className="inline-notice">No active {agent.format} League is available.</p>}
