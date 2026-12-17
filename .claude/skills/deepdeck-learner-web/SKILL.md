@@ -12,13 +12,13 @@ its test in `*.test.ts(x)` next to it.
 
 | Screen / concern | Files |
 |---|---|
-| Shell, navigation | `App.tsx` (3,300 lines: grep the screen name), `main.tsx`, `PlayerApp.tsx`, `PlayerFlow.tsx`, `AppErrorBoundary.tsx`, `app-recovery.ts` |
+| Shell, navigation | `main.tsx`, `PlayerApp.tsx` (the app shell: grep the screen name), `PlayerFlow.tsx`, `AppErrorBoundary.tsx`, `app-recovery.ts` |
 | API client (all calls to the backend) | `api.ts` (1,400 lines: grep the route) |
 | Decks | `DeckWorkshop`, `DeckPicker`, `DeckSync`, `DeckVisuals`, `DeckStudies`, `DeckInspectionSummary`, `DeckLegalityNotice` (+ `deck-legality.ts`), `CardResearch`, `ColorIdentityFilter` |
-| Agents | `AgentStudio`, `AgentWorkspace`, `AgentDecisionNodes` (+ `agent-decision-nodes.ts`), `AgentPatterns`, `AgentHistory`, `AgentLeaguePool`, `StrategyDiagram` |
-| Play and table | `PlayHub`, `PlaySettings`, `TableLaunch`, `PlayPoolPreview` (+ `play-pool.ts`, `play-preparation.ts`, `readiness.ts`), `LocalPixiTable`, `LocalPixiRenderer`, `pixiInteraction.ts`, `pixiLabels.ts`, `gameLog.ts` |
+| Agents | `AgentWorkspace`, `AgentDecisionNodes` (+ `agent-decision-nodes.ts`), `AgentPatterns`, `AgentHistory`, `AgentLeaguePool`, `StrategyDiagram` |
+| Play and table | `PlayHub`, `PlaySettings`, `TableLaunch`, `PlayPoolPreview` (+ `play-pool.ts`, `play-preparation.ts`), `LocalPixiTable`, `LocalPixiRenderer`, `pixiInteraction.ts`, `pixiLabels.ts`, `gameLog.ts` |
 | Replays | `ReplayLibrary`, `ReplayPlayback`, `ReplayInbox`, `ReplayMatchFacts`, `LocalPixiReplay`, `LiveMatchViewer`, `SpectatorPerspective`, `ReplayStorage*` |
-| Competitions and League | `LocalCompetitions`, `ParticipantPicker`, `League*` components, `RecentLeagueRuns`, `league-agent-grid.ts` |
+| Competitions and League | `LocalCompetitions`, `ParticipantPicker`, `League*` components, `league-agent-grid.css` |
 | Insights | `LocalInsights`, `AdvancedInsights`, `InsightsGuide`, `LocalDiagnostics`, `MatchupAnalysis` (+ `matchup-analysis.ts`, `MatchupCastLayer` + `matchup-cast.ts`, route `/insights/matchup/:a/:b`) |
 | Assistant (LLM chat) | `Assistant`, `AssistantMessage`, `AssistantToolEvents`, `assistant-stream.ts`, `assistant-rich-content.ts`, `global-copilot.ts`, `DeckChatFlow` |
 
