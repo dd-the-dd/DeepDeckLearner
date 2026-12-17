@@ -25,6 +25,14 @@ its test in `*.test.ts(x)` next to it.
 The board renderer comes from `external/deepdeck-pixi` (`@deepdeck/pixi`);
 change it there, not here.
 
+## Shared components
+
+One component per UI concept: `AgentPicker`, `DeckPicker` (+ `deckIssues`),
+`ConfirmPanel`, `Notice`, `formatLabel` / `FormatPicker`, `EmptyState`,
+`Segmented`. Read `docs/ui-components.md` before writing a picker, banner,
+confirmation, empty panel or toggle row; `src/ui-components.guard.test.ts`
+fails on a hand-written copy.
+
 ## Test
 
 From `apps/learner-web`: `npx vitest run src/<File>.test.ts` for one file;
