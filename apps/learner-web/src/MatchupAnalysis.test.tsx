@@ -44,7 +44,7 @@ function report(onThePlay: boolean): MatchupReport {
       opponent: [],
     },
     slots: { me: [{ cards: ['Karn, Argent Defender', 'Torpor Orb'], dropEarly: [0.01, 0.02, 0.03], lines: ['m1'] }], opponent: [] },
-    cuts: [{ side: 'me', card: 'Self-Destruct', line: 'o1', lineLabel: 'Mole Man, Moloid Master', pieces: ['Mole Man, Moloid Master'], target: 'Mole Man', effect: 'damage', weight: 1, text: 'deals 2 damage to Mole Man', castTurn: 2, lineTurn: 3, inTime: true }],
+    cuts: [{ side: 'me', card: 'Self-Destruct', line: 'o1', lineLabel: 'Mole Man, Moloid Master', pieces: ['Mole Man, Moloid Master'], target: 'Mole Man', effect: 'damage', weight: 1, text: 'kills Mole Man (2/1)', castTurn: 2, lineTurn: 3, inTime: true }],
   };
 }
 const graph: MatchupGraph = {
@@ -69,6 +69,7 @@ test('shows the side-by-side verdict and the server-computed card values', async
   expect(within(verdict).getByText(/Blood Moon: 4 of your 20 lands only make/)).toBeInTheDocument();
   expect(within(verdict).getAllByText('61%')).toHaveLength(2);
   expect(api.analyzeMatchupReport).toHaveBeenCalledWith('a', 'b', 'legacy', true);
+  fireEvent.click(screen.getByRole('tab', { name: 'Cards' }));
   expect(screen.getAllByText('kills Mole Man, Moloid Master (1 copy) only').length).toBeGreaterThan(0);
   expect(screen.getByText(/Interchangeable cards/)).toBeInTheDocument();
   expect(screen.getAllByRole('columnheader', { name: 'T4' }).length).toBeGreaterThan(0);
@@ -84,12 +85,38 @@ test('the play / draw toggle refetches the report and the tabs switch views', as
   await waitFor(() => expect(api.analyzeMatchupReport).toHaveBeenLastCalledWith('a', 'b', 'legacy', false));
   expect(await screen.findByText(/Me · on the draw/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Interactions' }));
-  expect(screen.getByText('deals 2 damage to Mole Man')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+  expect(screen.getByText('kills Mole Man')).toBeInTheDocument();
+  expect(screen.getByText('Takes 5 points off their chance to be ready by T4.')).toBeInTheDocument();
+  expect(screen.getByText('In time: castable T2, the line comes T3.')).toBeInTheDocument();
+  expect(screen.getByText('kills Mole Man (2/1)')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('tab', { name: 'Synergies' }));
   expect(screen.getByText('Lands in play')).toBeInTheDocument();
+  expect(screen.getByText(/counts or uses your lands/)).toBeInTheDocument();
+  expect(screen.getByText(/puts lands into play/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
   expect(screen.getByText('graph canvas')).toBeInTheDocument();
   expect(screen.getByText(/9\/10 cards fully read/)).toBeInTheDocument();
+});
+
+test('opens on Plans and hides the Hands tab until it reads the opponent', async () => {
+  render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByRole('region', { name: 'Verdict' });
+  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Plans', 'Cards', 'Interactions', 'Synergies', 'Graph']);
+  expect(screen.getByRole('tab', { name: 'Plans' })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.queryByRole('tab', { name: 'Hands' })).toBeNull();
+  expect(api.analyzeLines).not.toHaveBeenCalled();
+});
+
+test('a Plans line card shows when the line is in play, the delay, and when the opponent is dead', async () => {
+  render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByRole('region', { name: 'Verdict' });
+  const card = screen.getAllByRole('listitem').find(li => li.textContent?.includes('Line in play'))!;
+  expect(within(card).getByText('T2 · 30%')).toBeInTheDocument();
+  expect(within(card).getByText('+2 turns')).toBeInTheDocument();
+  expect(within(card).getByText('T4 · 30%')).toBeInTheDocument();
+  // Ten turn columns: in play is searched up to T6, then shows a dash.
+  expect(within(card).getAllByText('—')).toHaveLength(4);
+  expect(within(card).getByText(/searched up to T6/)).toBeInTheDocument();
 });
 
 test('swapping the decks goes through the URL', async () => {

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import AgentPicker from './AgentPicker';
 import AsyncActionButton from './AsyncActionButton';
-import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
+import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, PLAYBOOK_VARIANTS, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
@@ -30,6 +30,18 @@ const entrantName = (agent: ProgrammaticAgent | undefined, playbook: PlaybookCho
 const RANDOM_AGENT_NAME = 'Random agent';
 /** The "Default agent" of Add all decks, per game format, remembered for the browser session. */
 const DEFAULT_AGENT_KEY = 'deepdeck.competition.defaultAgent';
+/** The server tags its automatic "Legacy pilot" / "Commander pilot" (`format_pilots.py`) this way. */
+const FORMAT_PILOT_TAG = 'format-pilot';
+/** "Automatic" in the Default agent picker: each deck keeps the first agent that masters it. */
+const AUTOMATIC_AGENT = 'automatic';
+/** The latest general agent of a format: its format pilot (the agent that masters every imported
+ * deck, not a deck-specific one), most recently updated first, in its newest Playbook variant. */
+function latestGeneralAgent(agents: ProgrammaticAgent[]): {agent: ProgrammaticAgent; playbook: PlaybookChoice} | null {
+  const agent = agents.filter(a => (a.tags ?? []).includes(FORMAT_PILOT_TAG) && !agentUnavailable(a))
+    .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')) || (b.revision ?? 0) - (a.revision ?? 0))[0];
+  return agent ? {agent, playbook: supportsPlaybookVariant(agent) ? PLAYBOOK_VARIANTS[PLAYBOOK_VARIANTS.length - 1] : false} : null;
+}
+const deckIssue = (deck: DeckSummary) => !!deck.legality && deck.legality.status !== 'ok';
 function readDefaultAgents(): Record<string, string> {
   try { const value: unknown = JSON.parse(sessionStorage.getItem(DEFAULT_AGENT_KEY) ?? '{}'); return value && typeof value === 'object' ? value as Record<string, string> : {}; } catch { return {}; }
 }
@@ -93,6 +105,8 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const [fieldNote, setFieldNote] = useState('');
   const [defaultAgents, setDefaultAgents] = useState(readDefaultAgents);
   const defaultChoice = parseAgentOption(defaultAgents[format] ?? '');
+  const general = latestGeneralAgent(available);
+  const [includeFlagged, setIncludeFlagged] = useState(false);
   function chooseDefaultAgent(value: string) {
     const next = {...defaultAgents, [format]: value};
     setDefaultAgents(next);
@@ -117,23 +131,34 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     addMany(chosen);
     setFieldNote(chosen.length < count ? `Only ${chosen.length} agent${chosen.length === 1 ? ' was' : 's were'} not entered yet.` : '');
   }
-  function addAllDecks() {
-    // Every available deck of the format, each with the pilot whose mastered decks include it.
+  /** Every available deck of the format, with the library's legality where it knows the deck. */
+  function deckPool(): DeckSummary[] {
     const pool = new Map<string, DeckSummary>();
     for (const deck of decks) if (deck.format === format && !deck.unavailable) pool.set(deck.id, deck);
-    for (const agent of available) for (const deck of agent.decks) if (!deck.unavailable && !pool.has(deck.id)) pool.set(deck.id, deck);
-    // The chosen default agent pilots every deck it masters; other decks keep the first agent that masters them.
-    const preferred = available.find(a => a.id === defaultChoice.agentId);
-    const preferredPlaybook: PlaybookChoice = !!preferred && supportsPlaybookVariant(preferred) ? defaultChoice.playbook : false;
+    for (const agent of available) for (const deck of agent.decks) if (!deck.unavailable && !pool.has(deck.id)) pool.set(deck.id, decks.find(known => known.id === deck.id) ?? deck);
+    return [...pool.values()];
+  }
+  const flaggedPool = deckPool().filter(deckIssue);
+  function addAllDecks() {
+    // By default only decks without warnings or errors; the toggle adds the others.
+    const all = deckPool();
+    const skipped = includeFlagged ? [] : all.filter(deckIssue);
+    const pool = includeFlagged ? all : all.filter(deck => !deckIssue(deck));
+    // The chosen default agent (the latest general agent unless the picker overrides it) pilots
+    // every deck it masters; other decks keep the first agent that masters them.
+    const explicit = defaultChoice.agentId && defaultChoice.agentId !== AUTOMATIC_AGENT ? available.find(a => a.id === defaultChoice.agentId) : undefined;
+    const preferred = defaultChoice.agentId ? explicit : general?.agent;
+    const preferredPlaybook: PlaybookChoice = !preferred || !supportsPlaybookVariant(preferred) ? false : explicit ? defaultChoice.playbook : general!.playbook;
     const masters = (agent: ProgrammaticAgent, deck: DeckSummary) => agent.decks.some(d => d.id === deck.id && !d.unavailable);
     const chosen: EntrantOption[] = []; const orphans: string[] = []; const fallbacks: string[] = [];
-    for (const deck of pool.values()) {
+    for (const deck of pool) {
       if (preferred && masters(preferred, deck)) { chosen.push({agent: preferred, playbook: preferredPlaybook, deck}); continue; }
       const agent = available.find(a => masters(a, deck));
       if (agent) { chosen.push({agent, playbook: false, deck}); if (preferred) fallbacks.push(deck.name); } else orphans.push(deck.name);
     }
     addMany(chosen);
     setFieldNote([
+      skipped.length ? `${skipped.length} deck${skipped.length === 1 ? '' : 's'} skipped, warnings or errors: ${skipped.map(d => d.name).join(', ')}.` : '',
       orphans.length ? `Not added, no agent masters: ${orphans.join(', ')}.` : '',
       preferred && fallbacks.length ? `${entrantName(preferred, preferredPlaybook)} does not master ${fallbacks.join(', ')}: automatic agent used.` : '',
     ].filter(Boolean).join(' '));
@@ -267,7 +292,8 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       <div className="entrant-bulk" role="group" aria-label="Add several entrants">
         <button type="button" disabled={!options.length} onClick={addAllAgents}>Add all agents</button>
         <button type="button" disabled={!options.length} onClick={addAllDecks}>Add all decks</button>
-        <AgentPicker label="Default agent" ariaLabel="Default agent" help="The agent that pilots every deck it masters when you use Add all decks, for example a Playbook variant to test it on the whole collection. Decks it does not master keep the first agent that masters them." placeholder="Automatic (first agent that masters the deck)" agents={eligible} agentId={defaultChoice.agentId} playbook={defaultChoice.playbook} onChange={({agentId, playbook}) => chooseDefaultAgent(agentOptionValue(agentId, playbook))} />
+        <AgentPicker label="Default agent" ariaLabel="Default agent" help="The agent that pilots every deck it masters when you use Add all decks. By default it is the latest general agent: the format pilot that masters every imported deck, in its newest Playbook variant. Choose another agent, for example to test it on the whole collection. Decks it does not master keep the first agent that masters them." placeholder={general ? `Latest general agent (${entrantName(general.agent, general.playbook)})` : 'Automatic (first agent that masters the deck)'} agents={eligible} agentId={defaultChoice.agentId === AUTOMATIC_AGENT ? AUTOMATIC_AGENT : defaultChoice.agentId} playbook={defaultChoice.playbook} onChange={({agentId, playbook}) => chooseDefaultAgent(agentOptionValue(agentId, playbook))}>{general && <option value={AUTOMATIC_AGENT}>Automatic (first agent that masters the deck)</option>}</AgentPicker>
+        {flaggedPool.length > 0 && <label><input type="checkbox" checked={includeFlagged} onChange={event => setIncludeFlagged(event.target.checked)} /> Include decks with warnings or errors ({flaggedPool.length})</label>}
         <span className="entrant-random"><input aria-label="Number of random agents" type="number" min={1} max={Math.max(1, options.length)} value={randomCount} onChange={e => setRandomCount(Number(e.target.value))} /><button type="button" disabled={!options.length || !(randomCount >= 1)} onClick={addRandomAgents}>Add {Number.isFinite(randomCount) && randomCount >= 1 ? Math.floor(randomCount) : 'N'} random agent{randomCount === 1 ? '' : 's'}</button></span>
       </div>
       {fieldNote && <p className="muted entrant-bulk-note" role="status">{fieldNote}</p>}

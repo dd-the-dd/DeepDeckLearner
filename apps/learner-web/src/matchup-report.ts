@@ -175,3 +175,129 @@ export function labelParts(label: string): Array<{ text: string; card: boolean }
 export const EDGE_LABEL: Record<EdgeKind, string> = {
   produces: 'produces', consumes: 'consumes', reads: 'reads', targets: 'targets', cuts: 'cuts',
 };
+
+/** "Ral, Monsoon Mage // Ral, Leyline Prodigy" -> "Ral, Monsoon Mage": the front face, for tight places. */
+export function shortName(name: string): string {
+  return name.split(' // ')[0];
+}
+
+/** "a", "a and b", "a, b and c". */
+export function listText(items: string[]): string {
+  if (items.length <= 1) return items.join('');
+  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
+/** One answering card, all its cuts together: what it does, to which lines, in time or not, and how much it matters. */
+export type Answer = {
+  card: string;
+  side: Side;
+  /** "counters" -> the cards it counters, in order of first appearance. */
+  actions: Array<{ verb: string; targets: string[] }>;
+  lines: Array<{ id: string; label: string; inTime: boolean; castTurn: number | null; lineTurn: number | null }>;
+  /** How many lines the other deck has. */
+  of: number;
+  timing: 'in time' | 'too late' | 'sometimes late';
+  /** The most of the other deck's early plan it answers in time (`cutEarly`), and by which turn. */
+  impact: number;
+  impactTurn: number | null;
+  /** The best chance it works (1 unless it needs the other player's help). */
+  weight: number;
+};
+
+/** The answers of `side` to the other deck's lines: one entry per card, the most damaging first. */
+export function answersBy(report: MatchupReport, side: Side): Answer[] {
+  const other: Side = side === 'me' ? 'opponent' : 'me';
+  const values = new Map(report.cards[side].map(c => [c.card, c]));
+  const byCard = new Map<string, Cut[]>();
+  for (const cut of report.cuts) {
+    if (cut.side !== side) continue;
+    byCard.set(cut.card, [...(byCard.get(cut.card) ?? []), cut]);
+  }
+  const answers = [...byCard.entries()].map(([card, cuts]): Answer => {
+    const actions: Answer['actions'] = [];
+    for (const cut of cuts) {
+      const verb = cut.text.split(' ')[0] || cut.effect;
+      const target = shortName(cut.target);
+      const action = actions.find(a => a.verb === verb);
+      if (!action) actions.push({ verb, targets: [target] });
+      else if (!action.targets.includes(target)) action.targets.push(target);
+    }
+    const lines = new Map<string, Answer['lines'][number]>();
+    for (const cut of cuts) {
+      const seen = lines.get(cut.line);
+      if (!seen || (cut.inTime && !seen.inTime)) {
+        lines.set(cut.line, { id: cut.line, label: cut.lineLabel, inTime: cut.inTime, castTurn: cut.castTurn, lineTurn: cut.lineTurn });
+      }
+    }
+    const list = [...lines.values()];
+    const inTime = list.filter(l => l.inTime).length;
+    const early = values.get(card)?.cutEarly ?? [];
+    let best = -1;
+    early.forEach((v, i) => { if (best < 0 || v > early[best]) best = i; });
+    return {
+      card, side, actions, lines: list, of: report.plans[other].length,
+      timing: inTime === list.length ? 'in time' : inTime === 0 ? 'too late' : 'sometimes late',
+      impact: best < 0 ? 0 : early[best],
+      impactTurn: best < 0 ? null : report.earlyTurns[best] ?? null,
+      weight: Math.max(...cuts.map(c => c.weight)),
+    };
+  });
+  return answers.sort((a, b) => b.impact - a.impact || b.lines.length - a.lines.length || a.card.localeCompare(b.card));
+}
+
+/** "Takes 17 points off your chance to be ready by T4." — the answer's weight in words. */
+export function answerImpactText(answer: Answer): string {
+  const whose = answer.side === 'me' ? 'their' : 'your';
+  if (answer.impact < 0.005 || answer.impactTurn == null) return `Barely slows ${whose} early plan.`;
+  const points = Math.round(answer.impact * 100);
+  return `Takes ${points} point${points === 1 ? '' : 's'} off ${whose} chance to be ready by T${answer.impactTurn}.`;
+}
+
+/** "In time: castable T1, the line comes T2." */
+export function answerTimingText(answer: Answer, horizon: number): string {
+  const first = answer.lines.find(l => (answer.timing === 'too late' ? !l.inTime : l.inTime)) ?? answer.lines[0];
+  if (!first) return '';
+  const when = `castable ${turnText(first.castTurn, horizon)}, the line comes ${turnText(first.lineTurn, horizon)}`;
+  if (answer.timing === 'in time') return `In time: ${when}.`;
+  if (answer.timing === 'too late') return `Too late: ${when}.`;
+  const inTime = answer.lines.filter(l => l.inTime).length;
+  return `In time against ${inTime} of these ${answer.lines.length} lines.`;
+}
+
+/** A resource in plain words: its name, what the cards that add to it do, and what the cards that use it do
+ * (plural verb, singular verb). Keyed by the server's resource label. */
+type Phrase = { noun: string; make: [string, string]; use: [string, string] };
+const RESOURCE_PHRASE: Record<string, Phrase> = {
+  'Hand': { noun: 'Cards in hand', make: ['put cards in hand', 'puts cards in hand'], use: ['need cards in hand', 'needs cards in hand'] },
+  'Library': { noun: 'The top of the library', make: ['set up the top of the library', 'sets up the top of the library'], use: ['dig into the library', 'digs into the library'] },
+  'Graveyard': { noun: 'The graveyard', make: ['fill the graveyard', 'fills the graveyard'], use: ['use the graveyard', 'uses the graveyard'] },
+  'Exile': { noun: 'Exiled cards', make: ['exile cards', 'exiles cards'], use: ['play or use exiled cards', 'plays or uses exiled cards'] },
+  'Lands in play': { noun: 'Lands in play', make: ['put lands into play', 'puts lands into play'], use: ['count or use your lands', 'counts or uses your lands'] },
+  'Creatures (clock)': { noun: 'Creatures', make: ['make creatures', 'makes creatures'], use: ['use your creatures', 'uses your creatures'] },
+  'Permanents': { noun: 'Permanents', make: ['put permanents into play', 'puts permanents into play'], use: ['use your permanents', 'uses your permanents'] },
+  'Artifacts': { noun: 'Artifacts', make: ['make artifacts', 'makes artifacts'], use: ['use your artifacts', 'uses your artifacts'] },
+  'Mana': { noun: 'Mana', make: ['make extra mana', 'makes extra mana'], use: ['spend it', 'spends it'] },
+  'Life': { noun: 'Life', make: ['gain life', 'gains life'], use: ['pay life', 'pays life'] },
+  'Counters': { noun: 'Counters', make: ['put counters', 'puts counters'], use: ['use those counters', 'uses those counters'] },
+  'Spells on the stack': { noun: 'Spells cast this turn', make: ['add to the spell count', 'adds to the spell count'], use: ['count the spells cast this turn', 'counts the spells cast this turn'] },
+  'Extra land drops': { noun: 'Extra land drops', make: ['give extra land drops', 'gives extra land drops'], use: ['use them', 'uses them'] },
+  'Extra turns': { noun: 'Extra turns', make: ['give extra turns', 'gives extra turns'], use: ['use them', 'uses them'] },
+  'Wins the game': { noun: 'Winning the game', make: ['win on the spot', 'wins on the spot'], use: ['need it', 'needs it'] },
+  'Cards outside the game': { noun: 'Cards outside the game', make: ['set aside cards', 'sets aside cards'], use: ['fetch cards from outside the game', 'fetches cards from outside the game'] },
+};
+
+/** How a synergy reads: a title, then "<users> <use verb>" and "<feeders> <make verb>", with verbs agreeing with the list. */
+export function synergyPhrase(group: DetailGroup): { title: string; use: string; make: string } {
+  const phrase = RESOURCE_PHRASE[group.resource]
+    ?? { noun: group.resource, make: [`add to ${group.resource.toLowerCase()}`, `adds to ${group.resource.toLowerCase()}`], use: ['use it', 'uses it'] } satisfies Phrase;
+  return {
+    title: phrase.noun,
+    use: phrase.use[group.to.length === 1 ? 1 : 0],
+    make: phrase.make[group.from.length === 1 ? 1 : 0],
+  };
+}
+
+/** A synergy's weight: cards that add to it times cards that use it. One-to-one links are "small". */
+export function synergySize(group: DetailGroup): number {
+  return group.from.length * group.to.length;
+}

@@ -9,6 +9,7 @@ node it does not know is recorded as unmapped with its path.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -79,6 +80,24 @@ def _types_in(where: Any) -> set[str]:
 
     visit(where)
     return found
+
+
+def mana_amount(effect: Mapping[str, Any]) -> dict[str, Any]:
+    """How much mana an `addMana` adds: its symbols ("{R}{R}{R}" is 3, "{2}" is 2), a chosen-color
+    amount, or a counted amount (Gaea's Cradle's creatures) kept as the IR's quantity."""
+    mana = effect.get("mana")
+    if isinstance(mana, str):
+        total = 0
+        for symbol in re.findall(r"\{([^}]*)\}", mana):
+            total += int(symbol) if symbol.isdigit() else 1
+        return {"kind": "integer", "value": max(total, 1)}
+    if isinstance(mana, Mapping):
+        amount = mana.get("amount")
+        if isinstance(amount, int):
+            return {"kind": "integer", "value": amount}
+        if isinstance(amount, Mapping):
+            return dict(amount)
+    return {"kind": "integer", "value": 1}
 
 
 def battlefield_resource(where: Any) -> str:
@@ -492,7 +511,9 @@ class CardWalker:
                 self.emit("enables", self.ability, perm, path)
                 self.emit("affects", perm, self.b.resource(s, "mana"), path)
         elif kind in {"reduceCastingCost", "reduceOwnGenericCastingCost"}:
-            self.emit("produces", self.ability, self.b.resource(self.side, "mana"), path)
+            # Generic mana off each matching spell (Ruby Medallion): mana per spell, not a pool.
+            self.emit("produces", self.ability, self.b.resource(self.side, "mana"), path, quantity=modifier.get("amount"),
+                      costReduction=True, filter=modifier.get("where"), own=kind == "reduceOwnGenericCastingCost" or None)
         elif kind == "modifyPowerToughness":
             self.emit("produces", self.ability, self.b.resource(self.side, "creatures"), path, power=modifier.get("power"))
         elif kind == "additionalLandPlay":
@@ -808,10 +829,12 @@ class CardWalker:
         elif kind == "moveTriggeringCard" and effect.get("to") == "battlefield":
             self.emit("produces", self.ability, res(me, "permanents"), path, effect=kind, optional=opt)
         elif kind == "grantPermission" and (effect.get("action") or {}).get("kind") == "play":
-            # Play a card looked at (impulse draw): a card of the library becomes playable.
-            self.emit("consumes", res(me, "library"), self.ability, path, quantity={"kind": "integer", "value": 1})
-            self.emit("produces", self.ability, res(me, "hand"), path, quantity={"kind": "integer", "value": 1},
-                      impulse=True, optional=opt)
+            # Play the cards looked at (impulse draw): the bound cards of the library become playable.
+            looked = self.bound((effect.get("action") or {}).get("card") or {}) or {}
+            count = looked.get("count")
+            amount = count if isinstance(count, Mapping) and count.get("kind") == "integer" else {"kind": "integer", "value": 1}
+            self.emit("consumes", res(me, "library"), self.ability, path, quantity=amount)
+            self.emit("produces", self.ability, res(me, "hand"), path, quantity=amount, impulse=True, optional=opt)
         elif kind == "grantAbility":
             pass  # a granted keyword or ability changes no resource
         elif kind == "chooseCards":
@@ -854,13 +877,19 @@ class CardWalker:
                 self.emit("produces", self.ability, res(s, name), path, quantity=effect.get("quantity"), power=token.get("power"), token=True, optional=opt,
                           tokenName=token.get("name"))
         elif kind == "addMana":
-            self.emit("produces", self.ability, res(me, "mana"), path, quantity={"kind": "integer", "value": 1})
+            self.emit("produces", self.ability, res(me, "mana"), path, quantity=mana_amount(effect))
             restriction = effect.get("spendRestriction") or {}
             if restriction.get("cantBeCountered"):
                 # Mana that makes the spell it pays for uncounterable (Boseiju, Who Shelters All).
                 self.protection("cantBeCountered", restriction.get("cantBeCounteredSpells"), path)
         elif kind == "dealDamage":
             self.damage(effect, path)
+        elif kind == "sacrificePermanents" and (effect.get("player") or {}).get("kind") == "controllerOf" \
+                and ((effect.get("player") or {}).get("object") or {}).get("kind") == "self":
+            # Its controller sacrifices its own permanents (Voice of Victory's tokens at the end step).
+            own = self.bound(effect.get("objects") or {}) or {}
+            self.emit("consumes", res(me, battlefield_resource(own.get("where"))), self.ability, path, effect=kind,
+                      temporary=True if (effect.get("objects") or {}).get("kind") == "boundObjects" else None)
         elif kind in REMOVAL:
             chosen_target = self.bindings.get(str((effect.get("permanent") or effect.get("object") or {}).get("id", "")), {})
             name = battlefield_resource(chosen_target.get("where"))
@@ -1064,6 +1093,15 @@ class CardWalker:
         to = effect.get("to") or {}
         if source is None or to.get("kind") not in ZONES:
             self.missing(f"moveCards:{cards.get('kind')}", path)
+            return
+        if effect.get("bind") and cards.get("kind") == "self":
+            # The card moves itself and is named again (Ajani exiles itself, then returns transformed).
+            self.bindings[str(effect["bind"])] = {"zone": to, "where": None, "count": {"kind": "integer", "value": 1},
+                                                  "self": True}
+        if source.get("self") and to.get("kind") == "battlefield" and (to.get("faceChange") or {}).get("kind") == "transformFace":
+            # It comes back as its other face: a flip (a creature turning into a planeswalker).
+            self.emit("produces", self.ability, self.b.resource(self.side, "permanents"), path, effect="transform",
+                      selfTarget=True, flip=True, optional=optional)
             return
         if isinstance(where, Mapping) and where.get("kind") == "chosenCardType":
             # "Choose creature or land" (Winding Way): any of the offered types.
