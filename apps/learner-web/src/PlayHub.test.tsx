@@ -162,8 +162,8 @@ test('replays expose actual setup and saved agent versions, without inventing se
   expect(screen.queryByText('Match setup & limits')).toBeNull();
 });
 
-const openBatch = () => fireEvent.click(screen.getByRole('button', {name: /AI batch Run matches/}));
-const openTable = () => fireEvent.click(screen.getByRole('button', {name: /Play a game You or your agents/}));
+const openBatch = () => fireEvent.click(screen.getByRole('radio', {name: /AI batch Run matches/}));
+const openTable = () => fireEvent.click(screen.getByRole('radio', {name: /Play a game You or your agents/}));
 
 test('returning from a Commander batch restores the human Legacy table and its untimed setup', async () => {
   render(<PlayHub {...props()} />); pickHumanDeck();

@@ -660,7 +660,6 @@ button { color: inherit; }
 .deck-card-list select { min-width:0;border:1px solid #d1c5b9;border-radius:4px;background:#fff;padding:6px;font-size: 11px; }
 .quantity-stepper { display:flex;align-items:center;border:1px solid #d0c4b8;border-radius:4px;background:#fff;overflow:hidden; }.quantity-stepper button { width:25px;height:27px;border:0;background:#f2ebe3;color:var(--dd-burgundy);cursor:pointer; }.quantity-stepper strong { min-width:25px;font-size: 12px;text-align:center; }
 .remove-card { width:24px;height:24px;border:0;border-radius:50%;background:transparent;color:#9b7778;font-size:15px;cursor:pointer; }.remove-card:hover { background:#f2e2e2;color:var(--dd-red); }
-.zone-empty { display:grid;justify-items:center;padding:45px 20px;text-align:center; }.zone-empty > span { color:var(--dd-gold);font-size:34px; }.zone-empty h3 { margin:8px 0 4px;font:400 18px 'Libre Caslon Display',Georgia,serif; }.zone-empty p { max-width:360px;margin:0 0 13px;color:var(--dd-muted);font-size: 12px;line-height:1.5; }
 
 /* Agent Studio simplification */
 .replay-library-summary { margin:0;color:var(--dd-muted);font-size:12px; }

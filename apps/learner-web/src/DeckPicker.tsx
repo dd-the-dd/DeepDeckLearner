@@ -9,6 +9,7 @@ import { formatLabel, refreshDeckFolders, useDeckSearch, type DeckFormat, type D
 import "./deck-picker.css";
 import Notice from './Notice';
 import FormatPicker from "./FormatPicker";
+import EmptyState from "./EmptyState";
 
 export type DeckPickerVariant = "compact" | "list" | "gallery";
 /** A leading choice that is not a deck, such as "Random from mastered decks". */
@@ -140,7 +141,7 @@ function DeckCollection({ variant, decks, value, onChange, filters, disabledReas
           </article>;
         })}</div>
       </section>)}
-      {!search.results.length && <div className="dd-empty"><h3>No matching deck</h3><p>Try another deck or card name.</p></div>}
+      {!search.results.length && <EmptyState title="No matching deck">Try another deck or card name.</EmptyState>}
     </div>
   </div>;
 }
@@ -200,7 +201,7 @@ export function DeckBrowseDialog({ decks, format, filters, onPick, onClose, onIm
       {!format && <FormatPicker variant="segmented" ariaLabel="League format" value={leagueFormat} onChange={(item) => { setLeagueFormat(item); void search(undefined, 1, item); }} />}
       <form className="prominent-search" onSubmit={(event) => void search(event)}><input aria-label="Search decks" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search deck name or creator…" /><button type="submit" disabled={loading}>{loading ? "Searching…" : "Search"}</button></form>
       {offline && <p className="offline-deck-notice" role="status">The League is unavailable. These downloaded lists are still ready to play.</p>}
-      <div className="deck-picker-results">{results.map((deck) => <article key={deck.id}><DeckArtwork deck={deck} /><div><strong>{deck.name}</strong><small>{deck.creator ? `by ${deck.creator} · ` : ""}Version {deck.version} · {deck.playableCardCount} cards</small><ManaColors colors={deck.colors ?? []} /></div><AsyncActionButton loading={importing === deck.id} disabled={Boolean(importing) || selectedIds.includes(deck.id)} loadingLabel="Preparing…" onClick={() => void choose(deck)}>{selectedIds.includes(deck.id) ? "Already selected" : decks.some((item) => item.id === deck.id) ? "Use deck" : "Import & use"}</AsyncActionButton></article>)}{!results.length && !loading && <div className="dd-empty"><h3>No matching League deck</h3><p>Try a deck name, creator, or another search.</p></div>}</div>
+      <div className="deck-picker-results">{results.map((deck) => <article key={deck.id}><DeckArtwork deck={deck} /><div><strong>{deck.name}</strong><small>{deck.creator ? `by ${deck.creator} · ` : ""}Version {deck.version} · {deck.playableCardCount} cards</small><ManaColors colors={deck.colors ?? []} /></div><AsyncActionButton loading={importing === deck.id} disabled={Boolean(importing) || selectedIds.includes(deck.id)} loadingLabel="Preparing…" onClick={() => void choose(deck)}>{selectedIds.includes(deck.id) ? "Already selected" : decks.some((item) => item.id === deck.id) ? "Use deck" : "Import & use"}</AsyncActionButton></article>)}{!results.length && !loading && <EmptyState title="No matching League deck">Try a deck name, creator, or another search.</EmptyState>}</div>
       <footer><button type="button" disabled={loading || page <= 1} onClick={() => void search(undefined, page - 1)}>Previous</button><span>Page {page}</span><button type="button" disabled={loading || !hasMore} onClick={() => void search(undefined, page + 1)}>Next</button></footer>
     </>}
     {error && <Notice tone="error">{error}</Notice>}

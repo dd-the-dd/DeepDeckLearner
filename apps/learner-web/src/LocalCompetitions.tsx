@@ -13,6 +13,7 @@ import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicke
 import Notice from './Notice';
 import FormatPicker from './FormatPicker';
 import { formatLabel } from './deck-search';
+import EmptyState from './EmptyState';
 import { ApiError, controlLocalCompetition, retryCompetitionMatch, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
   type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
@@ -611,7 +612,7 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
     {actionError && <Notice tone="error">{actionError}</Notice>}
     {!selectedId ? <><section className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Competition history</h2><p>Brackets, standings and results remain here after your agents finish playing.</p></div><button type="button" className="primary-action" onClick={onCreate}>New competition</button></section>
       {loading && <p role="status">Loading your competitions…</p>}
-      {!loading && !loadError && !items.length && <section className="setup-card competition-empty"><h3>Let your agents compete.</h3><p>Run a bracket, a round robin or a Swiss event, then follow the results here.</p><button type="button" onClick={onCreate}>Create your first competition</button></section>}
+      {!loading && !loadError && !items.length && <EmptyState className="setup-card" title="Let your agents compete." action={<button type="button" onClick={onCreate}>Create your first competition</button>}>Run a bracket, a round robin or a Swiss event, then follow the results here.</EmptyState>}
       <div className="competition-history-grid">{items.map(c => {
         const winner = c.entrants.find(p => p.id === c.champion);
         const encounters = c.matches.filter(m => m.status === 'done').length;

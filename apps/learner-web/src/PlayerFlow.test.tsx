@@ -177,8 +177,8 @@ async function prepareLocalTable() {
   fireEvent.click(within(humanSeat).getByRole('option',{name:/^Flow Legacy deck/}));
   fireEvent.change(screen.getByLabelText(/^Shuffle seed/),{target:{value:'42'}});
 }
-const enterBatch=()=>fireEvent.click(screen.getByRole('button',{name:/AI batch Run matches/}));
-const enterTable=()=>fireEvent.click(screen.getByRole('button',{name:/Play a game You or your agents/}));
+const enterBatch=()=>fireEvent.click(screen.getByRole('radio',{name:/AI batch Run matches/}));
+const enterTable=()=>fireEvent.click(screen.getByRole('radio',{name:/Play a game You or your agents/}));
 
 test('table and batch preparations survive a real shell tab round trip without relaunching anything',async()=>{
   await prepareLocalTable();
