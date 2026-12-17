@@ -57,6 +57,7 @@ from .line_odds import DeckView, seen_cards
 from .line_sim import ConditionLine
 from .lines import FoundLine, LineSearch, line_dict
 from .locks import LockPlan, engine_lines, lock_lines, plan_lock
+from .versus import versus
 
 BLANK = "(blank)"
 SAMPLES = 1500
@@ -303,7 +304,8 @@ def find_cuts(actor: Side, victim: Side) -> tuple[list[Cut], dict[str, list[str]
         for answer in answers_of(card):
             for index, line in enumerate(victim.lines):
                 turn = victim.plans[index]["typicalTurn"] or victim.search.horizon
-                p_event = sources.probability(size, seen_cards(turn, victim.search.on_the_play)) \
+                ready = sources.castable(turn)
+                p_event = ready.probability(size, seen_cards(turn, victim.search.on_the_play)) \
                     if "cardDrawn" in answer.opponent_events else 0.0
                 found: tuple[float, Target] | None = None
                 for target in _targets(victim, line):
@@ -314,7 +316,7 @@ def find_cuts(actor: Side, victim: Side) -> tuple[list[Cut], dict[str, list[str]
                     else:
                         ok, why = False, ""
                     if not ok and p_event > 0:
-                        extra = sources.burst - (0 if answer.once else 1)
+                        extra = ready.burst - (0 if answer.once else 1)
                         ok2, why2 = feasible(answer, target, best_power=best_power, burst=max(0.0, extra))
                         weight, why = (p_event, why) if ok2 else (0.0, why or why2)
                     if weight > 0 and (found is None or weight > found[0]):
@@ -884,6 +886,8 @@ def matchup_report(sides: Mapping[str, Side], analysis: Mapping[str, Any]) -> di
                for actor, victim in ((me, them), (them, me))}
     for actor, victim in ((me, them), (them, me)):
         _lock_values(cards, actor, victim, attacks[victim.key])
+    against = {victim.key: [versus(actor, victim, i, answers[actor.key]) for i in range(len(victim.plans))]
+               for actor, victim in ((me, them), (them, me))}
     return {
         "onThePlay": me.search.on_the_play,
         "horizon": me.odds.horizon,
@@ -891,7 +895,7 @@ def matchup_report(sides: Mapping[str, Side], analysis: Mapping[str, Any]) -> di
         "deployHorizon": me.search.horizon,
         "verdict": {s.key: verdict(s, cuts[s.key], cuts[other(s.key)], sides[other(s.key)], attacks[s.key],
                                    attacks[other(s.key)]) for s in (me, them)},
-        "plans": {s.key: s.plans for s in (me, them)},
+        "plans": {s.key: [{**p, "versus": v} for p, v in zip(s.plans, against[s.key], strict=True)] for s in (me, them)},
         "cards": cards,
         "slots": slot_rows,
         "cuts": [*cut_rows(cuts["me"], me, them, turns["me"]), *cut_rows(cuts["opponent"], them, me, turns["opponent"])],

@@ -11,6 +11,7 @@ opponent draws an extra card) is weighted by how likely the opponent's deck make
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import comb
@@ -37,6 +38,8 @@ class Answer:
     """Events of the opponent it also fires on ("cardDrawn")."""
     variable: bool = False
     """The amount is the power of one of the answerer's creatures (its best power is used)."""
+    instant: bool = False
+    """It can be used on the opponent's turn, in response to a spell (instant, flash, an ability)."""
 
 
 @dataclass
@@ -55,6 +58,7 @@ class Target:
     """Its key trigger fires when a creature enters (an enter-trigger stopper turns it off)."""
     power: float | None = None
     grows: bool = False
+    mana_value: float | None = None
 
     def describe(self) -> str:
         stats = f"{_num(self.power)}/{_num(self.toughness)}" if self.toughness is not None else ""
@@ -62,6 +66,23 @@ class Target:
         tags += ["grows"] if self.grows else []
         tags += sorted(k for k in self.keywords if k in {"indestructible", "hexproof", "shroud", "protection"})
         return f"{self.name} ({', '.join(tags)})" if tags else self.name
+
+
+def mana_value(card: Mapping[str, Any]) -> float | None:
+    """The card's mana value, or read from its mana cost when the card carries only the cost."""
+    value = _int(card.get("manaValue"))
+    if value is not None:
+        return value
+    cost = card.get("manaCost")
+    if not isinstance(cost, str):
+        return None
+    total = 0.0
+    for symbol in re.findall(r"\{([^}]*)\}", cost):
+        if symbol.isdigit():
+            total += int(symbol)
+        elif symbol.upper() not in {"X", "Y", "Z"}:
+            total += 1
+    return total
 
 
 def _num(value: float | None) -> str:
@@ -109,6 +130,12 @@ def matches(where: Any, target: Target) -> bool:
         return str(where.get("value")) in target.types
     if kind == "isToken":
         return target.token
+    if kind == "compare" and target.mana_value is not None:
+        left, right = where.get("left") or {}, _int(where.get("right"))
+        if isinstance(left, Mapping) and left.get("kind") == "manaValueOf" and right is not None:
+            op = str(where.get("operator"))
+            v = target.mana_value
+            return {"<=": v <= right, "<": v < right, ">=": v >= right, ">": v > right, "==": v == right}.get(op, True)
     return True
 
 
@@ -171,7 +198,7 @@ def targets_of(card: Mapping[str, Any]) -> list[Target]:
         toughness, power = max(0.0, toughness + change), None if power is None else max(0.0, power + change)
     out = [Target(name, name, types, toughness, keywords, spell="Land" not in types,
                   uncounterable=uncounterable, enter_triggers=_enter_triggered(rules, "Creature" in types),
-                  power=power, grows=grows)]
+                  power=power, grows=grows, mana_value=mana_value(card))]
     for node in _walk(rules):
         if node.get("kind") != "createTokens" or not isinstance(node.get("token"), Mapping):
             continue
@@ -180,8 +207,20 @@ def targets_of(card: Mapping[str, Any]) -> list[Target]:
         token_types = frozenset(str(t) for t in token.get("types") or [] if str(t) in PERMANENT_TYPES)
         subtypes = " ".join(str(t) for t in token.get("subtypes") or [])
         out.append(Target(name, str(token.get("name") or f"{subtypes or name} token"), token_types, _int(token.get("toughness")),
-                          abilities, token=True, power=_int(token.get("power"))))
+                          abilities, token=True, power=_int(token.get("power")), mana_value=0.0))
     return out
+
+
+def _guard_where(guards: Sequence[tuple[str, Any]], ref: Any, decisions: Mapping[str, Any]) -> tuple[bool, Any]:
+    """`_candidates_where` and the filters of the conditions the effect sits under on the same target."""
+    targeted, where = _candidates_where(ref, decisions)
+    if not targeted or not isinstance(ref, Mapping):
+        return targeted, where
+    extra = [w for key, w in guards if key == str(ref.get("id")) and isinstance(w, Mapping)]
+    if not extra:
+        return targeted, where
+    operands = ([where] if isinstance(where, Mapping) else []) + extra
+    return True, operands[0] if len(operands) == 1 else {"kind": "and", "operands": operands}
 
 
 def _decisions(rule: Mapping[str, Any]) -> dict[str, Any]:
@@ -211,48 +250,82 @@ def _events(rule: Mapping[str, Any]) -> tuple[bool, tuple[str, ...]]:
     return own, tuple(theirs)
 
 
+def _guarded(node: Any, guards: tuple[tuple[str, Any], ...] = ()) -> Iterable[tuple[Mapping[str, Any], tuple[tuple[str, Any], ...]]]:
+    """Every effect node with the target filters of the conditions it sits under (Fatal Push: destroy it
+    only if its mana value is 2 or less): (chosen-target id, filter) pairs."""
+    if isinstance(node, list):
+        for value in node:
+            yield from _guarded(value, guards)
+        return
+    if not isinstance(node, Mapping):
+        return
+    yield node, guards
+    inner = guards
+    condition = node.get("condition") if node.get("kind") == "conditionalEffect" else None
+    if isinstance(condition, Mapping) and condition.get("kind") == "objectMatchesFilter":
+        obj = condition.get("object") or {}
+        if isinstance(obj, Mapping) and obj.get("kind") == "chosenTarget":
+            inner = (*guards, (str(obj.get("id")), condition.get("where")))
+    for key, value in node.items():
+        if key != "condition":
+            yield from _guarded(value, inner if key == "then" else guards)
+
+
+def _speed(card: Mapping[str, Any], rule: Mapping[str, Any]) -> bool:
+    """The answer can be used at instant speed: an instant, a flash card, an activated or triggered ability."""
+    if rule.get("kind") in {"activatedAbility", "triggeredAbility"}:
+        return True
+    keywords, _ = _keywords(card.get("rules") or [])
+    return "Instant" in str(card.get("typeLine") or "") or "flash" in keywords
+
+
 def answers_of(card: Mapping[str, Any]) -> list[Answer]:
     """Every interacting effect of a card (`card`: a compiled card with `rules`)."""
     name = str(card["name"])
     found: list[Answer] = []
-    for rule in card.get("rules") or []:
-        if not isinstance(rule, Mapping):
-            continue
+    rules = [r for r in card.get("rules") or [] if isinstance(r, Mapping)]
+    # A mode can name a target that another rule of the card declares (Fatal Push's revolt mode).
+    shared: dict[str, Any] = {}
+    for rule in rules:
+        for key, value in _decisions(rule).items():
+            shared.setdefault(key, value)
+    for rule in rules:
         for modifier in rule.get("modifiers") or []:
             if isinstance(modifier, Mapping) and modifier.get("kind") == "suppressTriggerCreation":
                 found.append(Answer(name, "stopper", where=modifier.get("causedBy")))
         own, theirs = _events(rule)
-        decisions = _decisions(rule)
-        for effect in _walk(rule.get("effects") or []):
+        instant = _speed(card, rule)
+        decisions = {**shared, **_decisions(rule)}
+        for effect, guards in _guarded(rule.get("effects") or []):
             kind = effect.get("kind")
             if kind == "dealDamage":
-                targeted, where = _candidates_where(effect.get("recipient"), decisions)
+                targeted, where = _guard_where(guards, effect.get("recipient"), decisions)
                 amount = effect.get("amount")
                 variable = isinstance(amount, Mapping) and amount.get("kind") in {"boundValue", "powerOf"}
                 if targeted:
-                    found.append(Answer(name, "damage", _int(amount), where, own, theirs, variable))
+                    found.append(Answer(name, "damage", _int(amount), where, own, theirs, variable, instant=instant))
             elif kind == "destroyPermanent":
-                targeted, where = _candidates_where(effect.get("permanent"), decisions)
+                targeted, where = _guard_where(guards, effect.get("permanent"), decisions)
                 if targeted:
-                    found.append(Answer(name, "destroy", None, where, own, theirs))
+                    found.append(Answer(name, "destroy", None, where, own, theirs, instant=instant))
             elif kind in {"exile", "exileCard", "exilePermanent"}:
                 ref = effect.get("object") or effect.get("permanent") or effect.get("card")
-                targeted, where = _candidates_where(ref, decisions)
+                targeted, where = _guard_where(guards, ref, decisions)
                 if targeted:
-                    found.append(Answer(name, "exile", None, where, own, theirs))
+                    found.append(Answer(name, "exile", None, where, own, theirs, instant=instant))
             elif kind == "modifyPowerToughness":
                 toughness = _int(effect.get("toughness"))
-                targeted, where = _candidates_where(effect.get("object") or effect.get("permanent"), decisions)
+                targeted, where = _guard_where(guards, effect.get("object") or effect.get("permanent"), decisions)
                 if targeted and toughness is not None and toughness < 0:
-                    found.append(Answer(name, "shrink", -toughness, where, own, theirs))
+                    found.append(Answer(name, "shrink", -toughness, where, own, theirs, instant=instant))
             elif kind in {"returnPermanentToOwnersHand", "returnToOwnersHand"}:
-                targeted, where = _candidates_where(effect.get("permanent") or effect.get("object"), decisions)
+                targeted, where = _guard_where(guards, effect.get("permanent") or effect.get("object"), decisions)
                 if targeted:
-                    found.append(Answer(name, "bounce", None, where, own, theirs))
+                    found.append(Answer(name, "bounce", None, where, own, theirs, instant=instant))
             elif kind in {"counterSpell", "counterStackObject"}:
-                targeted, where = _candidates_where(effect.get("spell") or effect.get("object"), decisions)
+                targeted, where = _guard_where(guards, effect.get("spell") or effect.get("object"), decisions)
                 if targeted:
-                    found.append(Answer(name, "counter", None, where, own, theirs))
+                    found.append(Answer(name, "counter", None, where, own, theirs, instant=instant))
     return found
 
 
@@ -301,6 +374,17 @@ class EventSources:
 
     cards: dict[str, int] = field(default_factory=dict)
     burst: float = 0.0
+    values: dict[str, float] = field(default_factory=dict)
+    """Mana value of each source."""
+    bursts: dict[str, float] = field(default_factory=dict)
+    """Most cards each source draws at once."""
+
+    def castable(self, turn: int) -> EventSources:
+        """The sources the opponent can cast by `turn` (mana value at most the turn): Blood for the Blood
+        God!'s eight cards do not help an answer on turn 3."""
+        keep = {n: c for n, c in self.cards.items() if self.values.get(n, 0.0) <= turn}
+        bursts = {n: self.bursts.get(n, 1.0) for n in keep}
+        return EventSources(keep, max(bursts.values(), default=0.0), {n: self.values.get(n, 0.0) for n in keep}, bursts)
 
     def probability(self, deck_size: int, seen: int) -> float:
         """P(at least one source among `seen` cards of a `deck_size` deck)."""
@@ -330,6 +414,9 @@ def draw_sources(cards: Sequence[Mapping[str, Any]]) -> EventSources:
                 continue
             best = max(best, _int(node.get("count")) or 1.0)
         if best:
-            sources.cards[str(card["name"])] = int(card.get("copies", 1) or 1)
+            name = str(card["name"])
+            sources.cards[name] = int(card.get("copies", 1) or 1)
             sources.burst = max(sources.burst, best)
+            sources.values[name] = mana_value(card) or 0.0
+            sources.bursts[name] = best
     return sources
