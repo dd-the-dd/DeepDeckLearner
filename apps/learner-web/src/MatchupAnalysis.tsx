@@ -4,7 +4,6 @@ import { CardImages } from './matchup-card-images';
 import CardName from './MatchupCardName';
 import MatchupCards from './MatchupCards';
 import MatchupGraph from './MatchupGraph';
-import MatchupHands from './MatchupHands';
 import MatchupPlans, { LineLabel } from './MatchupPlans';
 import MatchupVerdict from './MatchupVerdict';
 import {
@@ -14,7 +13,9 @@ import {
 import './matchup-report.css';
 import DeckPicker from './DeckPicker';
 
-export const TABS = ['Cards', 'Plans', 'Hands', 'Interactions', 'Graph', 'Details'] as const;
+// Hands is hidden: it analyses one deck without the opponent. MatchupHands stays for the future "Hands to keep" tab
+// (docs/matchup-analysis-ux.md).
+export const TABS = ['Plans', 'Cards', 'Interactions', 'Details', 'Graph'] as const;
 export type Tab = typeof TABS[number];
 
 type Stage = { label: string; state: 'idle' | 'running' | 'done' | 'error'; seconds?: number };
@@ -113,7 +114,7 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
   const [picks, setPicks] = useState({ me: deckA, opponent: deckB });
   useEffect(() => { setPicks({ me: deckA, opponent: deckB }); }, [deckA, deckB]);
   const [onThePlay, setOnThePlay] = useState(true);
-  const [tab, setTab] = useState<Tab>('Cards');
+  const [tab, setTab] = useState<Tab>('Plans');
   const format = decks.find(d => d.id === deckA)?.format ?? 'legacy';
   const ready = Boolean(deckA && deckB);
   const graph = useLoad(ready ? () => analyzeMatchup(deckA, deckB, format) : null, `${deckA}|${deckB}|${format}`);
@@ -170,7 +171,6 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
             <div role="tabpanel" className="report-panel">
               {tab === 'Cards' && (r ? <MatchupCards report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Plans' && (r ? <MatchupPlans report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
-              {tab === 'Hands' && <MatchupHands decks={{ me: { id: deckA, name: names.me }, opponent: { id: deckB, name: names.opponent } }} format={format} onThePlay={onThePlay} />}
               {tab === 'Interactions' && (r ? <Interactions report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Graph' && (g ? <><MatchupGraph graph={g.view.graph} /><Coverage graph={g} /></> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
               {tab === 'Details' && (g ? <Details groups={g.view.details} /> : <p className="matchup-empty">Waiting for the effect graph.</p>)}

@@ -69,6 +69,7 @@ test('shows the side-by-side verdict and the server-computed card values', async
   expect(within(verdict).getByText(/Blood Moon: 4 of your 20 lands only make/)).toBeInTheDocument();
   expect(within(verdict).getAllByText('61%')).toHaveLength(2);
   expect(api.analyzeMatchupReport).toHaveBeenCalledWith('a', 'b', 'legacy', true);
+  fireEvent.click(screen.getByRole('tab', { name: 'Cards' }));
   expect(screen.getAllByText('kills Mole Man, Moloid Master (1 copy) only').length).toBeGreaterThan(0);
   expect(screen.getByText(/Interchangeable cards/)).toBeInTheDocument();
   expect(screen.getAllByRole('columnheader', { name: 'T4' }).length).toBeGreaterThan(0);
@@ -90,6 +91,15 @@ test('the play / draw toggle refetches the report and the tabs switch views', as
   fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
   expect(screen.getByText('graph canvas')).toBeInTheDocument();
   expect(screen.getByText(/9\/10 cards fully read/)).toBeInTheDocument();
+});
+
+test('opens on Plans and hides the Hands tab until it reads the opponent', async () => {
+  render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByRole('region', { name: 'Verdict' });
+  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Plans', 'Cards', 'Interactions', 'Details', 'Graph']);
+  expect(screen.getByRole('tab', { name: 'Plans' })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.queryByRole('tab', { name: 'Hands' })).toBeNull();
+  expect(api.analyzeLines).not.toHaveBeenCalled();
 });
 
 test('swapping the decks goes through the URL', async () => {
