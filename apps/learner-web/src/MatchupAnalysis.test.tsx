@@ -89,8 +89,10 @@ test('the play / draw toggle refetches the report and the tabs switch views', as
   expect(screen.getByText('Takes 5 points off their chance to be ready by T4.')).toBeInTheDocument();
   expect(screen.getByText('In time: castable T2, the line comes T3.')).toBeInTheDocument();
   expect(screen.getByText('kills Mole Man (2/1)')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Synergies' }));
   expect(screen.getByText('Lands in play')).toBeInTheDocument();
+  expect(screen.getByText(/counts or uses your lands/)).toBeInTheDocument();
+  expect(screen.getByText(/puts lands into play/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
   expect(screen.getByText('graph canvas')).toBeInTheDocument();
   expect(screen.getByText(/9\/10 cards fully read/)).toBeInTheDocument();
@@ -99,7 +101,7 @@ test('the play / draw toggle refetches the report and the tabs switch views', as
 test('opens on Plans and hides the Hands tab until it reads the opponent', async () => {
   render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
   await screen.findByRole('region', { name: 'Verdict' });
-  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Plans', 'Cards', 'Interactions', 'Details', 'Graph']);
+  expect(screen.getAllByRole('tab').map(t => t.textContent)).toEqual(['Plans', 'Cards', 'Interactions', 'Synergies', 'Graph']);
   expect(screen.getByRole('tab', { name: 'Plans' })).toHaveAttribute('aria-selected', 'true');
   expect(screen.queryByRole('tab', { name: 'Hands' })).toBeNull();
   expect(api.analyzeLines).not.toHaveBeenCalled();

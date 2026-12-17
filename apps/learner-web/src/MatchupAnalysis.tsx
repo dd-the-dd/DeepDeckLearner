@@ -1,22 +1,22 @@
 import { useEffect, useState } from 'react';
 import { analyzeMatchup, analyzeMatchupReport, type DeckSummary } from './api';
 import { CardImages } from './matchup-card-images';
-import CardName from './MatchupCardName';
 import MatchupCards from './MatchupCards';
 import MatchupGraph from './MatchupGraph';
 import MatchupInteractions from './MatchupInteractions';
 import MatchupPlans from './MatchupPlans';
+import MatchupSynergies from './MatchupSynergies';
 import MatchupVerdict from './MatchupVerdict';
 import {
   SIDE_TITLE, SIDES,
-  type DetailGroup, type MatchupGraph as Graph, type Side,
+  type MatchupGraph as Graph, type Side,
 } from './matchup-report';
 import './matchup-report.css';
 import DeckPicker from './DeckPicker';
 
 // Hands is hidden: it analyses one deck without the opponent. MatchupHands stays for the future "Hands to keep" tab
 // (docs/matchup-analysis-ux.md).
-export const TABS = ['Plans', 'Cards', 'Interactions', 'Details', 'Graph'] as const;
+export const TABS = ['Plans', 'Cards', 'Interactions', 'Synergies', 'Graph'] as const;
 export type Tab = typeof TABS[number];
 
 type Stage = { label: string; state: 'idle' | 'running' | 'done' | 'error'; seconds?: number };
@@ -51,21 +51,6 @@ function useLoad<T>(run: (() => Promise<T>) | null, key: string): Load<T> {
 
 function stage<T>(label: string, load: Load<T>): Stage {
   return { label, seconds: load.seconds, state: load.error ? 'error' : load.running ? 'running' : load.value ? 'done' : 'idle' };
-}
-
-function Details({ groups }: { groups: DetailGroup[] }) {
-  if (groups.length === 0) return <p className="matchup-empty">No synergy found.</p>;
-  const names = (cards: string[]) => cards.map((c, j) => <span key={c}>{j > 0 && ', '}<CardName name={c} /></span>);
-  return (
-    <ul className="details-groups">
-      {groups.map((g, i) => (
-        <li key={i} className={`side-${g.side}`}>
-          <span className="details-side">{SIDE_TITLE[g.side]}</span> <strong>{g.resource}</strong>: {names(g.from)} → {names(g.to)}
-          <small> ({g.relations.join(', ')})</small>
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 function Coverage({ graph }: { graph: Graph }) {
@@ -144,7 +129,7 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
               {tab === 'Plans' && (r ? <MatchupPlans report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Interactions' && (r ? <MatchupInteractions report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Graph' && (g ? <><MatchupGraph graph={g.view.graph} /><Coverage graph={g} /></> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
-              {tab === 'Details' && (g ? <Details groups={g.view.details} /> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
+              {tab === 'Synergies' && (g ? <MatchupSynergies groups={g.view.details} /> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
             </div>
           </>
         )}
