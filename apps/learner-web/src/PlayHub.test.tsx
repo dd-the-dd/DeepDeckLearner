@@ -339,3 +339,18 @@ test('the AI rhythm says when it paces decisions and when it is only a decision 
   fireEvent.click(screen.getByText('Match setup & limits'));
   expect(screen.getByText('10 s decision budget · no pacing')).toBeVisible();
 });
+
+test('an AI seat chooses its deck first, then the agents that master it', async () => {
+  const burn: DeckSummary = { ...human, id: 'burn', name: 'Burn deck' };
+  const burnPilot = { ...agent, id: 'programmatic-burn00000000', name: 'Burn pilot', deckVersionIds: [burn.id], decks: [burn] } as ProgrammaticAgent;
+  render(<PlayHub {...props()} agents={[agent, burnPilot, commanderAgent]} decks={[human, mastered, burn, commander]} />); pickHumanDeck();
+  const aiSeat = document.querySelector('.seat-card.agent') as HTMLElement;
+  const deckField = within(aiSeat).getByRole('combobox', { name: 'Deck' });
+  const agentField = within(aiSeat).getByRole('combobox', { name: 'Agent' });
+  expect(deckField.compareDocumentPosition(agentField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  chooseDeck(aiSeat, burn.name);
+  // The deck's pilot follows the deck, and the Legacy agents listed are the ones that master it.
+  expect(agentField).toHaveValue(burnPilot.id);
+  const legacy = (within(agentField).getAllByRole('option') as HTMLOptionElement[]).map(o => o.value).filter(v => v && v !== 'random' && !v.startsWith(commanderAgent.id));
+  expect(legacy).toEqual(agentChoices([burnPilot], { format: 'legacy' }).map(choice => choice.value));
+});
