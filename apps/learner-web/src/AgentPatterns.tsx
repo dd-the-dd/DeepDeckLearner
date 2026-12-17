@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import type { HeuristicCatalog, ProgrammaticAgent } from './api';
+import Notice from './Notice';
 
 type Pattern = ProgrammaticAgent['strategyGraph']['patterns'][number];
 const lines = (value: string) => [...new Set(value.split('\n').map((item) => item.trim()).filter(Boolean))];
@@ -56,7 +57,7 @@ export default function AgentPatterns({ patterns, catalog, onChange, openAssista
       {Object.entries(adjustments).map(([node, value]) => <div className="rule-adjustment" key={node}><label>{catalog?.items.find((item) => item.id === node)?.name || node}<input aria-label={`Adjustment for ${node}`} type="number" min="-2" max="2" step="0.1" value={value} onChange={(event) => setAdjustments({ ...adjustments, [node]: Number(event.target.value) })} /></label><button type="button" aria-label={`Remove concern ${node}`} onClick={() => setAdjustments(Object.fromEntries(Object.entries(adjustments).filter(([key]) => key !== node)))}>Remove</button></div>)}
       <p>Positive values increase this concern; negative values reduce it for matching cards. Save the strategy to activate the rule.</p>
       <div className="form-actions"><button className="primary-action" type="submit">Apply rule to draft</button><button type="button" onClick={() => setEditing(null)}>Cancel rule</button></div>
-      {error && <p className="inline-error" role="alert">{error}</p>}
+      {error && <Notice tone="error">{error}</Notice>}
     </form>}
   </section>;
 }

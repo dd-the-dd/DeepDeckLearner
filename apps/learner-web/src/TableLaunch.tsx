@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import AsyncActionButton from './AsyncActionButton';
 import { loadJob, stopJob, watchRoute, type Job } from './api';
 import { playbookProgressLabel } from './playbook-variant';
+import Notice from './Notice';
 
 export function mergeObservedJob(current: Job, incoming: Job): Job {
   if (current.id !== incoming.id) return incoming;
@@ -61,9 +62,9 @@ export default function TableLaunch({ job, onUpdate, onClose }: {
       <li className="current"><span className="async-button-spinner" aria-hidden="true" /><div><strong>{job.status === 'queued' ? 'Waiting for the local worker' : job.details?.playbook?.state === 'preparing' ? playbookProgressLabel(job) : 'Connecting agent & Engine'}</strong><small>The table will open here as soon as it is ready.</small></div></li>
     </ol>}
     <p className="table-launch-match">{job.label}</p>
-    {job.details?.playbook?.state === 'fallback' && job.details.playbook.note && <p className="inline-notice" role="note">{job.details.playbook.note}</p>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
-    {setupIssue && <p className="inline-error" role="alert">{setupIssue}</p>}
+    {job.details?.playbook?.state === 'fallback' && job.details.playbook.note && <Notice role="note">{job.details.playbook.note}</Notice>}
+    {error && <Notice tone="error">{error}</Notice>}
+    {setupIssue && <Notice tone="error">{setupIssue}</Notice>}
     {!pending && job.logs?.length > 0 && <details><summary>Technical details</summary><pre>{job.logs.slice(-8).join('\n')}</pre></details>}
     <div className="table-launch-actions">{pending ? <>
       <AsyncActionButton type="button" loading={stopping} loadingLabel="Stopping & saving trace…" onClick={() => void cancel()}>Cancel launch</AsyncActionButton>

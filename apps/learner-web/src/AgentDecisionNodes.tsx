@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { AgentDecisionNode, HeuristicCatalog } from './api';
 import './agent-decision-nodes.css';
+import Notice from './Notice';
 
 const split = (text: string) => [...new Set(text.split(/[,;\n]/).map(s => s.trim()).filter(Boolean))];
 const names = (text: string) => [...new Set(text.split('\n').map(s => s.trim()).filter(Boolean))];
@@ -93,6 +94,6 @@ export default function AgentDecisionNodes({nodes, catalog, onChange, openAssist
       <details><summary>How this changes a decision</summary><p>Inputs and base preference are added, then bounded between −1 and +1. This value × importance × 100 is added to a legal action's score. Connections from another node use its bounded weighted value. A disabled or nonmatching node sends zero. No LLM runs during play.</p><p>Applies to spells, abilities, lands, passing, combat, mulligans and bottoming cards. It does not change legality, sideboarding or resolution choices. Keeping a four-card hand remains the baseline safety rule. These are custom preferences, not proven improvements.</p></details>
       <div className="form-actions"><button type="submit" className="primary-action">Apply node to draft</button><button type="button" onClick={()=>setDraft(null)}>Cancel node</button></div>
     </form>}
-    {error && <p role="alert" className="inline-error">{error}</p>}
+    {error && <Notice tone="error">{error}</Notice>}
   </section>;
 }

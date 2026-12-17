@@ -7,6 +7,7 @@ import { DeckArtwork, ManaColors } from './DeckVisuals';
 import { correctDeckFolders, type DeckDeleteResult, type SiteDraftDeletion, type DeckFolderCard, type DeckFolderCorrection, type DeckFolderGroup, type DeckSummary } from './api';
 import { FORMAT_LABELS, folderIndex, publishDeckFolders, useDeckFolders, type DeckFormat } from './deck-search';
 import './deck-folders.css';
+import Notice from './Notice';
 
 type Selection = { kind: 'group' | 'deck'; id: string } | null;
 type Folder = { group: DeckFolderGroup | null; decks: DeckSummary[] };
@@ -137,7 +138,7 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
       })}
     </nav>
     <section className="deck-folder-detail" aria-live="polite">
-      {error && <p className="inline-error" role="alert">{error}</p>}
+      {error && <Notice tone="error">{error}</Notice>}
       {confirming && <DeleteDecksDialog decks={confirming} linkedIds={linkedIds} siteSyncAvailable={siteSyncAvailable} onCancel={() => setConfirming(null)} onDelete={onDelete} onDone={(deleted) => { setPicked((current) => new Set([...current].filter((id) => !deleted.includes(id)))); }} />}
       {current?.kind === 'group' && selectedGroup && <GroupDetail key={selectedGroup.id} group={selectedGroup} saving={saving || busyId === 'format'} onChangeFormat={onChangeFormat && selectedGroup.deckIds.every(isLocal) ? onChangeFormat : undefined} onRename={(name) => void correct({ action: 'rename', groupId: selectedGroup.id, name })} onSelect={(id) => setSelection({ kind: 'deck', id })} />}
       {selectedDeck && <DeckDetail key={selectedDeck.id} deck={selectedDeck} group={selectedGroup && selectedGroup.deckIds.length > 1 ? selectedGroup : undefined} manual={Boolean(selectedGroup?.manual)}

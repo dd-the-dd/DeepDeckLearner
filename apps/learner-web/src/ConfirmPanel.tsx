@@ -1,6 +1,7 @@
 import { useCallback, useId, useRef, useState, type ReactNode } from 'react';
 import AsyncActionButton from './AsyncActionButton';
 import './confirm-panel.css';
+import Notice from './Notice';
 
 export type ConfirmPanelProps = {
   /** The question, as a sentence ("Delete “My tournament”?"). It names the dialog. */
@@ -31,7 +32,7 @@ export default function ConfirmPanel({ title, children, confirmLabel, busyLabel 
   return <section className={`confirm-panel ${danger ? 'danger-zone' : ''} ${className}`.trim()} role="alertdialog" aria-labelledby={`${id}-title`} aria-describedby={children ? `${id}-text` : undefined}>
     <strong id={`${id}-title`}>{title}</strong>
     {children && <div id={`${id}-text`} className="confirm-panel-text">{children}</div>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
+    {error && <Notice tone="error">{error}</Notice>}
     <div className="confirm-panel-actions">
       <button type="button" className="secondary-action" disabled={busy} onClick={onCancel}>{cancelLabel}</button>
       <AsyncActionButton type="button" className={danger ? 'danger' : 'primary-action'} loading={busy} loadingLabel={busyLabel} onClick={onConfirm}>{confirmLabel}</AsyncActionButton>

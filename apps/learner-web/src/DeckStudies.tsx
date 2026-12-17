@@ -4,6 +4,7 @@ import {sampleOpeningHand,noteCards,noteName,noteText,type StudyNote} from './de
 import './deck-studies.css';
 import DeckRelationshipSummary from './DeckRelationshipSummary';
 import AsyncActionButton from './AsyncActionButton';
+import Notice from './Notice';
 
 export type StudyDraft = {combos:StudyNote[];openingHands:StudyNote[]};
 type Editor = {kind:keyof StudyDraft;index:number|null;name:string;cards:string;notes:string;verdict:string};
@@ -73,6 +74,6 @@ export default function DeckStudies({value,cards,version,disabled,dirty,onChange
     </fieldset></form>}
     {dirty && !editor && <div className="study-draft-notice"><p>Study changes are not saved yet.</p><div className="study-note-actions">{onSave && <AsyncActionButton className="primary-action" type="button" loading={disabled} disabled={saveDisabled} loadingLabel="Saving deck…" onClick={()=>void onSave()}>Save deck changes</AsyncActionButton>}<button type="button" disabled={disabled} onClick={onDiscard}>Discard study changes</button></div></div>}
     {latest && <details className="study-latest"><summary>Latest saved study notes · for conflict review</summary>{(['combos','openingHands'] as const).map(kind=><div key={kind}><h4>{kind==='combos'?'Latest combos':'Latest opening hands'}</h4>{latest[kind].map((note,index)=><p key={index}><strong>{noteName(note)}</strong> · {noteCards(note).join(' / ')} · {noteText(note)}</p>)}</div>)}</details>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
+    {error && <Notice tone="error">{error}</Notice>}
   </section>;
 }

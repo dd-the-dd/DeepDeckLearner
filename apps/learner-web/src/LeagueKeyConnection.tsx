@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import AsyncActionButton from './AsyncActionButton';
 import AssistantToolEvents from './AssistantToolEvents';
 import { saveApiKey, testLeagueMcp, type AccountStatus, type AssistantToolEvent } from './api';
+import Notice from './Notice';
 
 export default function LeagueKeyConnection({account,siteUrl,onChanged}: {account:AccountStatus|null;siteUrl:string;onChanged:()=>void|Promise<void>}) {
   const [key,setKey]=useState('');
@@ -33,10 +34,10 @@ export default function LeagueKeyConnection({account,siteUrl,onChanged}: {accoun
     <a className="league-key-link" href={new URL('/account',siteUrl).href} target="_blank" rel="noreferrer">Generate or manage my League API key ↗</a>
     <form onSubmit={submit}><label>League account API key<input type="password" autoComplete="off" spellCheck={false} value={key} disabled={busy} onChange={event=>setKey(event.target.value)} placeholder={account?.configured||saved?'Saved key kept unless replaced':'ddl_agent_…'}/></label><AsyncActionButton loading={busy} loadingLabel="Checking key and MCP…" disabled={!validInput}>Save & test connection</AsyncActionButton></form>
     <button type="button" disabled={busy||!(account?.configured||saved)} onClick={()=>void check(false)}>Test saved key · no LLM call</button>
-    <p className={connected===true?'inline-success':'inline-notice'} role="status">{busy?'Checking the credential and MCP access on the server…':connected===true?'Connected to League MCP with the configured credential.':connected===false?'MCP access was not confirmed. Saving a key does not grant extra permissions; check the server response below.':saved?'Key saved locally. MCP access is not yet confirmed.':'A saved key is not proof of MCP access. Test it to confirm.'}</p>
+    <Notice tone={connected===true?'success':'info'} role="status">{busy?'Checking the credential and MCP access on the server…':connected===true?'Connected to League MCP with the configured credential.':connected===false?'MCP access was not confirmed. Saving a key does not grant extra permissions; check the server response below.':saved?'Key saved locally. MCP access is not yet confirmed.':'A saved key is not proof of MCP access. Test it to confirm.'}</Notice>
     <small>The server checks the key’s scopes and the account’s MCP entitlement. Local play and your LLM connection are independent.</small>
     <AssistantToolEvents events={events}/>
-    {error&&<p className="inline-error" role="alert">{error}</p>}
-    {warning&&<p className="inline-notice" role="status">{warning}</p>}
+    {error&&<Notice tone="error">{error}</Notice>}
+    {warning&&<Notice tone="warn">{warning}</Notice>}
   </div>;
 }

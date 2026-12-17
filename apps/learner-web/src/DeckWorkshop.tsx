@@ -10,6 +10,7 @@ import DeckFolderBrowser from './DeckFolders';
 import DeckSyncAll from './DeckSyncAll';
 import {mergeStudyNotes} from './deck-studies';
 import { DeckArtwork, ManaColors, ManaCost } from './DeckVisuals';
+import Notice from './Notice';
 import {
   autocompleteCards,
   ApiError,
@@ -274,7 +275,7 @@ function DeckEditor({
 
       <section className="deck-card-editor feature-card">
         <nav className="deck-zone-tabs">{SECTIONS.filter((item) => deck.format === 'commander' || item.id !== 'commander').map((item) => { const count = deck.cards.filter((card) => card.section === item.id && !card.isGamePiece && !card.isToken).reduce((sum, card) => sum + card.quantity, 0); return <button type="button" className={section === item.id ? 'active' : ''} onClick={() => setSection(item.id)} key={item.id}>{item.label}<span>{count}</span></button>; })}</nav>
-        {visible.some(({ card }) => card.isGamePiece || card.isToken) && <p className="inline-notice">Tokens and markers stay available as game pieces. They do not count toward the deck or sideboard size.</p>}
+        {visible.some(({ card }) => card.isGamePiece || card.isToken) && <Notice>Tokens and markers stay available as game pieces. They do not count toward the deck or sideboard size.</Notice>}
         <form className="deck-card-search" onSubmit={(event) => { event.preventDefault(); void addCard(query); }}><span>＋</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Add a card to ${section}…`} disabled={saving} /><button type="submit" disabled={!query.trim() || saving}>Add</button>{suggestions.length > 0 && <div className="card-suggestions">{suggestions.slice(0, 8).map((name) => <button type="button" onClick={() => void addCard(name)} key={name}>{name}</button>)}</div>}</form>
         <CardResearch key={deck.id} deckId={deck.id} format={deck.format} zone={SECTIONS.find((item) => item.id === section)?.label || section} disabled={saving} onAdd={(name) => addCard(name, true)} />
         {visible.length ? <div className="deck-card-list">{visible.map(({ card, index }) => <article key={`${card.name}-${card.section}`}>
@@ -287,8 +288,8 @@ function DeckEditor({
       </section>
     </div>
     <DeckStudies key={`${deck.id}:study:${studyEpoch}`} value={studies} cards={deck.cards} serverState={deck.serverState} version={deck.version} disabled={saving} dirty={studyDirty} onSave={saveDetails} saveDisabled={Boolean(localConflict)} onChange={setStudies} onEditingChange={setStudyEditorOpen} onDiscard={()=>setStudies({combos:structuredClone(savedText.current.combos ?? []),openingHands:structuredClone(savedText.current.openingHands ?? [])})} openAssistant={openAssistant} latest={localConflict?{combos:localConflict.combos ?? [],openingHands:localConflict.openingHands ?? []}:undefined}/>
-    {studyEditorOpen && <p className="inline-notice">Apply or cancel the study note before saving the deck. Your form is not saved yet.</p>}
-    {(message || error) && <p className={error ? 'inline-error' : 'inline-success'} role="status">{error || message}</p>}
+    {studyEditorOpen && <Notice>Apply or cancel the study note before saving the deck. Your form is not saved yet.</Notice>}
+    {(message || error) && <Notice tone={error ? 'error' : 'success'} role="status">{error || message}</Notice>}
   </div>;
 }
 
@@ -445,7 +446,7 @@ export default function DeckWorkshop({
       <div className="filter-row"><button className="semantic-shortcut" type="button" onClick={openAssistant}>✦ Describe the deck you want</button></div>
       {results.length > 0 && <div className="search-results">{results.map((deck) => { const exists = downloaded.some((item) => item.id === deck.id); return <article key={deck.id}><DeckArtwork deck={deck} /><div><strong>{deck.name}</strong><small>{deck.creator || 'League player'} · {deck.playableCardCount} cards · v{deck.version}</small>{colors(deck)}</div><AsyncActionButton loading={busy === deck.id} loadingLabel="Importing…" disabled={exists || Boolean(busy)} onClick={() => void importLeague(deck)}>{exists ? 'On this computer' : 'Import'}</AsyncActionButton></article>; })}</div>}
       {!results.length && <div className="search-inspiration"><span>Not sure where to begin?</span><button type="button" onClick={openAssistant}>“Build a resilient Legacy tempo shell with a low curve”</button><button type="button" onClick={openAssistant}>“Find something similar to my Dimir list”</button></div>}
-      {error && <p className="inline-error" role="alert">{error}</p>}
+      {error && <Notice tone="error">{error}</Notice>}
     </section>
     <section className="feature-card deck-library-card">
       <header className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Your deck workshop</h2><p>Create a list without code, fork a League deck, then teach an agent to pilot it. Alike lists are filed together as variants of one common deck.</p></div><div className="deck-library-actions">{account?.valid && <DeckSyncAll onSynced={async () => { await refresh(); await refreshServer(); }} />}<AsyncActionButton className="primary-action" loading={busy === 'new'} loadingLabel="Creating…" onClick={() => void createNew()}>＋ New deck</AsyncActionButton></div></header>
@@ -453,10 +454,10 @@ export default function DeckWorkshop({
     </section>
     <details className="feature-card owned-site-decks deck-workshop-strip"><summary><span className="section-kicker">Your League account</span><strong>My site decks</strong><small>{account?.valid ? `${serverDecks.length} on the site` : 'Not connected'}</small></summary><section>
       <header className="feature-heading"><div><span className="section-kicker">Your League account</span><h2>My site decks</h2><p>Continue a deck you started on the site, with its tags and sideboard.</p></div>{account?.valid ? <button type="button" disabled={serverLoading} onClick={() => void refreshServer()}>{serverLoading ? 'Refreshing…' : 'Refresh'}</button> : <button className="secondary-action" type="button" onClick={openSettings}>Connect my account</button>}</header>
-      {account?.valid && !serverDecks.length && !serverLoading && !serverError && <p className="inline-notice">No site drafts yet. Publish a local list above to start your collection.</p>}
+      {account?.valid && !serverDecks.length && !serverLoading && !serverError && <Notice>No site drafts yet. Publish a local list above to start your collection.</Notice>}
       {serverLoading && <p role="status">Loading your site decks…</p>}
       <div className="owned-deck-list">{serverDecks.map((deck) => <article key={deck.id}><div><strong>{deck.name}</strong><small>{[deck.state?.format, deck.hasUnpublishedChanges ? 'Unpublished draft' : deck.version ? `Published v${deck.version}` : ''].filter(Boolean).join(' · ') || 'Site draft'}</small></div><AsyncActionButton loading={busy === deck.id} loadingLabel="Opening…" disabled={Boolean(busy)} onClick={() => void openServerDeck(deck)}>{workspaces.some((item) => item.syncStatus?.workspaceId === deck.id) ? 'Open local copy' : 'Import & edit'}</AsyncActionButton></article>)}</div>
-      {serverError && <p className="inline-error" role="alert">{serverError}</p>}
+      {serverError && <Notice tone="error">{serverError}</Notice>}
     </section></details>
   </div>;
 }
