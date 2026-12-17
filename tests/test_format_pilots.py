@@ -285,13 +285,28 @@ def test_a_game_that_starts_stops_the_backlog_compile_and_takes_it_up_after(tmp_
     assert not precompiler._queued and not precompiler._backlog
 
 
-def test_a_stopped_child_compile_releases_its_lock(tmp_path: Path) -> None:
+def test_a_stopped_child_compile_releases_its_lock(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    import sys
+
+    from deepdeck_learner import format_pilots
     from deepdeck_learner.deck_playbooks import LOCK_FILE, deck_playbook_directory
     from deepdeck_learner.format_pilots import CompilePreempted, compile_in_child
 
+    lock = deck_playbook_directory(tmp_path, "deck-1") / LOCK_FILE
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    # A compile that takes its lock and then runs until it is stopped, whatever the machine.
+    script = (
+        "import os, pathlib, time; "
+        f"pathlib.Path({str(lock)!r}).write_text(str(os.getpid())); time.sleep(120)"
+    )
+    real = subprocess.Popen
+    monkeypatch.setattr(
+        format_pilots.subprocess, "Popen", lambda _args, **kw: real([sys.executable, "-c", script], **kw)
+    )
     with pytest.raises(CompilePreempted):
-        compile_in_child(tmp_path, "deck-1", "Slow", [], timeout=120, stop=lambda: True)
-    assert not (deck_playbook_directory(tmp_path, "deck-1") / LOCK_FILE).exists()
+        compile_in_child(tmp_path, "deck-1", "Slow", [], timeout=120, stop=lock.exists)
+    assert not lock.exists()
 
 
 def test_a_background_compile_runs_apart_and_reports_its_failure(tmp_path: Path) -> None:
