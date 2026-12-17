@@ -244,7 +244,7 @@ def test_the_backlog_waits_while_games_play_but_imports_do_not(tmp_path: Path) -
     precompiler = PlaybookPrecompiler(
         SimpleNamespace(root=tmp_path),
         lambda: "http://127.0.0.1:8787",
-        compile_playbook=lambda manager, deck_id, url: compiled.append(deck_id),
+        compile_playbook=lambda manager, deck_id, url, **_kw: compiled.append(deck_id),
         pause=0.01,
         busy=busy,
     )
@@ -253,6 +253,60 @@ def test_the_backlog_waits_while_games_play_but_imports_do_not(tmp_path: Path) -
     precompiler._drain()
     assert compiled == ["imported", "old"]
     assert checks == [True, True, False]  # Only the backlog deck asked, and waited.
+
+
+def test_a_game_that_starts_stops_the_backlog_compile_and_takes_it_up_after(tmp_path: Path) -> None:
+    """A match is never queued behind the startup backlog: the running backlog compile stops
+    as soon as a game is queued, and resumes once the games are over."""
+    from deepdeck_learner.format_pilots import CompilePreempted
+
+    games = iter([False, True, True, False])  # Free, then a game is queued, then it ends.
+    attempts: list[str] = []
+
+    def busy() -> bool:
+        return next(games, False)
+
+    def compile_playbook(manager: Any, deck_id: str, url: str, *, stop: Any = None) -> None:
+        attempts.append(deck_id)
+        if stop is not None and stop():
+            raise CompilePreempted(deck_id)
+
+    precompiler = PlaybookPrecompiler(
+        SimpleNamespace(root=tmp_path),
+        lambda: "http://127.0.0.1:8787",
+        compile_playbook=compile_playbook,
+        pause=0.01,
+        busy=busy,
+    )
+    precompiler._backlog.extend(["old-1"])
+    precompiler._queued.add("old-1")
+    precompiler._drain()
+    assert attempts == ["old-1", "old-1"]  # Stopped once by the game, then compiled.
+    assert not precompiler._queued and not precompiler._backlog
+
+
+def test_a_stopped_child_compile_releases_its_lock(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    import sys
+
+    from deepdeck_learner import format_pilots
+    from deepdeck_learner.deck_playbooks import LOCK_FILE, deck_playbook_directory
+    from deepdeck_learner.format_pilots import CompilePreempted, compile_in_child
+
+    lock = deck_playbook_directory(tmp_path, "deck-1") / LOCK_FILE
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    # A compile that takes its lock and then runs until it is stopped, whatever the machine.
+    script = (
+        "import os, pathlib, time; "
+        f"pathlib.Path({str(lock)!r}).write_text(str(os.getpid())); time.sleep(120)"
+    )
+    real = subprocess.Popen
+    monkeypatch.setattr(
+        format_pilots.subprocess, "Popen", lambda _args, **kw: real([sys.executable, "-c", script], **kw)
+    )
+    with pytest.raises(CompilePreempted):
+        compile_in_child(tmp_path, "deck-1", "Slow", [], timeout=120, stop=lock.exists)
+    assert not lock.exists()
 
 
 def test_a_background_compile_runs_apart_and_reports_its_failure(tmp_path: Path) -> None:

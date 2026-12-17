@@ -182,7 +182,7 @@ def _seat(agent_id: str, *, playbook: bool | str = False, decks: tuple[str, ...]
             "decks": [{"id": deck, "name": deck.upper(), "cards": []} for deck in decks]}
 
 
-def test_prepare_playbooks_compiles_each_deck_once_and_falls_back_on_failure(tmp_path, capsys) -> None:
+def test_prepare_playbooks_compiles_the_drawn_decks_once_and_falls_back_on_failure(tmp_path, capsys) -> None:
     calls = []
 
     def ensure(_root, deck_id, _name, _cards, **_kwargs):
@@ -191,20 +191,122 @@ def test_prepare_playbooks_compiles_each_deck_once_and_falls_back_on_failure(tmp
             raise RuntimeError("engine down")
         return {"folder": f"/books/{deck_id}", "compiled": True}
 
-    spec = {"seats": [_seat("a", playbook=True, decks=("d1", "d2")), _seat("a"),
-                      {**_seat("b"), "agentPool": [_seat("b", playbook=True)]}]}
-    local_batch.prepare_playbooks(tmp_path, spec, ensure)
+    seats = [_seat("a", playbook=True, decks=("d1", "d2", "d3")), _seat("a"), _seat("b", playbook=True)]
+    spec = {"seats": seats}
+    decks = [seats[0]["decks"][0], seats[1]["decks"][0], seats[2]["decks"][0]]
+    cache: dict[str, Any] = {}
+    local_batch.prepare_playbooks(tmp_path, spec, decks, ensure, cache=cache)
 
-    assert calls == ["d1", "d2"]
+    assert calls == ["d1"]  # Only the drawn deck, once, though two Playbook seats play it.
     seat = spec["seats"][0]
     assert seat["playbookFolders"] == ["/books/d1"]
-    assert "D2" in seat["playbookVariant"]["note"]
+    assert seat["playbookVariant"]["note"] is None
     assert local_batch.playbook_selection(seat, "d1") == {"requested": True, "used": True}
-    assert local_batch.playbook_selection(seat, "d2")["used"] is False
     assert local_batch.playbook_selection(spec["seats"][1], "d1") is None
-    assert spec["seats"][2]["agentPool"][0]["playbookFolders"] == ["/books/d1"]
+    assert spec["seats"][2]["playbookFolders"] == ["/books/d1"]
     assert "DEEPDECK_PLAYBOOK_PROGRESS" in capsys.readouterr().out
     assert local_batch.runner_key(seat) == "a#playbook" and local_batch.runner_key(spec["seats"][1]) == "a"
+
+    # A later game that draws a failing deck compiles only that one and keeps the first.
+    local_batch.prepare_playbooks(tmp_path, spec, [seats[0]["decks"][1], *decks[1:]], ensure, cache=cache)
+    assert calls == ["d1", "d2"]
+    assert seat["playbookFolders"] == ["/books/d1"]
+    assert "D2" in seat["playbookVariant"]["note"]
+    assert local_batch.playbook_selection(seat, "d2")["used"] is False
+
+
+@pytest.mark.asyncio
+async def test_random_against_random_prepares_only_the_two_drawn_playbooks(tmp_path, monkeypatch) -> None:
+    """A random deck is drawn before any playbook is prepared: a 130-deck pool must not compile
+    130 playbooks before a single game."""
+    directory = tmp_path / ".deepdeck" / "batches" / "abcdef0123456789"
+    directory.mkdir(parents=True)
+    pool = tuple(f"d{index}" for index in range(30))
+    spec = {"id": directory.name, "seed": 7, "firstSeed": 7, "format": "legacy", "games": 1,
+            "selectionVersion": "per-match/v1",
+            "seats": [{**_seat("a", playbook="v2", decks=pool), "randomDeck": True},
+                      {**_seat("b", playbook="v2", decks=pool), "randomDeck": True}]}
+    spec_path = directory / "batch-spec.json"
+    spec_path.write_text(json.dumps(spec))
+    compiled_decks: list[str] = []
+    played: list[list[str]] = []
+
+    async def serve():
+        await asyncio.Event().wait()
+
+    async def ready(**_kwargs):
+        pass
+
+    def runner(*_args, **_kwargs):
+        return SimpleNamespace(serve=serve, wait_until_connected=ready)
+
+    async def one_game(_client, _root, _batch, index, match_spec, _runners, _rng, _recorder, *, decks):
+        played.append([str(deck["id"]) for deck in decks])
+        assert {d for seat in match_spec["seats"] for d in seat["playbookVariant"]["decks"]} == set(played[-1])
+        return {"replayId": f"r-{index}"}
+
+    def ensure(_root, deck_id, *_args, **_kwargs):
+        compiled_decks.append(deck_id)
+        return {"folder": str(tmp_path / "books" / deck_id), "compiled": True}
+
+    monkeypatch.setattr(local_batch, "_runner", runner)
+    monkeypatch.setattr(local_batch, "_one_game", one_game)
+    monkeypatch.setattr(deck_playbooks, "ensure_deck_playbook", ensure)
+    await local_batch.run(argparse.Namespace(root=tmp_path, spec=spec_path, engine_url="http://127.0.0.1:8787"))
+
+    assert len(played) == 1 and len(compiled_decks) <= 2
+    assert sorted(compiled_decks) == sorted(set(played[0]))
+    # The same draw as before this change: the seed alone decides the decks.
+    import random
+
+    from deepdeck_learner.play_settings import game_seed
+    rng = random.Random(game_seed(spec, 1))
+    assert played[0] == [str(d["id"]) for d in local_batch._selected_decks(spec, rng)]
+
+
+@pytest.mark.asyncio
+async def test_a_later_game_loads_the_playbook_of_its_new_deck_into_the_same_runner(tmp_path, monkeypatch) -> None:
+    directory = tmp_path / ".deepdeck" / "batches" / "abcdef0123456789"
+    directory.mkdir(parents=True)
+    spec = {"id": directory.name, "seed": 1, "firstSeed": 1, "format": "legacy", "games": 2,
+            "seats": [{**_seat("a", playbook=True, decks=("d1", "d2")), "randomDeck": True}, _seat("b")]}
+    spec_path = directory / "batch-spec.json"
+    spec_path.write_text(json.dumps(spec))
+    draws = iter([["d1", "d1"], ["d2", "d1"]])
+    created: list[str] = []
+    reloaded: list[list[Path]] = []
+    pilot = object()
+
+    async def serve():
+        await asyncio.Event().wait()
+
+    async def ready(**_kwargs):
+        pass
+
+    def runner(path, *_args, on_agent=None, **_kwargs):
+        created.append(str(path))
+        if on_agent:
+            on_agent(pilot)
+        return SimpleNamespace(serve=serve, wait_until_connected=ready)
+
+    async def one_game(_client, _root, _batch, index, _spec, _runners, _rng, _recorder, **_kw):
+        return {"replayId": f"r-{index}"}
+
+    def attach(agent, _policy, _directory, shared):
+        assert agent is pilot
+        reloaded.append(shared)
+
+    monkeypatch.setattr(local_batch, "_runner", runner)
+    monkeypatch.setattr(local_batch, "_one_game", one_game)
+    monkeypatch.setattr(local_batch, "attach_playbook", attach)
+    monkeypatch.setattr(local_batch, "_selected_decks", lambda match_spec, _rng: [
+        {"id": d, "name": d, "cards": []} for d in next(draws)])
+    monkeypatch.setattr(deck_playbooks, "ensure_deck_playbook",
+                        lambda _root, deck_id, *_a, **_k: {"folder": f"/books/{deck_id}", "compiled": True})
+    await local_batch.run(argparse.Namespace(root=tmp_path, spec=spec_path, engine_url="http://127.0.0.1:8787"))
+
+    assert created == ["a", "b"]  # One runner per seat for both games.
+    assert reloaded == [[Path("/books/d1"), Path("/books/d2")]]
 
 
 @pytest.mark.asyncio
@@ -227,7 +329,7 @@ async def test_a_mirror_seats_the_pilot_and_its_playbook_variant_as_two_runners(
         connected.append((str(path), shared_playbooks, namespace))
         return SimpleNamespace(serve=serve, wait_until_connected=ready)
 
-    async def one_game(_client, _root, _batch, index, match_spec, runners, _rng, _recorder):
+    async def one_game(_client, _root, _batch, index, match_spec, runners, _rng, _recorder, **_kw):
         assert set(runners) == {"a", "a#playbook"}
         assert match_spec["seats"][1]["playbookVariant"]["decks"]["d1"]["ok"]
         return {"replayId": f"r-{index}"}
@@ -262,7 +364,7 @@ async def test_a_mirror_seats_both_playbook_variants_as_two_runners(tmp_path, mo
         connected.append((shared_playbooks, namespace, cast_equity))
         return SimpleNamespace(serve=serve, wait_until_connected=ready)
 
-    async def one_game(_client, _root, _batch, index, match_spec, runners, _rng, _recorder):
+    async def one_game(_client, _root, _batch, index, match_spec, runners, _rng, _recorder, **_kw):
         assert set(runners) == {"a#playbook", "a#playbook-v2"}
         return {"replayId": f"r-{index}"}
 
