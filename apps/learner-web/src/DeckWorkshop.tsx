@@ -12,6 +12,7 @@ import {mergeStudyNotes} from './deck-studies';
 import { DeckArtwork, ManaColors, ManaCost } from './DeckVisuals';
 import Notice from './Notice';
 import { formatLabel } from './deck-search';
+import EmptyState from './EmptyState';
 import {
   autocompleteCards,
   ApiError,
@@ -285,7 +286,7 @@ function DeckEditor({
           <select aria-label={`Zone for ${card.name}`} value={card.section} onChange={(event) => void changeCard(index, { section: event.target.value as Section })}>{SECTIONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
           <div className="quantity-stepper"><button type="button" disabled={saving} onClick={() => card.quantity === 1 ? void removeCard(index) : void changeCard(index, { quantity: card.quantity - 1 })}>−</button><strong>{card.quantity}</strong><button type="button" disabled={saving} onClick={() => void changeCard(index, { quantity: card.quantity + 1 })}>＋</button></div>
           <button className="remove-card" type="button" onClick={() => void removeCard(index)} aria-label={`Remove ${card.name}`}>×</button>
-        </article>)}</div> : <div className="zone-empty"><span>◇</span><h3>This zone is empty</h3><p>Search for an exact card name above or ask the assistant to shape the list.</p></div>}
+        </article>)}</div> : <EmptyState icon="◇" title="This zone is empty">Search for an exact card name above or ask the assistant to shape the list.</EmptyState>}
       </section>
     </div>
     <DeckStudies key={`${deck.id}:study:${studyEpoch}`} value={studies} cards={deck.cards} serverState={deck.serverState} version={deck.version} disabled={saving} dirty={studyDirty} onSave={saveDetails} saveDisabled={Boolean(localConflict)} onChange={setStudies} onEditingChange={setStudyEditorOpen} onDiscard={()=>setStudies({combos:structuredClone(savedText.current.combos ?? []),openingHands:structuredClone(savedText.current.openingHands ?? [])})} openAssistant={openAssistant} latest={localConflict?{combos:localConflict.combos ?? [],openingHands:localConflict.openingHands ?? []}:undefined}/>
@@ -451,7 +452,7 @@ export default function DeckWorkshop({
     </section>
     <section className="feature-card deck-library-card">
       <header className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Your deck workshop</h2><p>Create a list without code, fork a League deck, then teach an agent to pilot it. Alike lists are filed together as variants of one common deck.</p></div><div className="deck-library-actions">{account?.valid && <DeckSyncAll onSynced={async () => { await refresh(); await refreshServer(); }} />}<AsyncActionButton className="primary-action" loading={busy === 'new'} loadingLabel="Creating…" onClick={() => void createNew()}>＋ New deck</AsyncActionButton></div></header>
-      {library.length ? <DeckFolderBrowser decks={library} busyId={busy} onOpen={(deck) => void openDeck(deck)} onCreate={(format) => void createNew(format)} onChangeFormat={changeFormat} linkedIds={linkedIds} siteSyncAvailable={Boolean(account?.valid)} onDelete={removeWorkspaces} /> : <div className="zone-empty"><span>◇</span><h3>Start with an idea</h3><p>Create a blank deck or import one from Deep Deck League.</p><button className="primary-action" type="button" onClick={() => void createNew()}>Create my first deck</button></div>}
+      {library.length ? <DeckFolderBrowser decks={library} busyId={busy} onOpen={(deck) => void openDeck(deck)} onCreate={(format) => void createNew(format)} onChangeFormat={changeFormat} linkedIds={linkedIds} siteSyncAvailable={Boolean(account?.valid)} onDelete={removeWorkspaces} /> : <EmptyState icon="◇" title="Start with an idea" action={<button className="primary-action" type="button" onClick={() => void createNew()}>Create my first deck</button>}>Create a blank deck or import one from Deep Deck League.</EmptyState>}
     </section>
     <details className="feature-card owned-site-decks deck-workshop-strip"><summary><span className="section-kicker">Your League account</span><strong>My site decks</strong><small>{account?.valid ? `${serverDecks.length} on the site` : 'Not connected'}</small></summary><section>
       <header className="feature-heading"><div><span className="section-kicker">Your League account</span><h2>My site decks</h2><p>Continue a deck you started on the site, with its tags and sideboard.</p></div>{account?.valid ? <button type="button" disabled={serverLoading} onClick={() => void refreshServer()}>{serverLoading ? 'Refreshing…' : 'Refresh'}</button> : <button className="secondary-action" type="button" onClick={openSettings}>Connect my account</button>}</header>

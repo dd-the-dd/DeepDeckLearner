@@ -21,6 +21,7 @@ import AsyncActionButton from "./AsyncActionButton";
 import DeckWorkshop from "./DeckWorkshop";
 import DeckPicker from "./DeckPicker";
 import { formatLabel } from "./deck-search";
+import Segmented from "./Segmented";
 import SelectionFilters, { labelMatch } from './SelectionFilters';
 import { supportsEntityLabels } from './EntityLabels';
 import LocalInsights from "./LocalInsights";
@@ -328,7 +329,7 @@ export function PlayHub({
         <div><span>3</span><strong>Play</strong></div>
       </div>
       <div className="game-options">
-        <div><label>Game mode</label><div className="segmented"><button className={mode === "table" ? "active" : ""} type="button" onClick={() => setMode("table")}><Icon name="play" /><span><strong>Play a game</strong><small>You or your agents take the seats</small></span></button><button className={mode === "batch" ? "active" : ""} type="button" onClick={() => setMode("batch")}><Icon name="replay" /><span><strong>AI batch</strong><small>Run matches and collect stats</small></span></button></div></div>
+        <div><label>Game mode</label><Segmented ariaLabel="Game mode" compact={false} value={mode} onChange={setMode} options={[{value: "table", label: <><Icon name="play" /><span><strong>Play a game</strong><small>You or your agents take the seats</small></span></>}, {value: "batch", label: <><Icon name="replay" /><span><strong>AI batch</strong><small>Run matches and collect stats</small></span></>}]} /></div>
         <div className="format-match-rule table-format"><span>Format</span><strong>{format === 'legacy' ? 'Legacy · 2 seats' : 'Commander · 4 seats'}</strong><small>Follows the chosen decks and agents</small></div>
         <div className="format-match-rule"><span>Match rules</span><strong>{format === 'legacy' ? 'Best of three' : 'Single game'}</strong><small>{format === 'legacy' ? 'Sideboarding between games' : 'Four-player Commander'}</small></div>
         {mode === "batch" && <label>Matches<input type="number" min="1" max="1000" value={games} onChange={(event) => setGames(Number(event.target.value))} /></label>}

@@ -26,7 +26,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 test('human-only recordings can be read and protected as favorites without any agent',async()=>{
   vi.mocked(api.loadLocalTableReplays).mockResolvedValue([{...row,source:'local-human-table',participants:[{name:'Player 1',kind:'human'},{name:'Player 2',kind:'human'}]}]);
   render(<ReplayHub agents={[]} settings={null}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Local'}));
+  fireEvent.click(screen.getByRole('radio',{name:'Local'}));
   await screen.findByRole('button',{name:/Watch match/});
   expect(api.loadSavedReplays).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button',{name:'Add to favorites'}));
@@ -40,7 +40,7 @@ test('human replay cards use local deck artwork and mana metadata even without a
   vi.mocked(api.loadLocalTableReplays).mockResolvedValue([row]);
   const deck:api.DeckSummary={id:'delver',name:'Delver',version:1,colors:['U'],playableCardCount:60,coverCard:{name:'Delver of Secrets',imageUrl:'https://example.invalid/delver.jpg'}};
   render(<ReplayHub agents={[]} localDecks={[deck]} settings={null}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Local'}));
+  fireEvent.click(screen.getByRole('radio',{name:'Local'}));
   expect(await screen.findByTestId('art-delver')).toHaveAttribute('data-cover','Delver of Secrets');
   expect(screen.getByText('Mana symbols')).toBeInTheDocument();
 });
@@ -49,7 +49,7 @@ function deferred<T>(){let resolve!:(value:T)=>void;const promise=new Promise<T>
 
 async function library() {
   render(<ReplayHub agents={[agent]} settings={null} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Local' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Local' }));
   await screen.findByRole('button', { name: /Watch match/ });
 }
 
@@ -140,7 +140,7 @@ test('stars toggle favorites in both directions without launching another replay
 test('interrupted captures and full-storage errors are explicit, not fake completed matches', async () => {
   vi.mocked(api.loadSavedReplays).mockResolvedValue([{ ...row, gameStatus: 'interrupted', frameCount: 13 }]);
   render(<ReplayHub agents={[agent]} settings={{ replayStorageLimitBytes: 100, replayStorageUsedBytes: 200, replayPollSeconds: 600, autoCollectLeagueReplays: true, replayStorageError: 'Storage full; favorites kept.' }} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Local' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Local' }));
   await screen.findByText('Interrupted recording');
   expect(screen.getByRole('alert')).toHaveTextContent('Storage full; favorites kept.');
   fireEvent.click(screen.getByRole('button', { name: /Watch match/ }));
@@ -181,7 +181,7 @@ test('one unavailable agent library keeps its earlier recordings while another a
   const second={...agent,id:'second',name:'Second pilot'};
   vi.mocked(api.loadSavedReplays).mockImplementation(async id=>[{...row,id:id==='pilot'?'local-first':'local-second',source:'local-table'}]);
   render(<ReplayHub agents={[agent,second]} settings={null}/>);
-  fireEvent.click(screen.getByRole('button',{name:'Local'}));
+  fireEvent.click(screen.getByRole('radio',{name:'Local'}));
   await waitFor(()=>expect(screen.getAllByRole('button',{name:/Watch match/})).toHaveLength(2));
   vi.mocked(api.loadSavedReplays).mockImplementation(async id=>{
     if(id==='pilot')throw new Error('Unavailable');
@@ -261,9 +261,9 @@ test('the library opens on the filter that has recordings, until the user picks 
   vi.mocked(api.loadLocalTableReplays).mockResolvedValue([row]);
   render(<ReplayHub agents={[agent]} settings={null} />);
   await screen.findByRole('button', { name: /Watch match/ });
-  expect(screen.getByRole('button', { name: 'Local' })).toHaveClass('active');
-  fireEvent.click(screen.getByRole('button', { name: 'League' }));
-  expect(screen.getByRole('button', { name: 'League' })).toHaveClass('active');
+  expect(screen.getByRole('radio', { name: 'Local' })).toHaveClass('active');
+  fireEvent.click(screen.getByRole('radio', { name: 'League' }));
+  expect(screen.getByRole('radio', { name: 'League' })).toHaveClass('active');
   expect(screen.queryByRole('button', { name: /Watch match/ })).toBeNull();
 });
 
@@ -272,7 +272,7 @@ test('with league and local recordings the library opens on every game', async (
   vi.mocked(api.loadLocalTableReplays).mockResolvedValue([row]);
   render(<ReplayHub agents={[agent]} settings={null} />);
   await waitFor(() => expect(screen.getAllByRole('button', { name: /Watch match/ })).toHaveLength(2));
-  expect(screen.getByRole('button', { name: 'All games' })).toHaveClass('active');
+  expect(screen.getByRole('radio', { name: 'All games' })).toHaveClass('active');
 });
 
 test('recording statuses read as English, never the raw status', () => {

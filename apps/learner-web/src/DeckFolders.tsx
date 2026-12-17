@@ -9,6 +9,7 @@ import { DECK_FORMATS, folderIndex, formatLabel, publishDeckFolders, useDeckFold
 import './deck-folders.css';
 import Notice from './Notice';
 import FormatPicker from './FormatPicker';
+import EmptyState from './EmptyState';
 
 type Selection = { kind: 'group' | 'deck'; id: string } | null;
 type Folder = { group: DeckFolderGroup | null; decks: DeckSummary[] };
@@ -145,7 +146,7 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
         cards={selectedGroup?.variants.find((item) => item.deckId === selectedDeck.id)?.cards ?? []}
         moveTargets={[...groups.values()].filter((group) => group.format === selectedDeck.format && !group.deckIds.includes(selectedDeck.id))}
         busy={busyId === selectedDeck.id} saving={saving || busyId === 'format'} onChangeFormat={onChangeFormat && isLocal(selectedDeck.id) ? onChangeFormat : undefined} onOpen={() => onOpen(selectedDeck)} onDelete={() => setConfirming([selectedDeck])} onCorrect={(correction) => void correct(correction)} onGroup={(id) => setSelection({ kind: 'group', id })} />}
-      {!current && <div className="dd-empty"><h3>Your decks, by family</h3><p>Lists that share most of their cards are filed together as one common deck. Open a folder to see the core and how each variant differs.</p></div>}
+      {!current && <EmptyState title="Your decks, by family">Lists that share most of their cards are filed together as one common deck. Open a folder to see the core and how each variant differs.</EmptyState>}
     </section>
   </div>;
 }
