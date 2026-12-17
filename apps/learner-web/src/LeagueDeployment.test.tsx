@@ -3,6 +3,7 @@ import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {LeagueHub} from './PlayerApp';
 import {poolAgentStatus} from './AgentLeaguePool';
 import * as api from './api';
+import {agentChoices,LEAGUE_VARIANTS} from './agent-choices';
 
 vi.mock('./api', async original => ({
   ...await original<typeof import('./api')>(),
@@ -84,8 +85,13 @@ test('Add an agent lists every saved agent through the shared picker and says wh
   expect(option(/Connected pilot.*already connected/).disabled).toBe(true);
   expect(option(/Commander pilot.*no active commander League/).disabled).toBe(true);
   expect(option(/^Second pilot · r1$/).disabled).toBe(false);
-  // League workers run the plain pilot: Playbook variants are not offered here.
-  expect(within(picker).queryByRole('option',{name:/Playbook/})).toBeNull();
+  // League workers run the plain pilot: Playbook variants are listed, disabled, with the reason.
+  const variants=within(picker).getAllByRole('option',{name:/Playbook/}) as HTMLOptionElement[];
+  expect(variants.length).toBeGreaterThan(0);
+  expect(variants.every(item=>item.disabled&&item.textContent?.includes(LEAGUE_VARIANTS))).toBe(true);
+  // The same entries as every other agent picker, for the same library.
+  const library=[agent,second,commander,connected];
+  expect((within(picker).getAllByRole('option') as HTMLOptionElement[]).map(item=>item.value).filter(Boolean)).toEqual(agentChoices(library).map(choice=>choice.value));
 });
 test('League dropdown uses the selected agent format, case-insensitively',async()=>{
   show({competitions:[competition,{...competition,versionId:'cmd',name:'Commander League',format:'Commander'},{...competition,versionId:'closed',name:'Closed League',status:'closed'}]});

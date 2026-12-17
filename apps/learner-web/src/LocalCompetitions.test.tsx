@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import CompetitionHistory, { BracketStage, CompetitionBuilder, RoundRobinMatrix } from './LocalCompetitions';
 import * as api from './api';
 import type { DeckSummary, LocalCompetition, ProgrammaticAgent } from './api';
+import { agentChoices } from './agent-choices';
 
 vi.mock('./api', async original => ({...await original<typeof import('./api')>(), createLocalCompetition: vi.fn(), loadLocalCompetitions: vi.fn(), loadLocalCompetition: vi.fn(), controlLocalCompetition: vi.fn(), retryCompetitionMatch: vi.fn(), setCompetitionParallelMatches: vi.fn(), deleteLocalCompetition: vi.fn(), planLocalCompetition: vi.fn(), loadJob: vi.fn(), loadStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({similarity: 0.75, formats: []}))}));
 /** The entrant's compact DeckPicker: open its typeahead and click the deck. */
@@ -503,6 +504,11 @@ test('entrants use the shared agent picker: a pilot and its Playbook variant can
   const add = screen.getByLabelText('Add an entrant');
   expect(within(add).getByRole('option', {name: 'Tempo pilot · Playbook · r3'})).toBeInTheDocument();
   expect(screen.getAllByRole('option', {name: 'Lost pilot · r1 · unavailable'})[0]).toBeDisabled();
+  // Add an entrant and Default agent list the same agents as every other agent picker.
+  const values = (options: HTMLElement[]) => (options as HTMLOptionElement[]).map(o => o.value).filter(v => v && !['human', 'random', 'automatic'].includes(v));
+  const shared = agentChoices(field, {format: 'legacy'}).map(choice => choice.value);
+  expect(values(within(add).getAllByRole('option'))).toEqual(shared);
+  expect(values(within(screen.getByLabelText('Default agent')).getAllByRole('option'))).toEqual(shared);
   fireEvent.change(add, {target: {value: 'pilot-a'}});
   fireEvent.change(add, {target: {value: 'pilot-a::playbook'}});
   expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Tempo pilot · Playbook');
