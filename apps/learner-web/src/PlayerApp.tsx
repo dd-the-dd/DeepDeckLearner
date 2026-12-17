@@ -45,7 +45,8 @@ import TableLaunch, { mergeObservedJob } from './TableLaunch';
 import DeckPlaybookStatus from './DeckPlaybookStatus';
 import { formatAgents, playbookProgressLabel, supportsPlaybookVariant } from './playbook-variant';
 import AgentPicker from './AgentPicker';
-import { defaultAgentChoice } from './agent-choices';
+import { defaultAgentChoice, mastersDeck } from './agent-choices';
+import { deckIssues } from './deck-readiness';
 import { agentPlayDraft, initialPreparations, type PlaySeat as Seat, type PlayPreparation, type PlayPreparations, type PlayHubDraft } from './play-preparation';
 import {playPool} from './play-pool';
 import PlayPoolPreview from './PlayPoolPreview';
@@ -259,6 +260,14 @@ export function PlayHub({
       return { ...current, format: target, seats };
     });
   }
+  /** An AI seat's deck choice keeps its agent when it masters the deck, else takes the deck's latest general agent. */
+  function seatDeckChoice(seat: Seat, deckId: string, pilots: ProgrammaticAgent[]): Partial<Seat> {
+    if (deckId === 'random' || seat.agentId === 'random') return { deckId };
+    const current = pilots.find((agent) => agent.id === seat.agentId && mastersDeck(agent, deckId));
+    if (current) return { deckId };
+    const choice = defaultAgentChoice(pilots.filter((agent) => mastersDeck(agent, deckId)));
+    return { deckId, agentId: choice?.agent.id ?? seat.agentId, playbook: choice?.playbook ?? false };
+  }
   const switchNote = (item: { format?: string }) => item.format && item.format !== format ? `Switches to a ${formatLabel(item.format)} table (${item.format === 'commander' ? 4 : 2} seats)` : undefined;
   // The seat lists this format's agents, then the other format's (choosing one switches the table).
   const seatFormats = [format, format === 'legacy' ? 'commander' : 'legacy'];
@@ -335,18 +344,21 @@ export function PlayHub({
       <div className={`seat-grid seats-${seats.length}`}>{seats.map((seat, index) => {
         const selectedAgent = eligibleAgents.find((agent) => agent.id === seat.agentId);
         const possibleAgents = eligibleAgents.filter((agent) => labelMatch(agent, seat.agentTag, seat.agentCollection));
-        const deckPool = seat.kind === "agent" ? seat.agentId === 'random' ? decks.filter((deck) => deck.format === format && possibleAgents.some((agent) => agent.deckVersionIds.includes(deck.id))) : selectedAgent?.decks ?? [] : decks.filter((deck) => deck.format === format);
+        // Deck first: an AI seat lists every deck one of its possible agents masters, then the agents that master the chosen deck.
+        const mastered = [...new Map(possibleAgents.flatMap((agent) => agent.decks.filter((deck) => !deck.unavailable)).map((deck) => [deck.id, decks.find((known) => known.id === deck.id) ?? deck] as const)).values()];
+        const deckPool = seat.kind === "agent" ? mastered : decks.filter((deck) => deck.format === format);
+        const fixedDeck = seat.kind === 'agent' && seat.deckId && seat.deckId !== 'random' ? seat.deckId : undefined;
         // A human seat also offers the other format's decks: choosing one switches the table.
         const choosable = (seat.kind === 'human' ? decks.filter((deck) => deck.format === 'legacy' || deck.format === 'commander') : deckPool).filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
         return <article className={`seat-card ${seat.kind}`} key={index}>
           <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const choice = defaultAgentChoice(eligibleAgents); updateSeat(index, kind === 'human' ? {kind, agentId: '', playbook: false} : {kind, agentId: choice?.agent.id ?? eligibleAgents[0]?.id ?? '', deckId: 'random', playbook: choice?.playbook ?? false});}} /></header>
           <div className="seat-avatar">{seat.kind === "human" ? <span>{seats.filter(item=>item.kind==='human').length>1 ? `PLAYER ${index+1}` : 'YOU'}</span> : <Icon name="bot" />}</div>
-          {seat.kind === 'agent' && selectionEnabled && <SelectionFilters kind="agent" items={eligibleAgents} value={seat} onChange={(patch) => updateSeat(index, {...patch, agentId:'random',deckId:'random',playbook:false})} />}
-          {seat.kind === "agent" && <AgentPicker agents={agents} format={seatFormats} include={(agent) => agent.format !== format || !!labelMatch(agent, seat.agentTag, seat.agentCollection)} note={switchNote} agentId={seat.agentId} playbook={seat.playbook} onChange={(choice) => updateSeat(index, { ...choice, deckId: "random" })} randomLabel={selectionEnabled ? seat.agentTag || seat.agentCollection ? 'Random agent from filtered pool' : 'Random agent · all eligible agents' : undefined} />}
           {selectionEnabled && <SelectionFilters kind="deck" items={deckPool} value={seat} onChange={(patch) => updateSeat(index, {...patch,deckId:'random'})} />}
-          <DeckPicker variant="compact" label="Deck" decks={choosable} value={seat.deckId} onChange={(deckId) => updateSeat(index, { deckId })} note={switchNote}
+          <DeckPicker variant="compact" label="Deck" decks={choosable} value={seat.deckId} onChange={(deckId) => updateSeat(index, seat.kind === 'agent' ? seatDeckChoice(seat, deckId, possibleAgents) : { deckId })} note={switchNote} issues={(deck) => deckIssues(deck, { kind: 'local' })}
             extraOptions={seat.kind === 'agent' || selectionEnabled ? [{ value: 'random', label: seat.deckTag || seat.deckCollection ? 'Random deck from filtered pool' : seat.kind === 'agent' ? 'Random from mastered decks' : 'Random · all eligible local decks' }] : []}
             browse={seat.kind === 'human' ? { onImported: refreshDecks ?? refresh } : undefined} />
+          {seat.kind === 'agent' && selectionEnabled && <SelectionFilters kind="agent" items={eligibleAgents} value={seat} onChange={(patch) => updateSeat(index, {...patch, agentId:'random',deckId:'random',playbook:false})} />}
+          {seat.kind === "agent" && <AgentPicker agents={agents} format={seatFormats} include={(agent) => agent.format !== format || !!labelMatch(agent, seat.agentTag, seat.agentCollection) && (!fixedDeck || mastersDeck(agent, fixedDeck))} note={switchNote} agentId={seat.agentId} playbook={seat.playbook} onChange={(choice) => updateSeat(index, { ...choice, deckId: fixedDeck && agents.some((agent) => agent.id === choice.agentId && mastersDeck(agent, fixedDeck)) ? fixedDeck : "random" })} randomLabel={selectionEnabled ? seat.agentTag || seat.agentCollection ? 'Random agent from filtered pool' : 'Random agent · all eligible agents' : undefined} />}
           {(seat.deckId === 'random' || seat.kind === 'agent' && seat.agentId === 'random') && <PlayPoolPreview pool={seatPools[index]} seat={index + 1} human={seat.kind === 'human'} disabled={starting} onClearFilters={seat.agentTag || seat.agentCollection || seat.deckTag || seat.deckCollection ? () => updateSeat(index, {agentTag:'',agentCollection:'',deckTag:'',deckCollection:''}) : undefined} />}
           {seat.kind === 'agent' && seat.playbook && (seat.deckId && seat.deckId !== 'random' ? <DeckPlaybookStatus compact deckId={seat.deckId} format={format} /> : <small className="deck-playbook-status compact">Each possible deck's playbook is prepared before the first game if needed.</small>)}
           {seat.kind === "agent" && selectedAgent && <small>{selectedAgent.decks.length} mastered deck{selectedAgent.decks.length === 1 ? "" : "s"} · {selectedAgent.profile} plan</small>}
@@ -881,7 +893,7 @@ export default function PlayerApp() {
         {page === 'competitions' && <CompetitionHistory initialId={route.page === 'competitions' ? route.competitionId : undefined} onSelect={showCompetition} onCreate={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'competition'}; setCompetitionPreset(true); navigate('play'); }} onWatch={job => {if (job.kind === 'playtest.table') openJob(job); else openWatch(job);}} onReplays={id => { navigateTo(id ? { page: 'replays', replayId: id } : { page: 'replays' }); }} />}
         {page === "decks" && <DeckWorkshop downloaded={decks} revisionKey={deckRevisionKey} onImported={refreshLocalLibrary} openAssistant={() => openAssistant("deck")} account={account?.valid ? account : siteAccount} openSettings={openSettings} onDirtyChange={setDeckDraftDirty} deckId={route.page === 'decks' ? route.deckId : undefined} onDeckChange={showDeck} onCreateAgent={deck=>{if(navigate('agents')) setAgentCreationDeck({id:deck.id,name:deck.name,format:deck.format});}} />}
         {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} agentId={route.page === 'agents' ? route.agentId : undefined} onAgentChange={showAgent} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); go({ page: 'league' }); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); go({ page: 'play' }); }} /></div>}
-        {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
+        {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} decks={decks} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
         {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} onSettingsSaved={acceptExperience} jobs={jobs} activeGames={games} onWatch={openWatch} initialReplayId={route.page === 'replays' ? route.replayId ?? '' : ''} onReplayChange={showReplay} openSettings={openSettings} />}
         {page === "insights" && (route.page === 'matchup'
           ? <MatchupAnalysis decks={decks} deckA={route.deckA} deckB={route.deckB} onChange={(deckA, deckB) => go(deckA && deckB ? { page: 'matchup', deckA, deckB } : { page: 'matchup' }, { replace: true })} onBack={() => go({ page: 'insights' })} />

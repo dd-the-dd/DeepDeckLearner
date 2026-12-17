@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import AgentPicker from './AgentPicker';
-import { defaultAgentChoice, latestGeneralAgent } from './agent-choices';
+import { defaultAgentChoice, latestGeneralAgent, mastersDeck } from './agent-choices';
 import AsyncActionButton from './AsyncActionButton';
 import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
@@ -106,6 +106,17 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     try { sessionStorage.setItem(DEFAULT_AGENT_KEY, JSON.stringify(next)); } catch { /* storage unavailable: keep it for this page only */ }
   }
   const options = agentOptions(available);
+  /** Deck first: every deck an available agent masters, with the library's legality where it knows the deck. */
+  const masteredDecks = [...new Map(available.flatMap(a => a.decks.filter(d => !d.unavailable)).map(d => [d.id, decks.find(known => known.id === d.id) ?? d] as const)).values()];
+  /** An AI entrant's deck keeps its agent when it masters the deck, else takes the deck's latest general agent. */
+  function entrantDeckChoice(p: DraftEntrant, deckId: string): Partial<DraftEntrant> {
+    const current = available.find(a => a.id === p.agent_id);
+    if (p.kind === 'human' || deckId === 'random' || p.agent_id === 'random' || (current && mastersDeck(current, deckId))) return {deck_id: deckId};
+    const choice = defaultAgentChoice(available.filter(a => mastersDeck(a, deckId)));
+    if (!choice) return {deck_id: deckId};
+    const autoName = p.name === entrantName(current, p.playbook) || p.name === RANDOM_AGENT_NAME;
+    return {deck_id: deckId, agent_id: choice.agent.id, playbook: choice.playbook, ...(autoName ? {name: entrantName(choice.agent, choice.playbook)} : {})};
+  }
   const unavailableAgents = eligible.filter(agentUnavailable);
   const toEntrant = ({agent, playbook, deck}: EntrantOption, key: number): DraftEntrant => ({key, agent_id: agent.id, deck_id: deck?.id ?? 'random', name: `${entrantName(agent, playbook)}${deck ? ` · ${deck.name}` : ''}`, ...(playbook ? {playbook} : {})});
   function addMany(chosen: EntrantOption[]) {
@@ -297,7 +308,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       <ol className="competition-entrants">{entrants.map((p, index) => {const agent = available.find(a => a.id === p.agent_id); const deck = p.kind==='human' ? decks.find(d=>d.id===p.deck_id) : agent?.decks.find(d => d.id === p.deck_id) ?? agent?.decks[0]; return <li key={p.key}>
         <span className="entrant-seed">{index + 1}</span>{deck && <DeckArtwork deck={deck} className="entrant-art" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => {const choice = defaultAgentChoice(available); update(p.key, {kind: next, playbook: next === 'human' ? false : choice?.playbook ?? false, agent_id: next === 'human' ? '' : choice?.agent.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : entrantName(choice?.agent, choice?.playbook)});}} />
         <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Multiple entries may use the same AI with different decks.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : p.agent_id === 'random' ? 'Agent and deck drawn when the competition starts' : agent ? `${entrantName(agent, p.playbook)}${p.deck_id === 'random' ? ' · deck drawn at start' : ''}` : 'Unavailable agent'}</small></label>
-        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={agents} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : agent?.decks.filter(d => !d.unavailable) ?? []} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : update(p.key, {deck_id: id})} onImported={refreshDecks ?? (() => {})} />
+        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={agents} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : masteredDecks} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : update(p.key, entrantDeckChoice(p, id))} onImported={refreshDecks ?? (() => {})} />
         {(() => {
           const issues = entrantDecks(p).filter(d => d.legality && d.legality.status !== 'ok');
           if (!issues.length) return null;

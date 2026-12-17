@@ -231,7 +231,7 @@ test('ten real formats, any number of entrants, only mastered decks, and no impl
   fireEvent.focus(screen.getByRole('combobox', {name: 'Entrant 1 deck'}));
   expect(screen.getByRole('listbox').textContent).toContain('Random from mastered decks');
   expect(screen.getByRole('listbox').textContent).toContain('Delver');
-  expect(screen.getByRole('listbox').textContent).not.toContain('Sneak');
+  expect(screen.getByRole('listbox').textContent).toContain('Sneak'); // Deck first: every mastered deck, then its agents.
   fireEvent.blur(screen.getByRole('combobox', {name: 'Entrant 1 deck'}));
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
   await waitFor(() => expect(created).toHaveBeenCalledWith(competition));
@@ -859,4 +859,16 @@ test('a failed match can be retried from scratch', async () => {
   fireEvent.click(await screen.findByRole('button', {name: 'Retry match'}));
   expect(api.retryCompetitionMatch).toHaveBeenCalledWith('c1', 'm1');
   await waitFor(() => expect(screen.queryByRole('button', {name: 'Retry match'})).not.toBeInTheDocument());
+});
+
+test('an AI entrant chooses its deck first: the agent follows the deck and lists only its pilots', () => {
+  render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  addTwo();
+  const deckField = screen.getByRole('combobox', {name: 'Entrant 1 deck'});
+  expect(deckField.compareDocumentPosition(screen.getByLabelText('Entrant 1 agent')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  chooseDeck('Entrant 1 deck', 'Sneak');
+  expect(screen.getByLabelText('Entrant 1 agent')).toHaveValue('pilot-b');
+  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Combo pilot');
+  const listed = (within(screen.getByLabelText('Entrant 1 agent')).getAllByRole('option') as HTMLOptionElement[]).map(o => o.value).filter(v => v && v !== 'random');
+  expect(listed).toEqual(agentChoices(agents, {format: 'legacy', masters: 'deck-b'}).map(choice => choice.value));
 });

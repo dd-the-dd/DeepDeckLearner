@@ -135,6 +135,11 @@ def parser() -> argparse.ArgumentParser:
         help="Deployment-only map from local deck identities to published League versions.",
     )
     result.add_argument(
+        "--league-playbook-spec",
+        type=Path,
+        help="Deployment-only Playbook variant (root, variant v1/v2, local decks with cards).",
+    )
+    result.add_argument(
         "--device",
         default=os.getenv("DEEPDECK_DEVICE", "cpu"),
         help="PyTorch device used by V11/V12/V13/V15, for example cpu or cuda.",
@@ -243,6 +248,38 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
+def _league_playbooks(spec_path: Path | None, ensure: Any = None) -> tuple[list[Path] | None, bool]:
+    """The League Playbook variant, as `local_batch.prepare_playbooks` prepares a Play seat:
+    compile (or reuse) each deck's shared generic playbook before the first match. Returns the
+    folders (None: the plain pilot) and whether Playbook v2's cast scorer is on. A deck whose
+    playbook fails is played by the plain pilot."""
+    if spec_path is None:
+        return None, False
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    variant = spec.get("variant")
+    if variant not in {"v1", "v2"}:
+        raise ValueError("Invalid League Playbook variant")
+    if ensure is None:
+        from deepdeck_learner.deck_playbooks import ensure_deck_playbook
+
+        ensure = ensure_deck_playbook
+    folders: list[Path] = []
+    for deck in spec.get("decks", []):
+        name = str(deck.get("name") or deck["id"])
+        try:
+            status = ensure(
+                Path(spec["root"]),
+                str(deck["id"]),
+                name,
+                deck["cards"],
+                log=lambda line: print(line, flush=True),
+            )
+            folders.append(Path(str(status["folder"])))
+        except Exception as error:  # A playbook never stops the League run: play the plain pilot.
+            print(f"The playbook of {name} could not be prepared: {error}", flush=True)
+    return folders or None, variant == "v2"
+
+
 def _agent_and_config(arguments: argparse.Namespace) -> tuple[Agent, AgentConfig]:
     if arguments.example == "random":
         return build_random_agent(arguments.seed), random_config()
@@ -255,7 +292,12 @@ def _agent_and_config(arguments: argparse.Namespace) -> tuple[Agent, AgentConfig
         if not arguments.agent_config:
             raise SystemExit("Programmatic agents require --agent-config")
         try:
-            programmatic_agent, policy = load_programmatic_agent(Path(arguments.agent_config))
+            folders, cast_equity = _league_playbooks(
+                getattr(arguments, "league_playbook_spec", None)
+            )
+            programmatic_agent, policy = load_programmatic_agent(
+                Path(arguments.agent_config), shared_playbooks=folders, cast_equity=cast_equity
+            )
             mapping_path = getattr(arguments, "league_deck_id_map", None)
             if mapping_path:
                 from uuid import UUID

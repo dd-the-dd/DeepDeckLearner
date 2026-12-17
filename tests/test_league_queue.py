@@ -784,3 +784,20 @@ def test_live_entry_routes_are_authorized_atomic_and_never_fall_through_to_contr
     assert client.post(remove, json={"revision": 1}).status_code == 403
     assert client.post(remove, json={"revision": 0}, headers=token).status_code == 409
     assert client.post(remove, json={"revision": 1}, headers=token).json()["entries"] == []
+
+
+@pytest.mark.parametrize(
+    ("choice", "stored", "suffix"), [(True, True, " · Playbook"), ("v2", "v2", " · Playbook v2")]
+)
+def test_a_playbook_variant_entry_reaches_the_league_job(rotation, choice, stored, suffix):
+    service, manager = rotation
+    after = service.append({"revision": 1, "entry": {**new_entry(), "playbook": choice}})
+    entry = after["entries"][-1]
+    assert entry["playbook"] == stored and entry["name"] == "midrange" + suffix
+    service.control("resume", revision=after["revision"])
+    while manager.requests[-1:] == [] or manager.requests[-1]["model_id"] != "midrange":
+        service.tick()
+        if manager.requests and manager.requests[-1]["model_id"] != "midrange":
+            complete(service, manager)
+    assert manager.requests[-1]["playbook"] == stored
+    assert "playbook" not in manager.requests[0] or manager.requests[0]["model_id"] == "midrange"

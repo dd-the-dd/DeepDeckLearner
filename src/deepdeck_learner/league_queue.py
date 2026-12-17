@@ -22,6 +22,7 @@ from typing import Any
 from .league_capacity import league_capacity
 from .league_lifecycle import LeagueRunLimits
 from .league_rotation_io import read_result, read_stop, stop_through, turn_paths
+from .play_settings import PLAYBOOK_FORMATS, playbook_field, playbook_suffix, playbook_variant
 from .replay_lock import replay_storage_lock
 
 ACTIVE = {"queued", "running"}
@@ -207,6 +208,10 @@ class LeagueQueueService:
             raise ValueError("Choose available decks mastered by each queued agent.")
         for deck in policy.get("deckVersionIds", []):
             published_deck_version(self.root, deck)
+        # The pilot's Playbook variant, as in Play and Competitions: True ("v1") or "v2".
+        variant = playbook_variant(item.get("playbook"))
+        if variant and policy.get("format") not in PLAYBOOK_FORMATS:
+            raise ValueError("The Playbook variant is only available in Legacy and Commander.")
         limits = LeagueRunLimits.from_payload(item.get("lease"))
         lease = (
             {"mode": "matches", "matches": limits.max_matches}
@@ -217,8 +222,9 @@ class LeagueQueueService:
         )
         return {
             "agentId": item["agentId"],
-            "name": str(policy.get("name", item["agentId"]))[:120],
+            "name": (str(policy.get("name", item["agentId"]))[:120] + playbook_suffix(variant)),
             "format": policy.get("format"),
+            **playbook_field(variant),
             "competitionVersionId": competition.strip(),
             "deckVersionIds": decks,
             "lease": lease,
@@ -523,6 +529,7 @@ class LeagueQueueService:
                             "format": entry["format"],
                             "competition_version_id": entry["competitionVersionId"],
                             "deck_version_ids": entry["deckVersionIds"],
+                            **playbook_field(playbook_variant(entry.get("playbook"))),
                             "connections": 1,
                             "continuous": False,
                             "speed": "1s",
