@@ -131,3 +131,9 @@
 .answer.timing-too-late { opacity: .8; }
 .answer-raw { margin-top: 10px; }
 .answer-raw summary { cursor: pointer; font-size: .82rem; color: var(--muted); }
+.graph-lines { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: .84rem; }
+.graph-lines-side { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; border-left: 4px solid var(--side); padding-left: 8px; }
+.graph-lines-side small { color: var(--muted); margin-right: 2px; }
+.graph-lines button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.graph-lines button[aria-pressed="true"] { background: var(--side); border-color: var(--side); color: #fff; }
+.graph-swatch.is-stops { background: repeating-linear-gradient(90deg, #c0392b 0 4px, transparent 4px 7px) !important; }

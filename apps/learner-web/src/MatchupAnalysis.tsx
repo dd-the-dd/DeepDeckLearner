@@ -128,7 +128,7 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
               {tab === 'Cards' && (r ? <MatchupCards report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Plans' && (r ? <MatchupPlans report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Interactions' && (r ? <MatchupInteractions report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
-              {tab === 'Graph' && (g ? <><MatchupGraph graph={g.view.graph} /><Coverage graph={g} /></> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
+              {tab === 'Graph' && (g ? <><MatchupGraph graph={g.view.graph} lines={r ? SIDES.flatMap(side => r.plans[side].map(p => ({ id: p.id, side, label: p.label, cards: p.cards }))) : []} /><Coverage graph={g} /></> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
               {tab === 'Synergies' && (g ? <MatchupSynergies groups={g.view.details} /> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
             </div>
           </>
