@@ -205,3 +205,90 @@ false-positive counts, and their scores are only shown.
   - Cradle Control, Nic Fit and Painter.
 
 **Gates.** Recall ≥ 80% on unseen positives. False positives ≤ 10% of negatives.
+
+## Steps 1–4 results (2026-12-16)
+
+**Reader.** `effect_graph/axes.py` reads two axes from the graph's edges, with no card names:
+
+- **Spell count.** A payoff reads `spellsCastThisTurn` and has a win output: damage, bodies, or
+  free recasts. A storm counterspell is not a payoff. A card counts for 1 spell, plus its net mana
+  divided by the mean spell cost, plus the cards it gives access to times the share of spells in
+  the deck. A cost reducer counts the mana it saves over `LATER_SPELLS` later spells. Payoffs in
+  the sideboard count when a wish can fetch them.
+- **Board width.** A card counts the bodies it puts on the battlefield over `HORIZON = 3` turns:
+  - itself;
+  - tokens on entry;
+  - tokens every turn. A token under an unpriced condition counts 50%, and a token that leaves at
+    end of turn counts half;
+  - a free cast from the library, at the deck's share of body-makers;
+  - a planeswalker flip, counted half.
+
+  This is then compared with the 143-list corpus baseline for the same mana value. A payoff turns
+  bodies into damage (a sacrifice outlet) or grows with each body. Enablers are removal on their
+  creatures at mana value ≤ 2.
+- **Fixed constants.** The detection thresholds `SPELL_FEEDERS = 12`, `BODY_CARDS = 18` and
+  `BODY_COST = 2.5` were set before the unseen run.
+
+**Fixed along the way.** Both were implementation bugs against the written definition, and both
+are disclosed:
+
+1. A payoff without a win output (Flusterstorm) was counted as a payoff.
+2. Sideboard payoffs reached by a wish were not read.
+
+**Step 1, gold decks: go.**
+
+- **Ruby Storm.** Mana + access → spell count. The payoffs are Grapeshot (1 damage per copy),
+  Empty the Warrens (2 bodies per copy) and Storm of Memories (recasts a spell). 41 feeder copies,
+  redundancy 9.7 distinct cards.
+- **Naya and Mardu Energy.** Board width, 24–26 cheap body-makers at mana value 1.7. The payoffs
+  are Goblin Bombardment (bodies into damage) and Guide of Souls (grows with each body). Swords
+  to Plowshares and Bombardment clear blockers.
+
+**Step 2, unseen lists, with the pre-registered truth and thresholds:**
+
+| Axis | Recall | False positives | Gate |
+|---|---|---|---|
+| Spell count | 5/5 (100%) | 0/127 | **go** |
+| Board width | 10/15 (67%) | 8/84 (9.5%) | **no-go on recall** |
+
+- **Misses.** All 5 board-width misses are Initiative lists. Their bodies cost 3–4 mana, and the
+  plan is the Initiative plus a few big threats, not width. The pre-registration likely mislabeled
+  them, but they stay counted as misses.
+- **False positives.** Hogaak, Landfall, Cephalid Breakfast and Sew-Cam have cheap creatures or
+  tokens with another plan.
+- **Scores.** Positives score 2.2–6.7 and false positives 2.1–2.7, so no score threshold separates
+  them.
+- **Next.** Tie width to a plan reader: an attack or count payoff, and the share of the deck that
+  feeds it.
+
+**Step 3, best cards against real lists.**
+
+| List | Model top-k against its own 4-ofs |
+|---|---|
+| Ruby Storm (2 lists) | 90%, 100% |
+| Mardu Energy | 100% |
+| Boros Energy | 80% |
+| Ocelot Pride midrange | 75% |
+| Naya Energy | 60% |
+| **Mean** | **84%** |
+
+- **Gate.** Overlap ≥ 70%: **go**. Rank correlation: not informative, because real lists play
+  almost every axis card at 4 copies (ties).
+- **Reading.**
+  - Ocelot Pride (+1.36 bodies over the one-drop baseline) and Ajani (+1.26) are 2nd and 3rd above
+    the curve in every Energy list, which matches the user's intuition.
+  - Voice of Victory ranks first: its attack tokens come back every turn, even counted half.
+  - Guide of Souls and Thalia rank low on bodies, because their value is elsewhere: the engine and
+    the tax. The width axis does not yet price them.
+  - In Ruby Storm, the one miss is Jeska's Will, a 1-of ranked first for 3 cards of access.
+
+**Step 4, explanation.** Each axis gives 3–4 plain sentences built from its own numbers: the
+feeders, the best cards and why, the payoff, and what the removal clears. Example (Naya Energy):
+
+> Board width: 26 cheap body-makers (mana value 1.7 on average); an opening hand holds about 6.16
+> bodies over 3 turns. Best bodies for their mana: Voice of Victory (…makes 2 tokens every turn
+> that leave at end of turn), Ocelot Pride (…makes 1 token every turn, if its condition holds,
+> counted 50%), Ajani (…makes 1 token once, can flip into a planeswalker)… Payoff: Goblin
+> Bombardment turns each body into damage… Blockers: 6 cheap removal spells clear them.
+
+**Step 5, paired Engine bench: not run yet.** It comes after the board-width recall is fixed.
