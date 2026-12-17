@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { chatGPTAction, loadChatGPTAccounts, loadChatGPTFlow, loadChatGPTModels, type ChatGPTAccounts } from './api';
 import AsyncActionButton from './AsyncActionButton';
+import Notice from './Notice';
 
 export default function ChatGPTConnection({ initial, model, onModel, onReady }: {
   initial?: ChatGPTAccounts; model: string; onModel: (value: string) => void; onReady: (ready: boolean) => void;
@@ -67,7 +68,7 @@ export default function ChatGPTConnection({ initial, model, onModel, onReady }: 
     {flowId ? <><p role="status">Complete sign-in in your browser. Waiting for permission…</p><button type="button" disabled={busy} onClick={() => void action('cancel')}>Cancel sign-in</button></> : <AsyncActionButton className="chatgpt-sign-in" type="button" loading={busy} loadingLabel="Opening browser…" onClick={() => void action('start')}>Continue with ChatGPT</AsyncActionButton>}
     {active && <><label>ChatGPT model<select value={model} onChange={(event) => onModel(event.target.value)}><option value="">Choose an available model</option>{models.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><small>The model catalog is not an access guarantee; successful requests confirm account access.</small></>}
     <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage ChatGPT usage and app access ↗</a>
-    {notice && <p role="status">{notice}</p>}{error && <p className="inline-error" role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}{error && <Notice tone="error">{error}</Notice>}
     {welcome && <dialog className="chatgpt-welcome" ref={welcomeDialog} aria-labelledby="chatgpt-welcome-title" onCancel={acknowledgeWelcome}><h3 id="chatgpt-welcome-title">You're using your ChatGPT plan</h3><p>Eligible assistant requests will use your ChatGPT plan and its shared allowance. You can review limits and app access in ChatGPT settings. DeepDeck never switches this connection to paid API billing automatically.</p><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage ↗</a><button type="button" className="primary-action" onClick={acknowledgeWelcome}>Got it</button></dialog>}
   </section>;
 }

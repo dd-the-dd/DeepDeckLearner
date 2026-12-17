@@ -10,6 +10,7 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
+import Notice from './Notice';
 import { ApiError, controlLocalCompetition, retryCompetitionMatch, setCompetitionParallelMatches, createLocalCompetition, deleteLocalCompetition, loadJob, loadLocalCompetition, loadLocalCompetitions, loadStatus, planLocalCompetition, watchRoute,
   type CompetitionEntrant, type CompetitionMatch, type CompetitionPlan, type CompetitionStanding, type DeckSummary, type Job, type LocalCompetition, type LocalCompetitionKind, type ProgrammaticAgent, type Range } from './api';
 
@@ -88,7 +89,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const chosenMatchLimit = useRef<string|null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const errorNotice = useRef<HTMLParagraphElement>(null);
+  const errorNotice = useRef<HTMLElement>(null);
   useEffect(() => {
     if (error) {
       errorNotice.current?.focus();
@@ -272,7 +273,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     finally { setBusy(false); }
   }
   return <div className="competition-builder" onChangeCapture={() => {if (error) setError('');}}>
-    {!ready && !enginePreparing && engineError && <p className="inline-error" role="alert">Engine preparation failed: {engineError} You can retry without launching a competition.</p>}
+    {!ready && !enginePreparing && engineError && <Notice tone="error">Engine preparation failed: {engineError} You can retry without launching a competition.</Notice>}
     {!ready && <section className="setup-card runtime-setup"><h3>{enginePreparing || engineBusy ? 'Preparing your game engine…' : 'Start your game engine'}</h3><p>The competition needs the local Engine. Keep preparing below while it starts; no matches are launched by this button.</p>{onStartEngine && <AsyncActionButton loading={engineBusy || enginePreparing} loadingLabel="Preparing Engine…" onClick={async () => {setEngineBusy(true); setError(''); try {await onStartEngine();} catch (reason) {setError(reason instanceof Error ? reason.message : 'Could not start Engine.');} finally {setEngineBusy(false);}}}>Start game engine</AsyncActionButton>}</section>}
     <section className="setup-card"><header className="feature-heading"><div><span className="section-kicker">Competition</span><h2>Your players. Your tournament.</h2><p>{format === 'legacy' ? 'Legacy matches are best of three Magic games.' : 'Commander matches are one four-player Magic game.'} Playoff series can contain several matches.</p></div></header>
       <div className="competition-form-grid">
@@ -325,7 +326,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
     {flaggedDecks.length > 0 && <p className="muted entrant-issue-count" role="status">{flaggedDecks.length} deck{flaggedDecks.length === 1 ? '' : 's'} with {flaggedDecks.some(d => d.legality?.status === 'illegal') ? 'errors or warnings' : 'warnings'}: open the icon on an entrant to see details.</p>}
     {validation && <p id="competition-start-validation" className="competition-validation" role="status">{validation}</p>}
     <section className="launch-bar"><div><strong>{expected}</strong>{plan && <CompetitionSize plan={plan} />}{planError && <small role="status">Size estimate unavailable: {planError}</small>}<small>{ready ? 'Engine ready' : 'Engine status will be checked before starting'}</small><small>Keep the app open. Errors pause the competition; completed results remain saved.</small></div><AsyncActionButton className="launch-button" loading={busy} loadingLabel="Creating competition…" aria-describedby={validation ? 'competition-start-validation' : undefined} onClick={() => void launch()}>Start competition</AsyncActionButton></section>
-    {error && <p ref={errorNotice} tabIndex={-1} className="inline-error" role="alert">{error}</p>}
+    {error && <Notice tone="error" ref={errorNotice} tabIndex={-1}>{error}</Notice>}
   </div>;
 }
 
@@ -604,8 +605,8 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
           {m.status === 'skipped' && <small>Not needed: the undefeated finalist won.</small>}
         </article> : null;
   return <div className="competition-history">
-    {loadError && <div className="inline-error" role="alert"><p>{loadError} {selected || items.length ? 'Previously loaded results remain visible.' : 'Saved competitions could not be loaded.'} Retrying automatically.</p><button type="button" disabled={busy} onClick={() => setRetry(value => value + 1)}>Retry loading</button></div>}
-    {actionError && <p className="inline-error" role="alert">{actionError}</p>}
+    {loadError && <Notice tone="error" onRetry={() => setRetry(value => value + 1)} retryLabel="Retry loading" retryDisabled={busy}>{loadError} {selected || items.length ? 'Previously loaded results remain visible.' : 'Saved competitions could not be loaded.'} Retrying automatically.</Notice>}
+    {actionError && <Notice tone="error">{actionError}</Notice>}
     {!selectedId ? <><section className="feature-heading"><div><span className="section-kicker">On this computer</span><h2>Competition history</h2><p>Brackets, standings and results remain here after your agents finish playing.</p></div><button type="button" className="primary-action" onClick={onCreate}>New competition</button></section>
       {loading && <p role="status">Loading your competitions…</p>}
       {!loading && !loadError && !items.length && <section className="setup-card competition-empty"><h3>Let your agents compete.</h3><p>Run a bracket, a round robin or a Swiss event, then follow the results here.</p><button type="button" onClick={onCreate}>Create your first competition</button></section>}
@@ -635,7 +636,7 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
           onConfirm={() => void remove(needsForce)} onCancel={() => {setConfirmDelete(false); setDeleteError(''); setNeedsForce(false);}}>
           <p>This cannot be undone. The competition, its bracket, its standings and its match history are deleted{selected.status === 'running' || selected.status === 'pausing' ? ', and its running matches are stopped' : ''}. Replays of finished games, favourites and statistics are kept.</p>
         </ConfirmPanel>}
-        {selected.error && <p role="alert" className="inline-error">Competition paused: {selected.error} Completed matches are preserved. Resume retries only an unfinished match.</p>}
+        {selected.error && <Notice tone="error">Competition paused: {selected.error} Completed matches are preserved. Resume retries only an unfinished match.</Notice>}
         {selected.type.includes('round_robin') && <RoundRobinMatrix competition={selected} onReplays={onReplays} />}
         {selected.groupStandings?.map(group => <section className="setup-card" key={group.id}><h3>{group.name} standings</h3><Standings rows={group.standings} people={people} /></section>)}
         {['round_robin_cut', 'swiss_cut', 'groups_cut', 'random_season_cut'].includes(selected.type) && !!selected.qualifyingStandings?.length && <section className="setup-card"><h3>Qualification standings · playoff seeds</h3><Standings rows={selected.qualifyingStandings} people={people} /></section>}

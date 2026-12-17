@@ -6,6 +6,7 @@ import { DeckArtwork, ManaColors } from './DeckVisuals';
 import { ReplayPlaySettings } from './PlaySettings';
 import ReplayMatchFacts from './ReplayMatchFacts';
 import ReplayStorageControl from './ReplayStorageControl';
+import Notice from './Notice';
 import {
   acquireSavedReplay, loadSavedReplays, loadLocalTableReplays, releaseSavedReplayLease,
   renewSavedReplayLease, setReplayFavorite,
@@ -199,9 +200,9 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
       <button type="button" disabled={refreshingAgents} onClick={() => void retryLibrary()}>{refreshingAgents?'Reloading agent libraries…':!agentLibraryReady?'Reload agent libraries':loading?'Restart library check':'Refresh library'}</button>
       <div className="storage-meter">{settings?<><span><strong>{bytesLabel(settings.replayStorageUsedBytes)}</strong> / {bytesLabel(settings.replayStorageLimitBytes)}</span><i><b style={{ width: `${Math.min(100,settings.replayStorageUsedBytes/Math.max(1,settings.replayStorageLimitBytes)*100)}%` }} /></i><small>Oldest non-favorites are removed first</small></>:<span>Checking replay storage…</span>}</div>
     </section>
-    {settings?.replayStorageError && <p className="inline-error" role="alert">{settings.replayStorageError}</p>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
-    {libraryError && <div className="inline-error replay-library-error" role="alert"><p>{libraryError}</p><button type="button" disabled={refreshingAgents} onClick={()=>void retryLibrary()}>Retry replay libraries</button></div>}
+    {settings?.replayStorageError && <Notice tone="error">{settings.replayStorageError}</Notice>}
+    {error && <Notice tone="error">{error}</Notice>}
+    {libraryError && <Notice tone="error" onRetry={()=>void retryLibrary()} retryLabel="Retry replay libraries" retryDisabled={refreshingAgents}>{libraryError}</Notice>}
     <p className="replay-library-summary" role="status" aria-label="Replay library status">{!hasSnapshot?(loading?'Loading your recordings…':'Recording count unavailable.'):libraryError?`Last loaded view: ${visible.length} recording${visible.length===1?'':'s'} · refresh incomplete.`:`${visible.length} recording${visible.length===1?'':'s'} · Star a match to protect it from automatic cleanup.`}{hasSnapshot&&loading?' Checking for updates…':''}</p>
     {loading && !items.length ? <p className="list-loading" role="status">Loading replays…</p> : <section className="replay-match-grid" aria-label="Game library">{visible.map((item) => <article className="replay-match-card" key={keyOf(item)} data-status={item.gameStatus}>
       <header><span className="replay-origin">{item.source === 'league' ? 'League server' : 'Local Engine'}</span><span>{item.gameMode || 'Magic'}{item.roundNumber ? item.matchSummary?.scope === 'game' ? ` · Game ${item.roundNumber}` : ` · ${item.roundNumber} round${item.roundNumber > 1 ? 's' : ''}` : ''}</span>{star(item)}</header>
@@ -218,7 +219,7 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
       <header className="replay-theater-header"><button type="button" className="secondary-action" onClick={() => setSelected(null)}>← Back to replays</button><div><small>{selected.source === 'league' ? 'League server' : 'Local Engine'} · {selected.gameMode || 'Magic'}</small><h2 id="replay-theater-title">{matchTitle(selected)}</h2></div>{star(selected)}<details><summary>Match details</summary><div><p>{selected.participants?.map((participant) => participant.name).join(' vs ') || selected.modelName}</p>{replay && <ReplayPlaySettings metadata={replay.metadata} />}<small>{dateLabel(selected.createdAtUnixMs)}</small></div></details></header>
       <ReplayMatchFacts summary={selected.matchSummary} names={selected.participants?.map((participant) => participant.name)} />
       {!complete(selected) && <p className="replay-partial-notice" role="status">{recordingStatusNotice(selected.gameStatus)} You can watch every saved step, but the rest of the match was not recorded.</p>}
-      {openError && <p className="inline-error" role="alert">{openError}</p>}
+      {openError && <Notice tone="error">{openError}</Notice>}
       <div className="replay-stage">{replay ? <Suspense fallback={<p className="stage-loading">Opening table…</p>}><LocalPixiReplay key={replay.id} replay={replay} deckVersionIds={selected.decks} frameIndex={frame} onFrameIndexChange={setFrame} onExit={() => setSelected(null)} /></Suspense> : <p className="stage-loading" role="status">{openError ? 'The recording could not be loaded.' : 'Opening recording…'}</p>}</div>
     </dialog>}
   </div>;

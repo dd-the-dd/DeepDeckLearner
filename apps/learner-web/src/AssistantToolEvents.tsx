@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { AssistantToolEvent, Job, ResearchCard } from './api';
 import DeckInspectionSummary from './DeckInspectionSummary';
 import { manaText, safeCardImage } from './AssistantMessage';
+import Notice from './Notice';
 
 const LABELS: Record<string, string> = {
   search_cards: 'Card search', search_league_decks: 'League deck search', league_search_cards: 'League card research',
@@ -67,5 +68,5 @@ export default function AssistantToolEvents({ events, onAddCard, onOpenPlaytest,
         {event.tool === 'league_mcp_connection' && <p>Connected for research. Deck edits stay local until you publish them.</p>}
       </>}
     </details>;
-  })}{error && <p className="inline-error" role="alert">{error}</p>}</div>;
+  })}{error && <Notice tone="error">{error}</Notice>}</div>;
 }

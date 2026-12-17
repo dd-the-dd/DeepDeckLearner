@@ -5,7 +5,6 @@ import {defaultAgentChoice,mastersDeck} from './agent-choices';
 import {deckIssues,isLocalDraft,issueText,type DeckIssue} from './deck-readiness';
 import {formatAgents,type PlaybookChoice} from './playbook-variant';
 import LeagueCapacityHelp from './LeagueCapacityHelp';
-import LeagueNotice from './LeagueNotice';
 import {
   ApiError,appendLeagueQueueEntry,controlLeagueQueue,loadLeagueQueue,prepareLeagueDecks,
   removeLeagueQueueEntry,saveLeagueQueue,syncDeckWorkspace,
@@ -13,6 +12,7 @@ import {
   type DeckSummary,type LeagueConnection,type LeagueQueue,type LeagueQueueEntry,type ProgrammaticAgent,
 } from './api';
 import './league-agent-grid.css';
+import Notice from './Notice';
 
 export type AgentLeaguePoolProps={account:AccountStatus|null;siteAccount:LeagueAccount|null;connection?:LeagueConnection|null;agents:ProgrammaticAgent[];decks?:DeckSummary[];competitions:CompetitionSummary[];jobs:Job[];refresh:()=>void|Promise<void>;openSettings:()=>void;preferredAgentId?:string;capacity?:LeagueCapacity|null};
 const activeJob=(job:Job)=>job.kind==='matchmaking.agent'&&['queued','running'].includes(job.status);
@@ -57,7 +57,7 @@ function AgentStatus({entry,jobs,queue}:{entry:LeagueQueueEntry;jobs:Job[];queue
   },[run?.registrationClosesAt,run?.serverNow]);
   useEffect(()=>{if(run?.phase!=='registration'||!clock)return;const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[run?.phase,clock]);
   const seconds=clock&&!run?.interventionRequired?Math.max(0,Math.ceil((clock.remaining-Math.max(0,now-clock.observed))/1000)):null;
-  return <><span className={`agent-pool-status ${entry.state}`} role="status">{poolAgentStatus(entry,jobs,queue)}</span>{run?.eventRegistered&&run.phase==='registration'&&seconds!==null&&<small role="timer" aria-label={`Tournament registration closes in ${Math.floor(seconds/60)} minutes ${seconds%60} seconds`}>{seconds>0?`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} until registration closes`:'Registration closed — checking tournament start'}</small>}{entry.error&&<small className="inline-error">{entry.error}</small>}{run?.lastError&&<small className="inline-error">{run.lastError}</small>}{run?.statusReason&&run.interventionRequired&&<small>{run.statusReason}</small>}</>;
+  return <><span className={`agent-pool-status ${entry.state}`} role="status">{poolAgentStatus(entry,jobs,queue)}</span>{run?.eventRegistered&&run.phase==='registration'&&seconds!==null&&<small role="timer" aria-label={`Tournament registration closes in ${Math.floor(seconds/60)} minutes ${seconds%60} seconds`}>{seconds>0?`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} until registration closes`:'Registration closed — checking tournament start'}</small>}{entry.error&&<Notice tone="error" as="small" role={false}>{entry.error}</Notice>}{run?.lastError&&<Notice tone="error" as="small" role={false}>{run.lastError}</Notice>}{run?.statusReason&&run.interventionRequired&&<small>{run.statusReason}</small>}</>;
 }
 
 export default function AgentLeaguePool({account,siteAccount,connection,agents,decks=[],competitions,jobs,refresh,openSettings,preferredAgentId='',capacity=null}:AgentLeaguePoolProps){
@@ -170,11 +170,11 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,d
     </header>
     <p className="agent-pool-help">{queue?.strategy==='respect_format'?'Separate round-robin rotations keep the configured places for each format.':queue?.strategy==='random'?'Random selects an available agent for each turn; repeats are possible.':'Round robin gives each available agent a turn in list order.'} Keep the app open. Pausing lets current competitions finish.</p>
     {supportsFormats&&<details className="agent-format-places"><summary>Places by format{queue?.strategy==='respect_format'?' (active)':''}</summary>{(['legacy','commander'] as const).map(format=><label key={`${format}-${queue?.revision}`}>{format==='legacy'?'Legacy':'Commander'}<input aria-label={`${format} places`} type="number" min="0" step="1" max={reported?.status==='ready'?reported.limit??undefined:undefined} disabled={locked||!editable} defaultValue={queue!.formatSeats![format]} onKeyDown={event=>{if(event.key==='Enter')event.currentTarget.blur();}} onBlur={event=>{const value=event.currentTarget.value;if(value!==String(queue!.formatSeats![format]))changeFormatSeats(format,value);event.currentTarget.value=String(queue!.formatSeats![format]);}}/></label>)}</details>}
-    {!account?.valid&&<p className="inline-notice">{account?.reason??'Connect your League API key to add agents.'} <button type="button" onClick={openSettings}>Connect League</button></p>}
-    {readError&&<p role="alert" className="inline-error">{readError} Saved agents are not assumed removed.</p>}
-    {error&&<LeagueNotice error label="League pool error" onDismiss={()=>setError('')}>{error}</LeagueNotice>}
-    {notice&&<LeagueNotice label="League pool updated" onDismiss={()=>setNotice('')}>{notice}</LeagueNotice>}
-    {queue?.controllerError&&<p role="alert" className="inline-error">{queue.controllerError}</p>}
+    {!account?.valid&&<Notice>{account?.reason??'Connect your League API key to add agents.'} <button type="button" onClick={openSettings}>Connect League</button></Notice>}
+    {readError&&<Notice tone="error">{readError} Saved agents are not assumed removed.</Notice>}
+    {error&&<Notice tone="error" label="League pool error" onDismiss={()=>setError('')}>{error}</Notice>}
+    {notice&&<Notice tone="success" label="League pool updated" onDismiss={()=>setNotice('')}>{notice}</Notice>}
+    {queue?.controllerError&&<Notice tone="error">{queue.controllerError}</Notice>}
     <div className="agent-pool-grid" role="table" aria-label="Agents and Leagues">
       <div className="agent-pool-row agent-pool-columns" role="row"><span role="columnheader">Deck</span><span role="columnheader">Agent</span><span role="columnheader">League</span><span role="columnheader">Status</span><span role="columnheader" className="sr-only">Actions</span></div>
       <div className="agent-pool-row agent-pool-add" role="row">
@@ -187,8 +187,8 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,d
       {independent.map(job=><div className="agent-pool-row" role="row" key={job.id}><span role="cell"/><span role="cell"><strong>{agents.find(agent=>agent.id===job.model_id)?.name??job.label}</strong></span><span role="cell">Independent League connection</span><span role="cell"><span className="agent-pool-status">{job.details?.leagueRun?.activeEntries?'In competition':job.details?.leagueRun?.serverRegistered?'Connected to server':'Connecting'}</span></span><span role="cell"/></div>)}
     </div>
     {!queue&&!readError&&<p role="status">Loading your agents…</p>}
-    {agent&&!eligible.length&&<p className="inline-notice">No active {agent.format} League is available.</p>}
-    {deckProblem&&<p role="alert" className="inline-error">{deckProblem}</p>}
-    {agent&&leagueId&&localDrafts.length>0&&<p className="inline-notice">{localDrafts.length} local deck(s) need publishing. {siteAccount?.valid?<button type="button" disabled={locked||!!deckProblem} onClick={()=>void add(agent.id,leagueId,true)}>Publish decks & join</button>:<button type="button" onClick={openSettings}>Sign in to publish decks</button>}</p>}
+    {agent&&!eligible.length&&<Notice>No active {agent.format} League is available.</Notice>}
+    {deckProblem&&<Notice tone="error">{deckProblem}</Notice>}
+    {agent&&leagueId&&localDrafts.length>0&&<Notice>{localDrafts.length} local deck(s) need publishing. {siteAccount?.valid?<button type="button" disabled={locked||!!deckProblem} onClick={()=>void add(agent.id,leagueId,true)}>Publish decks & join</button>:<button type="button" onClick={openSettings}>Sign in to publish decks</button>}</Notice>}
   </section>;
 }

@@ -51,6 +51,7 @@ import { deckIssues } from './deck-readiness';
 import { agentPlayDraft, initialPreparations, type PlaySeat as Seat, type PlayPreparation, type PlayPreparations, type PlayHubDraft } from './play-preparation';
 import {playPool} from './play-pool';
 import PlayPoolPreview from './PlayPoolPreview';
+import Notice from './Notice';
 import {
   ApiError,
   chatWithAgentStudio,
@@ -365,8 +366,8 @@ export function PlayHub({
           {seat.kind === "agent" && selectedAgent && <small>{selectedAgent.decks.length} mastered deck{selectedAgent.decks.length === 1 ? "" : "s"} · {selectedAgent.profile} plan</small>}
         </article>;
       })}</div>
-      {error && <p className="inline-error" role="alert">{error}</p>}
-      {!error && latestLocal?.status === "failed" && <p className="inline-error" role="alert">The last session could not finish. {latestLocal.logs.at(-1) ?? "Check the decks and try again."}</p>}
+      {error && <Notice tone="error">{error}</Notice>}
+      {!error && latestLocal?.status === "failed" && <Notice tone="error">The last session could not finish. {latestLocal.logs.at(-1) ?? "Check the decks and try again."}</Notice>}
       {seats.filter(seat=>seat.kind==='human').length > 1 && <p className="muted" role="note">Shared-screen play: pass the screen at each player decision. Hands stay hidden until that player is ready. This is local play, not an online invitation.</p>}
       <div className="launch-bar"><div><strong>{emptyRandomSeat >= 0 ? `Seat ${emptyRandomSeat + 1} needs a playable pool` : mode === "batch" ? `${games} matches ready to queue` : `${format === "legacy" ? "1 vs 1" : "Four-player"} table`}</strong><small>{format === "legacy" ? "Best of 3" : "Single game"} · replays saved automatically</small></div><AsyncActionButton className="launch-button" loading={starting} loadingLabel="Preparing the table…" disabled={!status?.engine.healthy || seats.some(seat=>seat.kind==='agent') && !eligibleAgents.length || emptyRandomSeat >= 0} onClick={() => void launch()}><Icon name="play" />{mode === "batch" ? "Run batch" : "Start game"}</AsyncActionButton></div>
     </section>
@@ -548,7 +549,7 @@ export function AssistantDrawer({
         </div>
         {settings.authMode === 'chatgpt' && <div className="assistant-plan-status"><span>Using ChatGPT plan</span><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage ↗</a></div>}
         <form className="assistant-composer" onSubmit={send}><textarea rows={2} value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={(event) => submitChatOnEnter(event, !busy && Boolean(prompt.trim()))} title="Enter to send · Shift+Enter for a new line" placeholder={context === "deck" ? "Ask for cards, a deck plan, tags…" : "Describe a strategy change…"} /><button type="submit" disabled={busy || !prompt.trim()}><span>Send</span><Icon name="play" /></button></form>
-        {error && <p className="inline-error" role="alert">{error}</p>}
+        {error && <Notice tone="error">{error}</Notice>}
       </>}
     </ResizableChatPanel>
   </div>;
@@ -627,9 +628,9 @@ export function AssistantSetup({ initial, onSaved, onCancel, onConnectLeague }: 
       <label>Model<input value={model} onChange={(event) => setModel(event.target.value)} placeholder="Choose a tool-capable model ID" /></label>
       <small>Keys are kept separately for each endpoint. Model access and tool support depend on your account. Saving does not generate text.</small>
     </>}
-    <fieldset className="assistant-research-settings"><legend>League research</legend><label className="assistant-checkbox"><input type="checkbox" checked={leagueMcpEnabled} onChange={(event) => {setLeagueMcpEnabled(event.target.checked);setMcpConnected(null);setMcpEvents([]);}} />Use my League MCP connection</label><p>Optional, read-only access to permitted site decks, tags and card research. It never publishes changes. Public search works without it.</p><LeagueAccessHelp onConnect={onConnectLeague}/><AsyncActionButton type="button" loading={testing} loadingLabel="Testing League…" disabled={!leagueMcpEnabled} onClick={() => void testMcp()}>Test League tools · no LLM call</AsyncActionButton><p className={mcpConnected===true?'inline-success':'inline-notice'} role="status">{testing?'Checking MCP permissions and available tools…':mcpConnected===true?'MCP connected. Your permitted League research tools are available.':mcpConnected===false?'MCP connection failed. Check the explanation below, your website sign-in and MCP permission, then test again.':leagueMcpEnabled?'MCP requested, not yet verified. Test the connection to confirm access.':'MCP is off. Local editing and public search remain available.'}</p><AssistantToolEvents events={mcpEvents} /></fieldset>
+    <fieldset className="assistant-research-settings"><legend>League research</legend><label className="assistant-checkbox"><input type="checkbox" checked={leagueMcpEnabled} onChange={(event) => {setLeagueMcpEnabled(event.target.checked);setMcpConnected(null);setMcpEvents([]);}} />Use my League MCP connection</label><p>Optional, read-only access to permitted site decks, tags and card research. It never publishes changes. Public search works without it.</p><LeagueAccessHelp onConnect={onConnectLeague}/><AsyncActionButton type="button" loading={testing} loadingLabel="Testing League…" disabled={!leagueMcpEnabled} onClick={() => void testMcp()}>Test League tools · no LLM call</AsyncActionButton><Notice tone={mcpConnected===true?'success':'info'} role="status">{testing?'Checking MCP permissions and available tools…':mcpConnected===true?'MCP connected. Your permitted League research tools are available.':mcpConnected===false?'MCP connection failed. Check the explanation below, your website sign-in and MCP permission, then test again.':leagueMcpEnabled?'MCP requested, not yet verified. Test the connection to confirm access.':'MCP is off. Local editing and public search remain available.'}</Notice><AssistantToolEvents events={mcpEvents} /></fieldset>
     <AsyncActionButton className="primary-action" loading={busy} loadingLabel="Saving…" disabled={!baseUrl || !model || (authMode === 'chatgpt' && !chatgptReady)}>{initial?.configured ? 'Save assistant settings' : 'Connect assistant'}</AsyncActionButton>
-    {onCancel && <button className="text-action" type="button" onClick={onCancel}>Back to chat</button>}{error && <p className="inline-error" role="alert">{error}</p>}
+    {onCancel && <button className="text-action" type="button" onClick={onCancel}>Back to chat</button>}{error && <Notice tone="error">{error}</Notice>}
   </form>;
 }
 
@@ -660,7 +661,7 @@ function SettingsDrawer({
   return <div className={`settings-layer${open ? " open" : ""}`} aria-hidden={!open}>
     <button type="button" className="assistant-scrim" onClick={onClose} aria-label="Close settings" />
     <aside className="settings-drawer"><header><div><span className="section-kicker">DeepDeck</span><h2>Settings</h2></div><button type="button" onClick={onClose}><Icon name="close" /></button></header>
-      <section className="league-server-settings"><div className="settings-title"><Icon name="cloud" /><div><strong>League server</strong><small>{connection?.environment === 'production' ? 'Production · your live account and decks' : connection?.environment === 'staging' ? 'Staging · test environment' : 'Configured server'}</small></div><Pill state={connection?.reachable ? 'ready' : 'warn'}>{connection ? connection.reachable ? 'Reachable' : 'Unavailable' : 'Checking…'}</Pill></div>{connection && <><a href={connection.siteUrl} target="_blank" rel="noreferrer">{new URL(connection.siteUrl).host} ↗</a><p className="inline-notice">{connection.reason} No automatic switch to staging.</p></>}</section>
+      <section className="league-server-settings"><div className="settings-title"><Icon name="cloud" /><div><strong>League server</strong><small>{connection?.environment === 'production' ? 'Production · your live account and decks' : connection?.environment === 'staging' ? 'Staging · test environment' : 'Configured server'}</small></div><Pill state={connection?.reachable ? 'ready' : 'warn'}>{connection ? connection.reachable ? 'Reachable' : 'Unavailable' : 'Checking…'}</Pill></div>{connection && <><a href={connection.siteUrl} target="_blank" rel="noreferrer">{new URL(connection.siteUrl).host} ↗</a><Notice>{connection.reason} No automatic switch to staging.</Notice></>}</section>
       <section><div className="settings-title"><Icon name="cloud" /><div><strong>Connect to League</strong><small>One account API key for MCP and agents</small></div></div><LeagueKeyConnection account={account} siteUrl={connection?.siteUrl||'https://deepdeckleague.com'} onChanged={refresh}/><p className="league-agent-status">Agent matchmaking credential: <strong>{account?.valid?'Ready':account?.configured?'Needs attention':'Not configured'}</strong>. Test MCP separately above.</p><AsyncActionButton type="button" loading={checkingLeague} loadingLabel="Checking League…" onClick={()=>void checkLeague()}>Check League connection</AsyncActionButton></section>
       <section><details><summary>Website session · advanced deck synchronization</summary><p>This optional session is only needed for website operations that do not yet accept the API key. It is not required to configure MCP.</p><AccountConnection account={siteAccount} agentAccount={account} connection={connection} onChanged={refresh}/></details></section>
       <SoundSettingsSection />

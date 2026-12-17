@@ -2,6 +2,7 @@ import {useState} from 'react';
 import AsyncActionButton from './AsyncActionButton';
 import {saveExperienceSettings, type ExperienceSettings} from './api';
 import {replayInterval} from './ReplayCollectionStatus';
+import Notice from './Notice';
 
 export default function ReplayStorageSettings({settings,onSaved}:{settings:ExperienceSettings|null;onSaved:(value:ExperienceSettings)=>void}) {
   const [quota,setQuota]=useState<number|null>(null);
@@ -31,7 +32,7 @@ export default function ReplayStorageSettings({settings,onSaved}:{settings:Exper
     {settings && <p>Collection checks every {replayInterval(settings.replayPollSeconds)} while an agent runs. The current interval is preserved when saving.</p>}
     <div className="replay-settings-actions"><AsyncActionButton type="button" loading={saving} loadingLabel="Saving replay settings…" disabled={!settings||!dirty} onClick={()=>void save()}>Save replay settings</AsyncActionButton>{dirty && <button type="button" disabled={saving} onClick={()=>{setQuota(null);setCollect(null);setMessage('');setError('');}}>Discard replay changes</button>}</div>
     {message && <p className="settings-message success" role="status">{message}</p>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
-    {settings?.replayStorageError && <p className="inline-error" role="alert">{settings.replayStorageError}</p>}
+    {error && <Notice tone="error">{error}</Notice>}
+    {settings?.replayStorageError && <Notice tone="error">{settings.replayStorageError}</Notice>}
   </section>;
 }

@@ -49,11 +49,7 @@
 .recent-league-runs-heading,.recent-league-run-heading { display:flex;justify-content:space-between;align-items:flex-start;gap:12px; }
 .recent-league-runs-heading { flex-wrap:wrap; }
 .recent-league-runs-heading h2 { margin-bottom:12px; }
-.recent-league-run-heading > div,.league-notice > span { min-width:0;overflow-wrap:anywhere; }
-.league-notice { display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:12px 0; }
-.league-dismiss-button { display:inline-flex;align-items:center;justify-content:center;flex:none;width:44px;height:44px;min-height:44px;padding:0;border:1px solid var(--dd-line);border-radius:6px;background:transparent;color:var(--dd-muted);font-size:24px;cursor:pointer; }
-.league-dismiss-button:hover { color:var(--dd-burgundy);background:var(--dd-paper-deep); }
-.league-dismiss-button:focus-visible { outline:3px solid var(--dd-burgundy);outline-offset:2px; }
+.recent-league-run-heading > div { min-width:0;overflow-wrap:anywhere; }
 
 .competition-builder,.competition-history { display:grid; gap:22px; min-width:0; }
 .advanced-insights { padding:24px; min-width:0; }
@@ -532,7 +528,6 @@ button { color: inherit; }
 .seat-pool-preview button { min-height:32px; border:1px solid var(--dd-line); border-radius:4px; padding:6px 10px; color:var(--dd-burgundy); background:var(--dd-card); cursor:pointer; font-size:11px; }
 .replay-collection-status { min-width:0; padding:16px 20px; border:1px solid var(--dd-line); border-radius:7px; background:var(--dd-card); color:var(--dd-ink); }
 .replay-inbox { border-top:1px solid var(--dd-line); padding-top:14px; margin-top:14px; }
-.replay-library-error button { min-height:44px; padding:10px 14px; border:1px solid var(--dd-line); border-radius:5px; background:var(--dd-card); color:var(--dd-burgundy); font:inherit; font-size:12px; cursor:pointer; }
 .replay-inbox li { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
 .replay-inbox li>div { min-width:0; flex:1 1 220px; }
 .replay-collection-status .replay-inbox button { min-height:44px; }

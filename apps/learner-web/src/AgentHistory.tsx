@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import AsyncActionButton from './AsyncActionButton';
 import { useConfirm } from './ConfirmPanel';
 import { loadAgentRevisions, restoreAgentRevision, type AgentRevision, type ProgrammaticAgent } from './api';
+import Notice from './Notice';
 
 export default function AgentHistory({ agent, dirty, onRestored }: { agent: ProgrammaticAgent; dirty: boolean; onRestored: (agent: ProgrammaticAgent) => void | Promise<void> }) {
   const [open, setOpen] = useState(false);
@@ -31,9 +32,9 @@ export default function AgentHistory({ agent, dirty, onRestored }: { agent: Prog
   return <details className="agent-advanced agent-history" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary><span>Saved versions</span><small>Current · v{agent.revision}</small></summary>
     <p>Every save keeps a version. Restore weights, card/tag rules and mastered decks as a new version; your current Python stays unchanged.</p>
-    {dirty && <p className="inline-notice">Save or discard your draft before restoring another version.</p>}
+    {dirty && <Notice>Save or discard your draft before restoring another version.</Notice>}
     {confirm.panel}
     {loading ? <p role="status">Loading saved versions…</p> : <ol>{revisions.map((revision) => <li key={revision.revision}><div><strong>Version {revision.revision}{revision.current ? ' · current' : ''}</strong><span>{revision.reason}</span><small>{new Date(revision.createdAt).toLocaleString()} · {revision.deckCount} deck{revision.deckCount === 1 ? '' : 's'} · {revision.patternCount} rule{revision.patternCount === 1 ? '' : 's'}</small></div>{!revision.current && <AsyncActionButton type="button" loading={restoring === revision.revision} loadingLabel="Restoring…" disabled={dirty || restoring !== null} onClick={() => void restore(revision.revision)}>Restore v{revision.revision}</AsyncActionButton>}</li>)}</ol>}
-    {error && <div><p className="inline-error" role="alert">{error}</p><button type="button" onClick={() => setReload((value) => value + 1)}>Retry history</button></div>}
+    {error && <Notice tone="error" onRetry={() => setReload((value) => value + 1)} retryLabel="Retry history">{error}</Notice>}
   </details>;
 }

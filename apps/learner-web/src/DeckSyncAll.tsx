@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import AsyncActionButton from './AsyncActionButton';
 import { applySyncAll, loadSyncAllPlan, type SyncAllItem, type SyncAllPlan, type SyncAllReport } from './api';
+import Notice from './Notice';
 
 type Choice = 'local' | 'league' | 'skip';
 
@@ -67,6 +68,6 @@ export default function DeckSyncAll({ onSynced }: { onSynced: () => void | Promi
       {[...report.failed.map((item) => ({ ...item, label: 'Failed' })), ...report.skipped.filter((item) => item.reason).map((item) => ({ ...item, label: 'Skipped' }))].map((item) => <small key={`${item.label}:${item.key}`}>{item.label}: {item.name}{item.reason ? ` · ${item.reason}` : ''}</small>)}
       <button type="button" className="link-button" onClick={() => setReport(null)}>Close</button>
     </section>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
+    {error && <Notice tone="error">{error}</Notice>}
   </div>;
 }

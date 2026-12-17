@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from 'react';
 
 import AsyncActionButton from './AsyncActionButton';
 import { signInLeague, signOutLeague, type AccountStatus, type LeagueAccount, type LeagueConnection } from './api';
+import Notice from './Notice';
 
 export default function AccountConnection({ account, agentAccount, onChanged, connection }: {
   account: LeagueAccount | null;
@@ -49,14 +50,14 @@ export default function AccountConnection({ account, agentAccount, onChanged, co
     <div className="league-account-links"><a href={connection?.siteUrl || 'https://deepdeckleague.com'} target="_blank" rel="noreferrer">Open DeepDeck League ↗</a><small>Use the site to create an account or manage access. Then sign in here on this computer.</small></div>
     {observed?.valid ? <div className="connected-account"><span className="account-avatar">✓</span><div><strong>{observed.user?.displayName || observed.user?.username || 'Your League account'}</strong><small>Deck synchronization connected</small></div><AsyncActionButton loading={busy} loadingLabel="Signing out…" onClick={() => void logout()}>Sign out</AsyncActionButton></div> : <form onSubmit={(event) => void login(event)}>
       <p>Use the same account as Deep Deck League. Your password is never saved.</p>
-      {observed?.configured && <p className="inline-notice">{observed.reason}</p>}
+      {observed?.configured && <Notice>{observed.reason}</Notice>}
       <label>Email or username<input autoComplete="username" value={identity} onChange={(event) => setIdentity(event.target.value)} disabled={busy} required /></label>
       <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} required /></label>
       <label className="account-checkbox"><input type="checkbox" checked={enableAgents} onChange={(event) => setEnableAgents(event.target.checked)} disabled={busy} /><span>Enable my agents on this computer<small>Creates a 90-day agent key for League matches.</small></span></label>
       <AsyncActionButton className="primary-action" loading={busy} loadingLabel="Connecting…" disabled={!identity.trim() || !password}>Connect my account</AsyncActionButton>
     </form>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
-    {notice && <p className="inline-success" role="status">{notice}</p>}
-    {warning && <p className="inline-notice" role="status">{warning}</p>}
+    {error && <Notice tone="error">{error}</Notice>}
+    {notice && <Notice tone="success">{notice}</Notice>}
+    {warning && <Notice tone="warn">{warning}</Notice>}
   </div>;
 }

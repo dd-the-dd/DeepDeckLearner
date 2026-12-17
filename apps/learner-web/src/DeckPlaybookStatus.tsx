@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { checkDeckPlaybook, loadDeckPlaybookStatus, type DeckPlaybookStatus as Status } from './api';
 import AsyncActionButton from './AsyncActionButton';
 import { playbookStatusLabel } from './playbook-variant';
+import Notice from './Notice';
 
 /** Every Legacy or Commander deck, local, forked or imported from the League, has a shared playbook
  * and is played by any of its pilots' "· Playbook" variant (Commander: generic playbook only). */
@@ -44,7 +45,7 @@ export default function DeckPlaybookStatus({ deckId, format, compact = false }: 
   return <div className={`deck-playbook-status${compact ? ' compact' : ''}`} aria-label="Deck playbook">
     {!compact && <strong>Playbook</strong>}
     <small role="status" data-state={status?.state}>{text}</small>
-    {error && <small className="inline-error" role="alert">{error}</small>}
+    {error && <Notice tone="error" as="small">{error}</Notice>}
     {!compact && <AsyncActionButton type="button" className="secondary-action" loading={checking} loadingLabel="Checking rules…" onClick={() => void check()}>Check rules</AsyncActionButton>}
   </div>;
 }

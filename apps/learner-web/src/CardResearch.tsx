@@ -5,6 +5,7 @@ import AsyncActionButton from './AsyncActionButton';
 import ColorIdentityFilter from './ColorIdentityFilter';
 import { researchCards, type CardResearch as ResearchResult, type CardSearchLocation } from './api';
 import { preparedCardSearch, type PreparedCardSearch } from './card-search-bridge';
+import Notice from './Notice';
 
 export default function CardResearch({ format, zone, disabled, onAdd, deckId='' }: {
   format: 'legacy' | 'commander'; zone: string; disabled: boolean; onAdd?: (name: string) => Promise<void>; deckId?:string;
@@ -102,6 +103,6 @@ export default function CardResearch({ format, zone, disabled, onAdd, deckId='' 
       <small>Pages are fetched again when opened. The server catalog can change between reads.</small>
     </div>}
     <AssistantToolEvents events={result ? [{tool: 'search_cards', ok: true, result}] : []} onAddCard={onAdd} disabled={disabled || busy} addZone={zone} maxCards={20} />
-    {error && <p className="inline-error" role="alert">{error}</p>}
+    {error && <Notice tone="error">{error}</Notice>}
   </details>;
 }

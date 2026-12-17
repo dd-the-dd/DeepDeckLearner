@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import AsyncActionButton from './AsyncActionButton';
+import Notice from './Notice';
 import { loadAdvancedStatistics, loadStatisticsStorage, saveStatisticsStorage,
   type AdvancedStatistics, type StatisticsStorage, type TrackingRule } from './api';
 
@@ -70,8 +71,8 @@ export default function AdvancedInsights({kind, targets, days, onSaved}: {kind: 
   const dirty = settings && (JSON.stringify(settings.rules) !== JSON.stringify(rules) || Number(limit) * 1024 ** 2 !== settings.storageLimitBytes);
   return <section className="feature-card advanced-insights" aria-label="Advanced statistics">
     <header className="feature-heading"><div><span className="section-kicker">Your experiment</span><h2>Track what matters to your deck</h2><p>Choose the agent, deck or player and the details worth keeping. Advanced tracking is off until you enable it.</p></div>{dirty && <span className="tracking-draft">Unsaved changes</span>}</header>
-    {error && <p className="inline-error" role="alert">{error}</p>}{settings?.lastError && <p className="inline-error" role="alert">Some statistics could not be saved: {settings.lastError}</p>}
-    {settings?.engineAnalyticsDisabled === false && <p className="inline-error" role="alert">Your game engine did not confirm that duplicate statistics are disabled. Restart with the updated Engine to keep new local statistics within this budget.</p>}
+    {error && <Notice tone="error">{error}</Notice>}{settings?.lastError && <Notice tone="error">Some statistics could not be saved: {settings.lastError}</Notice>}
+    {settings?.engineAnalyticsDisabled === false && <Notice tone="error">Your game engine did not confirm that duplicate statistics are disabled. Restart with the updated Engine to keep new local statistics within this budget.</Notice>}
     {!!settings?.legacyEngineBytes && <p className="advanced-data-note">{mb(settings.legacyEngineBytes)} MB of historical Engine statistics are included in the space used and preserved read-only. New local matches request that duplicate Engine statistics be disabled; the Engine response is checked to confirm this.</p>}
     {data && (data.totals.unconfirmedChoices?.sum ?? 0) > 0 && <p className="advanced-data-note">Some SDK choices had no confirmation or used a fallback. They are not counted as successful casts or abilities. Event counts reflect captured Engine events; automatic mana payments may not emit mana-production events.</p>}
     <div className="advanced-insights-layout"><div className="tracking-config"><label>Track this {kind}<select value={identity} onChange={e => setIdentity(e.target.value)}><option value="" disabled>Choose a {kind}</option>{targets.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>

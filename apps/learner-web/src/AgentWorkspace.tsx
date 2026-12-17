@@ -8,6 +8,7 @@ import AsyncActionButton from './AsyncActionButton';
 import { useConfirm } from './ConfirmPanel';
 import { DeckBrowseDialog } from './DeckPicker';
 import EntityLabels, { parseLabels, supportsEntityLabels } from './EntityLabels';
+import Notice from './Notice';
 import {
   ApiError, createProgrammaticAgent, loadDownloadedDecks, loadHeuristicCatalog, loadProgrammaticAgents, updateProgrammaticAgent,
   type DeckSummary, type HeuristicCatalog, type ProgrammaticAgent,
@@ -201,7 +202,7 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
       {showCreate && <section className="feature-card agent-create-v2"><header><div><span className="section-kicker">A shared strategic baseline</span><h2>Create your agent</h2><p>Name it, choose a play style and attach the decks it can pilot. You can personalize everything afterwards.</p></div>{agents.length > 0 && <button type="button" disabled={creating} onClick={() => discard(newDirty, 'Discard this new agent draft?', () => setCreatingNew(false))}>Cancel</button>}</header>
         <form onSubmit={create}><fieldset disabled={creating}><div className="agent-editor-basics"><label>Agent name<input value={newName} maxLength={64} onChange={(event) => setNewName(event.target.value)} placeholder="My tempo pilot" required minLength={2} /></label><label>Format<select value={newFormat} onChange={(event) => { setNewFormat(event.target.value as typeof newFormat); setNewDeckIds([]); }}><option value="legacy">Legacy</option><option value="commander">Commander</option></select></label><label>Deck plan<select value={newPlan} onChange={(event) => setNewPlan(event.target.value as typeof newPlan)}><option value="">Deck-informed balance</option>{ARCHETYPES.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Starting posture<select value={newProfile} onChange={(event) => setNewProfile(event.target.value as Profile)}>{Object.entries(POSTURE_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
           <section className="mastered-decks"><header><div><h3>Decks this agent can play</h3><p>Pick a local draft or import a published League deck.</p></div><button type="button" disabled={loading} onClick={() => setPicker('new')}>Choose decks</button></header>{!loading && <DeckPool ids={newDeckIds} decks={localDecks} disabled={creating} allowEmpty onRemove={(id) => setNewDeckIds((current) => current.filter((item) => item !== id))} />}{!newDeckIds.length && <p className="agent-pattern-empty">Choose at least one deck to create your agent.</p>}</section>
-          {loading ? <p role="status">Loading your deck library…</p> : newDeckUnavailable && <p className="inline-error" role="alert">An attached deck is unavailable or has a different format. Remove it and choose an available deck.</p>}
+          {loading ? <p role="status">Loading your deck library…</p> : newDeckUnavailable && <Notice tone="error">An attached deck is unavailable or has a different format. Remove it and choose an available deck.</Notice>}
           <AsyncActionButton type="submit" className="primary-action" loading={creating} loadingLabel="Creating your agent…" disabled={loading || newDeckUnavailable || newName.trim().length < 2 || !newDeckIds.length}>Create agent</AsyncActionButton>
         </fieldset></form></section>}
       {!showCreate && selected && base && draft && <section className="feature-card agent-editor-v2" aria-label="Agent strategy editor">
@@ -222,14 +223,14 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
         </fieldset>
         <AgentPlaybook key={`playbook:${selected.id}`} agent={selected} />
         <AgentHistory key={selected.id} agent={selected} dirty={editorDirty || saving} onRestored={(agent) => accepted(agent, `Restored as version ${agent.revision}. Your current Python source was kept.`)} />
-        {hasRuleDraft && <p className="inline-notice">Apply or cancel the open card rule before saving the strategy.</p>}
-        {hasNodeDraft && <p className="inline-notice">Apply or cancel the open decision node before saving the strategy.</p>}
-        {missingDeck && <p className="inline-error" role="alert">A mastered deck is unavailable. Re-import it or remove it from this pool before playing.</p>}
+        {hasRuleDraft && <Notice>Apply or cancel the open card rule before saving the strategy.</Notice>}
+        {hasNodeDraft && <Notice>Apply or cancel the open decision node before saving the strategy.</Notice>}
+        {missingDeck && <Notice tone="error">A mastered deck is unavailable. Re-import it or remove it from this pool before playing.</Notice>}
         <div className="agent-save-bar"><div><strong>{editorDirty ? 'Activate your changes' : `Version ${base.revision} is saved`}</strong><small>{editorDirty ? 'Each save keeps a version you can restore.' : 'No LLM is called while your agent plays.'}</small></div><AsyncActionButton type="button" className="primary-action" loading={saving} loadingLabel="Saving strategy…" disabled={!changed || conflict || hasRuleDraft || hasNodeDraft || draft.name.trim().length < 2 || !blendTotal} onClick={() => void save()}>Save strategy</AsyncActionButton>{editorDirty && <button type="button" disabled={saving} onClick={() => discard(true, 'Discard this unsaved strategy draft?', () => adopt(selected))}>Discard draft</button>}</div>
         <div className="agent-next-actions"><button type="button" disabled={editorDirty || saving || missingDeck} onClick={() => openPlaytest(selected)}>Playtest this agent →</button><button type="button" disabled={editorDirty || saving || missingDeck} onClick={() => openLeague(selected)}>Prepare for League →</button>{editorDirty && <small>Save your strategy before playing or joining the League.</small>}</div>
       </section>}
-      {error && <div className="agent-feedback"><p className="inline-error" role="alert">{error}</p>{!agents.length && <button type="button" onClick={() => void reload().catch(() => undefined)}>Retry loading agents</button>}</div>}
-      {message && <p className="inline-success agent-feedback" role="status">{message}</p>}
+      {error && <Notice tone="error" className="agent-feedback" onRetry={agents.length ? undefined : () => void reload().catch(() => undefined)} retryLabel="Retry loading agents">{error}</Notice>}
+      {message && <Notice tone="success" className="agent-feedback">{message}</Notice>}
     </div>
     {picker && <DeckBrowseDialog decks={localDecks} format={(picker === 'new' ? newFormat : selected?.format || 'legacy') as 'legacy' | 'commander'} title="Choose a mastered deck" description="Choose a local draft or import a League list. Local drafts may need publishing before League deployment." selectedIds={picker === 'new' ? newDeckIds : draft?.deckIds || []} onPick={pickDeck} onClose={() => setPicker(null)} onImported={refreshLibrary} />}
   </div>;

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { loadAgentPlaybooks, type AgentPlaybooks, type PlaybookSummary, type ProgrammaticAgent } from './api';
 import { playbookLabel, topEntries } from './agent-playbook';
+import Notice from './Notice';
 
 /** Read-only view of the agent's compiled matchup playbooks (weights, card priorities, targets,
  * obvious choices and the statistics the agent tracks during a game). */
@@ -23,11 +24,11 @@ export default function AgentPlaybook({ agent }: { agent: ProgrammaticAgent }) {
   return <details className="agent-advanced agent-playbook" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary><span>Matchup playbooks</span><small>{data ? `${items.length} compiled · ${data.config.enabled ? 'in use' : 'not in use'}` : 'Read only'}</small></summary>
     <p>Compiled offline from the effect-graph matchup analysis. The agent starts from the generic playbook and blends in a matchup as it recognises the opponent.</p>
-    {error && <p className="inline-error" role="alert">{error}</p>}
+    {error && <Notice tone="error">{error}</Notice>}
     {data && !items.length && <p className="agent-pattern-empty">No playbook compiled for this agent yet.</p>}
     {book && <>
       <label>Matchup <select value={selected} onChange={(event) => setSelected(Number(event.target.value))}>{items.map((item, index) => <option key={index} value={index}>{playbookLabel(item)}</option>)}</select></label>
-      {book.stale && <p className="inline-notice">Compiled with older code; it is recompiled automatically on the next compile.</p>}
+      {book.stale && <Notice>Compiled with older code; it is recompiled automatically on the next compile.</Notice>}
       <PlaybookTables book={book} />
     </>}
   </details>;
