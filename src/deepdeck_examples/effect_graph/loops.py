@@ -325,20 +325,28 @@ class Loop:
     """Creatures without haste that tap in the loop: in play since the start of the turn (CR 302.6)."""
     hosts: tuple[tuple[str, str], ...] = ()
     """(Aura, the creature it enchants)."""
+    casts: float = 0.0
+    """Spells cast per iteration (`spell_loops`): an unbounded storm count, it wins with a finisher."""
+    finishers: tuple[tuple[str, bool], ...] = ()
+    """For a spell loop: the deck's storm spells and cast-trigger payoffs (card, cast free inside the loop)."""
 
     def cards(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(p.card for p in self.pieces))
 
     def notes(self) -> list[str]:
         auras = {aura for aura, _ in self.hosts}
-        where = [f"{p.card}{f' x{p.count}' if p.count > 1 else ''} {'on' if p.zone == BATTLEFIELD else 'in'} the {p.zone}"
+        where = [f"{p.card}{f' x{p.count}' if p.count > 1 else ''} {'on' if p.zone == BATTLEFIELD else 'in'} {'your' if p.zone == 'hand' else 'the'} {p.zone}"
                  for p in self.pieces if p.card not in auras]
         hosts = [f"{aura} enchanting {host}" for aura, host in self.hosts]
         gain = ", ".join(f"{v:g} {what}" for v, what in ((self.gain.life, "damage"), (self.gain.poison, "poison"),
-                                                          (self.gain.mill, "milled")) if v)
+                                                          (self.gain.mill, "milled"), (self.casts, "spell cast")) if v)
         attack = f" ({self.attack:g} of it hasty attackers)" if self.attack else ""
         notes = [f"Loop: {'; '.join(where + hosts)}. Each iteration: {' → '.join(self.actions)}; "
                  f"+{gain}{attack}, free and repeatable: unbounded."]
+        if self.casts and not self.gain.any():
+            finish = ", ".join(f"{card}{' (cast free in the loop)' if free else ''}" for card, free in self.finishers)
+            notes.append("Each iteration casts a spell: storm count, cast and enter triggers grow without bound. "
+                         + (f"It wins with a finisher: {finish}." if finish else "No finisher in the deck: no kill alone."))
         if self.sick:
             notes.append(f"{', '.join(self.sick)} must have been in play since the start of the turn to tap"
                          " (summoning sickness): a setup piece, though the odds let setup and deploy share a turn.")
@@ -624,5 +632,9 @@ class LoopFinder:
 
 
 def find_loops(definitions: Mapping[str, Mapping[str, Any]], copies: Mapping[str, int]) -> list[Loop]:
-    """The deck's minimal free loops with a gain (`LoopFinder`)."""
-    return LoopFinder(definitions, copies).find()
+    """The deck's minimal free loops with a gain: of permanents (`LoopFinder`), then of spells cast from hand
+    (`spell_loops`), a superset of a loop already found skipped."""
+    from .spell_loops import find_spell_loops
+
+    loops = LoopFinder(definitions, copies).find()
+    return loops + find_spell_loops(definitions, copies, skip=[loop.cards() for loop in loops])

@@ -78,6 +78,7 @@ ROLE_TEXT = {
     "support": "Cast {alts}",
     "supportLand": "Play {alts}",
     "loopPiece": "Have {alts} on the battlefield",
+    "loopFinisher": "Finish with {alts}",
     "librarySetter": "Cast {alts}, putting the win card and draws in the pile",
     "draw": "Draw into the pile with {alts}",
     "loopBinner": "Put {label} into the graveyard with {alts}",
@@ -541,12 +542,23 @@ class LineSearch:
                                    and matches(definitions[piece.card], b.get("filter")))
                     open_items += [("loopBin", (piece.card, usable))] * piece.count
                     continue
+                if piece.zone == "hand":
+                    groups += [Group("inHand", piece.card, (Alternative(piece.card),), phase="deploy")] * piece.count
+                    continue
                 phase = "setup" if piece.card in loop.sick else "deploy"
                 groups += [Group("loopPiece", piece.card, (Alternative(piece.card, self.cost(piece.card)),),
                                  phase=phase)] * piece.count
+            if loop.casts and not loop.gain.any():
+                # A spell loop only counts spells: it kills with a finisher (a storm spell, cast free in the
+                # loop when its permission allows, or a cast-trigger payoff), seen by the turn it runs.
+                finish = tuple(Alternative(card, ZERO if free else self.cost(card))
+                               for card, free in loop.finishers if card in self.cards)
+                if not finish:
+                    continue
+                groups.append(Group("loopFinisher", "finisher", finish, phase="deploy"))
             node = self._node(loop.cards(), "loop", tuple(groups), tuple(open_items), 1.0)
             node.notes = loop.notes()
-            node.gain = loop.gain
+            node.gain = loop.gain if loop.gain.any() else None
             nodes.append(node)
         return nodes
 
