@@ -4,11 +4,12 @@ import { CardImages } from './matchup-card-images';
 import CardName from './MatchupCardName';
 import MatchupCards from './MatchupCards';
 import MatchupGraph from './MatchupGraph';
-import MatchupPlans, { LineLabel } from './MatchupPlans';
+import MatchupInteractions from './MatchupInteractions';
+import MatchupPlans from './MatchupPlans';
 import MatchupVerdict from './MatchupVerdict';
 import {
-  percent, SIDE_TITLE, SIDES, turnText,
-  type DetailGroup, type MatchupGraph as Graph, type MatchupReport as Report, type Side,
+  SIDE_TITLE, SIDES,
+  type DetailGroup, type MatchupGraph as Graph, type Side,
 } from './matchup-report';
 import './matchup-report.css';
 import DeckPicker from './DeckPicker';
@@ -50,36 +51,6 @@ function useLoad<T>(run: (() => Promise<T>) | null, key: string): Load<T> {
 
 function stage<T>(label: string, load: Load<T>): Stage {
   return { label, seconds: load.seconds, state: load.error ? 'error' : load.running ? 'running' : load.value ? 'done' : 'idle' };
-}
-
-function Interactions({ report }: { report: Report }) {
-  return (
-    <div className="matchup-plans">
-      {SIDES.map(side => {
-        const cuts = report.cuts.filter(c => c.side === side);
-        return (
-          <section key={side} className={`plans-side side-${side}`}>
-            <h3>{side === 'me' ? 'Your answers to their lines' : 'Their answers to your lines'} <small>{cuts.length}</small></h3>
-            {cuts.length === 0 ? <p className="matchup-empty">No card that can really cut a line.</p> : (
-              <table className="cards-table">
-                <thead><tr><th>Card</th><th>Cuts the line</th><th>How</th><th>When</th></tr></thead>
-                <tbody>
-                  {cuts.map((c, i) => (
-                    <tr key={i} className={c.inTime ? 'tone-good' : 'tone-neutral'}>
-                      <td><CardName name={c.card} /></td>
-                      <td><LineLabel label={c.lineLabel} /></td>
-                      <td>{c.text}{c.weight < 1 && <small> · works {percent(c.weight)} of the time</small>}</td>
-                      <td>{turnText(c.castTurn, report.horizon)} vs line {turnText(c.lineTurn, report.horizon)} · {c.inTime ? 'in time' : 'late'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
-        );
-      })}
-    </div>
-  );
 }
 
 function Details({ groups }: { groups: DetailGroup[] }) {
@@ -171,7 +142,7 @@ export default function MatchupAnalysis({ decks, deckA = '', deckB = '', onChang
             <div role="tabpanel" className="report-panel">
               {tab === 'Cards' && (r ? <MatchupCards report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Plans' && (r ? <MatchupPlans report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
-              {tab === 'Interactions' && (r ? <Interactions report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
+              {tab === 'Interactions' && (r ? <MatchupInteractions report={r} /> : <p className="matchup-empty">Waiting for the lines search.</p>)}
               {tab === 'Graph' && (g ? <><MatchupGraph graph={g.view.graph} /><Coverage graph={g} /></> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
               {tab === 'Details' && (g ? <Details groups={g.view.details} /> : <p className="matchup-empty">Waiting for the effect graph.</p>)}
             </div>

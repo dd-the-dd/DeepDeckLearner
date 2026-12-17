@@ -44,7 +44,7 @@ function report(onThePlay: boolean): MatchupReport {
       opponent: [],
     },
     slots: { me: [{ cards: ['Karn, Argent Defender', 'Torpor Orb'], dropEarly: [0.01, 0.02, 0.03], lines: ['m1'] }], opponent: [] },
-    cuts: [{ side: 'me', card: 'Self-Destruct', line: 'o1', lineLabel: 'Mole Man, Moloid Master', pieces: ['Mole Man, Moloid Master'], target: 'Mole Man', effect: 'damage', weight: 1, text: 'deals 2 damage to Mole Man', castTurn: 2, lineTurn: 3, inTime: true }],
+    cuts: [{ side: 'me', card: 'Self-Destruct', line: 'o1', lineLabel: 'Mole Man, Moloid Master', pieces: ['Mole Man, Moloid Master'], target: 'Mole Man', effect: 'damage', weight: 1, text: 'kills Mole Man (2/1)', castTurn: 2, lineTurn: 3, inTime: true }],
   };
 }
 const graph: MatchupGraph = {
@@ -85,7 +85,10 @@ test('the play / draw toggle refetches the report and the tabs switch views', as
   await waitFor(() => expect(api.analyzeMatchupReport).toHaveBeenLastCalledWith('a', 'b', 'legacy', false));
   expect(await screen.findByText(/Me · on the draw/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Interactions' }));
-  expect(screen.getByText('deals 2 damage to Mole Man')).toBeInTheDocument();
+  expect(screen.getByText('kills Mole Man')).toBeInTheDocument();
+  expect(screen.getByText('Takes 5 points off their chance to be ready by T4.')).toBeInTheDocument();
+  expect(screen.getByText('In time: castable T2, the line comes T3.')).toBeInTheDocument();
+  expect(screen.getByText('kills Mole Man (2/1)')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Details' }));
   expect(screen.getByText('Lands in play')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));

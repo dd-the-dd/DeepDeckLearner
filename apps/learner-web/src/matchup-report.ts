@@ -175,3 +175,91 @@ export function labelParts(label: string): Array<{ text: string; card: boolean }
 export const EDGE_LABEL: Record<EdgeKind, string> = {
   produces: 'produces', consumes: 'consumes', reads: 'reads', targets: 'targets', cuts: 'cuts',
 };
+
+/** "Ral, Monsoon Mage // Ral, Leyline Prodigy" -> "Ral, Monsoon Mage": the front face, for tight places. */
+export function shortName(name: string): string {
+  return name.split(' // ')[0];
+}
+
+/** "a", "a and b", "a, b and c". */
+export function listText(items: string[]): string {
+  if (items.length <= 1) return items.join('');
+  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
+}
+
+/** One answering card, all its cuts together: what it does, to which lines, in time or not, and how much it matters. */
+export type Answer = {
+  card: string;
+  side: Side;
+  /** "counters" -> the cards it counters, in order of first appearance. */
+  actions: Array<{ verb: string; targets: string[] }>;
+  lines: Array<{ id: string; label: string; inTime: boolean; castTurn: number | null; lineTurn: number | null }>;
+  /** How many lines the other deck has. */
+  of: number;
+  timing: 'in time' | 'too late' | 'sometimes late';
+  /** The most of the other deck's early plan it answers in time (`cutEarly`), and by which turn. */
+  impact: number;
+  impactTurn: number | null;
+  /** The best chance it works (1 unless it needs the other player's help). */
+  weight: number;
+};
+
+/** The answers of `side` to the other deck's lines: one entry per card, the most damaging first. */
+export function answersBy(report: MatchupReport, side: Side): Answer[] {
+  const other: Side = side === 'me' ? 'opponent' : 'me';
+  const values = new Map(report.cards[side].map(c => [c.card, c]));
+  const byCard = new Map<string, Cut[]>();
+  for (const cut of report.cuts) {
+    if (cut.side !== side) continue;
+    byCard.set(cut.card, [...(byCard.get(cut.card) ?? []), cut]);
+  }
+  const answers = [...byCard.entries()].map(([card, cuts]): Answer => {
+    const actions: Answer['actions'] = [];
+    for (const cut of cuts) {
+      const verb = cut.text.split(' ')[0] || cut.effect;
+      const target = shortName(cut.target);
+      const action = actions.find(a => a.verb === verb);
+      if (!action) actions.push({ verb, targets: [target] });
+      else if (!action.targets.includes(target)) action.targets.push(target);
+    }
+    const lines = new Map<string, Answer['lines'][number]>();
+    for (const cut of cuts) {
+      const seen = lines.get(cut.line);
+      if (!seen || (cut.inTime && !seen.inTime)) {
+        lines.set(cut.line, { id: cut.line, label: cut.lineLabel, inTime: cut.inTime, castTurn: cut.castTurn, lineTurn: cut.lineTurn });
+      }
+    }
+    const list = [...lines.values()];
+    const inTime = list.filter(l => l.inTime).length;
+    const early = values.get(card)?.cutEarly ?? [];
+    let best = -1;
+    early.forEach((v, i) => { if (best < 0 || v > early[best]) best = i; });
+    return {
+      card, side, actions, lines: list, of: report.plans[other].length,
+      timing: inTime === list.length ? 'in time' : inTime === 0 ? 'too late' : 'sometimes late',
+      impact: best < 0 ? 0 : early[best],
+      impactTurn: best < 0 ? null : report.earlyTurns[best] ?? null,
+      weight: Math.max(...cuts.map(c => c.weight)),
+    };
+  });
+  return answers.sort((a, b) => b.impact - a.impact || b.lines.length - a.lines.length || a.card.localeCompare(b.card));
+}
+
+/** "Takes 17 points off your chance to be ready by T4." — the answer's weight in words. */
+export function answerImpactText(answer: Answer): string {
+  const whose = answer.side === 'me' ? 'their' : 'your';
+  if (answer.impact < 0.005 || answer.impactTurn == null) return `Barely slows ${whose} early plan.`;
+  const points = Math.round(answer.impact * 100);
+  return `Takes ${points} point${points === 1 ? '' : 's'} off ${whose} chance to be ready by T${answer.impactTurn}.`;
+}
+
+/** "In time: castable T1, the line comes T2." */
+export function answerTimingText(answer: Answer, horizon: number): string {
+  const first = answer.lines.find(l => (answer.timing === 'too late' ? !l.inTime : l.inTime)) ?? answer.lines[0];
+  if (!first) return '';
+  const when = `castable ${turnText(first.castTurn, horizon)}, the line comes ${turnText(first.lineTurn, horizon)}`;
+  if (answer.timing === 'in time') return `In time: ${when}.`;
+  if (answer.timing === 'too late') return `Too late: ${when}.`;
+  const inTime = answer.lines.filter(l => l.inTime).length;
+  return `In time against ${inTime} of these ${answer.lines.length} lines.`;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cutsOn, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
+import { answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
 
 const cut = (side: Cut['side'], card: string, line: string, weight: number): Cut => ({
   side, card, line, lineLabel: line, pieces: [], target: 'x', effect: 'damage', weight, text: '', castTurn: 2, lineTurn: 3, inTime: true,
@@ -56,5 +56,41 @@ describe('matchup report helpers', () => {
     expect(exchangeText({ cards: 1, mana: 2, against: 'L' })).toBe('+1 card, +2 mana');
     expect(exchangeText({ cards: -0.64, mana: -2.4, against: 'L' })).toBe('−0.6 cards, −2.4 mana');
     expect(exchangeText(null)).toBe('');
+  });
+
+  it('groups the cuts by answering card, sorted by how much of the early plan they take', () => {
+    const at = (card: string, line: string, target: string, text: string, inTime: boolean): Cut => ({
+      side: 'opponent', card, line, lineLabel: line, pieces: [], target, effect: 'counter', weight: 1, text, castTurn: inTime ? 1 : 4, lineTurn: 2, inTime,
+    });
+    const value = (card: string, cutEarly: number[]) => ({ card, cutEarly } as unknown as CardValue);
+    const report = {
+      horizon: 10, earlyTurns: [2, 3, 4],
+      plans: { me: [{}, {}, {}], opponent: [] },
+      cards: { me: [], opponent: [value('Daze', [0.13, 0.04, 0.03]), value('Force of Will', [0.12, 0.15, 0.17])] },
+      cuts: [
+        at('Daze', 'l1', 'Ral, Monsoon Mage // Ral, Leyline Prodigy', 'counters Ral (1/3)', true),
+        at('Force of Will', 'l1', 'Ral, Monsoon Mage // Ral, Leyline Prodigy', 'counters Ral (1/3)', true),
+        at('Force of Will', 'l2', 'Grapeshot', 'counters Grapeshot', true),
+        { ...at('Force of Will', 'l2', 'Goblin token', 'exiles Goblin token (1/1)', false), effect: 'exile' },
+        at('Karakas', 'l1', 'Ral, Monsoon Mage // Ral, Leyline Prodigy', 'bounces Ral (1/3)', false),
+      ],
+    } as unknown as MatchupReport;
+    const answers = answersBy(report, 'opponent');
+    expect(answers.map(a => a.card)).toEqual(['Force of Will', 'Daze', 'Karakas']);
+    const force = answers[0];
+    expect(force.actions).toEqual([{ verb: 'counters', targets: ['Ral, Monsoon Mage', 'Grapeshot'] }, { verb: 'exiles', targets: ['Goblin token'] }]);
+    expect(force.lines.map(l => [l.id, l.inTime])).toEqual([['l1', true], ['l2', true]]);
+    expect(force.of).toBe(3);
+    expect(answerImpactText(force)).toBe('Takes 17 points off your chance to be ready by T4.');
+    expect(answerTimingText(force, 10)).toBe('In time: castable T1, the line comes T2.');
+    expect(answerImpactText(answers[2])).toBe('Barely slows your early plan.');
+    expect(answerTimingText(answers[2], 10)).toBe('Too late: castable T4, the line comes T2.');
+    expect(answersBy(report, 'me')).toEqual([]);
+  });
+
+  it('shortens double-faced names and joins lists in English', () => {
+    expect(shortName('Ral, Monsoon Mage // Ral, Leyline Prodigy')).toBe('Ral, Monsoon Mage');
+    expect(listText(['a'])).toBe('a');
+    expect(listText(['a', 'b', 'c'])).toBe('a, b and c');
   });
 });
