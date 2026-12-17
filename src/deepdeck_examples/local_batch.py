@@ -41,7 +41,7 @@ from deepdeck_learner.statistics_store import (
 )
 
 from .configuration import programmatic_config
-from .programmatic import load_programmatic_agent
+from .programmatic import attach_playbook, load_programmatic_agent
 
 TERMINAL_STATUSES = frozenset(
     {"complete", "completed", "gameOver", "turnLimitReached", "error", "failed"}
@@ -213,10 +213,13 @@ def _runner(
     decision_interval_ms: int = 0,
     shared_playbooks: Sequence[Path] | None = None,
     cast_equity: bool = False,
+    on_agent: Callable[[Any], None] | None = None,
 ) -> AgentRunner:
     agent, policy = load_programmatic_agent(
         policy_path, shared_playbooks=shared_playbooks, cast_equity=cast_equity
     )
+    if on_agent is not None:  # The pilot itself, to load the playbooks later games need.
+        on_agent(agent)
     if recorder is not None:
         agent = RecordingAgent(agent, recorder, decision_interval_ms=decision_interval_ms)
     config = programmatic_config(policy)
@@ -249,52 +252,56 @@ def runner_key(seat: dict[str, Any]) -> str:
     return f"{seat['agentId']}#{variant}" if variant else str(seat["agentId"])
 
 
-def _playbook_seats(spec: dict[str, Any]) -> list[dict[str, Any]]:
-    seats: list[dict[str, Any]] = []
-    for seat in spec["seats"]:
-        if seat.get("kind") == "human":
-            continue
-        seats.extend(option for option in [seat, *(seat.get("agentPool") or [])]
-                     if isinstance(option, dict) and option.get("playbook"))
-    return seats
-
-
 def prepare_playbooks(
-    root: Path, spec: dict[str, Any], ensure: Callable[..., dict[str, Any]] | None = None
+    root: Path,
+    spec: dict[str, Any],
+    decks: Sequence[dict[str, Any]],
+    ensure: Callable[..., dict[str, Any]] | None = None,
+    *,
+    cache: dict[str, dict[str, Any]] | None = None,
 ) -> None:
-    """Compile (or reuse) the shared generic playbook of every deck a Playbook seat may play,
-    before the first game. A deck whose playbook fails is played by the plain pilot, noted in
+    """Compile (or reuse) the shared generic playbook of the deck each Playbook seat plays in
+    this match: `spec` is the match's spec (random agents drawn) and `decks` the decks drawn for
+    it, one per seat. A random deck is drawn first, so only the playbooks of the decks that
+    play are prepared, never those of a whole pool. `cache` keeps each deck's result for the
+    later games of the batch. A deck whose playbook fails is played by the plain pilot, noted in
     the seat's `playbookVariant` (and so in replays)."""
-    seats = _playbook_seats(spec)
+    cache = {} if cache is None else cache
+    seats = [(seat, deck) for seat, deck in zip(spec["seats"], decks, strict=True)
+             if seat.get("kind") != "human" and seat.get("playbook")]
     if not seats:
         return
     if ensure is None:
         from deepdeck_learner.deck_playbooks import ensure_deck_playbook
 
         ensure = ensure_deck_playbook
-    decks = {str(deck["id"]): deck for seat in seats for deck in seat.get("decks") or []}
-    results: dict[str, dict[str, Any]] = {}
-    for index, (deck_id, deck) in enumerate(decks.items(), start=1):
+    needed = {str(deck["id"]): deck for _seat, deck in seats}
+    todo = [deck_id for deck_id in needed if deck_id not in cache]
+    for index, deck_id in enumerate(todo, start=1):
+        deck = needed[deck_id]
         name = str(deck.get("name") or deck_id)
-        _playbook_progress(state="preparing", deck=name, index=index, total=len(decks))
+        _playbook_progress(state="preparing", deck=name, index=index, total=len(todo))
         started = time.perf_counter()
         try:
             status = ensure(root, deck_id, name, deck["cards"],
                             log=lambda line: print(line, flush=True))
-            results[deck_id] = {"ok": True, "folder": status["folder"], "compiled": status["compiled"],
-                                "seconds": round(time.perf_counter() - started, 1)}
+            cache[deck_id] = {"ok": True, "folder": status["folder"], "compiled": status["compiled"],
+                              "seconds": round(time.perf_counter() - started, 1)}
         except Exception as error:  # A playbook never stops the match: play the plain pilot.
             print(f"The playbook of {name} could not be prepared: {error}", flush=True)
-            results[deck_id] = {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
-    failed = [str(decks[d].get("name") or d) for d, r in results.items() if not r["ok"]]
+            cache[deck_id] = {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
+    failed = [str(needed[d].get("name") or d) for d in needed if not cache[d]["ok"]]
     note = f"Playing without a playbook for {', '.join(failed)}: it could not be prepared." if failed else None
-    for seat in seats:
-        mine = {str(deck["id"]): results[str(deck["id"])] for deck in seat.get("decks") or []}
+    for seat, deck in seats:
+        # Every playbook this seat's pilot has needed so far, so its runner keeps them all.
+        pool = {str(d["id"]) for d in seat.get("decks") or []} | {str(deck["id"])}
+        mine = {d: result for d, result in cache.items() if d in pool}
         seat["playbookFolders"] = [r["folder"] for r in mine.values() if r["ok"]]
         seat["playbookVariant"] = {"decks": {d: {k: v for k, v in r.items() if k != "folder"}
                                              for d, r in mine.items()}, "note": note}
-    _playbook_progress(state="fallback" if failed else "ready", total=len(decks), note=note,
-                       compiled=sum(bool(r.get("compiled")) for r in results.values()))
+    if todo:
+        _playbook_progress(state="fallback" if failed else "ready", total=len(todo), note=note,
+                           compiled=sum(bool(cache[d].get("compiled")) for d in todo))
 
 
 def _playbook_progress(**fields: Any) -> None:
@@ -794,14 +801,19 @@ async def _one_game(
     runners: dict[str, AgentRunner],
     randomizer: random.Random,
     recorder: DecisionRecorder | None = None,
+    *,
+    decks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """`decks`: the decks drawn for this game, one per seat (drawn here when omitted)."""
     if recorder is not None:
         recorder.reset()
     frames = recorder.frames if recorder is not None else []
     started_at = time.monotonic()
     # Also repairs tables frozen before decks were checked, so a paused
     # competition can resume. The saved deck is left as it is.
-    decks = _legal_decks(root, _selected_decks(spec, randomizer), spec["format"])
+    decks = _legal_decks(
+        root, decks if decks is not None else _selected_decks(spec, randomizer), spec["format"]
+    )
     # Warm card art (main + sideboard) off the event loop; never blocks or fails a table.
     if any(seat.get("kind") == "human" for seat in spec["seats"]):
         card_images.prefetch_in_background(root, decks)
@@ -1136,15 +1148,33 @@ async def run(arguments: argparse.Namespace) -> None:
     local_interval_ms = {"1ms": 1, "10ms": 10, "100ms": 100}.get(requested_rhythm, 0)
     transport_speed = PlaySpeed.MS_100 if local_interval_ms else PlaySpeed(requested_rhythm)
 
+    # Each Playbook runner's pilot and the playbook folders it has loaded: a later game whose
+    # random deck brings a new playbook reloads them between games.
+    pilots: dict[str, tuple[Any, Path, frozenset[str]]] = {}
+
     async def connect_selected(match_spec: dict[str, Any]) -> None:
         missing = []
         for seat in match_spec["seats"]:
-            if seat.get("kind") == "human" or runner_key(seat) in runners:
+            if seat.get("kind") == "human":
                 continue
             folders = seat.get("playbookFolders") if seat.get("playbook") else None
+            key = runner_key(seat)
+            if key in runners:
+                pilot = pilots.get(key)
+                if folders and pilot is not None and frozenset(folders) != pilot[2]:
+                    attach_playbook(pilot[0], {}, pilot[1], [Path(str(f)) for f in folders])
+                    pilots[key] = (pilot[0], pilot[1], frozenset(folders))
+                continue
             variant = seat_variant(seat)
+            policy_path = Path(str(seat["policyPath"]))
+            directory = policy_path if policy_path.is_dir() else policy_path.parent
+
+            def keep(agent: Any, key: str = key, directory: Path = directory,
+                     folders: frozenset[str] = frozenset(folders or [])) -> None:
+                pilots[key] = (agent, directory, folders)
+
             runner = _runner(
-                Path(str(seat["policyPath"])),
+                policy_path,
                 arguments.engine_url,
                 recorder,
                 namespace=f"{batch_id}.{variant}" if variant else batch_id,
@@ -1153,8 +1183,9 @@ async def run(arguments: argparse.Namespace) -> None:
                 # No folder ready: the variant falls back to the plain pilot.
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
                 cast_equity=variant == "playbook-v2",
+                on_agent=keep if variant else None,
             )
-            runners[runner_key(seat)] = runner
+            runners[key] = runner
             serve_tasks.append(asyncio.create_task(runner.serve()))
             missing.append(runner.wait_until_connected(timeout=30))
         await asyncio.gather(*missing)
@@ -1177,7 +1208,7 @@ async def run(arguments: argparse.Namespace) -> None:
         ]
 
     try:
-        await asyncio.to_thread(prepare_playbooks, root, spec)
+        playbooks: dict[str, dict[str, Any]] = {}
         randomizer = random.Random(int(spec["seed"]))
         completed: list[dict[str, Any]] = []
         interrupted_game: dict[str, Any] | None = None
@@ -1193,9 +1224,19 @@ async def run(arguments: argparse.Namespace) -> None:
                     # from the seed recorded in that match's replay.
                     randomizer = random.Random(game_seed(spec, game_index))
                 match_spec = _selected_match_spec(spec, randomizer)
+                # Draw the decks first (the same draw the game made before), then prepare only
+                # their playbooks: random vs random prepares two, never the whole pool.
+                drawn: dict[str, Any] = {}
+                if any(seat.get("playbook") and seat.get("kind") != "human"
+                       for seat in match_spec["seats"]):
+                    drawn["decks"] = _selected_decks(match_spec, randomizer)
+                    await asyncio.to_thread(
+                        prepare_playbooks, root, match_spec, drawn["decks"], cache=playbooks
+                    )
                 await connect_selected(match_spec)
                 result = await _one_game(
-                    client, root, batch_id, game_index, match_spec, runners, randomizer, recorder
+                    client, root, batch_id, game_index, match_spec, runners, randomizer, recorder,
+                    **drawn,
                 )
                 if result.get("status") == "stopped":
                     interrupted_game = result

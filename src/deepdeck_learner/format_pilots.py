@@ -20,6 +20,7 @@ decks that have no playbook yet are compiled after a delay, with a pause between
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -33,6 +34,8 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
+
+import psutil
 
 from .agent_studio import (
     FORMAT_PILOT_TAG,
@@ -53,6 +56,8 @@ BACKGROUND = True
 # stopped after this long: one runaway deck can no longer swell the Learner itself.
 PLAYBOOK_COMPILE_TIMEOUT_SECONDS = 600.0
 """Background work (compiles, startup backfill). Tests switch it off (`tests/conftest.py`)."""
+STOP_POLL_SECONDS = 1.0
+"""How often a background compile checks whether a game started and it must stop."""
 BACKFILL_DELAY_SECONDS = 30.0
 """Startup compiles wait for the Engine to come up, and never compete with the first requests."""
 BACKFILL_PAUSE_SECONDS = 5.0
@@ -238,9 +243,16 @@ def deck_deleted(root: Path, deck_id: str) -> None:
         logger.exception("Could not remove deck %s from its format pilot.", deck_id)
 
 
-def compile_deck_playbook(manager: Any, deck_id: str, engine_url: str) -> dict[str, Any]:
+class CompilePreempted(Exception):
+    """A background compile stopped because a game started: it is queued again for later."""
+
+
+def compile_deck_playbook(
+    manager: Any, deck_id: str, engine_url: str, *, stop: Callable[[], bool] | None = None
+) -> dict[str, Any]:
     """Compile the deck's shared generic playbook exactly as the batch worker does before a
-    Playbook match (same cards, so the same key): a later match finds it current."""
+    Playbook match (same cards, so the same key): a later match finds it current. `stop`: the
+    compile is stopped (`CompilePreempted`) as soon as it returns True."""
     from .deck_playbooks import ensure_deck_playbook
     from .jobs import is_loopback_url
 
@@ -255,7 +267,9 @@ def compile_deck_playbook(manager: Any, deck_id: str, engine_url: str) -> dict[s
         return ensure_deck_playbook(
             manager.root, deck_id, name.rsplit(" · ", 2)[0], cards, log=logger.info
         )
-    return compile_in_child(Path(manager.root), deck_id, name.rsplit(" · ", 2)[0], cards)
+    return compile_in_child(
+        Path(manager.root), deck_id, name.rsplit(" · ", 2)[0], cards, stop=stop
+    )
 
 
 def compile_in_child(
@@ -265,10 +279,13 @@ def compile_in_child(
     cards: Any,
     *,
     timeout: float = PLAYBOOK_COMPILE_TIMEOUT_SECONDS,
+    stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Compile one playbook in a child process capped like a match worker, then stop it if
-    it runs past `timeout`. The compile's memory goes back to the system when it ends."""
-    from .deck_playbooks import deck_playbook_status
+    it runs past `timeout`, or as soon as `stop()` is true (`CompilePreempted`): a game that
+    starts never waits behind a background compile. The compile's memory goes back to the
+    system when it ends."""
+    from .deck_playbooks import LOCK_FILE, deck_playbook_directory, deck_playbook_status
     from .memory_guard import cap_process_memory
 
     with tempfile.TemporaryDirectory(prefix="deepdeck-playbook-") as folder:
@@ -285,12 +302,42 @@ def compile_in_child(
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         cap_process_memory(process.pid)
-        try:
-            _, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        deadline = time.monotonic() + timeout
+
+        def kill() -> None:
+            # The whole tree: a virtual environment's python.exe is a launcher whose own child
+            # runs the compile.
+            pids = {str(process.pid)}
+            with contextlib.suppress(psutil.Error):
+                children = psutil.Process(process.pid).children(recursive=True)
+                pids |= {str(child.pid) for child in children}
+                for child in children:
+                    with contextlib.suppress(psutil.Error):
+                        child.kill()
             process.kill()
             process.communicate()
-            raise TimeoutError(f"The compile ran past {timeout:.0f} s and was stopped.") from None
+            # The killed child cannot remove its compile lock: drop it, so the match that
+            # needs this deck compiles it at once instead of waiting for the lock to go stale.
+            with contextlib.suppress(OSError, ValueError):
+                lock = deck_playbook_directory(root, deck_id) / LOCK_FILE
+                if lock.read_text(encoding="utf-8").strip() in pids:
+                    lock.unlink()
+
+        while True:
+            try:
+                _, stderr = process.communicate(
+                    timeout=max(0.0, min(STOP_POLL_SECONDS, deadline - time.monotonic()))
+                )
+                break
+            except subprocess.TimeoutExpired:
+                if stop is not None and stop():
+                    kill()
+                    raise CompilePreempted(deck_id) from None
+                if time.monotonic() >= deadline:
+                    kill()
+                    raise TimeoutError(
+                        f"The compile ran past {timeout:.0f} s and was stopped."
+                    ) from None
     if process.returncode != 0:
         lines = stderr.decode("utf-8", "replace").strip().splitlines()
         raise RuntimeError(lines[-1] if lines else f"The compile exited with {process.returncode}.")
@@ -306,7 +353,7 @@ class PlaybookPrecompiler:
         manager: Any,
         engine_url: Callable[[], str],
         *,
-        compile_playbook: Callable[[Any, str, str], Any] = compile_deck_playbook,
+        compile_playbook: Callable[..., Any] = compile_deck_playbook,
         delay: float | None = None,
         pause: float | None = None,
         busy: Callable[[], bool] | None = None,
@@ -315,8 +362,10 @@ class PlaybookPrecompiler:
         self.engine_url, self.compile_playbook = engine_url, compile_playbook
         self.delay = BACKFILL_DELAY_SECONDS if delay is None else delay
         self.pause = BACKFILL_PAUSE_SECONDS if pause is None else pause
-        # The backlog waits while games play: each match compiles the playbook it needs, and
-        # compiling beside a large competition would only compete with it for memory.
+        # The backlog waits while games play (from the moment a match is queued, so through
+        # its preparation): each match compiles the playbooks it needs, and compiling beside
+        # a large competition would only compete with it for memory. A backlog compile
+        # already running when a game starts is stopped and queued again.
         self.busy = busy or getattr(manager, "games_running", None) or (lambda: False)
         self._lock = threading.Lock()
         self._urgent: deque[str] = deque()
@@ -354,22 +403,34 @@ class PlaybookPrecompiler:
                     time.sleep(self.pause)
                 while self.busy():
                     time.sleep(self.pause or 1)
+            preempted = False
             try:
-                self.compile_one(deck_id)
+                preempted = self.compile_one(deck_id, stop=self.busy if backlog else None)
             finally:
                 with self._lock:
-                    self._queued.discard(deck_id)
+                    if preempted:  # Next in the backlog, once the games are over.
+                        self._backlog.appendleft(deck_id)
+                    else:
+                        self._queued.discard(deck_id)
 
-    def compile_one(self, deck_id: str) -> None:
+    def compile_one(self, deck_id: str, *, stop: Callable[[], bool] | None = None) -> bool:
+        """Compile the deck's playbook unless it is current; True when `stop` preempted it."""
         from .deck_playbooks import deck_playbook_status
 
         try:
             if deck_playbook_status(self.root, deck_id)["state"] == "current":
-                return
-            self.compile_playbook(self.manager, deck_id, self.engine_url())
+                return False
+            if stop is None:
+                self.compile_playbook(self.manager, deck_id, self.engine_url())
+            else:
+                self.compile_playbook(self.manager, deck_id, self.engine_url(), stop=stop)
             logger.info("Compiled the playbook of deck %s.", deck_id)
+        except CompilePreempted:
+            logger.info("Paused the playbook compile of deck %s: a game started.", deck_id)
+            return True
         except Exception as error:  # Left uncompiled: the first Playbook match compiles it.
             logger.warning("The playbook of deck %s was not compiled: %s", deck_id, error)
+        return False
 
     def backfill(self) -> list[str]:
         """Attach the decks no agent masters; return the pilot decks that have no playbook yet."""
