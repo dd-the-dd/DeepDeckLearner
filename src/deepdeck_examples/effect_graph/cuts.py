@@ -28,7 +28,7 @@ GROWTH = 2.0
 class Answer:
     card: str
     effect: str
-    """damage, destroy, exile, shrink, bounce, counter or stopper."""
+    """damage, destroy, exile, shrink, bounce, counter, discard (a card taken from the hand) or stopper."""
     amount: float | None = None
     where: Any = None
     """The IR filter on what it can hit (None: anything of its kind)."""
@@ -223,6 +223,19 @@ def _guard_where(guards: Sequence[tuple[str, Any]], ref: Any, decisions: Mapping
     return True, operands[0] if len(operands) == 1 else {"kind": "and", "operands": operands}
 
 
+def _where_text(where: Any) -> str:
+    """A short reading of a discard filter (nonland, noncreature...)."""
+    if not isinstance(where, Mapping):
+        return "any card"
+    if where.get("kind") == "not":
+        return "non" + _where_text(where.get("operand")).lower()
+    if where.get("kind") in {"cardTypeContains", "typeLineContains"}:
+        return str(where.get("value"))
+    if where.get("kind") == "and":
+        return ", ".join(_where_text(w) for w in where.get("operands") or [])
+    return "a filter"
+
+
 def _decisions(rule: Mapping[str, Any]) -> dict[str, Any]:
     declaration = rule.get("declaration") or {}
     return {str(d.get("id")): d.get("candidates") for d in declaration.get("decisions") or [] if isinstance(d, Mapping)}
@@ -322,11 +335,45 @@ def answers_of(card: Mapping[str, Any]) -> list[Answer]:
                 targeted, where = _guard_where(guards, effect.get("permanent") or effect.get("object"), decisions)
                 if targeted:
                     found.append(Answer(name, "bounce", None, where, own, theirs, instant=instant))
+            elif kind == "chooseCards" and from_their_hand(effect, decisions):
+                candidates = effect.get("candidates") or {}
+                found.append(Answer(name, "discard", None, candidates.get("where"), own, theirs, instant=instant))
             elif kind in {"counterSpell", "counterStackObject"}:
                 targeted, where = _guard_where(guards, effect.get("spell") or effect.get("object"), decisions)
                 if targeted:
                     found.append(Answer(name, "counter", None, where, own, theirs, instant=instant))
     return found
+
+
+REMOVAL = {"destroyPermanent", "dealDamage", "modifyPowerToughness", "exile", "exileCard", "exilePermanent",
+           "returnPermanentToOwnersHand", "returnToOwnersHand"}
+
+
+def _mine(player: Any) -> bool:
+    return isinstance(player, Mapping) and player.get("kind") == "controllerOf" and \
+        (player.get("object") or {}).get("kind") == "self"
+
+
+def from_their_hand(node: Mapping[str, Any], decisions: Mapping[str, Any] | None = None) -> bool:
+    """A choice of cards from a hand that is not the controller's own (Thoughtseize, Duress)."""
+    candidates = node.get("candidates")
+    zone = candidates.get("zone") if isinstance(candidates, Mapping) else None
+    return isinstance(zone, Mapping) and zone.get("kind") == "hand" and not _mine(zone.get("player"))
+
+
+def unread(card: Mapping[str, Any]) -> list[str]:
+    """Interaction the cut model does not read yet, so a matchup can show where it is blind: taking a card
+    from the opponent's hand, removal that hits every object of a kind (a sweeper), a forced sacrifice."""
+    found: list[str] = []
+    for node in _walk(card.get("rules") or []):
+        kind = node.get("kind")
+        if kind in REMOVAL:
+            refs = [v for k, v in node.items() if k in {"permanent", "object", "recipient", "card"}]
+            if any(isinstance(r, Mapping) and r.get("kind") in {"eachPermanent", "eachCreature", "allPermanents"} for r in refs):
+                found.append("hits every object of a kind (sweepers are not read as cuts)")
+        elif kind == "sacrificePermanents" and not _mine(node.get("player")):
+            found.append("makes the opponent sacrifice (edicts are not read as cuts)")
+    return list(dict.fromkeys(found))
 
 
 def feasible(answer: Answer, target: Target, *, best_power: float = 0.0, burst: float = 0.0) -> tuple[bool, str]:
@@ -337,6 +384,10 @@ def feasible(answer: Answer, target: Target, *, best_power: float = 0.0, burst: 
     extra draw of their deck), already gated by the caller on whether those events happen.
     """
     effect = answer.effect
+    if effect == "discard":
+        if target.token or not target.spell:
+            return False, f"{target.name} is not a card in hand"
+        return (True, "") if matches(answer.where, target) else (False, f"{target.name} can't be taken ({_where_text(answer.where)})")
     if effect == "stopper":
         return (True, "") if target.enter_triggers and not target.token else (False, "its key trigger is not an enter trigger")
     if effect == "counter":

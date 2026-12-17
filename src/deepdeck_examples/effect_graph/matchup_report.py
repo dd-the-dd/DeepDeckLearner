@@ -22,7 +22,16 @@ from dataclasses import dataclass, replace
 from math import comb
 from typing import Any
 
-from .cuts import Answer, EventSources, Target, answers_of, draw_sources, feasible, targets_of
+from .cuts import (
+    Answer,
+    EventSources,
+    Target,
+    answers_of,
+    draw_sources,
+    feasible,
+    targets_of,
+    unread,
+)
 from .interaction import (
     Exchange,
     Replay,
@@ -57,7 +66,7 @@ from .line_odds import DeckView, seen_cards
 from .line_sim import ConditionLine
 from .lines import FoundLine, LineSearch, line_dict
 from .locks import LockPlan, engine_lines, lock_lines, plan_lock
-from .versus import versus
+from .versus import LineCuts, summary, versus
 
 BLANK = "(blank)"
 SAMPLES = 1500
@@ -71,7 +80,7 @@ LATE = 0.25
 SIDES = ("me", "opponent")
 SPARE_TURN = 2
 """A utility land's spare land drop is reported by my turn 2."""
-VERB = {"damage": "kills", "shrink": "kills", "destroy": "destroys", "exile": "exiles", "bounce": "bounces",
+VERB = {"discard": "takes", "damage": "kills", "shrink": "kills", "destroy": "destroys", "exile": "exiles", "bounce": "bounces",
         "counter": "counters", "stopper": "stops"}
 
 
@@ -667,7 +676,7 @@ def removals_from(cuts: Sequence[Cut], actor: Side, victim: Side, answers: Mappi
     by_card: dict[str, Removal] = {}
     for cut in cuts:
         line = victim.lines[cut.line]
-        if line.family == "lock":
+        if line.family == "lock" or cut.answer.effect == "discard":  # discard is no removal in combat
             continue
         goals = frozenset({*line.goal, cut.target.card, cut.target.name})
         answer = answers.get(cut.card)
@@ -886,8 +895,13 @@ def matchup_report(sides: Mapping[str, Side], analysis: Mapping[str, Any]) -> di
                for actor, victim in ((me, them), (them, me))}
     for actor, victim in ((me, them), (them, me)):
         _lock_values(cards, actor, victim, attacks[victim.key])
-    against = {victim.key: [versus(actor, victim, i, answers[actor.key]) for i in range(len(victim.plans))]
-               for actor, victim in ((me, them), (them, me))}
+    against: dict[str, list[dict[str, Any]]] = {}
+    overall: dict[str, dict[str, Any]] = {}
+    for actor, victim in ((me, them), (them, me)):
+        models = [LineCuts(actor, victim, i, answers[actor.key]) for i in range(len(victim.plans))]
+        against[victim.key] = [versus(actor, victim, i, answers[actor.key], model=m) for i, m in enumerate(models)]
+        blind = [{"card": name, "reason": reason} for name, card in sorted(actor.cards.items()) for reason in unread(card)]
+        overall[victim.key] = {**summary(victim, models), "unread": blind}
     return {
         "onThePlay": me.search.on_the_play,
         "horizon": me.odds.horizon,
@@ -899,6 +913,7 @@ def matchup_report(sides: Mapping[str, Side], analysis: Mapping[str, Any]) -> di
         "cards": cards,
         "slots": slot_rows,
         "cuts": [*cut_rows(cuts["me"], me, them, turns["me"]), *cut_rows(cuts["opponent"], them, me, turns["opponent"])],
+        "versus": overall,
         "samples": len(me.odds.orders),
     }
 
