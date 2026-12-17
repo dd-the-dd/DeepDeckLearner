@@ -232,7 +232,7 @@ test('one grid distinguishes paused, local worker, registration, running match a
     [{phase:'playoffs',matchStatus:'running'},'Playing — playoffs'],
     [{phase:'season',matchStatus:'scheduled'},'Waiting for a match worker'],
     [{phase:'season',matchStatus:null},'Waiting for the next match'],
-    [{eventRegistered:false,phase:null,waitingForRegistration:true},'Waiting for the next legacy tournament'],
+    [{eventRegistered:false,phase:null,waitingForRegistration:true},'Waiting for the next Legacy tournament'],
     [{interventionRequired:true},'Tournament needs intervention'],
     [{serverRegistered:false},'Reconnecting to League'],
   ] as const)expect(poolAgentStatus(playing,[{...worker,details:{leagueRun:{...report,...patch}}}])).toBe(label);

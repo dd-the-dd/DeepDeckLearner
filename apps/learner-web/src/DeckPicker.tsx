@@ -8,6 +8,7 @@ import { issueText, type DeckIssue } from "./deck-readiness";
 import { formatLabel, refreshDeckFolders, useDeckSearch, type DeckFormat, type DeckSearchFilters } from "./deck-search";
 import "./deck-picker.css";
 import Notice from './Notice';
+import FormatPicker from "./FormatPicker";
 
 export type DeckPickerVariant = "compact" | "list" | "gallery";
 /** A leading choice that is not a deck, such as "Random from mastered decks". */
@@ -121,9 +122,7 @@ function DeckCollection({ variant, decks, value, onChange, filters, disabledReas
   return <div className={`deck-chooser ${variant}`}>
     <div className="deck-chooser-toolbar">
       <input aria-label="Search decks or cards" value={search.query} onChange={(event) => search.setQuery(event.target.value)} placeholder="Search a deck or a card…" />
-      {search.formats.length > 1 && <div className="segmented compact" role="group" aria-label="Format filter">
-        {(["", ...search.formats] as Array<DeckFormat | "">).map((item) => <button key={item || "all"} type="button" className={search.format === item ? "active" : ""} aria-pressed={search.format === item} onClick={() => search.setFormat(item)}>{item ? formatLabel(item) : "All"}</button>)}
-      </div>}
+      {search.formats.length > 1 && <FormatPicker variant="segmented" ariaLabel="Format filter" value={search.format} onChange={search.setFormat} formats={search.formats} allLabel="All" />}
       {search.tags.length > 0 && <select aria-label="Deck tag" value={search.tag} onChange={(event) => search.setTag(event.target.value)}><option value="">All tags</option>{search.tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}</select>}
       {search.collections.length > 0 && <select aria-label="Deck collection" value={search.collection} onChange={(event) => search.setCollection(event.target.value)}><option value="">All collections</option>{search.collections.map((item) => <option key={item} value={item}>{item}</option>)}</select>}
     </div>
@@ -198,7 +197,7 @@ export function DeckBrowseDialog({ decks, format, filters, onPick, onClose, onIm
     <div className="segmented compact"><button type="button" className={source === "local" ? "active" : ""} onClick={() => { setSource("local"); setError(""); }}>On this computer</button><button type="button" className={source === "league" ? "active" : ""} onClick={() => { setSource("league"); void search(); }}>League library</button></div>
     {source === "local" && <DeckPicker variant="gallery" decks={decks} filters={scope} selectedIds={selectedIds} disabledReason={disabledReason} note={note} issues={issues} onChange={(deckId) => { const deck = decks.find((item) => item.id === deckId); if (deck) void choose(deck); }} />}
     {source === "league" && <>
-      {!format && <div className="segmented compact" role="group" aria-label="League format">{(["legacy", "commander"] as const).map((item) => <button key={item} type="button" className={leagueFormat === item ? "active" : ""} onClick={() => { setLeagueFormat(item); void search(undefined, 1, item); }}>{formatLabel(item)}</button>)}</div>}
+      {!format && <FormatPicker variant="segmented" ariaLabel="League format" value={leagueFormat} onChange={(item) => { setLeagueFormat(item); void search(undefined, 1, item); }} />}
       <form className="prominent-search" onSubmit={(event) => void search(event)}><input aria-label="Search decks" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search deck name or creator…" /><button type="submit" disabled={loading}>{loading ? "Searching…" : "Search"}</button></form>
       {offline && <p className="offline-deck-notice" role="status">The League is unavailable. These downloaded lists are still ready to play.</p>}
       <div className="deck-picker-results">{results.map((deck) => <article key={deck.id}><DeckArtwork deck={deck} /><div><strong>{deck.name}</strong><small>{deck.creator ? `by ${deck.creator} · ` : ""}Version {deck.version} · {deck.playableCardCount} cards</small><ManaColors colors={deck.colors ?? []} /></div><AsyncActionButton loading={importing === deck.id} disabled={Boolean(importing) || selectedIds.includes(deck.id)} loadingLabel="Preparing…" onClick={() => void choose(deck)}>{selectedIds.includes(deck.id) ? "Already selected" : decks.some((item) => item.id === deck.id) ? "Use deck" : "Import & use"}</AsyncActionButton></article>)}{!results.length && !loading && <div className="dd-empty"><h3>No matching League deck</h3><p>Try a deck name, creator, or another search.</p></div>}</div>
