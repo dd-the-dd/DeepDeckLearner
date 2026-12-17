@@ -2998,3 +2998,59 @@ button[aria-busy="true"] {
 }
 /* While recording, the playback buttons are kept out of the video. */
 .pixi-replay-stage[data-recording] .pixi-playback-controls { visibility: hidden; }
+
+/* Combat damage among several blockers: one row per blocker, − amount + */
+.pixi-damage-assignment {
+  display: grid;
+  gap: .4rem;
+  border: 1px solid #9a8378;
+  border-radius: .55rem;
+  background: #fff;
+  color: #101828;
+  padding: .55rem .7rem;
+  pointer-events: auto;
+}
+
+.pixi-damage-assignment > strong {
+  font-size: .78rem;
+}
+
+.pixi-damage-assignment > span {
+  color: #667085;
+  font-size: .62rem;
+}
+
+.pixi-damage-assignment ul {
+  display: grid;
+  gap: .25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pixi-damage-assignment li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1.7rem 1.8rem 1.7rem;
+  align-items: center;
+  gap: .3rem;
+  font-size: .72rem;
+}
+
+.pixi-damage-assignment li small {
+  color: #667085;
+  font-size: .6rem;
+}
+
+.pixi-damage-assignment li.lethal output {
+  color: #b42318;
+  font-weight: 800;
+}
+
+.pixi-damage-assignment output {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.pixi-damage-assignment li button {
+  padding: .1rem 0;
+}
