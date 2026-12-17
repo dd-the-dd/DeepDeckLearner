@@ -25,7 +25,7 @@ test('lists the agents of the format with Playbook variants and disables unavail
 });
 
 test('shows the selected Playbook variant and extra leading options', () => {
-  render(<AgentPicker ariaLabel="Entrant" agents={agents.slice(0, 1)} agentId="a" playbook onChange={vi.fn()}><option value="human">Local player</option></AgentPicker>);
+  render(<AgentPicker ariaLabel="Entrant" agents={agents.slice(0, 1)} agentId="a" playbook onChange={vi.fn()} leading={[{value: 'human', label: 'Local player'}]} />);
   expect(screen.getByLabelText('Entrant')).toHaveValue('a::playbook');
   expect(screen.getByRole('option', {name: 'Local player'})).toBeInTheDocument();
 });

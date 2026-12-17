@@ -1,0 +1,76 @@
+import type { ProgrammaticAgent } from './api';
+import { agentChoiceLabel, agentOptionValue, agentUnavailable, PLAYBOOK_VARIANTS, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
+
+/** The one list every agent picker shows (Play seats, competition entrants and Default agent,
+ * the League pool). Each screen describes its context; the agents, their order, their Playbook
+ * variants, labels and availability all come from here, so two screens given the same inputs
+ * list the same agents. */
+export type AgentChoiceContext = {
+  /** Keep only these formats, in this order (one optgroup each when more than one is listed). Omit for every format. */
+  format?: string | readonly string[];
+  /** An extra screen filter, for example the Play seat's tag and collection filters. */
+  include?: (agent: ProgrammaticAgent) => boolean;
+  /** true lists the Playbook and Playbook v2 variants next to each pilot that supports them; false hides them;
+   * a string lists them disabled with that reason (where they cannot run yet, such as the League). */
+  variants?: boolean | string;
+  /** A reason this screen cannot use the choice now ("already in the pool"): the option stays listed, disabled, with the reason. */
+  disabledReason?: (agent: ProgrammaticAgent, playbook: PlaybookChoice) => string | undefined;
+  /** A note that does not disable the option ("Switches to a Commander table"). */
+  note?: (agent: ProgrammaticAgent) => string | undefined;
+};
+
+export type AgentChoiceOption = {
+  /** The `<option>` value: the agent id, with `::playbook` or `::playbook-v2` for a variant. */
+  value: string;
+  agent: ProgrammaticAgent;
+  playbook: PlaybookChoice;
+  label: string;
+  disabled: boolean;
+  /** Why the option is disabled, when it is. */
+  reason?: string;
+};
+
+const UNAVAILABLE = 'unavailable';
+const formatsOf = (format: AgentChoiceContext['format']) => format === undefined ? undefined : typeof format === 'string' ? [format] : format;
+
+/** Every pilot of the context and its variants, grouped by format in the context's order (else the
+ * library's), each format keeping the library's agent order. */
+export function agentChoices(agents: ProgrammaticAgent[], context: AgentChoiceContext = {}): AgentChoiceOption[] {
+  const { include, variants = true, disabledReason, note } = context;
+  const wanted = formatsOf(context.format);
+  const formats = wanted ?? [...new Set(agents.map(agent => agent.format))];
+  return formats.flatMap(format => agents.filter(agent => agent.format === format && (!include || include(agent))).flatMap(agent => {
+    const playbooks: PlaybookChoice[] = [false, ...(variants !== false && supportsPlaybookVariant(agent) ? PLAYBOOK_VARIANTS : [])];
+    return playbooks.map(playbook => {
+      const reason = (agentUnavailable(agent) ? UNAVAILABLE : undefined)
+        ?? (playbook && typeof variants === 'string' ? variants : undefined)
+        ?? disabledReason?.(agent, playbook);
+      // "unavailable" is already in the base label; other reasons and notes follow it.
+      const extra = [reason !== UNAVAILABLE ? reason : undefined, note?.(agent)].filter(Boolean).map(text => ` · ${text}`).join('');
+      return { value: agentOptionValue(agent.id, playbook), agent, playbook, label: `${agentChoiceLabel(agent, playbook)}${extra}`, disabled: !!reason, reason };
+    });
+  }));
+}
+
+/** The League queue runs the plain pilot only (no `playbook_variant` field): its Playbook variants
+ * are listed, disabled, with this reason. */
+export const LEAGUE_VARIANTS = 'Playbook variants do not play in the League yet';
+
+/** The server tags its automatic "Legacy pilot" / "Commander pilot" (`format_pilots.py`) this way. */
+export const FORMAT_PILOT_TAG = 'format-pilot';
+
+/** The latest general agent of the agents given (pass one format's agents): its format pilot, the
+ * agent that masters every imported deck, most recently updated first, in its newest Playbook
+ * variant (or the plain pilot where `variants` is false). Null when there is none available. */
+export function latestGeneralAgent(agents: ProgrammaticAgent[], variants = true): { agent: ProgrammaticAgent; playbook: PlaybookChoice } | null {
+  const agent = agents.filter(a => (a.tags ?? []).includes(FORMAT_PILOT_TAG) && !agentUnavailable(a))
+    .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')) || (b.revision ?? 0) - (a.revision ?? 0))[0];
+  return agent ? { agent, playbook: variants && supportsPlaybookVariant(agent) ? PLAYBOOK_VARIANTS[PLAYBOOK_VARIANTS.length - 1] : false } : null;
+}
+
+/** The agent a seat or entrant gets when it switches to AI: the latest general agent, else the
+ * first available pilot (plain). Pass one format's agents. */
+export function defaultAgentChoice(agents: ProgrammaticAgent[]): { agent: ProgrammaticAgent; playbook: PlaybookChoice } | null {
+  const first = agents.find(agent => !agentUnavailable(agent));
+  return latestGeneralAgent(agents) ?? (first ? { agent: first, playbook: false } : null);
+}

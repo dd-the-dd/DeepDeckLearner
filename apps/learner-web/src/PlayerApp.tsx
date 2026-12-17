@@ -43,8 +43,9 @@ import type { LocalCompetition } from './api';
 import { loadProviderModels, type LlmProvider } from './api';
 import TableLaunch, { mergeObservedJob } from './TableLaunch';
 import DeckPlaybookStatus from './DeckPlaybookStatus';
-import { agentUnavailable, formatAgents, playbookProgressLabel, supportsPlaybookVariant } from './playbook-variant';
+import { formatAgents, playbookProgressLabel, supportsPlaybookVariant } from './playbook-variant';
 import AgentPicker from './AgentPicker';
+import { defaultAgentChoice } from './agent-choices';
 import { agentPlayDraft, initialPreparations, type PlaySeat as Seat, type PlayPreparation, type PlayPreparations, type PlayHubDraft } from './play-preparation';
 import {playPool} from './play-pool';
 import PlayPoolPreview from './PlayPoolPreview';
@@ -227,8 +228,11 @@ export function PlayHub({
       // Shrinking a Commander table must not silently remove its human player.
       const seat = (current[index]?.kind !== 'human' && displacedHumans.length ? displacedHumans.shift() : current[index]) ?? { kind: index === 0 && mode === "table" ? "human" : "agent", agentId: "", deckId: "" };
       const kind = mode === "batch" ? "agent" : seat.kind;
-      const agent = agents.find((candidate) => candidate.id === seat.agentId && candidate.format === format) ?? agents.find((candidate) => candidate.format === format && !agentUnavailable(candidate)) ?? agents.find((candidate) => candidate.format === format);
-      return { ...seat, kind, playbook: kind === 'agent' && seat.playbook && seat.agentId !== 'random' && agent?.id === seat.agentId && supportsPlaybookVariant(agent) ? seat.playbook : false, agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
+      // A seat keeps its agent in the new format, else gets the default choice (the latest general agent).
+      const kept = agents.find((candidate) => candidate.id === seat.agentId && candidate.format === format);
+      const fallback = kept ? null : defaultAgentChoice(formatAgents(agents, format));
+      const agent = kept ?? fallback?.agent ?? agents.find((candidate) => candidate.format === format);
+      return { ...seat, kind, playbook: kind !== 'agent' || seat.agentId === 'random' || !agent ? false : kept ? seat.playbook && supportsPlaybookVariant(agent) ? seat.playbook : false : fallback?.playbook ?? false, agentId: kind === "agent" ? seat.agentId === 'random' ? 'random' : agent?.id ?? "" : "", deckId: kind === "agent" ? (seat.agentId === 'random' || agent?.deckVersionIds.includes(seat.deckId) ? seat.deckId : "random") : seat.deckId === 'random' ? 'random' : decks.some((deck) => deck.id === seat.deckId && deck.format === format) ? seat.deckId : '' } as Seat;
     });});
   }, [agents, decks, format, mode]);
 
@@ -256,7 +260,8 @@ export function PlayHub({
     });
   }
   const switchNote = (item: { format?: string }) => item.format && item.format !== format ? `Switches to a ${formatLabel(item.format)} table (${item.format === 'commander' ? 4 : 2} seats)` : undefined;
-  const otherFormatAgents = agents.filter((agent) => agent.format !== format && (agent.format === 'legacy' || agent.format === 'commander'));
+  // The seat lists this format's agents, then the other format's (choosing one switches the table).
+  const seatFormats = [format, format === 'legacy' ? 'commander' : 'legacy'];
 
   async function launch() {
     const agentSeats = seats.filter((seat) => seat.kind === "agent");
@@ -334,10 +339,10 @@ export function PlayHub({
         // A human seat also offers the other format's decks: choosing one switches the table.
         const choosable = (seat.kind === 'human' ? decks.filter((deck) => deck.format === 'legacy' || deck.format === 'commander') : deckPool).filter((deck) => labelMatch(deck, seat.deckTag, seat.deckCollection));
         return <article className={`seat-card ${seat.kind}`} key={index}>
-          <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const first = eligibleAgents.find(agent => !agentUnavailable(agent)) ?? eligibleAgents[0]; updateSeat(index, kind === 'human' ? {kind, agentId: '', playbook: false} : {kind, agentId: first?.id ?? '', deckId: 'random', playbook: false});}} /></header>
+          <header><span>Seat {index + 1}</span><ParticipantKindPicker kind={seat.kind} humanDisabled={mode === 'batch'} onChange={kind => {const choice = defaultAgentChoice(eligibleAgents); updateSeat(index, kind === 'human' ? {kind, agentId: '', playbook: false} : {kind, agentId: choice?.agent.id ?? eligibleAgents[0]?.id ?? '', deckId: 'random', playbook: choice?.playbook ?? false});}} /></header>
           <div className="seat-avatar">{seat.kind === "human" ? <span>{seats.filter(item=>item.kind==='human').length>1 ? `PLAYER ${index+1}` : 'YOU'}</span> : <Icon name="bot" />}</div>
           {seat.kind === 'agent' && selectionEnabled && <SelectionFilters kind="agent" items={eligibleAgents} value={seat} onChange={(patch) => updateSeat(index, {...patch, agentId:'random',deckId:'random',playbook:false})} />}
-          {seat.kind === "agent" && <AgentPicker agents={[...possibleAgents, ...otherFormatAgents]} note={switchNote} agentId={seat.agentId} playbook={seat.playbook} onChange={(choice) => updateSeat(index, { ...choice, deckId: "random" })} randomLabel={selectionEnabled ? seat.agentTag || seat.agentCollection ? 'Random agent from filtered pool' : 'Random agent · all eligible agents' : undefined} />}
+          {seat.kind === "agent" && <AgentPicker agents={agents} format={seatFormats} include={(agent) => agent.format !== format || !!labelMatch(agent, seat.agentTag, seat.agentCollection)} note={switchNote} agentId={seat.agentId} playbook={seat.playbook} onChange={(choice) => updateSeat(index, { ...choice, deckId: "random" })} randomLabel={selectionEnabled ? seat.agentTag || seat.agentCollection ? 'Random agent from filtered pool' : 'Random agent · all eligible agents' : undefined} />}
           {selectionEnabled && <SelectionFilters kind="deck" items={deckPool} value={seat} onChange={(patch) => updateSeat(index, {...patch,deckId:'random'})} />}
           <DeckPicker variant="compact" label="Deck" decks={choosable} value={seat.deckId} onChange={(deckId) => updateSeat(index, { deckId })} note={switchNote}
             extraOptions={seat.kind === 'agent' || selectionEnabled ? [{ value: 'random', label: seat.deckTag || seat.deckCollection ? 'Random deck from filtered pool' : seat.kind === 'agent' ? 'Random from mastered decks' : 'Random · all eligible local decks' }] : []}

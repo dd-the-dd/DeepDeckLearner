@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import AgentPicker from './AgentPicker';
+import {LEAGUE_VARIANTS} from './agent-choices';
 import LeagueCapacityHelp from './LeagueCapacityHelp';
 import LeagueNotice from './LeagueNotice';
 import {
@@ -157,7 +158,7 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,c
     <div className="agent-pool-grid" role="table" aria-label="Agents and Leagues">
       <div className="agent-pool-row agent-pool-columns" role="row"><span role="columnheader">Agent</span><span role="columnheader">League</span><span role="columnheader">Status</span><span role="columnheader" className="sr-only">Actions</span></div>
       <div className="agent-pool-row agent-pool-add" role="row">
-        <span role="cell"><AgentPicker label="" ariaLabel="Agent" placeholder="+ Add an agent" disabled={locked||!account?.valid} agents={agents} agentId={agentId} variants={false} blocked={item=>!!poolNote(item)} note={poolNote} onChange={choice=>chooseAgent(choice.agentId)}/></span>
+        <span role="cell"><AgentPicker label="" ariaLabel="Agent" placeholder="+ Add an agent" disabled={locked||!account?.valid} agents={agents} agentId={agentId} variants={LEAGUE_VARIANTS} disabledReason={poolNote} onChange={choice=>chooseAgent(choice.agentId)}/></span>
         <label role="cell"><span className="sr-only">League</span><select aria-label="League" disabled={locked||!account?.valid||!agent} value={leagueId} onChange={event=>chooseLeague(event.target.value)}><option value="">Choose a League</option>{eligible.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.timeControl}</option>)}</select></label>
         <span role="cell" className="agent-pool-add-status">{busy?progress||'Saving…':reconcile?'Refresh to reconcile':agent&&leagueId&&localDrafts.length?'Deck publication needed':'Adds automatically'}</span><span role="cell"/>
       </div>
