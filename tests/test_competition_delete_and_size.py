@@ -63,6 +63,8 @@ SETUPS: list[tuple[str, int, dict[str, Any]]] = [
     ("groups_cut", 10, {"groups": 3, "qualifiers_per_group": 2}),
     ("swiss", 9, {"rounds": 4}),
     ("swiss", 10, {}),
+    ("swiss_cut", 9, {"rounds": 3, "cut": 4}),
+    ("swiss_cut", 10, {"cut": 3, "playoff_wins": 2}),
     ("random_season", 7, {"rounds": 3}),
     ("random_season_cut", 9, {"rounds": 2, "cut": 5}),
     ("random_season_cut", 8, {"format": "commander", "cut": 4}),
