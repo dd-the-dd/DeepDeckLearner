@@ -6,6 +6,7 @@ import ColorIdentityFilter from './ColorIdentityFilter';
 import { researchCards, type CardResearch as ResearchResult, type CardSearchLocation } from './api';
 import { preparedCardSearch, type PreparedCardSearch } from './card-search-bridge';
 import Notice from './Notice';
+import { formatLabel } from './deck-search';
 
 export default function CardResearch({ format, zone, disabled, onAdd, deckId='' }: {
   format: 'legacy' | 'commander'; zone: string; disabled: boolean; onAdd?: (name: string) => Promise<void>; deckId?:string;
@@ -90,7 +91,7 @@ export default function CardResearch({ format, zone, disabled, onAdd, deckId='' 
       <label>Minimum mana value<input type="number" min="0" max="100" step="any" value={minimum} onChange={(event) => setMinimum(event.target.value)} placeholder="0" /></label>
       <label>Maximum mana value<input type="number" min="0" max="100" step="any" value={maximum} onChange={(event) => setMaximum(event.target.value)} placeholder="Any" /></label>
       <details className="research-wide semantic-search-option"><summary>Semantic search · server-dependent</summary><label>Describe the effect<input value={semantic} onChange={(event) => setSemantic(event.target.value)} placeholder="protect my creatures from removal" /></label><p>Only available if your League server enables semantic search. An unavailable feature is reported, never replaced with unrelated results.</p></details>
-      <AsyncActionButton type="submit" className="secondary-action research-wide" loading={busy} loadingLabel="Searching cards…" disabled={disabled || (!query.trim() && !oracle.trim() && !type && !identity && !semantic.trim() && minimum === '' && maximum === '' && !commanderOnly && colorCount==='')}>Search {format === 'legacy' ? 'Legacy' : 'Commander'} cards</AsyncActionButton>
+      <AsyncActionButton type="submit" className="secondary-action research-wide" loading={busy} loadingLabel="Searching cards…" disabled={disabled || (!query.trim() && !oracle.trim() && !type && !identity && !semantic.trim() && minimum === '' && maximum === '' && !commanderOnly && colorCount==='')}>Search {formatLabel(format)} cards</AsyncActionButton>
     </form>
     {prepared && <p className="assistant-filter-status" role="status">Filters prepared by your assistant. You can refine them here; no deck cards were changed.</p>}
     <p className="research-destination">Additions go to <strong>{zone}</strong>. Refine filters to narrow broad results.</p>
