@@ -302,34 +302,6 @@ export type CompetitionSummary = {
 
 export type LocalDeck = { deckSessionId: string; deckName: string };
 
-export type LocalModel = {
-  id: string;
-  name: string;
-  architecture: string;
-  format: "legacy" | "commander";
-  description: string;
-  createdAt: string;
-  runPath: string;
-  checkpointPath: string;
-  status: string;
-  ready: boolean;
-  reservePlaytest: boolean;
-  source?: "user-trained" | "local-frozen-checkpoint" | "local-programmatic-agent";
-  selfPlayAllSeats?: boolean;
-  decks: DeckSummary[];
-  diskBytes: number;
-  weightsBytes: number;
-  trainingState: {
-    phase?: string | null;
-    desiredState?: string | null;
-    completedGames: number;
-    trainingStep: number;
-    parallelGames: number;
-    activeGames: number;
-    updatedAtUnixMs?: number | null;
-  };
-};
-
 export type ActiveGame = {
   id: string;
   sessionId: string | null;
@@ -518,198 +490,6 @@ export type TrainingStatistic = {
   updatedAtUnixMs: number | null;
 };
 
-export type ResourcePlan = {
-  trainingMatches: number;
-  leagueMatches: number;
-  localMatches: number;
-  gpuMemoryMb: number;
-};
-
-export type ResourceWorker = {
-  jobId: string;
-  modelId: string | null;
-  label: string;
-  kind: string;
-  pids: number[];
-  workerSlots: number;
-  ramBytes: number;
-  gpuBytes: number | null;
-  ramPerWorkerEstimate: number;
-  gpuPerWorkerEstimate: number | null;
-};
-
-export type ResourceSnapshot = {
-  system: {
-    ramTotalBytes: number;
-    ramUsedBytes: number;
-    ramAvailableBytes: number;
-    gpuTotalBytes: number | null;
-    gpuUsedBytes: number | null;
-    gpuProcessTelemetry: boolean;
-  };
-  workers: ResourceWorker[];
-  engine: {
-    ramBytes: number;
-    activeLocalGames: number;
-    ramPerGameEstimate: number;
-    attribution: string;
-  };
-};
-
-export type DeckStatistic = {
-  modelId: string;
-  modelName: string;
-  architecture: "v11" | "v12" | "v13" | "v15" | "programmatic";
-  deckVersionId: string;
-  deckName: string;
-  format: string;
-  ratingSystem: "plackett-luce" | "engine-self-play" | "local-results";
-  mu: number;
-  sigma: number;
-  ordinal: number;
-  rank: number | null;
-  matches: number;
-  gameWins: number;
-  gameLosses: number;
-  draws?: number;
-  winRate: number | null;
-};
-
-export type TrainingSettings = {
-  schemaVersion: 'training-platform/v1';
-  modelId: string;
-  architecture: string;
-  savedGameLimit: number;
-  checkpointEvery: number;
-  evaluationEvery: number;
-  evaluationGamesPerScenario: number;
-  stages: {
-    worldModel: boolean;
-    reinforcementLearning: boolean;
-    engineEvaluation: boolean;
-  };
-  targets: {
-    worldModelSteps: number;
-    reinforcementLearningEpisodes: number;
-  };
-  curriculum: {
-    enabled: boolean;
-    adaptive: boolean;
-    scenarioIds: string[];
-  };
-  engineEvaluationSupported: boolean;
-  requiresRestart: boolean;
-};
-
-export type CurriculumScenario = {
-  id: string;
-  family: string;
-  revision: number;
-  label: string;
-  description: string;
-  difficulty: number;
-  objective: string;
-  target_round: number | null;
-  opening_hand_pool_size: number | null;
-  opening_hand_candidate_cards: string[];
-  opening_hand_roles: string[][];
-  free_casts: boolean;
-  miracle_pressure: number;
-  legacy_match: boolean;
-  deck_hint: string | null;
-  opponent_deck_hint: string | null;
-  fixed_hand: string[];
-  success_cards: string[];
-  success_zones: string[];
-  success_action_sequence: string[];
-  sideboard_target_cards: string[];
-  sideboard_cut_cards: string[];
-  tags: string[];
-};
-
-export type TrainingCurriculum = {
-  schemaVersion: 'deepdeck-training-curriculum/v1';
-  scenarios: CurriculumScenario[];
-};
-
-export type TrainingEvidence = {
-  modelId: string;
-  status: 'not-connected' | 'not-evaluated' | 'insufficient' | 'measured' | 'verified';
-  verdict: string;
-  engineEvaluationSupported: boolean;
-  magicEvidence: boolean;
-  fixedSeeds: boolean;
-  evaluationPeriods: number;
-  games: number;
-  wins: number;
-  losses: number;
-  draws: number;
-  winRate: number | null;
-  lower95: number | null;
-  upper95: number | null;
-  promotions: number;
-  trend: Array<{
-    period: number;
-    trainingStep: number;
-    opponent: string | null;
-    games: number;
-    winRate: number | null;
-    lower95: number | null;
-    upper95: number | null;
-    promoted: boolean;
-  }>;
-  byDeck: Array<{
-    deck: string;
-    games: number;
-    wins: number;
-    losses: number;
-    draws: number;
-    winRate: number | null;
-    lower95: number | null;
-    upper95: number | null;
-  }>;
-  curriculum: {
-    games: number;
-    evaluationPeriods: number;
-    evaluationByScenario: Array<{
-      scenarioId: string;
-      games: number;
-      successes: number;
-      successRate: number;
-      meanMastery: number;
-    }>;
-    latestEvaluation: {
-      expectedScenarios: number;
-      completedScenarios: number;
-      successes: number;
-      successRate: number;
-      meanMastery: number;
-      failedScenarios: number;
-      recoveredScenarios?: number;
-      engineErrors?: number;
-    } | null;
-    byScenario: Array<{
-      scenarioId: string;
-      family: string;
-      scenarioVersion: number;
-      objective: string;
-      difficulty: number | null;
-      games: number;
-      successes: number;
-      successRate: number | null;
-      averageRound: number | null;
-      averageDecisions: number | null;
-      averageMilestoneProgress: number | null;
-      averageDamageProgress: number | null;
-      averageSideboardCards: number | null;
-      sideboardTargetCoverage: number | null;
-      sideboardCutCoverage: number | null;
-      recent: boolean[];
-      adaptiveWeight: number | null;
-    }>;
-  };
-};
-
 export type SavedReplaySummary = {
   id: string;
   source?: string;
@@ -795,61 +575,6 @@ export type SavedReplay = {
   metadata: Record<string, unknown>;
   cardCatalog?: Record<string, unknown>;
   frames: Array<Record<string, unknown>>;
-};
-
-export type AgentTrainingParameter = {
-  key: string;
-  label: string;
-  kind: 'integer' | 'number' | 'boolean' | 'string' | 'choice';
-  default: string | number | boolean | null;
-  description: string;
-  min: number | null;
-  max: number | null;
-  step: number | null;
-  choices: Array<string | number | boolean | null>;
-  apply: 'live' | 'next-phase' | 'next-run';
-};
-
-export type AgentTrainingContract = {
-  schemaVersion: 'deepdeck-agent-training/v1';
-  agentId: string;
-  displayName: string;
-  ownsCurriculum: boolean;
-  ownsPromotionCriteria: boolean;
-  proposesExperiments: boolean;
-  replaySupport: 'none' | 'summary' | 'full';
-  phases: Array<{
-    id: string;
-    label: string;
-    description: string;
-    controls: Array<'start' | 'pause' | 'resume' | 'stop' | 'evaluate' | 'checkpoint'>;
-    metrics: Array<{
-      key: string;
-      label: string;
-      kind: 'loss' | 'reward' | 'rate' | 'count' | 'duration' | 'scalar';
-      direction: 'minimize' | 'maximize' | 'target' | 'neutral';
-      unit: string;
-      description: string;
-      group: string;
-    }>;
-    parameters: AgentTrainingParameter[];
-  }>;
-};
-
-export type AgentTrainingPublication = {
-  contract: AgentTrainingContract;
-  state: Record<string, unknown> | null;
-  control: Record<string, unknown> | null;
-  parameterValues: Record<string, string | number | boolean | null>;
-  metrics: Array<{
-    schemaVersion: string;
-    agentId: string;
-    phase: string;
-    step: number;
-    metrics: Record<string, number>;
-    recordedAtUnixMs: number | null;
-    context?: Record<string, unknown>;
-  }>;
 };
 
 type Page<T> = {
@@ -1042,10 +767,6 @@ export async function controlLocalCompetition(id: string, action: 'pause' | 'res
 
 export async function loadJob(jobId: string): Promise<Job> {
   return json<Job>(await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`));
-}
-
-export async function loadModels(): Promise<LocalModel[]> {
-  return (await json<Page<LocalModel>>(await fetch('/api/v1/models'))).items;
 }
 
 export async function loadProgrammaticAgents(): Promise<ProgrammaticAgent[]> {
@@ -1245,105 +966,9 @@ export async function prepareLeagueDecks(deckVersionIds: string[]): Promise<{ de
   }));
 }
 
-export async function createModel(payload: Record<string, unknown>): Promise<LocalModel> {
-  return json<LocalModel>(
-    await authorizedFetch('/api/v1/models', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
-  );
-}
-
-export async function deleteModel(modelId: string): Promise<{ id: string; name: string; deleted: boolean; reclaimedBytes: number }> {
-  return json(
-    await authorizedFetch(`/api/v1/models/${encodeURIComponent(modelId)}`, {
-      method: 'DELETE',
-    }),
-  );
-}
-
-export async function loadResources(): Promise<ResourceSnapshot> {
-  return json<ResourceSnapshot>(await fetch('/api/v1/resources'));
-}
-
-export async function loadModelResources(modelId: string): Promise<ResourcePlan> {
-  return json<ResourcePlan>(
-    await fetch(`/api/v1/models/${encodeURIComponent(modelId)}/resources`),
-  );
-}
-
-export async function saveModelResources(
-  modelId: string,
-  plan: ResourcePlan,
-): Promise<ResourcePlan> {
-  return json<ResourcePlan>(
-    await authorizedFetch(`/api/v1/models/${encodeURIComponent(modelId)}/resources`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(plan),
-    }),
-  );
-}
-
-export async function loadDeckStatistics(): Promise<DeckStatistic[]> {
-  return (await json<Page<DeckStatistic>>(await fetch('/api/v1/statistics/decks'))).items;
-}
-
 export async function loadTrainingStatistics(window: TrainingStatistic['metricWindow'] = '200'): Promise<TrainingStatistic[]> {
   const query = new URLSearchParams({ window });
   return (await json<Page<TrainingStatistic>>(await fetch(`/api/v1/statistics/training?${query}`))).items;
-}
-
-export async function loadTrainingSettings(modelId: string): Promise<TrainingSettings> {
-  return json<TrainingSettings>(
-    await fetch(`/api/v1/models/${encodeURIComponent(modelId)}/training-settings`),
-  );
-}
-
-export async function loadTrainingCurriculum(): Promise<TrainingCurriculum> {
-  return json<TrainingCurriculum>(await fetch('/api/v1/training/curriculum'));
-}
-
-export async function saveTrainingSettings(
-  modelId: string,
-  settings: TrainingSettings,
-): Promise<TrainingSettings> {
-  return json<TrainingSettings>(
-    await authorizedFetch(`/api/v1/models/${encodeURIComponent(modelId)}/training-settings`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(settings),
-    }),
-  );
-}
-
-export async function loadTrainingEvidence(modelId: string): Promise<TrainingEvidence> {
-  return json<TrainingEvidence>(
-    await fetch(`/api/v1/models/${encodeURIComponent(modelId)}/evidence`),
-  );
-}
-
-export async function loadAgentTrainingContract(modelId: string): Promise<AgentTrainingPublication | null> {
-  const response = await fetch(`/api/v1/models/${encodeURIComponent(modelId)}/training-contract`);
-  if (response.status === 404) return null;
-  if (!response.headers.get('Content-Type')?.includes('application/json')) return null;
-  const publication = await json<AgentTrainingPublication | unknown>(response);
-  if (!publication || typeof publication !== 'object' || !('contract' in publication)) return null;
-  return publication as AgentTrainingPublication;
-}
-
-export async function saveAgentTrainingControl(
-  modelId: string,
-  payload: { phase: string; action: string; parameters: Record<string, unknown> },
-): Promise<Record<string, unknown>> {
-  return json(
-    await authorizedFetch(`/api/v1/models/${encodeURIComponent(modelId)}/training-control`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
-  );
 }
 
 export async function loadLocalTableReplays(signal?: AbortSignal): Promise<SavedReplaySummary[]> {
@@ -1409,17 +1034,6 @@ export async function releaseSavedReplayLease(
   );
 }
 
-export async function saveReplayForever(
-  modelId: string,
-  replayId: string,
-): Promise<{ saved: boolean }> {
-  return json(
-    await authorizedFetch(`/api/v1/models/${encodeURIComponent(modelId)}/replays/${encodeURIComponent(replayId)}/save`, {
-      method: 'POST',
-    }),
-  );
-}
-
 export async function setReplayFavorite(modelId: string, replayId: string, favorite: boolean): Promise<{ saved: boolean }> {
   return json(await authorizedFetch(`/api/v1/models/${encodeURIComponent(modelId)}/replays/${encodeURIComponent(replayId)}/favorite`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ favorite }),
@@ -1428,14 +1042,6 @@ export async function setReplayFavorite(modelId: string, replayId: string, favor
 
 export async function loadActiveGames(): Promise<ActiveGame[]> {
   return (await json<Page<ActiveGame>>(await fetch('/api/v1/games'))).items;
-}
-
-export async function stopGame(gameId: string): Promise<ActiveGame> {
-  return json<ActiveGame>(
-    await authorizedFetch(`/api/v1/games/${encodeURIComponent(gameId)}/stop`, {
-      method: 'POST',
-    }),
-  );
 }
 
 export async function saveApiKey(apiKey: string): Promise<{ configured: boolean }> {
@@ -1451,19 +1057,6 @@ export async function saveApiKey(apiKey: string): Promise<{ configured: boolean 
 export async function searchDeckPage(search: string, format: string, page = 1): Promise<Page<DeckSummary>> {
   const query = new URLSearchParams({ search, format, page: String(page) });
   return json<Page<DeckSummary>>(await fetch(`/api/v1/catalog/decks?${query}`));
-}
-
-export async function updateModel(
-  modelId: string,
-  payload: Pick<LocalModel, 'name' | 'decks' | 'reservePlaytest' | 'selfPlayAllSeats'>,
-): Promise<LocalModel> {
-  return json<LocalModel>(
-    await authorizedFetch(`/api/v1/models/${encodeURIComponent(modelId)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
-  );
 }
 
 export async function searchDecks(search: string, format: string): Promise<DeckSummary[]> {
@@ -1576,41 +1169,9 @@ export async function autocompleteCards(query: string): Promise<string[]> {
   return (await json<{ data: string[] }>(await fetch(`/api/v1/catalog/cards/autocomplete?${params}`))).data;
 }
 
-export async function loadAllFormatDecks(format: string): Promise<DeckSummary[]> {
-  const decks = new Map<string, DeckSummary>();
-  for (let page = 1; page <= 100; page += 1) {
-    const result = await searchDeckPage("", format, page);
-    result.items.forEach((deck) => decks.set(deck.id, deck));
-    const pagination = result.pagination;
-    const totalPages = pagination?.totalPages ?? pagination?.total_pages;
-    const hasNextPage = pagination?.hasNextPage ?? pagination?.has_next_page;
-    if (
-      result.items.length === 0 ||
-      (typeof totalPages === "number" && page >= totalPages) ||
-      hasNextPage === false ||
-      (!pagination && result.items.length < 12)
-    ) {
-      break;
-    }
-  }
-  return [...decks.values()];
-}
-
 export async function downloadDeck(versionId: string): Promise<{ versionId: string; name: string; format: string; cardCount: number; rawCardCount: number; path: string }> {
   return json(await authorizedFetch(`/api/v1/catalog/decks/${encodeURIComponent(versionId)}/download`, {
     method: 'POST',
-  }));
-}
-
-export async function loadTrainingDeckPool(): Promise<{ decks: DeckSummary[] }> {
-  return json(await fetch('/api/v1/training/deck-pool'));
-}
-
-export async function saveTrainingDeckPool(decks: DeckSummary[]): Promise<{ decks: DeckSummary[] }> {
-  return json(await authorizedFetch('/api/v1/training/deck-pool', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ decks }),
   }));
 }
 

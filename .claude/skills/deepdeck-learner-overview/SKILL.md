@@ -55,7 +55,7 @@ Every call re-reads the agent's context, so context size is the cost.
 
 - Name the files you own, then read **only line ranges** found with `grep -n`.
   Large files: `jobs.py` (2,800 lines), `strategic_graph.py`, `league.py`,
-  `App.tsx`, `scripts/verify_player_app.py` (4,700). The project hook
+  `PlayerApp.tsx`, `LocalPixiRenderer.tsx`, `scripts/verify_player_app.py` (4,700). The project hook
   `.claude/hooks/guard_large_read.py` refuses whole reads above 400 lines.
 - Run one test file or one test (`pytest tests/test_x.py -q -k name`), not the
   suite; print only the summary.
