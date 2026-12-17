@@ -107,6 +107,18 @@ test('opens on Plans and hides the Hands tab until it reads the opponent', async
   expect(api.analyzeLines).not.toHaveBeenCalled();
 });
 
+test('a Plans line card shows when the line is in play, the delay, and when the opponent is dead', async () => {
+  render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
+  await screen.findByRole('region', { name: 'Verdict' });
+  const card = screen.getAllByRole('listitem').find(li => li.textContent?.includes('Line in play'))!;
+  expect(within(card).getByText('T2 · 30%')).toBeInTheDocument();
+  expect(within(card).getByText('+2 turns')).toBeInTheDocument();
+  expect(within(card).getByText('T4 · 30%')).toBeInTheDocument();
+  // Ten turn columns: in play is searched up to T6, then shows a dash.
+  expect(within(card).getAllByText('—')).toHaveLength(4);
+  expect(within(card).getByText(/searched up to T6/)).toBeInTheDocument();
+});
+
 test('swapping the decks goes through the URL', async () => {
   const change = vi.fn();
   render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={change} onBack={vi.fn()} />);
