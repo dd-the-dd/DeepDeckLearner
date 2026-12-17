@@ -390,3 +390,89 @@ def test_playbook_holds_the_counter_for_their_line_piece():
 
     assert score("Blood for the Blood God!") > 0
     assert score("Brainstorm") < 0
+
+
+# -- soft counters (science journal E1): "counter unless its controller pays" -----------------
+
+
+def test_daze_tax_is_read_from_the_ir_and_force_has_none():
+    from deepdeck_agent import Card
+
+    from deepdeck_examples.stack_threat import soft_counter_tax
+
+    assert soft_counter_tax(Card(_ir("daze", "Daze", "p1"))) == 1
+    assert soft_counter_tax(Card(_ir("fow", "Force of Will", "p1"))) is None
+
+
+def _daze_decision(their_lands):
+    stack = [_stack("sat", "p2", _ir("sat", "Show and Tell", "p2"))]
+    choice = _force_decision(stack, active=2, them=their_lands)
+    choice.game.me.raw["hand"].append(_ir("daze", "Daze", "p1"))
+    choice.game.me.raw["battlefield"].append(_ir("isl", "Island", "p1"))
+    choice.raw["options"] = [
+        {
+            "id": "daze",
+            "kind": "castSpell",
+            "cardInstanceId": "daze",
+            "targets": {"targetSpell": {"stackObject": {"stackId": "sat"}}},
+            "decisions": {"useAlternativeCost": True,
+                          "effectiveAlternativeCost": IR["Daze"]["rules"][0]["ability"]},
+        },
+        {"id": "pass", "kind": "passPriority"},
+    ]
+    return choice
+
+
+@pytest.mark.asyncio
+async def test_soft_counter_holds_daze_when_the_opponent_can_pay():
+    from deepdeck_examples.stack_threat import payable_mana
+
+    untapped = [_ir("their-island", "Island", "p2", tapped=False)]
+    choice = _daze_decision(untapped)
+    assert payable_mana(choice.game, "p2") == 1
+    agent = ForgeReferenceAgent(soft_counters=True)
+    assert (await agent.make_decision(choice)).action_id == "pass"
+
+
+@pytest.mark.asyncio
+async def test_soft_counter_still_dazes_a_tapped_out_opponent():
+    from deepdeck_examples.stack_threat import payable_mana
+
+    # An untapped fetchland makes no mana: Daze still counters.
+    choice = _daze_decision([_ir("their-island", "Island", "p2", tapped=True),
+                             _ir("their-fetch", "Polluted Delta", "p2", tapped=False)])
+    assert payable_mana(choice.game, "p2") == 0
+    agent = ForgeReferenceAgent(soft_counters=True)
+    assert (await agent.make_decision(choice)).action_id == "daze"
+
+
+# -- Brainstorm put-back (science journal E2) -------------------------------------------------
+
+
+def _brainstorm_put_back(hand_names, lands_in_play):
+    hand = [_ir(f"h{i}", name, "p1") for i, name in enumerate(hand_names)]
+    battlefield = [_ir(f"l{i}", "Island", "p1", tapped=True) for i in range(lands_in_play)]
+    players = [
+        {"id": "p1", "life": 20, "hand": hand, "battlefield": battlefield, "library": [],
+         "graveyard": [], "exile": []},
+        {"id": "p2", "life": 20, "hand": [], "battlefield": [], "library": [], "graveyard": [],
+         "exile": []},
+    ]
+    view = Game({"turnNumber": 3, "activePlayer": 1, "step": "upkeep", "players": players,
+                 "stack": [], "combat": {"attackers": [], "blockers": []}}, "p1")
+    choice = {"kind": "cardSelection", "decisionId": "chosenZoneCards", "minimum": 2,
+              "maximum": 2, "candidateCardInstanceIds": [c["instanceId"] for c in hand]}
+    raw = {"kind": "resolutionChoice", "choice": choice, "options": [],
+           "sourceCard": _ir("bs", "Brainstorm", "p1")}
+    return Decision("resolution-bs", "p1", raw, view), {c["instanceId"]: c["definition"]["name"] for c in hand}
+
+
+@pytest.mark.asyncio
+async def test_brainstorm_keeps_the_fetchland_and_the_land_it_needs():
+    decision, names = _brainstorm_put_back(
+        ["Polluted Delta", "Island", "Force of Will", "Murktide Regent", "Ponder", "Daze"], 1
+    )
+    response = await ForgeReferenceAgent(put_back_equity=True).make_decision(decision)
+    put_back = [names[i] for i in response.card_instance_ids]
+    assert len(put_back) == 2
+    assert "Polluted Delta" not in put_back

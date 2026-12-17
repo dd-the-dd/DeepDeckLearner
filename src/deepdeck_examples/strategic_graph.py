@@ -14,7 +14,7 @@ from deepdeck_agent import Action, Card, Decision, Game
 
 from .decision_nodes import ACTION_KINDS, SIGNALS, evaluate_nodes, normalize_custom_nodes
 from .engine_targets import compatible_action, target_references
-from .stack_threat import counter_cost_points, stack_impact
+from .stack_threat import counter_cost_points, payable_mana, soft_counter_tax, stack_impact
 
 STRATEGY_GRAPH_VERSION = "strategy-graph/v1"
 HOLD_FOR_PIECE = 60.0
@@ -850,6 +850,11 @@ def combat_keywords(card: Card) -> frozenset[str]:
             ability = rule.get("ability", {})
             if isinstance(ability, Mapping):
                 result.add(key(ability.get("kind", "")))
+        elif isinstance(rule, Mapping) and rule.get("kind") == "keywordAbilityGroup":
+            # Several keywords printed on one line (Griselbrand: flying, lifelink).
+            for ability in rule.get("abilities") or []:
+                if isinstance(ability, Mapping):
+                    result.add(key(ability.get("kind", "")))
     known = {
         "flying",
         "reach",
@@ -1335,9 +1340,17 @@ class GraphAdvisor(Protocol):
 
 
 class WeightedDecisionGraph:
-    def __init__(self, policy: StrategyPolicy, advisor: GraphAdvisor | None = None):
+    def __init__(
+        self,
+        policy: StrategyPolicy,
+        advisor: GraphAdvisor | None = None,
+        *,
+        soft_counters: bool = False,
+    ):
         self.policy = policy
         self.advisor = advisor
+        # Science journal E1: a "counter unless they pay" spell is no counter when they can pay.
+        self.soft_counters = soft_counters
         self._assessment_cache: BoardAssessment | None = None
 
     def _player_threat(self, player_ids: Iterable[str]) -> float | None:
@@ -1453,6 +1466,15 @@ class WeightedDecisionGraph:
                         weight_adjustment=adjustments.get("combo_progress", 0.0),
                     )
             elif is_counter and controller in opponents:
+                tax = soft_counter_tax(source) if self.soft_counters and source is not None else None
+                if tax and payable_mana(decision.game, controller) >= tax:
+                    self._add(
+                        values,
+                        "resource_preservation",
+                        -320,
+                        f"The opponent can pay this counter's tax of {tax}: it would not counter.",
+                        weight_adjustment=adjustments.get("resource_preservation", 0.0),
+                    )
                 impact = stack_impact(decision.game, decision.player_id, target)
                 if impact is not None and impact.minor:
                     self._add(

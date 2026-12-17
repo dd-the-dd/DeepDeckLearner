@@ -43,6 +43,8 @@ SEED = 20261211
 MAX_STATES = 100_000
 """Most capped count vectors `exact_curve` enumerates; a larger line is sampled (`monte_carlo_curve`)."""
 FALLBACK_SAMPLES = 4000
+MAX_STAGED_WORK = 200_000
+"""Count vectors times (classes + 1) above which a staged line's curve is sampled, not summed."""
 
 
 class StateSpaceTooLarge(Exception):
@@ -492,6 +494,10 @@ def _possible_curve(model: LineModel, horizon: int, on_the_play: bool, known: Ma
     draws = [seen_cards(t, on_the_play, hand_size) - known_total for t in range(1, horizon + 1)]
     top = max(0, max(draws))
     plain = _states(model, remaining, known_counts, top, None)
+    if model.staged and len(plain) * (1 + len(model.classes)) > MAX_STAGED_WORK:
+        # a staged line checks (previous, new) pairs once per designated class: past this the
+        # exact sum costs more than sampling the same predicate
+        raise StateSpaceTooLarge(f"staged line: {len(plain)} count vectors x {len(model.classes)} classes")
     designated: dict[int, dict[tuple[int, tuple[int, ...]], float]] = {}
     curve = []
     for turn, n in enumerate(draws, start=1):

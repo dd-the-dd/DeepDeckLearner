@@ -240,6 +240,8 @@ class ForgeReferenceAgent(Agent):
         playbook: PlaybookLibrary | None = None,
         playbook_diagnostics: bool = False,
         cast_equity: bool = False,
+        soft_counters: bool = False,
+        put_back_equity: bool = False,
     ):
         self.profile = ForgeReferenceProfile(profile)
         self._legacy_weights = dict(weights or {})
@@ -266,6 +268,10 @@ class ForgeReferenceAgent(Agent):
         self._diagnostic_seconds = 0.0
         # Playbook v2: score priority casts in equity (`cast_scorer.py`); off by default.
         self._cast_equity = cast_equity
+        # Science journal E1 (`docs/science-journal.md`): hold a soft counter the opponent can pay.
+        self._soft_counters = soft_counters
+        # Science journal E2: Brainstorm-like "put cards from hand on top" ranked in equity.
+        self._put_back_equity = put_back_equity
         self.playbook_stats: PlaybookStats | None = None
         if playbook is not None:
             self.attach_playbook(playbook)
@@ -612,7 +618,9 @@ class ForgeReferenceAgent(Agent):
 
     async def choose_priority(self, decision: Decision) -> DecisionResult:
         advisor = self._advisor(decision)
-        graph = WeightedDecisionGraph(self._policy_for(decision), advisor)
+        graph = WeightedDecisionGraph(
+            self._policy_for(decision), advisor, soft_counters=self._soft_counters
+        )
         actions = self._repeat_guard.allowed(decision, self._strategic_actions(decision))
         valuer = (
             self._valuer(decision)
@@ -761,6 +769,24 @@ class ForgeReferenceAgent(Agent):
             selected = [instance_id for instance_id, _ in by_draw]
         elif choice_kind == "cardOrder":
             selected = [instance_id for instance_id, _ in reversed(ranked)]
+        elif (
+            self._put_back_equity
+            and choice_kind == "cardSelection"
+            and _puts_hand_on_library_top(decision, choice)
+        ):
+            # Brainstorm: the cards chosen go from our hand back on top of our library, to be
+            # drawn again unless a shuffle sends them away. Put back the cards worth least in
+            # hand; a card that can shuffle our library (a fetchland, read from the IR) turns
+            # what goes back into fresh draws, so it is worth keeping.
+            count = max(0, int(choice.get("minimum", 0)))
+            valuer = zones = self._valuer(decision)
+            fresh = zones.mean_draw()
+
+            def keep_value(card: Card) -> float:
+                return zones.in_hand(card) + (fresh if _shuffles_our_library(card) else 0.0)
+
+            cheapest = sorted(cards, key=lambda item: (keep_value(item[1]), item[0]))
+            selected = [instance_id for instance_id, _ in cheapest[:count]]
         elif choice_kind == "cardSelection" and (
             "scrybottomcards" in context or "surveilgraveyardcards" in context
         ):
@@ -1185,6 +1211,64 @@ def _selection_destination(
                     )
                     return str(to.get("kind", "")), rest
     return None
+
+
+def _puts_hand_on_library_top(decision: Decision, choice: Mapping[str, Any]) -> bool:
+    """True when the resolving selection takes cards from our hand and puts them on top of our
+    library (Brainstorm), read from the IR: a `chooseCards` from our hand whose result, directly
+    or through a `chooseOrder` of it, feeds a `moveCards` to the top of a library."""
+    decision_id = str(choice.get("decisionId") or decision.request_id).rsplit(":", 1)[-1]
+    if not decision_id:
+        return False
+    # The resolving spell has left the stack: the decision names it as its source card.
+    resolving = decision.raw.get("sourceCard")
+    sources = [Card(resolving)] if isinstance(resolving, dict) else []
+    sources += [
+        Card(item["card"]) for item in decision.game.stack if isinstance(item.get("card"), dict)
+    ]
+    sources += [*decision.game.me.battlefield, *decision.game.me.hand]
+    for source in sources:
+        for rule in source.rules:
+            nodes = list(_ir_dicts(rule))
+            chooser = next(
+                (n for n in nodes if n.get("kind") == "chooseCards" and n.get("id") == decision_id),
+                None,
+            )
+            if chooser is None:
+                continue
+            zone = (chooser.get("from") or {}).get("zone") or {}
+            if zone.get("kind") != "hand":
+                return False
+            fed = {decision_id}
+            fed.update(
+                str(n.get("id"))
+                for n in nodes
+                if n.get("kind") == "chooseOrder"
+                and (n.get("objects") or {}).get("decisionId") == decision_id
+            )
+            return any(
+                n.get("kind") == "moveCards"
+                and (n.get("cards") or {}).get("decisionId") in fed
+                and (n.get("to") or {}).get("kind") == "library"
+                and (n.get("to") or {}).get("position") == "top"
+                for n in nodes
+            )
+    return False
+
+
+def _shuffles_our_library(card: Card) -> bool:
+    """A permanent ability of the card searches or shuffles our library (a fetchland)."""
+    return any(
+        isinstance(rule, Mapping)
+        and rule.get("kind") in {"activatedAbility", "triggeredAbility"}
+        and any(
+            node.get("kind") == "shuffleLibrary"
+            or node.get("kind") == "shuffleZone"
+            and (node.get("zone") or {}).get("kind") == "library"
+            for node in _ir_dicts(rule)
+        )
+        for rule in card.rules
+    )
 
 
 def _imprints_for_linked_colors(decision: Decision, cards: Sequence[tuple[str, Card]]) -> bool:

@@ -22,7 +22,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -107,6 +107,9 @@ class Node:
     supports: tuple[str, ...] = field(compare=False, default=())
     notes: list[str] = field(compare=False, default_factory=list)
     damage: float = field(compare=False, default=0.0)
+    timing: str = field(compare=False, default="")
+    """When the last piece is cast, if the line needs a window: "unblocked" = after blockers are declared,
+    on a goal creature that attacks and is not blocked (its own combat-damage trigger finishes the line)."""
     """Non-combat damage (a fling) or cards drawn (`powerToCards`) the family converts the goal into."""
     gain: Push | None = field(compare=False, default=None)
     """A loop line's gain per iteration (`loops.Loop.gain`): the axis it wins on."""
@@ -145,6 +148,9 @@ class FoundLine:
 
 
 class LineSearch:
+    skip_families: frozenset[str] = frozenset()
+    """Line families `run` does not start (`run_lines`)."""
+
     def __init__(self, graph: Mapping[str, Any], side: str = "me", *, chains: Sequence[Mapping[str, Any]] | None = None,
                  horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
                  samples: int = 2000, max_nodes: int = MAX_NODES,
@@ -287,6 +293,17 @@ class LineSearch:
                 node = self._node((name,), family, (group, threat), (), weight)
                 node.damage = value
                 nodes.append(node)
+                if family == "stopper":
+                    # The same line with the threat searched onto the battlefield (Urza's Saga, chapter III):
+                    # it never enters from the stack, so a stopper in play still keeps its rider off.
+                    for tutor, delay in sorted(self.tutors(name).items()):
+                        searched = Group("threat", f"{tutor} (searches {name})", (Alternative(tutor, self.cost(tutor)),),
+                                         land=bool(self.cards[tutor]["profile"].get("isLand")), delay=delay)
+                        found = self._node((name,), family, (group, searched), (), weight)
+                        found.damage = value
+                        found.notes = [f"{tutor} puts {name} onto the battlefield from the library"
+                                       + (f", {delay} turn{'s' if delay > 1 else ''} after it enters." if delay else ".")]
+                        nodes.append(found)
                 if family == "powerToCards":
                     node.notes = [
                         f"Sacrificed as an additional cost, trigger on the stack: draws {value:g} cards"
@@ -308,6 +325,15 @@ class LineSearch:
         nodes: list[Node] = []
         if not dying:
             return nodes
+        # A dying creature that sacrifices itself when it deals combat damage to a player (Cacophony
+        # Scamp): its power is spent twice, once in combat and once as it dies.
+        hit_abilities = {e["to"] for e in self.graph["edges"] if e["side"] == side and e["type"] == "triggersOn"
+                         and self.nodes.get(e["from"], {}).get("event") == "combatDamageToPlayer"}
+        attack_sacrifice = {
+            str((e.get("provenance") or {}).get("card")) for e in self.graph["edges"]
+            if e["side"] == side and e["type"] == "consumes" and e["to"] in hit_abilities
+            and e["from"] in {f"res:{side}:permanents", f"res:{side}:creatures"}
+        } & set(dying)
         for pump, info in self.cards.items():
             pumps = any(e["side"] == side and e["type"] == "produces" and e["to"] == f"res:{side}:creatures"
                         and (e.get("provenance") or {}).get("card") == pump
@@ -340,6 +366,21 @@ class LineSearch:
             node = self._node(creatures, "pumpToDamage", groups, (), size)
             node.damage = value + max(power(c) for c in dying)
             nodes.append(node)
+            if attack_sacrifice:
+                # Cast on one turn, attack on the next: pumped in combat, the hit triggers its own sacrifice.
+                attackers = tuple(sorted(attack_sacrifice))
+                twice = 2 * (value + max(power(c) for c in attackers))
+                attack = (Group("dyingCreature", "creature", tuple(Alternative(c, dying[c]) for c in attackers),
+                                phase="setup", delay=1),) + groups[1:]
+                hit = self._node(attackers, "pumpToDamage", attack, (), impact(Push(life=twice), Push(), self.win))
+                hit.damage = twice
+                hit.timing = "unblocked"
+                hit.notes = [
+                    f"{' / '.join(attackers)} attacks the turn after it is cast, {pump} pumps it by {value} or more,"
+                    f" it deals {twice // 2:g} combat damage, sacrifices itself on the hit and deals"
+                    f" {twice // 2:g} more as it dies: {twice:g} in all. Needs the attack unblocked.",
+                ]
+                nodes.append(hit)
             # The pitch group above needs the fodder seen; a pilot keeps it for the line (and the big
             # fodder worth pitching can rarely be cast first). Shown: the plain hand odds of `pitch_odds`.
             from .interaction import describe_filter, pitch_fodder, pitch_odds
@@ -382,6 +423,31 @@ class LineSearch:
             copy = Group("copy", "copy", tuple(Alternative(c, cost) for c, cost in sorted(enablers.items())), land=True)
             nodes.append(self._node((name,), "copy", (gate, copy), (), size))
         return nodes
+
+    def tutors(self, name: str) -> dict[str, int]:
+        """Cards that put `name` onto the battlefield from the library (a search whose filter it
+        matches), with the turns before it arrives: a Saga's chapter N fires N - 1 turns after it enters."""
+        from .cast_profile import matches
+
+        side = self.side
+        found: dict[str, int] = {}
+        battlefield = {f"res:{side}:{r}" for r in ("permanents", "artifacts", "creatures", "lands")}
+        for edge in self.graph["edges"]:
+            origin = edge.get("provenance") or {}
+            tutor = str(origin.get("card") or "")
+            if (edge["side"] != side or edge["type"] != "moves" or edge["from"] != f"res:{side}:library"
+                    or edge["to"] not in battlefield or tutor == name or tutor not in self.cards
+                    or not edge.get("filter") or not matches(self.cards[name], edge["filter"])):
+                continue
+            rules = (self.definitions.get(tutor) or {}).get("rules") or []
+            index = origin.get("ability")
+            rule = rules[index] if isinstance(index, int) and index < len(rules) else {}
+            event = rule.get("event") or {}
+            chapters = [int(c["value"]) for c in event.get("chapters") or []
+                        if isinstance(c, Mapping) and isinstance(c.get("value"), int)]
+            delay = chapters[0] - 1 if event.get("kind") == "sagaChapterReached" and chapters else 0
+            found[tutor] = min(delay, found.get(tutor, delay))
+        return found
 
     def cost(self, name: str) -> Cost:
         return cost_key(self.cards[name]["profile"]["cost"]) if name in self.cards else ZERO
@@ -742,6 +808,8 @@ class LineSearch:
         lines: dict[tuple[Any, ...], FoundLine] = {}
         pruned: dict[tuple[Any, ...], FoundLine] = {}
         for node in self.starts():
+            if node.family in self.skip_families:
+                continue
             node.order = next(counter)
             heapq.heappush(heap, node)
         while heap and len(lines) < max_lines and self.expanded < self.max_nodes and time.monotonic() - start < budget:
@@ -973,11 +1041,15 @@ def dig_laws(search: LineSearch) -> list[dict[str, Any]]:
 def run_lines(graph: Mapping[str, Any], side: str = "me", *, chains: Sequence[Mapping[str, Any]] | None = None,
               horizon: int = HORIZON, threshold: float = THRESHOLD, on_the_play: bool = True,
               samples: int = 2000, definitions: Sequence[Mapping[str, Any]] | None = None,
-              win: WinTargets | None = None) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
+              win: WinTargets | None = None, skip_families: Iterable[str] = ()
+              ) -> tuple[LineSearch, list[FoundLine], list[FoundLine]]:
     """`definitions`: the side's compiled cards (with `rules`): tokens and keywords for the lethal layer
-    (infect, toxic); `win`: the opponent's thresholds (default: a duel of decks the size of mine)."""
+    (infect, toxic); `win`: the opponent's thresholds (default: a duel of decks the size of mine);
+    `skip_families`: line families not searched (a caller that only wants assembled lines skips
+    "hardCast", one creature cast from hand)."""
     search = LineSearch(graph, side, chains=chains, horizon=horizon, threshold=threshold,
                         on_the_play=on_the_play, samples=samples, definitions=definitions, win=win)
+    search.skip_families = frozenset(skip_families)
     if not search.cards:
         return search, [], []
     lines, pruned = search.run()

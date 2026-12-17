@@ -330,7 +330,19 @@ class LandPlay:
             if dumper:
                 in_hand = [n for n in hand.elements() if n in deck.lands]
                 castable = sum(k for n, k in hand.items() if n in self.spells and k > 0)
-                if in_hand and (len(in_hand) >= 2 or not castable):
+                # Hold the dump one turn while a dig for lands in hand can be cast next turn (the lands in
+                # play plus next turn's land drop): the dump discards the hand, the dig would fill it.
+                untapped = [u for name, _, copy in played for u in deck.lands.get(copy or name, ())]
+                if in_hand:  # next turn's land drop, from the hand
+                    best: list[str] = []
+                    for n in in_hand:
+                        if len(deck.lands.get(n, ())) > len(best):
+                            best = list(deck.lands.get(n, ()))
+                    untapped += best
+                dig_next = turn < TRACE_HORIZON and any(
+                    k > 0 and self.spells.get(n) in {"reveal", "take"} and spend(self.costs[n], list(untapped)) is not None
+                    for n, k in hand.items())
+                if in_hand and not dig_next and (len(in_hand) >= 2 or not castable):
                     for name in in_hand:
                         hand[name] -= 1
                         enter(name, turn)

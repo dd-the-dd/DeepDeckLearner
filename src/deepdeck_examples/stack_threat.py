@@ -300,6 +300,73 @@ def stack_impact(game: Game, me: str, item: Mapping[str, Any]) -> StackImpact | 
     return None
 
 
+BASIC_LAND_TYPES = ("Plains", "Island", "Swamp", "Mountain", "Forest")
+"""A land with a basic land type taps for mana without a printed ability (CR 305.6)."""
+
+
+def _mana_symbols(cost: str) -> int:
+    total = 0
+    for symbol in cost.replace("}", "").split("{")[1:]:
+        if symbol.isdigit():
+            total += int(symbol)
+        elif symbol and symbol not in {"X", "Y", "Z"}:
+            total += 1
+    return total
+
+
+def soft_counter_tax(card: Card) -> int | None:
+    """The mana the target's controller may pay to keep a "counter unless its controller pays"
+    spell (Daze, Spell Pierce, Mana Leak) from countering, read from the IR: a `tryPayCost`
+    of mana by the controller of the chosen target, then a counter when it was not paid.
+    None for a hard counter or anything else."""
+    for rule in card.rules:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        effects = list(rule.get("effects") or [])
+        counters = any(
+            effect.get("kind") in {"counterStackObject", "counterSpell"}
+            for effect in _effects(effects)
+        )
+        for effect in effects:
+            if not isinstance(effect, Mapping) or effect.get("kind") != "tryPayCost":
+                continue
+            player = effect.get("player") or {}
+            cost = effect.get("cost") or {}
+            if (
+                counters
+                and player.get("kind") == "controllerOf"
+                and (player.get("object") or {}).get("kind") == "chosenTarget"
+                and cost.get("kind") == "payMana"
+            ):
+                return _mana_symbols(str(cost.get("manaCost") or ""))
+    return None
+
+
+def payable_mana(game: Game, player_id: str) -> int:
+    """Mana `player_id` can still make at once: untapped lands with a basic land type or a
+    mana ability, other untapped permanents with a mana ability, and the floating pool.
+    A fetchland makes none (its ability finds a land; it does not add mana)."""
+    player = game.player(player_id)
+    if player is None:
+        return 0
+    count = 0
+    for card in player.battlefield:
+        if card.tapped:
+            continue
+        if _is_type(card, "Land") and any(t in card.type_line for t in BASIC_LAND_TYPES) or any(
+            isinstance(rule, Mapping)
+            and any(effect.get("kind") == "addMana" for effect in _rule_effects(rule))
+            and not any(
+                isinstance(c, Mapping) and c.get("kind") == "sacrificePermanent"
+                for c in rule.get("costs") or []
+            )
+            for rule in card.rules
+        ):
+            count += 1
+    pool = player.raw.get("manaPool", [])
+    return count + (len(pool) if isinstance(pool, list) else 0)
+
+
 def counter_cost(game: Game, action: Action) -> tuple[int, int]:
     """(cards, life) an action pays beyond its source card: a pitched card, life."""
     decisions = action.raw.get("decisions")
