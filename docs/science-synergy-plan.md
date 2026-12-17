@@ -171,3 +171,37 @@ whose size is the expected spell count.
 
 **Gate.** Go. Each gold axis has its payoff and its feeders in the graph. The quantity gaps W1–W5
 come first in Step 1.
+
+## Step 2 pre-registration (written before the axis reader ran on any unseen list)
+
+Truth is set by archetype name, from general Legacy knowledge, before any score is computed.
+Decks not listed here are **negatives** for both axes. Ambiguous decks are left out of recall and
+false-positive counts, and their scores are only shown.
+
+**Spell-count axis (storm-like: many cheap spells in one turn, a payoff that counts them).**
+
+- **Gold, Step 1:** Ruby storm.
+- **Unseen positives:** Beseech Storm, The EPIC storm, The EPIC Gamble, Saga Storm.
+- **Ambiguous:** High Tide, Doomsday, Necrodominance Combo, Mystic Forge Combo, Oops! All Spells,
+  U-B-R-G Oops! All Spells, LED dredge, Izzet Affinity, Izzet Artifacts.
+
+**Board-width axis (go wide with cheap bodies, overwhelm the blockers, clear the few left).**
+
+- **Gold, Step 1:** Naya Energy and Mardu Energy.
+- **Unseen positives:**
+  - Boros energy;
+  - Elves and W-U-B-G Elves;
+  - Merfolk;
+  - Jund goblins;
+  - Mono-White Initiative (both lists), Naya Initiative and Gruul Initiative;
+  - D&T, Death and Taxes (Yorion) and its Mono-White list;
+  - Ocelot pride midrange.
+- **Ambiguous:**
+  - Maverick, Eldrazi, Red Stompy, Mono B Stompy and Helm/Leyline Stompy;
+  - Ninjas, Burn, Rakdos and Golgari;
+  - the Delver and Tempo lists;
+  - Power creep and Power creep creature based;
+  - Dune Bullies, Mono red bullies and Mono red Blazing scamp;
+  - Cradle Control, Nic Fit and Painter.
+
+**Gates.** Recall ≥ 80% on unseen positives. False positives ≤ 10% of negatives.
