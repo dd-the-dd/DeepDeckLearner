@@ -24,6 +24,21 @@ beforeEach(() => {
   vi.mocked(api.planLocalCompetition).mockResolvedValue(plan);
 });
 
+test('Swiss → playoffs asks for Swiss rounds and a top cut, and checks both', async () => {
+  render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
+  fireEvent.change(screen.getByLabelText('Competition format'), {target: {value: 'swiss_cut'}});
+  expect(within(screen.getByLabelText('Competition format')).getByRole('option', {name: 'Swiss → playoffs'})).toBeInTheDocument();
+  expect(screen.getByText(/Swiss standings seed a single-elimination bracket/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Swiss rounds'), {target: {value: '9'}});
+  expect(screen.getAllByText('Choose a whole number of Swiss rounds from 1 to 6.').length).toBeGreaterThan(0);
+  fireEvent.change(screen.getByLabelText('Swiss rounds'), {target: {value: '3'}});
+  fireEvent.change(screen.getByLabelText('Playoff qualifiers'), {target: {value: '4'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0]).toMatchObject({type: 'swiss_cut', rounds: 3, cut: 4, playoff_wins: 1, reseed: true, seed_advantage: true});
+});
+
 test('group playoffs explain first-to-four and submit reseeding and opening advantage', async () => {
   render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
@@ -208,9 +223,9 @@ test('matrix never invents game scores and identifies live and interrupted match
   expect(screen.getAllByText('Needs attention')).toHaveLength(2);
 });
 
-test('nine real formats, any number of entrants, only mastered decks, and no implicit fixed seed', async () => {
+test('ten real formats, any number of entrants, only mastered decks, and no implicit fixed seed', async () => {
   const created = vi.fn(); render(<CompetitionBuilder agents={agents} engineUrl="http://127.0.0.1:8787" ready onCreated={created} />);
-  expect(screen.getByLabelText('Competition format').querySelectorAll('option')).toHaveLength(9);
+  expect(screen.getByLabelText('Competition format').querySelectorAll('option')).toHaveLength(10);
   addTwo();
   fireEvent.focus(screen.getByRole('combobox', {name: 'Entrant 1 deck'}));
   expect(screen.getByRole('listbox').textContent).toContain('Random from mastered decks');

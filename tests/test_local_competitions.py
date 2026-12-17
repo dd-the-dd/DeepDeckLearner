@@ -112,6 +112,60 @@ def test_swiss_rounds_byes_and_no_avoidable_repeats(n: int) -> None:
     assert all(r["byes"] <= 1 for r in standings(c))
 
 
+@pytest.mark.parametrize("n,rounds,cut", [(3, 2, 2), (8, 3, 4), (9, 3, 4), (10, 4, 8), (17, 5, 7)])
+def test_swiss_then_playoffs_seeds_the_bracket_from_the_swiss_standings(
+    n: int, rounds: int, cut: int
+) -> None:
+    c = event("swiss_cut", n, rounds=rounds, cut=cut)
+    assert {m["stage"] for m in c["matches"]} == {"swiss"}
+    played = finish(c)
+    swiss = [m for m in played if m["stage"] == "swiss"]
+    # Swiss: paired by points round by round, one bye at most each, no avoidable rematch.
+    assert len(swiss) == (n // 2) * rounds
+    assert max(m["round"] for m in c["matches"] if m["stage"] == "swiss") == rounds
+    assert len({frozenset(m["players"]) for m in swiss}) == len(swiss)
+    assert all(r["byes"] <= 1 for r in standings(c, "swiss"))
+    # Top cut: the best `cut` of the Swiss standings, seeded in that order.
+    assert c["playoffSeeds"] == [r["id"] for r in standings(c, "swiss")[:cut]]
+    first = [m for m in c["matches"] if m["stage"] == "winners" and m["round"] == 1]
+    assert {p for m in first for p in m["players"] if p} == set(c["playoffSeeds"])
+    assert len(played) == len(swiss) + cut - 1
+    assert c["status"] == "completed" and c["champion"] in c["playoffSeeds"]
+
+
+def test_swiss_then_playoffs_breaks_ties_with_the_chosen_tiebreakers() -> None:
+    for official in (False, True):
+        c = event("swiss_cut", 8, rounds=2, cut=4, official_tiebreakers=official)
+        finish(c)
+        rows = standings(c, "swiss")
+        assert c["parameters"]["officialTiebreakers"] is official
+        # Ranked by points, then the tiebreakers, never by registration among equal records.
+        assert [r["points"] for r in rows] == sorted((r["points"] for r in rows), reverse=True)
+        assert c["playoffSeeds"] == [r["id"] for r in rows[:4]]
+        assert [r["rank"] for r in rows] == list(range(1, 9))
+
+
+def test_swiss_draws_count_but_a_playoff_draw_is_retried() -> None:
+    c = event("swiss_cut", 4, rounds=1, cut=2)
+    first = next(m for m in c["matches"] if m["status"] == "ready")
+    record_result(
+        c, first["id"], {"winner": None, "winsByPlayerId": {"batch-seat-1": 1, "batch-seat-2": 1}}
+    )
+    assert first["status"] == "done" and first["winner"] is None
+    finish(c)
+    final = next(m for m in c["matches"] if m["stage"] == "winners")
+    assert final["winner"] in c["playoffSeeds"]
+
+
+def test_swiss_then_playoffs_is_legacy_only_and_checks_its_parameters() -> None:
+    with pytest.raises(ValueError, match="Commander"):
+        event("swiss_cut", 8, format="commander")
+    with pytest.raises(ValueError, match="Playoff qualifiers"):
+        event("swiss_cut", 6, cut=7)
+    with pytest.raises(ValueError, match="Swiss rounds"):
+        event("swiss_cut", 6, rounds=7)
+
+
 @pytest.mark.parametrize("n", [2, 3, 5, 10])
 @pytest.mark.parametrize("losses", [1, 2, 3, 5])
 def test_loss_limit_exactly_eliminates_at_threshold(n: int, losses: int) -> None:

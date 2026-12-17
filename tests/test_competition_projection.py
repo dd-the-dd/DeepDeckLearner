@@ -99,3 +99,16 @@ def test_a_reseeded_next_round_shows_every_box_even_before_anyone_wins() -> None
     # Four quarter-finals are playing: two semi-final boxes and the final, all still empty.
     assert rounds == {2: 2, 3: 1}
     assert all(p is None for m in projected_bracket(c) for p in m["players"])
+
+
+def test_swiss_playoffs_project_their_bracket_and_clinch_from_the_swiss_rounds() -> None:
+    c = event("swiss_cut", 4, rounds=3, cut=2)
+    projection = projected_bracket(c)
+    assert projection and all(p["stage"] == "winners" for p in projection)
+    assert clinched_entrants(c) == set()  # Three rounds to play: nobody is safe yet.
+    while not c.get("playoffSeeds"):
+        win(c, next(m for m in c["matches"] if m["status"] == "ready"))
+    assert clinched_entrants(c) == set()  # Seeded: the qualification is over.
+    assert {p for m in c["matches"] if m["stage"] == "winners" for p in m["players"]} == set(
+        c["playoffSeeds"]
+    )
