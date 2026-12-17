@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerGrid, at, delayText, marginText, rankCuts, spanText, versusLines, versusSummary, worstCut, type PlanVersus, type Plan, type VersusCut, answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, synergyPhrase, synergySize, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
+import { answerGrid, at, delayText, versusMargin, marginText, rankCuts, spanText, versusLines, versusSummary, worstCut, type PlanVersus, type Plan, type VersusCut, answerImpactText, answersBy, answerTimingText, cutsOn, listText, shortName, synergyPhrase, synergySize, dropText, earlyCutTag, exchangeText, interactionTags, labelParts, leader, percent, reachText, turnText, type CardValue, type Cut, type MatchupReport } from './matchup-report';
 
 const cut = (side: Cut['side'], card: string, line: string, weight: number): Cut => ({
   side, card, line, lineLabel: line, pieces: [], target: 'x', effect: 'damage', weight, text: '', castTurn: 2, lineTurn: 3, inTime: true,
@@ -141,5 +141,13 @@ describe('plan.versus helpers', () => {
     expect(grid[0].cells.map(c => c?.outcome)).toEqual(['small', 'big']);
     expect(grid.find(r => r.card === 'Thoughtseize')!.cells[1]?.unread).toBe(true);
     expect(grid.find(r => r.card === 'Daze')!.cells[0]).toBeNull();
+  });
+
+  it('reads misses as greyed cells and lines with no lethal by in play', () => {
+    const lock = { ...versus([0, 0, 0, 0, 0], [0, 0.1, 0.1, 0.2, 0.3], []), fatal: null, misses: [{ card: 'Orcish Bowmasters', reason: '1 damage' }] };
+    expect(versusMargin(lock)).toBeCloseTo(0.6);
+    const lines = versusLines([linePlan('lock', 1, lock)]);
+    expect(versusSummary(lines)!.fatalAtLeast).toBeNull();
+    expect(answerGrid(lines)[0].cells[0]).toMatchObject({ card: 'Orcish Bowmasters', outcome: 'none', reason: '1 damage' });
   });
 });

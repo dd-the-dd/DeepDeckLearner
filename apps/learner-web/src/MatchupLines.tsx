@@ -2,7 +2,7 @@ import { useState } from 'react';
 import CardName from './MatchupCardName';
 import { LineLabel, PlanSteps } from './MatchupPlans';
 import {
-  answerGrid, at, CONVERT_LABEL, delayText, marginText, OUTCOME_LABEL, percent, rankCuts, SIDE_TITLE, SIDES, shortName, spanText,
+  answerGrid, at, CONVERT_LABEL, delayText, marginText, missAsCut, OUTCOME_LABEL, percent, rankCuts, SIDE_TITLE, SIDES, shortName, spanText,
   versusLines, versusSummary, worstCut, type MatchupReport, type PlanVersus, type Side, type VersusCut, type VersusLine,
 } from './matchup-report';
 
@@ -20,13 +20,13 @@ function VersusBands({ versus, turn, onTurn }: { versus: PlanVersus; turn: numbe
   return (
     <div className="vs-bands" role="group" aria-label="Turn by turn">
       {turns.map(t => {
-        const values = { drop: at(versus.drop, t), fatal: at(versus.fatal, t), cut: at(versus.cut, t), big: at(versus.bigCut, t) };
+        const values = { drop: at(versus.drop, t), fatal: versus.fatal ? at(versus.fatal, t) : 0, cut: at(versus.cut, t), big: at(versus.bigCut, t) };
         return (
           <button key={t} type="button" className="vs-turn" aria-pressed={t === turn} onClick={() => onTurn(t)}
-            aria-label={`T${t}: in play ${percent(values.drop)}, fatal ${percent(values.fatal)}, cut ${percent(values.cut)}, big cut ${percent(values.big)}`}>
+            aria-label={`T${t}: in play ${percent(values.drop)}, ${versus.fatal ? `fatal ${percent(values.fatal)}` : 'no kill'}, cut ${percent(values.cut)}, big cut ${percent(values.big)}`}>
             <span className="vs-half is-up">
               <span className="vs-bar is-drop" style={{ height: size(values.drop) }} />
-              <span className="vs-bar is-fatal" style={{ height: size(values.fatal) }} />
+              {versus.fatal && <span className="vs-bar is-fatal" style={{ height: size(values.fatal) }} />}
               {shown(values.drop) && <span className="vs-value is-drop" style={{ bottom: size(values.drop) }}>{percent(values.drop)}</span>}
               {shown(values.fatal) && <strong className="vs-value is-fatal" style={{ bottom: size(values.fatal) }}>{percent(values.fatal)}</strong>}
             </span>
@@ -45,7 +45,10 @@ function VersusBands({ versus, turn, onTurn }: { versus: PlanVersus; turn: numbe
 }
 
 function timingText(cut: VersusCut): string {
-  return cut.timing === 'response' ? `in response to ${shortName(cut.target)}` : `after ${shortName(cut.target)} lands`;
+  if (!cut.target) return '';
+  if (cut.timing === 'response') return `in response to ${shortName(cut.target)}`;
+  if (cut.timing === 'before') return 'before the next piece is cast';
+  return `after ${shortName(cut.target)} lands`;
 }
 
 function ChanceBar({ p }: { p: number }) {
@@ -56,7 +59,7 @@ function CutRow({ cut, turn }: { cut: VersusCut; turn: number }) {
   const blind = cut.unread || cut.outcome === 'none';
   return (
     <li className={`vs-row${blind ? ' is-blind' : ''}`} title={cut.text}>
-      <span><CardName name={cut.card}>{shortName(cut.card)}</CardName> → {shortName(cut.target)}</span>
+      <span><CardName name={cut.card}>{shortName(cut.card)}</CardName>{cut.target && <> → {shortName(cut.target)}</>}</span>
       <span className="vs-when">{timingText(cut)}</span>
       {cut.unread ? <span className="vs-tag is-unread">not read</span>
         : cut.outcome === 'none' ? <span className="vs-reason">{cut.reason ?? 'cannot cut it'}</span>
@@ -70,12 +73,13 @@ function CutRow({ cut, turn }: { cut: VersusCut; turn: number }) {
 function LineCard({ line, side }: { line: VersusLine; side: Side }) {
   const { plan, versus } = line;
   const [turn, setTurn] = useState(versus.horizon);
-  const cuts = rankCuts(versus.cuts, turn);
+  const cuts = [...rankCuts(versus.cuts, turn), ...(versus.misses ?? []).map(missAsCut)];
   return (
     <div className="vs-card">
       <VersusBands versus={versus} turn={turn} onTurn={setTurn} />
       <p className="plan-legend">
-        <span className="swatch vs-drop" /> in play · <span className="swatch vs-fatal" /> <strong>fatal</strong>: {WORDS[side].dead} despite the answers ·{' '}
+        <span className="swatch vs-drop" /> in play ·{' '}
+        {versus.fatal ? <><span className="swatch vs-fatal" /> <strong>fatal</strong>: {WORDS[side].dead} despite the answers · </> : <>no kill: a lock or an engine · </>}
         <span className="swatch vs-cut" /> cut · <span className="swatch vs-big" /> <strong>big cut</strong>: the line loses the trade · click a turn
       </p>
       <h4 className="vs-title">{WORDS[side].their} answers by T{turn}</h4>
@@ -109,11 +113,13 @@ function LineRow({ line, side, open, onToggle }: { line: VersusLine; side: Side;
         <span className="vs-line-main">
           <strong className="plan-label"><LineLabel label={plan.label} /></strong>
           <small className="vs-journey">
-            In play {spanText(versus.drop, versus.horizon)} → {delay}{versus.delayText ? ` (${versus.delayText})` : ''} → Fatal {spanText(versus.fatal, versus.horizon)}
+            In play {spanText(versus.drop, versus.horizon)} → {versus.fatal
+              ? <>{delay}{versus.delayText ? ` (${versus.delayText})` : ''} → Fatal {spanText(versus.fatal, versus.horizon)}</>
+              : <>no kill (a lock or an engine){versus.delayText ? `: ${versus.delayText}` : ''}</>}
           </small>
         </span>
         <span className={`vs-margin ${margin >= 0 ? 'is-ahead' : 'is-behind'}`}
-          title={`Chance the line is fatal by T${versus.horizon} minus the chance it is cut by then.`}>{marginText(margin)}</span>
+          title={`Chance the line is ${versus.fatal ? 'fatal' : 'in play'} by T${versus.horizon} minus the chance it is cut by then.`}>{marginText(margin)}</span>
         {worst
           ? <span className={`vs-tag is-${worst.outcome}`} title={`Worst answer: ${worst.text}`}>{shortName(worst.card)} · {percent(at(worst.curve, versus.horizon))}</span>
           : <span className="vs-tag is-none">no answer</span>}
@@ -164,7 +170,8 @@ function SideLines({ report, side }: { report: MatchupReport; side: Side }) {
       <h3>{SIDE_TITLE[side]} · {report.decks[side].name} <small>{WORDS[side].lines.toLowerCase()} against the answers</small></h3>
       {!summary ? <p className="matchup-empty">No line measured against the answers yet.</p> : <>
         <p className="vs-summary">
-          Some line is fatal by T{summary.horizon}: <strong>at least {percent(summary.fatalAtLeast)}</strong> (the best line alone).
+          {summary.fatalAtLeast == null ? <>No line kills by itself (locks and engines).</>
+            : <>Some line is fatal by T{summary.horizon}: <strong>at least {percent(summary.fatalAtLeast)}</strong> (the best line alone).</>}
           {' '}Every line cut by T{summary.horizon}: <strong>at most {percent(summary.everyCutAtMost)}</strong>.
           {summary.best && <> {WORDS[side].their} best answer: <strong><CardName name={summary.best.card}>{shortName(summary.best.card)}</CardName></strong>, it hits {summary.best.lines} of {summary.best.of} lines.</>}
         </p>

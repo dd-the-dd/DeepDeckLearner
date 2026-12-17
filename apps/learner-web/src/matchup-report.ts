@@ -27,16 +27,19 @@ export type Plan = {
  * `slow` = only delays it, `none` = it cannot cut it (see `reason`). */
 export type VersusOutcome = 'big' | 'small' | 'slow' | 'none';
 export type VersusCut = {
-  card: string; target: string; timing: 'response' | 'after'; outcome: VersusOutcome; curve: number[]; text: string; reason?: string;
+  /** `before`: a setup piece cut before the next piece is cast. */
+  card: string; target: string; timing: 'response' | 'before' | 'after'; outcome: VersusOutcome; curve: number[]; text: string; reason?: string;
   /** Proposed, not in the science contract yet: the model cannot read this answer (discard, for now). */
   unread?: boolean;
 };
+/** An answer of theirs that cannot cut this line, and why. */
+export type VersusMiss = { card: string; reason: string };
 export type VersusProtection = { cards: string[]; text: string; curve: number[]; converts: 'big>slow' | 'small>slow' };
 /** The line against the other deck's answers, T1 to `horizon`. `drop` = P(in play by T) (plan.curve cut to the horizon),
- * `fatal` = P(opponent dead by T despite their answers), `cut` = P(cut by T), `bigCut` = the losing-trade part of `cut`. */
+ * `fatal` = P(opponent dead by T despite their answers), null for a line with no lethal (a lock or an engine), `cut` = P(cut by T), `bigCut` = the losing-trade part of `cut`. */
 export type PlanVersus = {
-  horizon: number; drop: number[]; fatal: number[]; cut: number[]; bigCut: number[];
-  delay: number | null; delayText: string; cuts: VersusCut[]; protections: VersusProtection[];
+  horizon: number; drop: number[]; fatal: number[] | null; cut: number[]; bigCut: number[];
+  delay: number | null; delayText: string; cuts: VersusCut[]; misses?: VersusMiss[]; protections: VersusProtection[];
 };
 export type Reach = { share: number; points: number; cut: number; of: number };
 export type Advantage = { kind: 'clock' | 'cards' | 'mana'; line: string | null; turn: number | null; p: number; text: string };
@@ -342,9 +345,9 @@ export function delayText(delay: number | null): string {
   return `+${delay} turn${delay === 1 ? '' : 's'}`;
 }
 
-/** Fatal minus cut at the horizon, in probability (0.12 = 12 points). */
+/** Fatal minus cut at the horizon, in probability (0.12 = 12 points); in play minus cut for a line with no lethal. */
 export function versusMargin(v: PlanVersus): number {
-  return at(v.fatal, v.horizon) - at(v.cut, v.horizon);
+  return at(v.fatal ?? v.drop, v.horizon) - at(v.cut, v.horizon);
 }
 
 export function marginText(margin: number): string {
@@ -388,8 +391,8 @@ export function versusLines(plans: Plan[]): VersusLine[] {
 
 export type VersusSummary = {
   horizon: number;
-  /** P(some line fatal by the horizon) is at least the best single line. */
-  fatalAtLeast: number;
+  /** P(some line fatal by the horizon) is at least the best single line; null when no line kills. */
+  fatalAtLeast: number | null;
   /** P(every line cut by the horizon) is at most the least-cut line. */
   everyCutAtMost: number;
   best: { card: string; lines: number; of: number; p: number } | null;
@@ -412,20 +415,28 @@ export function versusSummary(lines: VersusLine[]): VersusSummary | null {
     .sort(([a, x], [b, y]) => y.lines.size - x.lines.size || y.p - x.p || a.localeCompare(b))[0];
   return {
     horizon,
-    fatalAtLeast: Math.max(...lines.map(l => at(l.versus.fatal, l.versus.horizon))),
+    fatalAtLeast: lines.some(l => l.versus.fatal) ? Math.max(...lines.flatMap(l => l.versus.fatal ? [at(l.versus.fatal, l.versus.horizon)] : [])) : null,
     everyCutAtMost: Math.min(...lines.map(l => at(l.versus.cut, l.versus.horizon))),
     best: best ? { card: best[0], lines: best[1].lines.size, of: lines.length, p: best[1].p } : null,
   };
 }
 
-/** One row per answer card, one cell per line: the worst outcome that card has on that line, or null. */
+/** A miss read as a cut that cannot cut, so lists and the grid show it greyed with its reason. */
+export function missAsCut(miss: VersusMiss): VersusCut {
+  return { card: miss.card, target: '', timing: 'after', outcome: 'none', curve: [], text: miss.reason, reason: miss.reason };
+}
+
+/** One row per answer card, one cell per line: the worst outcome that card has on that line (a miss reads `none`), or null. */
 export function answerGrid(lines: VersusLine[]): Array<{ card: string; cells: Array<VersusCut | null> }> {
-  const cards = [...new Set(lines.flatMap(l => l.versus.cuts.map(c => c.card)))];
+  const cards = [...new Set(lines.flatMap(l => [...l.versus.cuts, ...(l.versus.misses ?? [])].map(c => c.card)))];
   const rows = cards.map(card => ({
     card,
     cells: lines.map(({ versus }) => {
       const mine = versus.cuts.filter(c => c.card === card);
-      if (mine.length === 0) return null;
+      if (mine.length === 0) {
+        const miss = versus.misses?.find(m => m.card === card);
+        return miss ? missAsCut(miss) : null;
+      }
       const real = mine.filter(c => !c.unread && c.outcome !== 'none');
       if (real.length === 0) return mine.find(c => c.unread) ?? mine[0];
       return real.reduce((a, b) => cutScore(b, versus.horizon) > cutScore(a, versus.horizon) ? b : a);

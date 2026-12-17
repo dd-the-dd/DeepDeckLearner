@@ -129,25 +129,33 @@ test('swapping the decks goes through the URL', async () => {
 test('with plan.versus, Plans lists the lines against the answers and opens one line card', async () => {
   const withVersus = report(true);
   const swords = { card: 'Swords to Plowshares', target: 'Phyrexian Dreadnought', timing: 'after' as const, outcome: 'big' as const, curve: [0, 0.2, 0.3, 0.4, 0.5], text: 'exiles Dreadnought' };
-  const bowmasters = { card: 'Orcish Bowmasters', target: 'Karn, Argent Defender', timing: 'after' as const, outcome: 'none' as const, curve: [0, 0, 0, 0, 0], text: '1 damage', reason: '1 damage kills neither Karn nor Dreadnought' };
+  const daze = { card: 'Daze', target: 'Karn, Argent Defender', timing: 'before' as const, outcome: 'slow' as const, curve: [0, 0.05, 0.1, 0.1, 0.1], text: 'counters Karn' };
+  // Science's real values (PR #189): Mono red bullies vs Mono-Black Tempo, on the play, line 1.
   withVersus.plans.me[0].versus = {
-    horizon: 5, drop: [0.026, 0.4, 0.6, 0.8, 0.9], fatal: [0, 0, 0.1, 0.3, 0.6], cut: [0, 0.2, 0.3, 0.4, 0.5], bigCut: [0, 0.1, 0.2, 0.2, 0.3],
-    delay: 2, delayText: 'Dreadnought attacks twice', cuts: [bowmasters, swords],
+    horizon: 5, drop: [0.026, 0.146, 0.246, 0.316, 0.383], fatal: [0, 0, 0.011, 0.057, 0.089], cut: [0, 0.056, 0.139, 0.196, 0.250], bigCut: [0, 0.027, 0.058, 0.082, 0.104],
+    delay: 2, delayText: 'Dreadnought attacks twice', cuts: [swords, daze],
+    misses: [{ card: 'Orcish Bowmasters', reason: "1 damage can't kill Karn, Argent Defender (1/3)" }],
     protections: [{ cards: ['Force of Will'], text: 'counters the removal', curve: [0.1, 0.2, 0.3, 0.3, 0.4], converts: 'big>slow' }],
   };
+  withVersus.plans.me.push({ ...withVersus.plans.me[0], id: 'm2', rank: 2, label: 'Blood Moon', versus: {
+    ...withVersus.plans.me[0].versus, fatal: null, delay: null, delayText: '', cut: [0, 0, 0, 0, 0], cuts: [], misses: [], protections: [],
+  } });
   vi.mocked(api.analyzeMatchupReport).mockResolvedValue(withVersus);
   render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
   const row = await screen.findByRole('button', { name: /Dreadnought \/ Torpor Orb/ });
-  expect(row).toHaveTextContent('In play T1 earliest · T3 typical → +2 turns (Dreadnought attacks twice) → Fatal T3 earliest · T5 typical');
-  expect(row).toHaveTextContent('+10 pts');
+  expect(row).toHaveTextContent('In play T1 earliest · rarely by T5 → +2 turns (Dreadnought attacks twice) → Fatal T3 earliest · rarely by T5');
+  expect(row).toHaveTextContent('−16 pts');
   expect(row).toHaveTextContent('Swords to Plowshares · 50%');
-  expect(screen.getByText(/at least 60%/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Blood Moon/ })).toHaveTextContent('no kill (a lock or an engine)');
+  expect(screen.getByText(/at least 8.9%/)).toBeInTheDocument();
   expect(screen.getByRole('table')).toHaveTextContent('big cut · 50%');
+  expect(screen.getByRole('table')).toHaveTextContent('no cut');
   expect(row).toHaveAttribute('aria-expanded', 'false');
   fireEvent.click(row);
   expect(row).toHaveAttribute('aria-expanded', 'true');
-  expect(screen.getByRole('button', { name: /^T5: in play 90%, fatal 60%, cut 50%, big cut 30%/ })).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.getByText('1 damage kills neither Karn nor Dreadnought')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /^T5: in play 38%, fatal 8.9%, cut 25%, big cut 10%/ })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByText("1 damage can't kill Karn, Argent Defender (1/3)")).toBeInTheDocument();
+  expect(screen.getByText('before the next piece is cast')).toBeInTheDocument();
   expect(screen.getByText('big cut → slowed')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: /^T2:/ }));
   expect(screen.getByText('Their answers by T2')).toBeInTheDocument();
