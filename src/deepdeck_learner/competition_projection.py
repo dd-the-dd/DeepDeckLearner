@@ -24,13 +24,15 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from .competitions import PLAYOFF_STAGES, advance, playoff_seed, standings
+from .competitions import PLAYOFF_STAGES, advance, playoff_seed, qualifying_stage, standings
 
 OPEN = {"ready", "playing", "dispatching", "error"}
 DECIDED = {"done", "bye"}
 # Formats whose later rounds depend on the results only through a bracket or a cut.
-PROJECTED_TYPES = {"single", "double", "round_robin_cut", "groups_cut", "random_season_cut"}
-CLINCH_TYPES = {"round_robin_cut", "random_season_cut"}
+PROJECTED_TYPES = {
+    "single", "double", "round_robin_cut", "swiss_cut", "groups_cut", "random_season_cut"
+}
+CLINCH_TYPES = {"round_robin_cut", "swiss_cut", "random_season_cut"}
 MAX_STEPS = 256
 
 
@@ -159,7 +161,7 @@ def clinched_entrants(c: dict[str, Any]) -> set[str]:
     """
     if c.get("type") not in CLINCH_TYPES or c.get("playoffSeeds"):
         return set()
-    stage = "season" if c["type"].startswith("random_season") else "round_robin"
+    stage = qualifying_stage(c["type"])
     cut = int(c["parameters"]["cut"])
     rows = standings(c, stage)
     remaining = {row["id"]: 0 for row in rows}
@@ -168,7 +170,8 @@ def clinched_entrants(c: dict[str, Any]) -> set[str]:
             for p in m["players"]:
                 if p in remaining:
                     remaining[p] += 1
-    if c["type"].startswith("random_season"):
+    # Rounds not drawn yet: one match (or bye) each for every entrant.
+    if c["type"].startswith("random_season") or c["type"] == "swiss_cut":
         played_rounds = max((m["round"] for m in c["matches"] if m["stage"] == stage), default=0)
         future = max(0, int(c["parameters"].get("rounds", played_rounds)) - played_rounds)
         for key in remaining:

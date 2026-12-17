@@ -41,11 +41,14 @@ FORMATS = {
     "round_robin",
     "round_robin_cut",
     "swiss",
+    "swiss_cut",
     "loss_limit",
     "groups_cut",
     "random_season",
     "random_season_cut",
 }
+# Qualifying phase, then a single-elimination bracket seeded from its standings.
+CUT_TYPES = {"round_robin_cut", "swiss_cut", "groups_cut", "random_season_cut"}
 PLAYOFF_STAGES = {"winners", "losers", "final"}
 # Matches of an AI-only event that may play at the same time. Each match is a
 # separate worker process; the Engine runs one thread per game session.
@@ -313,6 +316,13 @@ def standings(
     return ranked_rows
 
 
+def qualifying_stage(kind: str) -> str:
+    """The stage whose standings seed the playoffs of a "… → playoffs" competition."""
+    if kind.startswith("random_season"):
+        return "season"
+    return "swiss" if kind == "swiss_cut" else "round_robin"
+
+
 def qualification(c: dict[str, Any]) -> list[dict[str, Any]]:
     if c["type"] == "groups_cut":
         rows = []
@@ -323,8 +333,7 @@ def qualification(c: dict[str, Any]) -> list[dict[str, Any]]:
                 rows.append({**row, "group": group["name"], "groupRank": row["rank"]})
         rows.sort(key=lambda r: (r["groupRank"], -r["mwp"], *tiebreak_key(c, r, r["gwp"])[1:]))
         return [{**row, "rank": i} for i, row in enumerate(rows, 1)]
-    stage = "season" if c["type"].startswith("random_season") else "round_robin"
-    return standings(c, stage)[: c["parameters"]["cut"]]
+    return standings(c, qualifying_stage(c["type"]))[: c["parameters"]["cut"]]
 
 
 def random_season_round(c: dict[str, Any], players: list[str], number: int) -> None:
@@ -608,7 +617,7 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
         else:
             random_season_round(c, players, 1)
     else:
-        paired_round(c, kind, players, 1)
+        paired_round(c, "swiss" if kind == "swiss_cut" else kind, players, 1)
     advance(c)
     return c
 
@@ -659,7 +668,15 @@ def advance(c: dict[str, Any]) -> None:
             random_season_round(c, [p["id"] for p in c["entrants"]], round_no + 1)
             advance(c)
             return
-    if kind in {"round_robin_cut", "groups_cut", "random_season_cut"} and not c.get("playoffSeeds"):
+    if kind == "swiss_cut" and not c.get("playoffSeeds"):
+        # Swiss rounds paired by match points, then the top cut by the Swiss standings.
+        round_no = max(m["round"] for m in c["matches"] if m["stage"] == "swiss")
+        if round_no < c["parameters"]["rounds"]:
+            players = [r["id"] for r in standings(c, "swiss")]
+            paired_round(c, "swiss", players, round_no + 1)
+            advance(c)
+            return
+    if kind in CUT_TYPES and not c.get("playoffSeeds"):
         qualifiers = [r["id"] for r in qualification(c)]
         c["playoffSeeds"] = qualifiers
         start_playoffs(c, qualifiers)
@@ -746,6 +763,7 @@ def record_result(c: dict[str, Any], match_id: str, result: dict[str, Any]) -> N
         "round_robin",
         "round_robin_cut",
         "swiss",
+        "swiss_cut",
         "groups_cut",
         "random_season",
         "random_season_cut",
@@ -868,7 +886,7 @@ def competition_size(payload: dict[str, Any]) -> dict[str, Any]:
     )
     c = create_competition(plan_payload)
     kind, params = c["type"], c["parameters"]
-    paired_by_round = kind in {"swiss", "loss_limit"} or (
+    paired_by_round = kind in {"swiss", "swiss_cut", "loss_limit"} or (
         kind.startswith("random_season") and params.get("seasonScheduleVersion") != SCHEDULE_VERSION
     )
     reset = 0
@@ -883,7 +901,7 @@ def competition_size(payload: dict[str, Any]) -> dict[str, Any]:
             lower = upper = (n // 2) * rounds
             byes = (n % 2) * rounds
         playoff = 0
-        if kind == "random_season_cut":
+        if kind in {"random_season_cut", "swiss_cut"}:
             bracket = create_competition(
                 {
                     key: plan_payload[key]
@@ -984,7 +1002,7 @@ class CompetitionService:
         c["standings"] = standings(c)
         c["qualifyingStandings"] = (
             qualification(c)
-            if c["type"] in {"round_robin_cut", "groups_cut", "random_season_cut"}
+            if c["type"] in CUT_TYPES
             else []
         )
         c["groupStandings"] = [
