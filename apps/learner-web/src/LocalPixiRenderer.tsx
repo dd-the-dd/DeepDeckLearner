@@ -50,6 +50,17 @@ import {
 } from "./pixiInteraction";
 import { singleFlight } from "./actionSequence";
 import {
+  adjustBlocker,
+  assignedDamage,
+  combatDamageChoice,
+  confirmDamagePlan,
+  emptyDamagePlan,
+  leftoverRecipient,
+  planActionId,
+  toggleBlocker,
+  type DamagePlan,
+} from "./combatDamage";
+import {
   LOOP_BREAKPOINT_LABELS,
   inLoopShortcutRange,
   isLoopShortcutProposal,
@@ -85,6 +96,8 @@ type QuickPlayStep =
   | { kind: "stop"; reason: string };
 
 type Interaction = {
+  /** A number shown on a card instead of its selection order (damage assigned to a blocker). */
+  badges?: Map<string, number>;
   orderedIds?: string[];
   selectedIds?: Set<string>;
   targetableIds?: Set<string>;
@@ -177,7 +190,7 @@ function sceneCard(card: any, kind: string, zone: string, interaction: Interacti
     linkedTo: card?.state?.linkedExileSourceId ?? null,
     name: card?.name ?? "Unknown card",
     raw: card,
-    selectionOrder: selectedIndex >= 0 ? selectedIndex + 1 : null,
+    selectionOrder: interaction.badges?.get(id) ?? (selectedIndex >= 0 ? selectedIndex + 1 : null),
     sourceZone: card?.sourceZone ?? zone,
     tapped: Boolean(card?.state?.tapped),
     targetable,
@@ -712,6 +725,24 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     ? sideboardDecision(view.decision, projection.resolutionCardChoice?.initialSelectedCardIds)
     : null;
   const cardChoice = sideboarding ? null : projection.resolutionCardChoice;
+  // Several blockers: the player clicks them on the table instead of answering one blocker at a time.
+  const damageChoice = useMemo(() => {
+    if (isReplay) return null;
+    const choice = combatDamageChoice(projection);
+    const owner = (projection.actions ?? []).find((action: any) => action?.kind === "assignCombatDamage")?.playerId;
+    return choice && (!seatPlayerId || !owner || owner === seatPlayerId) ? choice : null;
+  }, [isReplay, projection, seatPlayerId]);
+  const [damagePlan, setDamagePlan] = useState<DamagePlan | null>(null);
+  useEffect(() => {
+    setDamagePlan((current) => {
+      if (!damageChoice) return null;
+      return current && current.attackerId === damageChoice.attackerId ? current : emptyDamagePlan(damageChoice);
+    });
+  }, [damageChoice]);
+  const damageBlockerIds = useMemo(
+    () => new Set<string>((damageChoice?.blockers ?? []).map((blocker) => blocker.id)),
+    [damageChoice],
+  );
   // The match score shown beside the turn, e.g. "Game 3 · 1–1", sideboarding included.
   const matchLabel = matchScoreLabel((view as any).matchState, seatPlayerId);
   const cardNameChoice = projection.cardNameChoice;
@@ -743,7 +774,15 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       (id) => !maximumReached || selectedIds.has(id),
     ));
   }, [activeTargetPlan, cardChoice?.maximum, cardNameChoice, selectedCardIds.length, selectedIds, tableChoiceIds, visibleNameCardIds]);
-  const interaction = useMemo<Interaction>(() => isReplay ? { targeting: true } : ({
+  const interaction = useMemo<Interaction>(() => isReplay ? { targeting: true } : damageChoice && damagePlan ? ({
+    badges: new Map(Object.entries(damagePlan.amounts)),
+    prompt: `Click a blocker to deal it lethal damage from ${damageChoice.attackerName}.`,
+    selectedIds: new Set(Object.keys(damagePlan.amounts)),
+    targetableIds: damagePlan.confirmed ? new Set<string>() : new Set(
+      [...damageBlockerIds].filter((id) => damagePlan.amounts[id] || assignedDamage(damagePlan) < damagePlan.total),
+    ),
+    targeting: true,
+  }) : ({
     orderedIds: selectedCardIds,
     prompt: activeTargetPlan
       ? `${activeTargetPlan.prompt} (${activeTargetPlan.index + 1}/${activeTargetPlan.keys.length})`
@@ -755,7 +794,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     selectedIds,
     targetableIds,
     targeting: Boolean(activeTargetPlan || cardChoice || cardNameChoice),
-  }), [activeTargetPlan, cardChoice, cardNameChoice, isReplay, selectedCardIds, selectedIds, tableChoiceCards.length, targetableIds]);
+  }), [activeTargetPlan, cardChoice, cardNameChoice, damageBlockerIds, damageChoice, damagePlan, isReplay, selectedCardIds, selectedIds, tableChoiceCards.length, targetableIds]);
   const localPlayerKey = useMemo(
     () => (projection.players ?? []).find((player: any) => player.role === "human")?.key as string | undefined,
     [projection.players],
@@ -873,6 +912,18 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     setSourceChoices([]);
     onAction(actionId, extra);
   }, [onAction]);
+  // A confirmed damage plan answers the engine's blocker prompts one view at a time.
+  const damageSent = useRef<string | null>(null);
+  useEffect(() => {
+    if (!damagePlan?.confirmed) {
+      damageSent.current = null;
+      return;
+    }
+    const actionId = planActionId(damagePlan, projection);
+    if (!actionId || damageSent.current === actionId) return;
+    damageSent.current = actionId;
+    submit(actionId);
+  }, [damagePlan, projection, submit]);
 
   const chooseCard = useCallback((cardId: string) => {
     if (!cardChoice || !cardChoice.cards.some((card: any) => String(card.id) === cardId)) return;
@@ -923,6 +974,13 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
 
   const handleCard = useCallback((payload: any) => {
     const card = payload?.card ?? payload;
+    if (damageChoice) {
+      const blockerId = String(card?.id ?? card?.instanceId ?? "");
+      if (damageBlockerIds.has(blockerId)) {
+        setDamagePlan((current) => current ? toggleBlocker(current, damageChoice, blockerId) : current);
+      }
+      return;
+    }
     if (activeTargetPlan) {
       chooseEntity([String(card?.id ?? card?.instanceId ?? "")].filter(Boolean));
       return;
@@ -947,7 +1005,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       if (xChoice) setNumberValue(xChoice.minimum);
       setSourceChoices(choices);
     }
-  }, [activeTargetPlan, beginAction, cardChoice, cardNameChoice, chooseCard, chooseEntity, submit, tableChoiceIds, view.state, visibleNameCardIds]);
+  }, [activeTargetPlan, beginAction, cardChoice, cardNameChoice, chooseCard, chooseEntity, damageBlockerIds, damageChoice, submit, tableChoiceIds, view.state, visibleNameCardIds]);
 
   const cardRef = useRef(handleCard);
   // The Pixi table shows its own large preview for table hovers; the React
@@ -1182,7 +1240,29 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     ? (projection.players ?? []).find((player: any) => player.key === view.decision?.playerId)?.name ?? "the other player"
     : "";
   // One place for every decision the player makes, in the order they arise.
+  const damageLeft = damagePlan ? damagePlan.total - assignedDamage(damagePlan) : 0;
+  const damageLeftover = damagePlan ? leftoverRecipient(damagePlan) : null;
   const dockContent = !isReplay && <>
+    {damageChoice && damagePlan && <div className="pixi-damage-assignment" role="group" aria-label="Combat damage assignment">
+      <strong>Assign {damagePlan.total} damage from {damageChoice.attackerName}</strong>
+      <span>Click a blocker on the table to deal it lethal damage. Adjust with − and +.</span>
+      <ul>
+        {damageChoice.blockers.map((blocker) => {
+          const amount = damagePlan.amounts[blocker.id] ?? 0;
+          return <li key={blocker.id} className={amount >= blocker.lethal && amount > 0 ? "lethal" : undefined}>
+            <span>{blocker.name} <small>lethal {blocker.lethal}</small></span>
+            <button type="button" aria-label={`One less damage to ${blocker.name}`} disabled={damagePlan.confirmed || amount === 0} onClick={() => setDamagePlan((current) => current && adjustBlocker(current, blocker.id, -1))}>−</button>
+            <output aria-label={`Damage to ${blocker.name}`}>{amount}</output>
+            <button type="button" aria-label={`One more damage to ${blocker.name}`} disabled={damagePlan.confirmed || damageLeft === 0} onClick={() => setDamagePlan((current) => current && adjustBlocker(current, blocker.id, 1))}>+</button>
+          </li>;
+        })}
+      </ul>
+      <button type="button" disabled={damagePlan.confirmed} onClick={() => setDamagePlan((current) => current && confirmDamagePlan(current))}>
+        {damageLeft > 0 && damageLeftover
+          ? `Confirm · ${damageLeft} left to ${damageChoice.blockers.find((blocker) => blocker.id === damageLeftover)?.name ?? "the last blocker"}`
+          : "Confirm damage"}
+      </button>
+    </div>}
     {cardNameChoice && <form
       className="pixi-card-name-choice"
       role="dialog"
