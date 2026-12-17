@@ -5,6 +5,7 @@ import { PlayHub } from './PlayerApp';
 import { ReplayPlaySettings, aiRhythmLabel } from './PlaySettings';
 import * as api from './api';
 import type { CapabilityStatus, DeckSummary, Job, ProgrammaticAgent } from './api';
+import { agentChoices } from './agent-choices';
 
 vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), startJob: vi.fn(), loadDeckPlaybookStatus: vi.fn(), loadDeckFolders: vi.fn(async () => ({ similarity: 0.75, formats: [] })) }));
 const human: DeckSummary = { id: 'human', name: 'My local deck', format: 'legacy', version: 1, colors: ['U'], playableCardCount: 60 };
@@ -307,6 +308,8 @@ test('every Legacy pilot has a Playbook variant that is sent as a flag on the se
   const picker = within(aiSeat).getByRole('combobox', { name: 'Agent' });
   expect(within(picker).getByRole('option', { name: 'Legacy pilot · Playbook · r2' })).toBeInTheDocument();
   expect(within(picker).queryByRole('option', { name: /Bench Opponent.*Playbook/ })).toBeNull();
+  // The seat lists the shared list: this format's agents, then the other format's.
+  expect((within(picker).getAllByRole('option') as HTMLOptionElement[]).map(o => o.value).filter(v => v && v !== 'random')).toEqual(agentChoices([agent, bench, commanderAgent], { format: ['legacy', 'commander'] }).map(choice => choice.value));
 
   fireEvent.change(picker, { target: { value: `${agent.id}::playbook` } });
   chooseDeck(aiSeat, mastered.name);

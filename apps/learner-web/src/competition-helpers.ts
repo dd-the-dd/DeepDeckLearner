@@ -1,12 +1,14 @@
 import type { CompetitionMatch, DeckSummary, ProgrammaticAgent } from './api';
-import { PLAYBOOK_VARIANTS, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
+import { agentChoices } from './agent-choices';
+import type { PlaybookChoice } from './playbook-variant';
 
 /** One AI entry option: a pilot, or one of its Playbook variants, optionally with a fixed deck. */
 export type EntrantOption = { agent: ProgrammaticAgent; playbook: PlaybookChoice; deck?: DeckSummary };
 
-/** Every pilot and, where the format offers them, its Playbook and Playbook v2 variants. */
+/** Every pilot and, where the format offers them, its Playbook and Playbook v2 variants: the
+ * AgentPicker's own list (`agentChoices`), so "Add all agents" adds what the picker shows. */
 export function agentOptions(agents: ProgrammaticAgent[]): EntrantOption[] {
-  return agents.flatMap(agent => [{agent, playbook: false}, ...(supportsPlaybookVariant(agent) ? PLAYBOOK_VARIANTS.map(playbook => ({agent, playbook})) : [])]);
+  return agentChoices(agents).map(({agent, playbook}) => ({agent, playbook}));
 }
 
 /** A small seeded generator (mulberry32), so "Add N random agents" repeats with a fixed seed. */
