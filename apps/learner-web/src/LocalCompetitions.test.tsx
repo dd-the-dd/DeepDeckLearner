@@ -720,6 +720,69 @@ test('standings show the agent and deck drawn at random', async () => {
   expect(await screen.findByText('Random agent: Tempo pilot · random deck: Delver')).toBeInTheDocument();
 });
 
+const formatPilot = (decks: DeckSummary[], extra: Partial<ProgrammaticAgent> = {}) => ({id: 'pilot-general', name: 'Legacy pilot', format: 'legacy', tags: ['format-pilot'], deckVersionIds: decks.map(d => d.id), decks, revision: 3, updatedAt: '2026-12-01T00:00:00Z', ...extra}) as ProgrammaticAgent;
+const warned = {id: 'deck-w', name: 'Painter', format: 'legacy', version: 1, legality: {status: 'adjusted', problems: [], changes: [{name: 'Brainstorm', section: 'main', reason: 'copy_limit', quantity: 1}]}, colors: [], playableCardCount: 60} as DeckSummary;
+const broken = {id: 'deck-x', name: 'Oops', format: 'legacy', version: 1, legality: {status: 'illegal', problems: ['Too few cards'], changes: []}, colors: [], playableCardCount: 40} as DeckSummary;
+
+test('Add all decks adds only decks without warnings or errors and names the ones it skipped', async () => {
+  sessionStorage.clear();
+  const field = [agents[0], {...agents[1], decks: [...agents[1].decks, warned, broken]}] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} decks={[...agents.flatMap(a => a.decks) as DeckSummary[], warned, broken]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  expect(screen.getByRole('checkbox', {name: 'Include decks with warnings or errors (2)'})).not.toBeChecked();
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.getByText('2 decks skipped, warnings or errors: Painter, Oops.')).toBeInTheDocument();
+  expect(screen.queryByText(/open the icon on an entrant/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-a', deck_id: 'deck-a', name: 'Tempo pilot · Delver'},
+    {agent_id: 'pilot-b', deck_id: 'deck-b', name: 'Combo pilot · Sneak'},
+  ]);
+});
+
+test('the include toggle lets Add all decks add the decks with warnings or errors too', () => {
+  sessionStorage.clear();
+  const field = [agents[0], {...agents[1], decks: [...agents[1].decks, warned]}] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} decks={[...agents.flatMap(a => a.decks) as DeckSummary[], warned]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.click(screen.getByRole('checkbox', {name: 'Include decks with warnings or errors (1)'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.queryByText(/skipped, warnings or errors/)).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Entrant 3 name')).toHaveValue('Combo pilot · Painter');
+  expect(screen.getByText('1 deck with warnings: open the icon on an entrant to see details.')).toBeInTheDocument();
+});
+
+test('Add all decks pilots every deck with the latest general agent in its newest Playbook variant', async () => {
+  sessionStorage.clear();
+  const library = agents.flatMap(a => a.decks) as DeckSummary[];
+  const older = formatPilot(library, {id: 'pilot-old', name: 'Old Legacy pilot', updatedAt: '2026-01-01T00:00:00Z'});
+  const field = [...agents, older, formatPilot(library)] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  expect(screen.getByLabelText('Default agent')).toHaveDisplayValue('Latest general agent (Legacy pilot · Playbook v2)');
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(vi.mocked(api.createLocalCompetition).mock.calls[0][0].entrants).toEqual([
+    {agent_id: 'pilot-general', deck_id: 'deck-a', name: 'Legacy pilot · Playbook v2 · Delver', playbook: 'v2'},
+    {agent_id: 'pilot-general', deck_id: 'deck-b', name: 'Legacy pilot · Playbook v2 · Sneak', playbook: 'v2'},
+  ]);
+});
+
+test('the Default agent picker overrides the general agent, or goes back to the automatic per-deck agent', () => {
+  sessionStorage.clear();
+  const library = agents.flatMap(a => a.decks) as DeckSummary[];
+  render(<CompetitionBuilder agents={[...agents, formatPilot(library)]} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Tempo pilot · Delver');
+  expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Combo pilot · Playbook · Sneak');
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'automatic'}});
+  expect(JSON.parse(sessionStorage.getItem('deepdeck.competition.defaultAgent') ?? '{}')).toEqual({legacy: 'automatic'});
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.getByLabelText('Entrant 3 name')).toHaveValue('Tempo pilot · Delver');
+  expect(screen.getByLabelText('Entrant 4 name')).toHaveValue('Combo pilot · Sneak');
+  sessionStorage.clear();
+});
+
 test('A deck with legality issues shows an icon on its entrant row that expands and collapses the details', () => {
   const adjusted = {id: 'deck-a', name: 'Delver', format: 'legacy', version: 1, legality: {status: 'adjusted', problems: [], changes: [{name: 'Brainstorm', section: 'main', reason: 'copy_limit', quantity: 1}]}, colors: [], playableCardCount: 60} as DeckSummary;
   render(<CompetitionBuilder agents={agents} decks={[adjusted, agents[1].decks[0] as DeckSummary]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
