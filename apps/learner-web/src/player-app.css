@@ -140,10 +140,6 @@
 .competition-summary .competition-actions { align-content:center; max-width:330px; }
 .competition-size { display:grid; gap:2px; }
 .competition-size strong { font-size:13px; }
-.competition-delete-confirm { display:grid; gap:10px; border-color:#b78f91; }
-.competition-delete-confirm > strong { color:#7d3238; }
-.competition-delete-confirm p { margin:0; }
-.competition-delete-confirm > div { display:flex; gap:8px; flex-wrap:wrap; }
 .competition-table-scroll { overflow:auto; max-width:100%; }
 .rotation-entry-actions,.rotation-controls { display:flex; flex-wrap:wrap; align-items:center; gap:14px; }
 .rotation-entry-actions { padding:0 8px 22px; }

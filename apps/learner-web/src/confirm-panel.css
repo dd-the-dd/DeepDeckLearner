@@ -1,0 +1,7 @@
+.confirm-panel { display: grid; gap: 10px; border: 1px solid var(--dd-line, #c8bcaf); border-radius: 8px; background: var(--dd-card, #fbf8f3); padding: 12px 14px; margin-bottom: 12px; }
+.confirm-panel.danger-zone { border-color: #b78f91; }
+.confirm-panel.danger-zone > strong { color: #7d3238; }
+.confirm-panel p, .confirm-panel ul { margin: 0; }
+.confirm-panel ul { padding-left: 18px; }
+.confirm-panel-text { display: grid; gap: 8px; }
+.confirm-panel-actions { display: flex; gap: 8px; flex-wrap: wrap; }

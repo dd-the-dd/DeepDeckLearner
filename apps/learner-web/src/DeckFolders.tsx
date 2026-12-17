@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 
 import AsyncActionButton from './AsyncActionButton';
+import ConfirmPanel from './ConfirmPanel';
 import { DeckPlaybookBadge, DeckPlaybookPanel } from './DeckPlaybookStatus';
 import { DeckArtwork, ManaColors } from './DeckVisuals';
 import { correctDeckFolders, type DeckDeleteResult, type SiteDraftDeletion, type DeckFolderCard, type DeckFolderCorrection, type DeckFolderGroup, type DeckSummary } from './api';
@@ -221,25 +222,18 @@ function DeleteDecksDialog({ decks, linkedIds, siteSyncAvailable, onCancel, onDe
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The decks could not be deleted.'); }
     finally { setBusy(false); }
   }
-  return <section className="deck-delete-dialog" role="alertdialog" aria-label="Delete decks">
-    {!result ? <>
-      <strong>Delete {decks.length === 1 ? 'this local deck' : `${decks.length} local decks`}?</strong>
+  if (!result) return <ConfirmPanel title={`Delete ${decks.length === 1 ? 'this local deck' : `${decks.length} local decks`}?`} confirmLabel="Delete" busyLabel="Deleting…" busy={busy} error={error || undefined} onConfirm={() => void confirm()} onCancel={onCancel}>
       <ul>{decks.map((deck) => <li key={deck.id}>{deck.name}{linkedIds?.has(deck.id) ? <small> · linked to a League site deck</small> : null}</li>)}</ul>
       {linked.length > 0 && (siteSyncAvailable ? <>
         <label className="deck-delete-site"><input type="checkbox" checked={deleteSiteDrafts} onChange={(event) => setDeleteSiteDrafts(event.target.checked)} /> Also delete the draft on the League site</label>
         <p className="muted">{deleteSiteDrafts ? 'After each local deck is deleted, its site draft is deleted too. A published deck stays published on the League: its site draft is kept, because League matches play from it.' : 'The League site draft is kept unless you tick this box.'}</p>
       </> : <p className="muted">The copy on the League site is kept. Connect your League account to delete site drafts from here.</p>)}
       <p className="muted">A deck an agent masters, or one an unfinished competition uses, is kept and listed below.</p>
-      <div className="deck-folder-actions">
-        <AsyncActionButton type="button" className="primary-action" loading={busy} loadingLabel="Deleting…" onClick={() => void confirm()}>Delete</AsyncActionButton>
-        <button type="button" className="secondary-action" disabled={busy} onClick={onCancel}>Cancel</button>
-      </div>
-    </> : <>
+  </ConfirmPanel>;
+  return <section className="deck-delete-dialog" role="status" aria-label="Deleted decks">
       <strong>{result.deleted.length} deck{result.deleted.length === 1 ? '' : 's'} deleted</strong>
       {result.deleted.some((item) => item.site) && <ul className="deck-delete-site-report">{result.deleted.filter((item) => item.site).map((item) => <li key={item.id}>{names.get(item.id) ?? item.name}: {siteOutcome[item.site!.status]}{item.site!.reason && item.site!.status !== 'notLinked' ? ` (${item.site!.reason})` : ''}</li>)}</ul>}
       {result.refused.length > 0 && <ul>{result.refused.map((item) => <li key={item.id}>{names.get(item.id) ?? item.id} kept: {item.reason}</li>)}</ul>}
       <button type="button" className="secondary-action" onClick={onCancel}>Close</button>
-    </>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
   </section>;
 }

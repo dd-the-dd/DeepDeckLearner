@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import AgentPicker from './AgentPicker';
 import { defaultAgentChoice, latestGeneralAgent } from './agent-choices';
 import AsyncActionButton from './AsyncActionButton';
+import ConfirmPanel from './ConfirmPanel';
 import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, playbookSuffix, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
@@ -553,8 +554,8 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
       if (!mounted.current) return;
       if (reason instanceof ApiError && reason.status === 409) {
         setNeedsForce(true);
-        setDeleteError('Un joueur est en train de jouer un match de cette compétition. Terminez ou quittez ce match, ou arrêtez-le pour supprimer quand même.');
-      } else setDeleteError(`${reason instanceof Error ? reason.message : 'La compétition n’a pas pu être supprimée.'} Rien n’a été supprimé si la compétition est toujours affichée.`);
+        setDeleteError('A player is playing a match of this competition. Finish or leave that match, or stop it to delete anyway.');
+      } else setDeleteError(`${reason instanceof Error ? reason.message : 'The competition could not be deleted.'} Nothing was deleted if the competition is still listed.`);
     } finally { if (mounted.current) setDeleting(false); }
   }
   async function watch(id: string) {
@@ -618,14 +619,11 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
         {selected.status === 'pausing' && <span>Finishing the current match before pausing…</span>}
         {(selected.status === 'paused' || selected.status === 'pausing') && <AsyncActionButton loading={busy} loadingLabel="Resuming…" onClick={() => void control('resume')}>Resume competition</AsyncActionButton>}
         <button type="button" onClick={() => onReplays()}>Open saved replays</button>
-        {!confirmDelete && selected.status !== 'deleting' && <button type="button" className="danger subtle" onClick={() => {setConfirmDelete(true); setDeleteError(''); setNeedsForce(false);}}>Supprimer</button>}</div></section>
-        {confirmDelete && <section className="setup-card competition-delete-confirm" role="alertdialog" aria-labelledby="competition-delete-title" aria-describedby="competition-delete-text">
-          <strong id="competition-delete-title">Supprimer « {selected.name} » ?</strong>
-          <p id="competition-delete-text">Cette action est irréversible. La compétition, son tableau, son classement et l’historique de ses matchs seront supprimés{selected.status === 'running' || selected.status === 'pausing' ? ' ; les matchs en cours seront arrêtés' : ''}. Les replays des parties terminées, les favoris et les statistiques sont conservés.</p>
-          {deleteError && <p className="inline-error" role="alert">{deleteError}</p>}
-          <div><button type="button" disabled={deleting} onClick={() => {setConfirmDelete(false); setDeleteError(''); setNeedsForce(false);}}>Annuler</button>
-            <AsyncActionButton className="danger" loading={deleting} loadingLabel="Suppression…" onClick={() => void remove(needsForce)}>{needsForce ? 'Arrêter le match et supprimer' : 'Supprimer définitivement'}</AsyncActionButton></div>
-        </section>}
+        {!confirmDelete && selected.status !== 'deleting' && <button type="button" className="danger subtle" onClick={() => {setConfirmDelete(true); setDeleteError(''); setNeedsForce(false);}}>Delete</button>}</div></section>
+        {confirmDelete && <ConfirmPanel title={`Delete “${selected.name}”?`} confirmLabel={needsForce ? 'Stop the match and delete' : 'Delete permanently'} busyLabel="Deleting…" busy={deleting} error={deleteError || undefined}
+          onConfirm={() => void remove(needsForce)} onCancel={() => {setConfirmDelete(false); setDeleteError(''); setNeedsForce(false);}}>
+          <p>This cannot be undone. The competition, its bracket, its standings and its match history are deleted{selected.status === 'running' || selected.status === 'pausing' ? ', and its running matches are stopped' : ''}. Replays of finished games, favourites and statistics are kept.</p>
+        </ConfirmPanel>}
         {selected.error && <p role="alert" className="inline-error">Competition paused: {selected.error} Completed matches are preserved. Resume retries only an unfinished match.</p>}
         {selected.type.includes('round_robin') && <RoundRobinMatrix competition={selected} onReplays={onReplays} />}
         {selected.groupStandings?.map(group => <section className="setup-card" key={group.id}><h3>{group.name} standings</h3><Standings rows={group.standings} people={people} /></section>)}

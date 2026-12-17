@@ -5,6 +5,7 @@ import AgentPatterns from './AgentPatterns';
 import AgentPlaybook from './AgentPlaybook';
 import AgentDecisionNodes from './AgentDecisionNodes';
 import AsyncActionButton from './AsyncActionButton';
+import { useConfirm } from './ConfirmPanel';
 import { DeckBrowseDialog } from './DeckPicker';
 import EntityLabels, { parseLabels, supportsEntityLabels } from './EntityLabels';
 import {
@@ -64,6 +65,12 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
   const [localDecks, setLocalDecks] = useState<DeckSummary[]>([]);
   const [catalog, setCatalog] = useState<HeuristicCatalog | null>(null);
   const [selectedId, setSelectedId] = useState('');
+  const confirm = useConfirm();
+  /** Discarding a draft asks inline first; with nothing to lose, `then` runs at once. */
+  const discard = (needed: boolean, title: string, then: () => void) => {
+    if (!needed) { then(); return; }
+    void confirm.ask({ title, confirmLabel: 'Discard the draft', children: 'Your unsaved changes are lost.' }).then((ok) => { if (ok) then(); });
+  };
   const [base, setBase] = useState<ProgrammaticAgent | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [draftEpoch, setDraftEpoch] = useState(0);
@@ -128,12 +135,14 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
 
   function patch(patchValue: Partial<Draft>) { setDraft((current) => current ? { ...current, ...patchValue } : current); setMessage(''); }
   function chooseAgent(agent: ProgrammaticAgent) {
-    if ((agent.id !== selectedId || creatingNew) && dirty && !window.confirm('Discard the unsaved draft and open this agent?')) return;
+    discard((agent.id !== selectedId || creatingNew) && dirty, `Discard the unsaved draft and open ${agent.name}?`, () => openAgent(agent));
+  }
+  function openAgent(agent: ProgrammaticAgent) {
     setSelectedId(agent.id); window.localStorage.setItem('deepdeck.activeAgentId', agent.id); adopt(agent); setCreatingNew(false); setMessage('');
     onAgentChange?.(agent.id);
   }
-  function showNew() {
-    if (dirty && !window.confirm('Discard the unsaved draft and create a new agent?')) return;
+  function showNew() { discard(dirty, 'Discard the unsaved draft and create a new agent?', openNew); }
+  function openNew() {
     if (selected) adopt(selected);
     setNewName(''); setNewDeckIds([]); setCreatingNew(true); setError(''); setMessage('');
   }
@@ -188,7 +197,8 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
       <p className="agent-local-note">Private on this computer. Your agents play with Python and the DeepDeck Agent SDK, without calling an LLM.</p>
     </aside>
     <div className="agent-workspace">
-      {showCreate && <section className="feature-card agent-create-v2"><header><div><span className="section-kicker">A shared strategic baseline</span><h2>Create your agent</h2><p>Name it, choose a play style and attach the decks it can pilot. You can personalize everything afterwards.</p></div>{agents.length > 0 && <button type="button" disabled={creating} onClick={() => { if (!newDirty || window.confirm('Discard this new agent draft?')) setCreatingNew(false); }}>Cancel</button>}</header>
+      {confirm.panel}
+      {showCreate && <section className="feature-card agent-create-v2"><header><div><span className="section-kicker">A shared strategic baseline</span><h2>Create your agent</h2><p>Name it, choose a play style and attach the decks it can pilot. You can personalize everything afterwards.</p></div>{agents.length > 0 && <button type="button" disabled={creating} onClick={() => discard(newDirty, 'Discard this new agent draft?', () => setCreatingNew(false))}>Cancel</button>}</header>
         <form onSubmit={create}><fieldset disabled={creating}><div className="agent-editor-basics"><label>Agent name<input value={newName} maxLength={64} onChange={(event) => setNewName(event.target.value)} placeholder="My tempo pilot" required minLength={2} /></label><label>Format<select value={newFormat} onChange={(event) => { setNewFormat(event.target.value as typeof newFormat); setNewDeckIds([]); }}><option value="legacy">Legacy</option><option value="commander">Commander</option></select></label><label>Deck plan<select value={newPlan} onChange={(event) => setNewPlan(event.target.value as typeof newPlan)}><option value="">Deck-informed balance</option>{ARCHETYPES.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>Starting posture<select value={newProfile} onChange={(event) => setNewProfile(event.target.value as Profile)}>{Object.entries(POSTURE_NAMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label></div>
           <section className="mastered-decks"><header><div><h3>Decks this agent can play</h3><p>Pick a local draft or import a published League deck.</p></div><button type="button" disabled={loading} onClick={() => setPicker('new')}>Choose decks</button></header>{!loading && <DeckPool ids={newDeckIds} decks={localDecks} disabled={creating} allowEmpty onRemove={(id) => setNewDeckIds((current) => current.filter((item) => item !== id))} />}{!newDeckIds.length && <p className="agent-pattern-empty">Choose at least one deck to create your agent.</p>}</section>
           {loading ? <p role="status">Loading your deck library…</p> : newDeckUnavailable && <p className="inline-error" role="alert">An attached deck is unavailable or has a different format. Remove it and choose an available deck.</p>}
@@ -215,7 +225,7 @@ export default function AgentWorkspace({ refresh, openPlaytest, revisionKey = ''
         {hasRuleDraft && <p className="inline-notice">Apply or cancel the open card rule before saving the strategy.</p>}
         {hasNodeDraft && <p className="inline-notice">Apply or cancel the open decision node before saving the strategy.</p>}
         {missingDeck && <p className="inline-error" role="alert">A mastered deck is unavailable. Re-import it or remove it from this pool before playing.</p>}
-        <div className="agent-save-bar"><div><strong>{editorDirty ? 'Activate your changes' : `Version ${base.revision} is saved`}</strong><small>{editorDirty ? 'Each save keeps a version you can restore.' : 'No LLM is called while your agent plays.'}</small></div><AsyncActionButton type="button" className="primary-action" loading={saving} loadingLabel="Saving strategy…" disabled={!changed || conflict || hasRuleDraft || hasNodeDraft || draft.name.trim().length < 2 || !blendTotal} onClick={() => void save()}>Save strategy</AsyncActionButton>{editorDirty && <button type="button" disabled={saving} onClick={() => { if (window.confirm('Discard this unsaved strategy draft?')) adopt(selected); }}>Discard draft</button>}</div>
+        <div className="agent-save-bar"><div><strong>{editorDirty ? 'Activate your changes' : `Version ${base.revision} is saved`}</strong><small>{editorDirty ? 'Each save keeps a version you can restore.' : 'No LLM is called while your agent plays.'}</small></div><AsyncActionButton type="button" className="primary-action" loading={saving} loadingLabel="Saving strategy…" disabled={!changed || conflict || hasRuleDraft || hasNodeDraft || draft.name.trim().length < 2 || !blendTotal} onClick={() => void save()}>Save strategy</AsyncActionButton>{editorDirty && <button type="button" disabled={saving} onClick={() => discard(true, 'Discard this unsaved strategy draft?', () => adopt(selected))}>Discard draft</button>}</div>
         <div className="agent-next-actions"><button type="button" disabled={editorDirty || saving || missingDeck} onClick={() => openPlaytest(selected)}>Playtest this agent →</button><button type="button" disabled={editorDirty || saving || missingDeck} onClick={() => openLeague(selected)}>Prepare for League →</button>{editorDirty && <small>Save your strategy before playing or joining the League.</small>}</div>
       </section>}
       {error && <div className="agent-feedback"><p className="inline-error" role="alert">{error}</p>{!agents.length && <button type="button" onClick={() => void reload().catch(() => undefined)}>Retry loading agents</button>}</div>}

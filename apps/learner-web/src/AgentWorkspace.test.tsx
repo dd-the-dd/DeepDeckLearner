@@ -171,7 +171,12 @@ test('history restores a strategy as a new version with the latest revision prec
   const accepted = vi.fn(); render(<AgentHistory agent={agent} dirty={false} onRestored={accepted} />);
   fireEvent.click(screen.getByText('Saved versions'));
   fireEvent.click(await screen.findByRole('button', { name: 'Restore v6' }));
+  // The shared inline confirmation, never the browser's dialog.
+  const panel = screen.getByRole('alertdialog', { name: 'Restore version 6?' });
+  expect(panel).toHaveTextContent('Your current Python source is kept.');
+  expect(api.restoreAgentRevision).not.toHaveBeenCalled();
+  fireEvent.click(within(panel).getByRole('button', { name: 'Restore as a new version' }));
   await waitFor(() => expect(api.restoreAgentRevision).toHaveBeenCalledWith(agent.id, 6, 7));
   await waitFor(() => expect(accepted).toHaveBeenCalledWith(restored));
-  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('keeps your current Python'));
+  expect(window.confirm).not.toHaveBeenCalled();
 });
