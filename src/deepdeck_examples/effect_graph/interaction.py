@@ -52,6 +52,7 @@ from .cuts import (
     _decisions,
     _walk,
     answers_of,
+    from_their_hand,
     matches,
     targets_of,
 )
@@ -754,7 +755,8 @@ class Use:
 
 def _rule_of(card: Mapping[str, Any]) -> Mapping[str, Any] | None:
     for rule in card.get("rules") or []:
-        if isinstance(rule, Mapping) and any(e.get("kind") in INTERACTING for e in _walk(rule.get("effects") or [])):
+        if isinstance(rule, Mapping) and any(e.get("kind") in INTERACTING or from_their_hand(e)
+                                             for e in _walk(rule.get("effects") or [])):
             return rule
     return None
 
@@ -1004,6 +1006,8 @@ def invested(side: Side, line_index: int, piece: str, effect: str) -> tuple[floa
     groups = [g for g in line.groups if piece in g.cards()]
     if effect == "counter":
         return 1.0, float(min((_group_cost(g) for g in groups), default=0))
+    if effect == "discard":  # taken from the hand: the card, no mana spent on it yet
+        return 1.0, 0.0
     if piece in line.goal:
         spent = [g for g in line.groups if piece in g.cards() or _spent(side, g)]
     else:
