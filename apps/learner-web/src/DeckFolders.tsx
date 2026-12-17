@@ -5,14 +5,14 @@ import ConfirmPanel from './ConfirmPanel';
 import { DeckPlaybookBadge, DeckPlaybookPanel } from './DeckPlaybookStatus';
 import { DeckArtwork, ManaColors } from './DeckVisuals';
 import { correctDeckFolders, type DeckDeleteResult, type SiteDraftDeletion, type DeckFolderCard, type DeckFolderCorrection, type DeckFolderGroup, type DeckSummary } from './api';
-import { FORMAT_LABELS, folderIndex, publishDeckFolders, useDeckFolders, type DeckFormat } from './deck-search';
+import { DECK_FORMATS, folderIndex, formatLabel, publishDeckFolders, useDeckFolders, type DeckFormat } from './deck-search';
 import './deck-folders.css';
 import Notice from './Notice';
+import FormatPicker from './FormatPicker';
 
 type Selection = { kind: 'group' | 'deck'; id: string } | null;
 type Folder = { group: DeckFolderGroup | null; decks: DeckSummary[] };
 
-const FORMATS: DeckFormat[] = ['legacy', 'commander'];
 const COLLAPSED_KEY = 'deepdeck.deckFolders.collapsedFormats';
 const isLocal = (deckId: string) => deckId.startsWith('localdeck-');
 function loadCollapsed(): Set<string> {
@@ -24,7 +24,7 @@ function loadCollapsed(): Set<string> {
 function FormatChange({ deckIds, current, label, saving, onChange }: { deckIds: string[]; current: DeckFormat; label: string; saving: boolean; onChange: (deckIds: string[], format: DeckFormat) => Promise<void> }) {
   const [format, setFormat] = useState<DeckFormat>(current);
   return <div className="deck-folder-correct deck-folder-format-change">
-    <label>{label}<select value={format} onChange={(event) => setFormat(event.target.value as DeckFormat)}>{FORMATS.map((item) => <option key={item} value={item}>{FORMAT_LABELS[item]}</option>)}</select></label>
+    <label>{label}<FormatPicker value={format} onChange={setFormat} /></label>
     <button type="button" className="secondary-action" disabled={saving || format === current} onClick={() => void onChange(deckIds, format)}>Change format</button>
   </div>;
 }
@@ -71,7 +71,7 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
     const text = query.trim().toLowerCase();
     const byId = new Map(decks.map((deck) => [deck.id, deck]));
     const matches = (deck: DeckSummary) => !text || deck.name.toLowerCase().includes(text) || (index.cardsOf.get(deck.id) ?? []).some((card) => card.includes(text));
-    return FORMATS.map((format) => {
+    return DECK_FORMATS.map((format) => {
       const inFormat = decks.filter((deck) => deck.format === format);
       const folderList: Folder[] = [];
       const seen = new Set<string>();
@@ -118,8 +118,8 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
         const formatOpen = !closed.has(format);
         return <section key={format} className="deck-folder-format">
           <div className="deck-folder-row format">
-            <button type="button" className="deck-folder-format-toggle" aria-expanded={formatOpen} title={`${formatOpen ? 'Collapse' : 'Expand'} ${FORMAT_LABELS[format]}`} onClick={() => setClosed((current) => toggle(current, format))}><span className="chevron" aria-hidden="true">{formatOpen ? '▾' : '▸'}</span>{FORMAT_LABELS[format]}<small>{total} deck{total === 1 ? '' : 's'}</small></button>
-            <button type="button" className="deck-folder-new" onClick={() => onCreate(format)}>＋ New {FORMAT_LABELS[format]} deck</button>
+            <button type="button" className="deck-folder-format-toggle" aria-expanded={formatOpen} title={`${formatOpen ? 'Collapse' : 'Expand'} ${formatLabel(format)}`} onClick={() => setClosed((current) => toggle(current, format))}><span className="chevron" aria-hidden="true">{formatOpen ? '▾' : '▸'}</span>{formatLabel(format)}<small>{total} deck{total === 1 ? '' : 's'}</small></button>
+            <button type="button" className="deck-folder-new" onClick={() => onCreate(format)}>＋ New {formatLabel(format)} deck</button>
           </div>
           {formatOpen && <ul className="deck-folder-list">
             {items.map(({ group, decks: members }) => group ? <li key={group.id}>
@@ -132,7 +132,7 @@ export default function DeckFolderBrowser({ decks, busyId, onOpen, onDelete, onC
                 return <li key={deck.id}>{pickBox(deck)}<button type="button" className={`deck-folder-row deck ${current?.kind === 'deck' && current.id === deck.id ? 'selected' : ''}`} onClick={() => setSelection({ kind: 'deck', id: deck.id })}>{deck.name}<ManaColors colors={deck.colors ?? []} /><DeckPlaybookBadge playbook={deck.playbook} /><small>{variant ? diffLabel(variant.addedCount, variant.removedCount) : ''}</small></button></li>;
               })}</ul>}
             </li> : members.map((deck) => <li key={deck.id}>{pickBox(deck)}<button type="button" className={`deck-folder-row deck single ${current?.kind === 'deck' && current.id === deck.id ? 'selected' : ''}`} onClick={() => setSelection({ kind: 'deck', id: deck.id })}>{deck.name}<ManaColors colors={deck.colors ?? []} /><DeckPlaybookBadge playbook={deck.playbook} /><small>{deck.playableCardCount} cards</small></button></li>))}
-            {!items.length && <li className="deck-folder-empty">{query ? 'No match in this format.' : `No ${FORMAT_LABELS[format]} deck yet.`}</li>}
+            {!items.length && <li className="deck-folder-empty">{query ? 'No match in this format.' : `No ${formatLabel(format)} deck yet.`}</li>}
           </ul>}
         </section>;
       })}
@@ -154,7 +154,7 @@ function GroupDetail({ group, saving, onRename, onSelect, onChangeFormat }: { gr
   const [name, setName] = useState(group.name);
   function submit(event: FormEvent) { event.preventDefault(); if (name.trim() && name.trim() !== group.name) onRename(name.trim()); }
   return <article className="deck-folder-panel">
-    <span className="section-kicker">{FORMAT_LABELS[group.format]} · common deck · {group.deckIds.length} variants</span>
+    <span className="section-kicker">{formatLabel(group.format)} · common deck · {group.deckIds.length} variants</span>
     <form className="deck-folder-rename" onSubmit={submit}><input aria-label="Group name" value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /><button type="submit" disabled={saving || !name.trim() || name.trim() === group.name}>Rename</button></form>
     <h3>Variants</h3>
     <ul className="deck-folder-variants">{group.variants.map((variant) => <li key={variant.deckId}><button type="button" onClick={() => onSelect(variant.deckId)}><strong>{variant.name}</strong><small>{diffLabel(variant.addedCount, variant.removedCount)} vs core</small></button></li>)}</ul>
@@ -176,7 +176,7 @@ function DeckDetail({ deck, group, manual, cards, moveTargets, busy, saving, onO
   const label = (item: DeckFolderGroup) => item.deckIds.length > 1 ? `${item.name} (${item.deckIds.length})` : item.name;
   return <article className="deck-folder-panel">
     <div className="deck-folder-head"><DeckArtwork deck={deck} className="deck-folder-cover" /><div>
-      <span className="section-kicker">{FORMAT_LABELS[deck.format as DeckFormat] ?? 'Magic'}{group ? <> · variant of <button type="button" className="link-button" onClick={() => onGroup(group.id)}>{group.name}</button></> : ''}</span>
+      <span className="section-kicker">{formatLabel(deck.format) ?? 'Magic'}{group ? <> · variant of <button type="button" className="link-button" onClick={() => onGroup(group.id)}>{group.name}</button></> : ''}</span>
       <h3>{deck.name}</h3><ManaColors colors={deck.colors ?? []} /><small>{deck.creator ? `by ${deck.creator} · ` : ''}{deck.playableCardCount} cards · version {deck.version}</small>
     </div></div>
     <div className="deck-folder-actions">

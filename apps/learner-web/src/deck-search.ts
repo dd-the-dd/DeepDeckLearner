@@ -4,6 +4,7 @@ import { loadDeckFolders, type DeckFolderGroup, type DeckFolders, type DeckSumma
 import { labelMatch } from './SelectionFilters';
 
 export type DeckFormat = 'legacy' | 'commander';
+export const DECK_FORMATS: readonly DeckFormat[] = ['legacy', 'commander'];
 export const FORMAT_LABELS: Record<DeckFormat, string> = { legacy: 'Legacy', commander: 'Commander' };
 export const formatLabel = (format?: string) => FORMAT_LABELS[format as DeckFormat] ?? 'Magic';
 

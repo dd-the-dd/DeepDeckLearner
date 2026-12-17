@@ -11,6 +11,7 @@ import DeckSyncAll from './DeckSyncAll';
 import {mergeStudyNotes} from './deck-studies';
 import { DeckArtwork, ManaColors, ManaCost } from './DeckVisuals';
 import Notice from './Notice';
+import { formatLabel } from './deck-search';
 import {
   autocompleteCards,
   ApiError,
@@ -249,7 +250,7 @@ function DeckEditor({
   return <div className="deck-editor-shell">
     <header className="deck-editor-header">
       <button className="text-action" type="button" disabled={saving} onClick={() => void leaveEditor()}>← Library</button>
-      <div><span className="section-kicker">Local deck · {deck.format}</span><h2>{deck.name}</h2><p>{total} playable cards · revision {deck.version}</p></div>
+      <div><span className="section-kicker">Local deck · {formatLabel(deck.format)}</span><h2>{deck.name}</h2><p>{total} playable cards · revision {deck.version}</p></div>
       <div className="deck-editor-actions"><button className="secondary-action" type="button" onClick={openAssistant}>✦ Ask the deck assistant</button><AsyncActionButton className="primary-action" loading={saving} disabled={Boolean(localConflict) || studyEditorOpen} loadingLabel="Saving…" onClick={() => void saveDetails()}>Save deck</AsyncActionButton></div>
     </header>
 
@@ -388,7 +389,7 @@ export default function DeckWorkshop({
 
   async function createNew(format: Format = 'legacy') {
     setBusy('new'); setError('');
-    try { const created = await createDeckWorkspace({ name: `Untitled ${format === 'legacy' ? 'Legacy' : 'Commander'} deck`, format }); setEditor(created); await refresh(); }
+    try { const created = await createDeckWorkspace({ name: `Untitled ${formatLabel(format)} deck`, format }); setEditor(created); await refresh(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The deck could not be created.'); }
     finally { setBusy(''); }
   }
