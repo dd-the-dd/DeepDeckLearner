@@ -3,7 +3,7 @@ import CardName from './MatchupCardName';
 import { LineLabel, PlanSteps } from './MatchupPlans';
 import {
   answerGrid, at, CONVERT_LABEL, delayText, marginText, missAsCut, OUTCOME_LABEL, percent, rankCuts, SIDE_TITLE, SIDES, shortName, spanText,
-  versusLines, versusSummary, worstCut, type MatchupReport, type PlanVersus, type Side, type VersusCut, type VersusLine,
+  versusLines, versusSummary, worstCut, type MatchupReport, type PlanVersus, type Side, type VersusCut, type VersusLine, type VersusMiss,
 } from './matchup-report';
 
 const WORDS: Record<Side, { lines: string; answers: string; their: string; dead: string }> = {
@@ -56,16 +56,14 @@ function ChanceBar({ p }: { p: number }) {
 }
 
 function CutRow({ cut, turn }: { cut: VersusCut; turn: number }) {
-  const blind = cut.unread || cut.outcome === 'none';
+  const blind = cut.outcome === 'none';
   return (
     <li className={`vs-row${blind ? ' is-blind' : ''}`} title={cut.text}>
       <span><CardName name={cut.card}>{shortName(cut.card)}</CardName>{cut.target && <> → {shortName(cut.target)}</>}</span>
       <span className="vs-when">{timingText(cut)}</span>
-      {cut.unread ? <span className="vs-tag is-unread">not read</span>
-        : cut.outcome === 'none' ? <span className="vs-reason">{cut.reason ?? 'cannot cut it'}</span>
-          : <span className={`vs-tag is-${cut.outcome}`}>{OUTCOME_LABEL[cut.outcome]}</span>}
+      {blind ? <span className="vs-reason">{cut.reason ?? 'cannot cut it'}</span>
+        : <span className={`vs-tag is-${cut.outcome}`}>{OUTCOME_LABEL[cut.outcome]}</span>}
       {!blind && <ChanceBar p={at(cut.curve, turn)} />}
-      {cut.unread && <span />}
     </li>
   );
 }
@@ -129,8 +127,8 @@ function LineRow({ line, side, open, onToggle }: { line: VersusLine; side: Side;
   );
 }
 
-function AnswerGrid({ lines, side }: { lines: VersusLine[]; side: Side }) {
-  const rows = answerGrid(lines);
+function AnswerGrid({ lines, side, unread }: { lines: VersusLine[]; side: Side; unread: VersusMiss[] }) {
+  const rows = answerGrid(lines, unread);
   if (rows.length === 0) return null;
   return (
     <div className="vs-grid-wrap">
@@ -143,10 +141,10 @@ function AnswerGrid({ lines, side }: { lines: VersusLine[]; side: Side }) {
           {rows.map(row => (
             <tr key={row.card}>
               <th scope="row"><CardName name={row.card}>{shortName(row.card)}</CardName></th>
-              {row.cells.map((cut, i) => {
+              {row.unread != null ? <td colSpan={lines.length} className="vs-cell is-unread" title={row.unread}>not read yet: {row.unread}</td>
+                : row.cells.map((cut, i) => {
                 const horizon = lines[i].versus.horizon;
                 if (!cut) return <td key={i} className="vs-cell">—</td>;
-                if (cut.unread) return <td key={i} className="vs-cell is-unread" title="The model cannot read this answer yet.">not read</td>;
                 return (
                   <td key={i} className={`vs-cell is-${cut.outcome}`} title={cut.outcome === 'none' ? cut.reason ?? cut.text : `${OUTCOME_LABEL[cut.outcome]}: ${cut.text}`}>
                     {cut.outcome === 'none' ? 'no cut' : `${OUTCOME_LABEL[cut.outcome]} · ${percent(at(cut.curve, horizon))}`}
@@ -164,15 +162,17 @@ function AnswerGrid({ lines, side }: { lines: VersusLine[]; side: Side }) {
 function SideLines({ report, side }: { report: MatchupReport; side: Side }) {
   const lines = versusLines(report.plans[side]);
   const [open, setOpen] = useState<string | null>(null);
-  const summary = versusSummary(lines);
+  const totals = report.versus?.[side];
+  const summary = versusSummary(lines, totals);
   return (
     <section className={`plans-side side-${side}`}>
       <h3>{SIDE_TITLE[side]} · {report.decks[side].name} <small>{WORDS[side].lines.toLowerCase()} against the answers</small></h3>
       {!summary ? <p className="matchup-empty">No line measured against the answers yet.</p> : <>
         <p className="vs-summary">
-          {summary.fatalAtLeast == null ? <>No line kills by itself (locks and engines).</>
-            : <>Some line is fatal by T{summary.horizon}: <strong>at least {percent(summary.fatalAtLeast)}</strong> (the best line alone).</>}
-          {' '}Every line cut by T{summary.horizon}: <strong>at most {percent(summary.everyCutAtMost)}</strong>.
+          {summary.anyFatal == null ? <>No line kills by itself (locks and engines).</>
+            : summary.exact ? <>Some line is fatal by T{summary.horizon}: <strong>{percent(summary.anyFatal)}</strong>.</>
+              : <>Some line is fatal by T{summary.horizon}: <strong>at least {percent(summary.anyFatal)}</strong> (the best line alone).</>}
+          {' '}Every line that lands is cut by T{summary.horizon}: <strong>{summary.exact ? '' : 'at most '}{percent(summary.allCut)}</strong>.
           {summary.best && <> {WORDS[side].their} best answer: <strong><CardName name={summary.best.card}>{shortName(summary.best.card)}</CardName></strong>, it hits {summary.best.lines} of {summary.best.of} lines.</>}
         </p>
         <ol className="plan-list vs-lines" aria-label={WORDS[side].lines}>
@@ -181,7 +181,7 @@ function SideLines({ report, side }: { report: MatchupReport; side: Side }) {
               onToggle={() => setOpen(open === line.plan.id ? null : line.plan.id)} />
           ))}
         </ol>
-        <AnswerGrid lines={lines} side={side} />
+        <AnswerGrid lines={lines} side={side} unread={totals?.unread ?? []} />
       </>}
     </section>
   );

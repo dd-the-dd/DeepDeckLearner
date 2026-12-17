@@ -140,14 +140,17 @@ test('with plan.versus, Plans lists the lines against the answers and opens one 
   withVersus.plans.me.push({ ...withVersus.plans.me[0], id: 'm2', rank: 2, label: 'Blood Moon', versus: {
     ...withVersus.plans.me[0].versus, fatal: null, delay: null, delayText: '', cut: [0, 0, 0, 0, 0], cuts: [], misses: [], protections: [],
   } });
+  withVersus.versus = { me: { horizon: 5, anyFatal: [0, 0, 0.02, 0.08, 0.12], allCut: [0, 0.03, 0.08, 0.12, 0.18], samples: 4000,
+    unread: [{ card: 'Massacre', reason: 'sweepers are not read yet' }] } };
   vi.mocked(api.analyzeMatchupReport).mockResolvedValue(withVersus);
   render(<MatchupAnalysis decks={decks} deckA="a" deckB="b" onChange={vi.fn()} onBack={vi.fn()} />);
   const row = await screen.findByRole('button', { name: /Dreadnought \/ Torpor Orb/ });
-  expect(row).toHaveTextContent('In play T1 earliest · rarely by T5 → +2 turns (Dreadnought attacks twice) → Fatal T3 earliest · rarely by T5');
+  expect(row).toHaveTextContent('In play T1 earliest · T3 typical → +2 turns (Dreadnought attacks twice) → Fatal T3 earliest · T4 typical');
   expect(row).toHaveTextContent('−16 pts');
   expect(row).toHaveTextContent('Swords to Plowshares · 50%');
   expect(screen.getByRole('button', { name: /Blood Moon/ })).toHaveTextContent('no kill (a lock or an engine)');
-  expect(screen.getByText(/at least 8.9%/)).toBeInTheDocument();
+  expect(screen.getByText(/Some line is fatal by T5/)).toHaveTextContent('Some line is fatal by T5: 12%. Every line that lands is cut by T5: 18%.');
+  expect(screen.getByRole('table')).toHaveTextContent('not read yet: sweepers are not read yet');
   expect(screen.getByRole('table')).toHaveTextContent('big cut · 50%');
   expect(screen.getByRole('table')).toHaveTextContent('no cut');
   expect(row).toHaveAttribute('aria-expanded', 'false');

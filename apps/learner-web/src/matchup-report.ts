@@ -29,11 +29,13 @@ export type VersusOutcome = 'big' | 'small' | 'slow' | 'none';
 export type VersusCut = {
   /** `before`: a setup piece cut before the next piece is cast. */
   card: string; target: string; timing: 'response' | 'before' | 'after'; outcome: VersusOutcome; curve: number[]; text: string; reason?: string;
-  /** Proposed, not in the science contract yet: the model cannot read this answer (discard, for now). */
-  unread?: boolean;
 };
 /** An answer of theirs that cannot cut this line, and why. */
 export type VersusMiss = { card: string; reason: string };
+/** All of a side's lines together, over its sampled library orders: `anyFatal` = P(some line has killed by T),
+ * `allCut` = P(some line landed by T and every landed line is cut by T). `unread` = the other deck's answers the model
+ * does not read yet (sweepers, edicts), blind on every line. */
+export type VersusTotals = { horizon: number; anyFatal: number[]; allCut: number[]; samples: number; unread: VersusMiss[] };
 export type VersusProtection = { cards: string[]; text: string; curve: number[]; converts: 'big>slow' | 'small>slow' };
 /** The line against the other deck's answers, T1 to `horizon`. `drop` = P(in play by T) (plan.curve cut to the horizon),
  * `fatal` = P(opponent dead by T despite their answers), null for a line with no lethal (a lock or an engine), `cut` = P(cut by T), `bigCut` = the losing-trade part of `cut`. */
@@ -91,6 +93,8 @@ export type MatchupReport = {
   cards: Record<Side, CardValue[]>;
   slots: Record<Side, Slot[]>;
   cuts: Cut[];
+  /** One side's lines together against the other deck's answers (see VersusTotals). */
+  versus?: Partial<Record<Side, VersusTotals>>;
   cached?: boolean;
 };
 
@@ -331,16 +335,18 @@ export function at(curve: number[], turn: number): number {
   return curve[Math.min(turn, curve.length) - 1] ?? 0;
 }
 
-/** "T1 earliest · T3 typical": the first turn with any chance and the first turn past one in two. */
+/** "T1 earliest · T3 typical": the first turn with any chance, and the first turn with half the chance at the horizon
+ * (the same rule as plan.typicalTurn). */
 export function spanText(curve: number[], horizon: number): string {
   const first = curve.findIndex(p => p >= 0.0005);
   if (first < 0) return `not by T${horizon}`;
-  const typical = curve.findIndex(p => p >= 0.5);
-  return `T${first + 1} earliest · ${typical < 0 ? `rarely by T${horizon}` : `T${typical + 1} typical`}`;
+  const half = at(curve, horizon) / 2;
+  const typical = curve.findIndex(p => p >= half);
+  return `T${first + 1} earliest · T${Math.max(first, typical) + 1} typical`;
 }
 
 export function delayText(delay: number | null): string {
-  if (delay == null) return 'never alone';
+  if (delay == null) return "doesn't kill alone";
   if (delay === 0) return 'same turn';
   return `+${delay} turn${delay === 1 ? '' : 's'}`;
 }
@@ -361,16 +367,16 @@ function cutScore(cut: VersusCut, turn: number): number {
 
 /** Real cuts first, likeliest at `turn` first (outcome breaks ties); the answers that cannot cut last. */
 export function rankCuts(cuts: VersusCut[], turn: number): VersusCut[] {
-  const real = cuts.filter(c => c.outcome !== 'none' && !c.unread)
+  const real = cuts.filter(c => c.outcome !== 'none')
     .sort((a, b) => at(b.curve, turn) - at(a.curve, turn) || OUTCOME_WEIGHT[b.outcome] - OUTCOME_WEIGHT[a.outcome] || a.card.localeCompare(b.card));
-  return [...real, ...cuts.filter(c => c.outcome === 'none' || c.unread)];
+  return [...real, ...cuts.filter(c => c.outcome === 'none')];
 }
 
 /** The answer that hurts the line most by the horizon: chance × how bad the outcome is. */
 export function worstCut(v: PlanVersus): VersusCut | null {
   let worst: VersusCut | null = null;
   for (const cut of v.cuts) {
-    if (cut.unread || cut.outcome === 'none') continue;
+    if (cut.outcome === 'none') continue;
     if (!worst || cutScore(cut, v.horizon) > cutScore(worst, v.horizon)) worst = cut;
   }
   return worst;
@@ -391,20 +397,22 @@ export function versusLines(plans: Plan[]): VersusLine[] {
 
 export type VersusSummary = {
   horizon: number;
-  /** P(some line fatal by the horizon) is at least the best single line; null when no line kills. */
-  fatalAtLeast: number | null;
-  /** P(every line cut by the horizon) is at most the least-cut line. */
-  everyCutAtMost: number;
+  /** P(some line fatal by the horizon); null when no line kills. */
+  anyFatal: number | null;
+  /** P(every line that landed is cut by the horizon). */
+  allCut: number;
+  /** False when the report has no VersusTotals: then anyFatal is a lower bound (the best line alone) and allCut an upper bound. */
+  exact: boolean;
   best: { card: string; lines: number; of: number; p: number } | null;
 };
 
-export function versusSummary(lines: VersusLine[]): VersusSummary | null {
+export function versusSummary(lines: VersusLine[], totals?: VersusTotals): VersusSummary | null {
   if (lines.length === 0) return null;
-  const horizon = Math.max(...lines.map(l => l.versus.horizon));
+  const horizon = totals?.horizon ?? Math.max(...lines.map(l => l.versus.horizon));
   const byCard = new Map<string, { lines: Set<string>; p: number }>();
   for (const { plan, versus } of lines) {
     for (const cut of versus.cuts) {
-      if (cut.unread || cut.outcome === 'none') continue;
+      if (cut.outcome === 'none') continue;
       const entry = byCard.get(cut.card) ?? { lines: new Set<string>(), p: 0 };
       entry.lines.add(plan.id);
       entry.p = Math.max(entry.p, at(cut.curve, versus.horizon));
@@ -415,8 +423,10 @@ export function versusSummary(lines: VersusLine[]): VersusSummary | null {
     .sort(([a, x], [b, y]) => y.lines.size - x.lines.size || y.p - x.p || a.localeCompare(b))[0];
   return {
     horizon,
-    fatalAtLeast: lines.some(l => l.versus.fatal) ? Math.max(...lines.flatMap(l => l.versus.fatal ? [at(l.versus.fatal, l.versus.horizon)] : [])) : null,
-    everyCutAtMost: Math.min(...lines.map(l => at(l.versus.cut, l.versus.horizon))),
+    anyFatal: !lines.some(l => l.versus.fatal) ? null
+      : totals ? at(totals.anyFatal, horizon) : Math.max(...lines.flatMap(l => l.versus.fatal ? [at(l.versus.fatal, l.versus.horizon)] : [])),
+    allCut: totals ? at(totals.allCut, horizon) : Math.min(...lines.map(l => at(l.versus.cut, l.versus.horizon))),
+    exact: Boolean(totals),
     best: best ? { card: best[0], lines: best[1].lines.size, of: lines.length, p: best[1].p } : null,
   };
 }
@@ -426,8 +436,11 @@ export function missAsCut(miss: VersusMiss): VersusCut {
   return { card: miss.card, target: '', timing: 'after', outcome: 'none', curve: [], text: miss.reason, reason: miss.reason };
 }
 
-/** One row per answer card, one cell per line: the worst outcome that card has on that line (a miss reads `none`), or null. */
-export function answerGrid(lines: VersusLine[]): Array<{ card: string; cells: Array<VersusCut | null> }> {
+export type GridRow = { card: string; cells: Array<VersusCut | null>; unread?: string };
+
+/** One row per answer card, one cell per line: the worst outcome that card has on that line (a miss reads `none`), or null.
+ * The cards the model does not read yet come last, one row each, blind on every line. */
+export function answerGrid(lines: VersusLine[], unread: VersusMiss[] = []): GridRow[] {
   const cards = [...new Set(lines.flatMap(l => [...l.versus.cuts, ...(l.versus.misses ?? [])].map(c => c.card)))];
   const rows = cards.map(card => ({
     card,
@@ -437,12 +450,14 @@ export function answerGrid(lines: VersusLine[]): Array<{ card: string; cells: Ar
         const miss = versus.misses?.find(m => m.card === card);
         return miss ? missAsCut(miss) : null;
       }
-      const real = mine.filter(c => !c.unread && c.outcome !== 'none');
-      if (real.length === 0) return mine.find(c => c.unread) ?? mine[0];
+      const real = mine.filter(c => c.outcome !== 'none');
+      if (real.length === 0) return mine[0];
       return real.reduce((a, b) => cutScore(b, versus.horizon) > cutScore(a, versus.horizon) ? b : a);
     }),
   }));
-  const hits = (row: typeof rows[number]) => row.cells.filter(c => c && !c.unread && c.outcome !== 'none').length;
-  const top = (row: typeof rows[number]) => Math.max(0, ...row.cells.map((c, i) => c && !c.unread ? cutScore(c, lines[i].versus.horizon) : 0));
-  return rows.sort((a, b) => hits(b) - hits(a) || top(b) - top(a) || a.card.localeCompare(b.card));
+  const hits = (row: GridRow) => row.cells.filter(c => c && c.outcome !== 'none').length;
+  const top = (row: GridRow) => Math.max(0, ...row.cells.map((c, i) => c ? cutScore(c, lines[i].versus.horizon) : 0));
+  const sorted: GridRow[] = rows.sort((a, b) => hits(b) - hits(a) || top(b) - top(a) || a.card.localeCompare(b.card));
+  const seen = new Set(cards);
+  return [...sorted, ...unread.filter(u => !seen.has(u.card)).map(u => ({ card: u.card, cells: lines.map(() => null), unread: u.reason }))];
 }
