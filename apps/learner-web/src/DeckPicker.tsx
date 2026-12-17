@@ -10,6 +10,7 @@ import "./deck-picker.css";
 import Notice from './Notice';
 import FormatPicker from "./FormatPicker";
 import EmptyState from "./EmptyState";
+import Segmented from "./Segmented";
 
 export type DeckPickerVariant = "compact" | "list" | "gallery";
 /** A leading choice that is not a deck, such as "Random from mastered decks". */
@@ -195,7 +196,7 @@ export function DeckBrowseDialog({ decks, format, filters, onPick, onClose, onIm
   const scope = { ...filters, ...(format ? { format } : {}) };
   return <dialog ref={dialog} className="deck-picker" aria-labelledby="deck-picker-title" onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <header><div><span className="section-kicker">Deck library{format ? ` · ${formatLabel(format)}` : ""}</span><h2 id="deck-picker-title">{title}</h2><p>{description}</p></div><button type="button" onClick={onClose} aria-label="Close deck picker">×</button></header>
-    <div className="segmented compact"><button type="button" className={source === "local" ? "active" : ""} onClick={() => { setSource("local"); setError(""); }}>On this computer</button><button type="button" className={source === "league" ? "active" : ""} onClick={() => { setSource("league"); void search(); }}>League library</button></div>
+    <Segmented ariaLabel="Deck source" value={source} onChange={(next) => { setSource(next); if (next === "league") void search(); else setError(""); }} options={[{ value: "local", label: "On this computer" }, { value: "league", label: "League library" }]} />
     {source === "local" && <DeckPicker variant="gallery" decks={decks} filters={scope} selectedIds={selectedIds} disabledReason={disabledReason} note={note} issues={issues} onChange={(deckId) => { const deck = decks.find((item) => item.id === deckId); if (deck) void choose(deck); }} />}
     {source === "league" && <>
       {!format && <FormatPicker variant="segmented" ariaLabel="League format" value={leagueFormat} onChange={(item) => { setLeagueFormat(item); void search(undefined, 1, item); }} />}

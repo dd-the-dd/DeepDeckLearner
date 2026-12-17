@@ -21,18 +21,18 @@ test('the drop-down lists every format by name, with an optional note', () => {
   expect(change).toHaveBeenCalledWith('commander');
 });
 
-test('the segmented filter marks the chosen format and can offer “All”', () => {
+test('the segmented filter is a radio group that marks the chosen format and can offer “All”', () => {
   const change = vi.fn();
   render(<FormatPicker variant="segmented" ariaLabel="Format filter" value="" allLabel="All" onChange={change} />);
-  const group = screen.getByRole('group', { name: 'Format filter' });
-  expect(within(group).getAllByRole('button').map(button => button.textContent)).toEqual(['All', 'Legacy', 'Commander']);
-  expect(screen.getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.getByRole('button', { name: 'Commander' })).toHaveAttribute('aria-pressed', 'false');
-  fireEvent.click(screen.getByRole('button', { name: 'Commander' }));
+  const group = screen.getByRole('radiogroup', { name: 'Format filter' });
+  expect(within(group).getAllByRole('radio').map(button => button.textContent)).toEqual(['All', 'Legacy', 'Commander']);
+  expect(screen.getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true');
+  expect(screen.getByRole('radio', { name: 'Commander' })).toHaveAttribute('aria-checked', 'false');
+  fireEvent.click(screen.getByRole('radio', { name: 'Commander' }));
   expect(change).toHaveBeenCalledWith('commander');
 });
 
 test('a filter can be limited to the formats that have decks', () => {
   render(<FormatPicker variant="segmented" ariaLabel="Format filter" value="" allLabel="All" formats={['commander']} onChange={() => undefined} />);
-  expect(screen.queryByRole('button', { name: 'Legacy' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('radio', { name: 'Legacy' })).not.toBeInTheDocument();
 });

@@ -87,14 +87,14 @@ test('list and gallery share the search, filters and group headings', async () =
   expect(document.querySelector('.deck-chooser.list .deck-chooser-cover')).not.toBeNull();
   expect(screen.getByText('Delver', { selector: 'strong' }).closest('article')).toHaveClass('selected');
   expect(within(screen.getByText('Burn', { selector: 'strong' }).closest('article')!).getByRole('button')).toHaveTextContent('Already selected');
-  fireEvent.click(screen.getByRole('button', { name: 'Commander' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Commander' }));
   expect(screen.getAllByRole('button', { name: 'Use deck' })).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Use deck' }));
   expect(onChange).toHaveBeenCalledWith('edgar');
 
   view.rerender(<DeckPicker variant="gallery" decks={decks} onChange={onChange} />);
   expect(document.querySelector('.deck-chooser.gallery')).not.toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'All' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'All' }));
   fireEvent.change(screen.getByLabelText('Search decks or cards'), { target: { value: 'bolt' } });
   expect(screen.getAllByRole('article').map((item) => item.querySelector('strong')?.textContent)).toEqual(['Burn']);
   fireEvent.change(screen.getByLabelText('Search decks or cards'), { target: { value: '' } });
