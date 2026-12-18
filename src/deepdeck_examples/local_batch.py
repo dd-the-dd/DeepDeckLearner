@@ -19,6 +19,7 @@ from deepdeck_agent import (
     AgentRunner,
     Decision,
     DecisionResponse,
+    DeckPolicy,
     Event,
     Game,
     PlaySpeed,
@@ -228,8 +229,14 @@ def _runner(
     config = programmatic_config(policy)
     if namespace:
         config = replace(config, agent_id=f"{config.agent_id}.local.{namespace}")
-    if extra_formats:  # A set position plays in the Engine's free-form game mode.
-        config = replace(config, formats=tuple(dict.fromkeys((*config.formats, *extra_formats))))
+    if extra_formats:
+        # A set position plays in the Engine's free-form game mode, with the position's own
+        # cards rather than one of the agent's decks.
+        config = replace(
+            config,
+            formats=tuple(dict.fromkeys((*config.formats, *extra_formats))),
+            decks=DeckPolicy.all(),
+        )
     return AgentRunner(
         agent=agent,
         config=config,
