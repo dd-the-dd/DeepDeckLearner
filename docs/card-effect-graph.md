@@ -1007,7 +1007,7 @@ a position; the set itself stays off the repository). Aggregates only:
 | Decision time, median of the per-position medians | 51 ms | |
 | Plan length, median of the per-position medians | 9 actions | |
 
-Reading: on short positions the search does find plans (80 % of the searches), but they do not
+Reading: on short positions the search does find plans (at 239 of the 300 decisions), but they do not
 turn into more wins. The plans are optimistic (the defender never acts, every draw is the best
 one), and the net still reads a share of the IR as unclassified (interaction aimed at the other
 side, some quantities read as 1), so many "lethal" plans are not lethal in the Engine. Next steps:
