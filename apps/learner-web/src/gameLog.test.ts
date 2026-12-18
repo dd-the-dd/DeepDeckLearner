@@ -53,6 +53,23 @@ describe("game log", () => {
     ]);
   });
 
+  it("names the searcher and whose library is searched", () => {
+    const searches = view([
+      event(1, "librarySearched", { playerId: "p1", detail: { libraryOwnerId: "p2" } }),
+      event(2, "librarySearched", { playerId: "p2", detail: { libraryOwnerId: "p1" } }),
+      event(3, "librarySearched", { playerId: "p1", detail: { libraryOwnerId: "p1" } }),
+      event(4, "librarySearched", { playerId: "p2", detail: {} }),
+    ]);
+    expect(gameLogEntries(searches, "p1").map((entry) => entry.text)).toEqual([
+      "You search Reanimator's library.",
+      "Reanimator searches your library.",
+      "You search your library.",
+      "Reanimator searches their library.",
+    ]);
+    // A spectator reads both names.
+    expect(gameLogEntries(searches).map((entry) => entry.text)[0]).toBe("Mill searches Reanimator's library.");
+  });
+
   it("never names a card that is still hidden", () => {
     const [entry] = gameLogEntries(view([
       event(1, "cardDiscarded", { playerId: "p2", cardInstanceId: "p2:secret:9" }),
