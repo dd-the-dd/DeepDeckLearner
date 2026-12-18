@@ -549,10 +549,21 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
                                "keywords": frozenset(k for k in keywords if k in COMBAT_KEYWORDS),
                                "card": card or (None if kind == UNKNOWN_KIND else kind),
                                "cardCopy": not kind.startswith("token:") and kind != UNKNOWN_KIND}
-    for zone in ("bf", "tapped", "new", "atk", "struck", "done", "blocking", "dmg", "boost"):
+    for zone in ("bf", "tapped", "new", "atk", "struck", "done", "blocking", "dmg", "boost", "tough"):
         net.place(f"{zone}:{side}:{kind}", "combat" if zone not in {"bf", "tapped", "new"} else "card", side,
-                  conserved=zone != "boost")
+                  conserved=zone not in {"boost", "tough"})
     return kind
+
+
+def toughness_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
+    """A kind's toughness: its body's, plus its `tough` place (the live bonus or malus the Engine
+    shows, an Aura's toughness)."""
+    return Lin(float(info["toughness"]), ((1.0, f"tough:{side}:{kind}", False),), floor=0.0)
+
+
+def carried(place: str) -> Lin:
+    """An arc weight that copies a bonus place's value, a malus included (no floor at 0)."""
+    return Lin(0.0, ((1.0, place, False),), floor=-1e9)
 
 
 def defender_of(net: PetriNet, player: str) -> str:
@@ -621,8 +632,8 @@ def add_combat(net: PetriNet) -> None:
             _add_blocked_pair(net, p, a, info, q, names, infos, power, steps)
         net.add(Transition(
             f"die:{p}:{a}:blocking", "die", p, card, f"{a} dies blocking", urgent=True,
-            guards=[Guard(f"dmg:{p}:{a}", ">=", const(info["toughness"]))],
-            inputs=[(f"dmg:{p}:{a}", const(info["toughness"])), (f"blocking:{p}:{a}", const(1)),
+            guards=[Guard(f"dmg:{p}:{a}", ">=", toughness_of(p, a, info))],
+            inputs=[(f"dmg:{p}:{a}", toughness_of(p, a, info)), (f"blocking:{p}:{a}", const(1)),
                     *_dies(p)], outputs=_to_graveyard(p, info),
         ))
     for p in net.players:
@@ -660,7 +671,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     owed_a = net.place(f"owedA:{p}:{a}:{q}:{label}", "combat", p)
     keywords = info["keywords"]
     first = infos[0]
-    lethal = 1.0 if "deathtouch" in keywords else first["toughness"]
+    lethal: Lin = const(1.0) if "deathtouch" in keywords else toughness_of(q, names[0], first)
     inputs: list[tuple[str, Expr]] = [(f"atk:{p}:{a}", const(1))]
     outputs: list[tuple[str, Expr]] = [(pair, const(1)), (owed_a, const(len(steps)))]
     for b, count in Counter(names).items():
@@ -676,12 +687,14 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     ))
     # the attacker's strikes: lethal damage to the first blocker, the excess to the player with trample
     if "deathtouch" in keywords:
-        to_blocker: Expr = const(first["toughness"])  # any damage is lethal: mark the toughness
+        to_blocker: Expr = toughness_of(q, names[0], first)  # any damage is lethal: mark the toughness
     else:
-        to_blocker = Least(power, const(lethal)) if "trample" in keywords else power
+        to_blocker = Least(power, lethal) if "trample" in keywords else power
     strike_out: list[tuple[str, Expr]] = [(f"dmg:{q}:{names[0]}", to_blocker)]
     if "trample" in keywords:
-        strike_out.append((f"lifeLost:{q}", Lin(power.const - lethal, power.terms, floor=0.0)))
+        excess = Lin(power.const - lethal.const, (*power.terms, *((-c, place, h) for c, place, h in lethal.terms)),
+                     floor=0.0)
+        strike_out.append((f"lifeLost:{q}", excess))
     if "lifelink" in keywords:
         strike_out.append((f"lifeGained:{p}", power))
     for step in steps:
@@ -693,7 +706,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     # the blockers' strikes on the attacker
     for b, binfo in zip(names, infos, strict=True):
         owed_b = f"owedB:{p}:{a}:{q}:{label}:{b}"
-        dealt: Expr = const(info["toughness"]) if "deathtouch" in binfo["keywords"] else \
+        dealt: Expr = toughness_of(p, a, info) if "deathtouch" in binfo["keywords"] else \
             Lin(binfo["power"], ((1.0, f"anthem:{q}", False), (1.0, f"boost:{q}:{b}", False)))
         for step in _strike_steps(binfo["keywords"]):
             net.add(Transition(
@@ -705,8 +718,8 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
             ))
     net.add(Transition(
         f"die:{p}:{a}:{q}:{label}", "die", p, info["card"], f"{a} dies blocked by {label}", urgent=True,
-        guards=[Guard(f"dmg:{p}:{a}", ">=", const(info["toughness"]))],
-        inputs=[(f"dmg:{p}:{a}", const(info["toughness"])), (pair, const(1)), *_dies(p)],
+        guards=[Guard(f"dmg:{p}:{a}", ">=", toughness_of(p, a, info))],
+        inputs=[(f"dmg:{p}:{a}", toughness_of(p, a, info)), (pair, const(1)), *_dies(p)],
         outputs=_to_graveyard(p, info),
     ))
 
@@ -1218,7 +1231,11 @@ class NetBuilder:
                 stolen = register_kind(self.net, side, f"stolen:{kind}", power=info["power"],
                                        toughness=info["toughness"], keywords=info["keywords"], card=info.get("card"))
                 inputs = leave
-                outputs = [(f"bf:{side}:{stolen}", const(1)), (f"creatures:{side}", const(1)), (f"perms:{side}", const(1))]
+                # the creature comes over with what modifies it (counters, Auras, effects): the
+                # kind's live bonus or malus goes with it
+                outputs = [(f"bf:{side}:{stolen}", const(1)), (f"creatures:{side}", const(1)), (f"perms:{side}", const(1)),
+                           (f"boost:{side}:{stolen}", carried(f"boost:{q}:{kind}")),
+                           (f"tough:{side}:{stolen}", carried(f"tough:{q}:{kind}"))]
             else:
                 inputs = leave
                 zone = {"exilePermanent": "exile", "returnToOwnersHand": "hand"}.get(effect, "gy")
@@ -1418,27 +1435,37 @@ class NetBuilder:
                 self.net.add(variant)
 
     def attach_variants(self, base: Transition, side: str, name: str) -> list[Transition]:
-        """An Aura that gives the creature it enchants power or keywords: one cast per creature
-        kind of mine it may enchant. Power alone adds to the kind's boost; keywords move one
-        creature to a derived kind `kind+keywords` (its body with the bonus), for as long as the
-        Aura stays."""
+        """An Aura that gives the creature it enchants power, toughness or keywords: one cast per
+        creature kind it may enchant (mine for a bonus, the opponent's for a malus). Power and
+        toughness alone add to the kind's `boost` and `tough`; keywords move one creature to a
+        derived kind `kind+keywords` (its body with the bonus), for as long as the Aura stays.
+        A creature that grows with each Aura or Equipment attached to it (a static on itself
+        counting the permanents attached to it) grows by that much more."""
         attached = getattr(self, "attached", {}).get(f"{side}:{name}")
-        if not attached or (not attached["power"] and not attached["keywords"]):
+        if not attached or (not attached["power"] and not attached["toughness"] and not attached["keywords"]):
             return [base]
+        from .graph import other
+
+        owner = other(side) if attached["power"] < 0 or attached["toughness"] < 0 else side
         out: list[Transition] = []
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if q != side or kind == UNKNOWN_KIND:
+            if q != owner or kind == UNKNOWN_KIND:
                 continue
+            definition = self.definitions.get(q, {}).get(str(info.get("card")), {})
+            more_power, more_toughness = _per_attachment(definition)
+            power, toughness = attached["power"] + more_power, attached["toughness"] + more_toughness
             extra = sorted(attached["keywords"] - set(info["keywords"]))
             if extra:
                 derived = register_kind(self.net, q, f"{kind}+{'+'.join(extra)}",
-                                        power=info["power"] + attached["power"], toughness=info["toughness"],
+                                        power=info["power"] + power, toughness=info["toughness"] + toughness,
                                         keywords={*info["keywords"], *extra}, card=info.get("card"))
                 self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
                 inputs = [(f"bf:{q}:{kind}", const(1))]
-                outputs = [(f"bf:{q}:{derived}", const(1))]
+                outputs = [(f"bf:{q}:{derived}", const(1)),
+                           (f"boost:{q}:{derived}", carried(f"boost:{q}:{kind}")),
+                           (f"tough:{q}:{derived}", carried(f"tough:{q}:{kind}"))]
             else:
-                inputs, outputs = [], [(f"boost:{q}:{kind}", const(attached["power"]))]
+                inputs, outputs = [], [(f"boost:{q}:{kind}", const(power)), (f"tough:{q}:{kind}", const(toughness))]
             out.append(Transition(
                 f"{base.id}@{kind}", base.kind, base.side, base.card, f"{base.label} on {kind}",
                 inputs=[*base.inputs, *inputs],
@@ -1733,10 +1760,13 @@ class NetBuilder:
                         kind in {*CONTINUOUS, "grantKeyword"}:
                     # an Aura's bonus goes to the creature it enchants (`attach_variants`), not to all
                     self.net.families[f"attached:{kind}"] += 1
-                    attached = self.attached.setdefault(f"{side}:{name}", {"power": 0.0, "keywords": set()})
-                    power = modifier.get("power")
+                    attached = self.attached.setdefault(f"{side}:{name}",
+                                                        {"power": 0.0, "toughness": 0.0, "keywords": set()})
+                    power, toughness = modifier.get("power"), modifier.get("toughness")
                     if kind in CONTINUOUS and isinstance(power, Mapping) and power.get("kind") == "integer":
                         attached["power"] += _number(power.get("value"))
+                    if kind in CONTINUOUS and isinstance(toughness, Mapping) and toughness.get("kind") == "integer":
+                        attached["toughness"] += _number(toughness.get("value"))
                     elif kind == "grantKeyword":
                         keyword = GRANTED.get(str(modifier.get("keyword")), str(modifier.get("keyword")))
                         if keyword in COMBAT_KEYWORDS:
@@ -1932,6 +1962,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if short == "gy" and f"gy:{side}:{name}" in net.places:
                     marking[f"gy:{side}:{name}"] += 1
         boosts: dict[str, list[float]] = defaultdict(list)
+        toughs: dict[str, list[float]] = defaultdict(list)
         for card in player.get("battlefield") or []:
             if not isinstance(card, Mapping):
                 continue
@@ -1939,7 +1970,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             seen[name] += 1
             definition = _definition(card)
             creature = "Creature" in str(definition.get("typeLine") or "")
-            kind = name if (side, name) in net.kinds or not creature else UNKNOWN_KIND
+            owner = str(card.get("owner") or "")
+            stolen = bool(owner) and owner != str(card.get("controller") or owner) and (side, f"stolen:{name}") in net.kinds
+            kind = f"stolen:{name}" if stolen else \
+                name if (side, name) in net.kinds or not creature else UNKNOWN_KIND
             tapped = bool(card.get("tapped"))
             sick = bool(card.get("summoningSick") or card.get("summoningSickness"))
             zone = "tapped" if tapped else "new" if sick else "bf"
@@ -1952,6 +1986,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 marking[f"dmg:{side}:{kind}"] += _number(card.get("damageMarked"))
             if creature and (side, kind) in net.kinds:
                 boosts[kind].append(_live_power(card, definition) - net.kinds[(side, kind)]["power"])
+                toughs[kind].append(_live_toughness(card, definition) - net.kinds[(side, kind)]["toughness"])
             marking[net.place(f"{zone}:{side}:{kind}", "card", side)] += 1
             marking[f"perms:{side}"] += 1
             for card_type, count in (("Land", "lands"), ("Creature", "creatures"), ("Artifact", "artifacts")):
@@ -1965,6 +2000,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             # one kind, one power: the creatures' live power differs from the kind's by its average
             if any(values):
                 marking[f"boost:{side}:{kind}"] = sum(values) / len(values)
+        for kind, values in toughs.items():
+            if any(values):
+                marking[f"tough:{side}:{kind}"] = sum(values) / len(values)
         if side == "me" and decks and decks.get("me"):
             known = Counter(str(_definition(c).get("name", "")) for c in _main(decks["me"]))
             for name, copies in known.items():
@@ -2005,6 +2043,45 @@ def _live_power(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float
     plus = _number(counters.get("+1/+1")) if isinstance(counters, Mapping) else 0.0
     minus = _number(counters.get("-1/-1")) if isinstance(counters, Mapping) else 0.0
     return base + _number(card.get("powerModifier")) + plus - minus
+
+
+def _per_attachment(definition: Mapping[str, Any]) -> tuple[float, float]:
+    """The power and toughness a creature gains per permanent attached to it, from a static on
+    itself whose amount counts the permanents attached to it (`k * count` or `count`)."""
+    out = [0.0, 0.0]
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "staticAbility":
+            continue
+        for modifier in rule.get("modifiers") or []:
+            if not isinstance(modifier, Mapping) or (modifier.get("objects") or {}).get("kind") != "self":
+                continue
+            for index, key in enumerate(("power", "toughness")):
+                out[index] += _per_attached_count(modifier.get(key))
+    return out[0], out[1]
+
+
+def _per_attached_count(quantity: Any) -> float:
+    if not isinstance(quantity, Mapping):
+        return 0.0
+    kind = quantity.get("kind")
+    if kind == "countPermanents" and "attachedTo" in str(quantity.get("where")):
+        return 1.0
+    if kind == "multiply":
+        left, right = quantity.get("left") or {}, quantity.get("right") or {}
+        for factor, count in ((left, right), (right, left)):
+            if isinstance(factor, Mapping) and factor.get("kind") == "integer":
+                return _number(factor.get("value")) * _per_attached_count(count)
+    return 0.0
+
+
+def _live_toughness(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float:
+    """Printed toughness, its modifier and +1/+1 and -1/-1 counters."""
+    printed = str(definition.get("toughness") or "0")
+    base = float(printed) if printed.lstrip("-").isdigit() else 0.0
+    counters = card.get("counters") or {}
+    plus = _number(counters.get("+1/+1")) if isinstance(counters, Mapping) else 0.0
+    minus = _number(counters.get("-1/-1")) if isinstance(counters, Mapping) else 0.0
+    return base + _number(card.get("toughnessModifier")) + plus - minus
 
 
 def _number(value: Any) -> float:
