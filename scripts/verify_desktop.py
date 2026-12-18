@@ -545,7 +545,7 @@ def main() -> None:
             native.terminate()
             raise RuntimeError("The hidden native-window check timed out.") from error
         checked = json.loads((profile / ".deepdeck" / "native-check.json").read_text("utf-8"))
-        assert native.returncode == 0 and checked["rendered"] and checked["tabs"] == 7, checked
+        assert native.returncode == 0 and checked["rendered"] and checked["tabs"] == 8, checked
         assert checked["tabLabels"] == [
             "Play",
             "Decks",
@@ -554,6 +554,7 @@ def main() -> None:
             "Competitions",
             "Replays",
             "Insights",
+            "Labo du playbook",  # The Playbook lab tab (#214).
         ], checked
         report["nativeWindow"] = checked
     result_path = archive.parent / "verification.json"

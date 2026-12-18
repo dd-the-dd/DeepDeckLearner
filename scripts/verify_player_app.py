@@ -2438,9 +2438,22 @@ async def verify(browser_url: str) -> None:
                     # This mutating browser check is for the isolated standalone
                     # QA profile only, never the developer's/private library.
                     assert APP_URL != "http://127.0.0.1:8765"
-                    assert await evaluate(
-                        "fetch('/api/v1/agent-studio/agents').then(r=>r.json()).then(r=>r.items.some(item=>item.name==='Standalone QA pilot'))"
+                    # The pickers offer general agents only (#192, #215): the deck's own
+                    # "Standalone QA pilot" stays saved but is not offered; the automatic
+                    # Legacy format pilot, which masters every imported deck, is.
+                    roster = await evaluate("""fetch('/api/v1/agent-studio/agents').then(r=>r.json()).then(r=>{
+                        const qa=r.items.find(item=>item.name==='Standalone QA pilot');
+                        const pilot=r.items.find(item=>item.format==='legacy' && (item.tags||[]).includes('format-pilot'));
+                        return {qa: qa && {id: qa.id, decks: qa.deckVersionIds},
+                            pilot: pilot && {id: pilot.id, decks: pilot.decks.filter(deck=>!deck.unavailable).map(deck=>deck.id)}};
+                    })""")
+                    assert roster["qa"], "The standalone QA pilot is missing."
+                    assert roster["pilot"], "No automatic Legacy format pilot was created."
+                    assert set(roster["qa"]["decks"]) <= set(roster["pilot"]["decks"]), (
+                        "The Legacy format pilot does not master the imported QA deck.",
+                        roster,
                     )
+                    pilot_id = roster["pilot"]["id"]
                     before = await evaluate(
                         "fetch('/api/v1/jobs').then(r=>r.json()).then(r=>r.map(j=>j.id))"
                     )
@@ -2460,20 +2473,30 @@ async def verify(browser_url: str) -> None:
                         option.click();
                     })()""")
                     await asyncio.sleep(0.3)
-                    await evaluate("""(() => {
-                        // A format pilot is created automatically, so the QA pilot
-                        // is no longer the only agent and must be chosen explicitly.
-                        const select=[...document.querySelectorAll('.seat-card.agent select')]
-                            .find(item=>[...item.options].some(option=>option.text.startsWith('Standalone QA pilot')));
-                        if(!select) throw new Error('The QA agent control is missing');
-                        if(!select.value || select.value === 'random') {
-                            const option=[...select.options].find(option=>option.text.startsWith('Standalone QA pilot') && !option.value.includes('::'));
-                            const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;
-                            setter.call(select, option.value);
-                            select.dispatchEvent(new Event('change',{bubbles:true}));
-                        }
-                    })()""")
+                    # The shared AgentPicker's select is found by its test id and driven
+                    # by agent id (option values), never by visible labels.
+                    await evaluate(f"""(() => {{
+                        const pickers=document.querySelectorAll('.seat-card.agent [data-testid=agent-picker]');
+                        if(pickers.length !== 1) throw new Error('The QA agent control is missing');
+                        const select=pickers[0];
+                        const values=[...select.options].map(option=>option.value);
+                        if(values.includes({json.dumps(roster["qa"]["id"])}))
+                            throw new Error('A single-deck pilot is offered next to the general agents');
+                        // The plain pilot: a Playbook variant would first compile playbooks.
+                        const option=[...select.options].find(option=>option.value === {json.dumps(pilot_id)});
+                        if(!option || option.disabled) throw new Error('The Legacy format pilot is not offered');
+                        const setter=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set;
+                        setter.call(select, option.value);
+                        select.dispatchEvent(new Event('change',{{bubbles:true}}));
+                    }})()""")
                     await asyncio.sleep(0.3)
+                    chosen = await evaluate(
+                        "document.querySelector('.seat-card.agent [data-testid=agent-picker]').value"
+                    )
+                    assert chosen == pilot_id, (
+                        "The agent seat did not keep the format pilot.",
+                        chosen,
+                    )
                     await evaluate("document.querySelector('.launch-bar button').click()")
                     deadline = time.monotonic() + 45
                     saw_preparation = False
@@ -2517,6 +2540,10 @@ async def verify(browser_url: str) -> None:
                     created = [job for job in jobs if job["id"] not in before]
                     assert len(created) == 1 and created[0]["status"] == "stopped", created
                     ui_job = created[0]
+                    assert ui_job["model_id"] == pilot_id, (
+                        "The table did not seat the agent chosen in the picker.",
+                        ui_job["model_id"],
+                    )
                     rows = await evaluate(
                         f"fetch('/api/v1/models/{ui_job['model_id']}/replays').then(r=>r.json()).then(r=>r.items)"
                     )

@@ -17,6 +17,9 @@ test('lists the agents of the format with Playbook variants and disables unavail
   const labels = screen.getAllByRole('option').map(option => option.textContent);
   expect(labels).toEqual(['Choose an agent', 'Random agent', 'Tempo · r2', 'Tempo · Playbook · r2', 'Tempo · Playbook v2 · r2', 'Tempo · Playbook v3.1 · r2', 'Gone · r1 · unavailable', 'Gone · Playbook · r1 · unavailable', 'Gone · Playbook v2 · r1 · unavailable', 'Gone · Playbook v3.1 · r1 · unavailable', 'Bench · r4']);
   expect(screen.getByRole('option', {name: 'Gone · r1 · unavailable'})).toBeDisabled();
+  // The release browser check drives every picker by this hook and by agent ids, not labels.
+  expect(screen.getByTestId('agent-picker')).toBe(screen.getByLabelText('Seat agent'));
+  expect(screen.getByRole('option', {name: 'Tempo · r2'})).toHaveValue('a');
   fireEvent.change(screen.getByLabelText('Seat agent'), {target: {value: 'a::playbook'}});
   expect(onChange).toHaveBeenCalledWith({agentId: 'a', playbook: true});
   fireEvent.change(screen.getByLabelText('Seat agent'), {target: {value: 'a::playbook-v2'}});
