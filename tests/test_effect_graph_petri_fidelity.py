@@ -146,3 +146,23 @@ def test_counters_on_a_target_change_that_creatures_power_and_toughness() -> Non
     after = net.fire(marking, "act:me:Scorpion:0#opponent:Bear")
     assert after["boost:opponent:Bear"] == -1 and after["tough:opponent:Bear"] == -1
     assert not any(t.endswith("#me:Scorpion") for t in net.transitions)
+
+
+def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_keeps_the_pump() -> None:
+    discard_for_power = {"kind": "optionalPayCostPerformEffects", "player": CONTROLLER, "declineEffects": [],
+                         "cost": {"kind": "discardCard", "where": None},
+                         "effects": [{"kind": "modifyPowerToughness", "object": SELF, "power": number(3),
+                                      "toughness": number(0), "duration": UNTIL_EOT}]}
+    raider = creature("Raider", 1, 2, {"kind": "triggeredAbility", "source": SELF, "effects": [discard_for_power],
+                                       "event": {"kind": "stepBegan", "player": CONTROLLER, "step": "beginCombat"}})
+    berserker = creature("Berserker", 3, 2, activated(
+        [{"kind": "payMana", "manaCost": "{1}"}],
+        [{"kind": "modifyPowerToughness", "object": SELF, "power": number(1), "toughness": number(0),
+          "duration": UNTIL_EOT},
+         {"kind": "grantKeyword", "keyword": "menace", "object": SELF, "duration": UNTIL_EOT}]))
+    net = build_petri_net([raider, berserker, MOUNTAIN], [BEAR])
+    declined = net.transitions["trigger:me:Raider:0:declined"]
+    assert [p for p, _ in declined.inputs] == ["trig:me:Raider:0"] and not declined.outputs
+    grant = next(t for t in net.transitions.values() if t.id.startswith("act:me:Berserker:0+menace"))
+    outputs = {p: w for p, w in grant.outputs}
+    assert outputs["boostEot:me:Berserker+menace"].const == 1.0 and "boostEot:me:Berserker" not in outputs

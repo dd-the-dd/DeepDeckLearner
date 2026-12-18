@@ -1199,6 +1199,7 @@ class NetBuilder:
         for (q, kind), info in sorted(self.net.kinds.items()):
             if kind == UNKNOWN_KIND or keyword in info["keywords"]:
                 continue
+            moved = list(base.outputs)
             if keyword == "cantBlock":
                 if q != other:
                     continue
@@ -1215,10 +1216,14 @@ class NetBuilder:
                 self.net.kinds[(q, derived)]["base"] = base_kind
                 self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
                 inputs, outputs = [(f"bf:{q}:{kind}", const(1))], [(f"bf:{q}:{derived}", const(1))]
+                # the creature keeps its bonuses; the same ability's pump on it follows it
+                outputs += [(f"{zone}:{q}:{derived}", carried(f"{zone}:{q}:{kind}")) for zone in ("boost", "tough")]
+                pumped = {f"{zone}:{q}:{kind}": f"{zone}:{q}:{derived}" for zone in ("boostEot", "toughEot")}
+                moved = [(pumped.get(place, place), weight) for place, weight in moved] if own else moved
             out.append(Transition(
                 f"{base.id}+{keyword}@{kind}", base.kind, base.side, base.card, f"{base.label}: {kind} gets {keyword}",
                 inputs=[*base.inputs, *inputs], reads=list(base.reads), guards=list(base.guards),
-                outputs=[*base.outputs, *outputs], generic=base.generic, max_fires=base.max_fires,
+                outputs=[*moved, *outputs], generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "grant": keyword, "kind": kind},
             ))
         return out or [base]
@@ -1914,6 +1919,13 @@ class NetBuilder:
                 inputs=[(place, const(1)), *inputs], outputs=list(outputs),
                 provenance={"card": name, "ability": index, "path": f"rules[{index}].event"},
             )
+            if _optional(rule):
+                # "you may (pay to) ...": the trigger resolves doing nothing when its controller declines
+                self.net.add(Transition(
+                    f"trigger:{side}:{name}:{index}:declined", "trigger", side, name,
+                    f"{name} trigger declined", inputs=[(place, const(1))],
+                    provenance={"card": name, "ability": index, "path": f"rules[{index}].effects", "declined": True},
+                ))
             for transition in self.expand_picks(t, picks):
                 self.net.add(transition)
 
@@ -2290,6 +2302,16 @@ def _live_power(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float
     plus = _number(counters.get("+1/+1")) if isinstance(counters, Mapping) else 0.0
     minus = _number(counters.get("-1/-1")) if isinstance(counters, Mapping) else 0.0
     return base + _number(card.get("powerModifier")) + plus - minus
+
+
+OPTIONAL_EFFECTS = frozenset({"optionalPayCostPerformEffects", "optionalAction"})
+
+
+def _optional(rule: Mapping[str, Any]) -> bool:
+    """A triggered ability whose effects start with a choice to do them ("you may", "you may
+    pay"), with nothing done on a refusal."""
+    return any(isinstance(e, Mapping) and e.get("kind") in OPTIONAL_EFFECTS and not e.get("declineEffects")
+               for e in rule.get("effects") or [])
 
 
 def _enchant_filter(definition: Mapping[str, Any]) -> Any:
