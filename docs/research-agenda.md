@@ -24,7 +24,7 @@ al., 2022) and Student of Games (Schmid et al., 2023).
 ## What DeepDeck brings
 
 - **An open rules engine whose cards compile to a structured IR.** Costs, effects, conditions and triggers
-  come from the Oracle text. 2,942 of the 3,531 cards in Forge's puzzle set are fully supported
+  come from the Oracle text. 2,942 of the 3,531 cards in an external puzzle set are fully supported
   (DeepDeckEngine PR #204).
 - **Sessions that start from a position:** zones, library order, tapped state, counters, attachments and
   combat state (DeepDeckEngine PR #204). This gives fixed, replayable test positions.
@@ -59,7 +59,7 @@ Conventions for every question below:
     h as heuristic.
   - With opponent choices, it is an AND/OR search: AO* or proof-number search (Allis, 1994).
 - **Measure.**
-  - Share of Forge's expressible fully supported puzzles solved within a node budget: 38 today, plus 88
+  - Share of the expressible, fully supported puzzles of an external puzzle set solved within a node budget: 38 today, plus 88
     more puzzles that each miss one card.
   - Nodes and time per solved puzzle.
   - The h gap: h compared with the true remaining action count on solved puzzles.
@@ -68,7 +68,7 @@ Conventions for every question below:
 - **Literature.**
   - Delete-relaxation heuristics: Bonet and Geffner (2001), Hoffmann and Nebel (2001).
   - The state-equation (LP) heuristic: Bonet (2013); Pommerening et al. (2014).
-- **Status.** Engine positions and the net with h exist. The `.pzl` reader and the solver are next.
+- **Status.** Engine positions and the net with h exist. The puzzle reader (kept local) and the solver are next.
 
 ### Q2. Can we find the optimal move?
 
@@ -151,17 +151,17 @@ Conventions for every question below:
 - **Status.** Earliest-win-turn analysis exists for 60-card decks (`effect_graph/lines.py`, `cast_report.py`).
   Commander-specific features and labels are missing.
 
-### Q7. Can we build an agent stronger than Forge's?
+### Q7. Can we build an agent stronger than established Magic AIs?
 
-- **Problem.** Forge's AI runs on Forge's own engine, so a fair comparison needs a common ground. There are
-  two ways:
-  - **(a) Puzzles.** Both AIs play the same Forge puzzles (Q1); compare solve rates.
-  - **(b) Full games through a bridge.** Forge's AI drives one seat through the Engine's agent protocol.
-  Until then, the in-engine proxy is our reimplementation of Forge's heuristics (`ForgeReferenceAgent`).
+- **Problem.** Established rule-based Magic AIs run on their own engines, so a fair comparison needs a
+  common ground. There are two ways:
+  - **(a) Puzzles.** Both AIs play the same puzzle positions (Q1); compare solve rates.
+  - **(b) Full games through a bridge.** The other AI drives one seat through the Engine's agent protocol.
+  Until then, the in-engine proxy is our rule-based reference agent (`ForgeReferenceAgent`).
 - **Measure.** Puzzle solve rate; paired-deal win rate on a panel of decks.
 - **Threshold.** A higher solve rate on the shared puzzle set, and a win-rate lower bound above 50% on the
   panel.
-- **Status.** The bench, the reference agent and the puzzle positions exist. The Forge bridge does not.
+- **Status.** The bench, the reference agent and the puzzle positions exist. The bridge does not.
 
 ### Q8. Can we suggest improvements to a deck?
 
