@@ -1112,3 +1112,13 @@ button { color: inherit; }
 .local-pixi-layer.watch-dock-below .pixi-spectator-controls .pixi-extension-controls select { max-width:170px; }
 .local-pixi-layer.watch-dock-below .pixi-spectator-controls .pixi-extension-controls input[type=range] { width:72px; }
 .local-pixi-layer.watch-dock-below .pixi-spectator-controls .pixi-extension-controls .match-music input[type=range] { width:52px; }
+
+/* Play › Load a position (PositionLoader.tsx) */
+.position-folder{display:flex;flex-wrap:wrap;align-items:end;gap:10px}
+.position-folder label{display:grid;gap:4px;flex:1 1 320px}
+.position-list{display:grid;gap:6px;margin:0 0 16px;padding:0;list-style:none}
+.position-list label{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line,#d8d2c8);border-radius:6px;cursor:pointer}
+.position-list label.invalid{cursor:default;opacity:.8}
+.position-list label>span{display:grid;gap:2px}
+.position-banner{position:absolute;z-index:3;top:58px;left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;max-width:min(720px,90vw);padding:6px 12px;border:1px solid rgba(210,166,125,.7);border-radius:7px;background:rgba(24,26,30,.9);color:#f2e8d7;pointer-events:none}
+.position-banner small{color:#bdb7ad}

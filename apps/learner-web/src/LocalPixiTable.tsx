@@ -14,6 +14,8 @@ import type { DeckPresentation } from "./api";
 import { submitActionSequence } from "./actionSequence";
 import { useConfirm } from "./ConfirmPanel";
 import { viewForLocalSeat } from './local-seat-privacy';
+import { PositionBanner } from './PositionLoader';
+import type { PositionSummary } from './api';
 import './local-seat-privacy.css';
 
 type EngineAction = {
@@ -173,8 +175,10 @@ function LoadingTable({ label }: { label: string }) {
   );
 }
 
-export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0 }: {
+export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0, position }: {
   deckVersionIds?: string[];
+  /** A table started from a position file: its goal and turn limit stay shown above the board. */
+  position?: PositionSummary;
   humanPlayerIds?: string[];
   engineUrl: string;
   sessionId: string;
@@ -355,6 +359,7 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
       {confirmConcede.panel && <div className="local-table-concede-confirm">{confirmConcede.panel}</div>}
       {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
       <main className="local-game-stage">
+        {position && <PositionBanner position={position} />}
         {(closeError || error) && <p className="form-error" role="alert">{closeError || (hotSeat ? 'The local table could not refresh or accept the action. Private hands are hidden while reconnecting; no action is automatically retried.' : error)}</p>}
         {!currentView ? (
           <LoadingTable label="The Rust engine is preparing your game…" />

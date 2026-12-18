@@ -80,6 +80,8 @@ export type Job = {
     humanPlayerIds?: string[];
     deckVersionIds?: string[];
     matchup?: string;
+    /** A table started from a position file: its goal and turn limit, shown at the table. */
+    position?: PositionSummary;
     batchId?: string;
     replayId?: string | null;
     recordingStatus?: 'complete' | 'completed' | 'gameOver' | 'error' | 'timeout' | 'interrupted';
@@ -1186,6 +1188,32 @@ export async function loadCompetitions(): Promise<CompetitionSummary[]> {
 export async function loadLocalDecks(format: string, engineUrl: string): Promise<LocalDeck[]> {
   const query = new URLSearchParams({ format, engine_url: engineUrl });
   return json<LocalDeck[]>(await fetch(`/api/v1/catalog/local-decks?${query}`));
+}
+
+/** One file of the user's positions folder (docs/game-positions.md); `error` when it is not a valid position. */
+export type PositionSummary = {
+  file: string; name: string; description?: string; goal?: string; turnLimit?: number;
+  turn?: number; step?: string; activePlayer?: number; error?: string;
+};
+export type PositionFolder = { folder: string | null; error?: string; positions: PositionSummary[] };
+
+export async function loadPositions(): Promise<PositionFolder> {
+  return json<PositionFolder>(await fetch('/api/v1/positions'));
+}
+
+/** Point the Learner at a positions folder (an absolute path), or clear it with "". */
+export async function setPositionsFolder(folder: string): Promise<PositionFolder> {
+  return json<PositionFolder>(await authorizedFetch('/api/v1/positions/folder', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder }),
+  }));
+}
+
+/** A local table from a position file: seat 1 then seat 2, each the user or an agent. */
+export async function startPosition(file: string, seats: Array<{ kind: 'human' | 'agent'; agent_id?: string }>, engineUrl: string): Promise<Job> {
+  return json<Job>(await authorizedFetch('/api/v1/positions/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ file, seats, engine_url: engineUrl }),
+  }));
 }
 
 export async function startJob(payload: Record<string, unknown>): Promise<Job> {
