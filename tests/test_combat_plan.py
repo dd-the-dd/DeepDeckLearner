@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from test_forge_reference import card, decision, game
 
-from deepdeck_examples import ForgeReferenceAgent
-from deepdeck_examples.combat_game import Body, plan_attack
+from deepdeck_examples import ForgeReferenceAgent, ForgeReferenceProfile
+from deepdeck_examples.combat_game import Body, plan_attack, plan_blocks
 
 
 def attack_options(*attackers: str) -> list[dict]:
@@ -103,3 +103,23 @@ async def test_chumps_only_the_attacker_that_would_be_lethal() -> None:
     theirs = [bear("big", controller="p2", power=5, toughness=5)]
     assert await block_all(ForgeReferenceAgent(), mine, theirs, life=5) == ["block-chump-big"]
     assert await block_all(ForgeReferenceAgent(), mine, theirs, life=20) == []
+
+
+def test_a_chump_block_that_buys_a_turn_in_a_lost_race_is_made() -> None:
+    trampler = Body("Trampler", 4, 3, frozenset({"trample"}))
+    flier = Body("Flier", 3, 3, frozenset({"flying"}))
+    walls = [Body("Wall", 0, 3), Body("Wall", 0, 3)]
+    # Unblocked, 4 damage leaves 3 life: the flier and the trampler kill next turn. The 0/3 dies to
+    # the trampler but takes 3 off: 6 life, they need one more turn.
+    combat, race = plan_blocks([trampler], walls, walls, [trampler, flier], 7, 9)
+    assert len(combat.blocks) == 1 and combat.through == 1
+    assert race.winner == "them" and race.turns == 2
+
+
+@pytest.mark.asyncio
+async def test_a_cautious_agent_ahead_in_the_race_takes_the_even_trade() -> None:
+    mine = [bear("a", power=3, toughness=2), card("f", "Flier", "Creature", power=4, toughness=4,
+                                                    rules=[{"kind": "keywordAbility", "ability": {"kind": "flying"}}])]
+    theirs = [bear("w", controller="p2", power=2, toughness=3)]
+    cautious = ForgeReferenceAgent(ForgeReferenceProfile.CAUTIOUS)
+    assert sorted(await declare_all(cautious, mine, theirs, opponent_life=6)) == ["a", "f"]

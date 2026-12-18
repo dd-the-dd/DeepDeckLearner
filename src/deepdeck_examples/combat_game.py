@@ -207,11 +207,16 @@ def best_blocks(attackers: Sequence[Body], defenders: Sequence[Body], life: int)
             spare.remove(chump)
             pair_list.append((i, chump))
             through -= gain(attackers[i], defenders[chump])[0]
-    blocks = tuple((attackers[i], defenders[j]) for i, j in pair_list)
+    return with_blocks(attackers, tuple((attackers[i], defenders[j]) for i, j in pair_list))
+
+
+def with_blocks(attackers: Sequence[Body], blocks: tuple[tuple[Body, Body], ...]) -> Combat:
+    """The combat that these (attacker, blocker) pairs make, one blocker per attacker."""
+    hitters = _remove(attackers, [a for a, _ in blocks])
+    through = sum(unblocked_damage(a) for a in hitters) + sum(blocked_damage(a, b) for a, b in blocks)
     dead_a = tuple(a for a, b in blocks if exchange(a, b)[0])
     dead_b = tuple(b for a, b in blocks if exchange(a, b)[1])
-    hitters = tuple(attackers[i] for i in range(n) if i not in {i for i, _ in pair_list})
-    return Combat(tuple(attackers), blocks, through, dead_a, dead_b, hitters)
+    return Combat(tuple(attackers), blocks, through, dead_a, dead_b, tuple(hitters))
 
 
 def attack_subsets(creatures: Sequence[Body]) -> Iterable[tuple[Body, ...]]:
@@ -415,6 +420,40 @@ def coupled_race(ours: Sequence[Body], theirs: Sequence[Body], our_life: int, th
         boards[other] = _remove(yours, combat.blockers_dead)
         active = other
     return Race(None, NEVER, held_back)
+
+
+def _race_rank(race: Race) -> tuple[int, int]:
+    """Better races sort higher: we win sooner > nobody kills > they win later."""
+    if race.winner == "us":
+        return 2, -race.turns
+    return (1, 0) if race.winner is None else (0, race.turns)
+
+
+def plan_blocks(attackers: Sequence[Body], blockers: Sequence[Body], ours: Sequence[Body],
+                theirs: Sequence[Body], our_life: int, their_life: int) -> tuple[Combat, Race]:
+    """The blocks to declare, and the race after them.
+
+    `best_blocks` first (free blocks, the most damage off, chumps only against lethal damage). Then,
+    while the coupled race after this combat is lost, the chump block that improves the race most is
+    added (a blocker traded for a turn of life), one at a time; a chump that does not change the
+    race is never made. ``ours`` / ``theirs``: every creature of each side, the race's boards (the
+    attackers and blockers among them)."""
+    def race_after(combat: Combat) -> Race:
+        return coupled_race(_remove(ours, combat.blockers_dead), _remove(theirs, combat.attackers_dead),
+                            our_life - combat.through, their_life, we_start=True)
+
+    combat = best_blocks(attackers, blockers, our_life)
+    race = race_after(combat)
+    while race.winner == "them":
+        spare = _remove(blockers, [b for _, b in combat.blocks])
+        free = sorted(_remove(attackers, [a for a, _ in combat.blocks]), key=unblocked_damage, reverse=True)
+        trials = [with_blocks(attackers, (*combat.blocks, (a, b))) for a in free for b in spare if can_block(b, a)]
+        scored = [(t, race_after(t)) for t in trials]
+        better = [(t, r) for t, r in scored if _race_rank(r) > _race_rank(race)]
+        if not better:
+            break
+        combat, race = max(better, key=lambda item: _race_rank(item[1]))
+    return combat, race
 
 
 # -- several ways to win -------------------------------------------------------------------------

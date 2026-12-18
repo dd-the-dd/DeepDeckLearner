@@ -25,7 +25,17 @@ from dataclasses import dataclass, field
 
 from deepdeck_agent import Decision
 
-from .combat_game import AttackChoice, Body, best_blocks, bodies, exchange, plan_attack
+from .combat_game import (
+    AttackChoice,
+    Body,
+    Race,
+    best_blocks,
+    bodies,
+    coupled_race,
+    exchange,
+    plan_attack,
+    plan_blocks,
+)
 from .engine_targets import compatible_action
 from .strategic_graph import ActionScore, ScoreContribution, StrategyPolicy
 
@@ -40,8 +50,13 @@ class AttackPlan:
     choice: AttackChoice
     left: Counter[Body] = field(default_factory=Counter)
     """Planned attackers not declared yet (bodies: two identical creatures are interchangeable)."""
+    race: Race | None = None
+    """The coupled race before this combat (`combat_game.coupled_race`)."""
 
     def reason(self) -> str:
+        return self._plan() + _race_text(self.race)
+
+    def _plan(self) -> str:
         combat = self.choice.combat
         if not combat.attackers:
             if self.choice.riposte_lethal:
@@ -58,10 +73,12 @@ class AttackPlan:
 
 
 class AttackPlanner:
-    """One plan per combat, kept across the attacker decisions of that combat."""
+    """One plan per combat, kept across the attacker decisions of that combat. ``race``: weigh the
+    coupled race (off: even trades by profile only)."""
 
-    def __init__(self) -> None:
+    def __init__(self, race: bool = True) -> None:
         self.plans: dict[str, AttackPlan] = {}
+        self.race = race
 
     def plan(self, decision: Decision, trades: bool) -> AttackPlan | None:
         game = decision.game
@@ -78,11 +95,14 @@ class AttackPlanner:
         mine = [c for c in game.me.battlefield if c.is_type("Creature")]
         opponent = game.opponents[0]
         theirs = [c for c in opponent.battlefield if c.is_type("Creature")]
+        # Racing ahead, even trades clear the way: the beatdown takes them whatever the profile.
+        race = coupled_race(bodies(mine), bodies(theirs), game.me.life, opponent.life, we_start=True) \
+            if self.race else None
         choice = plan_attack(bodies(c for c in mine if c.id in legal),
                              bodies(c for c in mine if c.id not in legal and not c.tapped),
                              bodies(c for c in theirs if not c.tapped), bodies(theirs),
-                             game.me.life, opponent.life, trades)
-        plan = AttackPlan(key, choice, Counter(choice.combat.attackers))
+                             game.me.life, opponent.life, trades or (race is not None and race.winner == "us"))
+        plan = AttackPlan(key, choice, Counter(choice.combat.attackers), race)
         self.plans[decision.player_id] = plan
         return plan
 
@@ -119,6 +139,16 @@ class AttackPlanner:
             plan.left[Body.of(card)] -= 1
 
 
+def _race_text(race: Race | None) -> str:
+    if race is None:
+        return ""
+    if race.winner == "us":
+        return f" Race: we kill in {race.turns} of our turns."
+    if race.winner == "them":
+        return f" Race: they kill in {race.turns} of their turns."
+    return " Race: nobody kills soon."
+
+
 def welcomes_trades(policy: StrategyPolicy) -> bool:
     """A policy that weighs pressure at least as much as survival takes even trades."""
     return policy.weight("combat_pressure") >= policy.weight("combat_survival")
@@ -138,26 +168,33 @@ class BlockPlan:
     taken: int
     """Damage that still gets through."""
     left: Counter[Pair] = field(default_factory=Counter)
+    race: Race | None = None
+    """The coupled race after these blocks."""
 
     def reason(self) -> str:
+        return self._plan() + _race_text(self.race)
+
+    def _plan(self) -> str:
         if not self.blocks:
             return f"Plan: no block; no blocker survives or kills, and {self.taken} damage is not lethal."
         parts = []
         for attacker, blocker in self.blocks:
             attacker_dies, blocker_dies = exchange(attacker, blocker)
             outcome = ("trade" if blocker_dies else "kill it") if attacker_dies else (
-                "chump to stay alive" if blocker_dies else "absorb it")
+                "chump" if blocker_dies else "absorb it")
             parts.append(f"{blocker.name} blocks {attacker.name} ({outcome})")
         return f"Plan: {'; '.join(parts)}; {self.taken} damage gets through."
 
 
 class BlockPlanner:
-    """The defender's best blocks (`combat_game.best_blocks`), planned once per combat: blocks that
-    cost nothing first (the blocker survives or kills the attacker), the most damage off, then the
-    best trades; chump blocks only when the damage would be lethal."""
+    """The blocks of `combat_game.plan_blocks`, planned once per combat: the defender's best blocks
+    (blocks that cost nothing first, the most damage off, the best trades, chumps against lethal
+    damage), then chump blocks that improve a race we are losing (win it, or lose it later).
+    ``race`` off: `best_blocks` alone."""
 
-    def __init__(self) -> None:
+    def __init__(self, race: bool = True) -> None:
         self.plans: dict[str, BlockPlan] = {}
+        self.race = race
 
     def plan(self, decision: Decision) -> BlockPlan | None:
         game = decision.game
@@ -174,8 +211,16 @@ class BlockPlanner:
                     if (c := game.permanent(i)) is not None]
         if not attackers or not blockers:
             return None
-        combat = best_blocks([Body.of(c) for c in attackers], [Body.of(c) for c in blockers], game.me.life)
-        plan = BlockPlan(key, combat.blocks, combat.through, Counter(combat.blocks))
+        mine = [c for c in game.me.battlefield if c.is_type("Creature")]
+        theirs = [c for c in game.opponents[0].battlefield if c.is_type("Creature")]
+        hitters, walls = [Body.of(c) for c in attackers], [Body.of(c) for c in blockers]
+        race: Race | None = None
+        if self.race:
+            combat, race = plan_blocks(hitters, walls, bodies(mine), bodies(theirs), game.me.life,
+                                       game.opponents[0].life)
+        else:
+            combat = best_blocks(hitters, walls, game.me.life)
+        plan = BlockPlan(key, combat.blocks, combat.through, Counter(combat.blocks), race)
         self.plans[decision.player_id] = plan
         return plan
 
