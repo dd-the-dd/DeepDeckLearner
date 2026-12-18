@@ -164,3 +164,5 @@ def test_a_divergence_in_my_favour_is_told_apart() -> None:
     assert not C.favourable(C.Divergence("power:me", 5.0, 3.0))
     assert not C.favourable(C.Divergence("life:me", 20.0, 18.0))
     assert not C.favourable(C.Divergence("bf:me:Bear", 1.0, 2.0))  # a count: no direction
+    assert C.favourable(C.Divergence("tapped:opponent:Bear", 0.0, 1.0))  # it cannot block
+    assert not C.favourable(C.Divergence("tapped:me:Bear", 0.0, 1.0))

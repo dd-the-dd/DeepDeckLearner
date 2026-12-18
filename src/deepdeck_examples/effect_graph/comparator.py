@@ -243,20 +243,23 @@ def compare(predicted: Mapping[str, float], observed: Mapping[str, float], *,
     return out
 
 
-FAVOURABLE = {"life": 1.0, "power": 1.0, "toughness": 1.0, "poison": -1.0}
-"""The direction in which a quantity of mine is better for me (the opponent's: the other way)."""
+FAVOURABLE = {"life": 1.0, "power": 1.0, "toughness": 1.0, "poison": -1.0, "tapped": -1.0}
+"""The direction in which a quantity of mine is better for me (the opponent's: the other way).
+More of my permanents tapped is worse for me; more of the opponent's is better."""
 
 
 def favourable(d: Divergence, me: str = "me") -> bool:
     """The Engine's position is ahead of the prediction for `me` on this quantity: more life,
-    power or toughness on my side, less on the opponent's (poison the other way round). The net's
-    arcs only grow with these (damage with power, survival with toughness), so a line proven on
-    the prediction still holds; anything else may not."""
-    family, _, side = d.quantity.partition(":")
-    sign = FAVOURABLE.get(family)
-    if sign is None or ":" in side:
+    power or toughness on my side, less on the opponent's (poison the other way round); more of
+    the opponent's permanents tapped, fewer of mine. The net's arcs only grow with these (damage
+    with power, survival with toughness), and a tapped permanent only loses options (it cannot
+    block or pay), so a line proven against every answer on the prediction still holds; any other
+    divergence may not."""
+    parts = d.quantity.split(":")
+    sign = FAVOURABLE.get(parts[0])
+    if sign is None or len(parts) < 2 or (len(parts) > 2 and parts[0] != "tapped"):
         return False
-    if side != me:
+    if parts[1] != me:
         sign = -sign
     return sign * (d.observed - d.predicted) > 0
 

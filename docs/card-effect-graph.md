@@ -1119,13 +1119,22 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
 - At the root, a net move with no legal Engine action (a cast the Engine does not offer at that
   moment) is banned for the turn before the search starts.
 - A proven line is followed decision by decision. The Engine's position is matched against the
-  proof tree's OR nodes on life, poison, the victory places, creature and hand counts, attackers
-  and blockers. A granted keyword counts as its base kind, since the Engine's position does not
-  show it.
+  proof tree's OR nodes on the comparator's whole view (next section), not on a few counters. A
+  granted keyword counts as its base kind, since the Engine's position does not show it.
+- The line is followed in the net it was proven in, even when the cards seen since would build
+  another net (a creature stolen from the opponent leaves its zones). Before, such a line was
+  dropped silently and a fresh search could give up.
+- A divergence in my favour keeps the line: more power, toughness or life on my side than the
+  proof predicted, or less on the opponent's (poison the other way round); more of the
+  opponent's permanents tapped, or fewer of mine. The net's arcs only grow with power, toughness
+  and life, and a tapped permanent only loses options, so a proof against every answer still
+  holds; the divergence is recorded for the audit
+  (`line.favourable`). Any other divergence drops the line.
 - A mismatch drops the line. The net was wrong somewhere, so the agent stops trusting it for the
   rest of that turn: no proof search runs, so no "disproven" verdict can make it give up, and
   Playbook v2 decides under the expectimax's veto until the next turn. The audit records the
-  expected and the observed places (`netPlan.distrust`).
+  divergences of the closest proof node, each blamed on a transition of the line and its IR
+  primitive (`netPlan.distrust`, `summary()["divergences"]`).
 - With the opponent's hand hidden, a proof covers only the answers it surely has. The proof's move
   is also valued by the expectimax, and the line is followed only if that move is within 5 points
   of the best expected move.
@@ -1134,6 +1143,47 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   objects are answered by Playbook v2.
 - The plan's target narrows the Engine's actions to that creature: for a removal, a keyword
   or an Aura, it is the creature the proof chose.
+
+### Comparing the net with the Engine (`effect_graph/comparator.py`)
+
+The comparator answers two questions on one view of a position.
+
+- **The view** (`view`, `observed_view`) is what both a net marking and an Engine observation can
+  state, per side:
+  - life, poison, and the counts per zone: hand, graveyard, exile, library, permanents,
+    creatures, lands, artifacts;
+  - each card in hand and in the graveyard;
+  - each permanent kind on the battlefield, with how many are tapped, attacking and blocking (a
+    blocked attacker still attacks), and the damage marked;
+  - the mana left: the pool plus the untapped lands. The net makes its mana before a cast and
+    the Engine as it pays, and which lands get tapped is the Engine's choice;
+  - the creatures' total power and toughness, the triggers waiting to resolve, and the step.
+
+  The Engine's live power and toughness and its triggers on the stack are compared as changes
+  from a baseline position, so a static effect that both sides already count does not show.
+  What the observation holds and the net has no place for (other counters, attachments, spells
+  and abilities on the stack) is listed by `unmodeled`, never as a divergence. A hidden hand's
+  cards are skipped.
+- **Divergence** (`compare`, `blame`): the quantities on which a predicted marking and the
+  Engine's position disagree. Each one names the last transition of the line that wrote it and
+  the IR primitive behind that transition: its ability's effect kinds, `event:<kind>` for a
+  trigger, `cast:permanent`, or the control net's own transition kind (`net:pass`, combat).
+- **Soundness** (`reach`): can the net produce what the Engine did? A best-first search from the
+  first position's marking, over every player's moves (mana made as each move needs it, urgent
+  transitions settled after each), looks for a marking whose view matches the next position.
+  - Cards a hidden hand reveals in that step are put back into it first (`complete_hidden`).
+  - A step the net cannot reach within its depth is the worst kind of divergence: the net misses
+    a possibility, so a proof that relies on the net there can be false.
+  - When the search stops on its budget instead, the step is left undecided, not unreachable.
+  - `engine_primitives` reads, from the Engine's event log, which primitives the Engine resolved
+    in the step, so coverage can be counted per primitive.
+- **Proven by tests on hand-built IR** (`tests/test_effect_graph_comparator.py`):
+  - steps where the net and the Engine agree report nothing;
+  - an injected mistranslation (a life loss read as 2 instead of 3) is flagged on `life`, on the
+    cast transition and on `loseLife`, and makes the step unreachable;
+  - a removed dies trigger makes the Engine's step unreachable;
+  - a hidden card the step reveals is put back in the hand, and the step is reached;
+  - a block is reached, and the blocked attacker still counts as attacking.
 
 ### Explanations
 
