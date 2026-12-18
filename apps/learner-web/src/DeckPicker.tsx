@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 
 import AsyncActionButton from "./AsyncActionButton";
 import { DeckArtwork, ManaColors } from "./DeckVisuals";
@@ -59,6 +60,44 @@ function deckHint(deck: DeckSummary, reason: string | undefined, note?: (deck: D
   return reason ?? ([issueText(issues?.(deck) ?? []), note?.(deck)].filter(Boolean).join(" · ") || undefined);
 }
 
+const GAP = 4;
+const MARGIN = 8;
+const MAX_LIST_HEIGHT = 320;
+const MIN_LIST_WIDTH = 340;
+
+/** Where the open list goes: fixed to the viewport under the field, or above it when there is more
+ * room there, never taller than the room on that side. The list lives in a portal on
+ * `document.body`, so a scrolling or `overflow: hidden` ancestor (the League pool grid, the
+ * "Build your field" card) can no longer clip it. */
+export function listPlacement(anchor: DOMRect, viewport: { width: number; height: number }): CSSProperties {
+  const below = viewport.height - anchor.bottom - GAP - MARGIN;
+  const above = anchor.top - GAP - MARGIN;
+  const up = below < Math.min(MAX_LIST_HEIGHT, 160) && above > below;
+  const width = Math.min(Math.max(anchor.width, Math.min(MIN_LIST_WIDTH, viewport.width - 2 * MARGIN)), viewport.width - 2 * MARGIN);
+  const left = Math.max(MARGIN, Math.min(anchor.left, viewport.width - width - MARGIN));
+  return {
+    position: "fixed", left, width, margin: 0,
+    maxHeight: Math.max(80, Math.min(MAX_LIST_HEIGHT, up ? above : below)),
+    ...(up ? { bottom: viewport.height - anchor.top + GAP } : { top: anchor.bottom + GAP }),
+  };
+}
+
+/** Follows the field while the list is open: on scroll of any ancestor and on resize. */
+function useListPlacement(anchor: RefObject<HTMLElement | null>, open: boolean): CSSProperties | undefined {
+  const [style, setStyle] = useState<CSSProperties>();
+  useLayoutEffect(() => {
+    if (!open) { setStyle(undefined); return; }
+    let frame = 0;
+    const place = () => { const field = anchor.current; if (field) setStyle(listPlacement(field.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight })); };
+    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(place); };
+    place();
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("scroll", schedule, true); window.removeEventListener("resize", schedule); };
+  }, [anchor, open]);
+  return style;
+}
+
 function CompactDeckPicker({ decks: allDecks, value = "", onChange, filters, disabledReason, note, issues, label = "Deck", ariaLabel, help, placeholder = "Choose a deck", extraOptions = [], browse, selectedIds, includeFlagged }: Shared & {
   label?: string; ariaLabel?: string; help?: string; placeholder?: string; extraOptions?: DeckPickerExtra[]; browse?: DeckBrowseOptions; includeFlagged?: boolean;
 }) {
@@ -73,6 +112,10 @@ function CompactDeckPicker({ decks: allDecks, value = "", onChange, filters, dis
   const [active, setActive] = useState(0);
   const [browsing, setBrowsing] = useState(false);
   const listId = useId();
+  const field = useRef<HTMLDivElement>(null);
+  const placement = useListPlacement(field, open);
+  // The list goes to document.body, or to the field's <dialog>: a modal's top layer would hide it.
+  const listHost = open ? field.current?.closest("dialog") ?? document.body : undefined;
   const selected = decks.find((deck) => deck.id === value);
   const selectedText = selected?.name ?? extraOptions.find((item) => item.value === value)?.label ?? "";
   const extras = search.query ? extraOptions.filter((item) => item.label.toLowerCase().includes(search.query.toLowerCase())) : extraOptions;
@@ -99,7 +142,7 @@ function CompactDeckPicker({ decks: allDecks, value = "", onChange, filters, dis
   };
   return <div className="deck-chooser compact">
     <span className="deck-chooser-label">{label}{help && <HelpTip label={ariaLabel ?? label}>{help}</HelpTip>}</span>
-    <div className="deck-chooser-field">
+    <div className="deck-chooser-field" ref={field}>
       {selected && !open && <ManaColors colors={selected.colors ?? []} />}
       <input role="combobox" aria-label={ariaLabel ?? label} aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
         aria-activedescendant={open && choices.length ? `${listId}-${active}` : undefined}
@@ -108,7 +151,9 @@ function CompactDeckPicker({ decks: allDecks, value = "", onChange, filters, dis
         onChange={(event) => { search.setQuery(event.target.value); setOpen(true); setActive(0); }} onKeyDown={keyDown} />
       {browse && <button type="button" className="deck-chooser-browse" onClick={() => setBrowsing(true)}>Browse</button>}
     </div>
-    {open && <ul className="deck-chooser-options" id={listId} role="listbox" aria-label={`${ariaLabel ?? label} choices`}>
+    {open && listHost && createPortal(<ul className="deck-chooser-options" id={listId} role="listbox" aria-label={`${ariaLabel ?? label} choices`} style={placement}
+      // The field keeps the focus (and the list stays open) while the list is scrolled or clicked.
+      onMouseDown={(event) => event.preventDefault()}>
       {extras.map((item) => option(`extra-${item.value}`, <strong>{item.label}</strong>, item.value, false))}
       {search.sections.map((section) => [
         section.name ? <li key={`heading-${section.key}`} role="presentation" className="deck-chooser-heading">{section.name}</li> : null,
@@ -122,7 +167,7 @@ function CompactDeckPicker({ decks: allDecks, value = "", onChange, filters, dis
       {hidden > 0 && (includeFlagged === undefined
         ? <li role="presentation" className="deck-chooser-flagged"><button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => setShowFlagged((current) => !current)}>{showFlagged ? "Hide the decks with warnings or errors" : `Show ${hidden} deck${hidden === 1 ? "" : "s"} with warnings or errors`}</button></li>
         : !includeFlagged && <li role="presentation" className="deck-chooser-empty">{hidden} deck{hidden === 1 ? "" : "s"} with warnings or errors hidden.</li>)}
-    </ul>}
+    </ul>, listHost)}
     {browsing && browse && <DeckBrowseDialog decks={decks} filters={filters} format={browse.format} title={browse.title} description={browse.description}
       selectedIds={selectedIds} disabledReason={disabledReason} note={note} issues={issues} onImported={browse.onImported} onClose={() => setBrowsing(false)}
       onPick={(deckId) => { onChange(deckId); setBrowsing(false); }} />}

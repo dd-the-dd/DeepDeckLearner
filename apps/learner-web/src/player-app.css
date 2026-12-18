@@ -130,7 +130,6 @@
 .competition-entrants .deck-chooser-label > .field-help { position:absolute; right:0; top:-6px; }
 .competition-entrants .deck-chooser-field input { height:42px; min-height:0; border:0; padding:0 2px; background:transparent; }
 .competition-entrants .deck-chooser .field-help-button {padding:0;}
-.competition-entrants .deck-chooser-options { min-width:min(340px,calc(100vw - 48px)); }
 /* The controls above the list: one grid, each label over a control of the same height. */
 .entrant-bulk { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:16px 18px; align-items:end; margin-top:18px; padding:16px; border-radius:8px; background:var(--dd-paper-deep); }
 .entrant-bulk-field { display:grid; gap:7px; min-width:0; font-size:13px; }

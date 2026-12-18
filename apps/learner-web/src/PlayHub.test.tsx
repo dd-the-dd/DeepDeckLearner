@@ -16,8 +16,10 @@ const commanderAgent = { ...agent, id: 'programmatic-23456789abcd', name: 'Comma
 const status = { engine: { healthy: true, url: 'http://127.0.0.1:8897' } } as CapabilityStatus;
 function props() { return { status, agents: [agent, commanderAgent], decks: [human, mastered, commander], jobs: [], onStarted: vi.fn(), refresh: vi.fn(), openAgents: vi.fn() }; }
 const deckField = (seat: Element) => within(seat as HTMLElement).getByRole('combobox', { name: 'Deck' });
+/** The seat's open deck list: a portal on document.body, found through the field's aria-controls. */
+const deckList = (seat: Element) => within(document.getElementById(deckField(seat).getAttribute('aria-controls')!)!);
 /** The seat's compact DeckPicker: open its typeahead and click the deck. */
-function chooseDeck(seat: Element, name: string) { fireEvent.focus(deckField(seat)); fireEvent.click(within(seat as HTMLElement).getByRole('option', { name: new RegExp(`^${name}`) })); }
+function chooseDeck(seat: Element, name: string) { fireEvent.focus(deckField(seat)); fireEvent.click(deckList(seat).getByRole('option', { name: new RegExp(`^${name}`) })); }
 const chooseAgent = (seat: Element, agentId: string) => fireEvent.change(within(seat as HTMLElement).getByRole('combobox', { name: 'Agent' }), { target: { value: agentId } });
 const seatAt = (index: number) => document.querySelectorAll('.seat-card')[index];
 function pickHumanDeck() { chooseDeck(document.querySelector('.seat-card.human')!, human.name); }
@@ -29,8 +31,8 @@ test('a casual human table sends untimed defaults and preserves the human deck o
   const callbacks = props(); render(<PlayHub {...callbacks} />); pickHumanDeck();
   const aiSeat = document.querySelector('.seat-card.agent') as HTMLElement;
   fireEvent.focus(deckField(aiSeat));
-  expect(within(aiSeat).queryByRole('option', { name: /^My local deck/ })).toBeNull();
-  expect(within(aiSeat).getByRole('option', { name: /^Mastered combo/ })).toBeInTheDocument();
+  expect(deckList(aiSeat).queryByRole('option', { name: /^My local deck/ })).toBeNull();
+  expect(deckList(aiSeat).getByRole('option', { name: /^Mastered combo/ })).toBeInTheDocument();
   fireEvent.blur(deckField(aiSeat));
   fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
   await waitFor(() => expect(api.startJob).toHaveBeenCalledWith(expect.objectContaining({ kind: 'playtest.table', engine_url: status.engine.url, ai_speed: '1ms', max_turns: 60, starting_seat: 'rotate', human_decision_timeout_seconds: null, match_timeout_seconds: null, seats: [{ kind: 'human', agent_id: '', deck_id: human.id }, { kind: 'agent', agent_id: agent.id, deck_id: mastered.id }] })));
@@ -103,7 +105,7 @@ test('reducing a four-seat table preserves displaced humans in available AI seat
   chooseDeck(last, commander.name);
   // A Legacy deck in the first seat switches the table back to two seats.
   fireEvent.focus(deckField(seatAt(0)));
-  expect(within(seatAt(0) as HTMLElement).getByRole('option', { name: /^My local deck/ })).toHaveTextContent('Switches to a Legacy table (2 seats)');
+  expect(deckList(seatAt(0)).getByRole('option', { name: /^My local deck/ })).toHaveTextContent('Switches to a Legacy table (2 seats)');
   chooseDeck(seatAt(0), human.name);
   await waitFor(() => expect(document.querySelectorAll('.seat-card')).toHaveLength(2));
   expect(document.querySelectorAll('.seat-card.human')).toHaveLength(2);

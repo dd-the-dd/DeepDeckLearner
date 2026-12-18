@@ -61,6 +61,16 @@ function AgentStatus({entry,jobs,queue}:{entry:LeagueQueueEntry;jobs:Job[];queue
   return <><span className={`agent-pool-status ${entry.state}`} role="status">{poolAgentStatus(entry,jobs,queue)}</span>{run?.eventRegistered&&run.phase==='registration'&&seconds!==null&&<small role="timer" aria-label={`Tournament registration closes in ${Math.floor(seconds/60)} minutes ${seconds%60} seconds`}>{seconds>0?`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')} until registration closes`:'Registration closed — checking tournament start'}</small>}{entry.error&&<Notice tone="error" as="small" role={false}>{entry.error}</Notice>}{run?.lastError&&<Notice tone="error" as="small" role={false}>{run.lastError}</Notice>}{run?.statusReason&&run.interventionRequired&&<small>{run.statusReason}</small>}</>;
 }
 
+/** The League's decks: the library's Legacy and Commander decks, and any other deck an agent
+ * masters. The library's entry wins: an agent keeps a summary saved when the deck was assigned,
+ * without the legality report, and letting it replace the library's entry marked every mastered
+ * deck "Legality not checked yet". */
+export function leaguePoolDecks(decks:DeckSummary[],agents:ProgrammaticAgent[]):DeckSummary[]{
+  const byId=new Map<string,DeckSummary>();
+  for(const item of [...decks,...agents.flatMap(agent=>agent.decks)])if(!byId.has(item.id))byId.set(item.id,item);
+  return [...byId.values()].filter(item=>item.format==='legacy'||item.format==='commander');
+}
+
 export default function AgentLeaguePool({account,siteAccount,connection,agents,decks=[],competitions,jobs,refresh,openSettings,preferredAgentId='',capacity=null}:AgentLeaguePoolProps){
   const [queue,setQueue]=useState<LeagueQueue|null>(null);
   // Deck first, then the agent that pilots it (an agent sent from Agents starts on its first deck).
@@ -83,8 +93,7 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,d
     void poll();return()=>{active=false;clearTimeout(timer);};
   },[reload]);
   const agent=agents.find(item=>item.id===agentId);
-  // The League's decks: the library's Legacy and Commander decks, and any deck an agent masters.
-  const leagueDecks=[...new Map([...decks,...agents.flatMap(item=>item.decks)].filter(item=>item.format==='legacy'||item.format==='commander').map(item=>[item.id,item] as const)).values()];
+  const leagueDecks=leaguePoolDecks(decks,agents);
   const deck=leagueDecks.find(item=>item.id===deckId);
   const issuesOf=(item:DeckSummary):DeckIssue[]=>[...deckIssues(item,{kind:'league',signedIn:!!siteAccount?.valid}),...(agents.some(pilot=>mastersDeck(pilot,item.id))?[]:[{level:'error' as const,reason:'No agent masters this deck'}])];
   const deckErrors=deck?issuesOf(deck).filter(issue=>issue.level==='error'):[];
