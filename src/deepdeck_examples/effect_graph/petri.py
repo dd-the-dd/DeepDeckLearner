@@ -1764,7 +1764,10 @@ class NetBuilder:
                 self.card_places(side, name)
                 definition = self.definitions[side][name]
                 self.net.cards[f"{side}:{name}"] = {"presence": [], "power": _power(definition),
-                                                    "creature": _is_type(definition, "Creature")}
+                                                    "creature": _is_type(definition, "Creature"),
+                                                    "land": _is_type(definition, "Land"),
+                                                    "rules": [r for r in definition.get("rules") or []
+                                                              if isinstance(r, Mapping)]}
                 if _is_type(definition, "Creature"):
                     register_kind(self.net, side, name, power=_entering_power(definition),
                                   toughness=_toughness(definition), keywords=_keywords(definition))

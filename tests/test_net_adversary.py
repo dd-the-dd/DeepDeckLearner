@@ -295,6 +295,9 @@ def test_after_a_line_mismatch_the_net_is_not_trusted_until_the_next_turn() -> N
     assert agent.counters["line.mismatch"] == 1
     plan = (agent.last_decision_explanation or {})["netPlan"]
     assert plan["distrust"]["turn"] == 3 and "rest of this turn" in plan["distrustReason"]  # type: ignore[index]
+    # the comparator names where the Engine left the line: the Ox the proof still had
+    quantities = {d["quantity"] for d in plan["distrust"]["divergences"]}  # type: ignore[index]
+    assert "bf:me:Ox" in quantities and agent.summary()["divergences"]
     # same turn: no proof search, Playbook v2 under the veto
     proofs = agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.budget"]
     asyncio.run(agent.make_decision(decision("priority", "precombatMain", passing, [card("w1", WURM, ME)])))

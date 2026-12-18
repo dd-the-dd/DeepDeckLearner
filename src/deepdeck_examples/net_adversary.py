@@ -41,6 +41,7 @@ from .effect_graph.adversarial import (
     Holdings,
     Node,
 )
+from .effect_graph.comparator import Divergence, blame, compare, hidden_keys, observed_view, view
 from .effect_graph.petri import PetriNet, marking_from_decision
 from .effect_graph.search import SearchResult, Step
 from .net_planner import NOT_ACTIONS, NetPlannerAgent, _fold, _names
@@ -48,10 +49,8 @@ from .net_planner import NOT_ACTIONS, NetPlannerAgent, _fold, _names
 MODEL = "net-andor/v2"
 PLAYSET = 4
 """Copies assumed of an opponent card seen but not in my list (a constructed playset)."""
-COMPARED_PREFIXES = ("lifeLost:", "poison:", "Victory:", "Lost:", "creatures:", "hand:")
-"""What the Engine's position must agree on with the proof tree to keep following a line: these
-counters per side, and the attacking and blocking creatures per kind."""
-COMBAT_PREFIXES = ("atk:", "blocking:")
+MAX_DIVERGENCES = 200
+"""Divergences kept for the summary (the most recent)."""
 
 
 class AdversarialPlannerAgent(NetPlannerAgent):
@@ -64,6 +63,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.first_pns_ms = first_pns_ms
         """The first proof search of each of my turns gets this budget; the others `pns_ms`."""
         self._proved_turn: Any = None
+        self.divergences: list[dict[str, Any]] = []
+        """The view quantities on which the Engine left the proven lines, blamed on a transition
+        and its IR primitive (the most recent `MAX_DIVERGENCES`)."""
         self._distrust: dict[str, Any] | None = None
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
@@ -154,16 +156,19 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self.counters["search.stack"] += 1
             return net, SearchResult("stack", seconds=time.perf_counter() - started)
         if self._line is not None and self._line["net"] is net:
-            node = self._follow(andor, self._line["node"], marking)
+            node, divergences = self._follow(andor, self._line, decision, marking)
             if node is not None and node.proven:
                 self.counters["line.followed"] += 1
                 self._line["node"] = node
                 return net, self._as_search(andor, node, "followed", started)
             self.counters["line.mismatch"] += 1
-            expected = self._line["node"]
+            for d in divergences:
+                self.counters[f"divergence.{d.primitive or 'line'}"] += 1
+            self.divergences = [*self.divergences, *({"turn": decision.game.turn, **d.to_dict()}
+                                                     for d in divergences)][-MAX_DIVERGENCES:]
             self._line = None
             self._distrust = {"turn": decision.game.turn, "step": decision.game.raw.get("step"),
-                              "expected": dict(_compared(expected.marking)), "seen": dict(_compared(marking))}
+                              "divergences": [d.to_dict() for d in divergences[:12]]}
             return net, SearchResult("mismatch", seconds=time.perf_counter() - started)
         self._line = None
         if self._distrust is not None and self._distrust["turn"] == decision.game.turn:
@@ -187,7 +192,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if risk is not None:
             self.counters["pns.hiddenRisk"] += 1
             return net, SearchResult("hidden", nodes=result.nodes, seconds=result.seconds)
-        self._line = {"net": net, "node": result.root, "result": result}
+        self._line = {"net": net, "node": result.root, "result": result, "root": result.root,
+                      "baseline": (view(net, marking), self._observed(net, decision, marking))}
         found = self._as_search(andor, result.root, "proven", started)
         self.plan_lengths.append(len(found.plan))
         return net, found
@@ -243,16 +249,34 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._proof = {"how": how, "responses": responses, "line": line}
         return result
 
-    def _follow(self, andor: AndOrSearch, node: Node, marking: Mapping[str, float]) -> Node | None:
-        """The proof tree's OR node the Engine's position is at: the deepest one along the proof
-        that agrees with it on the compared places and the step."""
+    def _observed(self, net: PetriNet, decision: Decision, marking: Mapping[str, float]) -> dict[str, float]:
+        return observed_view(net, decision.game.raw, decision.player_id, marking=marking)
+
+    def _follow(self, andor: AndOrSearch, line: Mapping[str, Any], decision: Decision,
+                marking: Mapping[str, float]) -> tuple[Node | None, list[Divergence]]:
+        """The proof tree's OR node the Engine's position is at: the deepest one, from the node
+        the line was at, whose whole view (`comparator.view`) agrees with the Engine's position.
+        None, with the divergences of the closest node blamed on the line's transitions, when no
+        node agrees: the net predicted something the Engine did not do."""
+        net = andor.net
+        observed = self._observed(net, decision, marking)
+        skip = hidden_keys(decision.game.raw, decision.player_id)
         step = _step(marking)
-        observed = _compared(marking)
         found: Node | None = None
-        for candidate in andor.proof_nodes(node, mine=True):
-            if _step(candidate.marking) == step and _compared(candidate.marking) == observed:
+        closest: tuple[int, list[Divergence], list[str]] | None = None
+        for candidate, path in _proof_paths(andor, line["root"]):
+            if not candidate.mine:
+                continue
+            divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
+            if _step(candidate.marking) != step:
+                divergences = [Divergence("step", 0.0, 1.0), *divergences]
+            if not divergences:
                 found = candidate
-        return found
+            elif closest is None or len(divergences) < closest[0]:
+                closest = (len(divergences), divergences, path)
+        if found is not None or closest is None:
+            return found, []
+        return None, blame(net, closest[2], closest[1])
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = [o for o in decision.game.raw.get("stack") or [] if isinstance(o, Mapping)]
@@ -435,7 +459,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return {"median": round(ordered[len(ordered) // 2], 3),
                     "p95": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 3), "n": len(ordered)}
 
-        out.update({"model": MODEL, "hMeMs": stats(self.h_me_ms), "hOppMs": stats(self.h_opp_ms),
+        out.update({"model": MODEL, "divergences": list(self.divergences),
+                    "hMeMs": stats(self.h_me_ms), "hOppMs": stats(self.h_opp_ms),
                     "pnsMs": stats(self.pns_ms), "expectimaxMs": stats(self.expectimax_ms_list),
                     "margin": self.margin, "depth": self.depth})
         return out
@@ -499,13 +524,19 @@ def _step(marking: Mapping[str, float]) -> str | None:
     return None
 
 
-def _compared(marking: Mapping[str, float]) -> tuple[tuple[str, float], ...]:
-    """The compared places; a kind with a keyword granted until end of turn (`kind+keyword`)
-    counts as its base kind (the Engine's position does not show granted keywords)."""
-    out: dict[str, float] = {}
-    for p, v in marking.items():
-        if abs(v) > 1e-9 and (p.startswith(COMPARED_PREFIXES) and p.count(":") == 1 or p.startswith(COMBAT_PREFIXES)):
-            key = p.split("+", 1)[0]
-            out[key] = out.get(key, 0.0) + v
-    return tuple(sorted((p, round(v, 3)) for p, v in out.items()))
-
+def _proof_paths(andor: AndOrSearch, root: Node, limit: int = 400) -> list[tuple[Node, list[str]]]:
+    """The proof tree's nodes with the transitions from the root to each, breadth first (my
+    proven move at OR nodes, every answer at AND nodes)."""
+    out: list[tuple[Node, list[str]]] = []
+    queue: list[tuple[Node, list[str]]] = [(root, [])]
+    while queue and len(out) < limit:
+        node, path = queue.pop(0)
+        out.append((node, path))
+        if node.children is None or node.terminal is not None:
+            continue
+        picks = [andor.proven_move(node)] if node.mine else list(node.children)
+        for pick in picks:
+            if pick is not None:
+                steps, child = pick
+                queue.append((child, [*path, *(s.transition for s in steps for _ in range(s.times))]))
+    return out
