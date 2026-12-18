@@ -1,7 +1,9 @@
 // Records the replay table as a video file in the browser: the tab is captured
 // with getDisplayMedia, cropped to the table every frame on a canvas, and the
 // canvas stream is encoded with MediaRecorder.
-import { currentSoundGraph, type SoundGraph } from './audio-engine';
+import type { SoundGraph } from '@deepdeck/pixi';
+// The engine module alone (the same instance the table uses), not the whole table.
+import { currentSoundGraph } from '../../../external/deepdeck-pixi/src/helpers/audio/audioEngine.mjs';
 
 export type RecordingFormat = '16:9' | '9:16';
 export const RECORDING_SIZES: Record<RecordingFormat, { width: number; height: number }> = {

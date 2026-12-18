@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { isMusicThemeId } from './music-themes';
-import type { MusicThemeChoice } from './music-theme-choice';
+import type { MusicThemeChoice } from '@deepdeck/pixi';
+// The themes alone, not the whole table: Settings reads these before any table loads.
+import { isMusicThemeId } from '../../../external/deepdeck-pixi/src/helpers/audio/musicThemes.mjs';
 
 /**
  * Match sound preferences, shared by Settings and every table, kept in this
@@ -37,7 +38,7 @@ export function loadSoundSettings(): SoundSettings {
       music: percent(raw.music, prefersQuiet() ? 0 : DEFAULT_SOUND_SETTINGS.music),
       effects: percent(raw.effects, DEFAULT_SOUND_SETTINGS.effects),
       voice: percent(raw.voice, DEFAULT_SOUND_SETTINGS.voice),
-      theme: raw.theme === 'auto' || raw.theme === 'shuffle' || isMusicThemeId(raw.theme) ? raw.theme : DEFAULT_SOUND_SETTINGS.theme,
+      theme: raw.theme === 'auto' || raw.theme === 'shuffle' || isMusicThemeId(raw.theme) ? raw.theme as MusicThemeChoice : DEFAULT_SOUND_SETTINGS.theme,
     };
   } catch {
     return { ...DEFAULT_SOUND_SETTINGS, music: prefersQuiet() ? 0 : DEFAULT_SOUND_SETTINGS.music };

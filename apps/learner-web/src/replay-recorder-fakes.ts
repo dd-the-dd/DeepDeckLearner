@@ -1,7 +1,7 @@
 // Stand-ins for screen capture, canvas and MediaRecorder, for tests.
 import { vi } from 'vitest';
 
-import type { SoundGraph } from './audio-engine';
+import type { SoundGraph } from '@deepdeck/pixi';
 import type { RecorderDependencies } from './replay-recorder';
 
 export type FakeTrack = { kind: 'audio' | 'video'; stop: ReturnType<typeof vi.fn>; ended: () => void; addEventListener: (type: string, listener: () => void) => void };

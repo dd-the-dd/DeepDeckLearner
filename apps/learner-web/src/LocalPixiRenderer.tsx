@@ -26,10 +26,9 @@ import {
   type BroadcastView,
 } from "./broadcastView";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
-import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
-import { autoMusicTheme, type ThemeCard } from './music-theme-choice';
-import { ambientLayer, cueAmount, type AmbientLayer } from './match-audio';
-import { useBroadcastAudio } from './broadcast-audio';
+import MatchSoundControls, { tableSound, type MatchCue, type SoundSignal } from './MatchSoundControls';
+import { useSoundSettings } from './sound-settings';
+import { ambientLayer, cueAmount, matchCue, type AmbientLayer, type PixiSoundState, type PixiTableSound } from "@deepdeck/pixi";
 import { useObservedHeight } from './observedHeight';
 import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } from './missingCardArtwork';
 import { PIXI_LABELS } from './pixiLabels';
@@ -346,8 +345,10 @@ type PixiEventRefs = {
   stack: RefObject<(item: any) => void>;
   // Pixi "Attack all" / "Clear attackers": `{ actionIds }` to declare or withdraw.
   sequence: RefObject<(payload: { actionIds?: string[] }) => void>;
-  // Director cues (Contract 4): tension and stingers for the match audio.
+  // Director cues (Contract 4); the table's own sound already hears them.
   broadcast?: RefObject<(cue: unknown) => void>;
+  // What the table's audio reports: the theme playing, a needed click, an error.
+  soundState?: RefObject<((state: PixiSoundState) => void) | undefined>;
   // Broadcast stage: the director's time-lapse rate for the shown frame, and full-screen holds (ms).
   playbackRate?: RefObject<((rate: number) => void) | undefined>;
   hold?: RefObject<((ms: number) => void) | undefined>;
@@ -387,6 +388,8 @@ export function mountPixi(
   // Spectator modes render the broadcast stage (the table plus the director); a player's table stays PixiGame.
   // Mounted with the director's frames already there, so the first frame's intro and cold open play.
   const currentStage = shallowRef<BroadcastStageProps>(initialStage);
+  // The table's sound (settings, cue, music layer, decklists), set by the host after mounting.
+  const currentSound = shallowRef<PixiTableSound | null>(null);
   const spectator = mode === "replay";
   const vue = createApp({
     render: () => h(spectator ? pixi.PixiBroadcastStage : pixi.PixiGame, {
@@ -394,6 +397,8 @@ export function mountPixi(
       mode,
       scene: currentScene.value,
       matchContext: spectator ? currentMatchContext.value : null,
+      sound: currentSound.value,
+      onSoundState: (state: PixiSoundState) => events.soundState?.current?.(state),
       ...(spectator ? {
         ...currentStage.value,
         "onUpdate:playbackRate": (rate: number) => events.playbackRate?.current?.(rate),
@@ -419,7 +424,7 @@ export function mountPixi(
     console.warn("Pixi table runtime error", error);
   };
   vue.mount(host);
-  return { currentScene, currentMatchContext, currentStage, vue };
+  return { currentScene, currentMatchContext, currentStage, currentSound, vue };
 }
 
 /** The one place for the current decision: docked in Pixi's side column when
@@ -645,9 +650,10 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const audioEpoch = useRef(soundEpoch);
   const settledStack = useRef('');
   const soundSequence = useRef(0);
-  const [broadcastAudio, onBroadcastCue] = useBroadcastAudio(`${view.sessionId}:${soundEpoch}`);
-  const broadcastRef = useRef(onBroadcastCue);
-  broadcastRef.current = onBroadcastCue;
+  const [soundSettings] = useSoundSettings();
+  const [soundState, setSoundState] = useState<PixiSoundState | null>(null);
+  const soundStateRef = useRef<((state: PixiSoundState) => void) | undefined>(setSoundState);
+  const soundRef = useRef<ShallowRef<PixiTableSound | null> | null>(null);
   const settledRef = useRef<(scene: Record<string, any>) => void>(() => {});
   const [targetPlan, setTargetPlan] = useState<TargetPlan | null>(null);
   const [sourceChoices, setSourceChoices] = useState<any[]>([]);
@@ -676,10 +682,10 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     },
     [deckSelections, replayCardCatalog, resolvedArtwork],
   );
-  // The music theme of the decks on the table (their decklists, else the replay's cards).
-  const autoTheme = useMemo(() => autoMusicTheme(deckSelections.length
-    ? deckSelections.map(deck => deck.cards as ThemeCard[])
-    : [Object.values(replayCardCatalog ?? {}) as ThemeCard[]]), [deckSelections, replayCardCatalog]);
+  // The decks on the table for the music theme: their decklists, else the replay's cards.
+  const soundDecks = useMemo(() => deckSelections.length
+    ? deckSelections.map(deck => deck.cards)
+    : replayCardCatalog ? [Object.values(replayCardCatalog) as Array<Record<string, unknown>>] : [], [deckSelections, replayCardCatalog]);
   const projection = useMemo(
     () => pixi.projectGameSessionView(view, {
       cardCatalog,
@@ -1178,7 +1184,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         player: playerRef,
         sequence: sequenceRef,
         stack: stackRef,
-        broadcast: broadcastRef,
+        soundState: soundStateRef,
         playbackRate: playbackRateRef,
         hold: holdRef,
       }, mode, mountStage.current);
@@ -1186,6 +1192,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       sceneRef.current = mounted.currentScene;
       matchContextRef.current = mounted.currentMatchContext;
       stageRef.current = mounted.currentStage;
+      soundRef.current = mounted.currentSound;
     } catch (reason) {
       setVisualError(reason instanceof Error ? reason.message : "Pixi could not start.");
     }
@@ -1195,6 +1202,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       sceneRef.current = null;
       matchContextRef.current = null;
       stageRef.current = null;
+      soundRef.current = null;
     };
   }, [mode]);
   // Declared after the mount effect: it also fills a freshly mounted table.
@@ -1207,6 +1215,14 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   useEffect(() => {
     if (stageRef.current) stageRef.current.value = stageProps;
   }, [stageProps, mode]);
+  // The table plays the sound: the settings, the settled frame's cue and layer, the decklists.
+  const sound = useMemo(() => tableSound({
+    settings: soundSettings, signal: soundSignal, layer: ambient, decks: soundDecks,
+    gameKey: view.sessionId, resetKey: `${view.sessionId}:${soundEpoch}`,
+  }), [soundSettings, soundSignal, ambient, soundDecks, view.sessionId, soundEpoch]);
+  useEffect(() => {
+    if (soundRef.current) soundRef.current.value = sound;
+  }, [sound, mode]);
 
   const visualDirectChoices = decisionPanels.visual;
   // The breakpoint choice shows four checkboxes instead of its 16 subset options.
@@ -1392,7 +1408,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
       {isReplay && <BroadcastViewControls value={broadcastView} onChange={chooseBroadcastView} presets={pixi.BROADCAST_PRESETS ?? {}} settingKeys={pixi.BROADCAST_SETTING_KEYS ?? []} />}
-      <MatchSoundControls view={view} signal={soundSignal} ambient={ambient} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} broadcast={broadcastAudio} autoTheme={autoTheme} />
+      <MatchSoundControls state={soundState} />
       {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
     </>, controlsHost)}
     <div className={`local-pixi-vue-host${isReplay ? " replay-pixi-vue-host" : ""}`} ref={host} />

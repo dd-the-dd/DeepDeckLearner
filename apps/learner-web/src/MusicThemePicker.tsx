@@ -1,5 +1,6 @@
-import { MUSIC_THEME_IDS, MUSIC_THEMES, type MusicThemeId } from './music-themes';
-import type { MusicThemeChoice } from './music-theme-choice';
+import type { MusicThemeChoice, MusicThemeId } from '@deepdeck/pixi';
+// The themes alone, not the whole table: Settings loads this picker before any table.
+import { MUSIC_THEME_IDS, MUSIC_THEMES } from '../../../external/deepdeck-pixi/src/helpers/audio/musicThemes.mjs';
 
 /**
  * The music theme drop-down, in Settings and on the table: follow the decks
@@ -19,6 +20,6 @@ export default function MusicThemePicker({ value, onChange, playing, disabled = 
   return <select className={className} aria-label={label} title={title} value={value} disabled={disabled} onChange={event => onChange(event.target.value as MusicThemeChoice)}>
     <option value="auto">{`Auto, from the decks${value === 'auto' ? now : ''}`}</option>
     <option value="shuffle">{`Shuffle each game${value === 'shuffle' ? now : ''}`}</option>
-    {MUSIC_THEME_IDS.map(id => <option key={id} value={id} title={MUSIC_THEMES[id].evokes}>{MUSIC_THEMES[id].name}</option>)}
+    {(MUSIC_THEME_IDS as MusicThemeId[]).map(id => <option key={id} value={id} title={MUSIC_THEMES[id].evokes}>{MUSIC_THEMES[id].name}</option>)}
   </select>;
 }
