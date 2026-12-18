@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from test_forge_reference import card, decision, game
 
@@ -123,3 +125,24 @@ async def test_a_cautious_agent_ahead_in_the_race_takes_the_even_trade() -> None
     theirs = [bear("w", controller="p2", power=2, toughness=3)]
     cautious = ForgeReferenceAgent(ForgeReferenceProfile.CAUTIOUS)
     assert sorted(await declare_all(cautious, mine, theirs, opponent_life=6)) == ["a", "f"]
+
+
+def swarm() -> list[dict]:
+    """A lands deck's token army: 25 1/1s and 25 2/2s."""
+    return [bear(f"t{i}", power=1 + i % 2, toughness=1 + i % 2) for i in range(50)]
+
+
+@pytest.mark.asyncio
+async def test_fifty_tokens_attack_past_a_single_1_3_blocker() -> None:
+    # One 1/3 stops one token; the other 49 deal 74 damage. Each token alone would just die to it.
+    theirs = [bear("wall", controller="p2", power=1, toughness=3)]
+    declared = await declare_all(ForgeReferenceAgent(), swarm(), theirs, opponent_life=20)
+    assert len(declared) >= 49
+
+
+def test_fifty_attackers_plan_quickly() -> None:
+    bodies = [Body(f"t{i}", 1 + i % 2, 1 + i % 2) for i in range(50)]
+    started = time.perf_counter()
+    choice = plan_attack(bodies, [], [Body("wall", 1, 3)], [Body("wall", 1, 3)], 20, 20)
+    assert choice.lethal and len(choice.combat.attackers) >= 49
+    assert time.perf_counter() - started < 1.0
