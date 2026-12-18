@@ -1,4 +1,4 @@
-"""Playbook v3.1: AND-OR search (proof numbers, minimax), landmarks, targeted removal in the net."""
+"""Playbook v3.1: AND-OR search (proof numbers, expectimax), landmarks, targeted removal in the net."""
 
 from __future__ import annotations
 
@@ -7,7 +7,16 @@ from typing import Any
 
 from deepdeck_agent import Agent, Decision, Game
 
-from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, plan_landmarks, verified_landmarks
+from deepdeck_examples.effect_graph.adversarial import (
+    AndOrSearch,
+    Expectimax,
+    Holdings,
+    Landmarks,
+    Node,
+    at_least_one,
+    plan_landmarks,
+    verified_landmarks,
+)
 from deepdeck_examples.effect_graph.petri import Transition, build_petri_net, const, initial_marking
 from deepdeck_examples.effect_graph.search import NetSearch
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
@@ -88,12 +97,76 @@ def test_damage_to_any_target_hits_the_player_or_a_creature_not_both() -> None:
     assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
 
 
-def test_minimax_values_each_move_after_the_best_reply() -> None:
+def test_expectimax_values_each_move_as_a_probability_of_winning() -> None:
     net, marking = position(["Wurm"], their_life=20)
-    result = AndOrSearch(net, "me").minimax(marking, depth=2, max_seconds=10)
-    assert result.moves and result.value is not None
-    assert all(isinstance(m["value"], float) for m in result.moves)
-    assert result.h_opp_ms  # the opponent's distance was read
+    result = Expectimax(AndOrSearch(net, "me")).run(marking, depth=2, max_seconds=10)
+    assert result.mode == "expectimax" and result.moves and result.value is not None
+    assert all(0.0 <= m["value"] <= 1.0 for m in result.moves)
+    assert result.moves == sorted(result.moves, key=lambda m: -m["value"])
+    assert result.h_opp_ms  # h_opp is read (to prune and rank), not the score
+
+
+def test_a_sure_win_is_worth_one_and_beats_every_other_move() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    result = Expectimax(AndOrSearch(net, "me")).run(marking, depth=12, max_seconds=30, max_nodes=40000)
+    assert result.value == 1.0
+
+
+def test_hypergeometric_chance_of_holding_a_card() -> None:
+    assert at_least_one(40, 4, 0) == 0.0 and at_least_one(40, 0, 7) == 0.0
+    assert at_least_one(10, 1, 10) == 1.0
+    assert abs(at_least_one(40, 4, 1) - 0.1) < 1e-9
+    assert abs(at_least_one(40, 4, 7) - (1 - (36 * 35 * 34 * 33 * 32 * 31 * 30) / (40 * 39 * 38 * 37 * 36 * 35 * 34))) < 1e-9
+
+
+ZAP_THEM = damage_spell("Zap", 3, {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}})
+
+
+def answer_position() -> tuple[Any, dict[str, float]]:
+    """My Bear attacks a player at 2 life; the opponent may hold Zap (3 damage to a creature)."""
+    net = build_petri_net([BEAR, MOUNTAIN], [ZAP_THEM, MOUNTAIN])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"bf:me:Bear": 1, "creatures:me": 1, "perms:me": 1, "startLife:opponent": 2,
+                    "bf:opponent:Mountain": 1, "lands:opponent": 1, "hand:opponent": 1})
+    return net, marking
+
+
+def test_a_hidden_answer_weighs_by_the_chance_the_opponent_holds_it() -> None:
+    net, marking = answer_position()
+    assert "cast:opponent:Zap@Bear" in net.transitions
+    values = {}
+    for copies in (0.0, 1.0, 4.0):
+        search = AndOrSearch(net, "me")
+        search.holdings = Holdings({"Zap": copies}, unseen=8, hand=1)
+        values[copies] = Expectimax(search).run(marking, depth=12, max_seconds=30, max_nodes=40000).value
+    assert values[0.0] == 1.0  # nothing it can hold stops the Bear
+    assert values[1.0] is not None and values[4.0] is not None
+    assert 1.0 > values[1.0] > values[4.0]  # P(holds Zap) = 1/8, then 1/2
+
+
+def test_an_answer_it_cannot_pay_for_has_no_weight() -> None:
+    net, marking = answer_position()
+    marking["bf:opponent:Mountain"] = 0
+    search = AndOrSearch(net, "me")
+    search.holdings = Holdings({"Zap": 4.0}, unseen=8, hand=1)
+    node = Node(net.settle(marking), mine=False)
+    assert Expectimax(search).hypotheses(node, search.landmarks_at(node.marking), frozenset()) == []
+
+
+def test_a_draw_is_a_chance_node_weighted_by_the_library() -> None:
+    net = build_petri_net([WURM, OX, MOUNTAIN], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"lib:me": 4, "lib:me:Wurm": 1, "lib:me:Mountain": 3, "drawReq:me": 1})
+    search = AndOrSearch(net, "me")
+    ex = Expectimax(search)
+    ex.root_marking = marking
+    draws = [(steps, child) for steps, child in search.my_children(Node(marking, mine=True))
+             if net.transitions[steps[0].transition].kind == "draw"]
+    assert {net.transitions[steps[0].transition].card for steps, _ in draws} == {"Wurm", "Mountain"}
+    seen: list[float] = []
+    ex._value = lambda node, depth, plan, state: (seen.append(node.marking.get("hand:me:Wurm", 0.0)) or  # type: ignore[method-assign]
+                                                  (node.marking.get("hand:me:Wurm", 0.0), None))
+    assert abs(ex._chance(draws, 1, frozenset(), {}) - 0.25) < 1e-9
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -188,17 +261,18 @@ def test_v31_declares_a_proven_attack_and_says_which_responses_it_survives() -> 
 
 def test_v31_keeps_playbook_v2_when_nothing_is_proven_and_values_its_move() -> None:
     stub = Stub()
-    agent = AdversarialPlannerAgent(stub, first_pns_ms=2000, pns_ms=2000, minimax_ms=2000)
+    agent = AdversarialPlannerAgent(stub, first_pns_ms=2000, pns_ms=2000, expectimax_ms=2000)
     agent.use_deck([{**WURM, "quantity": 1}])
     options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
     response = asyncio.run(agent.make_decision(decision("priority", "precombatMain", options, [card("w1", WURM, ME)])))
     assert response.action_id == "pass" and stub.calls == 1
     assert agent.counters["pns.disproven"] == 1 and agent.counters["veto.kept"] == 1
     plan = (agent.last_decision_explanation or {})["netPlan"]
-    assert plan["fallback"] == "dead" and plan["minimax"]["mode"] == "minimax"  # type: ignore[index]
-    assert "Playbook v2's choice stands" in plan["reason"]  # type: ignore[index]
+    assert plan["fallback"] == "dead" and plan["expectimax"]["mode"] == "expectimax"  # type: ignore[index]
+    assert "Playbook v2's choice stands: expected P(win)" in plan["reason"]  # type: ignore[index]
     summary = agent.summary()
-    assert summary["hOppMs"]["n"] > 0 and summary["model"] == "net-andor/v1"
+    assert summary["hOppMs"]["n"] > 0 and summary["model"] == "net-andor/v2"
+    assert summary["expectimaxMs"]["n"] == 1
 
 
 def test_the_v31_seat_variant_is_named() -> None:

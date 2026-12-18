@@ -1220,13 +1220,18 @@ class NetBuilder:
                 if info.get("cardCopy") and zone != "exile":
                     outputs.append((f"{zone}:{q}:{info['card']}", const(1)))
             arcs = [arc for arc in base.outputs if face is None or arc is not face]
-            t = Transition(
-                f"{base.id}@{kind}", base.kind, base.side, base.card, f"{base.label} -> {kind}",
-                inputs=[*base.inputs, *inputs], reads=list(base.reads), guards=list(base.guards),
-                outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
-                provenance={**base.provenance, "target": kind, "effect": effect},
-            )
-            out.append(t)
+            variants = [("", inputs)]
+            if inputs is leave:
+                # an attacking creature removed deals no combat damage: the instant-speed answer
+                variants.append((":attacking", [(f"atk:{q}:{kind}", const(1)), *leave[1:]]))
+            for suffix, taken in variants:
+                out.append(Transition(
+                    f"{base.id}@{kind}{suffix}", base.kind, base.side, base.card,
+                    f"{base.label} -> {kind}{' (attacking)' if suffix else ''}",
+                    inputs=[*base.inputs, *taken], reads=list(base.reads), guards=list(base.guards),
+                    outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
+                    provenance={**base.provenance, "target": kind, "effect": effect},
+                ))
         return out
 
     def _expand_picked(self, base: Transition, picks: list[tuple[Mapping[str, Any], str, str]]) -> list[Transition]:

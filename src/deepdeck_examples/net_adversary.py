@@ -10,31 +10,44 @@ own route to victory, cut to the responses that touch my plan's landmarks)?
   hand per side, the step): a position the proof foresaw gives the next move without a new
   search; a position it did not foresee is a mismatch, the line is dropped and Playbook v2 plays
   that decision (the net was wrong somewhere).
-- **Not proven:** Playbook v2 picks the action, then a depth-limited minimax (alpha-beta, leaves
-  `h_opp - h_me`) values each of my moves after the opponent's best reply. v2's choice stands
-  unless another move is better by `margin` actions (or v2's move loses by force and another does
-  not): the search vetoes, it does not replace the playbook.
+- **Not proven:** Playbook v2 picks the action, then an expectimax (*-minimax: my moves take the
+  max, draws are chance nodes, the opponent's answers are weighted by the probability that it
+  holds them) values each of my moves as an estimated P(win). v2's choice stands unless another
+  move is better by `margin` (in probability), or wins surely where v2's does not: the search
+  vetoes, it does not replace the playbook. h only prunes and ranks the opponent's answers.
+- **Hidden hand:** a proof covers the answers the opponent surely has (the board, a hand it has
+  shown). When its hand is hidden, the proof's move must also be within `margin` of the best
+  expected move, or Playbook v2 and the expectimax decide.
 
-Every decision says which responses were considered and why the chosen line survives them.
-Out of scope, next: chance nodes for draws and determinization of hidden hands (here the
-opponent's cards are the ones the net was built from: full information on what is visible).
+Every decision says which responses were considered, the answer feared with its probability,
+and the expected value of each candidate move.
 """
 
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 from deepdeck_agent import Agent, Decision, DecisionResponse
 from deepdeck_agent.decisions import Action
 
-from .effect_graph.adversarial import WIN, AdversarialResult, AndOrSearch, Node
+from .effect_graph.adversarial import (
+    CARD_VALUE,
+    AdversarialResult,
+    AndOrSearch,
+    Expectimax,
+    Holdings,
+    Node,
+)
 from .effect_graph.petri import PetriNet, marking_from_decision
 from .effect_graph.search import SearchResult, Step
 from .net_planner import NOT_ACTIONS, NetPlannerAgent, _fold, _names
 
-MODEL = "net-andor/v1"
+MODEL = "net-andor/v2"
+PLAYSET = 4
+"""Copies assumed of an opponent card seen but not in my list (a constructed playset)."""
 COMPARED_PREFIXES = ("lifeLost:", "poison:", "Victory:", "Lost:", "creatures:", "hand:")
 """What the Engine's position must agree on with the proof tree to keep following a line: these
 counters per side, and the attacking and blocking creatures per kind."""
@@ -45,13 +58,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     """Playbook v3.1 around a fallback agent (Playbook v2)."""
 
     def __init__(self, fallback: Agent, *, pns_nodes: int = 3000, pns_ms: float = 400.0,
-                 first_pns_ms: float = 1500.0, minimax_ms: float = 300.0, depth: int = 2,
-                 margin: float = 13.0) -> None:
+                 first_pns_ms: float = 1500.0, expectimax_ms: float = 300.0, depth: int = 2,
+                 margin: float = 0.05) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
         self.first_pns_ms = first_pns_ms
         """The first proof search of each of my turns gets this budget; the others `pns_ms`."""
         self._proved_turn: Any = None
-        self.minimax_ms = minimax_ms
+        self.expectimax_ms = expectimax_ms
         self.depth = depth
         self.margin = margin
         self._andor: dict[int, tuple[PetriNet, AndOrSearch]] = {}
@@ -61,7 +74,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.h_me_ms: list[float] = []
         self.h_opp_ms: list[float] = []
         self.pns_ms: list[float] = []
-        self.minimax_ms_list: list[float] = []
+        self.expectimax_ms_list: list[float] = []
+        self._card_value: tuple[Any, float] | None = None
 
     # -- the search: follow a proven line, else prove one
 
@@ -79,10 +93,51 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                         decks={"me": self._deck})
         return net.settle(marking)
 
+    def _holdings(self, decision: Decision, net: PetriNet, marking: Mapping[str, float]) -> Holdings | None:
+        """The opponent's hidden cards: None when its hand is shown (full information). Each card
+        of its the net knows: the copies in my list when I play it (else a playset), less the ones
+        seen; unseen = its library and hidden hand."""
+        opponent = next((p for p in decision.game.raw.get("players") or []
+                         if isinstance(p, Mapping) and str(p.get("id")) != decision.player_id), None)
+        if opponent is None or isinstance(opponent.get("hand"), list):
+            return None
+        mine = Counter(str(_definition(c).get("name", "")) for c in self._deck or [])
+        seen: Counter[str] = Counter()
+        for zone in ("battlefield", "graveyard", "exile"):
+            for card in opponent.get(zone) or []:
+                if isinstance(card, Mapping):
+                    seen[str(_definition(card).get("name") or card.get("name") or "")] += 1
+        copies = {}
+        for key in net.cards:
+            side, _, name = key.partition(":")
+            if side == "opponent":
+                copies[name] = float(max(0, (mine.get(name) or PLAYSET) - seen.get(name, 0)))
+        hand = marking.get("hand:opponent", 0.0)
+        return Holdings(copies, unseen=marking.get("lib:opponent", 0.0) + hand, hand=hand)
+
+    def _prepare(self, decision: Decision, net: PetriNet, andor: AndOrSearch, marking: Mapping[str, float]) -> None:
+        andor.holdings = self._holdings(decision, net, marking)
+        andor.card_value = self._mean_draw(decision)
+
+    def _mean_draw(self, decision: Decision) -> float:
+        """A card's equity in hand: `ZoneValuer.mean_draw` of my library, once a turn."""
+        turn = decision.game.turn
+        if self._card_value is None or self._card_value[0] != turn:
+            value = CARD_VALUE
+            try:
+                from .equity import DeckPlan, ZoneValuer
+
+                value = ZoneValuer(decision.game, DeckPlan.from_known_deck(self._deck or [])).mean_draw()
+            except Exception:  # noqa: BLE001 - an estimate only
+                pass
+            self._card_value = (turn, max(0.0, min(0.5, float(value))))
+        return self._card_value[1]
+
     def _search(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         started = time.perf_counter()
         net, andor = self._searcher(decision)
         marking = self._marking(net, decision)
+        self._prepare(decision, net, andor, marking)
         if decision.game.raw.get("stack"):
             # the net has no stack: something waits to resolve (a trigger of the line's own
             # move, too), Playbook v2 answers (it passes); a line in progress is kept
@@ -111,6 +166,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if result.status != "proven" or result.root is None:
             status = "dead" if result.status == "disproven" else "budget"
             return net, SearchResult(status, nodes=result.nodes, seconds=result.seconds)
+        risk = self._hidden_risk(andor, result, marking)
+        if risk is not None:
+            self.counters["pns.hiddenRisk"] += 1
+            return net, SearchResult("hidden", nodes=result.nodes, seconds=result.seconds)
         self._line = {"net": net, "node": result.root, "result": result}
         found = self._as_search(andor, result.root, "proven", started)
         self.plan_lengths.append(len(found.plan))
@@ -134,6 +193,25 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                         self.counters["verify.refused"] += 1
                     self._banned.add(step.transition)
         andor.ban(self._banned)
+
+    def _hidden_risk(self, andor: AndOrSearch, proof: AdversarialResult,
+                     marking: Mapping[str, float]) -> dict[str, Any] | None:
+        """With the opponent's hand hidden, the proof's move is valued by the expectimax too: None
+        when it is within `margin` of the best expected move (follow the proof), else the values."""
+        if andor.holdings is None or andor.holdings.hand <= 0 or not proof.line:
+            self._proof_ev = None
+            return None
+        result = Expectimax(andor).run(marking, depth=self.depth, max_seconds=self.expectimax_ms / 1000)
+        self._record(result)
+        self.expectimax_ms_list.append(1000 * result.seconds)
+        first = proof.line[0][0]
+        ev = next((m["value"] for m in result.moves if tuple(m["_steps"]) == tuple(first)), None)
+        best = result.moves[0]["value"] if result.moves else None
+        self._proof_ev = {"ev": ev, "best": best, "feared": next(
+            (m["feared"] for m in result.moves if tuple(m["_steps"]) == tuple(first)), None)}
+        if ev is None or best is None or best - ev <= self.margin:
+            return None
+        return self._proof_ev
 
     def _record(self, result: AdversarialResult) -> None:
         self.h_me_ms += result.h_me_ms
@@ -160,22 +238,27 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return found
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
-        if self._line is not None and decision.game.raw.get("stack"):
-            # a proven line waits for the stack to resolve (its own move's trigger, say): pass
+        stack = [o for o in decision.game.raw.get("stack") or [] if isinstance(o, Mapping)]
+        if stack and (self._line is not None or all(str(o.get("controller")) == decision.player_id for o in stack)):
+            # the net has no stack: let my own spells and triggers resolve (a proven line goes on
+            # after), then search the position they leave; the opponent's are Playbook v2's
             action = decision.first("passPriority")
             if action is not None:
-                self.counters["line.waitStack"] += 1
+                waiting = self._line is not None
+                self.counters["line.waitStack" if waiting else "stack.resolve"] += 1
                 self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
-                                     "reason": "Pass priority: the proven line goes on once the stack resolves.",
-                                     "netPlan": {"model": MODEL, "proof": "waiting"}}
+                                     "reason": "Pass priority: " + ("the proven line goes on once the stack resolves."
+                                                                    if waiting else "my own objects on the stack "
+                                                                    "resolve first, then the net searches the position."),
+                                     "netPlan": {"model": MODEL, "proof": "waiting" if waiting else None}}
                 return decision.choose(action)
         return await super()._priority(decision)
 
-    # -- not proven: Playbook v2, with the minimax's veto
+    # -- not proven: Playbook v2, with the expectimax's veto
 
     async def _fall_back(self, decision: Decision, reason: str | None,
                          search: SearchResult | None = None) -> DecisionResponse:
-        if reason in {"dead", "budget", "notMyTurn"} and decision.kind == "priority":
+        if reason in {"dead", "budget", "notMyTurn", "hidden"} and decision.kind == "priority":
             try:
                 return await self._vetoed(decision, reason, search)
             except Exception as error:  # noqa: BLE001 - the planner never stops the game
@@ -187,7 +270,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                               search: SearchResult | None) -> DecisionResponse:
         response = await super()._fall_back(decision, reason, search)
         if reason is not None and isinstance(self._explanation, dict):
-            self._explanation["netPlan"] = {**dict(self._explanation.get("netPlan") or {}), "model": MODEL}
+            self._explanation["netPlan"] = {**_mapping(self._explanation.get("netPlan")), "model": MODEL}
         return response
 
     async def _vetoed(self, decision: Decision, reason: str, search: SearchResult | None) -> DecisionResponse:
@@ -197,17 +280,19 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         net, andor = self._searcher(decision)
         marking = self._marking(net, decision)
         self._ban_refused(decision, net, andor, marking)
-        result = andor.minimax(marking, depth=self.depth, max_seconds=self.minimax_ms / 1000)
+        self._prepare(decision, net, andor, marking)
+        result = Expectimax(andor).run(marking, depth=self.depth, max_seconds=self.expectimax_ms / 1000)
         self._record(result)
-        self.minimax_ms_list.append(1000 * result.seconds)
+        self.expectimax_ms_list.append(1000 * result.seconds)
         self.counters["fallback"] += 1
         self.counters[f"fallback.{reason}"] += 1
         mine = [m for m in result.moves if chosen is not None and self._same(net, m["_steps"], decision, chosen)]
-        v2_value = max((m["value"] for m in mine), default=None)
-        best = max(result.moves, key=lambda m: m["value"], default=None)
-        net_plan: dict[str, Any] = {"model": MODEL, "fallback": reason, "minimax": result.to_dict(),
-                                    "v2Value": v2_value}
-        if best is not None and v2_value is not None and self._overrides(best["value"], v2_value):
+        v2 = max(mine, key=lambda m: m["value"], default=None)
+        best = result.moves[0] if result.moves else None
+        values = "; ".join(f"{m['move']}: {_pct(m['value'])}" for m in result.moves[:6])
+        net_plan: dict[str, Any] = {"model": MODEL, "fallback": reason, "expectimax": result.to_dict(),
+                                    "v2Value": v2["value"] if v2 else None}
+        if best is not None and v2 is not None and self._overrides(best["value"], v2["value"]):
             action = self._action_for(decision, net, best["_steps"])
             if action is not None:
                 self.counters["veto.override"] += 1
@@ -218,24 +303,20 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 was = (chosen.label or chosen.id) if chosen is not None else "?"
                 self._explanation = {**(getattr(self.fallback, "last_decision_explanation", None) or {}),
                                      "kind": decision.kind, "choice": label,
-                                     "reason": (f"{label}: against their best reply ({best['reply'] or 'pass'}) it "
-                                                f"leaves h_opp - h_me = {best['value']}; Playbook v2's {was} would "
-                                                f"leave {v2_value}."),
+                                     "reason": (f"{label}: expected P(win) {_pct(best['value'])}"
+                                                f"{_feared(best['feared'])}; Playbook v2's {was} would give "
+                                                f"{_pct(v2['value'])}{_feared(v2['feared'])}. Moves: {values}."),
                                      "netPlan": {**net_plan, "override": True}}
                 return override
-        self.counters["veto.kept" if v2_value is not None else "veto.unmapped"] += 1
-        reply = next((m["reply"] for m in mine if m["value"] == v2_value), None)
-        reason_text = (f"Playbook v2's choice stands: against their best reply ({reply or 'pass'}) it leaves "
-                       f"h_opp - h_me = {v2_value}" + (f"; the best other move: {best['move']} at {best['value']}."
-                                                       if best is not None else ".")) if v2_value is not None else None
+        self.counters["veto.kept" if v2 is not None else "veto.unmapped"] += 1
+        reason_text = (f"Playbook v2's choice stands: expected P(win) {_pct(v2['value'])}{_feared(v2['feared'])}; "
+                       f"moves: {values}.") if v2 is not None else None
         self._explanation = {**(base or {}), "netPlan": {**net_plan, **({"reason": reason_text} if reason_text else {})}}
         return response
 
     def _overrides(self, best: float, v2: float) -> bool:
-        if v2 <= -WIN / 2 < best:
-            return True  # v2's move loses by force, another does not
-        if best >= WIN / 2 > v2:
-            return True  # another move wins by force
+        if best >= 1.0 > v2:
+            return True  # another move wins whatever the opponent holds
         return best - v2 >= self.margin
 
     @staticmethod
@@ -295,6 +376,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         answered = "; ".join(f"if {_them(r['response'])}, {r['answer']}" for r in responses[:4]) or \
             "they have no response that touches the plan"
         how = "line followed (the Engine is where the proof said)" if proof.get("how") == "followed" else "proved"
+        hidden = getattr(self, "_proof_ev", None) if proof.get("how") == "proven" else None
+        if hidden and hidden.get("ev") is not None:
+            answered += f"; with their hand hidden, expected P(win) {_pct(hidden['ev'])}{_feared(hidden.get('feared'))}"
         return (f"{chosen}, because this line wins this turn against every response considered ({how}): "
                 f"{'; '.join(shown[:10]) or 'pass'}{'; ...' if len(shown) > 10 else ''}. "
                 f"Responses checked: {len(responses)}; {answered}{'; ...' if len(responses) > 4 else ''}.")
@@ -304,7 +388,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         super()._explain(decision, choice, net, result, base)
         proof = getattr(self, "_proof", None) or {}
         if isinstance(self._explanation, dict):
-            self._explanation["netPlan"] = {**dict(self._explanation.get("netPlan") or {}), "model": MODEL,
+            self._explanation["netPlan"] = {**_mapping(self._explanation.get("netPlan")), "model": MODEL,
                                             "proof": proof.get("how"), "responses": proof.get("responses", [])[:10]}
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
@@ -324,9 +408,28 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                     "p95": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 3), "n": len(ordered)}
 
         out.update({"model": MODEL, "hMeMs": stats(self.h_me_ms), "hOppMs": stats(self.h_opp_ms),
-                    "pnsMs": stats(self.pns_ms), "minimaxMs": stats(self.minimax_ms_list),
+                    "pnsMs": stats(self.pns_ms), "expectimaxMs": stats(self.expectimax_ms_list),
                     "margin": self.margin, "depth": self.depth})
         return out
+
+
+def _pct(value: float | None) -> str:
+    return "?" if value is None else f"{100 * value:.0f}%"
+
+
+def _feared(feared: Mapping[str, Any] | None) -> str:
+    if not feared or feared.get("answer") == "pass":
+        return ""
+    return f" (feared: {_them(str(feared['answer']))}, P = {_pct(feared.get('probability'))}, then {_pct(feared.get('value'))})"
+
+
+def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
+    definition = card.get("definition")
+    return definition if isinstance(definition, Mapping) else card
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, Mapping) else {}
 
 
 def _target_ids(value: Any) -> set[str]:
