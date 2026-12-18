@@ -501,7 +501,7 @@ export type SavedReplaySummary = {
   matchupId: string | null;
   decks: string[];
   deckNames?: string[];
-  participants?: Array<{ name: string; playerId?: string; kind?: string; agentId?: string; deckId?: string }>;
+  participants?: Array<{ name: string; playerId?: string; kind?: string; agentId?: string; deckId?: string; displayName?: string; persona?: import('./PlayerPortrait').Persona }>;
   gameMode: string | null;
   gameStatus: string | null;
   roundNumber: number | null;
@@ -707,7 +707,9 @@ export async function loadJobs(view: 'all' | 'player' = 'all'): Promise<Job[]> {
 export type LocalCompetitionKind = 'single' | 'double' | 'round_robin' | 'round_robin_cut' | 'swiss' | 'swiss_cut' | 'loss_limit' | 'groups_cut' | 'random_season' | 'random_season_cut';
 export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; pilotName?: string; kind?: 'human' | 'agent'; playbook?: boolean | 'v2';
   /** Drawn once from the tournament seed when the competition started. */
-  randomAgent?: boolean; randomDeck?: boolean; deckName?: string };
+  randomAgent?: boolean; randomDeck?: boolean; deckName?: string;
+  /** An AI entrant's character: country flag and portrait seed (`competition_names.entrant_persona`). */
+  persona?: import('./PlayerPortrait').Persona };
 export type CompetitionMatch = {
   id: string; stage: string; round: number; players: Array<string | null>;
   status: 'pending' | 'ready' | 'dispatching' | 'playing' | 'done' | 'bye' | 'skipped' | 'error';

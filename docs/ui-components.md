@@ -18,6 +18,7 @@ A test enforces this: `src/ui-components.guard.test.ts` (see [The guard](#the-gu
 | Nothing here yet | `EmptyState` | `EmptyState.tsx` | A title, one sentence on what to do next, and an optional symbol (`icon`) and `action` button. |
 | A row of mutually exclusive choices | `Segmented` | `Segmented.tsx` | A radio group. Only the chosen segment is in the tab order; the arrows, Home and End move the choice. `compact={false}` gives the large two-line buttons (Play game mode). |
 | Choose the music theme | `MusicThemePicker` | `MusicThemePicker.tsx` | Settings › Sound and the table's sound controls. Auto (from the decks), Shuffle each game, or one theme from Pixi's `helpers/audio/musicThemes.mjs`; `playing` shows the theme the table resolved to. |
+| A competition entrant | `EntrantBadge` | `PlayerPortrait.tsx`, `player-portrait.css` | Portrait, name and flag of an entrant wherever it shows (standings, results, matrix, replays). `PlayerPortrait` draws the face from the persona's seed in SVG (no image file); `CountryFlag` draws the flag in SVG, since Windows shows flag emoji as letters. The server's `competition_names.COUNTRIES` and `FLAGS` stay in step. |
 | A button that waits | `AsyncActionButton` | `AsyncActionButton.tsx` | Busy label and spinner while a request runs. |
 
 ## Adding to a concept

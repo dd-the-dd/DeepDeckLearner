@@ -10,6 +10,7 @@ import DeckLegalityNotice from './DeckLegalityNotice';
 import { isFlaggedDeck } from './deck-readiness';
 import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
+import { EntrantBadge } from './PlayerPortrait';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
 import Notice from './Notice';
 import FormatPicker from './FormatPicker';
@@ -382,7 +383,7 @@ export function EntrantDraw({entrant}: {entrant?: CompetitionEntrant}) {
 }
 
 function Standings({rows, people}: {rows: CompetitionStanding[]; people?: Map<string, CompetitionEntrant>}) {
-  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row">{r.name}<EntrantDraw entrant={people?.get(r.id)} /></th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
+  return <div className="competition-table-scroll"><table className="competition-standings"><thead><tr><th>Rank</th><th>Entrant</th><th>W–L–D</th><th>Points</th><th>Games</th><th>Byes</th><th title="Game-win percentage">Game %</th><th title="Opponents’ match-win percentage">Opp. match %</th><th title="Opponents’ game-win percentage">Opp. game %</th></tr></thead><tbody>{rows.map(r => <tr key={r.id}><td>{r.rank}</td><th scope="row"><EntrantBadge name={r.name} persona={people?.get(r.id)?.persona}><EntrantDraw entrant={people?.get(r.id)} /></EntrantBadge></th><td>{r.wins}–{r.losses}–{r.draws}</td><td><strong>{r.points}</strong></td><td>{r.gameWins}–{r.gameLosses}</td><td>{r.byes}</td><td>{(r.gwp * 100).toFixed(1)}%</td><td>{(r.omw * 100).toFixed(1)}%</td><td>{(r.ogw * 100).toFixed(1)}%</td></tr>)}</tbody></table></div>;
 }
 
 
@@ -496,7 +497,7 @@ export function RoundRobinMatrix({competition, onReplays}: {competition: LocalCo
     <p className="muted">Read each score from the row entrant’s perspective. Each leg is shown separately. Playoff matches are not included.</p>
     <div className="competition-table-scroll" role="region" aria-label="Round-robin results" tabIndex={0}>
       <table className="competition-matrix"><caption>Round-robin head-to-head results</caption><thead><tr><th scope="col">Entrant</th>{competition.entrants.map(p => <th scope="col" key={p.id}>#{p.seed}<span>{p.name}</span></th>)}</tr></thead>
-        <tbody>{competition.entrants.map(row => <tr key={row.id}><th scope="row">#{row.seed} {row.name}</th>{competition.entrants.map(column => <td key={column.id}>
+        <tbody>{competition.entrants.map(row => <tr key={row.id}><th scope="row"><EntrantBadge name={`#${row.seed} ${row.name}`} persona={row.persona} size={22} /></th>{competition.entrants.map(column => <td key={column.id}>
           {row.id === column.id ? <span aria-label="Same entrant">—</span> : (pairs.get(JSON.stringify([row.id, column.id])) ?? []).map(match => {
             const seat = match.players.indexOf(row.id);
             const result = match.status !== 'done' ? match.status === 'playing' ? 'Live' : match.status === 'error' ? 'Needs attention' : 'Not played'
@@ -641,7 +642,7 @@ export default function CompetitionHistory({initialId, onCreate, onWatch, onRepl
             {m.replayId && <button type="button" className="match-icon replay" aria-label="Watch replay" title="Watch replay" onClick={() => onReplays(m.replayId!)}><svg viewBox="0 0 10 10" aria-hidden="true" focusable="false"><path d="M2.5 1.5 L8.5 5 L2.5 8.5 Z" /></svg>Replay</button>}</span></header>
           {m.status==='dispatching' && <p role="status">Preparing decks and Oracle rules. The first launch can take longer; this match is already queued.</p>}
           {m.seriesWins && <small>Series match wins · first to {selected.parameters.playoffWins}</small>}
-          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} data-slot={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> {people.get(p)?.name}{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
+          {(m.players.length ? m.players : [null, null]).map((p, i) => <div key={i} data-slot={i} className={p && p === m.winner ? 'match-winner' : ''}><span>{p ? <><small>#{['winners', 'losers', 'final'].includes(m.stage) && selected.playoffSeeds?.includes(p) ? selected.playoffSeeds.indexOf(p) + 1 : people.get(p)?.seed}</small> <EntrantBadge name={people.get(p)?.name ?? ''} persona={people.get(p)?.persona} size={22} />{m.projected && slotBadge(m.slotStates?.[i])}{m.deckNames?.[i] && !people.get(p)?.name?.includes(m.deckNames[i]) && <small className="match-deck-name">{m.deckNames[i]}</small>}</> : m.status === 'pending' || m.status === 'skipped' ? 'To be determined' : 'Bye'}</span><strong>{m.seriesWins?.[i] ?? m.score?.[i] ?? (p && p === m.winner ? '✓' : '–')}</strong></div>)}
           {m.projected && m.slotStates?.some(state => state === 'projected' || state === 'clinched') && <small className="projection-note">Projection · subject to change</small>}
           {!!m.seriesGames?.length && <details><summary>Series matches & replays</summary><div className="match-log-popover">{m.seriesGames.map((game, i) => <p key={i}>Match {i + 1}: {people.get(game.winner)?.name}{game.score ? ` · ${game.score.join('–')}` : ''}{game.replayId && <button type="button" onClick={() => onReplays(game.replayId!)}>Replay match {i + 1}</button>}</p>)}</div></details>}
           {!!m.attempts?.some(attempt=>attempt.error && attempt.replayId) && <details><summary>Interrupted attempts & recordings</summary><div className="match-log-popover">{m.attempts.map((attempt,index)=>attempt.error && attempt.replayId ? <p key={index}>Attempt {index+1}: {attempt.error} <button type="button" onClick={()=>onReplays(attempt.replayId!)}>Replay interrupted attempt {index+1}</button></p> : null)}</div></details>}

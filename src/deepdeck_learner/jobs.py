@@ -2027,9 +2027,20 @@ class JobManager:
                     {"id": deck_id, "name": name.rsplit(" · ", 2)[0], "cards": cards}
                 )
             name = str(policy.get("name", f"Agent seat {index}"))
+            persona = seat.get("persona")
+            display_name = seat.get("display_name")
             return {
                 "agentId": agent_id,
                 "name": name + playbook_suffix(variant),
+                # A competition entrant's character (`competition_names.entrant_persona`).
+                **(
+                    {"displayName": display_name[:100], "persona": persona}
+                    if isinstance(display_name, str)
+                    and display_name.strip()
+                    and display_name.isprintable()
+                    and isinstance(persona, dict)
+                    else {}
+                ),
                 **playbook_field(variant),
                 "policyPath": str(policy_path),
                 "policyRevision": int(policy.get("revision", 1)),
