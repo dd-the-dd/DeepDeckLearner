@@ -569,17 +569,29 @@ BONUS_ZONES = ("boost", "tough", "boostEot", "toughEot")
 difference the Engine shows) and until end of turn (`boostEot`, `toughEot`: a pump on itself)."""
 
 
+def lineage(kind: str, info: Mapping[str, Any]) -> tuple[str, ...]:
+    """A kind and the kinds it was derived from (a keyword grant, an Aura with keywords): a
+    derived creature keeps the lasting bonuses of the kinds it came from, read in place."""
+    return (kind, *info.get("parents", ()))
+
+
+def _lasting(side: str, kind: str, info: Mapping[str, Any], zone: str) -> tuple[tuple[float, str, bool], ...]:
+    """A kind's lasting bonus terms: its own place, then its parents' kept out of the relaxed
+    bound (exact when fired; counting them in the bound made the proof search 6 times slower)."""
+    return tuple((1.0, f"{zone}:{side}:{k}", k != kind) for k in lineage(kind, info))
+
+
 def power_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
-    """A kind's power: its body's, its side's anthem, its lasting and end-of-turn bonuses."""
-    return Lin(float(info["power"]), ((1.0, f"anthem:{side}", False), (1.0, f"boost:{side}:{kind}", False),
+    """A kind's power: its body's, its side's anthem, its lasting bonuses (its own and its
+    parents') and its end-of-turn bonus."""
+    return Lin(float(info["power"]), ((1.0, f"anthem:{side}", False), *_lasting(side, kind, info, "boost"),
                                       (1.0, f"boostEot:{side}:{kind}", False)))
 
 
 def toughness_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
     """A kind's toughness: its body's, plus its `tough` and `toughEot` places (the live bonus or
     malus the Engine shows, an Aura's toughness, a pump until end of turn)."""
-    return Lin(float(info["toughness"]), ((1.0, f"tough:{side}:{kind}", False),
-                                          (1.0, f"toughEot:{side}:{kind}", False)), floor=0.0)
+    return Lin(float(info["toughness"]), (*_lasting(side, kind, info, "tough"), (1.0, f"toughEot:{side}:{kind}", False)), floor=0.0)
 
 
 def carried_const(value: float) -> Lin:
@@ -1218,10 +1230,12 @@ class NetBuilder:
                                         toughness=info["toughness"], keywords={*info["keywords"], keyword},
                                         card=info.get("card"))
                 self.net.kinds[(q, derived)]["base"] = base_kind
+                self.net.kinds[(q, derived)]["parents"] = lineage(kind, info)
                 self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
                 inputs, outputs = [(f"bf:{q}:{kind}", const(1))], [(f"bf:{q}:{derived}", const(1))]
-                # the same ability's pump on it follows it (its lasting bonuses are not copied: a copy
-                # adds up on each move, and the relaxed h then overrates every grant)
+                # the same ability's pump on it follows it; its lasting bonuses are read from its
+                # parent kinds (`lineage`), not copied: a copy adds up on each move, and the relaxed
+                # h then overrates every grant
                 pumped = {f"{zone}:{q}:{kind}": f"{zone}:{q}:{derived}" for zone in ("boostEot", "toughEot")}
                 moved = [(pumped.get(place, place), weight) for place, weight in moved] if own else moved
             out.append(Transition(
@@ -1530,6 +1544,7 @@ class NetBuilder:
                                         power=info["power"] + power, toughness=info["toughness"] + toughness,
                                         keywords={*info["keywords"], *extra}, card=info.get("card"))
                 self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
+                self.net.kinds[(q, derived)]["parents"] = lineage(kind, info)
                 inputs = [(f"bf:{q}:{kind}", const(1))]
                 outputs = [(f"bf:{q}:{derived}", const(1))]
             else:

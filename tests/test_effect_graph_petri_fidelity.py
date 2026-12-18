@@ -10,7 +10,7 @@ from test_effect_graph_petri_leaves import BEAR, CONTROLLER, CREATURE, TARGET, c
 
 from deepdeck_examples.effect_graph.adversarial import Mover
 from deepdeck_examples.effect_graph.cast_profile import parse_cost
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking, power_of
 
 SELF = {"kind": "self"}
 UNTIL_EOT = {"kind": "untilEndOfCurrentTurn"}
@@ -171,6 +171,10 @@ def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_takes_the_pum
     grant = next(t for t in net.transitions.values() if t.id.startswith("act:me:Berserker:0+menace"))
     outputs = {p: w for p, w in grant.outputs}
     assert outputs["boostEot:me:Berserker+menace"].const == 1.0 and "boostEot:me:Berserker" not in outputs
+    # its lasting bonus stays on the base kind and the derived kind reads it
+    info = net.kinds[("me", "Berserker+menace")]
+    assert power_of("me", "Berserker+menace", info).value({"boost:me:Berserker": 2}) == 5.0
+    assert not any(p.startswith(("boost:", "tough:")) for p, _ in grant.outputs)
 
 
 def test_a_spell_that_untaps_chosen_lands_readies_that_many() -> None:
