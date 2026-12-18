@@ -90,8 +90,20 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         out[f"lost:{side}"] = get(f"Lost:{side}", 0.0)
         for family in COUNTED:
             out[f"{family}:{side}"] = get(f"{family}:{side}", 0.0)
+    paired: dict[tuple[str, str], float] = defaultdict(float)
     for place, value in marking.items():
         if not value:
+            continue
+        pair = net.pairs.get(place)
+        if pair is not None:
+            # a blocked attacker: still on the battlefield, attacking (tapped unless vigilant)
+            side, kind = pair
+            base = kind.split("+", 1)[0]
+            paired[pair] += value
+            out[f"bf:{side}:{base}"] += value
+            out[f"attacking:{side}:{base}"] += value
+            if "vigilance" not in (net.kinds.get(pair) or {}).get("keywords", ()):
+                out[f"tapped:{side}:{base}"] += value
             continue
         if place.startswith("phase:"):
             out[place] = value
@@ -117,7 +129,7 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         elif zone == "dmg":
             out[f"dmg:{side}:{base}"] += value
     for (side, kind), info in net.kinds.items():
-        count = sum(get(f"{zone}:{side}:{kind}", 0.0) for zone in ON_BATTLEFIELD)
+        count = sum(get(f"{zone}:{side}:{kind}", 0.0) for zone in ON_BATTLEFIELD) + paired.get((side, kind), 0.0)
         if count:
             out[f"power:{side}"] += count * (info["power"] + get(f"anthem:{side}", 0.0) + get(f"boost:{side}:{kind}", 0.0))
             out[f"toughness:{side}"] += count * info["toughness"]
@@ -309,6 +321,11 @@ def _keys_written(net: PetriNet, t: Transition) -> set[str]:
 
 
 def _keys_of_place(net: PetriNet, place: str) -> set[str]:
+    pair = net.pairs.get(place)
+    if pair is not None:
+        side, base = pair[0], pair[1].split("+", 1)[0]
+        return {f"bf:{side}:{base}", f"attacking:{side}:{base}", f"tapped:{side}:{base}",
+                f"power:{side}", f"toughness:{side}"}
     parts = place.split(":")
     if place.startswith("phase:"):
         return {place}
@@ -349,7 +366,8 @@ def reach(net: PetriNet, start: Mapping[str, float], target: Mapping[str, float]
           baseline: tuple[Mapping[str, float], Mapping[str, float]] | None = None,
           skip: Iterable[str] = (), max_nodes: int = 3000, max_seconds: float = 5.0, max_depth: int = 8) -> Reach:
     """Can the net produce the Engine's step? Best-first from `start` (a marking) over every
-    non-urgent transition (urgent ones settle after each move), toward a marking whose view
+    player's moves (`adversarial.Mover`: mana made as a move needs it; urgent transitions settle
+    after each move), toward a marking whose view
     agrees with `target` (the next position's view), at most `max_depth` moves deep. Returns the
     matching path, or the closest marking's divergences, blamed on its path; `cut` says the node
     or time budget stopped it before every marking within the depth was seen."""
@@ -369,29 +387,30 @@ def reach(net: PetriNet, start: Mapping[str, float], target: Mapping[str, float]
     seen = {_key(first)}
     nodes = 0
     started = time.perf_counter()
-    candidates = [t for t in net.transitions.values() if not t.urgent]
+    from .adversarial import Mover
+
+    # every player's choices, mana made as each move needs it; the moves nobody chooses once
+    movers = [Mover(net, side, relevant=None, own_turn_moves=index == 0) for index, side in enumerate(net.players)]
     while frontier and nodes < max_nodes:
         if time.perf_counter() - started > max_seconds:
             break
         _, depth, _, marking, path = heapq.heappop(frontier)
         if depth >= max_depth:
             continue
-        for t in candidates:
-            if not net.enabled(marking, t):
-                continue
-            nodes += 1
-            after = net.settle(net.fire(marking, t))
-            key = _key(after)
-            if key in seen:
-                continue
-            seen.add(key)
-            d, divs = distance(after)
-            steps = [*path, t.id]
-            if d == 0:
-                return Reach(True, nodes, steps)
-            if d < best[0] or (d == best[0] and len(steps) < len(best[1])):
-                best = (d, steps, divs)
-            heapq.heappush(frontier, (d, depth + 1, next(counter), after, steps))
+        for mover in movers:
+            for steps_taken, after in mover.moves(marking):
+                nodes += 1
+                key = _key(after)
+                if key in seen:
+                    continue
+                seen.add(key)
+                d, divs = distance(after)
+                steps = [*path, *(s.transition for s in steps_taken for _ in range(s.times))]
+                if d == 0:
+                    return Reach(True, nodes, steps)
+                if d < best[0] or (d == best[0] and len(steps) < len(best[1])):
+                    best = (d, steps, divs)
+                heapq.heappush(frontier, (d, depth + 1, next(counter), after, steps))
     cut = any(depth < max_depth for _, depth, _, _, _ in frontier)
     return Reach(False, nodes, best[1], blame(net, best[1], best[2]), cut=cut)
 

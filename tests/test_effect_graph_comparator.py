@@ -136,3 +136,21 @@ def test_live_power_is_compared_as_a_change() -> None:
                          calculatedStats={"a1": {"currentPower": 5, "currentToughness": 3}})
     found = C.compare(C.view(net, marking), C.observed_view(net, pumped, "p1"), baseline=baseline)
     assert [(d.quantity, d.predicted, d.observed) for d in found] == [("power:me", 0.0, 2.0)]
+
+
+def test_a_block_is_reached_and_the_blocked_attacker_still_attacks() -> None:
+    from test_effect_graph_petri_leaves import BEAR
+
+    net = build_petri_net([BEAR], [BEAR])
+
+    def blocks(*, after: bool) -> dict[str, Any]:
+        combat = {"attackers": [{"attackerId": "b2"}],
+                  "blockers": [{"attackerId": "b2", "blockerId": "b1"}] if after else []}
+        return observation(player("p1", 20, battlefield=[card("Bear", BEAR, "b1")]),
+                           player("p2", 20, battlefield=[card("Bear", BEAR, "b2", tapped=True)]),
+                           active=1, step="declareBlockers", combat=combat)
+
+    marking, baseline, target = views(net, blocks(after=False), blocks(after=True))
+    assert target["attacking:opponent:Bear"] == 1 and target["blocking:me:Bear"] == 1
+    found = C.reach(net, marking, target, baseline=baseline)
+    assert found.found and found.path == ["block:opponent:Bear:me:Bear"]

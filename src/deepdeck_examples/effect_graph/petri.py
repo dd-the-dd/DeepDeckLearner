@@ -1985,9 +1985,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     remaining = sides.get(active, {}).get("landPlaysRemaining")
     marking[f"landDrops:{active}"] = float(remaining) if isinstance(remaining, (int, float)) else \
         1 + marking[f"extraLand:{active}"]
-    if step == "declareAttackers" and not attacking:
-        # attackers are being declared: every creature may still be (the pass into it fills this)
-        marking[f"attacks:{active}"] = marking[f"creatures:{active}"]
+    if step == "declareAttackers":
+        # attackers are being declared: every creature not declared yet may still be (the pass
+        # into the step fills this; the Engine may show the declarations one by one)
+        declared = sum(1 for c in sides.get(active, {}).get("battlefield") or []
+                       if isinstance(c, Mapping) and str(c.get("instanceId") or "") in attacking)
+        marking[f"attacks:{active}"] = max(0.0, marking[f"creatures:{active}"] - declared)
     for place in net.places:
         if place.startswith(f"once:{active}:"):
             marking[place] = 1
