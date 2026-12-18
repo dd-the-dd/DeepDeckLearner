@@ -1,5 +1,6 @@
 import type {DeckSummary, ProgrammaticAgent} from './api';
 import {labelMatch} from './SelectionFilters';
+import {formatLabel} from './deck-search';
 import type {PlaySeat} from './play-preparation';
 
 export type PlayPool = {
@@ -8,9 +9,17 @@ export type PlayPool = {
   problem: string;
 };
 
-/** Preview only. The local controller remains authoritative and freezes the draw. */
+const illegal = (deck: DeckSummary) => deck.legality?.status === 'illegal';
+
+/** Preview only. The local controller remains authoritative and freezes the draw. A deck that
+ * cannot be made legal in the format is never drawn at random, and choosing it is refused. */
 export function playPool(seat: PlaySeat, format: 'legacy' | 'commander', agents: ProgrammaticAgent[], localDecks: DeckSummary[]): PlayPool {
-  const local = localDecks.filter(deck => deck.format === format && !deck.unavailable && labelMatch(deck, seat.deckTag, seat.deckCollection));
+  const chosen = seat.deckId && seat.deckId !== 'random' ? localDecks.find(deck => deck.id === seat.deckId) : undefined;
+  if (chosen && illegal(chosen)) {
+    const reason = chosen.legality?.problems[0];
+    return {candidates: [], decks: [], problem: `${chosen.name} is not legal in ${formatLabel(format)}${reason ? `: ${reason}` : ''}. Fix it in Decks or choose another deck.`};
+  }
+  const local = localDecks.filter(deck => deck.format === format && !deck.unavailable && !illegal(deck) && labelMatch(deck, seat.deckTag, seat.deckCollection));
   const requested = local.filter(deck => seat.deckId === 'random' || deck.id === seat.deckId);
   if (seat.kind === 'human') return {candidates: [], decks: requested, problem: requested.length ? '' : 'No local deck matches this choice. Change the deck filters or import a matching deck.'};
   const selected = agents.filter(agent => agent.format === format && (seat.agentId === 'random' || agent.id === seat.agentId) && labelMatch(agent, seat.agentTag, seat.agentCollection));

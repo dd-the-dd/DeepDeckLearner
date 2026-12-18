@@ -804,6 +804,24 @@ test('the Default agent picker overrides the general agent, or goes back to the 
   sessionStorage.clear();
 });
 
+test('a deck that cannot be made legal shows disabled with its reason, and leaves a random entrant\'s pool', async () => {
+  const illegal = {id: 'deck-x', name: 'Oops', format: 'legacy', version: 1, legality: {status: 'illegal', problems: ['Too few cards'], changes: []}, colors: [], playableCardCount: 40} as DeckSummary;
+  const field = [agents[0], {...agents[1], deckVersionIds: ['deck-b', 'deck-x'], decks: [...agents[1].decks, illegal]}] as ProgrammaticAgent[];
+  render(<CompetitionBuilder agents={field} decks={[...agents.flatMap(a => a.decks) as DeckSummary[], illegal]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  addTwo();
+  fireEvent.focus(screen.getByRole('combobox', {name: 'Entrant 2 deck'}));
+  const option = screen.getByRole('option', {name: /^Oops/});
+  expect(option).toHaveAttribute('aria-disabled', 'true');
+  expect(option).toHaveTextContent('Not legal in Legacy: Too few cards');
+  fireEvent.click(option);
+  expect(screen.getByRole('combobox', {name: 'Entrant 2 deck'})).not.toHaveValue('Oops');
+  fireEvent.blur(screen.getByRole('combobox', {name: 'Entrant 2 deck'}));
+  // Both entrants stay on a random deck: the illegal one is out of the pool, nothing blocks the start.
+  fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
+  await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
+  expect(screen.queryByText(/cannot be made legal/)).not.toBeInTheDocument();
+});
+
 test('A deck with legality issues shows an icon on its entrant row that expands and collapses the details', () => {
   const adjusted = {id: 'deck-a', name: 'Delver', format: 'legacy', version: 1, legality: {status: 'adjusted', problems: [], changes: [{name: 'Brainstorm', section: 'main', reason: 'copy_limit', quantity: 1}]}, colors: [], playableCardCount: 60} as DeckSummary;
   render(<CompetitionBuilder agents={agents} decks={[adjusted, agents[1].decks[0] as DeckSummary]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);

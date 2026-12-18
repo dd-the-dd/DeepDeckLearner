@@ -1074,7 +1074,10 @@ class CompetitionService:
                         a
                         for a in list_agents(self.root)
                         if a.get("format") == c["format"]
-                        and any(not d.get("unavailable") for d in a.get("decks", []))
+                        and deck_legality.legal_deck_ids(
+                            self.root,
+                            [str(d["id"]) for d in a.get("decks", []) if not d.get("unavailable")],
+                        )
                     ]
                 # Every pilot, and its "· Playbook" variant where the format offers one.
                 options = [(a, False) for a in pool] + [
@@ -1105,9 +1108,16 @@ class CompetitionService:
                 d for d in ids if (self.root / ".deepdeck" / "decks" / f"{d}.json").is_file()
             ]
             # A missing download is reported when the match starts, as for a chosen deck.
-            candidates = downloaded or ids
+            # A random draw never picks a deck that cannot be made legal.
+            candidates = deck_legality.legal_deck_ids(self.root, downloaded) or (
+                [] if downloaded else ids
+            )
             if not candidates:
-                raise ValueError(f"{p['name']}: choose a deck mastered by this agent.")
+                raise ValueError(
+                    f"{p['name']}: choose a deck mastered by this agent."
+                    if not downloaded
+                    else f"{p['name']}: none of this agent's decks is legal in {c['format']}."
+                )
             deck_id = candidates[rng.randrange(len(candidates))]
             p.update(deck_id=deck_id, randomDeck=True, deckName=self._deck_name(deck_id))
 

@@ -102,3 +102,50 @@ def test_deck_labels_persist_separately_from_card_tags(tmp_path):
     )
     assert updated["tags"] == snapshot["tags"] == ["combo"]
     assert snapshot["collections"] == []
+
+
+def _illegal(root, deck_id="bad"):
+    """A Legacy deck with cards that cannot be made legal: far under 60 main-deck cards."""
+    (root / ".deepdeck" / "decks" / f"{deck_id}.json").write_text(
+        json.dumps({"id": deck_id, "name": "Bad", "format": "legacy",
+                    "cards": [{"name": "Island", "quantity": 10, "section": "main"}]}),
+        encoding="utf-8",
+    )
+
+
+def test_a_random_draw_never_picks_a_deck_that_cannot_be_made_legal(tmp_path):
+    first, _ = catalog(tmp_path)
+    _illegal(tmp_path)
+    update_agent(tmp_path, first["id"], {"deckVersionIds": ["a", "b", "bad"]})
+    for seed in range(20):
+        agent, human = resolve_seats(
+            tmp_path,
+            [{"kind": "agent", "agent_id": first["id"], "deck_id": "random"},
+             {"kind": "human", "deck_id": "random"}],
+            "legacy",
+            seed,
+        )
+        assert "bad" not in agent["_deck_candidates"] and "bad" not in agent["_selection"]["deckCandidates"]
+        assert human["deck_id"] != "bad" and "bad" not in human["_selection"]["deckCandidates"]
+
+
+def test_choosing_a_deck_that_cannot_be_made_legal_is_refused(tmp_path):
+    first, _ = catalog(tmp_path)
+    _illegal(tmp_path)
+    update_agent(tmp_path, first["id"], {"deckVersionIds": ["a", "bad"]})
+    for seat in ({"kind": "human", "deck_id": "bad"},
+                 {"kind": "agent", "agent_id": first["id"], "deck_id": "bad"}):
+        with pytest.raises(ValueError, match="Bad is not legal in Legacy: Legacy needs at least 60"):
+            resolve_seats(tmp_path, [seat], "legacy", 1)
+
+
+def test_a_random_agent_whose_only_decks_are_illegal_is_never_drawn(tmp_path):
+    first, second = catalog(tmp_path)
+    _illegal(tmp_path)
+    update_agent(tmp_path, second["id"], {"deckVersionIds": ["bad"]})
+    for seed in range(10):
+        (seat,) = resolve_seats(
+            tmp_path, [{"kind": "agent", "agent_id": "random", "deck_id": "random"}], "legacy", seed
+        )
+        assert seat["agent_id"] == first["id"]
+        assert seat["_selection"]["agentCandidates"] == [first["id"]]
