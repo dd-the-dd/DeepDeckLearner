@@ -304,3 +304,22 @@ def test_tokens_in_a_deck_list_are_not_looked_up(tmp_path, monkeypatch):
     deck_legality.check(tmp_path, {"format": "legacy", "cards": [mountains(), token]})
 
     assert requests == [["mountain"]]
+
+
+def test_the_real_card_wins_over_a_playtest_card_of_the_same_name(tmp_path, monkeypatch):
+    """Mystery Booster's playtest "Wasteland" is never legal; the real Wasteland is."""
+    playtest = {"name": "Wasteland", "set": "cmb2", "set_type": "funny", "promo_types": ["playtest"],
+                "legalities": {"legacy": "not_legal", "commander": "not_legal"}}
+    real = {"name": "Wasteland", "set": "tmp", "set_type": "expansion",
+            "legalities": {"legacy": "legal", "commander": "legal"}}
+    for answer in ([playtest, real], [real, playtest]):
+        root = tmp_path / str(len(answer)) / answer[0]["set"]
+        monkeypatch.setattr(deck_legality, "_request_collection", lambda names, a=answer: a)
+        assert deck_legality.card_legalities(root, ["Wasteland"])["wasteland"]["legacy"] == "legal"
+    # Only the playtest card answers: unknown, never "not legal".
+    monkeypatch.setattr(deck_legality, "_request_collection", lambda names: [playtest])
+    assert "wasteland" not in deck_legality.card_legalities(tmp_path / "alone", ["Wasteland"])
+    deck = [{"name": "Wasteland", "quantity": 4, "section": "main"},
+            {"name": "Island", "quantity": 56, "section": "main", "typeLine": "Basic Land — Island"}]
+    _, report = deck_legality.enforce(tmp_path / "alone", deck, "legacy")
+    assert report["status"] == "ok" and "Wasteland" in report["unchecked"]

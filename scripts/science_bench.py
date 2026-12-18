@@ -80,6 +80,12 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     # E2: Brainstorm puts back the cards worth least in hand and keeps a shuffle outlet.
     "put-back": lambda: ForgeReferenceAgent(put_back_equity=True),
     "guards": lambda: _guarded(),
+    # Combat regime, PR 1: the attack plan is on by default; this is the agent before it.
+    "no-attack-plan": lambda: ForgeReferenceAgent(combat_plan=False),
+    # Combat regime, PR 2: the block plan alone added (attack plan on); the control is the agent of PR 1.
+    "no-block-plan": lambda: _without_block_plan(),
+    # Combat regime, PR 3: the plans without the race (trades by profile, chumps only at lethal).
+    "no-race": lambda: ForgeReferenceAgent(combat_race=False),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 
@@ -226,6 +232,12 @@ class Auditor(Agent):
             "theirPayable": payable_mana(game, opponent.id) if opponent else None,
             "actions": [a.label[:120] for a in decision.actions[:16]],
         })
+
+
+def _without_block_plan() -> Agent:
+    agent = ForgeReferenceAgent()
+    agent._block_planner = None
+    return agent
 
 
 def _guarded() -> Agent:

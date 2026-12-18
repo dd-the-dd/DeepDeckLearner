@@ -189,15 +189,31 @@ def _deck(root: Path, deck_id: str, name: str, game_format: str = "legacy") -> N
                 "version": 1,
                 "format": game_format,
                 "colors": ["U"],
+                # A legal deck of its format: 60 cards, or 99 and a commander.
                 "cards": [
                     {
                         "cardId": f"{deck_id}-island",
                         "name": "Island",
                         "typeLine": "Basic Land — Island",
-                        "quantity": 60,
+                        "quantity": 99 if game_format == "commander" else 60,
                         "section": "main",
                         "rules": [],
-                    }
+                    },
+                    *(
+                        [
+                            {
+                                "cardId": f"{deck_id}-commander",
+                                "name": "Talrand, Sky Summoner",
+                                "typeLine": "Legendary Creature — Merfolk Wizard",
+                                "colorIdentity": ["U"],
+                                "quantity": 1,
+                                "section": "commander",
+                                "rules": [],
+                            }
+                        ]
+                        if game_format == "commander"
+                        else []
+                    ),
                 ],
             }
         ),

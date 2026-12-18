@@ -45,11 +45,23 @@ def deck_catalog(root: Path, game_format: str) -> dict[str, dict[str, Any]]:
 def resolve_seats(
     root: Path, seats: list[dict[str, Any]], game_format: str, seed: int
 ) -> list[dict[str, Any]]:
-    """Freeze candidates before execution; never widen an empty filtered pool."""
+    """Freeze candidates before execution; never widen an empty filtered pool.
+
+    A deck that cannot be made legal in the format is never drawn at random, and choosing it
+    is refused with its reason (the deck pickers show it disabled)."""
     from .agent_studio import list_agents
+    from .deck_legality import check, describe
 
     rng = random.Random(seed)
     decks = deck_catalog(root, game_format)
+    reports: dict[str, dict[str, Any]] = {}
+
+    def illegal(key: str) -> bool:
+        if not decks[key].get("cards"):  # No card list to judge: the launch reports it.
+            return False
+        if key not in reports:  # Cached card legalities, as in the pickers: no Scryfall wait.
+            reports[key] = check(root, decks[key], fetch=False)
+        return bool(reports[key]["status"] == "illegal")
     agents = sorted(list_agents(root), key=lambda agent: agent["id"])
     resolved = []
     for index, source in enumerate(seats, 1):
@@ -57,6 +69,12 @@ def resolve_seats(
             raise ValueError(f"Seat {index} is invalid.")
         seat = dict(source)
         deck_id = str(seat.get("deck_id", "random")) or "random"
+        if deck_id != "random" and deck_id in decks and illegal(deck_id):
+            name = str(decks[deck_id].get("name") or deck_id)
+            raise ValueError(
+                f"Seat {index}: {name} is not legal in {game_format.title()}: "
+                f"{describe(reports[deck_id]).rstrip('.')}. Fix it in Decks or choose another deck."
+            )
 
         def eligible_decks(
             agent: dict[str, Any] | None,
@@ -70,13 +88,15 @@ def resolve_seats(
                 if key in mastered
                 and (deck_id == "random" or key == deck_id)
                 and matches(deck, seat, "deck")
+                and not illegal(key)
             )
 
         if seat.get("kind") == "human":
             human_candidates = eligible_decks(None)
             if not human_candidates:
                 raise ValueError(
-                    f"Seat {index}: no local/imported deck matches the selected tags or collection."
+                    f"Seat {index}: no legal local or imported deck matches the selected tags "
+                    "or collection."
                 )
             seat["deck_id"] = rng.choice(human_candidates) if deck_id == "random" else deck_id
             seat["_selection"] = {"deckCandidates": human_candidates, "requestedDeck": deck_id}
@@ -92,7 +112,8 @@ def resolve_seats(
             ]
             if not candidates:
                 raise ValueError(
-                    f"Seat {index}: no agent and mastered deck match the selected tags or collection."
+                    f"Seat {index}: no agent with a legal mastered deck matches the selected "
+                    "tags or collection."
                 )
             agent = rng.choice(candidates) if agent_id == "random" else candidates[0]
             seat["agent_id"] = agent["id"]

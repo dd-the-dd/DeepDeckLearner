@@ -89,6 +89,13 @@ def _request_collection(names: list[str]) -> list[dict[str, Any]]:
     return [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
 
 
+def _is_playtest(card: Mapping[str, Any]) -> bool:
+    """A playtest or Un-card that shares a real card's name (Mystery Booster's playtest cards
+    include another "Wasteland", never legal). Its legality is never the real card's: such an
+    answer is ignored, so the name stays unknown rather than wrongly "not legal"."""
+    return "playtest" in (card.get("promo_types") or []) or card.get("set_type") == "funny"
+
+
 def _fetch(root: Path, keys: Iterable[str]) -> None:
     """Ask Scryfall for every stale key and remember the answer, found or not.
 
@@ -112,7 +119,7 @@ def _fetch(root: Path, keys: Iterable[str]) -> None:
             by_name: dict[str, dict[str, Any]] = {}
             for card in found:
                 legalities = card.get("legalities")
-                if not isinstance(legalities, dict):
+                if not isinstance(legalities, dict) or _is_playtest(card):
                     continue
                 entry = {
                     "fetchedAt": now,
@@ -380,6 +387,27 @@ def check(root: Path, deck: Mapping[str, Any], *, fetch: bool = True) -> dict[st
     """The report for a saved deck. Interactive requests pass ``fetch=False``."""
     cards = [card for card in deck.get("cards", []) if isinstance(card, dict)]
     return enforce(root, cards, str(deck.get("format", "legacy")), fetch=fetch)[1]
+
+
+def illegal_report(root: Path, deck_id: str) -> dict[str, Any] | None:
+    """The report of a downloaded deck that cannot be made legal, else None.
+
+    Uses the cached card legalities, like the deck pickers, so a launch never waits on
+    Scryfall. A deck that cannot be read, or has no card list, is left to the launch, which
+    reports it."""
+    try:
+        deck = json.loads((root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(deck, dict) or not deck.get("cards"):
+        return None
+    report = check(root, deck, fetch=False)
+    return report if report["status"] == "illegal" else None
+
+
+def legal_deck_ids(root: Path, deck_ids: Iterable[str]) -> list[str]:
+    """The decks a random draw may pick: never one that cannot be made legal."""
+    return [deck_id for deck_id in deck_ids if illegal_report(root, str(deck_id)) is None]
 
 
 _REASONS = {

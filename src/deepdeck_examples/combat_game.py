@@ -207,11 +207,16 @@ def best_blocks(attackers: Sequence[Body], defenders: Sequence[Body], life: int)
             spare.remove(chump)
             pair_list.append((i, chump))
             through -= gain(attackers[i], defenders[chump])[0]
-    blocks = tuple((attackers[i], defenders[j]) for i, j in pair_list)
+    return with_blocks(attackers, tuple((attackers[i], defenders[j]) for i, j in pair_list))
+
+
+def with_blocks(attackers: Sequence[Body], blocks: tuple[tuple[Body, Body], ...]) -> Combat:
+    """The combat that these (attacker, blocker) pairs make, one blocker per attacker."""
+    hitters = _remove(attackers, [a for a, _ in blocks])
+    through = sum(unblocked_damage(a) for a in hitters) + sum(blocked_damage(a, b) for a, b in blocks)
     dead_a = tuple(a for a, b in blocks if exchange(a, b)[0])
     dead_b = tuple(b for a, b in blocks if exchange(a, b)[1])
-    hitters = tuple(attackers[i] for i in range(n) if i not in {i for i, _ in pair_list})
-    return Combat(tuple(attackers), blocks, through, dead_a, dead_b, hitters)
+    return Combat(tuple(attackers), blocks, through, dead_a, dead_b, tuple(hitters))
 
 
 def attack_subsets(creatures: Sequence[Body]) -> Iterable[tuple[Body, ...]]:
@@ -287,6 +292,42 @@ def choose_attack(ours: Sequence[Body], theirs: Sequence[Body], our_life: int, t
     sound = [o for o in options if _worth_making(o.combat, their_life)]
     safe = [o for o in sound if not o.riposte_lethal] or sound or options
     return max(safe, key=lambda o: _attack_key(o.combat))
+
+
+def _pick(options: Sequence[AttackChoice], their_life: int, trades: bool) -> AttackChoice:
+    """`choose_attack`'s rule, with even trades kept only when ``trades``, and then the attack
+    that kills the most is preferred among equal damage and material."""
+    lethal = [o for o in options if o.lethal]
+    if lethal:
+        return lethal[0]
+    sound = [o for o in options if _worth_making(o.combat, their_life)
+             and (trades or o.combat.net > 0 or not o.combat.attackers_dead or o.combat.through >= their_life)]
+    safe = [o for o in sound if not o.riposte_lethal] or sound or list(options)
+
+    def key(o: AttackChoice) -> tuple[int, int, int, int]:
+        killed = sum(b.worth for b in o.combat.blockers_dead) if trades else 0
+        return o.combat.through, o.combat.net, killed, -len(o.combat.attackers)
+
+    return max(safe, key=key)
+
+
+def plan_attack(able: Sequence[Body], home: Sequence[Body], blockers: Sequence[Body], raiders: Sequence[Body],
+                our_life: int, their_life: int, trades: bool = False) -> AttackChoice:
+    """The attack to declare now, as `choose_attack` picks it, on the real board.
+
+    ``able``: my creatures that can attack now (the legal attackers); ``home``: my other untapped
+    creatures, blockers on the opponent's next turn; ``blockers``: the opponent's creatures that
+    can block now; ``raiders``: the opponent's creatures, the counterattack next turn (tapped ones
+    untap first). ``trades``: even trades (material lost equals material killed) are welcome, as a
+    beatdown player takes them to clear blockers; otherwise an attack loses no attacker unless it
+    kills more than it loses."""
+    mine = list(able) + list(home)
+    options = []
+    for subset in attack_subsets(able):
+        combat = best_blocks(subset, blockers, their_life)
+        riposte = all_out(_remove(raiders, combat.blockers_dead), home_after(mine, combat), our_life)
+        options.append(AttackChoice(combat, riposte, riposte.through >= our_life, combat.through >= their_life))
+    return _pick(options, their_life, trades)
 
 
 def forced_defense(ours: Sequence[Body], theirs: Sequence[Body], our_life: int,
@@ -379,6 +420,40 @@ def coupled_race(ours: Sequence[Body], theirs: Sequence[Body], our_life: int, th
         boards[other] = _remove(yours, combat.blockers_dead)
         active = other
     return Race(None, NEVER, held_back)
+
+
+def _race_rank(race: Race) -> tuple[int, int]:
+    """Better races sort higher: we win sooner > nobody kills > they win later."""
+    if race.winner == "us":
+        return 2, -race.turns
+    return (1, 0) if race.winner is None else (0, race.turns)
+
+
+def plan_blocks(attackers: Sequence[Body], blockers: Sequence[Body], ours: Sequence[Body],
+                theirs: Sequence[Body], our_life: int, their_life: int) -> tuple[Combat, Race]:
+    """The blocks to declare, and the race after them.
+
+    `best_blocks` first (free blocks, the most damage off, chumps only against lethal damage). Then,
+    while the coupled race after this combat is lost, the chump block that improves the race most is
+    added (a blocker traded for a turn of life), one at a time; a chump that does not change the
+    race is never made. ``ours`` / ``theirs``: every creature of each side, the race's boards (the
+    attackers and blockers among them)."""
+    def race_after(combat: Combat) -> Race:
+        return coupled_race(_remove(ours, combat.blockers_dead), _remove(theirs, combat.attackers_dead),
+                            our_life - combat.through, their_life, we_start=True)
+
+    combat = best_blocks(attackers, blockers, our_life)
+    race = race_after(combat)
+    while race.winner == "them":
+        spare = _remove(blockers, [b for _, b in combat.blocks])
+        free = sorted(_remove(attackers, [a for a, _ in combat.blocks]), key=unblocked_damage, reverse=True)
+        trials = [with_blocks(attackers, (*combat.blocks, (a, b))) for a in free for b in spare if can_block(b, a)]
+        scored = [(t, race_after(t)) for t in trials]
+        better = [(t, r) for t, r in scored if _race_rank(r) > _race_rank(race)]
+        if not better:
+            break
+        combat, race = max(better, key=lambda item: _race_rank(item[1]))
+    return combat, race
 
 
 # -- several ways to win -------------------------------------------------------------------------
