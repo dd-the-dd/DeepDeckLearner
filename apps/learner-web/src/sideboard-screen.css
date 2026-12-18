@@ -108,3 +108,12 @@
 
 .sideboard-footer { display: flex; justify-content: flex-end; gap: .6rem; }
 .sideboard-footer button { min-width: 8rem; }
+
+/* Shown at the next game's mulligan when the Engine skipped sideboarding (a deck without a sideboard). */
+.pixi-sideboard-note {
+  margin: 0;
+  max-width: 34rem;
+  color: #fde68a;
+  font-size: .8rem;
+  line-height: 1.4;
+}

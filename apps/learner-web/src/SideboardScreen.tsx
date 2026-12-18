@@ -82,6 +82,25 @@ export function matchScoreLabel(matchState: MatchState, seatPlayerId?: string) {
   return `Game ${gameNumber} · ${score}`;
 }
 
+type SeatView = {
+  decision?: { kind?: string; playerId?: string } | null;
+  matchState?: MatchState;
+  state?: { players?: Array<{ id?: string; sideboard?: unknown }> } | null;
+} | null | undefined;
+
+// The Engine skips sideboarding for a deck without a sideboard (a 75-card main deck, say):
+// without this note the next game just starts and the sideboard step looks lost.
+// eslint-disable-next-line react-refresh/only-export-components -- shared with the table renderer.
+export function noSideboardNote(view: SeatView, seatPlayerId?: string) {
+  const match = view?.matchState;
+  if (!seatPlayerId || !match || Number(match.gamesToWin ?? 1) <= 1 || Number(match.gameNumber ?? 1) < 2) return "";
+  if (view?.decision?.kind !== "mulligan" || view.decision.playerId !== seatPlayerId) return "";
+  const sideboard = view.state?.players?.find((player) => player.id === seatPlayerId)?.sideboard;
+  if (!Array.isArray(sideboard) || sideboard.length > 0) return "";
+  return `Your deck has no sideboard, so there was nothing to swap before game ${match.gameNumber}. `
+    + "Mark sideboard cards as Sideboard in the deck to sideboard between games.";
+}
+
 function primaryType(typeLine = "") {
   // A land creature (Dryad Arbor) counts as a land, as deck lists show it.
   if (/\bLand\b/u.test(typeLine)) return "Land";

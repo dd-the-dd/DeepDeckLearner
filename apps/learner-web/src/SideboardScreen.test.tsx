@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import SideboardScreen, { groupSideboardCards, matchScoreLabel, sideboardDecision } from "./SideboardScreen";
+import SideboardScreen, { groupSideboardCards, matchScoreLabel, noSideboardNote, sideboardDecision } from "./SideboardScreen";
 
 const main = Array.from({ length: 60 }, (_, index) => `local-human:${index < 4 ? "bolt" : index < 8 ? "goyf" : "mountain"}:${index}`);
 const side = Array.from({ length: 15 }, (_, index) => `local-human:${index < 3 ? "blast" : "pyro"}:${60 + index}`);
@@ -108,5 +108,21 @@ describe("sideboarding screen", () => {
     expect(matchScoreLabel({ gameNumber: 3, gamesToWin: 2, phase: "game", winsByPlayerId: { "batch-seat-1": 1, "local-human": 0 } }, "local-human"))
       .toBe("Game 3 · 0–1");
     expect(matchScoreLabel({ gameNumber: 1, gamesToWin: 1, phase: "game", winsByPlayerId: {} }, "local-human")).toBe("");
+  });
+
+  // A 75-card deck saved without a sideboard: the Engine skips sideboarding and game 2 just
+  // starts. The player is told why instead of losing the step without a word.
+  test("explains a skipped sideboarding step at the next game's mulligan", () => {
+    const gameTwo = (sideboard: unknown[], extra: Record<string, unknown> = {}) => ({
+      decision: { kind: "mulligan", playerId: "local-human" },
+      matchState: { gameNumber: 2, gamesToWin: 2, phase: "game", winsByPlayerId: { "batch-seat-2": 1, "local-human": 0 } },
+      state: { players: [{ id: "local-human", sideboard }, { id: "batch-seat-2", sideboard: [] }] },
+      ...extra,
+    });
+    expect(noSideboardNote(gameTwo([]), "local-human")).toMatch(/^Your deck has no sideboard, so there was nothing to swap before game 2\./u);
+    expect(noSideboardNote(gameTwo([{ instanceId: "local-human:pyro:60" }]), "local-human")).toBe("");
+    expect(noSideboardNote(gameTwo([], { matchState: { gameNumber: 1, gamesToWin: 2, phase: "game" } }), "local-human")).toBe("");
+    expect(noSideboardNote(gameTwo([], { decision: { kind: "mulligan", playerId: "batch-seat-2" } }), "local-human")).toBe("");
+    expect(noSideboardNote(gameTwo([], { matchState: { gameNumber: 2, gamesToWin: 1, phase: "game" } }), "local-human")).toBe("");
   });
 });
