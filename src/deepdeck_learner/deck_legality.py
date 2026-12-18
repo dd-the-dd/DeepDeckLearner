@@ -89,6 +89,13 @@ def _request_collection(names: list[str]) -> list[dict[str, Any]]:
     return [card for card in data if isinstance(card, dict)] if isinstance(data, list) else []
 
 
+def _is_playtest(card: Mapping[str, Any]) -> bool:
+    """A playtest or Un-card that shares a real card's name (Mystery Booster's playtest cards
+    include another "Wasteland", never legal). Its legality is never the real card's: such an
+    answer is ignored, so the name stays unknown rather than wrongly "not legal"."""
+    return "playtest" in (card.get("promo_types") or []) or card.get("set_type") == "funny"
+
+
 def _fetch(root: Path, keys: Iterable[str]) -> None:
     """Ask Scryfall for every stale key and remember the answer, found or not.
 
@@ -112,7 +119,7 @@ def _fetch(root: Path, keys: Iterable[str]) -> None:
             by_name: dict[str, dict[str, Any]] = {}
             for card in found:
                 legalities = card.get("legalities")
-                if not isinstance(legalities, dict):
+                if not isinstance(legalities, dict) or _is_playtest(card):
                     continue
                 entry = {
                     "fetchedAt": now,
