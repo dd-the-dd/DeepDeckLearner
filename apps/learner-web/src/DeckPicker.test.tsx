@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import DeckPicker from './DeckPicker';
+import DeckPicker, { listPlacement } from './DeckPicker';
 import * as api from './api';
 import type { DeckFolders, DeckSummary } from './api';
 import { refreshDeckFolders } from './deck-search';
@@ -116,4 +116,37 @@ test('list and gallery share the search, filters and group headings', async () =
   fireEvent.change(screen.getByLabelText('Search decks or cards'), { target: { value: '' } });
   fireEvent.change(screen.getByLabelText('Deck tag'), { target: { value: 'tempo' } });
   expect(screen.getAllByRole('article').map((item) => item.querySelector('strong')?.textContent)).toEqual(['Delver v2']);
+});
+
+test('compact list is portaled out of a clipping container and fixed to the field', async () => {
+  const { container } = render(<div className="agent-pool-grid" style={{ overflow: 'hidden', height: 122 }}>
+    <DeckPicker variant="compact" label="Deck" decks={decks} value="" onChange={vi.fn()} /></div>);
+  const input = screen.getByRole('combobox', { name: 'Deck' });
+  fireEvent.focus(input);
+  const list = screen.getByRole('listbox');
+  expect(container.contains(list)).toBe(false);
+  expect(list.parentElement).toBe(document.body);
+  expect(input).toHaveAttribute('aria-controls', list.id);
+  expect(list.style.position).toBe('fixed');
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  expect(input.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('option')[1].id);
+  fireEvent.blur(input);
+  expect(screen.queryByRole('listbox')).toBeNull();
+});
+
+test('compact list opens in the open dialog that holds the field', () => {
+  render(<dialog open><DeckPicker variant="compact" label="Deck" decks={decks} value="" onChange={vi.fn()} /></dialog>);
+  fireEvent.focus(screen.getByRole('combobox', { name: 'Deck' }));
+  expect(screen.getByRole('listbox').parentElement?.tagName).toBe('DIALOG');
+});
+
+test('the list flips above the field when there is no room below, within the viewport', () => {
+  const rect = (top: number, left = 20, width = 200) => ({ top, bottom: top + 36, left, right: left + width, width, height: 36, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+  const viewport = { width: 1000, height: 800 };
+  expect(listPlacement(rect(100), viewport)).toMatchObject({ position: 'fixed', top: 140, maxHeight: 320, width: 340 });
+  const up = listPlacement(rect(700), viewport);
+  expect(up).toMatchObject({ bottom: 104 });
+  expect(up.top).toBeUndefined();
+  expect(listPlacement(rect(300, 20, 200), { width: 1000, height: 560 }).maxHeight).toBe(212);
+  expect(listPlacement(rect(100, 900), viewport).left).toBe(1000 - 340 - 8);
 });

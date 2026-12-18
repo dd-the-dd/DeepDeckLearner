@@ -8,7 +8,8 @@
 .deck-chooser-field input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 8px 2px; color: inherit; font: inherit; outline: none; }
 .deck-chooser-field:focus-within { outline: 2px solid var(--dd-accent, #2c6e8f); outline-offset: 1px; }
 .deck-chooser-browse { border: 0; border-left: 1px solid var(--dd-line); background: transparent; padding: 6px 8px; cursor: pointer; font-size: 12px; }
-.deck-chooser-options { position: absolute; z-index: 20; top: 100%; left: 0; right: 0; margin: 4px 0 0; padding: 4px; list-style: none; max-height: 320px; overflow: auto; border: 1px solid var(--dd-line); border-radius: 8px; background: var(--dd-paper); box-shadow: var(--dd-shadow); }
+/* Portaled to document.body and placed by `listPlacement` (fixed, under or above the field). */
+.deck-chooser-options { position: fixed; z-index: 1000; box-sizing: border-box; margin: 0; padding: 4px; list-style: none; max-height: 320px; overflow: auto; border: 1px solid var(--dd-line); border-radius: 8px; background: var(--dd-paper); box-shadow: var(--dd-shadow); }
 .deck-chooser-options [role="option"] { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 8px; padding: 6px 8px; border-radius: 5px; cursor: pointer; }
 .deck-chooser-options [role="option"] small { grid-column: 1 / -1; color: var(--dd-muted); font-size: 11px; }
 .deck-chooser-options [role="option"].active, .deck-chooser-options [role="option"]:hover { background: var(--dd-card); }

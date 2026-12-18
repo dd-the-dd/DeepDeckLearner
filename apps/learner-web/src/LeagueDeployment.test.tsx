@@ -1,7 +1,7 @@
 import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {afterEach, beforeEach, expect, test, vi} from 'vitest';
 import {LeagueHub} from './PlayerApp';
-import {poolAgentStatus} from './AgentLeaguePool';
+import {leaguePoolDecks,poolAgentStatus} from './AgentLeaguePool';
 import * as api from './api';
 import {agentChoices} from './agent-choices';
 
@@ -126,6 +126,15 @@ test('the deck list marks League errors and warnings before anything is sent',as
   expect(row('Tempo')).not.toHaveAttribute('aria-disabled');expect(row('Tempo')).toHaveTextContent('⚠ Legality not checked yet');
   fireEvent.click(row('Banned'));
   expect(screen.getByLabelText('Agent')).toBeDisabled();expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
+});
+test('the library legality wins over the summary an agent saved when the deck was assigned',async()=>{
+  // The agent's copy has no legality report; the library's has one, so nothing reads "not checked yet".
+  show({agents:[agent],decks:[{...deck,legality:{status:'ok',problems:[],changes:[]}}]});
+  await waitFor(()=>expect(screen.getByText('Adds automatically')).toBeInTheDocument());
+  fireEvent.focus(screen.getByRole('combobox',{name:'Deck'}));
+  const option=within(screen.getByRole('listbox',{name:'Deck choices'})).getByRole('option',{name:/^Tempo/});
+  expect(option).not.toHaveTextContent('Legality not checked yet');
+  expect(leaguePoolDecks([{...deck,legality:{status:'ok',problems:[],changes:[]}}],[agent])[0].legality?.status).toBe('ok');
 });
 test('League dropdown uses the selected agent format, case-insensitively',async()=>{
   show({competitions:[competition,{...competition,versionId:'cmd',name:'Commander League',format:'Commander'},{...competition,versionId:'closed',name:'Closed League',status:'closed'}]});

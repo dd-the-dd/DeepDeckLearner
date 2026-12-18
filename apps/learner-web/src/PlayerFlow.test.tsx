@@ -174,8 +174,10 @@ async function prepareLocalTable() {
   render(<PlayerApp/>);
   await screen.findByRole('option',{name:'Flow Legacy pilot · r1'});
   const humanSeat=document.querySelector('.seat-card.human') as HTMLElement;
-  fireEvent.focus(within(humanSeat).getByRole('combobox',{name:'Deck'}));
-  fireEvent.click(within(humanSeat).getByRole('option',{name:/^Flow Legacy deck/}));
+  const deckField=within(humanSeat).getByRole('combobox',{name:'Deck'});
+  fireEvent.focus(deckField);
+  // The open list is a portal on document.body: reach it through the field's aria-controls.
+  fireEvent.click(within(document.getElementById(deckField.getAttribute('aria-controls')!)!).getByRole('option',{name:/^Flow Legacy deck/}));
   fireEvent.change(screen.getByLabelText(/^Shuffle seed/),{target:{value:'42'}});
 }
 const enterBatch=()=>fireEvent.click(screen.getByRole('radio',{name:/AI batch Run matches/}));
