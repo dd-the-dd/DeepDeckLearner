@@ -1013,3 +1013,173 @@ one), and the net still reads a share of the IR as unclassified (interaction aim
 side, some quantities read as 1), so many "lethal" plans are not lethal in the Engine. Next steps:
 the opponent's min nodes (AO\*), and the unclassified shapes these positions use.
 
+
+## Playbook v3.1: AND-OR search against the opponent's answers
+
+Code: `src/deepdeck_examples/effect_graph/adversarial.py` (the search) and
+`src/deepdeck_examples/net_adversary.py` (the agent, on top of Playbook v3). Seat variant
+`playbook: "v3.1"` ("Playbook v3.1"; `playbook-v3.1` in local batches; `main-pilot-v31` in
+`scripts/science_bench.py`).
+
+Playbook v3 searched as if the opponent never acted, so a plan it called lethal often was not.
+v3.1 searches a game tree in the net in which the opponent answers:
+
+- **OR nodes** are my moves: a cast, a land, an activation or an attack, with the mana it needs
+  made inside the move (mana never branches), then the forced moves (passes, triggers, draws)
+  up to the next choice.
+- **AND nodes** are the opponent's answers when I pass priority or declare attackers.
+- **Chance nodes** are draws.
+
+The relaxed heuristics h_me and h_opp tell whether a winning branch exists and which of the
+opponent's answers hurt most. They do not score a move: what decides between moves is the
+probability of the draws and of the opponent actually holding the answer. Two modes run on the
+same tree:
+
+1. **Proof-number search** (Allis, van der Meulen and van den Herik 1994) for "win this turn":
+   proof and disproof numbers, with my OR nodes started at h_me instead of 1, so the cheaper line
+   is expanded first. A transposition table is keyed on the marking and who is to move, and
+   cycles are excluded on the current path. The horizon is the end of my turn. Budget: 3,000
+   nodes and 400 ms (1,500 ms for the turn's first search).
+   In a puzzle every card is known, so each probability is 0 or 1: the proof search is the right
+   mode there (exact as far as the net reads the cards).
+2. **Expectimax** (*-minimax, Ballard 1983) for real games, when no proof exists:
+   - My nodes take the max.
+   - A draw is a chance node: each card is weighted by its copies left in the library (the
+     hypergeometric law of one draw; probability 1 when one card is left), never the best card.
+   - The opponent takes its strongest answer among those it may hold. Answers are sorted from
+     worst for me to best, and each is weighted by P(it holds that answer and none of the worse
+     ones). What it surely has (pass, blocks, a hand it has shown) has probability 1.
+   - A hidden answer is a card of its deck: P(at least one in hand) is hypergeometric over its
+     unseen cards (its list less the cards seen, its library and hidden hand). An answer it
+     cannot pay for in the net (mana, colours) has probability 0. The 3 most damaging are kept
+     (ranked by my h after them). Its list is not known: a card seen counts the copies of my
+     list when I play it, else a playset of 4, and the cards are treated as independent.
+   - A **leaf** is an estimated P(win) = (1 + equity) / 2. The equity is
+     `equity.race_equity(my turns, their turns)`: turns = life left over the board's damage per
+     turn (12, "no clock", with no damage). Each card gained, in hand or in play, adds
+     `ZoneValuer.mean_draw` of my library; one the opponent gains takes it off. A land played or a
+     creature cast moves a card, it does not spend it.
+   - h **prunes** the branches where I can no longer win (h_me = ∞), ranks the answers, and
+     bounds a clock from below (h / 26 passes per round): it can slow a clock, never speed it up.
+     An earlier version took h as the clock of a side with no creature. Casting a first creature
+     then looked worse than holding it, because h promised a faster route than the board.
+   - A land or an attack declaration costs no ply: the opponent cannot answer it there.
+
+   The expectimax does not choose the move on its own: it may **veto** Playbook v2's move when
+   another move's P(win) is at least 5 points higher, or when another wins whatever the opponent
+   holds. Budget: depth 2, 300 ms.
+
+### Which answers the opponent gets
+
+The opponent has more legal moves than a search can visit, so its answers are cut by
+**landmarks** (Hoffmann, Porteous and Sebastia 2004): places that every relaxed plan to my win
+must use. They are read from the relaxed plan (the places its transitions consume) and verified
+by emptying each candidate and checking that h_me becomes infinite. The opponent's answers are:
+
+- **pass**;
+- **blocks**, as whole sets for the declared attackers: the greedy set with chump blocks, the
+  greedy set without them, and a single blocker on each attacker kind that is a landmark. Blocks
+  are never cut by landmarks, because a block on an attacker outside my relaxed plan still
+  changes the damage;
+- **other choices** (casts, activations) that consume a landmark or lie on the opponent's own
+  relaxed route to its win, in a fixed order.
+
+### Interaction the net now reads from the IR
+
+- Damage to a player is life lost; "any target" gets both a face variant and a creature variant.
+- A targeted creature on the other side that is destroyed, exiled, bounced, tapped, stolen or dealt
+  lethal constant damage gives one variant per creature kind the IR's target filter accepts. A
+  creature that is removed may also be attacking, and then deals no combat damage. An ability that
+  chooses among its controller's own permanents is not removal.
+- A keyword granted until end of turn (haste, flying, trample, first strike, can't be blocked,
+  can't block, …) to a chosen creature or to the source. Haste readies a summoning-sick creature,
+  can't block takes a blocker out, and any other keyword moves one creature to a derived kind
+  with that keyword. The derived kind reverts to its base kind in the cleanup step.
+- An Aura's power and keywords go to the creature it enchants, one cast variant per creature kind,
+  instead of to all creatures.
+
+### Checking in the Engine
+
+- At the root, a net move with no legal Engine action (a cast the Engine does not offer at that
+  moment) is banned for the turn before the search starts.
+- A proven line is followed decision by decision. The Engine's position is matched against the
+  proof tree's OR nodes on life, poison, the victory places, creature and hand counts, attackers
+  and blockers. A granted keyword counts as its base kind, since the Engine's position does not
+  show it.
+- A mismatch drops the line and Playbook v2 answers.
+- With the opponent's hand hidden, a proof covers only the answers it surely has. The proof's move
+  is also valued by the expectimax, and the line is followed only if that move is within 5 points
+  of the best expected move.
+- The net has no stack. When the stack holds only my own objects, or a line is waiting, the agent
+  passes priority so that they resolve, then searches the position they leave. The opponent's
+  objects are answered by Playbook v2.
+- The plan's target narrows the Engine's actions to that creature: for a removal, a keyword
+  or an Aura, it is the creature the proof chose.
+
+### Explanations
+
+The audit says: "<action>, because this line wins this turn against every response considered
+(proved | line followed): <steps>. Responses checked: n; if they <answer>, <my reply>". `netPlan`
+records the proof's responses. With a hidden hand, the proof's audit also gives its expected
+P(win). Without a proof, the audit gives each candidate move's expected P(win) and the answer it
+fears most, with that answer's probability and the P(win) after it: "Playbook v2's choice stands:
+expected P(win) 62% (feared: they cast X -> Bear, P = 50%, then 25%); moves: …".
+
+### Measure: win-this-turn positions from an external puzzle set (local only)
+
+The same 38 positions and scripted defender as for Playbook v3. Aggregates only:
+
+| | Playbook v3.1 | Playbook v3 | Reference agent |
+|---|---|---|---|
+| Solved | **7 / 38** | 4 / 38 | 4 / 38 |
+| Failed / timed out / Engine error | 27 / 0 / 4 | 30 / 2 / 2 | 30 / 2 / 2 |
+| Solved by this agent only (vs the reference) | 3 | 1 | |
+| Decision time, median of the per-position medians | 68 ms | 51 ms | |
+| Proof search time, median of the per-position medians | 372 ms | | |
+| h_me / h_opp per evaluation, median | 1.2 / 1.8 ms | | |
+
+Reading: the target was 10. Every position the reference solves is solved, plus three; one of
+them needs an Aura on the one creature that can win, which the net now reads.
+The rest fail on what the net does not read: equipping, triggers on a permanent dying or leaving
+play, edicts, fights, and quantities read from a decision. A proof found on a misread card was
+unsound, and the checks against the Engine catch it: a refused move is banned, and a position
+the proof did not foresee drops the line.
+
+### Measure: Eldrazi mirror, 10 deals, paired
+
+`scripts/science_bench.py run --variant main-pilot-v31 --label mirror-v31 --games 10 --opponent
+"Eldrazi Aggro" --deck 1a8e8160-dc8a-4698-b59b-6bcbdb6c034d --opponent-variant main-pilot-v2`,
+compared with the control (`main-pilot-v2` against itself on the same deals), at most 4 games at
+once.
+
+| | Playbook v3.1 | Playbook v2 (control) |
+|---|---|---|
+| Score (Eldrazi seat) | **5 / 10** | 4 / 10 |
+| Paired | 1 better, 0 worse; 4 identical decision traces | |
+| Decision time (priority, attack, block), median of the per-game medians | 312 ms (89–1,025) | |
+| Decision time, p95 per game | 0.9–2.5 s (the turn's first proof search has 1.5 s) | |
+| Agent ms per decision, all kinds, median game | 409 | 49 |
+| Expectimax, median of the per-game medians | 21 ms | |
+| h_me / h_opp per evaluation, median of the per-game medians | 5.4 / 4.4 ms | |
+| Vetoes of Playbook v2's move | 30 overridden, 102 kept, 44 unmapped | |
+
+Two earlier designs, on the same deals:
+
+| | Score | Paired |
+|---|---|---|
+| Minimax with h_opp − h_me at the leaves (13-point veto) | 4 / 10 | 0 better, 0 worse |
+| Expectimax, first P(win) leaf (h as the clock of a side with no creature; cards in hand only) | 2 / 10 | 1 better, 3 worse (85 vetoes) |
+
+The first P(win) leaf preferred passing to playing a land, since a land left the hand. It also
+preferred holding a creature to casting it, since h promised a faster clock than the board.
+Counting cards in hand and in play, and using h only as a lower bound on a clock, removed both
+biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
+
+### Not yet
+
+- **Determinization.** Hidden cards are weighed one by one, as if independent. Sampling whole
+  hands (their size fixed) and voting would keep their correlation.
+- **The opponent's deck list.** It is guessed from the cards seen, at 4 copies.
+- **Draws beyond the turn**, for both players, at depth 2.
+- **IR shapes the net still misses**: equipping, effects that follow a permanent dying or leaving
+  play, edicts, fights, and quantities read from a decision.

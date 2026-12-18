@@ -96,6 +96,8 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     "main-pilot-v2": lambda: _main_pilot_v2(),
     # Playbook v3: A* in the card effect net picks the action, Playbook v2 as its fallback.
     "main-pilot-v3": lambda: _main_pilot_v3(),
+    # Playbook v3.1: AND-OR search (proof numbers, then minimax veto) against the opponent's answers.
+    "main-pilot-v31": lambda: _main_pilot_v31(),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 
@@ -317,6 +319,12 @@ def _main_pilot_v2() -> Agent:
     return agent
 
 
+def _main_pilot_v31() -> Agent:
+    from deepdeck_examples.net_adversary import AdversarialPlannerAgent
+
+    return AdversarialPlannerAgent(_main_pilot_v2())
+
+
 def _main_pilot_v3() -> Agent:
     from deepdeck_examples.net_planner import NetPlannerAgent
 
@@ -446,7 +454,7 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
         # The Engine's share of a decision step: wall time less both agents' thinking, per decision.
         "engineMsPerStep": round(1000 * (wall - subject.seconds - opponent.seconds) / max(1, steps), 1),
         "fallbacks": [subject.fallbacks, opponent.fallbacks],
-        **({"netPlanner": subject.delegate.summary()} if type(subject.delegate).__name__ == "NetPlannerAgent" else {}),
+        **({"netPlanner": subject.delegate.summary()} if type(subject.delegate).__name__ in ("NetPlannerAgent", "AdversarialPlannerAgent") else {}),
         **({"combat": subject.combat} if subject.shadow is not None else {}),
         "seconds": round(time.monotonic() - started, 1),
     }

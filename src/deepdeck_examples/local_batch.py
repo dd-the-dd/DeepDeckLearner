@@ -213,7 +213,7 @@ def _runner(
     decision_interval_ms: int = 0,
     shared_playbooks: Sequence[Path] | None = None,
     cast_equity: bool = False,
-    net_planner: bool = False,
+    net_planner: bool | str = False,
     on_agent: Callable[[Any], None] | None = None,
 ) -> AgentRunner:
     agent, policy = load_programmatic_agent(
@@ -238,8 +238,9 @@ def _runner(
 def seat_variant(seat: dict[str, Any]) -> str | None:
     """A seat's `playbook` field: True is the Playbook variant (as stored before v2 existed),
     "v2" Playbook v2 (the same shared playbook, plus the cast scorer), "v3" Playbook v3 (a search
-    in the card effect net, Playbook v2 as its fallback); else the plain pilot."""
-    if seat.get("playbook") in ("v2", "v3"):
+    in the card effect net, Playbook v2 as its fallback), "v3.1" Playbook v3.1 (v3 against an
+    opponent who answers); else the plain pilot."""
+    if seat.get("playbook") in ("v2", "v3", "v3.1"):
         return f"playbook-{seat['playbook']}"
     return "playbook" if seat.get("playbook") else None
 
@@ -1191,8 +1192,8 @@ async def run(arguments: argparse.Namespace) -> None:
                 decision_interval_ms=local_interval_ms,
                 # No folder ready: the variant falls back to the plain pilot.
                 shared_playbooks=[Path(str(f)) for f in folders] if folders else None,
-                cast_equity=variant in ("playbook-v2", "playbook-v3"),
-                net_planner=variant == "playbook-v3",
+                cast_equity=variant in ("playbook-v2", "playbook-v3", "playbook-v3.1"),
+                net_planner={"playbook-v3": "v3", "playbook-v3.1": "v3.1"}.get(variant or "", False),
                 on_agent=keep if variant else None,
             )
             runners[key] = runner

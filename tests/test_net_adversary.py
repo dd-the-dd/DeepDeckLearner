@@ -1,0 +1,282 @@
+"""Playbook v3.1: AND-OR search (proof numbers, expectimax), landmarks, targeted removal in the net."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from deepdeck_agent import Agent, Decision, Game
+
+from deepdeck_examples.effect_graph.adversarial import (
+    AndOrSearch,
+    Expectimax,
+    Holdings,
+    Landmarks,
+    Node,
+    at_least_one,
+    plan_landmarks,
+    verified_landmarks,
+)
+from deepdeck_examples.effect_graph.petri import Transition, build_petri_net, const, initial_marking
+from deepdeck_examples.effect_graph.search import NetSearch
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent
+from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffix
+
+ME, THEM = "seat-1", "seat-2"
+
+
+def creature(name: str, power: int, toughness: int) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Creature — Test", "manaCost": "{1}", "power": str(power),
+            "toughness": str(toughness), "rules": []}
+
+
+def damage_spell(name: str, amount: int, candidates: dict[str, Any]) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Instant", "manaCost": "{R}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"},
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "target", "candidates": candidates, "minimum": 1, "maximum": 1}]},
+        "effects": [{"kind": "dealDamage", "amount": {"kind": "integer", "value": amount},
+                     "recipient": {"kind": "chosenTarget", "id": "target"}, "source": {"kind": "self"}}]}]}
+
+
+MOUNTAIN = {"name": "Mountain", "typeLine": "Basic Land — Mountain", "manaCost": "", "rules": []}
+WURM, OX, BEAR = creature("Wurm", 5, 5), creature("Ox", 5, 5), creature("Bear", 2, 2)
+ZAP = damage_spell("Zap", 2, {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}})
+BOLT = damage_spell("Bolt", 3, {"kind": "anyTarget"})
+
+
+def position(mine: list[str], *, their_life: int = 5, hand: tuple[str, ...] = (), lands: int = 0,
+             deck: tuple[dict[str, Any], ...] = (WURM, OX)) -> tuple[Any, dict[str, float]]:
+    net = build_petri_net([*deck, MOUNTAIN], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    for name in mine:
+        marking[f"bf:me:{name}"] = marking.get(f"bf:me:{name}", 0) + 1
+    marking.update({"creatures:me": len(mine), "bf:opponent:Bear": 1, "creatures:opponent": 1,
+                    "perms:opponent": 1, "startLife:opponent": their_life})
+    for name in hand:
+        marking[f"hand:me:{name}"] = marking.get(f"hand:me:{name}", 0) + 1
+        marking["hand:me"] = marking.get("hand:me", 0) + 1
+    if lands:
+        marking.update({"bf:me:Mountain": lands, "lands:me": lands})
+    return net, marking
+
+
+# -- the search -------------------------------------------------------------------------------------
+
+
+def test_proof_numbers_prove_a_win_through_every_block() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
+    assert result.status == "proven"
+    mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
+    assert {"attack:me:Wurm", "attack:me:Ox"} <= set(mine) and mine[-1] == "claim:me"
+    answered = {r["response"] for r in result.responses}
+    assert {"opponent blocks Wurm with Bear", "opponent blocks Ox with Bear"} <= answered
+
+
+def test_proof_numbers_disprove_the_attack_a_block_stops_that_a_star_calls_lethal() -> None:
+    net, marking = position(["Wurm"])
+    assert NetSearch(net, "me").search(marking, max_nodes=500, max_seconds=10).status == "found"  # passive opponent
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "disproven"
+
+
+def test_a_removal_spell_read_from_the_ir_clears_the_blocker() -> None:
+    net, marking = position(["Wurm"], hand=("Zap",), lands=1, deck=(WURM, ZAP))
+    assert "cast:me:Zap@Bear" in net.transitions
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
+    assert result.status == "proven"
+    assert any(s.transition == "cast:me:Zap@Bear" for steps, side in result.line for s in steps)
+
+
+def test_damage_to_any_target_hits_the_player_or_a_creature_not_both() -> None:
+    net, marking = position([], their_life=3, hand=("Bolt",), lands=1, deck=(BOLT,))
+    face, kill = net.transitions["cast:me:Bolt"], net.transitions["cast:me:Bolt@Bear"]
+    assert any(p == "lifeLost:opponent" for p, _ in face.outputs)
+    assert not any(p == "lifeLost:opponent" for p, _ in kill.outputs)
+    assert any(p == "bf:opponent:Bear" for p, _ in kill.inputs)
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+
+
+def test_expectimax_values_each_move_as_a_probability_of_winning() -> None:
+    net, marking = position(["Wurm"], their_life=20)
+    result = Expectimax(AndOrSearch(net, "me")).run(marking, depth=2, max_seconds=10)
+    assert result.mode == "expectimax" and result.moves and result.value is not None
+    assert all(0.0 <= m["value"] <= 1.0 for m in result.moves)
+    assert result.moves == sorted(result.moves, key=lambda m: -m["value"])
+    assert result.h_opp_ms  # h_opp is read (to prune and rank), not the score
+
+
+def test_a_sure_win_is_worth_one_and_beats_every_other_move() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    result = Expectimax(AndOrSearch(net, "me")).run(marking, depth=12, max_seconds=30, max_nodes=40000)
+    assert result.value == 1.0
+
+
+def test_hypergeometric_chance_of_holding_a_card() -> None:
+    assert at_least_one(40, 4, 0) == 0.0 and at_least_one(40, 0, 7) == 0.0
+    assert at_least_one(10, 1, 10) == 1.0
+    assert abs(at_least_one(40, 4, 1) - 0.1) < 1e-9
+    assert abs(at_least_one(40, 4, 7) - (1 - (36 * 35 * 34 * 33 * 32 * 31 * 30) / (40 * 39 * 38 * 37 * 36 * 35 * 34))) < 1e-9
+
+
+ZAP_THEM = damage_spell("Zap", 3, {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}})
+
+
+def answer_position() -> tuple[Any, dict[str, float]]:
+    """My Bear attacks a player at 2 life; the opponent may hold Zap (3 damage to a creature)."""
+    net = build_petri_net([BEAR, MOUNTAIN], [ZAP_THEM, MOUNTAIN])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"bf:me:Bear": 1, "creatures:me": 1, "perms:me": 1, "startLife:opponent": 2,
+                    "bf:opponent:Mountain": 1, "lands:opponent": 1, "hand:opponent": 1})
+    return net, marking
+
+
+def test_a_hidden_answer_weighs_by_the_chance_the_opponent_holds_it() -> None:
+    net, marking = answer_position()
+    assert "cast:opponent:Zap@Bear" in net.transitions
+    values = {}
+    for copies in (0.0, 1.0, 4.0):
+        search = AndOrSearch(net, "me")
+        search.holdings = Holdings({"Zap": copies}, unseen=8, hand=1)
+        values[copies] = Expectimax(search).run(marking, depth=12, max_seconds=30, max_nodes=40000).value
+    assert values[0.0] == 1.0  # nothing it can hold stops the Bear
+    assert values[1.0] is not None and values[4.0] is not None
+    assert 1.0 > values[1.0] > values[4.0]  # P(holds Zap) = 1/8, then 1/2
+
+
+def test_an_answer_it_cannot_pay_for_has_no_weight() -> None:
+    net, marking = answer_position()
+    marking["bf:opponent:Mountain"] = 0
+    search = AndOrSearch(net, "me")
+    search.holdings = Holdings({"Zap": 4.0}, unseen=8, hand=1)
+    node = Node(net.settle(marking), mine=False)
+    assert Expectimax(search).hypotheses(node, search.landmarks_at(node.marking), frozenset()) == []
+
+
+def test_a_draw_is_a_chance_node_weighted_by_the_library() -> None:
+    net = build_petri_net([WURM, OX, MOUNTAIN], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"lib:me": 4, "lib:me:Wurm": 1, "lib:me:Mountain": 3, "drawReq:me": 1})
+    search = AndOrSearch(net, "me")
+    ex = Expectimax(search)
+    ex.root_marking = marking
+    draws = [(steps, child) for steps, child in search.my_children(Node(marking, mine=True))
+             if net.transitions[steps[0].transition].kind == "draw"]
+    assert {net.transitions[steps[0].transition].card for steps, _ in draws} == {"Wurm", "Mountain"}
+    seen: list[float] = []
+    ex._value = lambda node, depth, plan, state: (seen.append(node.marking.get("hand:me:Wurm", 0.0)) or  # type: ignore[method-assign]
+                                                  (node.marking.get("hand:me:Wurm", 0.0), None))
+    assert abs(ex._chance(draws, 1, frozenset(), {}) - 0.25) < 1e-9
+
+
+# -- landmarks ------------------------------------------------------------------------------------
+
+
+def test_plan_landmarks_hold_what_the_relaxed_plan_uses() -> None:
+    net, marking = position(["Wurm"])
+    search = AndOrSearch(net, "me")
+    landmarks = plan_landmarks(search.me, search.h(marking))
+    assert {"bf:me:Wurm", "atk:me:Wurm"} <= landmarks.places
+    block = net.transitions["block:me:Wurm:opponent:Bear"]
+    assert landmarks.touched_by(block)  # a block takes the attacker my plan uses
+    idle = Transition("idle", "activate", "opponent", outputs=[("gy:opponent", const(1))])
+    assert not landmarks.touched_by(idle)
+    gain = Transition("gain", "activate", "opponent", outputs=[("lifeGained:opponent", const(3))])
+    assert landmarks.touched_by(gain)  # it raises the threshold of my plan's loss
+
+
+def test_a_verified_landmark_is_a_token_no_other_route_replaces() -> None:
+    net, marking = position(["Wurm"])
+    search = AndOrSearch(net, "me")
+    assert "bf:me:Wurm" in verified_landmarks(search.me, marking, plan_landmarks(search.me, search.h(marking)).places)
+    net, marking = position(["Wurm", "Ox"])
+    search = AndOrSearch(net, "me")
+    strict = verified_landmarks(search.me, marking, plan_landmarks(search.me, search.h(marking)).places)
+    assert "bf:me:Wurm" not in strict and "bf:me:Ox" not in strict  # either one wins alone
+    assert not Landmarks().touched_by(net.transitions["block:me:Wurm:opponent:Bear"])
+
+
+# -- the agent ------------------------------------------------------------------------------------
+
+
+class Stub(Agent):
+    """Playbook v2's place: the first legal action."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.last_decision_explanation: dict[str, object] | None = None
+
+    async def choose_priority(self, decision: Decision) -> Any:
+        self.calls += 1
+        self.last_decision_explanation = {"kind": "priority", "reason": "stub"}
+        return decision.actions[0]
+
+
+def card(instance: str, definition: dict[str, Any], controller: str, tapped: bool = False) -> dict[str, Any]:
+    return {"instanceId": instance, "controller": controller, "tapped": tapped, "summoningSick": False,
+            "definition": {k: definition[k] for k in ("name", "typeLine", "power", "toughness", "rules")}}
+
+
+def observation(step: str, mine: list[dict[str, Any]], attackers: list[str] = ()) -> dict[str, Any]:
+    return {"turnNumber": 3, "step": step, "activePlayer": 0,
+            "combat": {"attackers": [{"attackerId": a} for a in attackers]},
+            "players": [{"id": ME, "life": 20, "library": [], "hand": [], "battlefield": mine,
+                         "graveyard": [], "landPlaysRemaining": 0},
+                        {"id": THEM, "life": 5, "libraryCount": 40, "handCount": 0,
+                         "battlefield": [card("b1", BEAR, THEM)], "graveyard": []}]}
+
+
+def decision(kind: str, step: str, options: list[dict[str, Any]], mine: list[dict[str, Any]],
+             attackers: list[str] = ()) -> Decision:
+    raw = {"id": "d", "kind": kind, "options": options, "playerId": ME}
+    return Decision("d", ME, raw, Game(observation(step, mine, attackers), ME))
+
+
+def attack(instance: str, name: str) -> dict[str, Any]:
+    return {"id": f"attack:{instance}", "kind": "declareAttacker", "label": f"Attack with {name}",
+            "cardInstanceId": instance, "attackerId": instance, "targets": {"defender": {"player": {"playerId": THEM}}}}
+
+
+FINISH = {"id": "finish", "kind": "finishAttackers", "label": "Finish declaring attackers"}
+
+
+def test_v31_declares_a_proven_attack_and_says_which_responses_it_survives() -> None:
+    agent = AdversarialPlannerAgent(Stub(), first_pns_ms=10000, pns_ms=10000)
+    agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    first = asyncio.run(agent.make_decision(
+        decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)))
+    assert first.action_id in {"attack:w1", "attack:o1"}
+    explanation = agent.last_decision_explanation or {}
+    assert "against every response considered" in str(explanation["reason"])
+    assert "if they blocks" in str(explanation["reason"]) or "Bear" in str(explanation["reason"])
+    assert explanation["netPlan"]["proof"] == "proven"  # type: ignore[index]
+    other = "attack:o1" if first.action_id == "attack:w1" else "attack:w1"
+    second = asyncio.run(agent.make_decision(decision(
+        "attackers", "declareAttackers", [attack(other[7:], "Ox" if other == "attack:o1" else "Wurm"), FINISH],
+        mine, [first.action_id[7:]])))
+    assert second.action_id == other
+    assert agent.counters["pns.proven"] == 1 and agent.counters["fallback"] == 0
+
+
+def test_v31_keeps_playbook_v2_when_nothing_is_proven_and_values_its_move() -> None:
+    stub = Stub()
+    agent = AdversarialPlannerAgent(stub, first_pns_ms=2000, pns_ms=2000, expectimax_ms=2000)
+    agent.use_deck([{**WURM, "quantity": 1}])
+    options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    response = asyncio.run(agent.make_decision(decision("priority", "precombatMain", options, [card("w1", WURM, ME)])))
+    assert response.action_id == "pass" and stub.calls == 1
+    assert agent.counters["pns.disproven"] == 1 and agent.counters["veto.kept"] == 1
+    plan = (agent.last_decision_explanation or {})["netPlan"]
+    assert plan["fallback"] == "dead" and plan["expectimax"]["mode"] == "expectimax"  # type: ignore[index]
+    assert "Playbook v2's choice stands: expected P(win)" in plan["reason"]  # type: ignore[index]
+    summary = agent.summary()
+    assert summary["hOppMs"]["n"] > 0 and summary["model"] == "net-andor/v2"
+    assert summary["expectimaxMs"]["n"] == 1
+
+
+def test_the_v31_seat_variant_is_named() -> None:
+    assert playbook_variant("v3.1") == "v3.1"
+    assert with_playbook_suffix("Tempo", "v3.1") == "Tempo · Playbook v3.1"
+    assert with_playbook_suffix("Tempo · Playbook v3.1", "v3.1") == "Tempo · Playbook v3.1"
+    assert with_playbook_suffix("Tempo · Playbook v3.1", "v3") == "Tempo · Playbook v3.1 · Playbook v3"
