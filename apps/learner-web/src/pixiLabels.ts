@@ -39,6 +39,8 @@ export const PIXI_LABELS = {
   clearAttackers: "Clear attackers",
   close: "Close · Esc",
   commandShort: "Cmd",
+  sandboxActions: "Sandbox actions",
+  sideboardShort: "SB",
   counters: "Counters",
   deck: {
     close: "Close",
@@ -209,6 +211,7 @@ export const PIXI_LABELS = {
     exile: "Exile",
     graveyard: "Graveyard",
     library: "Library",
+    sideboard: "Sideboard",
   },
   zoneOf: "of",
   // Broadcast director (Pixi PR #26) and overlays (Pixi PR #28).
