@@ -14,6 +14,8 @@ from deepdeck_agent import Action, Card, Decision, Game
 
 from .decision_nodes import ACTION_KINDS, SIGNALS, evaluate_nodes, normalize_custom_nodes
 from .engine_targets import compatible_action, target_references
+from .parameter_targets import contributions as parameter_contributions
+from .parameter_targets import sweeps
 from .stack_threat import counter_cost_points, payable_mana, soft_counter_tax, stack_impact
 
 STRATEGY_GRAPH_VERSION = "strategy-graph/v1"
@@ -1790,6 +1792,8 @@ class WeightedDecisionGraph:
             token in rule_text
             for token in ("destroypermanent", "exilepermanent", "destroy target", "exile target")
         )
+        if isinstance(selected_rule, dict) and sweeps(selected_rule):
+            return  # a sweep whose number picks what it hits: valued by `parameter_targets`
         lands = [target for target in targets if target.is_type("Land")]
         if not destructive or not (lands or source.is_type("Land") and "land" in rule_text):
             return
@@ -2074,6 +2078,9 @@ class WeightedDecisionGraph:
         if source is not None and "creature" in tags:
             source_value += max(0, source.power) * 5 + max(0, source.toughness) * 3
         self._add(values, "card_value", source_value, "Intrinsic quality of the source card.")
+        # A number that picks what a sweep hits (counters on the source, the X): scored as a target.
+        for points, reason in parameter_contributions(decision, action, source):
+            self._add(values, "card_value", points, reason)
         payment_count = len(set(action.payment_sources))
         if payment_count:
             self._add(
