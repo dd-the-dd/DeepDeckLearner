@@ -67,3 +67,39 @@ async def test_the_explanation_names_the_plan() -> None:
     reasons = [c["reason"] for c in agent.last_decision_explanation["selected"]["contributions"]
                if c["node"] == "combat_plan"]
     assert reasons and reasons[0].startswith("Plan: Bear a attack")
+
+
+def block_options(pairs: list[tuple[str, str]]) -> list[dict]:
+    return [*({"id": f"block-{b}-{a}", "kind": "declareBlocker", "attackerId": a, "blockerId": b} for a, b in pairs),
+            {"id": "finish", "kind": "finishBlockers"}]
+
+
+async def block_all(agent: ForgeReferenceAgent, mine: list[dict], theirs: list[dict], *, life: int = 20) -> list[str]:
+    """Answer block decisions one at a time; a blocker that blocked is gone from the options."""
+    free = [c["instanceId"] for c in mine]
+    attackers = [c["instanceId"] for c in theirs]
+    declared: list[str] = []
+    while True:
+        board = game(battlefield=mine, opponent_battlefield=theirs, life=life)
+        options = block_options([(a, b) for a in attackers for b in free])
+        chosen = (await agent.make_decision(decision("blockers", options, board))).action_id
+        if chosen == "finish":
+            return declared
+        declared.append(chosen)
+        free.remove(chosen.split("-")[1])
+
+
+@pytest.mark.asyncio
+async def test_blocks_the_attacker_each_blocker_beats_not_the_first_one_offered() -> None:
+    mine = [bear("wall", power=1, toughness=5), bear("killer", power=4, toughness=4)]
+    theirs = [bear("big", controller="p2", power=4, toughness=3), bear("small", controller="p2", power=2, toughness=2)]
+    # The 1/5 absorbs the 4/3; the 4/4 kills the 2/2 and survives: no damage, a free kill.
+    assert sorted(await block_all(ForgeReferenceAgent(), mine, theirs)) == ["block-killer-small", "block-wall-big"]
+
+
+@pytest.mark.asyncio
+async def test_chumps_only_the_attacker_that_would_be_lethal() -> None:
+    mine = [bear("chump", power=1, toughness=1)]
+    theirs = [bear("big", controller="p2", power=5, toughness=5)]
+    assert await block_all(ForgeReferenceAgent(), mine, theirs, life=5) == ["block-chump-big"]
+    assert await block_all(ForgeReferenceAgent(), mine, theirs, life=20) == []
