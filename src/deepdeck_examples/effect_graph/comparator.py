@@ -180,9 +180,9 @@ def observed_view(net: PetriNet, observation: Mapping[str, Any], player_id: str,
             out[f"toughness:{side}"] = out.get(f"toughness:{side}", 0.0) + toughness
     for item in observation.get("stack") or []:
         if isinstance(item, Mapping) and item.get("abilityKind") == "triggeredAbility":
-            side = sides.get(str(item.get("controller")))
-            if side is not None:
-                out[f"triggers:{side}"] = out.get(f"triggers:{side}", 0.0) + 1
+            owner = sides.get(str(item.get("controller")))
+            if owner is not None:
+                out[f"triggers:{owner}"] = out.get(f"triggers:{owner}", 0.0) + 1
     return {k: v for k, v in out.items() if abs(v) > EPSILON}
 
 
@@ -415,7 +415,7 @@ def reach(net: PetriNet, start: Mapping[str, float], target: Mapping[str, float]
     best: tuple[float, list[str], list[Divergence]] = (d0, [], div0)
     if d0 == 0:
         return Reach(True, 1)
-    frontier = [(d0, 0, next(counter), first, [])]
+    frontier: list[tuple[float, int, int, dict[str, float], list[str]]] = [(d0, 0, next(counter), first, [])]
     seen = {_key(first)}
     nodes = 0
     started = time.perf_counter()
