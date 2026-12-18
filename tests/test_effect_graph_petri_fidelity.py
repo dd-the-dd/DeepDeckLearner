@@ -8,6 +8,7 @@ from typing import Any
 
 from test_effect_graph_petri_leaves import BEAR, CONTROLLER, CREATURE, TARGET, creature, spell
 
+from deepdeck_examples.effect_graph.adversarial import Mover
 from deepdeck_examples.effect_graph.cast_profile import parse_cost
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
@@ -63,9 +64,13 @@ def test_an_aura_adds_its_toughness_and_a_creature_grows_per_attachment() -> Non
     on_hulk = net.transitions["cast:me:Plating@Hulk"]
     assert ("boost:me:Hulk", 3.0) in {(p, w.const) for p, w in on_hulk.outputs}
     # its enchant filter names no controller: the opponent's creature may wear it too
-    assert "cast:me:Plating@Bear" in net.transitions and any(
-        p == "boost:opponent:Bear" for t in net.transitions.values() if t.id.startswith("cast:me:Plating")
-        for p, _ in t.outputs)
+    off_side = [t for t in net.transitions.values() if t.id.startswith("cast:me:Plating")
+                and any(p == "boost:opponent:Bear" for p, _ in t.outputs)]
+    assert off_side and all(t.provenance.get("unlikely") for t in off_side)
+    # a search for a line leaves those out; following the Engine keeps them
+    assert not {t.id for t in off_side} & {t.id for t in Mover(net, "me", relevant=None, own_turn_moves=True,
+                                                                likely_only=True).choices}
+    assert {t.id for t in off_side} <= {t.id for t in Mover(net, "me", relevant=None, own_turn_moves=True).choices}
 
 
 def test_an_enter_trigger_that_needs_an_attack_this_turn_is_guarded() -> None:
@@ -148,7 +153,7 @@ def test_counters_on_a_target_change_that_creatures_power_and_toughness() -> Non
     assert not any(t.endswith("#me:Scorpion") for t in net.transitions)
 
 
-def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_keeps_the_pump() -> None:
+def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_takes_the_pump_along() -> None:
     discard_for_power = {"kind": "optionalPayCostPerformEffects", "player": CONTROLLER, "declineEffects": [],
                          "cost": {"kind": "discardCard", "where": None},
                          "effects": [{"kind": "modifyPowerToughness", "object": SELF, "power": number(3),

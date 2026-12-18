@@ -1217,8 +1217,8 @@ class NetBuilder:
                 self.net.kinds[(q, derived)]["base"] = base_kind
                 self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
                 inputs, outputs = [(f"bf:{q}:{kind}", const(1))], [(f"bf:{q}:{derived}", const(1))]
-                # the creature keeps its bonuses; the same ability's pump on it follows it
-                outputs += [(f"{zone}:{q}:{derived}", carried(f"{zone}:{q}:{kind}")) for zone in ("boost", "tough")]
+                # the same ability's pump on it follows it (its lasting bonuses are not copied: a copy
+                # adds up on each move, and the relaxed h then overrates every grant)
                 pumped = {f"{zone}:{q}:{kind}": f"{zone}:{q}:{derived}" for zone in ("boostEot", "toughEot")}
                 moved = [(pumped.get(place, place), weight) for place, weight in moved] if own else moved
             out.append(Transition(
@@ -1519,16 +1519,16 @@ class NetBuilder:
             definition = self.definitions.get(q, {}).get(str(info.get("card")), {})
             more_power, more_toughness = _per_attachment(definition)
             power, toughness = attached["power"] + more_power, attached["toughness"] + more_toughness
-            extra = sorted(attached["keywords"] - set(info["keywords"]))
+            # on the other side's creature (kept only to follow the Engine) the keywords are left
+            # out: a derived kind there would add its whole combat to the net
+            extra = sorted(attached["keywords"] - set(info["keywords"])) if q == owners[0] else []
             if extra:
                 derived = register_kind(self.net, q, f"{kind}+{'+'.join(extra)}",
                                         power=info["power"] + power, toughness=info["toughness"] + toughness,
                                         keywords={*info["keywords"], *extra}, card=info.get("card"))
                 self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
                 inputs = [(f"bf:{q}:{kind}", const(1))]
-                outputs = [(f"bf:{q}:{derived}", const(1)),
-                           (f"boost:{q}:{derived}", carried(f"boost:{q}:{kind}")),
-                           (f"tough:{q}:{derived}", carried(f"tough:{q}:{kind}"))]
+                outputs = [(f"bf:{q}:{derived}", const(1))]
             else:
                 inputs, outputs = [], [(f"boost:{q}:{kind}", carried_const(power)),
                                        (f"tough:{q}:{kind}", carried_const(toughness))]
@@ -1538,7 +1538,8 @@ class NetBuilder:
                 reads=[*base.reads, *([] if inputs else [(f"bf:{q}:{kind}", const(1))])],  # a creature to enchant
                 guards=list(base.guards),
                 outputs=[*base.outputs, *outputs], generic=base.generic, max_fires=base.max_fires,
-                provenance={**base.provenance, "enchants": kind},
+                provenance={**base.provenance, "enchants": kind,
+                            **({"unlikely": True} if q != owners[0] else {})},
             ))
         return out or [base]
 
