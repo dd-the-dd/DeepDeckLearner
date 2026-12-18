@@ -34,7 +34,6 @@ prior on visible blue mana is used.
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -42,7 +41,15 @@ from typing import Any, Protocol
 from deepdeck_agent import Action, Card, Decision, Game
 
 from .equity import NO_CLOCK, REDUNDANCY, ZoneValuer, _cards_drawn, _text, race_equity
-from .strategic_graph import available_colors, card_tags, mana_value, required_colors
+from .strategic_graph import (
+    available_colors,
+    burn_damage,
+    card_tags,
+    mana_value,
+    required_colors,
+    spell_tax,
+    taxed_cards,
+)
 
 CAST_EQUITY_SCALE = 500.0
 """Strategy-graph points per equity unit: 0.1 equity outweighs most single concerns."""
@@ -60,6 +67,9 @@ REACTIVE_OPTION = 0.5
 """Share of a held reactive instant's hand value lost when we tap its mana on our turn."""
 NEXT_THREAT_POWER = 3.0
 """Prior power of the next creature the opponent deploys: removal is a one-shot resource."""
+TAX_RELIEF = 0.04
+"""Equity of lifting a tax on our spells (Thalia), plus TAX_PER_SPELL per taxed card in hand."""
+TAX_PER_SPELL = 0.05
 INFO_BONUS = 1.05
 """A draw instant cast at their end step keeps the mana up first: slightly better than now."""
 
@@ -122,14 +132,6 @@ class CastScore:
             },
             "notes": list(self.notes),
         }
-
-
-def _amount(text: str, default: int) -> int:
-    match = re.search(r'"dealdamage".{0,80}?"amount":\s*(\d+)', text)
-    if match:
-        return int(match.group(1))
-    match = re.search(r"deals? (\d+) damage", text)
-    return int(match.group(1)) if match else default
 
 
 def _instant_speed(card: Card, tags: frozenset[str]) -> bool:
@@ -271,13 +273,26 @@ class CastScorer:
                 notes.append(f"Reanimates {best.name}.")
         opponents = {p.id for p in self.game.opponents}
         if "burn" in tags and set(action.target_player_ids) & opponents:
-            damage = _amount(text, 3)
+            damage = burn_damage(card, action)
             life = max(1, v.opponent_life - damage)
             turns = self._our_turns(v.our_damage, life)
-            advance = max(advance, (self._race(turns) - self._base()) * decay)
+            race = (self._race(turns) - self._base()) * decay
+            only_players = not action.target_permanent_ids and not action.target_stack_ids
+            if only_players and not tags & {"creature", "card_draw", "card_selection", "reanimate"}:
+                # Damage to a player is worth what it takes off the race, nothing for merely
+                # casting a card: 1 or 3 damage into 20 life barely moves it.
+                advance = race
+                if race < 0.005:
+                    notes.append(f"{damage} damage into {v.opponent_life} life barely moves the race.")
+            else:
+                advance = max(advance, race)
         targets = self.decision.target_permanents(action)
         theirs = [t for t in targets if t.controller in opponents]
         ours = [t for t in targets if t.controller == self.decision.player_id]
+        if "burn" in tags and "removal" not in tags and theirs:
+            # Burn only removes what it kills: Fireball for X = 1 does not answer a 2/2.
+            damage = burn_damage(card, action)
+            theirs = [t for t in theirs if not t.is_type("Creature") or damage >= t.toughness]
         if tags & {"removal", "burn"} and theirs:
             power = sum(max(0, t.power) for t in theirs if t.is_type("Creature"))
             slow = self._relief(power)
@@ -288,6 +303,14 @@ class CastScorer:
             ):
                 slow += 0.15
                 notes.append("Answers a combo piece.")
+            taxes = [t for t in theirs if spell_tax(t)]
+            if taxes:
+                # Every taxed spell in hand costs a mana more while it stays: lifting it is worth
+                # more than its body's damage.
+                others = [c for c in self.game.me.hand if c.id != card.id]
+                taxed = max(taxed_cards(spell_tax(t), others) for t in taxes)
+                slow += TAX_RELIEF + TAX_PER_SPELL * min(4, taxed)
+                notes.append(f"Lifts {taxes[0].name}'s tax ({taxed} other taxed cards in hand).")
             slow *= decay
             if wait:
                 # Their creature attacks once more before we answer it.
@@ -367,6 +390,10 @@ class CastScorer:
         if action.target_stack_ids:
             # The spell resolves if we do not answer now: holding keeps the card only.
             hold, why = self.valuer.in_hand(card), "keeping the card for a later target"
+        elif tags & {"removal", "burn"} and self._taxes_our_hand(card, action):
+            # A tax on the spells we hold costs us every turn it stays: it is already the threat
+            # worth the answer, so no bigger one is waited for: holding is only waiting a turn.
+            pass
         elif tags & {"removal", "burn"} and self.decision.target_permanents(action):
             # Keep the answer for the bigger of this target and their next threat.
             power = sum(
@@ -393,6 +420,16 @@ class CastScorer:
             if option > hold:
                 hold, why = option, "keeping it up for the opponent's turn"
         return max(0.0, hold), why
+
+    def _taxes_our_hand(self, card: Card, action: Action) -> bool:
+        """The action answers an opposing permanent that taxes another card in our hand."""
+        others = [c for c in self.game.me.hand if c.id != card.id]
+        opponents = {p.id for p in self.game.opponents}
+        return any(
+            taxed_cards(spell_tax(t), others) > 0
+            for t in self.decision.target_permanents(action)
+            if t.controller in opponents
+        )
 
     def _protected(self, card: Card, spare: int) -> bool:
         return spare >= 1 and any(
