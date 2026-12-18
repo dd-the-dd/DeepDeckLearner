@@ -2429,6 +2429,8 @@ input:focus {
 .pixi-card-choice-grid > button.revealed-only { cursor: default; opacity: .55; filter: saturate(.6); }
 .pixi-card-choice-grid > button small.pixi-choice-zone { font-size: .58rem; opacity: .75; text-transform: uppercase; letter-spacing: .04em; }
 .pixi-card-choice header small.pixi-revealed-legend { color: #b9a77f; font-size: .66rem; }
+.pixi-card-choice .pixi-choice-bulk { display: flex; gap: .4rem; justify-content: flex-end; }
+.pixi-card-choice .pixi-choice-bulk > button { font-size: .72rem; padding: .2rem .6rem; }
 
 /* Notes sit under the opponent's seat, out of the phase track's way. */
 .local-pixi-table .pixi-game-notes { top: 15vh; left: 1.2vw; color: #f1e7d2; }
