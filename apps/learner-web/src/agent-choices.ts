@@ -1,5 +1,5 @@
 import type { ProgrammaticAgent } from './api';
-import { agentChoiceLabel, agentOptionValue, agentUnavailable, PLAYBOOK_VARIANTS, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
+import { agentChoiceLabel, agentOptionValue, agentUnavailable, DEFAULT_PLAYBOOK, PLAYBOOK_VARIANTS, supportsPlaybookVariant, type PlaybookChoice } from './playbook-variant';
 
 /** The one list every agent picker shows (Play seats, competition entrants and Default agent,
  * the League pool). Each screen describes its context; the agents, their order, their Playbook
@@ -12,7 +12,7 @@ export type AgentChoiceContext = {
   masters?: string;
   /** An extra screen filter, for example the Play seat's tag and collection filters. */
   include?: (agent: ProgrammaticAgent) => boolean;
-  /** true lists the Playbook and Playbook v2 variants next to each pilot that supports them; false hides them;
+  /** true lists the Playbook, Playbook v2 and Playbook v3.1 variants next to each pilot that supports them; false hides them;
    * a string lists them disabled with that reason (where they cannot run yet, such as the League). */
   variants?: boolean | string;
   /** A reason this screen cannot use the choice now ("already in the pool"): the option stays listed, disabled, with the reason. */
@@ -25,7 +25,7 @@ export type AgentChoiceContext = {
 };
 
 export type AgentChoiceOption = {
-  /** The `<option>` value: the agent id, with `::playbook` or `::playbook-v2` for a variant. */
+  /** The `<option>` value: the agent id, with `::playbook`, `::playbook-v2` or `::playbook-v3.1` for a variant. */
   value: string;
   agent: ProgrammaticAgent;
   playbook: PlaybookChoice;
@@ -73,12 +73,12 @@ export function agentChoices(agents: ProgrammaticAgent[], context: AgentChoiceCo
 export const FORMAT_PILOT_TAG = 'format-pilot';
 
 /** The latest general agent of the agents given (pass one format's agents): its format pilot, the
- * agent that masters every imported deck, most recently updated first, in its newest Playbook
- * variant (or the plain pilot where `variants` is false). Null when there is none available. */
+ * agent that masters every imported deck, most recently updated first, in its default Playbook
+ * variant, `DEFAULT_PLAYBOOK` (or the plain pilot where `variants` is false). Null when there is none available. */
 export function latestGeneralAgent(agents: ProgrammaticAgent[], variants = true): { agent: ProgrammaticAgent; playbook: PlaybookChoice } | null {
   const agent = agents.filter(a => (a.tags ?? []).includes(FORMAT_PILOT_TAG) && !agentUnavailable(a))
     .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')) || (b.revision ?? 0) - (a.revision ?? 0))[0];
-  return agent ? { agent, playbook: variants && supportsPlaybookVariant(agent) ? PLAYBOOK_VARIANTS[PLAYBOOK_VARIANTS.length - 1] : false } : null;
+  return agent ? { agent, playbook: variants && supportsPlaybookVariant(agent) ? DEFAULT_PLAYBOOK : false } : null;
 }
 
 /** The agent a seat or entrant gets when it switches to AI: the latest general agent, else the

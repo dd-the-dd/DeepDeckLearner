@@ -18,6 +18,7 @@ test('the agent picker value carries the variant', () => {
   expect(parseAgentOption(agentOptionValue(pilot.id))).toEqual({ agentId: pilot.id, playbook: false });
   expect(parseAgentOption(agentOptionValue(pilot.id, 'v2'))).toEqual({ agentId: pilot.id, playbook: 'v2' });
   expect(agentOptionValue(pilot.id, 'v2')).not.toBe(agentOptionValue(pilot.id, true));
+  expect(parseAgentOption(agentOptionValue(pilot.id, 'v3.1'))).toEqual({ agentId: pilot.id, playbook: 'v3.1' });
   expect(agentOptionValue('random', true)).toBe('random');
 });
 

@@ -525,8 +525,8 @@ test('Add all agents enters every pilot and its Playbook variants, and names age
   const field = [...agents, {id: 'gone', name: 'Lost pilot', format: 'legacy', revision: 1, deckVersionIds: ['deck-x'], decks: [{id: 'deck-x', name: 'Missing', format: 'legacy', version: 1, unavailable: true}]}] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
-  expect([1, 2, 3, 4, 5, 6].map(i => (screen.getByLabelText(`Entrant ${i} name`) as HTMLInputElement).value)).toEqual(['Tempo pilot', 'Tempo pilot · Playbook', 'Tempo pilot · Playbook v2', 'Combo pilot', 'Combo pilot · Playbook', 'Combo pilot · Playbook v2']);
-  expect(screen.queryByLabelText('Entrant 7 name')).toBeNull();
+  expect([1, 2, 3, 4, 5, 6, 7, 8].map(i => (screen.getByLabelText(`Entrant ${i} name`) as HTMLInputElement).value)).toEqual(['Tempo pilot', 'Tempo pilot · Playbook', 'Tempo pilot · Playbook v2', 'Tempo pilot · Playbook v3.1', 'Combo pilot', 'Combo pilot · Playbook', 'Combo pilot · Playbook v2', 'Combo pilot · Playbook v3.1']);
+  expect(screen.queryByLabelText('Entrant 9 name')).toBeNull();
   expect(screen.getByText('Not added, no available deck: Lost pilot.')).toBeInTheDocument();
 });
 

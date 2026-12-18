@@ -299,9 +299,52 @@ def test_league_playbook_variant_reaches_the_worker_with_each_local_deck(
     monkeypatch.setattr(run, "load_programmatic_agent", load)
     monkeypatch.setattr(run, "_league_playbooks", lambda path: (folders, True))
     run._agent_and_config(parser().parse_args(argv[3:]))
-    assert seen == {"shared_playbooks": folders, "cast_equity": True}
+    assert seen == {"shared_playbooks": folders, "cast_equity": True, "net_planner": False}
     plain, _, _ = manager._matchmaking_command({**payload, "playbook": None})
     assert "--league-playbook-spec" not in plain
+
+
+def test_league_runs_playbook_v31_as_the_net_search_around_playbook_v2(
+    tmp_path: Path, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import deepdeck_examples.run as run
+
+    deck = _deck(tmp_path)
+    policy = create_agent(
+        tmp_path, {"name": "Tempo", "format": "legacy", "deckVersionIds": [deck["id"]]}
+    )
+    deck_sync.publish_deck(tmp_path, deck["id"])
+    manager = JobManager(tmp_path)
+    monkeypatch.setattr(
+        manager, "_cached_playtest_deck", lambda key, fmt: (f"{key} · legacy · r1", [{"id": "c"}])
+    )
+    payload = {
+        "model_id": policy["id"],
+        "competition_version_id": "competition-1",
+        "deck_version_ids": [deck["id"]],
+        "playbook": "v3.1",
+    }
+    argv, label, _ = manager._matchmaking_command(payload)
+    assert label.endswith(" · Playbook v3.1 · Deep Deck League")
+    spec_path = Path(argv[argv.index("--league-playbook-spec") + 1])
+    assert json.loads(spec_path.read_text())["variant"] == "v3.1"
+
+    def ensure(root, deck_id, name, cards, log=None):
+        return {"folder": str(root / "playbooks" / deck_id), "compiled": True}
+
+    folders, cast_equity = run._league_playbooks(spec_path, ensure)
+    assert cast_equity is True and run._league_net_planner(spec_path) == "v3.1"
+    seen: dict = {}
+    original = run.load_programmatic_agent
+
+    def load(path, **options):
+        seen.update(options)
+        return original(path)
+
+    monkeypatch.setattr(run, "load_programmatic_agent", load)
+    monkeypatch.setattr(run, "_league_playbooks", lambda path: (folders, True))
+    run._agent_and_config(parser().parse_args(argv[3:]))
+    assert seen == {"shared_playbooks": folders, "cast_equity": True, "net_planner": "v3.1"}
 
 
 def test_prepare_league_activates_owned_selected_decks_but_never_replaces_slots(
