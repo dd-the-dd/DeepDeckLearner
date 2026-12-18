@@ -1274,3 +1274,84 @@ export async function correctDeckFolders(correction: DeckFolderCorrection): Prom
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(correction),
   }));
 }
+
+// -- Playbook lab (playbook_lab.py): each step of the playbook agent, run by hand and timed --------
+
+export type LabTiming = { step: string; ms: number; deck?: string; mine?: boolean; opponent?: string | null; reused?: boolean; observations?: number };
+export type LabLine = { id: string; label: string; score: number; p?: number; exposure: number; groups: Array<{ cards: string[]; phase?: string; role?: string }> };
+export type LabPlaybook = {
+  opponent: { id: string; name: string } | null;
+  lines: { play: LabLine[]; draw: LabLine[] };
+  roles: { mine: Record<string, string[]>; theirs: Record<string, string[]> };
+  cardValues: Array<{ name: string; lineValue: number; cutValue: number; lines: string[] }>;
+  targets: Array<{ name: string; threat: number; lineTurn: number | null }>;
+  cuts: Record<string, string[]>;
+  weights: Record<string, number>;
+  handModel: Record<string, { lines: number; cards: number }>;
+  mulliganBaseline: Record<string, { value: Record<string, number> | null; cut: Record<string, number> | null }>;
+  verdict: Record<string, unknown>;
+  stats: string[];
+};
+export type LabCompile = {
+  labId: string;
+  deck: { id: string; name: string; main: Record<string, number> };
+  format: string;
+  opponents: Array<{ id: string; name: string; main: Record<string, number> }>;
+  timings: LabTiming[];
+  totalMs: number;
+  generic: LabPlaybook | null;
+  matchups: LabPlaybook[];
+  constants: { switch: number; familySimilarity: number; outsideList: number; outsideMax: number };
+};
+export type LabView = { mode: 'generic' | 'blend' | 'matchup'; confidence: number; top: string | null; mix: Array<{ deck: string; weight: number }>; levers?: string[] };
+export type LabInferStep = {
+  card: string | null; ms: number; outsideAllLists: boolean;
+  copiesInList: Record<string, number> | null;
+  probabilities: Record<string, number>; families: Record<string, number>;
+  topFamily: string | null; topProbability: number; outsideShare: number; view: LabView;
+};
+export type LabInfer = {
+  setupMs: number;
+  decks: Array<{ id: string; name: string }>;
+  families: Array<{ id: string; decks: string[] }>;
+  similarity: Array<{ a: string; b: string; jaccard: number }>;
+  steps: LabInferStep[];
+};
+export type LabDecisionSummary = { index: number; kind: string; turn: number; step: string; myTurn: boolean; hand: string[]; actions: number; labels: string[] };
+export type LabGame = { opponent: { id: string; name: string }; seed: number; onThePlay: boolean; decksMs: number; gameMs: number; stopReason: string; decisions: LabDecisionSummary[] };
+export type LabContribution = { node: string; label: string; raw: number; weight: number; score: number; reason: string; source: 'playbook' | 'graph'; table: string | null; playbookWeight: number | null };
+export type LabRankedAction = { actionId: string; label: string; kind: string | null; total: number; contributionSum: number; tieBreak: number; playbookPoints: number; contributions: LabContribution[]; selected: boolean };
+export type LabCard = { id: string; name: string; tapped: boolean };
+export type LabSide = { id: string; life: number; hand: LabCard[]; battlefield: LabCard[]; graveyard: LabCard[]; exile: LabCard[]; handSize: number };
+export type LabDecide = {
+  kind: string;
+  chosen: { actionId: string; label: string; kind: string | null; card: string | null };
+  ranked: LabRankedAction[];
+  explanation: Record<string, unknown> | null;
+  timings: LabTiming[];
+  decisionMs: number;
+  view: LabView | null;
+  leversUsed: Record<string, number>;
+  line: { id: string; label: string; value: number; setupDone: boolean; pieces: string[] } | null;
+  playbookFound: boolean;
+  state: { turn: number; step: string; myTurn: boolean; me: LabSide; opponent: LabSide; availableMana: number; revealed: Record<string, number> };
+};
+
+async function labPost<T>(path: string, body: unknown): Promise<T> {
+  return json<T>(await authorizedFetch(`/api/v1/playbook-lab${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }));
+}
+
+export function compilePlaybookLab(deck: string, opponents: string[], format: string): Promise<LabCompile> {
+  return labPost('/compile', { deck, opponents, format });
+}
+export function inferPlaybookLab(labId: string, revealed: string[]): Promise<LabInfer> {
+  return labPost(`/${encodeURIComponent(labId)}/infer`, { revealed });
+}
+export function playPlaybookLabGame(labId: string, opponent: string, seed: number, onThePlay: boolean): Promise<LabGame> {
+  return labPost(`/${encodeURIComponent(labId)}/game`, { opponent, seed, onThePlay });
+}
+export function decidePlaybookLab(labId: string, index: number, revealed: string[], edits: { life?: Record<string, number>; remove?: string[] }): Promise<LabDecide> {
+  return labPost(`/${encodeURIComponent(labId)}/decide`, { index, revealed, edits });
+}

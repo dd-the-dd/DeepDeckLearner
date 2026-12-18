@@ -87,7 +87,8 @@ test('navigation keeps complete accessible names and marks only the current page
   render(<PlayerApp />);
   const navigation = within(screen.getByRole('navigation', {name: 'Main navigation'}));
   const buttons = navigation.getAllByRole('button');
-  expect(buttons).toHaveLength(7);
+  expect(buttons).toHaveLength(8);
+  expect(navigation.getByRole('button', {name: 'Labo du playbook Tester chaque étape (Labo)'})).toBeInTheDocument();
   for (const button of buttons) {
     expect(button.getAttribute('aria-label')).toBeTruthy();
     expect(button.getAttribute('title')).toBeTruthy();

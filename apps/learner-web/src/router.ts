@@ -6,10 +6,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * changes what is displayed; it never starts or stops a job by itself.
  */
 
-export type MainPage = 'play' | 'decks' | 'agents' | 'league' | 'competitions' | 'replays' | 'insights';
+export type MainPage = 'play' | 'decks' | 'agents' | 'league' | 'competitions' | 'replays' | 'insights' | 'lab';
 
 export type Route =
   | { page: 'play' | 'league' | 'insights' | 'settings' }
+  /** The playbook lab: each step of the playbook agent, run by hand and timed. */
+  | { page: 'lab' }
   | { page: 'decks'; deckId?: string }
   | { page: 'agents'; agentId?: string }
   | { page: 'competitions'; competitionId?: string }
@@ -21,7 +23,7 @@ export type Route =
   /** The read-only live viewer of a background batch. */
   | { page: 'live'; jobId: string };
 
-const SIMPLE = new Set(['play', 'league', 'insights', 'settings']);
+const SIMPLE = new Set(['play', 'league', 'insights', 'settings', 'lab']);
 
 function segment(value: string): string | null {
   try {

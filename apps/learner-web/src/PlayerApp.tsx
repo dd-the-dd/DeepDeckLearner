@@ -25,6 +25,7 @@ import Segmented from "./Segmented";
 import SelectionFilters, { labelMatch } from './SelectionFilters';
 import { supportsEntityLabels } from './EntityLabels';
 import LocalInsights from "./LocalInsights";
+import PlaybookLab from "./PlaybookLab";
 import MatchupAnalysis from "./MatchupAnalysis";
 import AssistantToolEvents from "./AssistantToolEvents";
 import AssistantMessage from './AssistantMessage';
@@ -95,7 +96,7 @@ import {
 const LocalPixiTable = lazyWithReload(() => import("./LocalPixiTable"));
 const DECK_SAVE_TOOLS = new Set(['create_deck', 'import_decklist', 'import_league_deck', 'update_deck_cards', 'add_card', 'edit_card', 'move_card', 'set_card_relationship', 'update_deck_plan']);
 
-type Page = "play" | "decks" | "agents" | "league" | "replays" | "insights" | "competitions";
+type Page = "play" | "decks" | "agents" | "league" | "replays" | "insights" | "competitions" | "lab";
 type Format = "legacy" | "commander";
 type ChatMessage = { role: "user" | "assistant"; content: string; toolEvents?: AssistantToolEvent[] };
 
@@ -107,6 +108,7 @@ const NAV: Array<{ id: Page; label: string; shortLabel?: string; hint: string; i
   { id: "competitions", label: "Competitions", shortLabel: "Events", hint: "Local tournaments", icon: "trophy" },
   { id: "replays", label: "Replays", hint: "Watch every game", icon: "replay" },
   { id: "insights", label: "Insights", hint: "Track progress", icon: "chart" },
+  { id: "lab", label: "Labo du playbook", shortLabel: "Labo", hint: "Tester chaque étape", icon: "flask" },
 ];
 
 const TITLES: Record<Page, { eyebrow: string; title: string; copy: string }> = {
@@ -136,6 +138,11 @@ const TITLES: Record<Page, { eyebrow: string; title: string; copy: string }> = {
     title: "Every game becomes evidence.",
     copy: "League and local games land here automatically, ready to review turn by turn.",
   },
+  lab: {
+    eyebrow: "Labo du playbook",
+    title: "Comment le playbook choisit la carte à jouer.",
+    copy: "Entrez vous-même les paramètres de chaque étape : le vrai code répond, avec sa latence exacte et une explication.",
+  },
   insights: {
     eyebrow: "Performance",
     title: "See what is working—and what is not.",
@@ -151,6 +158,7 @@ function Icon({ name }: { name: string }) {
     trophy: <><path d="M8 4h8v5a4 4 0 0 1-8 0z" /><path d="M8 6H4v2a4 4 0 0 0 4 4M16 6h4v2a4 4 0 0 1-4 4M12 13v5M8 21h8M9 18h6" /></>,
     replay: <><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6" /><path d="M4 4v4.6h4.6" /><path d="M12 8v4l3 2" /></>,
     chart: <><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></>,
+    flask: <><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3" /><path d="M7.5 15h9" /></>,
     settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z" /></>,
     search: <><circle cx="11" cy="11" r="7" /><path d="m16 16 5 5" /></>,
     plus: <><path d="M12 5v14M5 12h14" /></>,
@@ -898,6 +906,7 @@ export default function PlayerApp() {
         {page === "agents" && <div className="agent-workshop-shell"><div className="agent-value-strip"><div><Icon name="spark" /><span><strong>A shared strategy</strong><small>Reusable weighted decisions</small></span></div><div><Icon name="cards" /><span><strong>Deck specialists</strong><small>Card and tag rules</small></span></div><div><Icon name="replay" /><span><strong>Saved versions</strong><small>Review and restore strategies</small></span></div><button type="button" onClick={() => openAssistant("agent")}><Icon name="spark" />Open strategy copilot</button></div><AgentStudio initialDeck={agentCreationDeck} onInitialDeckUsed={consumeAgentCreationDeck} refresh={refreshLocalLibrary} revisionKey={agents.map((agent) => `${agent.id}:${agent.revision}`).join("|")} openAssistant={() => openAssistant("agent")} onDirtyChange={setAgentDraftDirty} agentId={route.page === 'agents' ? route.agentId : undefined} onAgentChange={showAgent} openLeague={(agent) => { setPreferredLeagueAgentId(agent.id); go({ page: 'league' }); }} openPlaytest={(agent) => { playDraft.current = agentPlayDraft(playDraft.current, agent); setPreferredAgentId(agent?.id ?? ""); setBatchPreset(0); go({ page: 'play' }); }} /></div>}
         {page === "league" && <LeagueHub account={account} siteAccount={siteAccount} connection={connection} agents={agents} decks={decks} competitions={competitions} jobs={jobs} refresh={refreshLocalLibrary} openSettings={openSettings} preferredAgentId={preferredLeagueAgentId} capacity={leagueCapacity} />}
         {page === "replays" && <ReplayHub agents={agents} localDecks={decks} agentLibraryReady={agentsLoaded} onRefreshAgents={refreshAgents} settings={experience} onSettingsSaved={acceptExperience} jobs={jobs} activeGames={games} onWatch={openWatch} initialReplayId={route.page === 'replays' ? route.replayId ?? '' : ''} onReplayChange={showReplay} openSettings={openSettings} />}
+        {page === "lab" && <PlaybookLab decks={decks} />}
         {page === "insights" && (route.page === 'matchup'
           ? <MatchupAnalysis decks={decks} deckA={route.deckA} deckB={route.deckB} onChange={(deckA, deckB) => go(deckA && deckB ? { page: 'matchup', deckA, deckB } : { page: 'matchup' }, { replace: true })} onBack={() => go({ page: 'insights' })} />
           : <><div className="matchup-entry"><button type="button" onClick={() => go({ page: 'matchup' })}>Matchup analysis</button></div><LocalInsights agents={agents} decks={decks} onStartBatch={() => { if (playDraft.current) playDraft.current = {...playDraft.current, mode: 'batch', games: 20}; setBatchPreset(20); go({ page: 'play' }); }} onViewReplays={() => go({ page: 'replays' })} /></>)}
