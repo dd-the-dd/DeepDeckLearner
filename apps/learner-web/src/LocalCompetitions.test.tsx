@@ -32,7 +32,8 @@ test('Swiss → playoffs asks for Swiss rounds and a top cut, and checks both', 
   expect(within(screen.getByLabelText('Competition format')).getByRole('option', {name: 'Swiss → playoffs'})).toBeInTheDocument();
   expect(screen.getByText(/Swiss standings seed a single-elimination bracket/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Swiss rounds'), {target: {value: '9'}});
-  expect(screen.getAllByText('Choose a whole number of Swiss rounds from 1 to 6.').length).toBeGreaterThan(0);
+  // Add all agents enters 8 entrants (two pilots, each plain and in three Playbook variants): at most 8 rounds.
+  expect(screen.getAllByText('Choose a whole number of Swiss rounds from 1 to 8.').length).toBeGreaterThan(0);
   fireEvent.change(screen.getByLabelText('Swiss rounds'), {target: {value: '3'}});
   fireEvent.change(screen.getByLabelText('Playoff qualifiers'), {target: {value: '4'}});
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
@@ -525,8 +526,8 @@ test('Add all agents enters every pilot and its Playbook variants, and names age
   const field = [...agents, {id: 'gone', name: 'Lost pilot', format: 'legacy', revision: 1, deckVersionIds: ['deck-x'], decks: [{id: 'deck-x', name: 'Missing', format: 'legacy', version: 1, unavailable: true}]}] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', {name: 'Add all agents'}));
-  expect([1, 2, 3, 4, 5, 6].map(i => (screen.getByLabelText(`Entrant ${i} name`) as HTMLInputElement).value)).toEqual(['Tempo pilot', 'Tempo pilot · Playbook', 'Tempo pilot · Playbook v2', 'Combo pilot', 'Combo pilot · Playbook', 'Combo pilot · Playbook v2']);
-  expect(screen.queryByLabelText('Entrant 7 name')).toBeNull();
+  expect([1, 2, 3, 4, 5, 6, 7, 8].map(i => (screen.getByLabelText(`Entrant ${i} name`) as HTMLInputElement).value)).toEqual(['Tempo pilot', 'Tempo pilot · Playbook', 'Tempo pilot · Playbook v2', 'Tempo pilot · Playbook v3.1', 'Combo pilot', 'Combo pilot · Playbook', 'Combo pilot · Playbook v2', 'Combo pilot · Playbook v3.1']);
+  expect(screen.queryByLabelText('Entrant 9 name')).toBeNull();
   expect(screen.getByText('Not added, no available deck: Lost pilot.')).toBeInTheDocument();
 });
 

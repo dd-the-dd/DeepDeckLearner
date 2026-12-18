@@ -23,14 +23,21 @@ export function agentUnavailable(agent: ProgrammaticAgent): boolean {
 
 /** A seat's or entrant's `playbook` field (the server's `playbook_variant`): false is the plain
  * pilot, true the Playbook variant (as stored before v2 existed), 'v2' Playbook v2, the same shared
- * playbook plus the cast scorer. Each variant is a distinct entrant with its own stats. */
-export type PlaybookChoice = boolean | 'v2';
+ * playbook plus the cast scorer, 'v3.1' Playbook v3.1, Playbook v2 steered by a search of the card
+effect net against an opponent who answers. Each variant is a distinct entrant with its own stats. */
+export type PlaybookChoice = boolean | 'v2' | 'v3.1';
 
 /** The Playbook variants offered next to every pilot that supports them, in picker order. */
-export const PLAYBOOK_VARIANTS: readonly Exclude<PlaybookChoice, false>[] = [true, 'v2'];
+export const PLAYBOOK_VARIANTS: readonly Exclude<PlaybookChoice, false>[] = [true, 'v2', 'v3.1'];
+
+/** The variant a seat or entrant gets by default (Default agent). Playbook v3.1 stays opt-in until
+ * a measure larger than 10 deals shows it beats Playbook v2. */
+export const DEFAULT_PLAYBOOK: Exclude<PlaybookChoice, false> = 'v2';
+
+const LABELS: Record<'v2' | 'v3.1', string> = { v2: ' · Playbook v2', 'v3.1': ' · Playbook v3.1' };
 
 export function playbookSuffix(playbook?: PlaybookChoice): string {
-  return playbook === 'v2' ? ' · Playbook v2' : playbook ? ' · Playbook' : '';
+  return playbook === 'v2' || playbook === 'v3.1' ? LABELS[playbook] : playbook ? ' · Playbook' : '';
 }
 
 export function agentChoiceLabel(agent: ProgrammaticAgent, playbook: PlaybookChoice = false): string {
@@ -39,13 +46,15 @@ export function agentChoiceLabel(agent: ProgrammaticAgent, playbook: PlaybookCho
 
 const SUFFIX = '::playbook';
 const SUFFIX_V2 = '::playbook-v2';
+const SUFFIX_V31 = '::playbook-v3.1';
 
 export function agentOptionValue(agentId: string, playbook?: PlaybookChoice): string {
   if (!playbook || !agentId || agentId === 'random') return agentId;
-  return `${agentId}${playbook === 'v2' ? SUFFIX_V2 : SUFFIX}`;
+  return `${agentId}${playbook === 'v3.1' ? SUFFIX_V31 : playbook === 'v2' ? SUFFIX_V2 : SUFFIX}`;
 }
 
 export function parseAgentOption(value: string): { agentId: string; playbook: PlaybookChoice } {
+  if (value.endsWith(SUFFIX_V31)) return { agentId: value.slice(0, -SUFFIX_V31.length), playbook: 'v3.1' };
   if (value.endsWith(SUFFIX_V2)) return { agentId: value.slice(0, -SUFFIX_V2.length), playbook: 'v2' };
   return value.endsWith(SUFFIX) ? { agentId: value.slice(0, -SUFFIX.length), playbook: true } : { agentId: value, playbook: false };
 }

@@ -787,7 +787,12 @@ def test_live_entry_routes_are_authorized_atomic_and_never_fall_through_to_contr
 
 
 @pytest.mark.parametrize(
-    ("choice", "stored", "suffix"), [(True, True, " · Playbook"), ("v2", "v2", " · Playbook v2")]
+    ("choice", "stored", "suffix"),
+    [
+        (True, True, " · Playbook"),
+        ("v2", "v2", " · Playbook v2"),
+        ("v3.1", "v3.1", " · Playbook v3.1"),
+    ],
 )
 def test_a_playbook_variant_entry_reaches_the_league_job(rotation, choice, stored, suffix):
     service, manager = rotation

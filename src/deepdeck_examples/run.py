@@ -251,13 +251,13 @@ def parser() -> argparse.ArgumentParser:
 def _league_playbooks(spec_path: Path | None, ensure: Any = None) -> tuple[list[Path] | None, bool]:
     """The League Playbook variant, as `local_batch.prepare_playbooks` prepares a Play seat:
     compile (or reuse) each deck's shared generic playbook before the first match. Returns the
-    folders (None: the plain pilot) and whether Playbook v2's cast scorer is on. A deck whose
-    playbook fails is played by the plain pilot."""
+    folders (None: the plain pilot) and whether Playbook v2's cast scorer is on (v2, v3 and v3.1
+    all score casts). A deck whose playbook fails is played by the plain pilot."""
     if spec_path is None:
         return None, False
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     variant = spec.get("variant")
-    if variant not in {"v1", "v2"}:
+    if variant not in LEAGUE_PLAYBOOK_VARIANTS:
         raise ValueError("Invalid League Playbook variant")
     if ensure is None:
         from deepdeck_learner.deck_playbooks import ensure_deck_playbook
@@ -277,7 +277,20 @@ def _league_playbooks(spec_path: Path | None, ensure: Any = None) -> tuple[list[
             folders.append(Path(str(status["folder"])))
         except Exception as error:  # A playbook never stops the League run: play the plain pilot.
             print(f"The playbook of {name} could not be prepared: {error}", flush=True)
-    return folders or None, variant == "v2"
+    return folders or None, variant != "v1"
+
+
+LEAGUE_PLAYBOOK_VARIANTS = frozenset({"v1", "v2", "v3", "v3.1"})
+"""The Playbook variants a League worker runs (the Learner's `play_settings.playbook_variant`)."""
+
+
+def _league_net_planner(spec_path: Path | None) -> bool | str:
+    """Playbook v3 and v3.1 wrap the pilot in a search of the card effect net
+    (`programmatic.enable_net_planner`); the other variants do not."""
+    if spec_path is None:
+        return False
+    variant = json.loads(spec_path.read_text(encoding="utf-8")).get("variant")
+    return variant if variant in {"v3", "v3.1"} else False
 
 
 def _agent_and_config(arguments: argparse.Namespace) -> tuple[Agent, AgentConfig]:
@@ -296,7 +309,10 @@ def _agent_and_config(arguments: argparse.Namespace) -> tuple[Agent, AgentConfig
                 getattr(arguments, "league_playbook_spec", None)
             )
             programmatic_agent, policy = load_programmatic_agent(
-                Path(arguments.agent_config), shared_playbooks=folders, cast_equity=cast_equity
+                Path(arguments.agent_config),
+                shared_playbooks=folders,
+                cast_equity=cast_equity,
+                net_planner=_league_net_planner(getattr(arguments, "league_playbook_spec", None)),
             )
             mapping_path = getattr(arguments, "league_deck_id_map", None)
             if mapping_path:
