@@ -2422,6 +2422,13 @@ input:focus {
 
 .local-pixi-table .pixi-card-choice-grid > button.selected { border-color: #59b3ff; }
 .local-pixi-table .pixi-card-choice-grid b { background: #2f7fd0; }
+/* A searched hidden zone: every card found is face up; the ones the effect
+   can take are lit, the others are only shown. */
+.pixi-card-choice-grid > button.choosable { border-color: #f5c451; box-shadow: 0 0 .6rem rgba(245, 196, 81, .55); }
+.pixi-card-choice-grid > button.choosable.selected { border-color: #59b3ff; }
+.pixi-card-choice-grid > button.revealed-only { cursor: default; opacity: .55; filter: saturate(.6); }
+.pixi-card-choice-grid > button small.pixi-choice-zone { font-size: .58rem; opacity: .75; text-transform: uppercase; letter-spacing: .04em; }
+.pixi-card-choice header small.pixi-revealed-legend { color: #b9a77f; font-size: .66rem; }
 
 /* Notes sit under the opponent's seat, out of the phase track's way. */
 .local-pixi-table .pixi-game-notes { top: 15vh; left: 1.2vw; color: #f1e7d2; }

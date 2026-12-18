@@ -11,7 +11,8 @@ export function viewForLocalSeat(view: EngineView, viewerId: string): EngineView
   const revealed = new Set<string>();
   for (const modifier of modifiers) {
     if (modifier.viewerId && modifier.viewerId !== viewerId) continue;
-    if (modifier.kind === 'knownHandCards' && Array.isArray(modifier.cardInstanceIds)) {
+    // knownHandCards: remembered hand cards; cardVisibility: what the engine shows this viewer now (a searched zone).
+    if ((modifier.kind === 'knownHandCards' || modifier.kind === 'cardVisibility') && Array.isArray(modifier.cardInstanceIds)) {
       modifier.cardInstanceIds.forEach(id => visible.add(String(id)));
     }
     if (modifier.kind === 'revealedHand' && typeof modifier.playerId === 'string'
