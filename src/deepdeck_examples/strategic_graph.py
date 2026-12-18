@@ -1710,6 +1710,56 @@ class WeightedDecisionGraph:
             total += permanent_value(target) if value is None else value
         return total
 
+    def _score_combat_fog(
+        self,
+        decision: Decision,
+        action: Action,
+        source: Card | None,
+        targets: Sequence[Card],
+        adjustments: Mapping[str, float],
+        values: list[ScoreContribution],
+    ) -> None:
+        """An activation that prevents a target's combat damage (Maze of Ith), read from the IR:
+        worth the power of the opposing attacker it stops, most when it stops lethal damage."""
+        if source is None or action.kind != "activateAbility" or not targets:
+            return
+        parameters = action.raw.get("decisions", {})
+        rule_index = parameters.get("abilityRuleIndex") if isinstance(parameters, dict) else None
+        rules = source.rules
+        rule = rules[rule_index] if type(rule_index) is int and 0 <= rule_index < len(rules) else None
+        if not isinstance(rule, Mapping) or not any(
+            node.get("kind") == "preventDamage"
+            and node.get("combatOnly")
+            and isinstance(node.get("recipient"), Mapping)
+            and node["recipient"].get("kind") == "chosenTarget"
+            for node in _ir_nodes(rule.get("effects", []))
+        ):
+            return
+        combat = decision.game.raw.get("combat")
+        attacks = combat.get("attackers", []) if isinstance(combat, Mapping) else []
+        attackers = {str(a.get("attackerId")) for a in attacks if isinstance(a, Mapping)}
+        opponents = {player.id for player in decision.game.opponents}
+        stopped = [t for t in targets if t.id in attackers and t.controller in opponents]
+        if not stopped:
+            return
+        power = sum(max(0, t.power) for t in stopped)
+        incoming = sum(
+            max(0, card.power)
+            for player in decision.game.opponents
+            for card in player.battlefield
+            if card.id in attackers
+        )
+        life = decision.game.me.life
+        lethal = incoming >= life > incoming - power
+        self._add(
+            values,
+            "combat_survival",
+            30 + 15 * power + (200 if lethal else 0),
+            f"Stop {power} combat damage from {stopped[0].name}"
+            + (": it would be lethal." if lethal else "."),
+            weight_adjustment=adjustments.get("combat_survival", 0.0),
+        )
+
     def _score_land_denial(
         self,
         decision: Decision,
@@ -2214,6 +2264,7 @@ class WeightedDecisionGraph:
         if friendly_value:
             self._add(values, "card_value", -0.8 * friendly_value, "Avoid harming our permanents.")
         self._score_land_denial(decision, action, source, targets, adjustments, values)
+        self._score_combat_fog(decision, action, source, targets, adjustments, values)
         if "protection" in tags and friendly_targets:
             self._add(
                 values,

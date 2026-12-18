@@ -148,3 +148,33 @@ async def test_bolt_kills_the_thalia_that_taxes_our_spells_instead_of_the_face()
     ], current)
 
     assert (await pilot().make_decision(choice)).action_id == "bolt-thalia"
+
+
+@pytest.mark.asyncio
+async def test_maze_of_ith_stops_the_biggest_attacker() -> None:
+    """Asked by the user: the Lands deck never used Maze of Ith on the attacker with the most
+    power. Their Craw Wurm (6) and Grizzly Bears (2) attack us at 10 life."""
+    wurm = {**card("wurm", "Craw Wurm", controller="p2"), "attacking": True, "tapped": True}
+    bears = {**card("bears", "Grizzly Bears", controller="p2"), "attacking": True, "tapped": True}
+    current = game(
+        hand=[],
+        battlefield=[card("maze", "Maze of Ith")],
+        opponent_battlefield=[wurm, bears],
+        step="declareAttackers",
+    )
+    current.raw["activePlayer"] = 1
+    current.raw["players"][0]["life"] = 10
+    current.raw["combat"] = {"attackers": [
+        {"attackerId": "wurm", "defender": {"player": {"playerId": "p1"}}},
+        {"attackerId": "bears", "defender": {"player": {"playerId": "p1"}}},
+    ]}
+
+    def maze(action_id: str, target: str) -> dict:
+        return {"id": action_id, "kind": "activateAbility", "cardInstanceId": "maze",
+                "decisions": {"abilityRuleIndex": 0, "tapSource": True,
+                              "targetPermanent": [{"permanent": {"instanceId": target}}]},
+                "targets": {"targetPermanent": {"kind": "permanent", "instanceId": target}}}
+
+    choice = priority([PASS, maze("maze-wurm", "wurm"), maze("maze-bears", "bears")], current)
+
+    assert (await pilot().make_decision(choice)).action_id == "maze-wurm"

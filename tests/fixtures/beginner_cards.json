@@ -521,5 +521,94 @@
     }
    }
   ]
+ },
+ "Maze of Ith": {
+  "typeLine": "Land",
+  "manaCost": "",
+  "oracleText": "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.",
+  "power": null,
+  "toughness": null,
+  "rules": [
+   {
+    "costs": [
+     {
+      "kind": "tap",
+      "object": {
+       "kind": "self"
+      }
+     }
+    ],
+    "declaration": {
+     "decisions": [
+      {
+       "candidates": {
+        "kind": "permanents",
+        "where": {
+         "kind": "and",
+         "operands": [
+          {
+           "kind": "isAttacking"
+          },
+          {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         ]
+        }
+       },
+       "id": "targetPermanent",
+       "kind": "chooseTargets",
+       "maximum": 1,
+       "minimum": 1
+      }
+     ],
+     "kind": "castingDeclaration"
+    },
+    "effects": [
+     {
+      "kind": "untapPermanent",
+      "permanent": {
+       "id": "targetPermanent",
+       "kind": "chosenTarget"
+      }
+     },
+     {
+      "amount": {
+       "kind": "all"
+      },
+      "combatOnly": true,
+      "duration": {
+       "kind": "untilEndOfCurrentTurn"
+      },
+      "kind": "preventDamage",
+      "recipient": {
+       "id": "targetPermanent",
+       "kind": "chosenTarget"
+      },
+      "recipientAlsoSource": true
+     }
+    ],
+    "kind": "activatedAbility",
+    "source": {
+     "kind": "self"
+    }
+   }
+  ]
+ },
+ "Grizzly Bears": {
+  "typeLine": "Creature — Bear",
+  "manaCost": "{1}{G}",
+  "oracleText": "",
+  "power": "2",
+  "toughness": "2",
+  "rules": []
+ },
+ "Craw Wurm": {
+  "typeLine": "Creature — Wurm",
+  "manaCost": "{4}{G}{G}",
+  "oracleText": "",
+  "power": "6",
+  "toughness": "4",
+  "rules": []
  }
 }
