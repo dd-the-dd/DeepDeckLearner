@@ -34,7 +34,7 @@ import { missingArtworkRequests, resolveMissingArtwork, type ArtworkRequest } fr
 import { PIXI_LABELS } from './pixiLabels';
 import { useIdleControls } from './idleControls';
 import { gameLogEntries } from './gameLog';
-import SideboardScreen, { matchScoreLabel, sideboardDecision } from './SideboardScreen';
+import SideboardScreen, { matchScoreLabel, noSideboardNote, sideboardDecision } from './SideboardScreen';
 import {
   cardOrderLegend,
   candidateTargetIds,
@@ -745,6 +745,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   );
   // The match score shown beside the turn, e.g. "Game 3 · 1–1", sideboarding included.
   const matchLabel = matchScoreLabel((view as any).matchState, seatPlayerId);
+  const sideboardNote = isReplay ? "" : noSideboardNote(view as any, seatPlayerId);
   const cardNameChoice = projection.cardNameChoice;
   const dungeonChoice = projection.dungeonChoice;
   const visibleNameCards = useMemo(() => visibleCardNameChoices(projection), [projection]);
@@ -1336,6 +1337,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     </div>}
     {!activeTargetPlan && sourceChoices.length === 0 && abstractActions.length > 0 && <div className={`pixi-action-palette${searchableAbstractActions ? " searchable" : ""}`}>
       <strong>{projection.decision?.kind === "mulligan" ? "Choose your opening hand" : projection.decision?.choice?.prompt ?? "Choose an action"}</strong>
+      {sideboardNote && <p className="pixi-sideboard-note" role="note">{sideboardNote}</p>}
       {searchableAbstractActions && <label className="pixi-action-search">
         <span>Search choices</span>
         <input
