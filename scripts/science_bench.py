@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -86,6 +87,11 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     "no-block-plan": lambda: _without_block_plan(),
     # Combat regime, PR 3: the plans without the race (trades by profile, chumps only at lethal).
     "no-race": lambda: ForgeReferenceAgent(combat_race=False),
+    # The Learner's own agents (bench v0 against the main pilot, Eldrazi Aggro).
+    "bench-v0": lambda: _learner_agent(BENCH_V0),
+    "main-pilot": lambda: _main_pilot(),
+    "main-pilot-no-playbook": lambda: _main_pilot(playbook=False),
+    "main-pilot-plans": lambda: _main_pilot(plans=True),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 
@@ -123,8 +129,11 @@ def _stack_item(game: Game, me: str, item: dict[str, Any]) -> dict[str, Any]:
 class Auditor(Agent):
     """Wraps an agent; changes nothing. Hashes every decision, audits watched cards."""
 
-    def __init__(self, delegate: Agent) -> None:
+    def __init__(self, delegate: Agent, shadow: Agent | None = None) -> None:
         self.delegate = delegate
+        self.shadow = shadow
+        """Asked the same attack and block decisions (its answer is recorded, never played)."""
+        self.combat: list[dict[str, Any]] = []
         self.trace: list[str] = []
         self.audit: list[dict[str, Any]] = []
         self.mulligans = 0
@@ -135,19 +144,26 @@ class Auditor(Agent):
         self.snapshots: list[dict[str, Any]] = []
         """One per turn (the first decision seen in it): both sides' hand, battlefield and graveyard."""
 
+    def _agents(self) -> list[Agent]:
+        return [self.delegate] if self.shadow is None else [self.delegate, self.shadow]
+
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
-        await self.delegate.on_game_start(game, known_deck)
+        for agent in self._agents():
+            await agent.on_game_start(game, known_deck)
 
     async def analyze_starting_situation(self, observation: dict[str, object],
                                          known_deck: list[dict[str, object]]) -> None:
-        await self.delegate.analyze_starting_situation(observation, known_deck)
+        for agent in self._agents():
+            await agent.analyze_starting_situation(observation, known_deck)
 
     async def on_observation(self, game: Game) -> None:
         self.turn = max(self.turn, game.turn)
-        await self.delegate.on_observation(game)
+        for agent in self._agents():
+            await agent.on_observation(game)
 
     async def on_game_end(self, outcome: dict[str, object]) -> None:
-        await self.delegate.on_game_end(outcome)
+        for agent in self._agents():
+            await agent.on_game_end(outcome)
 
     async def on_decision_resolved(self, result: DecisionResolvedRequest) -> None:
         if result.fallback_reason:
@@ -158,6 +174,14 @@ class Auditor(Agent):
         started = time.perf_counter()
         response = await self.delegate.make_decision(decision)
         self.seconds += time.perf_counter() - started
+        if self.shadow is not None and decision.kind in ("attackers", "blockers"):
+            other = await self.shadow.make_decision(decision)
+            label = {a.id: a.label for a in decision.actions}
+            self.combat.append({"turn": decision.game.turn, "kind": decision.kind,
+                                "life": [decision.game.me.life,
+                                         decision.game.opponents[0].life if decision.game.opponents else None],
+                                "options": len(decision.actions),
+                                "played": label.get(response.action_id), "shadow": label.get(other.action_id)})
         chosen = next((a for a in decision.actions if a.id == response.action_id), None)
         picked = [decision.game.card(i) for i in response.card_instance_ids or []]
         label = (chosen.label if chosen is not None
@@ -234,6 +258,34 @@ class Auditor(Agent):
         })
 
 
+LEARNER_AGENTS = Path(os.environ.get("DEEPDECK_DATA", "D:/User/Documents/Projet/DeepDeckLearner/.deepdeck"))
+"""The installed Learner's data (``DEEPDECK_DATA``): its agents and playbooks, read as they are."""
+BENCH_V0 = "programmatic-c963727910e4"
+"""Bench Opponent v0 (frozen): the reference agent's code as of 2026-12-10, balanced, no playbook."""
+MAIN_PILOT = "programmatic-aabfc6d1c6a5"
+"""Legacy pilot: the same policy as Bench v0, run by today's code."""
+
+
+def _learner_agent(agent_id: str, playbook_decks: tuple[str, ...] = ()) -> Agent:
+    """A Learner agent loaded the way the app loads it; ``playbook_decks``: the Play tab's
+    "Playbook" variant with these decks' compiled playbooks."""
+    from deepdeck_examples.programmatic import load_programmatic_agent
+
+    folders = [LEARNER_AGENTS / "playbooks" / deck for deck in playbook_decks]
+    agent, _ = load_programmatic_agent(LEARNER_AGENTS / "agents" / agent_id,
+                                       shared_playbooks=folders or None)
+    return agent
+
+
+def _main_pilot(*, playbook: bool = True, plans: bool = False) -> Agent:
+    """The main pilot on Eldrazi Aggro. ``plans`` off: today's main branch (no combat plans)."""
+    agent = _learner_agent(MAIN_PILOT, ("1a8e8160-dc8a-4698-b59b-6bcbdb6c034d",) if playbook else ())
+    if not plans:
+        agent._attack_planner = None  # type: ignore[attr-defined]
+        agent._block_planner = None  # type: ignore[attr-defined]
+    return agent
+
+
 def _without_block_plan() -> Agent:
     agent = ForgeReferenceAgent()
     agent._block_planner = None
@@ -287,7 +339,9 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
     if hasattr(subject_agent, "use_deck"):  # the graph's guards, read from the subject's compiled list
         deck_id = spec.get("subjectDeck") or BENCH["subject"]["id"]
         subject_agent.use_deck(json.loads((cache / "cards" / f"{deck_id}.json").read_text("utf-8")))
-    auditors = [Auditor(subject_agent), Auditor(ForgeReferenceAgent())]
+    shadow = VARIANTS[spec["shadow"]]() if spec.get("shadow") else None
+    opponent_agent = VARIANTS[spec["opponentVariant"]]() if spec.get("opponentVariant") else ForgeReferenceAgent()
+    auditors = [Auditor(subject_agent, shadow), Auditor(opponent_agent)]
     runners = [lab._runner(a, spec["engineUrl"], f"science{i}") for i, a in enumerate(auditors)]
     tasks = [asyncio.create_task(r.serve()) for r in runners]
     started = time.monotonic()
@@ -343,6 +397,7 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
                    if hasattr(subject.delegate, "held") else None),
         "msPerDecision": round(1000 * subject.seconds / max(1, len(subject.trace)), 1),
         "fallbacks": [subject.fallbacks, opponent.fallbacks],
+        **({"combat": subject.combat} if subject.shadow is not None else {}),
         "seconds": round(time.monotonic() - started, 1),
     }
 
@@ -370,7 +425,9 @@ def run(arguments: argparse.Namespace) -> None:
               "opponentName": o["name"], "index": index, "seed": game_seed(i, index),
               "subjectStarts": index % 2 == 0, "cache": str(work / "cache"),
               "engineUrl": arguments.engine_url,
-              **({"subjectDeck": arguments.deck} if arguments.deck else {})}
+              **({"subjectDeck": arguments.deck} if arguments.deck else {}),
+              **({"opponentVariant": arguments.opponent_variant} if arguments.opponent_variant else {}),
+              **({"shadow": arguments.shadow} if arguments.shadow else {})}
              for index in range(arguments.start, arguments.start + arguments.games)
              for i, o in opponents]
     done = set()
@@ -560,6 +617,10 @@ def main() -> None:
     r.add_argument("--opponent", action="append", help="restrict to these opponent names")
     r.add_argument("--parallel", type=int, default=4)
     r.add_argument("--deck", help="a variant list of the subject in WORK/cache/cards (default: the bench's)")
+    r.add_argument("--opponent-variant", choices=sorted(VARIANTS),
+                   help="the opponent seat's agent (default: the reference agent)")
+    r.add_argument("--shadow", choices=sorted(VARIANTS),
+                   help="also ask this agent every attack and block decision of the subject (recorded only)")
     s = sub.add_parser("report")
     s.add_argument("--work", type=Path, required=True)
     s.add_argument("--variant", default="reference")
