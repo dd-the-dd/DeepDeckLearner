@@ -303,9 +303,9 @@ def test_both_playbook_variants_of_one_pilot_enter_as_distinct_entrants(tmp_path
             ],
         }
     )
-    assert [p.get("playbook") for p in c["entrants"]] == [None, True, "v2", "v2", None]
+    assert [p.get("playbook") for p in c["entrants"]] == [None, True, "v2", "v2", "v3"]
     assert [p["name"] for p in c["entrants"]] == [
-        "Burn", "Burn · Playbook", "Burn · Playbook v2", "Burn · Playbook v2", "Odd"
+        "Burn", "Burn · Playbook", "Burn · Playbook v2", "Burn · Playbook v2", "Odd · Playbook v3"
     ]
     assert len({p["id"] for p in c["entrants"]}) == 5
     store, manager = service(tmp_path)
@@ -313,7 +313,7 @@ def test_both_playbook_variants_of_one_pilot_enter_as_distinct_entrants(tmp_path
     store._save(c)
     store.tick(c)
     dispatched = [seat.get("playbook", False) for r in manager.requests for seat in r["seats"]]
-    assert set(dispatched) <= {False, True, "v2"} and {True, "v2"} <= set(dispatched)
+    assert set(dispatched) <= {False, True, "v2", "v3"} and {True, "v2", "v3"} <= set(dispatched)
 
 
 def test_restart_does_not_autostart_and_reattaches_existing_job(tmp_path: Path) -> None:

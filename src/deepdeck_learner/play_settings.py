@@ -9,16 +9,18 @@ MAX_SEED = 2**31 - 1
 PLAYBOOK_FORMATS = frozenset({"legacy", "commander"})
 """Formats whose pilots get the "<pilot> · Playbook" variant (the deck's shared generic playbook;
 in Commander it leans toward the most threatening opponent, see `deepdeck_examples.playbook.threat`)."""
-PLAYBOOK_LABELS = {"v1": "Playbook", "v2": "Playbook v2"}
-"""Playbook v2: the same shared playbook, plus the cast scorer (`deepdeck_examples.cast_scorer`)."""
+PLAYBOOK_LABELS = {"v1": "Playbook", "v2": "Playbook v2", "v3": "Playbook v3"}
+"""Playbook v2: the same shared playbook, plus the cast scorer (`deepdeck_examples.cast_scorer`).
+Playbook v3: a search in the card effect net picks the action, Playbook v2 as its fallback
+(`deepdeck_examples.net_planner`)."""
 
 
 def playbook_variant(value: Any) -> str | None:
     """A seat's or entrant's `playbook` field: True is "v1" (as stored before v2 existed),
-    "v2" is Playbook v2; anything else is the plain pilot."""
+    "v2" is Playbook v2, "v3" Playbook v3; anything else is the plain pilot."""
     if value is True:
         return "v1"
-    return "v2" if value == "v2" else None
+    return value if value in ("v2", "v3") else None
 
 
 def playbook_field(variant: str | None) -> dict[str, Any]:
@@ -38,8 +40,8 @@ def with_playbook_suffix(name: str, variant: str | None) -> str:
     if variant is None:
         return name
     folded = name.casefold()
-    shown = "playbook v2" in folded if variant == "v2" else (
-        "playbook" in folded and "playbook v2" not in folded
+    shown = f"playbook {variant}" in folded if variant != "v1" else (
+        "playbook" in folded and not any(f"playbook {v}" in folded for v in PLAYBOOK_LABELS)
     )
     suffix = playbook_suffix(variant)
     return name if shown else f"{name[: 100 - len(suffix)]}{suffix}"

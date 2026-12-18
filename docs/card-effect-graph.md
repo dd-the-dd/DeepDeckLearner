@@ -925,3 +925,91 @@ damage and boosts are aggregated per kind (a kind's DamageMarked is shared by it
 is the kind's average); a marking read in the middle of combat is best effort (attackers and
 blockers are read into Attacking and Blocking, but the BlockedBy pairs are not rebuilt, so a
 blocked attacker reads as unblocked).
+
+## Playbook v3: plan in the net, then verify in the Engine
+
+Code: `src/deepdeck_examples/effect_graph/search.py` (A* over the net) and
+`src/deepdeck_examples/net_planner.py` (the agent). Seat variant `playbook: "v3"` ("Playbook v3",
+`play_settings.py`; `playbook-v3` in local batches; `main-pilot-v3` in `scripts/science_bench.py`).
+
+At each priority, attack or block decision:
+
+1. **Marking.** The decision's marking in the net of my list and the opponent's cards seen so far
+   (their rules read from my list when I play the same card, otherwise only the visible body; the
+   net is rebuilt when a new card shows).
+2. **A\*** from that marking to `Victory(me)`: g = actions taken, h = the budgeted relaxed h, a
+   transposition table on the marking (best g per marking). h is evaluated lazily (a child waits
+   with its parent's h less its actions, and pays for its own h when popped), so the budget counts
+   the nodes that paid for an h. Budget per decision: 200 nodes and 300 ms; both are recorded.
+   - Only my choices branch, plus what is nobody's choice (passes, draws, the cascade). My choices
+     outside the relaxation's relevant set are pruned, except blocks (they keep me alive).
+   - Mana is made only when one of my spells or abilities lacks nothing but mana, and mana
+     abilities fire in one canonical order between two other actions (no permutations).
+   - A node with a single move is followed at once: a chain of forced passes costs its actions but
+     no h.
+   - A batch transition fired k times in a row (k attackers of one kind) is one action, as in h.
+3. **Mapping.** The plan's first action (mana, triggers and draws are done by the Engine):
+   a cast, a land or an activation picks the card, and Playbook v2 picks how (payment, targets)
+   among that card's legal actions; a pass is "pass priority". Attacks and blocks are decided once
+   per combat from the plan's steps before its first pass, then declared one creature at a time
+   (a named kind by its card, a token or unlisted kind as any creature no list names).
+4. **Fallback** to Playbook v2 (the main pilot with its playbook, combat plans and cast equity):
+   no plan within the budget, a dead end, no list with rules, or a plan step with no legal action.
+   Every fallback is counted by reason; a combat with no plan falls back for its whole length.
+5. **Explanation.** The audit records "<action>, because this plan wins in n actions: <its steps>
+   (k passes)" with the search's status, nodes, time and plan (`netPlan`).
+
+Opponent actions stay outside the search (they never cast, attack or block, as in h), and every
+draw outcome is a separate move (the search picks the best draw). The chance and opponent (min)
+nodes of AO\* plug into `NetSearch.successors`.
+
+### Measure: Eldrazi mirror, 10 deals, paired
+
+`scripts/science_bench.py run --variant main-pilot-v3 --label mirror-v3 --games 10 --opponent
+"Eldrazi Aggro" --deck 1a8e8160-dc8a-4698-b59b-6bcbdb6c034d --opponent-variant main-pilot-v2`, and
+the control `main-pilot-v2` against `main-pilot-v2` on the same deals (seats alternate; at most 4
+games at once, so the time budget is spent on a shared CPU).
+
+| | Playbook v3 | Playbook v2 (control) |
+|---|---|---|
+| Score (Eldrazi seat) | 3 / 10 (95 % CI 11–60 %) | 4 / 10 |
+| Paired | 9 same result, 0 better, 1 worse; 8 identical decision traces | |
+| Agent ms per decision (all kinds) | 283 | 39–87 per game |
+| Engine ms per decision step, median game | 231 | 295 |
+
+Over the 245 priority, attack and block decisions of v3:
+
+| | |
+|---|---|
+| Search status | 6 plans found, 197 out of budget, 4 dead ends (the rest are later declarations of a planned or fallen-back combat) |
+| **Fallback rate** | **94 %** (222 budget, 8 dead end, 0 unmapped) |
+| Decision time (search + mapping + fallback), median / p95 | 355 / 660 ms |
+| Plan length (actions, passes included), median / p95 | 6 / 37 |
+
+Reading: the budgeted search finds plans only when the win is a turn or two away (on the dumped
+states of the h measure it solves those with a root h of 6 to 11, against a median h of 56).
+Elsewhere v3 plays Playbook v2, which is why 8 of 10 traces are identical to the control. In the
+one worse deal v3 found a single plan (6 actions); the search ignores the opponent's actions and
+blocks, so a plan it calls lethal can fail. That is the AO\* step's job (the opponent's min nodes).
+
+### Measure: win-this-turn positions from an external puzzle set (local only)
+
+38 positions played from a set position against a scripted defender (Engine sessions started from
+a position; the set itself stays off the repository). Aggregates only:
+
+| | Playbook v3 | Reference agent |
+|---|---|---|
+| Solved | 4 / 38 | 4 / 38 |
+| Failed / timed out / Engine error | 30 / 2 / 2 | 30 / 2 / 2 |
+| Solved by one agent only | 1 | 1 |
+| Decisions planned (no fallback) | 263 / 300 (88 %) | |
+| Fallbacks | 25 out of budget, 12 unmapped | |
+| Decision time, median of the per-position medians | 51 ms | |
+| Plan length, median of the per-position medians | 9 actions | |
+
+Reading: on short positions the search does find plans (at 239 of the 300 decisions), but they do not
+turn into more wins. The plans are optimistic (the defender never acts, every draw is the best
+one), and the net still reads a share of the IR as unclassified (interaction aimed at the other
+side, some quantities read as 1), so many "lethal" plans are not lethal in the Engine. Next steps:
+the opponent's min nodes (AO\*), and the unclassified shapes these positions use.
+

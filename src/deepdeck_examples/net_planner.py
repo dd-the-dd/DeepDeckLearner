@@ -1,0 +1,359 @@
+"""Playbook v3: plan in the net, then play the plan's first step in the Engine.
+
+At each priority, attack or block decision the agent reads the marking of the decision in the v2
+Petri net (`effect_graph/petri.py`) and runs A* (`effect_graph/search.py`) to `Victory(me)`, with a
+budget in nodes and in milliseconds. The plan's first action is mapped to a legal Engine action:
+
+- a cast, a land or an activation picks the card; the fallback agent (Playbook v2) then picks how
+  (payment, targets) among that card's legal actions;
+- a pass is "pass priority";
+- an attack plan ("so many of this kind") and a block plan are decided once per combat, then
+  declared one attacker or blocker at a time.
+
+Anything else falls back to Playbook v2 (the main pilot with its playbook, combat plans and cast
+equity): no plan within the budget, a dead end, or a plan step with no legal action. Every
+fallback is counted by reason. Opponent actions stay outside the search (it is optimistic, like
+h); the chance and opponent nodes of AO* plug into `NetSearch.successors`.
+"""
+
+from __future__ import annotations
+
+import time
+import traceback
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from deepdeck_agent import Agent, Decision, DecisionResponse, Game
+from deepdeck_agent.decisions import Action
+from deepdeck_agent.protocol import DecisionResolvedRequest
+
+from .effect_graph.petri import PetriNet, build_petri_net, marking_from_decision
+from .effect_graph.search import NetSearch, SearchResult, Step
+
+PLANNED = frozenset({"priority", "attackers", "blockers"})
+NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim"})
+"""Plan steps the Engine does by itself (mana is paid inside a cast's action)."""
+GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard")
+MODEL = "net-astar/v1"
+
+
+def _fold(name: str | None) -> str:
+    return (name or "").casefold()
+
+
+def _names(name: str | None) -> set[str]:
+    """A card's name and its faces' names (a net card is named by its full name)."""
+    folded = _fold(name)
+    return {folded, *(part.strip() for part in folded.split("//"))} if folded else set()
+
+
+class NetPlannerAgent(Agent):
+    """Playbook v3 around a fallback agent (Playbook v2). Every hook the planner does not use is
+    the fallback's; attributes it does not have are the fallback's too."""
+
+    def __init__(self, fallback: Agent, *, max_nodes: int = 200, max_ms: float = 300.0) -> None:
+        self.fallback = fallback
+        self.max_nodes = max_nodes
+        self.max_ms = max_ms
+        self._deck: list[Mapping[str, Any]] = []
+        self._rules: dict[str, Mapping[str, Any]] = {}
+        self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
+        self._combat: dict[str, Any] = {}
+        self._explanation: dict[str, object] | None = None
+        self.counters: Counter[str] = Counter()
+        self.decision_ms: list[float] = []
+        self.search_ms: list[float] = []
+        self.nodes: list[int] = []
+        self.plan_lengths: list[int] = []
+        self.errors: list[str] = []
+        self.unmapped: Counter[str] = Counter()
+        """Plan steps with no legal Engine action, by transition kind and side (no card names)."""
+        """The first planner errors (each falls back to Playbook v2)."""
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "fallback":
+            raise AttributeError(name)
+        return getattr(self.fallback, name)
+
+    # -- the fallback's hooks ------------------------------------------------------------------
+
+    def use_deck(self, cards: Sequence[Mapping[str, Any]]) -> None:
+        """My compiled list (with Engine `rules`): the net's side "me". The bench gives it; else
+        each game's known deck does, when it carries the rules."""
+        self._set_deck(cards)
+        use = getattr(self.fallback, "use_deck", None)
+        if callable(use):
+            use(cards)
+
+    def _set_deck(self, cards: Sequence[Any]) -> None:
+        deck = [c for c in cards if isinstance(c, Mapping)]
+        if deck != self._deck:
+            self._deck = deck
+            self._rules = {_fold(str(c.get("name"))): c for c in deck if c.get("rules")}
+            self._nets.clear()
+
+    async def analyze_starting_situation(self, observation: dict[str, object],
+                                         known_deck: list[dict[str, object]]) -> None:
+        await self.fallback.analyze_starting_situation(observation, known_deck)
+
+    async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
+        if any(isinstance(c, Mapping) and c.get("rules") for c in known_deck):
+            self._set_deck(known_deck)
+        self._combat = {}
+        await self.fallback.on_game_start(game, known_deck)
+
+    async def on_observation(self, game: Game) -> None:
+        await self.fallback.on_observation(game)
+
+    async def on_event(self, event: Any, game: Game) -> None:
+        await self.fallback.on_event(event, game)
+
+    async def on_decision_resolved(self, result: DecisionResolvedRequest) -> None:
+        await self.fallback.on_decision_resolved(result)
+
+    async def on_game_end(self, outcome: dict[str, object]) -> None:
+        await self.fallback.on_game_end(outcome)
+
+    @property
+    def last_decision_explanation(self) -> dict[str, object] | None:
+        return self._explanation
+
+    # -- decisions -----------------------------------------------------------------------------
+
+    async def make_decision(self, decision: Decision) -> DecisionResponse:
+        started = time.perf_counter()
+        try:
+            if decision.kind not in PLANNED:
+                return await self._fall_back(decision, None)
+            self.counters["decisions"] += 1
+            if not self._deck:
+                return await self._fall_back(decision, "noDeck")
+            try:
+                if decision.kind == "priority":
+                    return await self._priority(decision)
+                return await self._combat_step(decision)
+            except Exception as error:  # noqa: BLE001 - the planner never stops the game
+                if len(self.errors) < 5:
+                    self.errors.append("".join(traceback.format_exception_only(type(error), error)).strip()
+                                       + " @ " + traceback.extract_tb(error.__traceback__)[-1].name)
+                self._combat = {}
+                return await self._fall_back(decision, "error")
+        finally:
+            if decision.kind in PLANNED:
+                self.decision_ms.append(1000 * (time.perf_counter() - started))
+
+    async def _fall_back(self, decision: Decision, reason: str | None,
+                         search: SearchResult | None = None) -> DecisionResponse:
+        if reason is not None:
+            self.counters["fallback"] += 1
+            self.counters[f"fallback.{reason}"] += 1
+        response = await self.fallback.make_decision(decision)
+        explanation = getattr(self.fallback, "last_decision_explanation", None)
+        self._explanation = explanation
+        if reason is not None:
+            self._explanation = {**(explanation or {}), "netPlan": {
+                "model": MODEL, "fallback": reason, **(search.to_dict() if search is not None else {})}}
+        return response
+
+    def _search(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
+        net, search = self._net(decision)
+        marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
+                                        decks={"me": self._deck})
+        result = search.search(marking, max_nodes=self.max_nodes, max_seconds=self.max_ms / 1000)
+        self.search_ms.append(1000 * result.seconds)
+        self.nodes.append(result.nodes)
+        self.counters[f"search.{result.status}"] += 1
+        if result.status == "found":
+            self.plan_lengths.append(len(result.plan))
+        return net, result
+
+    def _net(self, decision: Decision) -> tuple[PetriNet, NetSearch]:
+        """The net of my list and the opponents' cards seen so far (their rules read from my list
+        when I play the same card; otherwise the visible body only). Rebuilt when a new card shows."""
+        seen: dict[str, Mapping[str, Any]] = {}
+        for player in decision.game.raw.get("players") or []:
+            if not isinstance(player, Mapping) or str(player.get("id")) == decision.player_id:
+                continue
+            for zone in ("battlefield", "graveyard", "exile"):
+                for card in player.get(zone) or []:
+                    definition = card.get("definition") if isinstance(card, Mapping) else None
+                    if isinstance(definition, Mapping) and definition.get("name"):
+                        name = _fold(str(definition["name"]))
+                        seen.setdefault(name, self._rules.get(name, definition))
+        key = frozenset(seen)
+        if key not in self._nets:
+            net = build_petri_net(self._deck, list(seen.values()))
+            self._nets[key] = (net, NetSearch(net, "me"))
+        return self._nets[key]
+
+    def _reason(self, net: PetriNet, chosen: str, result: SearchResult) -> str:
+        shown = [net.transitions[s.transition].label + (f" x{s.times}" if s.times > 1 else "")
+                 for s in result.plan if net.transitions[s.transition].kind not in {"pass", *NOT_ACTIONS - {"draw"}}]
+        passes = sum(1 for s in result.plan if net.transitions[s.transition].kind == "pass")
+        return (f"{chosen}, because this plan wins in {len(result.plan)} actions: "
+                f"{'; '.join(shown[:10]) or 'pass'}{'; ...' if len(shown) > 10 else ''} ({passes} passes).")
+
+    def _explain(self, decision: Decision, choice: str, net: PetriNet, result: SearchResult,
+                 base: Mapping[str, object] | None = None) -> None:
+        self.counters["planned"] += 1
+        self._explanation = {**(base or {}), "kind": decision.kind, "choice": choice,
+                             "reason": self._reason(net, choice, result),
+                             "netPlan": {"model": MODEL, **result.to_dict()}}
+
+    async def _priority(self, decision: Decision) -> DecisionResponse:
+        net, result = self._search(decision)
+        if result.status != "found":
+            return await self._fall_back(decision, result.status, result)
+        step = self._first_action(net, result.plan)
+        if step is None or net.transitions[step.transition].kind == "pass":
+            action = decision.first("passPriority")
+            if action is None:
+                self._unmapped(f"pass with no passPriority ({decision.kind})")
+                return await self._fall_back(decision, "unmapped", result)
+            self._explain(decision, action.label or action.id, net, result)
+            return decision.choose(action)
+        matches = self._matching(decision, net, step)
+        if not matches:
+            self._unmapped(step.transition)
+            return await self._fall_back(decision, "unmapped", result)
+        # The plan picks the card; Playbook v2 picks how (payment, targets) among its actions.
+        narrowed = Decision(decision.request_id, decision.player_id,
+                            {**decision.raw, "options": [a.raw for a in matches]}, decision.game)
+        response = await self.fallback.make_decision(narrowed)
+        base = getattr(self.fallback, "last_decision_explanation", None)
+        label = next((a.label for a in matches if a.id == response.action_id), None) or str(response.action_id)
+        self._explain(decision, label, net, result, base)
+        return response
+
+    def _unmapped(self, what: str) -> None:
+        self.unmapped[what.split(":", 1)[0] if ":" not in what else ":".join(what.split(":")[:2])] += 1
+
+    @staticmethod
+    def _first_action(net: PetriNet, plan: Sequence[Step]) -> Step | None:
+        for step in plan:
+            if net.transitions[step.transition].kind not in NOT_ACTIONS:
+                return step
+        return None
+
+    def _matching(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
+        t = net.transitions[step.transition]
+        kind = {"cast": "castSpell", "land": "playLand", "activate": "activateAbility"}.get(t.kind)
+        if kind is None or t.side not in (None, "me"):
+            return []
+        wanted = _fold(t.card)
+        actions = [a for a in decision.actions_of(kind)
+                   if wanted in _names(getattr(decision.card_for(a), "name", None))]
+        if t.kind == "cast":
+            zone = "graveyard" if any(s in t.id for s in GRAVEYARD_SUFFIXES) else None
+            preferred = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") == zone] \
+                if zone else [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") != "graveyard"]
+            actions = preferred or actions
+        if t.kind == "land":
+            zone = "graveyard" if t.id.endswith("@gy") else "hand"
+            actions = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone", "hand") == zone] \
+                or actions
+        if t.kind == "activate":
+            index = t.provenance.get("ability")
+            exact = [a for a in actions if (a.raw.get("decisions") or {}).get("abilityRuleIndex") == index]
+            actions = exact or actions
+        return actions
+
+    # -- combat: decided once per combat, declared one creature at a time ----------------------
+
+    async def _combat_step(self, decision: Decision) -> DecisionResponse:
+        key = f"{decision.kind}:{decision.game.turn}"
+        if self._combat.get("key") != key:
+            self._combat = {"key": key, **await self._combat_plan(decision)}
+        plan = self._combat
+        if plan.get("fallback"):
+            return await self._fall_back(decision, plan["fallback"], plan["result"])
+        finish = decision.first("finishAttackers" if decision.kind == "attackers" else "finishBlockers")
+        for index, (attacker, blocker) in enumerate(plan["todo"]):
+            action = self._declare(decision, attacker, blocker, plan["listed"])
+            if action is not None:
+                plan["todo"].pop(index)
+                self._explain(decision, action.label or action.id, plan["net"], plan["result"])
+                return decision.choose(action)
+        if finish is None:
+            self._unmapped(f"no finish ({decision.kind})")
+            return await self._fall_back(decision, "unmapped", plan["result"])
+        self._explain(decision, finish.label or finish.id, plan["net"], plan["result"])
+        return decision.choose(finish)
+
+    async def _combat_plan(self, decision: Decision) -> dict[str, Any]:
+        """The declarations of this combat from the plan's steps before its first pass:
+        `(attacker kind's card, None)` per attacker, `(attacker's card, blocker's card)` per blocker."""
+        net, result = self._search(decision)
+        if result.status != "found":
+            return {"fallback": result.status, "result": result}
+        todo: list[tuple[str | None, str | None]] = []
+        for step in result.plan:
+            t = net.transitions[step.transition]
+            if t.kind == "pass":
+                break
+            if t.kind == "attack" and t.side == "me":
+                card = self._kind_card(net, "me", t.id.split(":", 2)[2])
+                todo += [(card, None)] * step.times
+            elif t.kind == "block" and t.side == "me":
+                _, p, a, _, label = t.id.split(":", 4)
+                attacker = self._kind_card(net, p, a)
+                for b in label.split("+"):
+                    todo += [(attacker, self._kind_card(net, "me", b))] * step.times
+        listed = {_fold(str(info["card"])) for info in net.kinds.values() if info.get("cardCopy")}
+        return {"net": net, "result": result, "todo": todo, "listed": listed}
+
+    @staticmethod
+    def _kind_card(net: PetriNet, side: str, kind: str) -> str | None:
+        """The card a kind is named after; None for a token or an unlisted creature (any
+        creature no list names)."""
+        info = net.kinds.get((side, kind))
+        return str(info["card"]) if info and info.get("cardCopy") else None
+
+    @staticmethod
+    def _declare(decision: Decision, attacker: str | None, blocker: str | None,
+                 listed: set[str]) -> Action | None:
+        """A legal declaration of this attacker (and blocker): a named card by name, a token or
+        unlisted creature as any creature whose card no list names."""
+
+        def fits(name: str | None, wanted: str | None) -> bool:
+            if wanted is not None:
+                return _fold(wanted) in _names(name)
+            return not (_names(name) & listed)
+
+        if decision.kind == "attackers":
+            options = [a for a in decision.actions_of("declareAttacker")
+                       if fits(getattr(decision.card_for(a), "name", None), attacker)]
+            players = [a for a in options if any("player" in str(v) for v in (a.raw.get("targets") or {}).values())]
+            chosen = players or options
+            return chosen[0] if chosen else None
+        for action in decision.actions_of("declareBlocker"):
+            attacking = decision.game.card(action.attacker_id) if action.attacker_id else None
+            if fits(getattr(decision.card_for(action), "name", None), blocker) and \
+                    fits(getattr(attacking, "name", None), attacker):
+                return action
+        return None
+
+    # -- report --------------------------------------------------------------------------------
+
+    def summary(self) -> dict[str, Any]:
+        """Per game or bench: decisions planned and fallen back (by reason), time and nodes."""
+        def median(values: Sequence[float]) -> float | None:
+            ordered = sorted(values)
+            return round(ordered[len(ordered) // 2], 2) if ordered else None
+
+        def p95(values: Sequence[float]) -> float | None:
+            ordered = sorted(values)
+            return round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 2) if ordered else None
+
+        return {"model": MODEL, "maxNodes": self.max_nodes, "maxMs": self.max_ms,
+                "counters": dict(self.counters),
+                "decisionMs": {"median": median(self.decision_ms), "p95": p95(self.decision_ms),
+                               "n": len(self.decision_ms)},
+                "searchMs": {"median": median(self.search_ms), "p95": p95(self.search_ms)},
+                "nodes": {"median": median(self.nodes), "p95": p95(self.nodes)},
+                "planLength": {"median": median(self.plan_lengths), "p95": p95(self.plan_lengths),
+                               "n": len(self.plan_lengths)},
+                "errors": self.errors, "unmapped": dict(self.unmapped),
+                "decisionMsList": [round(x, 1) for x in self.decision_ms],
+                "planLengths": self.plan_lengths}
