@@ -596,7 +596,31 @@ class StrategyPolicy:
         return archetype_weight * self.weights.get(node_id, 1.0)
 
 
+_BASE_TAG_CACHE: dict[tuple[int, int, bool], tuple[Any, Any, frozenset[str]]] = {}
+_BASE_TAG_CACHE_LIMIT = 4096
+
+
 def _base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
+    """The tags read from a card's type line, text and IR. A decision's cards are immutable JSON, and
+    the agent asks for the same card's tags hundreds of times per decision, so the result is kept per
+    card object (its definition and the object holding it, checked by identity on every hit)."""
+    raw = value.raw if isinstance(value, Card) else value
+    definition = _definition(value)
+    # Only an infect body's power changes its tags (poison), so a Card also keys on power > 0.
+    infect_power = isinstance(value, Card) and value.power > 0
+    key = (id(definition), id(raw), infect_power)
+    cached = _BASE_TAG_CACHE.get(key)
+    if cached is not None and cached[0] is definition and cached[1] is raw:
+        return set(cached[2])
+    tags = _read_base_card_tags(value)
+    if len(_BASE_TAG_CACHE) >= _BASE_TAG_CACHE_LIMIT:
+        _BASE_TAG_CACHE.clear()
+    # Holding both objects keeps their ids from being reused by other cards while cached.
+    _BASE_TAG_CACHE[key] = (definition, raw, frozenset(tags))
+    return tags
+
+
+def _read_base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
     type_line = card_type_line(value).casefold()
     text = card_text(value)
     tags: set[str] = set()
