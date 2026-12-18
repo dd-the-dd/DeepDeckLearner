@@ -529,6 +529,9 @@ GRANTED = {"cantBeBlocked": "unblockable"}
 """IR keywords a grant gives, under the kind's keyword name."""
 
 
+LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
+"""Trigger events read from a permanent leaving the battlefield (`zone_change_signals`)."""
+BATTLEFIELD_ZONES = ("bf", "tapped", "new", "atk", "blocking")
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
                             "tapPermanent", "gainControlPermanent"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
@@ -926,6 +929,9 @@ class NetBuilder:
                     self.edges[end].append(edge)
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        self.watchers: list[dict[str, Any]] = []
+        """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
+        permanents (its controller's, the opponents', anyone's; a filter; "another")."""
         """Event (`spellCast:me`, `landEnters:opponent`, ...) to (trigger place, side, card)."""
         self.statics: list[tuple[str, str, Mapping[str, Any]]] = []
 
@@ -1612,6 +1618,8 @@ class NetBuilder:
                 label = f"step:{step}"
             elif kind in {"spellCast", "landPlayed"} or (kind == "permanentEntered"):
                 label = None
+            elif kind in LEAVE_EVENTS and not item.get("damagedBySourceThisTurn"):
+                label = "dies" if kind == "permanentDied" else "leaves the battlefield"
             else:
                 self.net.unclassified[f"trigger:{kind}"] += 1
                 continue
@@ -1626,6 +1634,13 @@ class NetBuilder:
                 event_name = "landEnters" if kind == "landPlayed" or "Land" in types else "creatureEnters"
                 for s in sides:
                     self.listeners[f"{event_name}:{s}"].append((place, side, name))
+            elif kind in LEAVE_EVENTS:
+                watched = None if obj == "self" else \
+                    ([other(side)] if player in {"opponent", "opponentsOf"} else [side] if player in {"controllerOf", "you"}
+                     else [side, other(side)])
+                self.watchers.append({"place": place, "side": side, "card": name, "self": obj == "self",
+                                      "sides": watched, "where": item.get("where"), "another": bool(item.get("excludeSource")),
+                                      "died": kind == "permanentDied"})
             inputs, outputs, picks = arcs
             t = Transition(
                 f"trigger:{side}:{name}:{index}", "trigger", side, name, f"{name} trigger ({label or kind})",
@@ -1780,7 +1795,73 @@ class NetBuilder:
                     self.basic_mana(side, name, definition, rules)
         self.casts()
         add_control_net(self.net)
+        self.zone_change_signals()
         return self.net
+
+    def zone_change_signals(self) -> None:
+        """A permanent leaving the battlefield fires the dies / leaves triggers that watch it.
+
+        Read once every transition is built, from its arcs: a transition that takes a permanent
+        off a side's count (`perms`, not given back) moves the permanent it consumes from a
+        battlefield place (or, for a combat death, the creature whose damage it reads) to the
+        zone its outputs name: the graveyard (a creature there "dies"; a token too), exile, hand
+        or library. Each trigger watching that permanent gets a token: its own trigger (one per
+        leaving copy) or a watcher (one per copy of the watching card in play; "another" leaves
+        the watcher out when it is the one leaving)."""
+        if not self.watchers:
+            return
+        for t in list(self.net.transitions.values()):
+            for side, kind, zone in self._leaving(t):
+                info = self.net.kinds.get((side, kind))
+                card = str(info.get("card")) if info and info.get("card") else kind
+                creature = info is not None or _is_type(self.definitions.get(side, {}).get(card, {}), "Creature")
+                died = zone == "gy" and creature
+                for w in self.watchers:
+                    if w["died"] and not died:
+                        continue
+                    leaving_self = side == w["side"] and card == w["card"]
+                    if w["self"]:
+                        if leaving_self:
+                            t.outputs.append((w["place"], const(1)))
+                        continue
+                    if side not in w["sides"] or not self._watched(side, card, creature, w["where"]):
+                        continue
+                    presence = Lin(-1.0 if (w["another"] and leaving_self) else 0.0,
+                                   tuple((1.0, f"{z}:{w['side']}:{w['card']}", False) for z in BATTLEFIELD_ZONES),
+                                   floor=0.0)
+                    t.outputs.append((w["place"], presence))
+                    t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), w["place"]]}
+
+    def _leaving(self, t: Transition) -> list[tuple[str, str, str]]:
+        """(side, kind or card, destination zone) of each permanent `t` takes off the battlefield."""
+        out = []
+        for side in self.net.players:
+            taken = sum(w.constant() or 1.0 for p, w in t.inputs if p == f"perms:{side}")
+            given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
+            if taken <= given:
+                continue
+            kind = next((p.split(":", 2)[2] for p, w in t.inputs
+                         if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.split(":")[1:2] == [side]
+                         and (w.constant() or 0) > 0), None)
+            if kind is None:
+                kind = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"dmg:{side}:")), None)
+            if kind is None and t.side == side and t.card:
+                kind = t.card
+            if kind is None:
+                continue
+            zone = next((z for z in ("exile", "hand", "lib") if any(p == f"{z}:{side}" or p.startswith(f"{z}:{side}:")
+                                                                     for p, _ in t.outputs)), "gy")
+            out.append((side, kind, zone))
+        return out
+
+    def _watched(self, side: str, card: str, creature: bool, where: Any) -> bool:
+        if not where:
+            return True
+        definition = self.definitions.get(side, {}).get(card)
+        if definition is None:
+            # a token or an unlisted creature: only its being a creature is known
+            definition = {"name": card, "typeLine": "Creature" if creature else ""}
+        return self._matches(definition, where)
 
 
 def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
