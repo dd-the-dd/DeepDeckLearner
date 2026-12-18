@@ -883,3 +883,45 @@ def test_ai_entrants_are_characters_with_a_first_name_a_flag_and_a_portrait(
     assert entrant_persona(pilot, None, "deck-a1", set()) == entrant_persona(
         pilot, None, "deck-a1", set()
     )
+
+
+def test_a_random_deck_skips_decks_with_warnings_unless_the_field_includes_them(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _agents_with_decks(tmp_path)
+    decks = tmp_path / ".deepdeck" / "decks"
+    for deck_id in ("deck-a1", "deck-a2"):
+        (decks / f"{deck_id}.json").write_text(
+            json.dumps({"id": deck_id, "name": f"Deck {deck_id}", "format": "legacy",
+                        "cards": [{"name": "Island", "quantity": 60, "section": "main"}]}),
+            encoding="utf-8",
+        )
+    # deck-a1 plays an adjusted copy (a warning); deck-a2 is clean.
+    monkeypatch.setattr(
+        competitions.deck_legality,
+        "check",
+        lambda root, deck, **_: {
+            "status": "adjusted" if deck.get("id") == "deck-a1" else "ok",
+            "problems": [],
+            "changes": [],
+        },
+    )
+    pilot = "programmatic-aaaaaaaaaaaa"
+
+    def drawn(seed: int, include: bool | None = None) -> str:
+        store, _ = service(tmp_path)
+        monkeypatch.setattr(store, "_start", lambda: None)
+        payload: dict[str, Any] = {
+            "type": "round_robin",
+            "seed": seed,
+            "entrants": [
+                {"agent_id": pilot, "deck_id": "random", "name": "Mine"},
+                {"agent_id": pilot, "deck_id": "deck-a2", "name": "Other"},
+            ],
+        }
+        if include is not None:
+            payload["include_flagged_decks"] = include
+        return str(store.create(payload)["entrants"][0]["deck_id"])
+
+    assert {drawn(seed) for seed in range(8)} == {"deck-a2"}
+    assert {drawn(seed, include=True) for seed in range(16)} == {"deck-a1", "deck-a2"}
