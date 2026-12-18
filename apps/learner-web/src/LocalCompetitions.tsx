@@ -7,6 +7,7 @@ import { agentOptionValue, agentUnavailable, formatAgents, parseAgentOption, pla
 import PlaySettings, { DEFAULT_PLAY_SETTINGS, playSettingsPayload } from './PlaySettings';
 import { DeckArtwork } from './DeckVisuals';
 import DeckLegalityNotice from './DeckLegalityNotice';
+import { isFlaggedDeck } from './deck-readiness';
 import { agentOptions, bracketLayout, drawDistinct, reseededLayout, seededRandom, type BracketNode, type EntrantOption } from './competition-helpers';
 import HelpTip from './HelpTip';
 import { ParticipantKindPicker, ParticipantDeckPicker } from './ParticipantPicker';
@@ -41,7 +42,7 @@ const RANDOM_AGENT_NAME = 'Random agent';
 const DEFAULT_AGENT_KEY = 'deepdeck.competition.defaultAgent';
 /** "Automatic" in the Default agent picker: each deck keeps the first agent that masters it. */
 const AUTOMATIC_AGENT = 'automatic';
-const deckIssue = (deck: DeckSummary) => !!deck.legality && deck.legality.status !== 'ok';
+const deckIssue = isFlaggedDeck;
 function readDefaultAgents(): Record<string, string> {
   try { const value: unknown = JSON.parse(sessionStorage.getItem(DEFAULT_AGENT_KEY) ?? '{}'); return value && typeof value === 'object' ? value as Record<string, string> : {}; } catch { return {}; }
 }
@@ -351,7 +352,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       <ol className="competition-entrants">{entrants.map((p, index) => {const agent = available.find(a => a.id === p.agent_id); const deck = p.kind==='human' ? decks.find(d=>d.id===p.deck_id) : agent?.decks.find(d => d.id === p.deck_id) ?? agent?.decks[0]; return <li key={p.key}>
         <span className="entrant-seed">{index + 1}</span>{deck ? <DeckArtwork deck={deck} className="entrant-art" /> : <span className="entrant-art" aria-hidden="true" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => {const choice = pilotFor('random'); update(p.key, {kind: next, manual: false, playbook: next === 'human' ? false : choice?.playbook ?? false, agent_id: next === 'human' ? '' : choice?.agent.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : entrantName(choice?.agent, choice?.playbook)});}} />
         <label className="entrant-name">Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Keep the pilot's name to get a memorable one when the competition starts (the same for the same agent and deck, never twice in one competition); the pilot's name stays shown under it. A name you type is kept.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : p.agent_id === 'random' ? 'Agent and deck drawn when the competition starts' : agent ? `${entrantName(agent, p.playbook)}${p.deck_id === 'random' ? ' · deck drawn at start' : ''}` : 'Unavailable agent'}</small></label>
-        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={agents} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : masteredDecks} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, manual: true, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : setEntrants(current => current.map(item => item.key === p.key ? entrantDeckChoice(item, id) : item))} onImported={refreshDecks ?? (() => {})} />
+        <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={agents} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : masteredDecks} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, manual: true, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : setEntrants(current => current.map(item => item.key === p.key ? entrantDeckChoice(item, id) : item))} onImported={refreshDecks ?? (() => {})} includeFlagged={includeFlagged} />
         {(() => {
           const issues = entrantDecks(p).filter(d => d.legality && d.legality.status !== 'ok');
           if (!issues.length) return <span className="entrant-issue-slot" aria-hidden="true" />;

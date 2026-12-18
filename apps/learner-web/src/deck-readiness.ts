@@ -76,3 +76,8 @@ export function issueText(issues: DeckIssue[]): string | undefined {
   const sorted = [...issues].sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1));
   return sorted.length ? sorted.map(issue => `${issue.level === 'error' ? ERROR : WARNING} ${issue.reason}`).join(' · ') : undefined;
 }
+
+/** A deck with warnings or errors: its legality is not clean (adjusted or illegal). Deck pickers
+ * hide these by default, and "Add all decks" and random decks skip them, until the player asks to
+ * include them. */
+export const isFlaggedDeck = (deck: DeckSummary) => !!deck.legality && deck.legality.status !== 'ok';

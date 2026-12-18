@@ -115,6 +115,9 @@ test('the deck list marks League errors and warnings before anything is sent',as
   await waitFor(()=>expect(screen.getByText('Adds automatically')).toBeInTheDocument());
   fireEvent.focus(screen.getByRole('combobox',{name:'Deck'}));
   const list=screen.getByRole('listbox',{name:'Deck choices'});
+  // Decks with warnings or errors are hidden until the player shows them.
+  expect(within(list).queryByRole('option',{name:/^Banned|^Trimmed/})).toBeNull();
+  fireEvent.click(within(list).getByRole('button',{name:'Show 2 decks with warnings or errors'}));
   const row=(name:string)=>within(list).getByRole('option',{name:new RegExp(`^${name}`)});
   expect(row('Banned')).toHaveAttribute('aria-disabled','true');expect(row('Banned')).toHaveTextContent('⛔ Not legal in Legacy: Too many copies of Brainstorm');
   expect(row('Trimmed')).toHaveAttribute('aria-disabled','true');expect(row('Trimmed')).toHaveTextContent('⛔ Banned in Legacy: Mana Drain');

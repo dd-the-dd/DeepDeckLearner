@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest';
-import type { ProgrammaticAgent } from './api';
+import type { DeckSummary, ProgrammaticAgent } from './api';
 import { agentChoices, defaultAgentChoice, isGeneralAgent, latestGeneralAgent } from './agent-choices';
 
-const deck = (id: string, unavailable = false) => ({ id, name: id, format: 'legacy', version: 1, unavailable });
+const deck = (id: string, unavailable = false) => ({ id, name: id, format: 'legacy', version: 1, unavailable }) as DeckSummary;
 const agents = [
   { id: 'a', name: 'Tempo', format: 'legacy', revision: 2, decks: [deck('d')] },
   { id: 'k', name: 'Cmdr', format: 'commander', revision: 1, decks: [deck('e')] },
@@ -28,7 +28,8 @@ test('only general agents are offered; a deck pilot stays listed while it is the
   expect(agentChoices(agents, { format: 'legacy', variants: false, keep: 'a' }).map(c => c.value)).toEqual(['a', 'p']);
   // A deck no general agent plays still lists the agents that master it.
   expect(agentChoices([...agents, { id: 'q', name: 'Owner', format: 'legacy', revision: 1, decks: [deck('z')] } as ProgrammaticAgent], { masters: 'z', variants: false }).map(c => c.value)).toEqual(['q']);
-  expect(defaultAgentChoice([agents[0], { ...agents[2], tags: [], decks: [deck('d'), deck('y')] }])).toEqual({ agent: { ...agents[2], tags: [], decks: [deck('d'), deck('y')] }, playbook: false });
+  const several = { ...agents[2], tags: [], decks: [deck('d'), deck('y')] } as ProgrammaticAgent;
+  expect(defaultAgentChoice([agents[0], several])).toEqual({ agent: several, playbook: false });
 });
 
 test('the same library gives every context the same agents; contexts only disable and annotate', () => {

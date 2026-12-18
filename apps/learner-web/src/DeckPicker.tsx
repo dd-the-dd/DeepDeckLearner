@@ -4,7 +4,7 @@ import AsyncActionButton from "./AsyncActionButton";
 import { DeckArtwork, ManaColors } from "./DeckVisuals";
 import HelpTip from "./HelpTip";
 import { downloadDeck, searchDeckPage, type DeckSummary } from "./api";
-import { issueText, type DeckIssue } from "./deck-readiness";
+import { isFlaggedDeck, issueText, type DeckIssue } from "./deck-readiness";
 import { formatLabel, refreshDeckFolders, useDeckSearch, type DeckFormat, type DeckSearchFilters } from "./deck-search";
 import "./deck-picker.css";
 import Notice from './Notice';
@@ -41,6 +41,9 @@ export default function DeckPicker(props: Shared & {
   variant: DeckPickerVariant;
   label?: string; ariaLabel?: string; help?: string; placeholder?: string;
   extraOptions?: DeckPickerExtra[]; browse?: DeckBrowseOptions; actionLabel?: (deck: DeckSummary) => string;
+  /** compact only: list the decks with warnings or errors too. Omitted, the picker hides them
+   * (the chosen deck excepted) behind its own "Show N decks with warnings or errors" choice. */
+  includeFlagged?: boolean;
 }) {
   if (props.variant === "compact") return <CompactDeckPicker {...props} />;
   return <DeckCollection {...props} variant={props.variant} />;
@@ -56,9 +59,15 @@ function deckHint(deck: DeckSummary, reason: string | undefined, note?: (deck: D
   return reason ?? ([issueText(issues?.(deck) ?? []), note?.(deck)].filter(Boolean).join(" · ") || undefined);
 }
 
-function CompactDeckPicker({ decks, value = "", onChange, filters, disabledReason, note, issues, label = "Deck", ariaLabel, help, placeholder = "Choose a deck", extraOptions = [], browse, selectedIds }: Shared & {
-  label?: string; ariaLabel?: string; help?: string; placeholder?: string; extraOptions?: DeckPickerExtra[]; browse?: DeckBrowseOptions;
+function CompactDeckPicker({ decks: allDecks, value = "", onChange, filters, disabledReason, note, issues, label = "Deck", ariaLabel, help, placeholder = "Choose a deck", extraOptions = [], browse, selectedIds, includeFlagged }: Shared & {
+  label?: string; ariaLabel?: string; help?: string; placeholder?: string; extraOptions?: DeckPickerExtra[]; browse?: DeckBrowseOptions; includeFlagged?: boolean;
 }) {
+  // Decks with warnings or errors stay out of the list until the player includes them; the chosen
+  // deck always shows. Included, a warning shows with its reason and an error stays disabled.
+  const [showFlagged, setShowFlagged] = useState(false);
+  const flaggedShown = includeFlagged ?? showFlagged;
+  const hidden = allDecks.filter((deck) => deck.id !== value && isFlaggedDeck(deck)).length;
+  const decks = flaggedShown ? allDecks : allDecks.filter((deck) => deck.id === value || !isFlaggedDeck(deck));
   const search = useDeckSearch(decks, filters);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -110,6 +119,9 @@ function CompactDeckPicker({ decks, value = "", onChange, filters, disabledReaso
         }),
       ])}
       {!choices.length && <li role="presentation" className="deck-chooser-empty">No deck matches “{search.query}”.</li>}
+      {hidden > 0 && (includeFlagged === undefined
+        ? <li role="presentation" className="deck-chooser-flagged"><button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => setShowFlagged((current) => !current)}>{showFlagged ? "Hide the decks with warnings or errors" : `Show ${hidden} deck${hidden === 1 ? "" : "s"} with warnings or errors`}</button></li>
+        : !includeFlagged && <li role="presentation" className="deck-chooser-empty">{hidden} deck{hidden === 1 ? "" : "s"} with warnings or errors hidden.</li>)}
     </ul>}
     {browsing && browse && <DeckBrowseDialog decks={decks} filters={filters} format={browse.format} title={browse.title} description={browse.description}
       selectedIds={selectedIds} disabledReason={disabledReason} note={note} issues={issues} onImported={browse.onImported} onClose={() => setBrowsing(false)}

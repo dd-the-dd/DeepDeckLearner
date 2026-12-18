@@ -838,6 +838,11 @@ test('a deck that cannot be made legal shows disabled with its reason, and leave
   render(<CompetitionBuilder agents={field} decks={[...agents.flatMap(a => a.decks) as DeckSummary[], illegal]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   // Combo pilot masters two decks: the general agent, so it is the one offered.
   for (let i = 0; i < 2; i++) fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-b'}});
+  // Hidden from the deck menus until the field includes decks with warnings or errors.
+  fireEvent.focus(screen.getByRole('combobox', {name: 'Entrant 2 deck'}));
+  expect(screen.queryByRole('option', {name: /^Oops/})).toBeNull();
+  fireEvent.blur(screen.getByRole('combobox', {name: 'Entrant 2 deck'}));
+  fireEvent.click(screen.getByRole('checkbox', {name: 'Include decks with warnings or errors (1)'}));
   fireEvent.focus(screen.getByRole('combobox', {name: 'Entrant 2 deck'}));
   const option = screen.getByRole('option', {name: /^Oops/});
   expect(option).toHaveAttribute('aria-disabled', 'true');
