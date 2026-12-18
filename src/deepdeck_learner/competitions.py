@@ -1048,11 +1048,31 @@ class CompetitionService:
                 playbook_variant(p.get("playbook"))
             )
             p["initialRevision"] = policy.get("revision")
+            deck_name = p.get("deckName") or self._deck_name(p["deck_id"])
+            p["pilotName"] = f"{p['agentName']} · {deck_name}"
+            # Still the builder's default (the pilot's name) or a drawn random agent: renamed.
+            p["_defaultName"] = str(p["name"]).casefold().startswith(
+                (str(policy.get("name", "")).casefold() or "\0", "random")
+            )
+        self._name_entrants(c)
         c["deckAdjustments"] = self._check_decks(c)
         with self.lock:
             self._save(c)
             self._start()
         return c
+
+    @staticmethod
+    def _name_entrants(c: dict[str, Any]) -> None:
+        """A memorable name for every AI entrant still named after its pilot, unique in the
+        competition and the same for the same agent, variant and deck. A name the player
+        typed is kept; the pilot's technical name stays in `pilotName`."""
+        from .competition_names import entrant_name
+
+        renamed = [p for p in c["entrants"] if p.pop("_defaultName", False)]
+        taken = {str(p["name"]).casefold() for p in c["entrants"] if p not in renamed}
+        for p in renamed:
+            p["name"] = entrant_name(p["agent_id"], p.get("playbook"), p["deck_id"], taken)
+            taken.add(p["name"].casefold())
 
     def _draw_random_entrants(self, c: dict[str, Any]) -> None:
         """Draw every random agent and deck once, from the tournament seed, before any match.

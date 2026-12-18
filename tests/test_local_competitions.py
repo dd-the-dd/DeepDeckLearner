@@ -666,9 +666,13 @@ def test_random_agents_and_decks_are_drawn_once_at_start_from_the_seed(
     assert "randomAgent" not in drawn["p3"]
     assert drawn["p3"]["agent_id"] == "programmatic-aaaaaaaaaaaa"
     assert drawn["p3"]["deck_id"] in {"deck-a1", "deck-a2"}
-    # The default name becomes the drawn pilot (or its Playbook variant).
-    assert drawn["p1"]["name"].startswith("Pilot ")
-    assert drawn["p1"].get("playbook", False) == drawn["p1"]["name"].endswith("· Playbook")
+    # The default name becomes a memorable one; the drawn pilot (or its Playbook variant) stays
+    # in pilotName, and the names typed in the builder are kept.
+    assert drawn["p1"]["pilotName"].startswith("Pilot ")
+    assert drawn["p1"].get("playbook", False) == ("· Playbook ·" in drawn["p1"]["pilotName"])
+    assert not drawn["p1"]["name"].startswith(("Pilot", "Random"))
+    assert drawn["p3"]["name"] == "Mine"
+    assert len({p["name"] for p in drawn.values()}) == 3
     # Same seed, same draws; the draws are kept for every match of the event.
     _agents_with_decks(tmp_path / "again")
     again, _ = service(tmp_path / "again")
@@ -759,3 +763,41 @@ def test_a_failed_match_can_be_retried_from_scratch(tmp_path: Path, monkeypatch:
     assert retried["status"] == "ready" and retried["attempts"] == []
     with pytest.raises(ValueError, match="Only a failed match"):
         store.retry_match(c["id"], m["id"])
+
+
+def test_ai_entrants_get_memorable_names_stable_and_unique_with_the_pilot_kept(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A field of format pilots no longer reads as one repeated name."""
+    from deepdeck_learner.competition_names import entrant_name
+
+    _agents_with_decks(tmp_path)
+    monkeypatch.setattr(competitions.deck_legality, "check", lambda root, deck, **_: {"status": "ok"})
+    store, _ = service(tmp_path)
+    monkeypatch.setattr(store, "_start", lambda: None)
+    pilot = "programmatic-aaaaaaaaaaaa"
+    entrants = [
+        {"agent_id": pilot, "deck_id": "deck-a1", "name": "Pilot 0 · Deck deck-a1"},
+        {"agent_id": pilot, "deck_id": "deck-a1", "name": "Pilot 0 · Playbook · Deck deck-a1",
+         "playbook": True},
+        {"agent_id": pilot, "deck_id": "deck-a1", "name": "Pilot 0 · Playbook v2 · Deck deck-a1",
+         "playbook": "v2"},
+        {"agent_id": pilot, "deck_id": "deck-a2", "name": "Pilot 0 · Deck deck-a2"},
+        {"agent_id": pilot, "deck_id": "deck-a2", "name": "My own name"},
+    ]
+    first = store.create({"type": "round_robin", "seed": 1, "seeding": "registration",
+                          "entrants": entrants})
+    again = store.create({"type": "single", "seed": 9, "seeding": "registration",
+                          "entrants": entrants[:2]})
+    names = [p["name"] for p in first["entrants"]]
+    assert len(set(names)) == 5 and names[4] == "My own name"
+    assert not any(name.startswith("Pilot") for name in names[:4])
+    # Same agent, variant and deck: the same name in another competition.
+    assert [p["name"] for p in again["entrants"]] == names[:2]
+    assert [p["pilotName"] for p in first["entrants"][:3]] == [
+        "Pilot 0 · Deck deck-a1", "Pilot 0 · Playbook · Deck deck-a1",
+        "Pilot 0 · Playbook v2 · Deck deck-a1",
+    ]
+    # A taken name moves the next entry to its next candidate.
+    own = entrant_name(pilot, None, "deck-a1", set())
+    assert entrant_name(pilot, None, "deck-a1", {own.casefold()}) != own

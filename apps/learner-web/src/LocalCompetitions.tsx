@@ -312,7 +312,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       {!n && <div className="competition-empty">Your competition starts here. Add players or agents individually, or bring in your entire agent collection.</div>}
       <ol className="competition-entrants">{entrants.map((p, index) => {const agent = available.find(a => a.id === p.agent_id); const deck = p.kind==='human' ? decks.find(d=>d.id===p.deck_id) : agent?.decks.find(d => d.id === p.deck_id) ?? agent?.decks[0]; return <li key={p.key}>
         <span className="entrant-seed">{index + 1}</span>{deck && <DeckArtwork deck={deck} className="entrant-art" />}<ParticipantKindPicker kind={p.kind ?? 'agent'} onChange={next => {const choice = defaultAgentChoice(available); update(p.key, {kind: next, playbook: next === 'human' ? false : choice?.playbook ?? false, agent_id: next === 'human' ? '' : choice?.agent.id ?? '', deck_id: next === 'human' ? '' : 'random', name: next === 'human' ? hasHuman && p.kind!=='human' ? `Player ${index+1}` : 'You' : entrantName(choice?.agent, choice?.playbook)});}} />
-        <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Multiple entries may use the same AI with different decks.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : p.agent_id === 'random' ? 'Agent and deck drawn when the competition starts' : agent ? `${entrantName(agent, p.playbook)}${p.deck_id === 'random' ? ' · deck drawn at start' : ''}` : 'Unavailable agent'}</small></label>
+        <label>Entrant name<HelpTip label={`Entrant ${index + 1} name`}>The display name for this entrant in standings and brackets. Keep the pilot's name to get a memorable one when the competition starts (the same for the same agent and deck, never twice in one competition); the pilot's name stays shown under it. A name you type is kept.</HelpTip><input aria-label={`Entrant ${index + 1} name`} value={p.name} maxLength={100} onChange={e => update(p.key, {name: e.target.value})} /><small>{p.kind === 'human' ? 'Local player' : p.agent_id === 'random' ? 'Agent and deck drawn when the competition starts' : agent ? `${entrantName(agent, p.playbook)}${p.deck_id === 'random' ? ' · deck drawn at start' : ''}` : 'Unavailable agent'}</small></label>
         <ParticipantDeckPicker prefix={`Entrant ${index + 1} `} kind={p.kind ?? 'agent'} agentId={p.agent_id} playbook={p.playbook} deckId={p.deck_id} agents={agents} decks={p.kind === 'human' ? decks.filter(d => d.format === format) : masteredDecks} onAgent={({agentId, playbook}) => update(p.key, {agent_id: agentId, playbook, deck_id: 'random', ...(p.name === entrantName(agent, p.playbook) || p.name === RANDOM_AGENT_NAME ? {name: agentId === 'random' ? RANDOM_AGENT_NAME : entrantName(eligible.find(a => a.id === agentId), playbook)} : {})})} format={format} onDeck={id => id === 'every' ? expandDecks(p) : update(p.key, entrantDeckChoice(p, id))} onImported={refreshDecks ?? (() => {})} />
         {(() => {
           const issues = entrantDecks(p).filter(d => d.legality && d.legality.status !== 'ok');
@@ -333,9 +333,11 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   </div>;
 }
 
-/** What an AI entrant plays, marking what was drawn at random when the competition started. */
+/** What an AI entrant plays (its pilot's technical name, under its memorable name), marking what
+ * was drawn at random when the competition started. */
 export function EntrantDraw({entrant}: {entrant?: CompetitionEntrant}) {
-  if (!entrant || entrant.kind === 'human' || !(entrant.randomAgent || entrant.randomDeck)) return null;
+  if (!entrant || entrant.kind === 'human') return null;
+  if (!(entrant.randomAgent || entrant.randomDeck)) return entrant.pilotName && entrant.pilotName !== entrant.name ? <small className="entrant-draw">{entrant.pilotName}</small> : null;
   const agent = entrant.agentName ?? entrant.agent_id;
   return <small className="entrant-draw">{entrant.randomAgent ? `Random agent: ${agent}` : agent}{entrant.deckName ? ` · ${entrant.randomDeck ? 'random deck: ' : ''}${entrant.deckName}` : ''}</small>;
 }
