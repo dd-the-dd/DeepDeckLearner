@@ -289,6 +289,42 @@ def choose_attack(ours: Sequence[Body], theirs: Sequence[Body], our_life: int, t
     return max(safe, key=lambda o: _attack_key(o.combat))
 
 
+def _pick(options: Sequence[AttackChoice], their_life: int, trades: bool) -> AttackChoice:
+    """`choose_attack`'s rule, with even trades kept only when ``trades``, and then the attack
+    that kills the most is preferred among equal damage and material."""
+    lethal = [o for o in options if o.lethal]
+    if lethal:
+        return lethal[0]
+    sound = [o for o in options if _worth_making(o.combat, their_life)
+             and (trades or o.combat.net > 0 or not o.combat.attackers_dead or o.combat.through >= their_life)]
+    safe = [o for o in sound if not o.riposte_lethal] or sound or list(options)
+
+    def key(o: AttackChoice) -> tuple[int, int, int, int]:
+        killed = sum(b.worth for b in o.combat.blockers_dead) if trades else 0
+        return o.combat.through, o.combat.net, killed, -len(o.combat.attackers)
+
+    return max(safe, key=key)
+
+
+def plan_attack(able: Sequence[Body], home: Sequence[Body], blockers: Sequence[Body], raiders: Sequence[Body],
+                our_life: int, their_life: int, trades: bool = False) -> AttackChoice:
+    """The attack to declare now, as `choose_attack` picks it, on the real board.
+
+    ``able``: my creatures that can attack now (the legal attackers); ``home``: my other untapped
+    creatures, blockers on the opponent's next turn; ``blockers``: the opponent's creatures that
+    can block now; ``raiders``: the opponent's creatures, the counterattack next turn (tapped ones
+    untap first). ``trades``: even trades (material lost equals material killed) are welcome, as a
+    beatdown player takes them to clear blockers; otherwise an attack loses no attacker unless it
+    kills more than it loses."""
+    mine = list(able) + list(home)
+    options = []
+    for subset in attack_subsets(able):
+        combat = best_blocks(subset, blockers, their_life)
+        riposte = all_out(_remove(raiders, combat.blockers_dead), home_after(mine, combat), our_life)
+        options.append(AttackChoice(combat, riposte, riposte.through >= our_life, combat.through >= their_life))
+    return _pick(options, their_life, trades)
+
+
 def forced_defense(ours: Sequence[Body], theirs: Sequence[Body], our_life: int,
                    their_life: int) -> AttackChoice | None:
     """The attack we would like but cannot afford, when we are in forced defense: we have a

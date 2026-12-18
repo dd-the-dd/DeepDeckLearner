@@ -80,6 +80,8 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     # E2: Brainstorm puts back the cards worth least in hand and keeps a shuffle outlet.
     "put-back": lambda: ForgeReferenceAgent(put_back_equity=True),
     "guards": lambda: _guarded(),
+    # Combat regime, PR 1: the attack plan is on by default; this is the agent before it.
+    "no-attack-plan": lambda: ForgeReferenceAgent(combat_plan=False),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 

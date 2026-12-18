@@ -1,0 +1,69 @@
+"""The agent's attack plan (`combat_plan`): the whole attack decided once per combat."""
+
+from __future__ import annotations
+
+import pytest
+from test_forge_reference import card, decision, game
+
+from deepdeck_examples import ForgeReferenceAgent
+from deepdeck_examples.combat_game import Body, plan_attack
+
+
+def attack_options(*attackers: str) -> list[dict]:
+    return [*({"id": f"attack-{a}", "kind": "declareAttacker", "attackerId": a,
+               "targets": {"defender": {"kind": "player", "playerId": "p2"}}} for a in attackers),
+            {"id": "finish", "kind": "finishAttackers"}]
+
+
+async def declare_all(agent: ForgeReferenceAgent, mine: list[dict], theirs: list[dict], *,
+                      life: int = 20, opponent_life: int = 20) -> list[str]:
+    """Answer attacker decisions as the Engine asks them: one at a time, the declared one gone."""
+    left = [c["instanceId"] for c in mine]
+    declared: list[str] = []
+    while True:
+        board = game(battlefield=mine, opponent_battlefield=theirs, life=life, opponent_life=opponent_life)
+        chosen = (await agent.make_decision(decision("attackers", attack_options(*left), board))).action_id
+        if chosen == "finish":
+            return declared
+        attacker = chosen.removeprefix("attack-")
+        declared.append(attacker)
+        left.remove(attacker)
+
+
+def bear(i: str, controller: str = "p1", power: int = 2, toughness: int = 2, tapped: bool = False) -> dict:
+    return card(i, f"Bear {i}", "Creature", controller=controller, power=power, toughness=toughness, tapped=tapped)
+
+
+@pytest.mark.asyncio
+async def test_attacks_together_for_lethal_when_one_blocker_cannot_stop_both() -> None:
+    mine = [bear("a", power=3, toughness=3), bear("b", power=3, toughness=3)]
+    theirs = [bear("w", controller="p2", power=4, toughness=4)]
+    # Alone, each 3/3 dies to the 4/4; together one gets through for the last 3 life.
+    assert sorted(await declare_all(ForgeReferenceAgent(), mine, theirs, opponent_life=3)) == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_keeps_a_blocker_home_when_attacking_with_everything_loses_to_the_counterattack() -> None:
+    mine = [bear("a", power=2, toughness=2), bear("b", power=2, toughness=2)]
+    theirs = [bear("x", controller="p2", power=3, toughness=1, tapped=True),
+              bear("y", controller="p2", power=3, toughness=1, tapped=True)]
+    declared = await declare_all(ForgeReferenceAgent(), mine, theirs, life=6, opponent_life=20)
+    # Both attacking: 4 through, then 6 back on our 6 life. One home blocks one raider: 3 back.
+    assert len(declared) == 1
+
+
+def test_a_cautious_plan_refuses_an_even_trade_a_beatdown_plan_takes_it() -> None:
+    able = [Body("Attacker", 3, 2)]
+    blockers = [Body("Blocker", 2, 3)]
+    assert plan_attack(able, [], blockers, blockers, 20, 20, trades=False).combat.attackers == ()
+    assert plan_attack(able, [], blockers, blockers, 20, 20, trades=True).combat.attackers == tuple(able)
+
+
+@pytest.mark.asyncio
+async def test_the_explanation_names_the_plan() -> None:
+    agent = ForgeReferenceAgent()
+    board = game(battlefield=[bear("a", power=3, toughness=3)], opponent_battlefield=[])
+    await agent.make_decision(decision("attackers", attack_options("a"), board))
+    reasons = [c["reason"] for c in agent.last_decision_explanation["selected"]["contributions"]
+               if c["node"] == "combat_plan"]
+    assert reasons and reasons[0].startswith("Plan: Bear a attack")

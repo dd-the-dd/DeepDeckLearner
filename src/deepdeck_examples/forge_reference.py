@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from deepdeck_agent import Action, Agent, Card, Decision, DecisionResponse, DecisionResult, Game
 
 from .cast_scorer import CAST_EQUITY_SCALE, CastScore, CastScorer
+from .combat_plan import AttackPlanner, welcomes_trades
 from .engine_targets import EngineDecision, compatible_decision
 from .equity import (
     CAST_REDUNDANT_ROLES,
@@ -242,6 +243,7 @@ class ForgeReferenceAgent(Agent):
         cast_equity: bool = False,
         soft_counters: bool = False,
         put_back_equity: bool = False,
+        combat_plan: bool = True,
     ):
         self.profile = ForgeReferenceProfile(profile)
         self._legacy_weights = dict(weights or {})
@@ -272,6 +274,8 @@ class ForgeReferenceAgent(Agent):
         self._soft_counters = soft_counters
         # Science journal E2: Brainstorm-like "put cards from hand on top" ranked in equity.
         self._put_back_equity = put_back_equity
+        # Attack plan from the combat game (`combat_plan.py`): who attacks, decided once per combat.
+        self._attack_planner = AttackPlanner() if combat_plan else None
         self.playbook_stats: PlaybookStats | None = None
         if playbook is not None:
             self.attach_playbook(playbook)
@@ -690,7 +694,13 @@ class ForgeReferenceAgent(Agent):
         scores = [graph.score_attack(decision, action) for action in decision.actions]
         if not scores:
             return self._safe_default(decision)
-        return self._choose_scored(decision, scores, kind="attackers")
+        planner = self._attack_planner
+        plan = planner.plan(decision, welcomes_trades(graph.policy)) if planner is not None else None
+        if planner is None or plan is None:
+            return self._choose_scored(decision, scores, kind="attackers")
+        selected = self._choose_scored(decision, planner.steer(decision, scores, plan), kind="attackers")
+        planner.declared(decision, selected.id, plan)
+        return selected
 
     async def choose_blockers(self, decision: Decision) -> DecisionResult:
         graph = WeightedDecisionGraph(self._policy_for(decision))
