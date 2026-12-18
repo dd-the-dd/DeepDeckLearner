@@ -520,7 +520,7 @@ describe("search choice window", () => {
       { id: "l-shock", name: "Shock", selectable: true, sourceZone: "library" },
     ];
     const cards = choiceWindowCardList([graveyardShock, revealed[3]], revealed);
-    expect(cards.map((card: any) => [card.id, Boolean(card.revealed), card.selectable !== false])).toEqual([
+    expect(cards.map((card: { id: string; revealed?: boolean; selectable?: boolean }) => [card.id, Boolean(card.revealed), card.selectable !== false])).toEqual([
       ["g-shock", false, true],
       ["h-shock", true, true],
       ["h-bear", true, false],
