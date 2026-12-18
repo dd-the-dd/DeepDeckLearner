@@ -67,6 +67,8 @@ class NetPlannerAgent(Agent):
         self.nodes: list[int] = []
         self.plan_lengths: list[int] = []
         self.errors: list[str] = []
+        self.unmapped: Counter[str] = Counter()
+        """Plan steps with no legal Engine action, by transition kind and side (no card names)."""
         """The first planner errors (each falls back to Playbook v2)."""
 
     def __getattr__(self, name: str) -> Any:
@@ -207,11 +209,13 @@ class NetPlannerAgent(Agent):
         if step is None or net.transitions[step.transition].kind == "pass":
             action = decision.first("passPriority")
             if action is None:
+                self._unmapped(f"pass with no passPriority ({decision.kind})")
                 return await self._fall_back(decision, "unmapped", result)
             self._explain(decision, action.label or action.id, net, result)
             return decision.choose(action)
         matches = self._matching(decision, net, step)
         if not matches:
+            self._unmapped(step.transition)
             return await self._fall_back(decision, "unmapped", result)
         # The plan picks the card; Playbook v2 picks how (payment, targets) among its actions.
         narrowed = Decision(decision.request_id, decision.player_id,
@@ -221,6 +225,9 @@ class NetPlannerAgent(Agent):
         label = next((a.label for a in matches if a.id == response.action_id), None) or str(response.action_id)
         self._explain(decision, label, net, result, base)
         return response
+
+    def _unmapped(self, what: str) -> None:
+        self.unmapped[what.split(":", 1)[0] if ":" not in what else ":".join(what.split(":")[:2])] += 1
 
     @staticmethod
     def _first_action(net: PetriNet, plan: Sequence[Step]) -> Step | None:
@@ -269,6 +276,7 @@ class NetPlannerAgent(Agent):
                 self._explain(decision, action.label or action.id, plan["net"], plan["result"])
                 return decision.choose(action)
         if finish is None:
+            self._unmapped(f"no finish ({decision.kind})")
             return await self._fall_back(decision, "unmapped", plan["result"])
         self._explain(decision, finish.label or finish.id, plan["net"], plan["result"])
         return decision.choose(finish)
@@ -346,6 +354,6 @@ class NetPlannerAgent(Agent):
                 "nodes": {"median": median(self.nodes), "p95": p95(self.nodes)},
                 "planLength": {"median": median(self.plan_lengths), "p95": p95(self.plan_lengths),
                                "n": len(self.plan_lengths)},
-                "errors": self.errors,
+                "errors": self.errors, "unmapped": dict(self.unmapped),
                 "decisionMsList": [round(x, 1) for x in self.decision_ms],
                 "planLengths": self.plan_lengths}
