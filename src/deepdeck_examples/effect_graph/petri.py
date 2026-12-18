@@ -269,6 +269,7 @@ class PetriNet:
         with its power, toughness and combat keywords (`register_kind`)."""
         self.pairs: dict[str, tuple[str, str]] = {}
         """BlockedBy pair place -> (attacking side, attacker kind)."""
+        self._urgent: tuple[int, list[Transition]] = (-1, [])
 
     # building
 
@@ -344,12 +345,16 @@ class PetriNet:
     def settle(self, marking: Mapping[str, float]) -> dict[str, float]:
         """Fire urgent transitions (combat damage, then deaths, losses and the cascade) until none
         is enabled."""
+        if self._urgent[0] != len(self.transitions):
+            self._urgent = (len(self.transitions), [t for t in self.transitions.values() if t.urgent])
+        candidates = self._urgent[1]
         current = dict(marking)
         for _ in range(100000):
-            urgent = [t for t in self.enabled_transitions(current) if t.urgent]
-            if not urgent:
+            ready = [t for t in candidates if self.enabled(current, t)]
+            if not ready:
                 break
-            current = self.fire(current, urgent[0])
+            top = max(t.priority for t in ready)
+            current = self.fire(current, next(t for t in ready if t.priority == top))
         return current
 
     def to_dict(self) -> dict[str, Any]:

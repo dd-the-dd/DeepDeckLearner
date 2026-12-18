@@ -65,14 +65,26 @@ def enable_cast_equity(agent: Agent, enabled: bool) -> Agent:
     return agent
 
 
+def enable_net_planner(agent: Agent, enabled: bool) -> Agent:
+    """The "Playbook v3" variant: a search in the card effect net picks the action, the agent as
+    its fallback (`net_planner.py`)."""
+    if not enabled:
+        return agent
+    from .net_planner import NetPlannerAgent
+
+    return NetPlannerAgent(agent)
+
+
 def load_programmatic_agent(
     policy_path: Path,
     *,
     shared_playbooks: Sequence[Path] | None = None,
     cast_equity: bool = False,
+    net_planner: bool = False,
 ) -> tuple[Agent, dict[str, Any]]:
     """`shared_playbooks`: see `attach_playbook` (None: the policy decides). `cast_equity`:
-    see `enable_cast_equity` (off by default: the plain pilot and the Playbook variant)."""
+    see `enable_cast_equity` (off by default: the plain pilot and the Playbook variant).
+    `net_planner`: see `enable_net_planner` (Playbook v3)."""
     if policy_path.is_dir():
         policy_path = policy_path / "agent.json"
     policy = json.loads(policy_path.read_text(encoding="utf-8"))
@@ -97,7 +109,7 @@ def load_programmatic_agent(
         if not callable(getattr(agent, "make_decision", None)):
             raise ValueError("The Python factory must return a DeepDeck Agent SDK agent.")
         agent = attach_playbook(cast(Agent, agent), policy, policy_path.parent, shared_playbooks)
-        return enable_cast_equity(agent, cast_equity), policy
+        return enable_net_planner(enable_cast_equity(agent, cast_equity), net_planner), policy
     # Policies created before editable Python agents keep their original behavior.
     cards = policy.get("cardPreferences", {})
     agent = build_forge_reference_agent(
@@ -109,4 +121,4 @@ def load_programmatic_agent(
         strategy_graph=policy.get("strategyGraph", {}),
     )
     agent = attach_playbook(agent, policy, policy_path.parent, shared_playbooks)
-    return enable_cast_equity(agent, cast_equity), policy
+    return enable_net_planner(enable_cast_equity(agent, cast_equity), net_planner), policy

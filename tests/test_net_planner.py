@@ -1,0 +1,96 @@
+"""Playbook v3: A* in the card effect net, the plan's first step played, Playbook v2 as fallback."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from deepdeck_agent import Agent, Decision, Game
+
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.search import NetSearch
+from deepdeck_examples.net_planner import NetPlannerAgent
+from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffix
+
+ME, THEM = "seat-1", "seat-2"
+
+
+def creature(name: str, power: int, toughness: int) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Creature — Test", "manaCost": "{1}", "power": str(power),
+            "toughness": str(toughness), "rules": []}
+
+
+WURM = creature("Wurm", 5, 5)
+
+
+class Stub(Agent):
+    """Playbook v2's place: answers with the first legal action and counts its decisions."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.last_decision_explanation: dict[str, object] | None = None
+
+    async def choose_priority(self, decision: Decision) -> Any:
+        self.calls += 1
+        self.last_decision_explanation = {"kind": "priority", "reason": "stub"}
+        return decision.actions[0]
+
+
+def observation(step: str, their_life: int, attackers: list[str] = ()) -> dict[str, Any]:
+    wurm = {"instanceId": "w1", "controller": ME, "tapped": bool(attackers), "summoningSick": False,
+            "definition": {"name": "Wurm", "typeLine": "Creature — Test", "power": 5, "toughness": 5}}
+    return {"turnNumber": 3, "step": step, "activePlayer": 0,
+            "combat": {"attackers": [{"attackerId": a} for a in attackers]},
+            "players": [{"id": ME, "life": 20, "library": [], "hand": [], "battlefield": [wurm],
+                         "graveyard": [], "landPlaysRemaining": 0},
+                        {"id": THEM, "life": their_life, "libraryCount": 40, "handCount": 3, "battlefield": [],
+                         "graveyard": []}]}
+
+
+def decision(kind: str, step: str, their_life: int, options: list[dict[str, Any]],
+             attackers: list[str] = ()) -> Decision:
+    raw = {"id": "d", "kind": kind, "options": options, "playerId": ME}
+    return Decision("d", ME, raw, Game(observation(step, their_life, attackers), ME))
+
+
+def test_the_search_finds_the_lethal_attack() -> None:
+    net = build_petri_net([WURM], [creature("Bear", 2, 2)])
+    marking = initial_marking(net, active="me", step="declareAttackers", life=20)
+    marking.update({"bf:me:Wurm": 1, "creatures:me": 1, "attacks:me": 1, "startLife:opponent": 5})
+    result = NetSearch(net, "me").search(marking, max_nodes=200, max_seconds=5)
+    assert result.status == "found"
+    assert result.plan[0].transition == "attack:me:Wurm"
+    assert result.plan[-1].transition == "claim:me"
+
+
+def test_v3_declares_the_planned_attacker_then_finishes_and_explains() -> None:
+    agent = NetPlannerAgent(Stub(), max_nodes=200, max_ms=5000)
+    agent.use_deck([{**WURM, "quantity": 1}])
+    attack = {"id": "attack:w1", "kind": "declareAttacker", "label": "Attack with Wurm", "cardInstanceId": "w1",
+              "attackerId": "w1", "targets": {"defender": {"player": {"playerId": THEM}}}}
+    finish = {"id": "finish", "kind": "finishAttackers", "label": "Finish declaring attackers"}
+    first = asyncio.run(agent.make_decision(decision("attackers", "declareAttackers", 5, [attack, finish])))
+    assert first.action_id == "attack:w1"
+    reason = str((agent.last_decision_explanation or {})["reason"])
+    assert reason.startswith("Attack with Wurm, because this plan wins in")
+    second = asyncio.run(agent.make_decision(decision("attackers", "declareAttackers", 5, [finish], ["w1"])))
+    assert second.action_id == "finish"
+    assert agent.counters["planned"] == 2 and agent.counters["fallback"] == 0
+
+
+def test_v3_falls_back_to_playbook_v2_without_a_plan_and_counts_it() -> None:
+    stub = Stub()
+    agent = NetPlannerAgent(stub, max_nodes=3, max_ms=5000)
+    agent.use_deck([{**WURM, "quantity": 1}])
+    options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    response = asyncio.run(agent.make_decision(decision("priority", "precombatMain", 200, options)))
+    assert response.action_id == "pass" and stub.calls == 1
+    assert agent.counters["fallback"] == 1 and agent.counters["fallback.budget"] == 1
+    assert (agent.last_decision_explanation or {})["netPlan"]["fallback"] == "budget"  # type: ignore[index]
+
+
+def test_the_v3_seat_variant_is_named() -> None:
+    assert playbook_variant("v3") == "v3"
+    assert with_playbook_suffix("Tempo", "v3") == "Tempo · Playbook v3"
+    assert with_playbook_suffix("Tempo · Playbook v3", "v3") == "Tempo · Playbook v3"
+    assert with_playbook_suffix("Tempo · Playbook v3", "v1") == "Tempo · Playbook v3 · Playbook"

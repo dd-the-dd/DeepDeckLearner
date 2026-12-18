@@ -925,3 +925,41 @@ damage and boosts are aggregated per kind (a kind's DamageMarked is shared by it
 is the kind's average); a marking read in the middle of combat is best effort (attackers and
 blockers are read into Attacking and Blocking, but the BlockedBy pairs are not rebuilt, so a
 blocked attacker reads as unblocked).
+
+## Playbook v3: plan in the net, then verify in the Engine
+
+Code: `src/deepdeck_examples/effect_graph/search.py` (A* over the net) and
+`src/deepdeck_examples/net_planner.py` (the agent). Seat variant `playbook: "v3"` ("Playbook v3",
+`play_settings.py`; `playbook-v3` in local batches; `main-pilot-v3` in `scripts/science_bench.py`).
+
+At each priority, attack or block decision:
+
+1. **Marking.** The decision's marking in the net of my list and the opponent's cards seen so far
+   (their rules read from my list when I play the same card, otherwise only the visible body; the
+   net is rebuilt when a new card shows).
+2. **A\*** from that marking to `Victory(me)`: g = actions taken, h = the budgeted relaxed h, a
+   transposition table on the marking (best g per marking). h is evaluated lazily (a child waits
+   with its parent's h less its actions, and pays for its own h when popped), so the budget counts
+   the nodes that paid for an h. Budget per decision: 200 nodes and 300 ms; both are recorded.
+   - Only my choices branch, plus what is nobody's choice (passes, draws, the cascade). My choices
+     outside the relaxation's relevant set are pruned, except blocks (they keep me alive).
+   - Mana is made only when one of my spells or abilities lacks nothing but mana, and mana
+     abilities fire in one canonical order between two other actions (no permutations).
+   - A node with a single move is followed at once: a chain of forced passes costs its actions but
+     no h.
+   - A batch transition fired k times in a row (k attackers of one kind) is one action, as in h.
+3. **Mapping.** The plan's first action (mana, triggers and draws are done by the Engine):
+   a cast, a land or an activation picks the card, and Playbook v2 picks how (payment, targets)
+   among that card's legal actions; a pass is "pass priority". Attacks and blocks are decided once
+   per combat from the plan's steps before its first pass, then declared one creature at a time
+   (a named kind by its card, a token or unlisted kind as any creature no list names).
+4. **Fallback** to Playbook v2 (the main pilot with its playbook, combat plans and cast equity):
+   no plan within the budget, a dead end, no list with rules, or a plan step with no legal action.
+   Every fallback is counted by reason; a combat with no plan falls back for its whole length.
+5. **Explanation.** The audit records "<action>, because this plan wins in n actions: <its steps>
+   (k passes)" with the search's status, nodes, time and plan (`netPlan`).
+
+Opponent actions stay outside the search (they never cast, attack or block, as in h), and every
+draw outcome is a separate move (the search picks the best draw). The chance and opponent (min)
+nodes of AO\* plug into `NetSearch.successors`.
+
