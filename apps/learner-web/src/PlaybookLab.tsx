@@ -158,13 +158,13 @@ export default function PlaybookLab({ decks }: { decks: DeckSummary[] }) {
   const deckName = (id: string) => names[id] ?? id;
 
   return <div className="playbook-lab">
-    <header className="lab-intro">
+    <div className="lab-intro">
       <h2>Labo du playbook</h2>
       <p>Le playbook est un petit ensemble de tables calculées <em>avant</em> la partie. En partie, l'agent ne réfléchit pas à nouveau :
         à chaque décision, il devine le deck adverse, choisit quelles tables lire, puis additionne des points pour chaque action légale.
         L'action qui a le plus de points est jouée. Ce labo fait chaque étape avec vos paramètres, sur le vrai code, et mesure sa latence.</p>
       <ol className="lab-pipeline"><li>Compiler le playbook</li><li>Deviner le deck adverse</li><li>Choisir l'action</li></ol>
-    </header>
+    </div>
     {error && <Notice tone="error" onDismiss={() => setError(null)}>{error}</Notice>}
 
     <section className="lab-step" aria-labelledby="lab-step-1">
@@ -178,7 +178,7 @@ export default function PlaybookLab({ decks }: { decks: DeckSummary[] }) {
             <button type="button" aria-label={`Retirer ${decks.find(item => item.id === id)?.name ?? id}`} onClick={() => setOpponentIds(ids => ids.filter(o => o !== id))}>×</button></span>)}</p>
         </div>
       </div>
-      <AsyncActionButton type="button" className="primary" loading={compiling} loadingLabel="Compilation… (jusqu'à une minute par deck)" disabled={!deckId} onClick={() => void compile()}>Compiler le playbook</AsyncActionButton>
+      <AsyncActionButton type="button" className="primary" loading={compiling} loadingLabel="Compilation… (la première fois : environ 30 s pour le générique, 1 à 3 min par deck adverse)" disabled={!deckId} onClick={() => void compile()}>Compiler le playbook</AsyncActionButton>
       <Note>
         <p>Un <strong>deck adverse possible</strong> est un deck connu d'avance (un deck meta enregistré ici). Le playbook est compilé une fois contre chacun :
           on obtient un playbook <em>générique</em> (mon deck seul) et un playbook <em>matchup</em> par deck adverse possible. Un adversaire hors de cette liste

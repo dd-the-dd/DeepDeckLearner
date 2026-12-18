@@ -1,4 +1,4 @@
-.playbook-lab { display: grid; gap: 18px; max-width: 1200px; }
+.playbook-lab { display: grid; gap: 18px; max-width: 1200px; min-width: 0; }
 .playbook-lab .lab-intro h2 { margin: 0 0 6px; }
 .playbook-lab .lab-pipeline { display: flex; gap: 8px; padding: 0; margin: 8px 0 0; list-style: none; counter-reset: lab; flex-wrap: wrap; }
 .playbook-lab .lab-pipeline li { counter-increment: lab; padding: 4px 10px; border-radius: 999px; background: var(--surface-2, rgba(127, 127, 127, .12)); }
@@ -9,9 +9,10 @@
 .playbook-lab .lab-inputs > * { min-width: 220px; }
 .playbook-lab .lab-inputs label { display: grid; gap: 4px; }
 .playbook-lab .lab-note { padding: 10px 14px; border-left: 3px solid #7c6cf0; border-radius: 6px; background: rgba(124, 108, 240, .08); font-size: .92em; }
-.playbook-lab .lab-note strong:first-child { display: block; margin-bottom: 4px; }
+.playbook-lab .lab-note > strong:first-child { display: block; margin-bottom: 4px; }
 .playbook-lab .lab-note p { margin: 4px 0; }
-.playbook-lab .lab-result { display: grid; gap: 10px; }
+.playbook-lab .lab-step, .playbook-lab .lab-result, .playbook-lab .lab-book { min-width: 0; }
+.playbook-lab .lab-result { display: grid; gap: 10px; overflow-x: auto; }
 .playbook-lab .lab-latency { display: inline-block; padding: 2px 8px; border-radius: 6px; font-variant-numeric: tabular-nums; background: rgba(46, 160, 67, .14); }
 .playbook-lab .lab-table { width: 100%; border-collapse: collapse; font-size: .9em; }
 .playbook-lab .lab-table th, .playbook-lab .lab-table td { padding: 4px 8px; border-bottom: 1px solid var(--line, rgba(127, 127, 127, .2)); text-align: left; vertical-align: top; }

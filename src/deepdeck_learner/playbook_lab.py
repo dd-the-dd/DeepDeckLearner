@@ -602,7 +602,7 @@ async def evaluate_decision(lab: LabSession, observation: dict[str, Any], raw: d
         "kind": decision.kind,
         "chosen": {"actionId": response.action_id, "label": chosen.label if chosen else response.action_id,
                    "kind": chosen.kind if chosen else None,
-                   "card": _card_name(decision.card_for(chosen)) if chosen and decision.card_for(chosen) else None},
+                   "card": source.name if chosen and (source := decision.card_for(chosen)) is not None else None},
         "ranked": ranked,
         "explanation": agent.last_decision_explanation if not ranked else None,
         "timings": timings, "decisionMs": decision_ms,
