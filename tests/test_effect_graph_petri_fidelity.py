@@ -1,0 +1,205 @@
+"""How faithfully the Petri net follows the Engine on primitives read from hand-built IR:
+control changes, Auras, conditional enter triggers, sacrifice and discard costs, untaps, pumps,
+counters on a target and snow mana."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from test_effect_graph_petri_leaves import BEAR, CONTROLLER, CREATURE, TARGET, creature, spell
+
+from deepdeck_examples.effect_graph.adversarial import Mover
+from deepdeck_examples.effect_graph.cast_profile import parse_cost
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking, power_of
+
+SELF = {"kind": "self"}
+UNTIL_EOT = {"kind": "untilEndOfCurrentTurn"}
+MOUNTAIN = {"name": "Mountain", "typeLine": "Basic Land — Mountain", "manaCost": "", "rules": []}
+
+
+def number(value: int) -> dict[str, Any]:
+    return {"kind": "integer", "value": value}
+
+
+def activated(costs: list[dict[str, Any]], effects: list[dict[str, Any]], *decisions: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "activatedAbility", "source": SELF, "costs": costs, "effects": effects,
+            "declaration": {"kind": "castingDeclaration", "decisions": list(decisions)}}
+
+
+def choose(decision_id: str, candidates: dict[str, Any], kind: str = "chooseObjects") -> dict[str, Any]:
+    return {"kind": kind, "id": decision_id, "candidates": candidates, "minimum": 1, "maximum": 1}
+
+
+def main_phase(net: Any, **tokens: float) -> dict[str, float]:
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"window:instant:me": 1, "window:sorcery:me": 1, **tokens})
+    return marking
+
+
+def test_a_stolen_creature_keeps_its_live_bonus_and_malus() -> None:
+    steal = spell("Borrow", {"kind": "gainControlPermanent", "permanent": TARGET, "duration": UNTIL_EOT})
+    net = build_petri_net([steal, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"bf:opponent:Bear": 1, "creatures:opponent": 1, "perms:opponent": 1,
+                                 "boost:opponent:Bear": -1, "tough:opponent:Bear": -1,
+                                 "hand:me:Borrow": 1, "hand:me": 1, "mana:me:R": 1, "mana:me": 1})
+    after = net.fire(marking, "cast:me:Borrow@Bear")
+    assert after["bf:me:stolen:Bear"] == 1
+    assert after["boost:me:stolen:Bear"] == -1 and after["tough:me:stolen:Bear"] == -1
+
+
+def test_an_aura_adds_its_toughness_and_a_creature_grows_per_attachment() -> None:
+    aura = {"name": "Plating", "typeLine": "Enchantment — Aura", "manaCost": "{R}", "rules": [
+        {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "enchant", "where": CREATURE}},
+        {"kind": "staticAbility", "source": SELF, "modifiers": [
+            {"kind": "modifyPowerToughness", "objects": {"kind": "attachedPermanent", "attachment": SELF},
+             "power": number(1), "toughness": number(2)}]}]}
+    per_aura = {"kind": "multiply", "left": number(2),
+                "right": {"kind": "countPermanents", "where": {"kind": "attachedTo", "object": SELF}}}
+    hulk = creature("Hulk", 1, 1, {"kind": "staticAbility", "source": SELF, "modifiers": [
+        {"kind": "modifyPowerToughness", "objects": SELF, "power": per_aura, "toughness": per_aura}]})
+    net = build_petri_net([aura, hulk, BEAR, MOUNTAIN], [BEAR])
+    on_bear = [t for t in net.transitions.values() if t.id.startswith("cast:me:Plating@Bear")]
+    assert {(p, w.const) for t in on_bear for p, w in t.outputs if p.startswith(("boost:", "tough:"))} >= \
+        {("boost:me:Bear", 1.0), ("tough:me:Bear", 2.0)}
+    on_hulk = net.transitions["cast:me:Plating@Hulk"]
+    assert ("boost:me:Hulk", 3.0) in {(p, w.const) for p, w in on_hulk.outputs}
+    # its enchant filter names no controller: the opponent's creature may wear it too
+    off_side = [t for t in net.transitions.values() if t.id.startswith("cast:me:Plating")
+                and any(p == "boost:opponent:Bear" for p, _ in t.outputs)]
+    assert off_side and all(t.provenance.get("unlikely") for t in off_side)
+    # a search for a line leaves those out; following the Engine keeps them
+    assert not {t.id for t in off_side} & {t.id for t in Mover(net, "me", relevant=None, own_turn_moves=True,
+                                                                likely_only=True).choices}
+    assert {t.id for t in off_side} <= {t.id for t in Mover(net, "me", relevant=None, own_turn_moves=True).choices}
+
+
+def test_an_enter_trigger_that_needs_an_attack_this_turn_is_guarded() -> None:
+    raid = {"kind": "compare", "operator": ">=", "right": number(1),
+            "left": {"kind": "countEventsThisTurn", "event": "attackerDeclared", "player": CONTROLLER, "where": None}}
+    pyro = creature("Pyro", 2, 1, {"kind": "triggeredAbility", "source": SELF, "condition": raid,
+                                   "event": {"kind": "enterBattlefield", "object": SELF},
+                                   "effects": [{"kind": "loseLife", "amount": number(2),
+                                                "player": {"kind": "opponentsOf", "player": CONTROLLER}}]})
+    net = build_petri_net([pyro, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"hand:me:Pyro": 1, "hand:me": 1, "mana:me:R": 1, "mana:me": 1})
+    assert not net.enabled(marking, net.transitions["cast:me:Pyro+if"])
+    quiet = net.fire(marking, "cast:me:Pyro")
+    assert quiet.get("lifeLost:opponent", 0) == marking.get("lifeLost:opponent", 0)
+    marking["attacked:me"] = 1
+    assert not net.enabled(marking, net.transitions["cast:me:Pyro"])
+    loud = net.fire(marking, "cast:me:Pyro+if")
+    assert loud["lifeLost:opponent"] - marking.get("lifeLost:opponent", 0) == 2
+
+
+def test_a_sacrifice_another_cost_takes_a_creature_even_one_that_just_arrived() -> None:
+    sacrifice = {"kind": "sacrificePermanent", "permanent": {"kind": "chosenObject", "id": "fodder"}}
+    altar = creature("Altar", 2, 2, activated(
+        [sacrifice], [{"kind": "grantKeyword", "keyword": "indestructible", "object": SELF, "duration": UNTIL_EOT}],
+        choose("fodder", {"kind": "permanents", "where": CREATURE, "controller": CONTROLLER, "excludeSource": True})))
+    net = build_petri_net([altar, BEAR], [BEAR])
+    names = [t for t in net.transitions if t.startswith("act:me:Altar:0")]
+    assert "act:me:Altar:0~Bear@new" in names and not any("~Altar" in t for t in names)
+    marking = main_phase(net, **{"bf:me:Altar": 1, "new:me:Bear": 1, "creatures:me": 2, "perms:me": 2})
+    after = net.fire(marking, "act:me:Altar:0~Bear@new")
+    assert after["creatures:me"] == 1 and after["perms:me"] == 1 and after["gy:me"] == 1
+    assert after.get("new:me:Bear", 0) == 0
+
+
+def test_a_discard_cost_discards_one_named_card() -> None:
+    discard = {"kind": "discardCard", "card": {"kind": "chosenObject", "id": "pitch"}}
+    key = {"name": "Key", "typeLine": "Artifact", "manaCost": "{1}", "rules": [activated(
+        [{"kind": "tap", "object": SELF}, discard],
+        [{"kind": "grantKeyword", "keyword": "cantBeBlocked", "object": TARGET, "duration": UNTIL_EOT}],
+        choose("pitch", {"kind": "cards", "zone": {"kind": "hand", "player": CONTROLLER}}),
+        choose("target", {"kind": "permanents", "where": CREATURE}, kind="chooseTargets"))]}
+    net = build_petri_net([key, BEAR, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"bf:me:Key": 1, "hand:me:Mountain": 1, "hand:me": 1, "perms:me": 1})
+    after = net.fire(marking, "act:me:Key:0-Mountain")
+    assert after.get("hand:me", 0) == 0 and after.get("hand:me:Mountain", 0) == 0
+    assert after["gy:me"] == 1 and after["gy:me:Mountain"] == 1
+
+
+def test_an_untap_ability_readies_a_land_and_a_self_pump_stays_on_its_creature() -> None:
+    sculptor = creature("Sculptor", 2, 2, activated(
+        [{"kind": "tap", "object": SELF}],
+        [{"kind": "untapPermanent", "permanent": {"kind": "chosenTarget", "id": "land"}}],
+        choose("land", {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Land"}},
+               kind="chooseTargets")))
+    mare = creature("Mare", 0, 5, activated(
+        [{"kind": "payMana", "manaCost": "{1}{S}"}],
+        [{"kind": "modifyPowerToughness", "object": SELF, "power": number(2), "toughness": number(-2),
+          "duration": UNTIL_EOT}]))
+    net = build_petri_net([sculptor, mare, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"bf:me:Sculptor": 1, "tapped:me:Mountain": 1})
+    after = net.fire(marking, "act:me:Sculptor:0^Mountain")
+    assert after["bf:me:Mountain"] == 1 and after.get("tapped:me:Mountain", 0) == 0
+    pump = net.transitions["act:me:Mare:0"]
+    outputs = {p: w.const for p, w in pump.outputs}
+    assert outputs == {"boostEot:me:Mare": 2.0, "toughEot:me:Mare": -2.0}  # no token, no side-wide pump
+    assert pump.generic is not None and pump.generic[1].const == 2.0  # {S} is one more mana
+    assert parse_cost("{1}{S}")["total"] == 2
+
+
+def test_counters_on_a_target_change_that_creatures_power_and_toughness() -> None:
+    god = creature("Scorpion", 6, 5, activated(
+        [{"kind": "payMana", "manaCost": "{1}"}],
+        [{"kind": "putCounters", "counter": "-1/-1", "count": number(1),
+          "permanent": {"kind": "chosenTarget", "id": "victim"}}],
+        choose("victim", {"kind": "permanents", "where": CREATURE, "excludeSource": True}, kind="chooseTargets")))
+    net = build_petri_net([god, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"bf:me:Scorpion": 1, "bf:opponent:Bear": 1, "mana:me:R": 1, "mana:me": 1})
+    after = net.fire(marking, "act:me:Scorpion:0#opponent:Bear")
+    assert after["boost:opponent:Bear"] == -1 and after["tough:opponent:Bear"] == -1
+    assert not any(t.endswith("#me:Scorpion") for t in net.transitions)
+
+
+def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_takes_the_pump_along() -> None:
+    discard_for_power = {"kind": "optionalPayCostPerformEffects", "player": CONTROLLER, "declineEffects": [],
+                         "cost": {"kind": "discardCard", "where": None},
+                         "effects": [{"kind": "modifyPowerToughness", "object": SELF, "power": number(3),
+                                      "toughness": number(0), "duration": UNTIL_EOT}]}
+    raider = creature("Raider", 1, 2, {"kind": "triggeredAbility", "source": SELF, "effects": [discard_for_power],
+                                       "event": {"kind": "stepBegan", "player": CONTROLLER, "step": "beginCombat"}})
+    berserker = creature("Berserker", 3, 2, activated(
+        [{"kind": "payMana", "manaCost": "{1}"}],
+        [{"kind": "modifyPowerToughness", "object": SELF, "power": number(1), "toughness": number(0),
+          "duration": UNTIL_EOT},
+         {"kind": "grantKeyword", "keyword": "menace", "object": SELF, "duration": UNTIL_EOT}]))
+    net = build_petri_net([raider, berserker, MOUNTAIN], [BEAR])
+    declined = net.transitions["trigger:me:Raider:0:declined"]
+    assert [p for p, _ in declined.inputs] == ["trig:me:Raider:0"] and not declined.outputs
+    grant = next(t for t in net.transitions.values() if t.id.startswith("act:me:Berserker:0+menace"))
+    outputs = {p: w for p, w in grant.outputs}
+    assert outputs["boostEot:me:Berserker+menace"].const == 1.0 and "boostEot:me:Berserker" not in outputs
+    # its lasting bonus stays on the base kind and the derived kind reads it
+    info = net.kinds[("me", "Berserker+menace")]
+    assert power_of("me", "Berserker+menace", info).value({"boost:me:Berserker": 2}) == 5.0
+    assert not any(p.startswith(("boost:", "tough:")) for p, _ in grant.outputs)
+
+
+def test_a_spell_that_untaps_chosen_lands_readies_that_many() -> None:
+    lands = {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Land"}}
+    snap = {"name": "Snap", "typeLine": "Instant", "manaCost": "{1}", "rules": [{
+        "kind": "spellAbility", "source": SELF, "effects": [
+            {"kind": "choosePermanents", "id": "lands", "candidates": lands, "minimum": number(0),
+             "maximum": number(2), "player": CONTROLLER},
+            {"kind": "untapPermanents", "objects": {"kind": "decisionResult", "decisionId": "lands"}}]}]}
+    net = build_petri_net([snap, MOUNTAIN], [BEAR])
+    assert ("untapLands:me", 2.0) in {(p, w.const) for p, w in net.transitions["cast:me:Snap"].outputs}
+    marking = main_phase(net, **{"untapLands:me": 2, "tapped:me:Mountain": 3})
+    once = net.fire(marking, "untapLand:me:Mountain")
+    twice = net.fire(once, "untapLand:me:Mountain")
+    assert twice["bf:me:Mountain"] == 2 and twice["tapped:me:Mountain"] == 1
+    assert not net.enabled(twice, net.transitions["untapLand:me:Mountain"])
+
+
+def test_a_cast_needs_its_pips_and_its_generic_mana() -> None:
+    rage = {"name": "Rage", "typeLine": "Sorcery", "manaCost": "{1}{R}", "rules": [{
+        "kind": "spellAbility", "source": SELF, "effects": [
+            {"kind": "loseLife", "amount": number(1), "player": {"kind": "opponentsOf", "player": CONTROLLER}}]}]}
+    net = build_petri_net([rage, MOUNTAIN], [BEAR])
+    cast = net.transitions["cast:me:Rage"]
+    one = main_phase(net, **{"hand:me:Rage": 1, "hand:me": 1, "mana:me:R": 1, "mana:me": 1})
+    assert not net.enabled(one, cast)  # the R pip leaves nothing for {1}
+    two = main_phase(net, **{"hand:me:Rage": 1, "hand:me": 1, "mana:me:R": 2, "mana:me": 2})
+    assert net.enabled(two, cast) and net.fire(two, cast).get("mana:me", 0) == 0

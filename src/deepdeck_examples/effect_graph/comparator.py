@@ -31,7 +31,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .petri import PetriNet, Transition, marking_from_decision
+from .petri import PetriNet, Transition, marking_from_decision, power_of, toughness_of
 
 ON_BATTLEFIELD = ("bf", "tapped", "new", "atk", "struck", "done", "blocking")
 """The places of a permanent on the battlefield: ready, tapped, summoning-sick, attacking (before,
@@ -138,8 +138,8 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
     for (side, kind), info in net.kinds.items():
         count = sum(get(f"{zone}:{side}:{kind}", 0.0) for zone in ON_BATTLEFIELD) + paired.get((side, kind), 0.0)
         if count:
-            out[f"power:{side}"] += count * (info["power"] + get(f"anthem:{side}", 0.0) + get(f"boost:{side}:{kind}", 0.0))
-            out[f"toughness:{side}"] += count * info["toughness"]
+            out[f"power:{side}"] += count * power_of(side, kind, info).value(marking)
+            out[f"toughness:{side}"] += count * toughness_of(side, kind, info).value(marking)
     for side in net.players:
         out[f"power:{side}"] += get(f"powerEot:{side}", 0.0)
     return {k: v for k, v in out.items() if abs(v) > EPSILON}
@@ -381,6 +381,10 @@ def _keys_of_place(net: PetriNet, place: str) -> set[str]:
                 f"manaLeft:{side}", f"attacking:{side}:{base}", f"blocking:{side}:{base}"}
         return keys
     if zone == "boost":
+        return {f"power:{side}"}
+    if zone in {"tough", "toughEot"}:
+        return {f"toughness:{side}"}
+    if zone == "boostEot":
         return {f"power:{side}"}
     if zone == "dmg":
         return {f"dmg:{side}:{base}"}

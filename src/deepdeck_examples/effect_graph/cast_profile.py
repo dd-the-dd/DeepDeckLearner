@@ -26,7 +26,8 @@ def parse_cost(mana_cost: Any) -> dict[str, Any]:
             generic += int(symbol)
         elif symbol in COLORS:
             pips[symbol] = pips.get(symbol, 0) + 1
-        elif symbol == "C":
+        elif symbol in {"C", "S"}:
+            # colourless, or snow (one mana from a snow source): one mana of any colour here
             generic += 1
         elif "/" in symbol and not symbol.endswith("/P"):
             # Hybrid: either colour; count it as its first colour, or 2 generic.

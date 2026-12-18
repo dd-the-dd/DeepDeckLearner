@@ -151,12 +151,16 @@ class Mover:
     """The moves of one player in the net: its choices (`allowed` filters them) and, for the side
     that runs the search, the transitions that are nobody's choice (passes, draws)."""
 
-    def __init__(self, net: PetriNet, player: str, *, relevant: set[str] | None, own_turn_moves: bool) -> None:
+    def __init__(self, net: PetriNet, player: str, *, relevant: set[str] | None, own_turn_moves: bool,
+                 likely_only: bool = False) -> None:
         self.net = net
         self.player = player
         self.choices = [t for t in net.transitions.values()
                         if not t.urgent and t.kind in CHOICES and t.side == player and t.kind != "mana"
-                        and (relevant is None or t.id in relevant or t.kind == "block")]
+                        and (relevant is None or t.id in relevant or t.kind == "block")
+                        and not (likely_only and t.provenance.get("unlikely"))]
+        """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
+        bonus on the other side's creature): a search for a line does without them."""
         self.forced = [t for t in net.transitions.values() if not t.urgent and t.kind not in CHOICES] \
             if own_turn_moves else []
         self.mana = sorted((t for t in net.transitions.values()
@@ -330,11 +334,12 @@ class AndOrSearch:
                             if t.kind in CHOICES and t.side == player
                             and any(p.split(":")[1:2] == [self.opponent] and p.startswith(("bf:", "new:"))
                                     for p, _ in t.inputs)}
-        self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction, own_turn_moves=True)
-        self.all_my_moves = Mover(net, player, relevant=None, own_turn_moves=True)
+        self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction, own_turn_moves=True,
+                              likely_only=True)
+        self.all_my_moves = Mover(net, player, relevant=None, own_turn_moves=True, likely_only=True)
         """Every choice of mine, relevant to my goal or not: the expectimax's root (so a move of
         Playbook v2's that does not lead to my goal is valued too)."""
-        self.their_moves = Mover(net, self.opponent, relevant=None, own_turn_moves=False)
+        self.their_moves = Mover(net, self.opponent, relevant=None, own_turn_moves=False, likely_only=True)
         self._h: dict[tuple[str, tuple[tuple[str, float], ...]], HResult] = {}
         self.h_me_ms: list[float] = []
         self.h_opp_ms: list[float] = []
@@ -472,7 +477,7 @@ class AndOrSearch:
         kind = t.id.split(":")[2]
         info = self.net.kinds.get((self.player, kind), {})
         return float(info.get("power", 0.0)) + marking.get(f"anthem:{self.player}", 0.0) \
-            + marking.get(f"boost:{self.player}:{kind}", 0.0)
+            + marking.get(f"boost:{self.player}:{kind}", 0.0) + marking.get(f"boostEot:{self.player}:{kind}", 0.0)
 
     def _block_trade(self, t: Transition) -> int:
         """2 when the blockers kill the attacker and one survives, 1 when either, 0 for a chump."""
@@ -684,7 +689,8 @@ class Expectimax:
                 continue
             count = sum(marking.get(f"{zone}:{q}:{kind}", 0.0) for zone in ("bf", "tapped", "new", "atk", "blocking"))
             if count > 0:
-                power = float(info.get("power", 0.0)) + marking.get(f"anthem:{q}", 0.0) + marking.get(f"boost:{q}:{kind}", 0.0)
+                power = float(info.get("power", 0.0)) + marking.get(f"anthem:{q}", 0.0) \
+                    + marking.get(f"boost:{q}:{kind}", 0.0) + marking.get(f"boostEot:{q}:{kind}", 0.0)
                 total += count * max(0.0, power) * (2 if "doubleStrike" in info.get("keywords", ()) else 1)
         return total
 
