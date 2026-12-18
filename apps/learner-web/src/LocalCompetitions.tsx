@@ -307,7 +307,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
       }
       const competition = await createLocalCompetition({ ...structure, name, seeding,
         entrants: entrants.map(({agent_id, deck_id, name: displayName, kind: participantKind, playbook}) => ({agent_id, deck_id, name: displayName, ...(participantKind === 'human' ? {kind: 'human'} : playbook ? {playbook} : {})})),
-        official_tiebreakers: officialTiebreakers,
+        official_tiebreakers: officialTiebreakers, include_flagged_decks: includeFlagged,
         engine_url: engineUrl, ...playSettingsPayload(settings, hasHuman, format === 'legacy' ? 2 : 4),
       });
       onCreated(competition);

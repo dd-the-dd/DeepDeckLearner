@@ -485,13 +485,16 @@ def create_competition(payload: dict[str, Any]) -> dict[str, Any]:
             payload.get("playoff_wins", 1), "Playoff match wins to advance", 1, 10
         ),
     }
-    for key in ("reseed", "seed_advantage", "official_tiebreakers"):
+    for key in ("reseed", "seed_advantage", "official_tiebreakers", "include_flagged_decks"):
         if type(payload.get(key, False)) is not bool:
             raise ValueError(f"{key} must be true or false.")
     parameters.update(
         reseed=payload.get("reseed", False),
         seedAdvantage=payload.get("seed_advantage", False),
         officialTiebreakers=payload.get("official_tiebreakers", False),
+        # Build your field's "Include decks with warnings or errors": off, a random deck is
+        # drawn among the decks with neither (as in the app's deck menus).
+        includeFlaggedDecks=payload.get("include_flagged_decks", False),
     )
 
     def power_four(value: int) -> bool:
@@ -1142,15 +1145,21 @@ class CompetitionService:
                 d for d in ids if (self.root / ".deepdeck" / "decks" / f"{d}.json").is_file()
             ]
             # A missing download is reported when the match starts, as for a chosen deck.
-            # A random draw never picks a deck that cannot be made legal.
-            candidates = deck_legality.legal_deck_ids(self.root, downloaded) or (
-                [] if downloaded else ids
-            )
+            # A random draw never picks a deck that cannot be made legal, and picks one with
+            # warnings only when the field includes them.
+            legal = deck_legality.legal_deck_ids(self.root, downloaded)
+            include = c.get("parameters", {}).get("includeFlaggedDecks", False)
+            candidates = (
+                legal if include else deck_legality.clean_deck_ids(self.root, legal)
+            ) or ([] if downloaded else ids)
             if not candidates:
                 raise ValueError(
                     f"{p['name']}: choose a deck mastered by this agent."
                     if not downloaded
                     else f"{p['name']}: none of this agent's decks is legal in {c['format']}."
+                    if not legal
+                    else f"{p['name']}: every deck of this agent has warnings. Tick "
+                    "Include decks with warnings or errors, or fix a deck in Decks."
                 )
             deck_id = candidates[rng.randrange(len(candidates))]
             p.update(deck_id=deck_id, randomDeck=True, deckName=self._deck_name(deck_id))
