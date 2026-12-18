@@ -99,8 +99,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         seen; unseen = its library and hidden hand."""
         opponent = next((p for p in decision.game.raw.get("players") or []
                          if isinstance(p, Mapping) and str(p.get("id")) != decision.player_id), None)
-        if opponent is None or isinstance(opponent.get("hand"), list):
+        if opponent is None:
             return None
+        hand = opponent.get("hand")
+        if isinstance(hand, list):
+            hidden = float(sum(1 for c in hand if isinstance(c, Mapping) and _hidden(c)))
+        else:
+            hidden = _number(opponent.get("handCount") or opponent.get("handSize"))
+        if hidden <= 0:
+            return None  # its hand is shown (or empty): full information
         mine = Counter(str(_definition(c).get("name", "")) for c in self._deck or [])
         seen: Counter[str] = Counter()
         for zone in ("battlefield", "graveyard", "exile"):
@@ -112,8 +119,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             side, _, name = key.partition(":")
             if side == "opponent":
                 copies[name] = float(max(0, (mine.get(name) or PLAYSET) - seen.get(name, 0)))
-        hand = marking.get("hand:opponent", 0.0)
-        return Holdings(copies, unseen=marking.get("lib:opponent", 0.0) + hand, hand=hand)
+        return Holdings(copies, unseen=marking.get("lib:opponent", 0.0) + hidden, hand=hidden)
 
     def _prepare(self, decision: Decision, net: PetriNet, andor: AndOrSearch, marking: Mapping[str, float]) -> None:
         andor.holdings = self._holdings(decision, net, marking)
@@ -421,6 +427,18 @@ def _feared(feared: Mapping[str, Any] | None) -> str:
     if not feared or feared.get("answer") == "pass":
         return ""
     return f" (feared: {_them(str(feared['answer']))}, P = {_pct(feared.get('probability'))}, then {_pct(feared.get('value'))})"
+
+
+def _hidden(card: Mapping[str, Any]) -> bool:
+    """A card the observation hides (its instance id says so, and its definition is a blank)."""
+    return str(card.get("instanceId", "")).startswith("hidden:") or _definition(card).get("name") == "Hidden card"
+
+
+def _number(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:

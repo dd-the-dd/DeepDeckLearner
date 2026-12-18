@@ -12,10 +12,9 @@ module adds the opponent's side, on the same net, in two modes on one move gener
   among those it may hold, each hidden answer weighted by P(it holds the card) (hypergeometric
   over its unseen cards, `Holdings`), an answer it cannot pay for having probability 0. A leaf is
   an estimated P(win): the race between the two clocks (`equity.race_equity`, the board's damage
-  against the life left) plus the cards in hand at `ZoneValuer.mean_draw`. The relaxed h
-  (`relaxed.py`, each side's own) is no score: it prunes the branches where I can no longer win,
-  ranks the opponent's answers by the damage they do, and stands in for the clock only when no
-  creature makes one (a burn or combo route).
+  against the life left) plus the cards in hand and in play at `ZoneValuer.mean_draw`. The relaxed
+  h (`relaxed.py`, each side's own) is no score: it prunes the branches where I can no longer win,
+  ranks the opponent's answers by the damage they do, and bounds a clock from below (h in rounds).
 
 The opponent's branching is cut with landmarks (Hoffmann, Porteous and Sebastia 2004): the places
 my relaxed plan uses at that node (`plan_landmarks`). A response is searched only if it consumes
@@ -382,8 +381,9 @@ class AndOrSearch:
         out: list[tuple[tuple[Step, ...], Node]] = []
         for steps, child in (self.all_my_moves if every else self.my_moves).moves(node.marking):
             action = self.net.transitions[steps[-1].transition].kind  # mana first, then the action
-            if action == "attack":
-                out.append((steps, Node(child, mine=True)))  # declarations are one batch
+            if action in {"attack", "land"}:
+                # declarations are one batch; a land uses no stack: no answer to either
+                out.append((steps, Node(child, mine=True)))
                 continue
             steps, child = self._follow(steps, child)
             last_kind = self.net.transitions[steps[-1].transition].kind
@@ -664,8 +664,8 @@ class Expectimax:
     """*-minimax (Ballard 1983) over the AND-OR tree: my nodes take the max, a draw is a chance
     node (each card weighted by its copies left in the library), and the opponent picks its
     strongest answer among those it may hold. A leaf is an estimated P(win), not a distance; h
-    only prunes (a branch where I can no longer win), ranks the opponent's answers, and stands in
-    for the clock when no creature makes one."""
+    only prunes (a branch where I can no longer win), ranks the opponent's answers, and bounds a
+    clock from below."""
 
     def __init__(self, search: AndOrSearch) -> None:
         self.s = search
@@ -689,12 +689,12 @@ class Expectimax:
         return total
 
     def _turns(self, marking: Mapping[str, float], side: str, other: str, h: float) -> float:
-        """Turns to win: the board's clock (life over damage); with no clock on the board, the
-        relaxed h in rounds (a route the board does not show: burn, a combo)."""
+        """Turns to win: the board's clock (life over damage, NO_CLOCK with no damage), never
+        fewer than the relaxed h in rounds (h is a lower bound: it never makes a clock faster
+        than the board shows, only slower)."""
         damage = self._damage(marking, side)
-        if damage > 0:
-            return max(1.0, math.ceil(max(1.0, self._life(marking, other)) / damage))
-        return NO_CLOCK if h == INF else max(1.0, math.ceil(h / self.s.pass_turn))
+        board = max(1.0, math.ceil(max(1.0, self._life(marking, other)) / damage)) if damage > 0 else NO_CLOCK
+        return max(board, math.ceil(h / self.s.pass_turn)) if h != INF else NO_CLOCK
 
     def win_probability(self, marking: Mapping[str, float], root: Mapping[str, float]) -> float:
         end = self.s.terminal(marking, horizon=False)
@@ -708,9 +708,12 @@ class Expectimax:
         ours = NO_CLOCK if h_me == INF else self._turns(marking, me, them, h_me)
         theirs = NO_CLOCK if h_opp == INF else self._turns(marking, them, me, h_opp)
         equity = race_equity(ours, theirs, our_turn=self.s.my_turn(marking))
-        cards = (marking.get(f"hand:{me}", 0.0) - root.get(f"hand:{me}", 0.0)) \
-            - (marking.get(f"hand:{them}", 0.0) - root.get(f"hand:{them}", 0.0))
-        equity = max(-1.0, min(1.0, equity + self.s.card_value * cards))
+        def cards(m: Mapping[str, float], side: str) -> float:
+            # in hand or in play: a land played or a creature cast moves a card, it does not spend it
+            return m.get(f"hand:{side}", 0.0) + m.get(f"perms:{side}", 0.0)
+
+        cards_up = (cards(marking, me) - cards(root, me)) - (cards(marking, them) - cards(root, them))
+        equity = max(-1.0, min(1.0, equity + self.s.card_value * cards_up))
         return (1.0 + equity) / 2.0
 
     # -- the search
@@ -733,7 +736,7 @@ class Expectimax:
         for steps, child in children:
             if state["cut"] and moves:
                 break
-            value, feared = self._value(child, depth - 1, their_plan, state)
+            value, feared = self._value(child, depth if child.mine else depth - 1, their_plan, state)
             moves.append({"steps": steps, "value": value, "feared": feared})
         result = AdversarialResult("expectimax", "budget" if state["cut"] else "done", root=root,
                                    nodes=int(state["nodes"]), evaluations=s.evaluations,
@@ -776,7 +779,8 @@ class Expectimax:
             alive = [(st, c) for st, c in children if s.h(c.marking).h != INF] or children
             best = 0.0
             for _, child in alive:
-                value, _ = self._value(child, depth - 1, their_plan, state)
+                # a move the opponent cannot answer (a land, an attack declaration) is no ply
+                value, _ = self._value(child, depth if child.mine else depth - 1, their_plan, state)
                 best = max(best, value)
                 if best >= 1.0:
                     break  # a sure win: nothing beats it
