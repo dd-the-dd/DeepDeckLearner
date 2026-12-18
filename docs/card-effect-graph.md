@@ -1095,8 +1095,35 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   can't block, …) to a chosen creature or to the source. Haste readies a summoning-sick creature,
   can't block takes a blocker out, and any other keyword moves one creature to a derived kind
   with that keyword. The derived kind reverts to its base kind in the cleanup step.
-- An Aura's power and keywords go to the creature it enchants, one cast variant per creature kind,
-  instead of to all creatures.
+- An Aura's power, toughness and keywords go to the creature it enchants, one cast variant per
+  creature kind, instead of to all creatures. An Aura with a malus enchants the opponent's
+  creatures. An Aura whose enchant filter names no controller may also go on the other side's
+  creature. A creature whose static counts the permanents attached to it ("+2/+2 for each Aura
+  and Equipment attached to it") grows by that much more per Aura.
+- **Power and toughness per kind.** A kind has a lasting bonus (`boost` for power, `tough` for
+  toughness: an Aura, counters, the live difference the Engine shows), read from the observation
+  as each kind's average. It also has a bonus until end of turn (`boostEot`, `toughEot`: a pump an
+  ability puts on its own creature), reset in the cleanup step. Lethal damage, deathtouch and
+  trample read the live toughness.
+- **A pump** (`modifyPowerToughness` in a spell or ability) is power: on the ability's own
+  creature it goes to that kind, on a target to the side's `powerEot`. Before, the walker's edge
+  made it a token creature, one per point of power.
+- **A control change** moves the creature to a `stolen:` kind on the other side, with the live
+  bonus or malus of its kind (counters, Auras, effects). The reader maps a creature controlled by
+  its non-owner to that kind.
+- **Costs that choose:** a cost that sacrifices another creature gives one activation per creature
+  kind the choice accepts, ready, tapped or just arrived. A cost that discards a chosen card gives
+  one per card, by name.
+- **Untaps:** an ability that untaps a target land or creature, and a spell that untaps up to N
+  chosen lands (N `untapLands` tokens, each spent on one tapped land).
+- **Counters on a target:** +1/+1 and -1/-1 counters change that kind's lasting power and
+  toughness, on either side unless the filter names a controller.
+- **Conditions and options:** an enter trigger gated on an attack this turn (raid) splits the
+  entering into "condition met" (guarded by `attacked:side`, which counts the attacks this turn
+  and is read from the Engine's events) and "not met". A trigger whose effects are a "you may"
+  choice, with nothing done on a refusal, may be declined. Any other condition on an enter
+  trigger makes the trigger optional.
+- `{S}` (snow) in a cost is one more mana.
 - **Dies and leaves-the-battlefield triggers** (`permanentDied`, `permanentLeftBattlefield`) are
   read once the whole net is built (`NetBuilder.zone_change_signals`), from the arcs of each
   transition:
@@ -1250,4 +1277,13 @@ biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
 - **The opponent's deck list.** It is guessed from the cards seen, at 4 copies.
 - **Draws beyond the turn**, for both players, at depth 2.
 - **IR shapes the net still misses**: equipping, edicts, fights, quantities read from a decision,
-  and the dies triggers listed as not read above.
+  and the dies triggers listed as not read above. Among the positions of an external puzzle set,
+  it also misses:
+  - "sacrifice unless you pay";
+  - block and attack triggers (`eventPattern`);
+  - regeneration shields;
+  - a planeswalker's loyalty;
+  - counters put on several creatures at once;
+  - a sacrifice cost of a noncreature artifact;
+  - the abilities of named tokens (Clue, Treasure): the Engine's IR names them without their
+    rules.
