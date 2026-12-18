@@ -126,6 +126,21 @@ def _stack_item(game: Game, me: str, item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+CARD_KEYS = frozenset({"name", "typeLine", "manaCost", "power", "toughness", "isToken"})
+
+
+def _light(value: Any) -> Any:
+    """A decision or observation without card text: a definition keeps only what a marking reads."""
+    if isinstance(value, dict):
+        if "definition" in value and isinstance(value["definition"], dict):
+            return {**{k: _light(v) for k, v in value.items() if k != "definition"},
+                    "definition": {k: v for k, v in value["definition"].items() if k in CARD_KEYS}}
+        return {k: _light(v) for k, v in value.items() if k not in {"rules", "faces", "oracleText"}}
+    if isinstance(value, list):
+        return [_light(v) for v in value]
+    return value
+
+
 class Auditor(Agent):
     """Wraps an agent; changes nothing. Hashes every decision, audits watched cards."""
 
@@ -143,6 +158,8 @@ class Auditor(Agent):
         self._brainstorm: dict[str, Any] | None = None
         self.snapshots: list[dict[str, Any]] = []
         """One per turn (the first decision seen in it): both sides' hand, battlefield and graveyard."""
+        self.states: list[dict[str, Any]] | None = None
+        """With `--dump-states`: every decision as the agent received it (card text stripped), timed."""
 
     def _agents(self) -> list[Agent]:
         return [self.delegate] if self.shadow is None else [self.delegate, self.shadow]
@@ -174,6 +191,10 @@ class Auditor(Agent):
         started = time.perf_counter()
         response = await self.delegate.make_decision(decision)
         self.seconds += time.perf_counter() - started
+        if self.states is not None:
+            self.states.append({"playerId": decision.player_id, "decision": _light(decision.raw),
+                                "observation": _light(decision.game.raw), "receivedAt": started,
+                                "thinkSeconds": time.perf_counter() - started})
         if self.shadow is not None and decision.kind in ("attackers", "blockers"):
             other = await self.shadow.make_decision(decision)
             label = {a.id: a.label for a in decision.actions}
@@ -342,6 +363,8 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
     shadow = VARIANTS[spec["shadow"]]() if spec.get("shadow") else None
     opponent_agent = VARIANTS[spec["opponentVariant"]]() if spec.get("opponentVariant") else ForgeReferenceAgent()
     auditors = [Auditor(subject_agent, shadow), Auditor(opponent_agent)]
+    if spec.get("dumpStates"):
+        auditors[0].states = []
     runners = [lab._runner(a, spec["engineUrl"], f"science{i}") for i, a in enumerate(auditors)]
     tasks = [asyncio.create_task(r.serve()) for r in runners]
     started = time.monotonic()
@@ -378,12 +401,20 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
                 await client.delete(f"/game/sessions/{session_id}")
         if view.get("error"):
             raise RuntimeError(str(view["error"])[:500])
+        wall = time.monotonic() - started
         winner = _winner(view)
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
     subject, opponent = auditors
+    steps = len(subject.trace) + len(opponent.trace)
+    if subject.states is not None:
+        out = Path(spec["dumpStates"]) / f"{spec['variant']}-{spec['opponent']}-{spec['index']}.jsonl"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("w", encoding="utf-8") as handle:
+            for state in subject.states:
+                handle.write(json.dumps(state) + "\n")
     return {
         **{k: v for k, v in spec.items() if k not in {"cache", "engineUrl"}},
         "result": 1.0 if winner == "batch-seat-1" else 0.0 if winner else 0.5,
@@ -396,6 +427,8 @@ async def _play(spec: dict[str, Any]) -> dict[str, Any]:
                     subject.delegate.relanded, *subject.delegate.combat_moves]
                    if hasattr(subject.delegate, "held") else None),
         "msPerDecision": round(1000 * subject.seconds / max(1, len(subject.trace)), 1),
+        # The Engine's share of a decision step: wall time less both agents' thinking, per decision.
+        "engineMsPerStep": round(1000 * (wall - subject.seconds - opponent.seconds) / max(1, steps), 1),
         "fallbacks": [subject.fallbacks, opponent.fallbacks],
         **({"combat": subject.combat} if subject.shadow is not None else {}),
         "seconds": round(time.monotonic() - started, 1),
@@ -427,7 +460,8 @@ def run(arguments: argparse.Namespace) -> None:
               "engineUrl": arguments.engine_url,
               **({"subjectDeck": arguments.deck} if arguments.deck else {}),
               **({"opponentVariant": arguments.opponent_variant} if arguments.opponent_variant else {}),
-              **({"shadow": arguments.shadow} if arguments.shadow else {})}
+              **({"shadow": arguments.shadow} if arguments.shadow else {}),
+              **({"dumpStates": str(arguments.dump_states.resolve())} if arguments.dump_states else {})}
              for index in range(arguments.start, arguments.start + arguments.games)
              for i, o in opponents]
     done = set()
@@ -616,6 +650,8 @@ def main() -> None:
     r.add_argument("--start", type=int, default=0)
     r.add_argument("--opponent", action="append", help="restrict to these opponent names")
     r.add_argument("--parallel", type=int, default=4)
+    r.add_argument("--dump-states", type=Path,
+                   help="write every subject decision (observation, card text stripped) to DIR, one JSONL a game")
     r.add_argument("--deck", help="a variant list of the subject in WORK/cache/cards (default: the bench's)")
     r.add_argument("--opponent-variant", choices=sorted(VARIANTS),
                    help="the opponent seat's agent (default: the reference agent)")

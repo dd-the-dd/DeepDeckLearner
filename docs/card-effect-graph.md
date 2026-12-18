@@ -711,3 +711,146 @@ turns, opposed simulation, lock searches of ~10 s each at most).
 threat a turn; pump spells and equipment are not added to the clock (except a line's own rider); life gain,
 poison and mill are not modelled; locks are read only from compiled statics (Karn, the Great Creator's static
 does not compile yet).
+
+## v2: the effect graph as an executable Petri net (`deepdeck-effect-graph/v2`)
+
+v1 says which resources a card touches. v2 makes the graph *executable*: a marking (tokens per
+place) can be read from a live decision, transitions fire, and a relaxed reachability over the
+net estimates how far `Victory(me)` is. It is the base of Playbook v3 and the heuristic of the
+planned A* (later AO\*/expectimax) over cloned Engine states. Code:
+`src/deepdeck_examples/effect_graph/petri.py` (the net, its semantics, the marking) and
+`relaxed.py` (h). The net is read from the v1 graph (`build_effect_graph`, `walker.py`): no IR
+reading is forked, except three fields v1 does not keep (activation costs such as tap and
+sacrifice itself, mana colours, the statics' modifiers). No card is named in the code.
+
+### The net
+
+- **Places, per side.** Cards by name and zone (`hand:me:Brainstorm`, `lib:`, `bf:` untapped,
+  `tapped:`, `new:` summoning sick, `gy:`), zone counts (hand, library, graveyard, exile, lands,
+  creatures, artifacts, permanents), mana by colour and in total, power on board (`power`,
+  `powerNew`, `powerEot`), the storm count, counters that only grow (`lifeLost`, `lifeGained`,
+  `poison`, `libOut` = cards removed from the library, `wins`), and the rule parameters: land drops
+  left, extra-land permissions, hand-size limit, "no maximum hand size", attacks left, draw
+  requests, once-per-turn uses (`once:`), starting life and library size.
+- **Transitions.** A cast per card (plus a flash variant when a timing static allows it, and one
+  per alternative cost), a land play (from the graveyard too with that permission), one per mana
+  ability and colour choice, one per activated ability, one per non-enter trigger (enter triggers
+  fold into the entering), a draw per library card (all outcomes kept), the attack, and the
+  control net's passes. Costs are weighted input arcs; the generic part of a mana cost is an arc
+  expression of the marking (a reducer subtracts its tokens, affinity subtracts the artifacts, a
+  tax adds). A move that takes a card by name (tutor, fetch, reanimation) becomes one transition
+  per matching card.
+- **Control net.** One phase token per game runs through the 12 steps of every player's turn;
+  `pass` moves it. Casts read (do not consume) a window place: `window:sorcery:p` in p's main
+  phases, `window:instant:p` in every step with priority.
+- **Reset and transfer arcs on passes.** Every pass resets the mana pools. The pass into a
+  player's untap transfers `tapped:` to `bf:`, `new:` to `bf:` and `powerNew` to `power`, resets the
+  land drops to `1 + extraLand` and the attack to 1, refills `once:` places. The pass into the
+  draw step adds a draw request. The pass out of cleanup discards the hand count down to the limit
+  (an arc weight `max(0, hand − limit)`, zero with "no maximum hand size") and resets `powerEot` and
+  the storm count.
+- **Statics, four families** (counted per net in `staticFamilies`): *permission* (tokens added
+  while the source stays: extra land drop, no maximum hand size, lands from the graveyard);
+  *prohibition* (an inhibitor guard on the targeted side's casts, activations, draws, ...);
+  *cost* (a term of the generic arc weight: a reducer, or a tax); *timing* (a flash cast reading
+  the instant window and the permission, or an inhibitor on instant-speed casts). Anthems
+  (`modifyPowerToughness`) are read as power while they stay.
+- **End of the game.** Each player starts with one `Alive` token. A loss (urgent, fires once: a
+  state-based action) resets the loser's `Alive` and gives +1 to every player still alive; `claim`
+  trades n `Alive` (n players) for `Victory`. "You win the game" makes each opponent lose. Losses
+  are thresholds on counters that only grow: `lifeLost ≥ startLife + lifeGained`, `poison ≥ 10`,
+  `libOut ≥ libSize` and then a draw request. If everyone left loses at once, nobody reaches n: a
+  draw, with no special rule.
+- **Marking from a decision.** `marking_from_decision(net, {"playerId", "observation"})` reads the
+  same observation the agents get: hands (the opponent's as a count), battlefields (tapped,
+  summoning sick, live power with modifiers and counters), graveyards, exile, mana pool, step and
+  active player, `landPlaysRemaining`, `maxHandSize`. My library is my list less what is visible.
+  Thresholds are set from now: life lost 0 against the current life, cards removed 0 against the
+  current library.
+
+### h, the relaxed heuristic
+
+Tokens are never removed (consumption, resets ignored); prohibition guards and tax terms are
+ignored; a weight that reads the marking takes its optimistic value between `lo` (initial tokens)
+and `hi` (all tokens ever received). A transfer moves what entered its source and was not moved
+yet. The opponents' own actions (casts, abilities, attacks) are left out of my h: they are their
+choices (a relaxed opponent paying 7 life into my win is no plan); the search's opponent nodes
+handle them.
+
+- **Plain delete relaxation** (`budgets=False`): each layer fires every applicable transition once.
+- **Budgets** (`budgets=True`, default): a transition that spends a *conserved* place (a card, a
+  land drop, the phase token, mana, a draw request) may spend only the tokens that place ever got;
+  in a layer every consumer may spend what is free (all outcomes of a draw at once) and the layer
+  spends the largest claim. Still a relaxation, much tighter: turns cost their passes, a card in
+  hand is cast once.
+
+`hmax` is the first layer where `Victory(me)` holds. `h` is an FF-style relaxed plan extracted
+backwards: a sub-goal "place ≥ k" takes the earliest achievers, repeated `ceil(k / output)` times;
+an output that reads the marking (the attack deals the power on board) asks its places for their
+share. `h = inf` when no transition that never fired can become applicable (a safe cut, checked
+after a whole round of the turn with nothing new; the round's growth is extrapolated linearly to
+skip the waiting). The relevant cards (the outs) are the cards of the plan's transitions.
+
+Unit tests (`tests/test_effect_graph_petri.py`): land drop and Exploration (real IR), mana
+emptying between steps, the hand limit with and without Reliquary Tower (through a marking read
+from an observation), the 2- and 4-player death cascades (exact firing and h), a simultaneous loss
+(no claim, `h = inf` for both), a mill win reachable through `libOut ≥ libSize` and unreachable
+through the zero test `lib ≤ 0`, and budgets making turns cost passes.
+
+### Measure (10 bench games, 456 decision states)
+
+`scripts/science_bench.py run --label petri --games 5 --opponent "Eldrazi Aggro" --opponent
+Reanimator --dump-states DIR` (reference agent, Dimir Tempo, private Engine on :8811, at most 4
+games at once), then `scripts/petri_h_bench.py`. Each h is the best of 3 runs of that state.
+
+| Quantity | Median | p95 |
+|---|---|---|
+| Net build (once per pair of lists: 335–358 places, 171–214 transitions) | 43.5 ms | 61.0 ms |
+| Relaxation compile (relevance pruning: 115–120 transitions kept) | 3.7 ms | 4.8 ms |
+| Marking from a decision | 0.54 ms | 0.65 ms |
+| **h with budgets** | **3.75 ms** | **6.36 ms** (max 10.1) |
+| h, plain delete relaxation | 4.68 ms | 11.36 ms (max 17.6) |
+| **Engine time per decision step** (wall time less both agents' thinking, per decision) | **160 ms** | 2060 ms (one game played while the Engine was contended) |
+
+| Over the 456 states | Budgets | Delete |
+|---|---|---|
+| Share with h = inf | 0 % | 0 % |
+| h (relaxed actions, passes included), median / p95 | 51 / 82 | 25 / 37 |
+| Actions without passes, median / p95 | 8 / 34 | 9 / 14 |
+| hmax (layers), median / p95 | 48 / 72 | 19 / 29 |
+| Relevant cards, median / p95 / max | 3 / 5 / 8 | 2 / 3 / 7 |
+
+Most frequent outs with budgets: Death's Shadow, the black and blue lands, Brainstorm, Orcish
+Bowmasters, Murktide Regent, Ponder, Reanimate.
+
+**Looseness: pending.** The gap between h and the true remaining action count needs the puzzle
+bench (a session started from a position, then solved). A proxy only: on the 253 states of the
+4 won games, `hmax / 12` (player turns) never exceeds the turns actually left; it is short by a
+median of 3.0 player turns with budgets (p90 11) and 4.8 without (p90 12.6).
+
+**Verdict.** h costs about 1/40 of an Engine decision step (3.75 ms against 160 ms, p95 6.4 ms):
+the DNN criterion's first branch (h costs more than one Engine step) is far from met, so a learned
+h is not worth it for speed. The second branch (h too loose) stays open until the puzzle bench
+measures the gap. Budgets are both tighter and faster than the plain delete relaxation; they are
+the default.
+
+### IR shapes not classified (per net: Dimir vs Eldrazi Aggro / vs Reanimator)
+
+Not turned into arcs, listed by `net.unclassified`:
+
+- Interaction aimed at the other side: `targets` creatures (11 / 8), stack (6 / 4), lands (4 / 2),
+  permanents (3 / 2), hand (1 / 4, discard), graveyard (2 / 0). The search handles answers; the net
+  only counts what each side can do for itself.
+- Moves: library → library (4 / 0, Brainstorm's put-back), hand → library (1 / 1), graveyard →
+  creatures across sides (1 / 2, Reanimate on the opponent's graveyard), a library pick with no
+  matching card (1 / 0).
+- Quantities read as 1: `decisionResult` (3 / 1), `countObjects` outside the tracked zones (3 / 3),
+  `boundValue` (2 / 2), `all` (2 / 0), `revealRest` (0 / 1).
+- Triggers with no token place yet: `eventPattern`, `declaredAttacker`, `cardDrawn`,
+  `cardsLeftGraveyard`, `permanentLeftBattlefield` (1 each in both), `becameTarget` (1 / 0),
+  `combatDamageToPlayer` (0 / 2), `permanentDied` (0 / 1).
+- Statics outside the four families: `cantBeCountered` (0 / 1).
+
+Also left to later: storm copies, casts from the graveyard (flashback and kin), vigilance and
+blockers (one attack a turn with all the power), damage marked on creatures, which card a cleanup
+discard takes (the hand count is exact, the card places are not).

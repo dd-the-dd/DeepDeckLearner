@@ -1,0 +1,409 @@
+"""A relaxed heuristic h over the v2 Petri net (`petri.py`): how far `Victory(me)` is.
+
+The relaxation keeps everything that helps and drops the rest:
+
+- tokens are never taken away: inputs, resets and transfers out are ignored (consumption ignored);
+- an inhibitor of a hoser (a prohibition guard) is ignored; a tax term of a cost is ignored;
+- the opponents' own actions (casts, land plays, abilities, attacks) are left out: they are their
+  choices, and a relaxed opponent paying life into my win is no plan (the search's opponent
+  nodes handle them);
+- a weight that reads the marking takes its optimistic value: every place lies between its initial
+  tokens (`lo`) and all the tokens it ever got (`hi`); a cost reducer counts `hi`, a "player who has
+  lost" test counts `lo`.
+
+Two modes:
+
+- `budgets=False`, the plain delete relaxation (Metric-FF's numeric relaxed planning graph): each
+  layer fires every applicable transition once;
+- `budgets=True` (default), the same plus a firing budget: a transition that spends a conserved
+  place (a card in hand, a land drop, the phase token, mana) fires at most as often as that place
+  ever got tokens. Still a relaxation (any real firing sequence stays within it), much tighter:
+  turns are no longer free, a card in hand is cast once.
+
+`hmax` is the first layer where `Victory(me)` holds. `h` is the length of a relaxed plan extracted
+backwards FF-style (each sub-goal "place >= k" taken from its earliest achievers, repeated
+`ceil(k / output)` times). `h = inf` when even the relaxed world cannot reach `Victory(me)`: a safe
+cut. The relevant cards (the outs) are the cards of the transitions in the plan.
+
+When nothing new fires for a whole round of the turn (every step of every player: a shorter window
+misses growth that comes once a turn, such as creatures losing summoning sickness), the round's
+growth is extrapolated linearly to the next transition that becomes applicable, so a clock of 2
+damage a turn against 20 life costs a few rounds of work, not ten; if no transition that never
+fired can become applicable at that growth, `h = inf`.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import defaultdict, deque
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from .petri import STEPS, Expr, PetriNet, Transition
+
+INF = math.inf
+CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack"})
+"""Transitions a player chooses to fire (or that need their choices first). The control net's
+passes, draws, losses and the claim are not choices of the side they belong to."""
+MAX_LAYERS = 20000
+
+
+@dataclass
+class HResult:
+    h: float
+    """Relaxed plan length (every action, passes included); `inf` if unreachable."""
+    hmax: float
+    """Layer where the goal first holds."""
+    actions: float = INF
+    """Plan length without the control net's passes."""
+    passes: float = INF
+    plan: dict[str, int] = field(default_factory=dict)
+    relevant_cards: list[str] = field(default_factory=list)
+    layers: int = 0
+    """Layers actually computed (jumps excluded)."""
+    jumps: int = 0
+    seconds: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"h": self.h, "hmax": self.hmax, "actions": self.actions, "passes": self.passes,
+                "relevantCards": self.relevant_cards, "layers": self.layers, "jumps": self.jumps,
+                "seconds": round(self.seconds, 6), "plan": self.plan}
+
+
+@dataclass
+class _Compiled:
+    t: Transition
+    consumed: list[tuple[str, Expr, bool]]
+    """(place, weight, conserved): inputs and the generic mana."""
+    reads: list[tuple[str, Expr]]
+    ge: list[tuple[str, Expr]]
+    le: list[tuple[str, Expr]]
+    outputs: list[tuple[str, Expr]]
+    transfers: list[tuple[str, str]]
+    watch: set[str]
+
+
+class Relaxation:
+    """Compiles once per net (relevance pruning, watch lists); `evaluate` runs per marking."""
+
+    def __init__(self, net: PetriNet, player: str | None = None, *, budgets: bool = True) -> None:
+        self.net = net
+        self.player = player or net.players[0]
+        self.goal = f"Victory:{self.player}"
+        self.budgets = budgets
+        self.period = len(STEPS) * len(net.players)
+        self.compiled = self._compile()
+
+    def _compile(self) -> dict[str, _Compiled]:
+        net = self.net
+        producers: dict[str, list[Transition]] = defaultdict(list)
+        for t in net.transitions.values():
+            if t.kind in CHOICES and t.side not in (None, self.player):
+                continue  # the opponents' choices are theirs: never relaxed in my favour
+            for place, _ in t.outputs:
+                producers[place].append(t)
+            for _, place in t.transfers:
+                producers[place].append(t)
+        wanted: set[str] = {self.goal}
+        frontier = [self.goal]
+        relevant: dict[str, Transition] = {}
+        while frontier:
+            place = frontier.pop()
+            for t in producers.get(place, []):
+                if t.id in relevant:
+                    continue
+                relevant[t.id] = t
+                needs: set[str] = set()
+                for p, w in [*t.inputs, *t.reads]:
+                    needs.add(p)
+                    needs |= w.helpful(False)
+                for g in t.guards:
+                    if g.op == ">=":
+                        needs.add(g.place)
+                        needs |= g.rhs.helpful(False)
+                if t.generic is not None:
+                    needs.add(f"mana:{t.generic[0]}")
+                    needs |= t.generic[1].helpful(False)
+                for _, w in t.outputs:
+                    needs |= w.helpful(True)
+                needs |= {src for src, _ in t.transfers}
+                for p in needs - wanted:
+                    wanted.add(p)
+                    frontier.append(p)
+        compiled: dict[str, _Compiled] = {}
+        for t in relevant.values():
+            consumed = [(p, w, net.places[p].conserved if p in net.places else True) for p, w in t.inputs]
+            if t.generic is not None:
+                consumed.append((f"mana:{t.generic[0]}", t.generic[1], True))
+            ge = [(g.place, g.rhs) for g in t.guards if g.op == ">="]
+            le = [(g.place, g.rhs) for g in t.guards if g.op == "<=" and g.family == "structural"]
+            watch: set[str] = set()
+            for p, w, _ in consumed:
+                watch |= {p} | w.places()
+            for p, w in t.reads:
+                watch |= {p} | w.places()
+            for p, w in ge:
+                watch |= {p} | w.places()
+            outputs = [(p, w) for p, w in t.outputs if p in wanted]
+            transfers = [(a, b) for a, b in t.transfers if b in wanted]
+            watch |= {a for a, _ in transfers}
+            compiled[t.id] = _Compiled(t, consumed, list(t.reads), ge, le, outputs, transfers, watch)
+        return compiled
+
+    # -- the relaxed planning graph
+
+    def _fires_allowed(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
+                       fired: int, used: Mapping[str, float]) -> int:
+        allowed = INF
+        if c.t.max_fires is not None:
+            allowed = c.t.max_fires - fired
+            if allowed <= 0:
+                return 0
+        for place, weight in c.reads:
+            if hi.get(place, 0.0) < weight.bound(hi, lo, False):
+                return 0
+        for place, rhs in c.ge:
+            if hi.get(place, 0.0) < rhs.bound(hi, lo, False):
+                return 0
+        for place, weight, conserved in c.consumed:
+            w = weight.bound(hi, lo, False)
+            have = hi.get(place, 0.0)
+            if have < w:
+                return 0
+            if self.budgets and conserved and w > 0:
+                allowed = min(allowed, math.floor((have - used.get(place, 0.0)) / w + 1e-9))
+                if allowed <= 0:
+                    return 0
+        if allowed == INF or not self.budgets:
+            return 1
+        return int(allowed)
+
+    def evaluate(self, marking: Mapping[str, float]) -> HResult:
+        started = time.perf_counter()
+        lo = dict(marking)
+        hi = dict(marking)
+        alive = [c for c in self.compiled.values()
+                 if all(lo.get(p, 0.0) <= rhs.bound(hi, lo, True) for p, rhs in c.le)]
+        watchers: dict[str, list[_Compiled]] = defaultdict(list)
+        for c in alive:
+            for p in c.watch:
+                watchers[p].append(c)
+        fires: dict[str, int] = defaultdict(int)
+        moved: dict[str, float] = defaultdict(float)
+        used: dict[str, float] = defaultdict(float)
+        """Tokens of a conserved place spent so far: in one layer every consumer may spend what is
+        free (all outcomes of a draw at once), and the layer spends the largest claim."""
+        first: dict[str, int] = {}
+        produced: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        agenda: set[str] = {c.t.id for c in alive}
+        history: deque[Any] = deque(maxlen=self.period)
+        quiet = 0
+        layer = 0
+        computed = 0
+        jumps = 0
+        while hi.get(self.goal, 0.0) < 1:
+            if computed >= MAX_LAYERS:
+                return self._result(INF, INF, {}, computed, jumps, started)
+            layer += 1
+            computed += 1
+            batch: list[tuple[_Compiled, int]] = []
+            for tid in agenda:
+                c = self.compiled[tid]
+                k = self._fires_allowed(c, hi, lo, fires[tid], used)
+                if k > 0:
+                    batch.append((c, k))
+            if not batch:
+                return self._result(INF, INF, {}, computed, jumps, started)
+            delta: dict[str, float] = defaultdict(float)
+            fired_now: dict[str, int] = {}
+            out_now: dict[str, dict[str, float]] = {}
+            new = False
+            claims: dict[str, float] = {}
+            for c, k in batch:
+                tid = c.t.id
+                if self.budgets:
+                    for place, weight, conserved in c.consumed:
+                        if conserved:
+                            claim = weight.bound(hi, lo, False) * k
+                            if claim > claims.get(place, 0.0):
+                                claims[place] = claim
+                for place, weight in c.outputs:
+                    amount = weight.bound(hi, lo, True) * k
+                    if amount > 0:
+                        delta[place] += amount
+                        produced[tid][place] += amount
+                        out_now.setdefault(tid, {})[place] = amount
+                for source, place in c.transfers:
+                    # a transfer moves what entered its source and was not moved yet
+                    amount = hi.get(source, 0.0) - moved[source]
+                    if amount > 0:
+                        moved[source] += amount
+                        delta[place] += amount
+                        produced[tid][place] += amount
+                        out_now.setdefault(tid, {})[place] = out_now.get(tid, {}).get(place, 0.0) + amount
+                fires[tid] += k
+                fired_now[tid] = k
+                if tid not in first:
+                    first[tid] = layer
+                    new = True
+            for place, claim in claims.items():
+                used[place] += claim
+            next_agenda = {c.t.id for c, _ in batch}
+            for place, amount in delta.items():
+                hi[place] = hi.get(place, 0.0) + amount
+                for c in watchers.get(place, ()):
+                    next_agenda.add(c.t.id)
+            agenda = next_agenda
+            history.append((dict(delta), fired_now, out_now, claims))
+            quiet = 0 if new else quiet + 1
+            if quiet >= self.period and hi.get(self.goal, 0.0) < 1:
+                periods = self._periods_to_next(alive, fires, hi, lo, history)
+                if periods == INF:
+                    return self._result(INF, INF, {}, computed, jumps, started)
+                if periods > 1:
+                    skip = periods - 1
+                    for d, f, out, spent in history:
+                        for place, amount in d.items():
+                            hi[place] = hi.get(place, 0.0) + amount * skip
+                        for place, amount in spent.items():
+                            used[place] += amount * skip
+                        for tid, k in f.items():
+                            fires[tid] += k * skip
+                        for tid, amounts in out.items():
+                            for place, amount in amounts.items():
+                                produced[tid][place] += amount * skip
+                    layer += skip * self.period
+                    jumps += 1
+                    agenda = {c.t.id for c in alive}
+                history.clear()
+                quiet = 0
+        plan = self._extract(marking, hi, lo, fires, first, produced)
+        return self._result(sum(plan.values()), float(layer), plan, computed, jumps, started)
+
+    def _periods_to_next(self, alive: list[_Compiled], fires: Mapping[str, int], hi: Mapping[str, float],
+                         lo: Mapping[str, float], history: deque[Any]) -> float:
+        """Whole periods until some transition that never fired becomes applicable, at the growth
+        of the last period; `inf` if none can."""
+        rate: dict[str, float] = defaultdict(float)
+        for d, _, _, _ in history:
+            for place, amount in d.items():
+                rate[place] += amount
+        best = INF
+        for c in alive:
+            if fires.get(c.t.id, 0) > 0:
+                continue
+            need = 1
+            conditions = [(p, w.bound(hi, lo, False)) for p, w in c.reads]
+            conditions += [(p, r.bound(hi, lo, False)) for p, r in c.ge]
+            conditions += [(p, w.bound(hi, lo, False)) for p, w, _ in c.consumed]
+            for place, weight in conditions:
+                gap = weight - hi.get(place, 0.0)
+                if gap <= 0:
+                    continue
+                if rate.get(place, 0.0) <= 0:
+                    need = INF
+                    break
+                need = max(need, math.ceil(gap / rate[place] - 1e-9))
+            best = min(best, need)
+        return best
+
+    # -- FF-style plan extraction
+
+    def _extract(self, marking: Mapping[str, float], hi: Mapping[str, float], lo: Mapping[str, float],
+                 fires: Mapping[str, int], first: Mapping[str, int],
+                 produced: Mapping[str, Mapping[str, float]]) -> dict[str, int]:
+        achievers: dict[str, list[tuple[int, float, str]]] = defaultdict(list)
+        for tid, outputs in produced.items():
+            n = fires.get(tid, 0)
+            if n <= 0:
+                continue
+            for place, amount in outputs.items():
+                if amount > 0:
+                    achievers[place].append((first[tid], -amount / n, tid))
+        for items in achievers.values():
+            items.sort()
+        plan: dict[str, int] = {}
+        need: dict[str, float] = {}
+        supply: dict[str, float] = defaultdict(float)
+        queue: list[tuple[str, float]] = [(self.goal, 1.0)]
+        steps = 0
+        while queue and steps < 200000:
+            steps += 1
+            place, k = queue.pop()
+            base = marking.get(place, 0.0)
+            if k <= max(base, need.get(place, base)) + 1e-9:
+                continue
+            need[place] = k
+            deficit = k - base - supply[place]
+            for _, neg, tid in achievers.get(place, []):
+                if deficit <= 1e-9:
+                    break
+                per = -neg
+                room = fires[tid] - plan.get(tid, 0)
+                if room <= 0:
+                    continue
+                add = min(room, max(1, math.ceil(deficit / per - 1e-9)))
+                plan[tid] = plan.get(tid, 0) + add
+                n = fires[tid]
+                moves = {target for _, target in self.compiled[tid].transfers}
+                for out_place, amount in produced[tid].items():
+                    # a transfer supplies only the place it was chosen for (its source is then asked)
+                    if out_place not in moves or out_place == place:
+                        supply[out_place] += amount / n * add
+                queue += self._preconditions(self.compiled[tid], plan[tid], hi, lo)
+                queue += self._output_needs(self.compiled[tid], place, min(per, deficit / add), hi, lo)
+                deficit -= per * add
+        return plan
+
+    def _output_needs(self, c: _Compiled, place: str, amount: float, hi: Mapping[str, float],
+                      lo: Mapping[str, float]) -> list[tuple[str, float]]:
+        """An output that reads the marking (an attack deals the power on board): to give `amount`
+        a fire, its places must hold their share of it."""
+        out: list[tuple[str, float]] = [(source, amount) for source, target in c.transfers if target == place]
+        for target, weight in c.outputs:
+            if target != place or weight.constant() is not None:
+                continue
+            inner = weight
+            while not hasattr(inner, "terms") and hasattr(inner, "inner"):
+                inner = inner.inner
+            terms = [(coef, q) for coef, q, harmful in getattr(inner, "terms", ()) if coef > 0 and not harmful]
+            total = sum(coef * hi.get(q, 0.0) for coef, q in terms)
+            if total <= 0:
+                continue
+            need = max(0.0, amount - getattr(inner, "const", 0.0))
+            for coef, q in terms:
+                share = coef * hi.get(q, 0.0) / total
+                if share > 0:
+                    out.append((q, need * share / coef))
+        return out
+
+    def _preconditions(self, c: _Compiled, reps: int, hi: Mapping[str, float],
+                       lo: Mapping[str, float]) -> list[tuple[str, float]]:
+        out: list[tuple[str, float]] = []
+        for place, weight, conserved in c.consumed:
+            w = weight.bound(hi, lo, False)
+            if w > 0:
+                out.append((place, w * reps if self.budgets and conserved else w))
+        for place, weight in c.reads:
+            w = weight.bound(hi, lo, False)
+            if w > 0:
+                out.append((place, w))
+        for place, rhs in c.ge:
+            out.append((place, rhs.bound(hi, lo, False)))
+        return out
+
+    def _result(self, h: float, hmax: float, plan: dict[str, int], computed: int, jumps: int,
+                started: float) -> HResult:
+        passes = sum(n for tid, n in plan.items() if self.net.transitions[tid].kind == "pass")
+        cards = sorted({self.net.transitions[tid].card for tid in plan if self.net.transitions[tid].card})
+        return HResult(h=h, hmax=hmax, actions=(h - passes) if h != INF else INF,
+                       passes=passes if h != INF else INF, plan=plan, relevant_cards=cards,
+                       layers=computed, jumps=jumps, seconds=time.perf_counter() - started)
+
+
+def heuristic(net: PetriNet, marking: Mapping[str, float], player: str | None = None, *,
+              budgets: bool = True) -> HResult:
+    """One-shot h (compiles the relaxation; reuse a `Relaxation` to evaluate many markings)."""
+    return Relaxation(net, player, budgets=budgets).evaluate(marking)
