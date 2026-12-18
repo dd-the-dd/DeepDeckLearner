@@ -68,6 +68,22 @@ test('compact keyboard choice skips nothing but refuses disabled decks; notes an
   expect(onChange).toHaveBeenCalledWith('delver-2');
 });
 
+test('compact hides decks with warnings or errors until shown; the chosen one always shows; an error stays disabled', async () => {
+  const adjusted = deck('trimmed', 'Trimmed', 'legacy', { legality: { status: 'adjusted', problems: [], changes: [{ name: 'Wasteland', section: 'sideboard', reason: 'sideboard_limit', quantity: 1 }] } });
+  const illegal = deck('banned', 'Banned', 'legacy', { legality: { status: 'illegal', problems: ['Too few cards'], changes: [] } });
+  const { rerender } = render(<DeckPicker variant="compact" label="Deck" decks={[delver, adjusted, illegal]} onChange={vi.fn()} issues={(item) => item.legality?.status === 'illegal' ? [{ level: 'error', reason: 'Not legal' }] : []} />);
+  fireEvent.focus(screen.getByRole('combobox', { name: 'Deck' }));
+  expect(optionNames()).toEqual(['Delver']);
+  fireEvent.click(screen.getByRole('button', { name: 'Show 2 decks with warnings or errors' }));
+  expect([...optionNames()].sort()).toEqual(['Banned', 'Delver', 'Trimmed']);
+  expect(screen.getByRole('option', { name: /^Banned/ })).toHaveAttribute('aria-disabled', 'true');
+  expect(screen.getByRole('option', { name: /^Trimmed/ })).not.toHaveAttribute('aria-disabled');
+  // The caller's own "Include decks with warnings or errors" choice wins; the chosen deck shows either way.
+  rerender(<DeckPicker variant="compact" label="Deck" decks={[delver, adjusted, illegal]} value="trimmed" onChange={vi.fn()} includeFlagged={false} />);
+  expect([...optionNames()].sort()).toEqual(['Delver', 'Trimmed']);
+  expect(screen.getByText('1 deck with warnings or errors hidden.')).toBeInTheDocument();
+});
+
 test('compact Browse opens the gallery dialog and picks from it', async () => {
   const onChange = vi.fn();
   render(<DeckPicker variant="compact" label="Deck" decks={decks} value="" onChange={onChange} browse={{ format: 'legacy', onImported: vi.fn() }} />);

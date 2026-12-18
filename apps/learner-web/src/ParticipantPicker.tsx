@@ -12,9 +12,11 @@ export function ParticipantKindPicker({kind, onChange, humanDisabled = false}: {
  * format's agents. `decks` for an AI entrant: every deck an available agent masters. A random agent or deck is drawn once, from the tournament seed,
  * when the competition starts and kept for all its matches. "Every deck" asks the caller to
  * expand the entrant into one entrant per mastered deck. */
-export function ParticipantDeckPicker({kind, agentId, playbook = false, deckId, agents, decks, format, onAgent, onDeck, onImported, prefix = ''}: {
+export function ParticipantDeckPicker({kind, agentId, playbook = false, deckId, agents, decks, format, onAgent, onDeck, onImported, prefix = '', includeFlagged}: {
   kind: 'human' | 'agent'; agentId: string; playbook?: PlaybookChoice; deckId: string; agents: ProgrammaticAgent[]; decks: DeckSummary[]; format: 'legacy' | 'commander';
   onAgent: (choice: AgentChoice) => void; onDeck: (id: string) => void; onImported: () => void | Promise<void>; prefix?: string;
+  /** The field's "Include decks with warnings or errors" choice; omitted, the picker offers its own. */
+  includeFlagged?: boolean;
 }) {
   const randomAgent = agentId === 'random';
   // Deck first: once a deck is fixed, the agent picker lists only the agents that master it.
@@ -23,7 +25,7 @@ export function ParticipantDeckPicker({kind, agentId, playbook = false, deckId, 
     <DeckPicker variant="compact" ariaLabel={`${prefix}deck`} decks={randomAgent ? [] : decks} value={deckId} onChange={onDeck} filters={kind === 'human' ? {format} : undefined}
       help={kind === 'human' ? 'Choose a local or imported deck, or Browse the local and League library.' : 'Choose a mastered deck, or a random mastered deck drawn once when the competition starts and kept for all its matches. Every deck enters this pilot once per mastered deck.'}
       issues={deck => deckIssues(deck, {kind: 'local'})} extraOptions={kind === 'agent' ? [{value: 'random', label: 'Random from mastered decks · drawn at start'}, ...(!randomAgent && decks.length > 1 ? [{value: 'every', label: 'Every deck · one entrant per mastered deck'}] : [])] : []}
-      browse={kind === 'human' ? {format, onImported} : undefined} />
-    {kind === 'agent' && <AgentPicker ariaLabel={`${prefix}agent`} help="Choose a saved programmatic AI that supports this game format, or a random one drawn once when the competition starts. Its mastered decks determine the choices below. A Playbook variant plays the same pilot steered by its deck's shared playbook; Playbook v2 also scores each cast in equity." agents={agents} format={format} masters={fixedDeck} agentId={agentId} playbook={playbook} onChange={onAgent} randomLabel="Random agent · drawn at start" />}
+      browse={kind === 'human' ? {format, onImported} : undefined} includeFlagged={includeFlagged} />
+    {kind === 'agent' && <AgentPicker className="entrant-agent" ariaLabel={`${prefix}agent`} help="Choose a saved programmatic AI that supports this game format, or a random one drawn once when the competition starts. Its mastered decks determine the choices below. A Playbook variant plays the same pilot steered by its deck's shared playbook; Playbook v2 also scores each cast in equity." agents={agents} format={format} masters={fixedDeck} agentId={agentId} playbook={playbook} onChange={onAgent} randomLabel="Random agent · drawn at start" />}
   </>;
 }

@@ -11,7 +11,7 @@ export function agentOptions(agents: ProgrammaticAgent[]): EntrantOption[] {
   return agentChoices(agents).map(({agent, playbook}) => ({agent, playbook}));
 }
 
-/** A small seeded generator (mulberry32), so "Add N random agents" repeats with a fixed seed. */
+/** A small seeded generator (mulberry32), so "Add N random decks" repeats with a fixed seed. */
 export function seededRandom(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
