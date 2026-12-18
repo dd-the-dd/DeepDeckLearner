@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import os
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -20,6 +24,61 @@ class CardModelError(RuntimeError):
 
 
 logger = logging.getLogger(__name__)
+
+_CACHE_LOCK = threading.Lock()
+_REPLACE_ATTEMPTS = 40
+
+
+def _save_card_cache(
+    cache_path: Path,
+    header: dict[str, Any],
+    cards: dict[str, Any],
+    valid: Callable[[dict[str, Any]], bool],
+) -> None:
+    """Save a card cache that several writers update at once: a request starting a match and the
+    format pilot's background playbook compile refresh the same new deck together, and match
+    workers run in their own processes.
+
+    One writer at a time in this process; a private pending file per writer (a shared one made a
+    writer replace, or fail to replace, another's file); the entries another writer saved since
+    this one read the cache are kept (`valid` says whether the saved cache is still compatible);
+    and the replace is retried while a reader holds the file open on Windows. A cache is only a
+    cache: when it still cannot be saved, the match goes on with the cards in memory."""
+    with _CACHE_LOCK:
+        try:
+            current = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            current = {}
+        merged: dict[str, Any] = (
+            dict(current["cards"])
+            if isinstance(current, dict)
+            and valid(current)
+            and isinstance(current.get("cards"), dict)
+            else {}
+        )
+        merged.update(cards)
+        pending = cache_path.with_name(
+            f"{cache_path.stem}.{os.getpid()}-{threading.get_ident()}.pending"
+        )
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            pending.write_text(
+                json.dumps({**header, "cards": merged}, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            for attempt in range(_REPLACE_ATTEMPTS):
+                try:
+                    pending.replace(cache_path)
+                    return
+                except PermissionError:
+                    if attempt == _REPLACE_ATTEMPTS - 1:
+                        raise
+                    time.sleep(0.05)
+        except OSError as error:
+            logger.warning("The card cache %s was not saved: %s", cache_path.name, error)
+            with contextlib.suppress(OSError):
+                pending.unlink(missing_ok=True)
+
 
 def card_identifier(card: dict[str, Any]) -> str:
     return str(
@@ -274,21 +333,12 @@ def enrich_card_characteristics(root: Path, cards: list[dict[str, Any]]) -> list
             if card_id not in cached_cards:
                 cached_cards[card_id] = {"unavailableAt": time.time()}
     if missing:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        pending = cache_path.with_suffix(".pending")
-        pending.write_text(
-            json.dumps(
-                {
-                    "schemaVersion": "scryfall-card-characteristics/v1",
-                    "cards": cached_cards,
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n",
-            encoding="utf-8",
+        _save_card_cache(
+            cache_path,
+            {"schemaVersion": "scryfall-card-characteristics/v1"},
+            cached_cards,
+            lambda saved: saved.get("schemaVersion") == "scryfall-card-characteristics/v1",
         )
-        pending.replace(cache_path)
     if scryfall_error is not None:
         # Cards the site already answered are cached above. Missing faces only make a
         # card less precise; a match stops below only when a printed P/T is still absent.
@@ -393,22 +443,15 @@ def compile_oracle_rules(
                 cached_cards[card_id] = {"request": request, "rules": rules}
 
     if signature and missing:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        pending = cache_path.with_suffix(".pending")
-        pending.write_text(
-            json.dumps(
-                {
-                    "schemaVersion": "oracle-card-rules/v2",
-                    "engineBuild": signature,
-                    "cards": cached_cards,
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n",
-            encoding="utf-8",
+        _save_card_cache(
+            cache_path,
+            {"schemaVersion": "oracle-card-rules/v2", "engineBuild": signature},
+            cached_cards,
+            lambda saved: (
+                saved.get("schemaVersion") == "oracle-card-rules/v2"
+                and saved.get("engineBuild") == signature
+            ),
         )
-        pending.replace(cache_path)
 
     cards_by_id = {card_identifier(card): card for card in cards if card_identifier(card)}
     for card_id, rules in compiled.items():

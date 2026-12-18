@@ -26,6 +26,37 @@ def port() -> int:
         return int(listener.getsockname()[1])
 
 
+def explain_failure(response: httpx.Response) -> None:
+    """Print a failed call's response body, so a CI log says why (a 500's detail is in the app's
+    log, printed by `print_app_log`). The session token is never printed."""
+    if not response.is_error:
+        return
+    response.read()
+    body = response.text[:2000]
+    token = response.request.headers.get("X-DeepDeck-Token")
+    if token:
+        body = body.replace(token, "<session token>")
+    print(
+        f"{response.request.method} {response.request.url.path} -> {response.status_code}: {body}",
+        flush=True,
+    )
+
+
+def print_app_log(profile: Path, lines: int = 80) -> None:
+    """The end of the packaged app's own log (server tracebacks), after a failed check."""
+    for name in ("desktop.log", "engine.log"):
+        log = profile / ".deepdeck" / "logs" / name
+        if log.is_file():
+            tail = log.read_text("utf-8", errors="replace").splitlines()[-lines:]
+            print(
+                f"--- last lines of {name} ---",
+                *tail,
+                f"--- end of {name} ---",
+                sep="\n",
+                flush=True,
+            )
+
+
 def wait_instance(process: subprocess.Popen, root: Path) -> dict:
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
@@ -323,7 +354,9 @@ def main() -> None:
     try:
         instance = wait_instance(process, profile)
         assert instance["frozen"] is True
-        with httpx.Client(base_url=instance["url"], timeout=60) as client:
+        with httpx.Client(
+            base_url=instance["url"], timeout=60, event_hooks={"response": [explain_failure]}
+        ) as client:
             index = client.get("/")
             index.raise_for_status()
             script = re.search(r'src="([^"]+\.js)"', index.text)
@@ -512,7 +545,14 @@ def main() -> None:
                 "Player recovery: bundled Engine restarted on its dedicated port without Git or Rust.",
                 flush=True,
             )
+    except BaseException:
+        failed = True
+        raise
+    else:
+        failed = False
     finally:
+        if failed:
+            print_app_log(profile)
         if process.poll() is None:
             (profile / ".deepdeck" / "desktop-stop.request").touch()
             stopping = time.monotonic()

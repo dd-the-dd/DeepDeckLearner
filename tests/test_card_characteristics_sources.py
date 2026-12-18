@@ -155,8 +155,15 @@ def test_a_scryfall_failure_does_not_stop_cards_that_have_their_stats(
 
     monkeypatch.setattr(card_models.httpx, "post", post)
     monkeypatch.setattr(scryfall.httpx, "post", post)
-    flip = {"cardId": "flip", "scryfallId": BEAR_ID, "name": "Flip", "typeLine": "Creature",
-            "power": "1", "toughness": "1", "layout": "transform"}
+    flip = {
+        "cardId": "flip",
+        "scryfallId": BEAR_ID,
+        "name": "Flip",
+        "typeLine": "Creature",
+        "power": "1",
+        "toughness": "1",
+        "layout": "transform",
+    }
     [card] = card_models.enrich_card_characteristics(tmp_path, [flip])
     assert card["power"] == "1"
 
@@ -174,3 +181,61 @@ def test_a_card_nobody_knows_is_not_asked_again_at_every_match(
         with pytest.raises(card_models.CardModelError):
             card_models.enrich_card_characteristics(tmp_path, [_creature(GIANT_ID, "Giant")])
     assert len(calls) == 2  # site + Scryfall once; the second match asks nobody
+
+
+def test_two_writers_refreshing_at_once_keep_every_card_and_never_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request starting a match and the format pilot's background playbook compile refresh a
+    new deck at the same time (the 0.3.9 release check's 500 on POST /api/v1/jobs): both read the
+    cache before either saves it. Neither may fail on the other's file, and neither may drop the
+    cards the other saved."""
+    import threading
+
+    both_read = threading.Barrier(2, timeout=10)
+
+    def site(ids: list[str]) -> dict[str, dict[str, object]]:
+        both_read.wait()  # Both writers have read the (empty) cache: they now save together.
+        return {card_id: {"power": "2", "toughness": "2"} for card_id in ids}
+
+    monkeypatch.setattr(card_models, "_request_site_characteristics", site)
+    errors: list[BaseException] = []
+
+    def refresh(scryfall_id: str, name: str) -> None:
+        try:
+            card_models.enrich_card_characteristics(tmp_path, [_creature(scryfall_id, name)])
+        except BaseException as error:  # noqa: BLE001 - reported by the assertion below
+            errors.append(error)
+
+    writers = [
+        threading.Thread(target=refresh, args=(BEAR_ID, "Bear")),
+        threading.Thread(target=refresh, args=(GIANT_ID, "Giant")),
+    ]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join(20)
+    assert errors == []
+    folder = tmp_path / ".deepdeck"
+    cache = json.loads((folder / "scryfall-card-characteristics.json").read_text("utf-8"))
+    assert {BEAR_ID, GIANT_ID} <= set(cache["cards"])
+    assert not list(folder.glob("*.pending"))
+
+
+def test_a_cache_that_cannot_be_saved_does_not_stop_the_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        card_models,
+        "_request_site_characteristics",
+        lambda ids: {card_id: {"power": "3", "toughness": "3"} for card_id in ids},
+    )
+    monkeypatch.setattr(card_models.time, "sleep", lambda seconds: None)
+
+    def locked(self: Path, target: Path) -> Path:
+        raise PermissionError(32, "The file is being used by another process")
+
+    monkeypatch.setattr(Path, "replace", locked)
+    [bear] = card_models.enrich_card_characteristics(tmp_path, [_creature(BEAR_ID, "Bear")])
+    assert (bear["power"], bear["toughness"]) == ("3", "3")
+    assert not list((tmp_path / ".deepdeck").glob("*.pending"))
