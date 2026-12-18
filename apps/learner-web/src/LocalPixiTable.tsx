@@ -47,6 +47,8 @@ export type EngineView = {
     outcome?: { winner?: string | null; reason?: string } | null;
   };
   matchState?: { phase?: string; winnerPlayerId?: string | null } | null;
+  /** Engine: total cost (taxes and reductions applied) of each offered cast, by action id. */
+  castCosts?: Record<string, string>;
   decision?: {
     id: string;
     kind?: string;
@@ -132,6 +134,17 @@ async function submitSessionAction(
       revision: view.revision,
       ...extra,
     }),
+  });
+  if (!response.ok) throw new Error(await responseError(response));
+  return response.json() as Promise<EngineView>;
+}
+
+/** Concedes the current game only (CR 104.3a); a Bo3 match continues. */
+async function concedeSession(engineUrl: string, sessionId: string, playerId: string) {
+  const response = await fetch(`${engineEndpoint(engineUrl, sessionId)}/concede`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ playerId }),
   });
   if (!response.ok) throw new Error(await responseError(response));
   return response.json() as Promise<EngineView>;
@@ -242,6 +255,24 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     }
   }, [acceptView, busy, engineUrl, refresh, view, handover, hotSeat, viewerId]);
 
+  // In shared-screen play only the seat looking at the screen concedes.
+  const concedingPlayer = hotSeat ? viewerId : humans[0] ?? null;
+  const concedingLost = Boolean(concedingPlayer && currentView?.state?.outcome && currentView.state.outcome.winner !== concedingPlayer);
+  const canConcede = Boolean(currentView && !handover && concedingPlayer && !concedingLost && !matchFinished(currentView));
+  const concede = useCallback(async () => {
+    if (!concedingPlayer || busy) return;
+    if (!window.confirm("Concede this game? You lose it immediately; in a best-of-three the match goes on.")) return;
+    setBusy(true);
+    setError("");
+    try {
+      acceptView(await concedeSession(engineUrl, sessionId, concedingPlayer));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The concession was refused.");
+    } finally {
+      setBusy(false);
+    }
+  }, [acceptView, busy, concedingPlayer, engineUrl, sessionId]);
+
   // "Attack all" / "Clear attackers": one Engine step per id, busy throughout.
   const submitSequence = useCallback(async (actionIds: string[]) => {
     if (!view || busy || handover || hotSeat && view.decision?.playerId !== viewerId) return;
@@ -313,6 +344,7 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     <section className="local-pixi-table" aria-label="Local playable table">
       {/* Pixi draws its own "Back to lab" in the top bar; this one only covers the screens without it. */}
       {(!currentView || handover) && <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>}
+      {canConcede && !closing && <button className="local-table-concede" type="button" disabled={busy} onClick={() => void concede()}>Concede</button>}
       {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
       <main className="local-game-stage">
         {(closeError || error) && <p className="form-error" role="alert">{closeError || (hotSeat ? 'The local table could not refresh or accept the action. Private hands are hidden while reconnecting; no action is automatically retried.' : error)}</p>}
