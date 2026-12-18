@@ -118,7 +118,7 @@ test('phase and turn chimes are off by default, and Settings and the table share
   expect(started()).toBe(3);
   fireEvent.click(screen.getByRole('checkbox',{name:'Play match sounds'}));
   expect(screen.getByRole('button',{name:'Sound off'})).toHaveAttribute('aria-pressed','false');
-  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:false, volume:25, chimes:true, music:20, effects:100, voice:100});
+  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:false, volume:25, chimes:true, music:20, effects:100, voice:100, theme:'auto'});
 });
 
 const gainParams = (audio: FakeAudio) => audio.nodes.filter(node => node.kind === 'gain').map(node => node.gain as FakeParam);
@@ -155,11 +155,11 @@ test('an unsynchronized table picks the layer from its own view, and stingers du
 
 test('music and effects volumes persist, old settings migrate, and less motion means no music by default', () => {
   window.localStorage.setItem(SOUND_SETTINGS_KEY, JSON.stringify({enabled:true, volume:40, chimes:false}));
-  expect(loadSoundSettings()).toEqual({enabled:true, volume:40, chimes:false, music:DEFAULT_SOUND_SETTINGS.music, effects:100, voice:100});
+  expect(loadSoundSettings()).toEqual({enabled:true, volume:40, chimes:false, music:DEFAULT_SOUND_SETTINGS.music, effects:100, voice:100, theme:'auto'});
   render(<SoundSettingsSection />);
   fireEvent.change(screen.getByRole('slider',{name:'Music volume'}),{target:{value:55}});
   fireEvent.change(screen.getByRole('slider',{name:'Effects volume'}),{target:{value:70}});
-  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:true, volume:40, chimes:false, music:55, effects:70, voice:100});
+  expect(JSON.parse(window.localStorage.getItem(SOUND_SETTINGS_KEY) ?? '{}')).toEqual({enabled:true, volume:40, chimes:false, music:55, effects:70, voice:100, theme:'auto'});
   window.localStorage.clear();
   vi.stubGlobal('matchMedia', (query: string) => ({matches: query.includes('reduce'), media: query}));
   expect(loadSoundSettings().music).toBe(0);

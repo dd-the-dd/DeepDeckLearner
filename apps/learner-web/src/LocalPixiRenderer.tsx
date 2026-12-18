@@ -27,6 +27,7 @@ import {
 } from "./broadcastView";
 import SpectatorPerspective, { recordedCardIsHidden } from './SpectatorPerspective';
 import MatchSoundControls, { matchCue, type MatchCue, type SoundSignal } from './MatchSoundControls';
+import { autoMusicTheme, type ThemeCard } from './music-theme-choice';
 import { ambientLayer, cueAmount, type AmbientLayer } from './match-audio';
 import { useBroadcastAudio } from './broadcast-audio';
 import { useObservedHeight } from './observedHeight';
@@ -675,6 +676,10 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
     },
     [deckSelections, replayCardCatalog, resolvedArtwork],
   );
+  // The music theme of the decks on the table (their decklists, else the replay's cards).
+  const autoTheme = useMemo(() => autoMusicTheme(deckSelections.length
+    ? deckSelections.map(deck => deck.cards as ThemeCard[])
+    : [Object.values(replayCardCatalog ?? {}) as ThemeCard[]]), [deckSelections, replayCardCatalog]);
   const projection = useMemo(
     () => pixi.projectGameSessionView(view, {
       cardCatalog,
@@ -1387,7 +1392,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       {playbackControls}
       {isReplay && onSpectatorPerspectiveChange && <SpectatorPerspective view={view} value={spectatorPerspective ?? 'global'} onChange={onSpectatorPerspectiveChange} compact />}
       {isReplay && <BroadcastViewControls value={broadcastView} onChange={chooseBroadcastView} presets={pixi.BROADCAST_PRESETS ?? {}} settingKeys={pixi.BROADCAST_SETTING_KEYS ?? []} />}
-      <MatchSoundControls view={view} signal={soundSignal} ambient={ambient} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} broadcast={broadcastAudio} />
+      <MatchSoundControls view={view} signal={soundSignal} ambient={ambient} synchronized resetKey={`${view.sessionId}:${soundEpoch}`} broadcast={broadcastAudio} autoTheme={autoTheme} />
       {onHideHand && <button type="button" className="local-hide-hand" onClick={onHideHand}>Hide hand / pass screen</button>}
     </>, controlsHost)}
     <div className={`local-pixi-vue-host${isReplay ? " replay-pixi-vue-host" : ""}`} ref={host} />

@@ -1012,6 +1012,7 @@ button { color: inherit; }
 .pixi-spectator-controls .pixi-extension-controls input[type=range] { width:96px;min-width:60px;height:4px;accent-color:#c9a24a;cursor:pointer; }
 .pixi-spectator-controls .pixi-extension-controls .match-music input[type=range] { width:64px; }
 .match-music-glyph { color:#c9a24a;font-size:13px;line-height:1; }
+.match-music-theme { max-width:170px;text-overflow:ellipsis; }
 .pixi-spectator-controls .pixi-playback-controls > input[type=range] { flex:1 1 120px;width:clamp(90px,12vw,220px); }
 .pixi-spectator-controls .pixi-frame-count { color:#b9b09d;font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums; }
 @media (max-width:1280px) {

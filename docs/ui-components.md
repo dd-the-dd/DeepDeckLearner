@@ -17,6 +17,7 @@ A test enforces this: `src/ui-components.guard.test.ts` (see [The guard](#the-gu
 | Choose a format | `FormatPicker` | `FormatPicker.tsx` | `variant="select"` for forms, `variant="segmented"` for filters. `allLabel` adds an "All" choice; `describe` adds a note ("Legacy · 1 vs 1"); `formats` limits the list. |
 | Nothing here yet | `EmptyState` | `EmptyState.tsx` | A title, one sentence on what to do next, and an optional symbol (`icon`) and `action` button. |
 | A row of mutually exclusive choices | `Segmented` | `Segmented.tsx` | A radio group. Only the chosen segment is in the tab order; the arrows, Home and End move the choice. `compact={false}` gives the large two-line buttons (Play game mode). |
+| Choose the music theme | `MusicThemePicker` | `MusicThemePicker.tsx`, `music-theme-choice.ts` | Settings › Sound and the table's sound controls. Auto (from the decks), Shuffle each game, or one theme from `music-themes.ts`; `playing` shows the theme the game resolved to. |
 | A button that waits | `AsyncActionButton` | `AsyncActionButton.tsx` | Busy label and spinner while a request runs. |
 
 ## Adding to a concept

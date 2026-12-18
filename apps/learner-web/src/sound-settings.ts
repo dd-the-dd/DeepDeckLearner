@@ -1,17 +1,20 @@
 import { useEffect, useState } from 'react';
+import { isMusicThemeId } from './music-themes';
+import type { MusicThemeChoice } from './music-theme-choice';
 
 /**
  * Match sound preferences, shared by Settings and every table, kept in this
  * browser. `volume` is the master; `music` (the ambient layers) and
  * `effects` (the cues and broadcast stingers) are mixed under it, each
- * 0–100. `voice` is reserved for the future commentators.
+ * 0–100. `voice` is reserved for the future commentators. `theme` picks
+ * the music: from the decks on the table, a new one each game, or one theme.
  */
-export type SoundSettings = { enabled: boolean; volume: number; chimes: boolean; music: number; effects: number; voice: number };
+export type SoundSettings = { enabled: boolean; volume: number; chimes: boolean; music: number; effects: number; voice: number; theme: MusicThemeChoice };
 
 export const SOUND_SETTINGS_KEY = 'deepdeck.matchSound.v1';
 const CHANGED = 'deepdeck-sound-settings';
 /** Phase and turn chimes are off by default: they play many times per turn. Music starts low. */
-export const DEFAULT_SOUND_SETTINGS: SoundSettings = { enabled: true, volume: 25, chimes: false, music: 20, effects: 100, voice: 100 };
+export const DEFAULT_SOUND_SETTINGS: SoundSettings = { enabled: true, volume: 25, chimes: false, music: 20, effects: 100, voice: 100, theme: 'auto' };
 
 /** Visitors who ask for less motion get no music unless they turn it up. */
 function prefersQuiet(): boolean {
@@ -34,6 +37,7 @@ export function loadSoundSettings(): SoundSettings {
       music: percent(raw.music, prefersQuiet() ? 0 : DEFAULT_SOUND_SETTINGS.music),
       effects: percent(raw.effects, DEFAULT_SOUND_SETTINGS.effects),
       voice: percent(raw.voice, DEFAULT_SOUND_SETTINGS.voice),
+      theme: raw.theme === 'auto' || raw.theme === 'shuffle' || isMusicThemeId(raw.theme) ? raw.theme : DEFAULT_SOUND_SETTINGS.theme,
     };
   } catch {
     return { ...DEFAULT_SOUND_SETTINGS, music: prefersQuiet() ? 0 : DEFAULT_SOUND_SETTINGS.music };

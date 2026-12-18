@@ -1,5 +1,8 @@
 // Original procedural music and effects, MIT licensed. No samples or network requests.
 import { useEffect, useRef, useState } from 'react';
+import MusicThemePicker from './MusicThemePicker';
+import { MUSIC_THEMES, type MusicThemeId } from './music-themes';
+import { resolveMusicTheme } from './music-theme-choice';
 import type { EngineView } from './LocalPixiTable';
 import { useSoundSettings } from './sound-settings';
 import { AmbientMixer, applyVolumes, createSoundGraph, disposeSoundGraph, duckMusic, playCue, playStinger, STINGER_CUES, STINGER_SECONDS, type BroadcastSound, type MatchCue, type SoundGraph } from './audio-engine';
@@ -57,11 +60,15 @@ const ENDINGS: ReadonlySet<BroadcastSound> = new Set(['victory', 'elimination'])
  * `signal` and `ambient` from what is on screen, so a replay stays in step.
  * `broadcast` carries the director's cues (Contract 4): its tension, once
  * given, leads the music instead of the life heuristic, and its stingers
- * play over everything with the music ducked.
+ * play over everything with the music ducked. `autoTheme` is the music
+ * theme of the decks on the table (see autoMusicTheme), played when the
+ * theme setting is Auto.
  */
-export default function MatchSoundControls({view, signal, ambient, synchronized = false, resetKey = '', broadcast = null}: {view: EngineView | null; signal?: SoundSignal | null; ambient?: AmbientLayer; synchronized?: boolean; resetKey?: string; broadcast?: BroadcastAudio | null}) {
+export default function MatchSoundControls({view, signal, ambient, synchronized = false, resetKey = '', broadcast = null, autoTheme = 'arena'}: {view: EngineView | null; signal?: SoundSignal | null; ambient?: AmbientLayer; synchronized?: boolean; resetKey?: string; broadcast?: BroadcastAudio | null; autoTheme?: MusicThemeId}) {
   const [sound, setSound] = useSoundSettings();
   const { enabled, volume, chimes, music, effects, voice } = sound;
+  // Shuffle picks one theme per game: the engine session, else the table's reset key.
+  const themeId = resolveMusicTheme(sound.theme, autoTheme, view?.sessionId || resetKey);
   const setEnabled = (value: boolean) => setSound({ enabled: value });
   const setVolume = (value: number) => setSound({ volume: value });
   const setMusic = (value: number) => setSound({ music: value });
@@ -151,9 +158,10 @@ export default function MatchSoundControls({view, signal, ambient, synchronized 
     const ambientMixer = mixer.current;
     if (!ambientMixer) return;
     if (!enabled || !running || !volume || !music || hidden) { ambientMixer.stop(); return; }
+    ambientMixer.setTheme(MUSIC_THEMES[themeId]);
     ambientMixer.setIntensity(tension ?? 0.5);
     ambientMixer.request(layer);
-  }, [layer, tension, enabled, running, volume, music, hidden]);
+  }, [layer, tension, enabled, running, volume, music, hidden, themeId]);
   // Director stingers: each id plays once, over the cues, with the music ducked.
   const stingerId = broadcast?.sound?.id;
   const stingerCue = broadcast?.sound?.cue;
@@ -214,6 +222,7 @@ export default function MatchSoundControls({view, signal, ambient, synchronized 
     <button type="button" className="match-sound-toggle" aria-pressed={enabled} aria-label={enabled ? 'Sound on' : 'Sound off'} title={enabled ? 'Sound on · click to mute' : 'Sound off · click to unmute'} onClick={() => void toggle()}><span aria-hidden="true">{enabled ? '🔊' : '🔇'}</span><span className="match-sound-text">{enabled ? 'Sound on' : 'Sound off'}</span></button>
     <label className="match-volume" title={`Volume ${volume}%`}><span className="match-volume-text">Volume</span><input aria-label="Match sound volume" type="range" min={0} max={100} value={volume} onChange={e => setVolume(Number(e.target.value))} /></label>
     <label className="match-volume match-music" title={`Music ${music}%`}><span className="match-music-glyph" aria-hidden="true">♪</span><span className="match-volume-text">Music</span><input aria-label="Match music volume" type="range" min={0} max={100} value={music} disabled={!enabled} onChange={e => setMusic(Number(e.target.value))} /></label>
+    <MusicThemePicker className="match-music-theme" label="Match music theme" value={sound.theme} playing={themeId} disabled={!enabled} onChange={(theme) => setSound({ theme })} />
     {error && <small role="status">{error}</small>}
     {!error && enabled && needsGesture && <small role="status">Click the table to enable browser audio.</small>}
   </div>;

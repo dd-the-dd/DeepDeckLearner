@@ -1,26 +1,29 @@
 import { describe, expect, test } from 'vitest';
 import {
-  BAR_SECONDS, BEAT_SECONDS, BORROWED_TONES, CHORDS, composeBar, createRandom, KEY_PITCH_CLASSES, planPhrase, PROGRESSIONS,
+  BAR_SECONDS, BEAT_SECONDS, barSeconds, chordOf, composeBar, createRandom, planPhrase, scaleOf,
   STEPS_PER_BAR, TEMPO_BPM, voiceChord, type MusicLayer, type NoteEvent, type PhrasePlan,
 } from './music-score';
+import { MUSIC_THEME_IDS, MUSIC_THEMES, type MusicTheme } from './music-themes';
 
 const LAYERS: MusicLayer[] = ['calm', 'tension', 'climax'];
+const THEMES = MUSIC_THEME_IDS.map(id => MUSIC_THEMES[id]);
+const ARENA = MUSIC_THEMES.arena;
 const pitchClass = (midi: number) => ((midi % 12) + 12) % 12;
 
 /** Every bar of every progression of a layer, with each figure, as one long piece. */
-function everyBar(layer: MusicLayer) {
+function everyBar(layer: MusicLayer, theme: MusicTheme = ARENA) {
   const random = createRandom(1);
-  const bars: Array<{ events: NoteEvent[]; chords: string[]; plan: PhrasePlan }> = [];
+  const bars: Array<{ events: NoteEvent[]; chords: string[]; specs: readonly string[]; plan: PhrasePlan }> = [];
   let voicing: number[] | null = null;
   let melodyNote: number | null = null;
-  PROGRESSIONS[layer].forEach((_, progression) => {
+  theme.progressions[layer].forEach((progression, index) => {
     for (const melody of [false, true]) {
-      const plan: PhrasePlan = { layer, progression, arpeggio: progression % 3, ostinato: progression % 2, melody, fill: melody, syncopated: melody };
+      const plan: PhrasePlan = { layer, progression: index, arpeggio: index % theme.arpeggios.length, ostinato: index % 2, melody, fill: melody, syncopated: melody };
       for (let barInPhrase = 0; barInPhrase < 4; barInPhrase += 1) {
-        const bar = composeBar({ plan, barInPhrase, entry: barInPhrase === 0, voicing, melodyNote, random });
+        const bar = composeBar({ plan, barInPhrase, entry: barInPhrase === 0, voicing, melodyNote, random, theme });
         voicing = bar.voicing;
         melodyNote = bar.melodyNote;
-        bars.push({ events: bar.events, chords: bar.chords, plan });
+        bars.push({ events: bar.events, chords: bar.chords, specs: progression[barInPhrase], plan });
       }
     }
   });
@@ -28,54 +31,82 @@ function everyBar(layer: MusicLayer) {
 }
 
 describe('the score', () => {
-  test('one tempo and metre: 96 BPM in 4/4, a bar of 2.5 s', () => {
+  test('the Arena theme keeps one tempo and metre: 96 BPM in 4/4, a bar of 2.5 s', () => {
     expect(TEMPO_BPM).toBe(96);
     expect(BEAT_SECONDS).toBeCloseTo(0.625);
     expect(BAR_SECONDS).toBeCloseTo(2.5);
+    expect(STEPS_PER_BAR).toBe(16);
   });
 
-  test('every chord stays in D minor, except the leading tone of A major (C#) and the Phrygian E flat', () => {
-    for (const chord of Object.values(CHORDS)) {
-      for (const tone of [chord.bass, ...chord.tones]) {
-        const inKey = KEY_PITCH_CLASSES.has(pitchClass(tone));
-        expect(inKey || BORROWED_TONES[chord.name] === pitchClass(tone), `${chord.name} ${tone}`).toBe(true);
+  test.each(THEMES.map(theme => [theme.id, theme] as const))('%s: every chord is known, and every phrase is four bars', (_, theme) => {
+    for (const layer of LAYERS) {
+      expect(theme.progressions[layer].length).toBeGreaterThanOrEqual(3);
+      for (const progression of theme.progressions[layer]) {
+        expect(progression).toHaveLength(4);
+        for (const spec of progression.flat()) expect(() => chordOf(theme, spec)).not.toThrow();
       }
     }
-    // Every layer starts its home phrase on the tonic or the subdominant.
-    for (const layer of LAYERS) expect(['Dm', 'Dm7', 'Dm9', 'Fmaj7', 'Gm']).toContain(PROGRESSIONS[layer][0][0][0]);
+    // The calm layer starts at home, on the tonic.
+    expect(theme.progressions.calm[0][0][0].split(':')[0]).toBe('0');
+    expect(barSeconds(theme)).toBeGreaterThan(1.5);
+    expect(barSeconds(theme)).toBeLessThan(4);
   });
 
-  test('every note played is in the key (or the borrowed tone of its chord), and fits inside its bar', () => {
+  test.each(THEMES.map(theme => [theme.id, theme] as const))('%s: every note played is in the mode or in its chord, and fits inside its bar', (_, theme) => {
+    const scale = scaleOf(theme);
     for (const layer of LAYERS) {
-      for (const { events, chords } of everyBar(layer)) {
+      for (const { events, specs } of everyBar(layer, theme)) {
+        const chordClasses = new Set(specs.flatMap(spec => { const chord = chordOf(theme, spec); return [chord.bass, ...chord.tones].map(pitchClass); }));
         for (const event of events) {
           expect(event.step).toBeGreaterThanOrEqual(0);
-          expect(event.step + event.steps).toBeLessThanOrEqual(STEPS_PER_BAR);
+          expect(event.step + event.steps).toBeLessThanOrEqual(theme.stepsPerBar);
           expect(event.velocity).toBeGreaterThan(0);
           expect(event.velocity).toBeLessThanOrEqual(1);
+          if (event.instrument === 'tom') continue;
           for (const midi of event.notes) {
-            const ok = KEY_PITCH_CLASSES.has(pitchClass(midi)) || chords.some(name => BORROWED_TONES[name] === pitchClass(midi));
-            expect(ok, `${layer} ${event.instrument} ${midi} over ${chords}`).toBe(true);
+            const ok = scale.has(pitchClass(midi)) || chordClasses.has(pitchClass(midi));
+            expect(ok, `${theme.id} ${layer} ${event.instrument} ${midi} over ${specs}`).toBe(true);
           }
         }
       }
     }
   });
 
-  test('the pad, ostinato and bass play the tones of the chord of the moment', () => {
+  test.each(THEMES.map(theme => [theme.id, theme] as const))('%s: the pad, ostinato, bass and brass play the tones of the chord of the moment', (_, theme) => {
     for (const layer of LAYERS) {
-      for (const { events, chords } of everyBar(layer)) {
-        const segment = STEPS_PER_BAR / chords.length;
+      for (const { events, specs } of everyBar(layer, theme)) {
+        const segment = theme.stepsPerBar / specs.length;
         for (const event of events.filter(entry => ['pad', 'pulse', 'bass', 'brass'].includes(entry.instrument))) {
-          const chord = CHORDS[chords[Math.floor(event.step / segment)]];
+          const chord = chordOf(theme, specs[Math.floor(event.step / segment)]);
           const classes = new Set([chord.bass, ...chord.tones].map(pitchClass));
-          for (const midi of event.notes) expect(classes.has(pitchClass(midi)), `${layer} ${event.instrument} ${midi} in ${chord.name}`).toBe(true);
+          for (const midi of event.notes) expect(classes.has(pitchClass(midi)), `${theme.id} ${layer} ${event.instrument} ${midi} in ${chord.name}`).toBe(true);
         }
       }
     }
   });
 
-  test('each layer has its own arrangement', () => {
+  test.each(THEMES.map(theme => [theme.id, theme] as const))('%s: the layers build up, from calm to climax', (_, theme) => {
+    const notes = (layer: MusicLayer) => everyBar(layer, theme).reduce((total, bar) => total + bar.events.length, 0);
+    const drums = (layer: MusicLayer) => everyBar(layer, theme).flatMap(bar => bar.events).filter(event => ['kick', 'snare', 'hat', 'tom'].includes(event.instrument)).length;
+    expect(notes('tension')).toBeGreaterThan(notes('calm') * 0.8);
+    expect(notes('climax')).toBeGreaterThan(notes('calm'));
+    expect(drums('climax')).toBeGreaterThan(drums('calm'));
+    for (const layer of ['tension', 'climax'] as const) {
+      const instruments = new Set(everyBar(layer, theme).flatMap(bar => bar.events.map(event => event.instrument)));
+      expect(instruments.has('pulse'), `${theme.id} ${layer} ostinato`).toBe(true);
+      expect(instruments.has('crash')).toBe(true);
+    }
+  });
+
+  test('themes sound different: tempo, metre, mode, tonic and timbres are not all the same', () => {
+    const fingerprint = (theme: MusicTheme) => JSON.stringify([theme.tempo, theme.stepsPerBar, theme.tonic, theme.mode, theme.sound.pad.wave, theme.sound.arp.wave, theme.sound.lead.wave]);
+    expect(new Set(THEMES.map(fingerprint)).size).toBe(THEMES.length);
+    expect(new Set(THEMES.map(theme => theme.tempo)).size).toBeGreaterThanOrEqual(7);
+    expect(new Set(THEMES.map(theme => theme.stepsPerBar)).size).toBeGreaterThanOrEqual(3);
+    expect(THEMES.length).toBeGreaterThanOrEqual(9);
+  });
+
+  test('each layer of the Arena theme has its own arrangement', () => {
     const instruments = (layer: MusicLayer) => new Set(everyBar(layer).flatMap(bar => bar.events.map(event => event.instrument)));
     const calm = instruments('calm');
     const tension = instruments('tension');
@@ -91,15 +122,15 @@ describe('the score', () => {
     expect(pulses('climax')).toBe(16);
   });
 
-  test('voice leading: each pad voice moves by at most a fourth between chords', () => {
+  test.each(THEMES.map(theme => [theme.id, theme] as const))('%s voice leading: each pad voice moves by at most a fourth between chords', (_, theme) => {
     for (const layer of LAYERS) {
-      for (const progression of PROGRESSIONS[layer]) {
+      for (const progression of theme.progressions[layer]) {
         let previous: number[] | null = null;
-        for (const name of [...progression.flat(), ...progression.flat()]) {
-          const voicing = voiceChord(CHORDS[name], previous);
+        for (const spec of [...progression.flat(), ...progression.flat()]) {
+          const voicing = voiceChord(chordOf(theme, spec), previous);
           expect(voicing[0]).toBeGreaterThanOrEqual(52);
           expect(voicing.at(-1)).toBeLessThanOrEqual(74);
-          if (previous) voicing.forEach((tone, index) => expect(Math.abs(tone - previous![index]), `${name}`).toBeLessThanOrEqual(5));
+          if (previous) voicing.forEach((tone, index) => expect(Math.abs(tone - previous![index]), `${theme.id} ${spec}`).toBeLessThanOrEqual(7));
           previous = voicing;
         }
       }

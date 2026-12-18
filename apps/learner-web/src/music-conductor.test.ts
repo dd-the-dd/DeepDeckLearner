@@ -1,7 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
 import { createSoundGraph } from './audio-engine';
-import { AmbientMixer, FADE_OUT_SECONDS, LAYER_HOLD_SECONDS, LOOKAHEAD_SECONDS, SynthArrangement, type ArrangementFactory, type ScheduledBar } from './music-conductor';
-import { BAR_SECONDS } from './music-score';
+import { AmbientMixer, FADE_OUT_SECONDS, LAYER_HOLD_SECONDS, LOOKAHEAD_SECONDS, SynthArrangement, THEME_FADE_SECONDS, type ArrangementFactory, type ScheduledBar } from './music-conductor';
+import { BAR_SECONDS, barSeconds } from './music-score';
+import { MUSIC_THEME_IDS, MUSIC_THEMES } from './music-themes';
 import { createFakeAudioContext, reaches, type FakeParam } from './fake-audio-context';
 
 type Timer = { run: () => void; at: number };
@@ -192,5 +193,80 @@ describe('the synth arrangement', () => {
       const [, ...later] = param.calls;
       expect(later.every(([method]) => method === 'setTargetAtTime')).toBe(true);
     }
+  });
+});
+
+describe('the themes', () => {
+  /** Sources that make sound, not the LFOs and modulators whose gain only moves a parameter. */
+  const audible = (audio: ReturnType<typeof createFakeAudioContext>) => audio.nodes.filter(node => (node.kind === 'oscillator' || node.kind === 'bufferSource')
+    && !node.connections.every(gain => ((gain as { connections?: unknown[] }).connections ?? []).every(target => (target as { kind?: string }).kind === undefined)));
+
+  test.each(MUSIC_THEME_IDS)('%s builds a valid graph, plays every layer, and makes no node per note', id => {
+    const theme = MUSIC_THEMES[id];
+    const { mixer, advance, audio, graph } = setup((context, random, chosen) => new SynthArrangement(context, random, chosen));
+    mixer.setTheme(theme);
+    mixer.request('calm');
+    expect(mixer.theme.id).toBe(id);
+    const built = audio.nodes.length;
+    const sources = audio.nodes.filter(node => node.kind === 'oscillator' || node.kind === 'bufferSource');
+    expect(sources.length).toBeLessThanOrEqual(24);
+    expect(sources.every(source => source.started)).toBe(true);
+    for (const layer of ['tension', 'climax', 'calm'] as const) { mixer.request(layer); advance(LAYER_HOLD_SECONDS + 12); }
+    expect(audio.nodes.length).toBe(built);
+    expect(new Set(mixer.history.map(bar => bar.layer))).toEqual(new Set(['calm', 'tension', 'climax']));
+    expect(mixer.history.every(bar => bar.theme === id)).toBe(true);
+    // Bars follow the theme's own tempo and metre.
+    const [first, second] = mixer.history.slice(-2);
+    expect(second.at - first.at).toBeCloseTo(barSeconds(theme), 6);
+    // Every sound source reaches the ducked music bus, none the effects.
+    const sounding = audible(audio);
+    expect(sounding.length).toBeGreaterThan(12);
+    for (const source of sounding) {
+      expect(reaches(source, graph.duck)).toBe(true);
+      expect(reaches(source, graph.effects)).toBe(false);
+    }
+    // Every gain automated after its first value moves by smooth targets, and stays finite.
+    const gates = audio.nodes.filter(node => node.kind === 'gain').map(node => node.gain as FakeParam).filter(param => param.calls.length > 4);
+    expect(gates.length).toBeGreaterThan(5);
+    for (const param of gates) {
+      const [, ...later] = param.calls;
+      expect(later.every(([method]) => method === 'setTargetAtTime' || method === 'cancelScheduledValues')).toBe(true);
+      expect(param.calls.every(([, value, time]) => Number.isFinite(value) && Number.isFinite(time))).toBe(true);
+    }
+    for (const node of audio.nodes.filter(entry => entry.kind === 'oscillator')) {
+      expect((node.frequency as FakeParam).calls.every(([, value]) => Number.isFinite(value) && value > 0)).toBe(true);
+    }
+    mixer.stop();
+    expect(sources.every(source => source.stopped)).toBe(true);
+  });
+
+  test('changing theme mid-game crossfades: the old synth fades out, then is released', () => {
+    const { mixer, advance, audio, graph } = setup((context, random, chosen) => new SynthArrangement(context, random, chosen));
+    mixer.request('tension');
+    advance(3);
+    const buses = () => audio.nodes.filter(node => node.kind === 'gain' && node.connections.includes(graph.duck));
+    const [old] = buses();
+    const oldSources = audio.nodes.filter(node => node.kind === 'oscillator' && node.started);
+    mixer.setTheme(MUSIC_THEMES.goblin);
+    expect((old.gain as FakeParam).calls.at(-1)).toEqual(['setTargetAtTime', 0, audio.currentTime]);
+    expect(buses()).toHaveLength(2);
+    advance(THEME_FADE_SECONDS * 2 + LOOKAHEAD_SECONDS + 1);
+    expect(oldSources.every(source => source.stopped)).toBe(true);
+    expect(mixer.layer).toBe('tension');
+    expect(mixer.history.at(-1)!.theme).toBe('goblin');
+    // The same theme again changes nothing.
+    const built = audio.nodes.length;
+    mixer.setTheme(MUSIC_THEMES.goblin);
+    expect(audio.nodes.length).toBe(built);
+    mixer.stop();
+  });
+
+  test('a theme chosen while silent starts with the next game', () => {
+    const { mixer, advance, bars } = setup();
+    mixer.setTheme(MUSIC_THEMES.tides);
+    mixer.request('calm');
+    advance(6);
+    expect(mixer.history.every(bar => bar.theme === 'tides')).toBe(true);
+    expect(bars[1].at - bars[0].at).toBeCloseTo(barSeconds(MUSIC_THEMES.tides), 6);
   });
 });
