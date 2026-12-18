@@ -64,6 +64,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.first_pns_ms = first_pns_ms
         """The first proof search of each of my turns gets this budget; the others `pns_ms`."""
         self._proved_turn: Any = None
+        self._distrust: dict[str, Any] | None = None
+        """Set when a proven line did not match the Engine: the turn it happened and what was
+        expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
+        turn: Playbook v2 decides, under the expectimax's veto."""
         self.expectimax_ms = expectimax_ms
         self.depth = depth
         self.margin = margin
@@ -156,9 +160,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self._line["node"] = node
                 return net, self._as_search(andor, node, "followed", started)
             self.counters["line.mismatch"] += 1
+            expected = self._line["node"]
             self._line = None
+            self._distrust = {"turn": decision.game.turn, "step": decision.game.raw.get("step"),
+                              "expected": dict(_compared(expected.marking)), "seen": dict(_compared(marking))}
             return net, SearchResult("mismatch", seconds=time.perf_counter() - started)
         self._line = None
+        if self._distrust is not None and self._distrust["turn"] == decision.game.turn:
+            # the net was wrong this turn: no proof (and no "disproven" give-up) until the next
+            self.counters["search.distrust"] += 1
+            return net, SearchResult("distrust", seconds=time.perf_counter() - started)
         self._ban_refused(decision, net, andor, marking)
         if not andor.my_turn(marking):
             self.counters["search.notMyTurn"] += 1
@@ -264,13 +275,23 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     async def _fall_back(self, decision: Decision, reason: str | None,
                          search: SearchResult | None = None) -> DecisionResponse:
-        if reason in {"dead", "budget", "notMyTurn", "hidden"} and decision.kind == "priority":
+        response: DecisionResponse | None = None
+        if reason in {"dead", "budget", "notMyTurn", "hidden", "mismatch", "distrust"} and decision.kind == "priority":
             try:
-                return await self._vetoed(decision, reason, search)
+                response = await self._vetoed(decision, reason, search)
             except Exception as error:  # noqa: BLE001 - the planner never stops the game
                 if len(self.errors) < 5:
                     self.errors.append(f"{type(error).__name__}: {error} @ veto")
-        return await self._plain_fallback(decision, reason, search)
+        if response is None:
+            response = await self._plain_fallback(decision, reason, search)
+        if reason in {"mismatch", "distrust"} and self._distrust is not None and isinstance(self._explanation, dict):
+            plan = _mapping(self._explanation.get("netPlan"))
+            self._explanation["netPlan"] = {
+                **plan, "distrust": self._distrust,
+                "distrustReason": ("A proven line did not match the Engine's position (the net misread something): "
+                                   "for the rest of this turn Playbook v2 decides, under the expectimax's veto, "
+                                   "and no proof search runs.")}
+        return response
 
     async def _plain_fallback(self, decision: Decision, reason: str | None,
                               search: SearchResult | None) -> DecisionResponse:
@@ -399,6 +420,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._line = None
+        self._distrust = None
         await super().on_game_start(game, known_deck)
 
     # -- report

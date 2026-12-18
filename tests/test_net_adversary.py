@@ -280,3 +280,28 @@ def test_the_v31_seat_variant_is_named() -> None:
     assert with_playbook_suffix("Tempo", "v3.1") == "Tempo · Playbook v3.1"
     assert with_playbook_suffix("Tempo · Playbook v3.1", "v3.1") == "Tempo · Playbook v3.1"
     assert with_playbook_suffix("Tempo · Playbook v3.1", "v3") == "Tempo · Playbook v3.1 · Playbook v3"
+
+
+def test_after_a_line_mismatch_the_net_is_not_trusted_until_the_next_turn() -> None:
+    agent = AdversarialPlannerAgent(Stub(), first_pns_ms=10000, pns_ms=10000, expectimax_ms=2000)
+    agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    asyncio.run(agent.make_decision(
+        decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)))
+    assert agent.counters["pns.proven"] == 1
+    passing = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    # the Engine's position is not one the proof foresaw (the Ox is gone): the line is dropped
+    asyncio.run(agent.make_decision(decision("priority", "precombatMain", passing, [card("w1", WURM, ME)])))
+    assert agent.counters["line.mismatch"] == 1
+    plan = (agent.last_decision_explanation or {})["netPlan"]
+    assert plan["distrust"]["turn"] == 3 and "rest of this turn" in plan["distrustReason"]  # type: ignore[index]
+    # same turn: no proof search, Playbook v2 under the veto
+    proofs = agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.budget"]
+    asyncio.run(agent.make_decision(decision("priority", "precombatMain", passing, [card("w1", WURM, ME)])))
+    assert agent.counters["search.distrust"] == 1
+    assert agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.budget"] == proofs
+    # next turn: the net is searched again
+    later = decision("priority", "precombatMain", passing, [card("w1", WURM, ME)])
+    later.game.raw["turnNumber"] = 5
+    asyncio.run(agent.make_decision(Decision("d", ME, later.raw, Game(later.game.raw, ME))))
+    assert agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.budget"] == proofs + 1
