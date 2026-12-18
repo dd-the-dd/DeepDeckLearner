@@ -13,6 +13,10 @@ export type AgentChoice = { agentId: string; playbook: PlaybookChoice };
  * Only general agents are offered (a deck's own pilot stays saved, and stays shown while it is the
  * current choice); one this screen cannot use is disabled and says why.
  *
+ * The `<select>` carries `data-testid="agent-picker"` and each option's value is the agent id
+ * (see `agentOptionValue`): the release browser check (`scripts/verify_player_app.py`) drives it
+ * by these, never by visible text.
+ *
  * - `label` / `ariaLabel` / `help`: the field's visible label, accessible name and HelpTip.
  * - `placeholder`: the empty option's text ("Choose an agent").
  * - `leading`: options before the agents, such as "Local player".
@@ -27,7 +31,7 @@ export default function AgentPicker({ className, label = 'Agent', ariaLabel, hel
   const formats = [...new Set(choices.map(choice => choice.agent.format))];
   const options = (format: string) => choices.filter(choice => choice.agent.format === format)
     .map(choice => <option key={choice.value} value={choice.value} disabled={choice.disabled}>{choice.label}</option>);
-  return <label className={className}>{label}{help && <HelpTip label={ariaLabel ?? label}>{help}</HelpTip>}<select aria-label={ariaLabel} disabled={disabled} value={agentOptionValue(agentId, playbook)} onChange={event => onChange(parseAgentOption(event.target.value))}>
+  return <label className={className}>{label}{help && <HelpTip label={ariaLabel ?? label}>{help}</HelpTip>}<select data-testid="agent-picker" aria-label={ariaLabel} disabled={disabled} value={agentOptionValue(agentId, playbook)} onChange={event => onChange(parseAgentOption(event.target.value))}>
     <option value="">{placeholder}</option>
     {leading.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     {automaticLabel && <option value="automatic">{automaticLabel}</option>}
