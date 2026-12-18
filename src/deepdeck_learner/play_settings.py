@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from typing import Any
 
@@ -9,18 +10,19 @@ MAX_SEED = 2**31 - 1
 PLAYBOOK_FORMATS = frozenset({"legacy", "commander"})
 """Formats whose pilots get the "<pilot> · Playbook" variant (the deck's shared generic playbook;
 in Commander it leans toward the most threatening opponent, see `deepdeck_examples.playbook.threat`)."""
-PLAYBOOK_LABELS = {"v1": "Playbook", "v2": "Playbook v2", "v3": "Playbook v3"}
+PLAYBOOK_LABELS = {"v1": "Playbook", "v2": "Playbook v2", "v3": "Playbook v3", "v3.1": "Playbook v3.1"}
 """Playbook v2: the same shared playbook, plus the cast scorer (`deepdeck_examples.cast_scorer`).
 Playbook v3: a search in the card effect net picks the action, Playbook v2 as its fallback
-(`deepdeck_examples.net_planner`)."""
+(`deepdeck_examples.net_planner`). Playbook v3.1: v3 against an opponent who answers (an AND-OR
+search, `deepdeck_examples.net_adversary`)."""
 
 
 def playbook_variant(value: Any) -> str | None:
     """A seat's or entrant's `playbook` field: True is "v1" (as stored before v2 existed),
-    "v2" is Playbook v2, "v3" Playbook v3; anything else is the plain pilot."""
+    "v2" is Playbook v2, "v3" Playbook v3, "v3.1" Playbook v3.1; anything else is the plain pilot."""
     if value is True:
         return "v1"
-    return value if value in ("v2", "v3") else None
+    return value if value in ("v2", "v3", "v3.1") else None
 
 
 def playbook_field(variant: str | None) -> dict[str, Any]:
@@ -40,7 +42,7 @@ def with_playbook_suffix(name: str, variant: str | None) -> str:
     if variant is None:
         return name
     folded = name.casefold()
-    shown = f"playbook {variant}" in folded if variant != "v1" else (
+    shown = bool(re.search(rf"playbook {re.escape(variant)}(?![\w.])", folded)) if variant != "v1" else (
         "playbook" in folded and not any(f"playbook {v}" in folded for v in PLAYBOOK_LABELS)
     )
     suffix = playbook_suffix(variant)

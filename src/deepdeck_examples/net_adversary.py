@@ -1,0 +1,351 @@
+"""Playbook v3.1: Playbook v3 against an opponent who answers (AND-OR search in the effect net).
+
+Playbook v3 (`net_planner.py`) plans as if the opponent never acts. Here each priority, attack or
+block decision of my turn first runs a proof-number search (`effect_graph/adversarial.py`): is
+there a line that wins this turn against every response the opponent has (blocks, abilities, its
+own route to victory, cut to the responses that touch my plan's landmarks)?
+
+- **Proven:** the line is kept and followed. At each later decision the Engine's position is
+  checked against the proof tree (life, poison, the end-of-game places, creatures and cards in
+  hand per side, the step): a position the proof foresaw gives the next move without a new
+  search; a position it did not foresee is a mismatch, the line is dropped and Playbook v2 plays
+  that decision (the net was wrong somewhere).
+- **Not proven:** Playbook v2 picks the action, then a depth-limited minimax (alpha-beta, leaves
+  `h_opp - h_me`) values each of my moves after the opponent's best reply. v2's choice stands
+  unless another move is better by `margin` actions (or v2's move loses by force and another does
+  not): the search vetoes, it does not replace the playbook.
+
+Every decision says which responses were considered and why the chosen line survives them.
+Out of scope, next: chance nodes for draws and determinization of hidden hands (here the
+opponent's cards are the ones the net was built from: full information on what is visible).
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from deepdeck_agent import Agent, Decision, DecisionResponse
+from deepdeck_agent.decisions import Action
+
+from .effect_graph.adversarial import WIN, AdversarialResult, AndOrSearch, Node
+from .effect_graph.petri import PetriNet, marking_from_decision
+from .effect_graph.search import SearchResult, Step
+from .net_planner import NOT_ACTIONS, NetPlannerAgent, _fold, _names
+
+MODEL = "net-andor/v1"
+COMPARED_PREFIXES = ("lifeLost:", "poison:", "Victory:", "Lost:", "creatures:", "hand:")
+"""What the Engine's position must agree on with the proof tree to keep following a line: these
+counters per side, and the attacking and blocking creatures per kind."""
+COMBAT_PREFIXES = ("atk:", "blocking:")
+
+
+class AdversarialPlannerAgent(NetPlannerAgent):
+    """Playbook v3.1 around a fallback agent (Playbook v2)."""
+
+    def __init__(self, fallback: Agent, *, pns_nodes: int = 3000, pns_ms: float = 400.0,
+                 first_pns_ms: float = 1500.0, minimax_ms: float = 300.0, depth: int = 2,
+                 margin: float = 13.0) -> None:
+        super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
+        self.first_pns_ms = first_pns_ms
+        """The first proof search of each of my turns gets this budget; the others `pns_ms`."""
+        self._proved_turn: Any = None
+        self.minimax_ms = minimax_ms
+        self.depth = depth
+        self.margin = margin
+        self._andor: dict[int, tuple[PetriNet, AndOrSearch]] = {}
+        self._line: dict[str, Any] | None = None
+        self._banned: set[str] = set()
+        self._banned_turn: Any = None
+        self.h_me_ms: list[float] = []
+        self.h_opp_ms: list[float] = []
+        self.pns_ms: list[float] = []
+        self.minimax_ms_list: list[float] = []
+
+    # -- the search: follow a proven line, else prove one
+
+    def _searcher(self, decision: Decision) -> tuple[PetriNet, AndOrSearch]:
+        net, _ = self._net(decision)
+        cached = self._andor.get(id(net))
+        if cached is None or cached[0] is not net:
+            if len(self._andor) > 16:
+                self._andor.clear()
+            cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
+        return net, cached[1]
+
+    def _marking(self, net: PetriNet, decision: Decision) -> dict[str, float]:
+        marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
+                                        decks={"me": self._deck})
+        return net.settle(marking)
+
+    def _search(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
+        started = time.perf_counter()
+        net, andor = self._searcher(decision)
+        marking = self._marking(net, decision)
+        if self._line is not None and self._line["net"] is net:
+            node = self._follow(andor, self._line["node"], marking)
+            if node is not None and node.proven:
+                self.counters["line.followed"] += 1
+                self._line["node"] = node
+                return net, self._as_search(andor, node, "followed", started)
+            self.counters["line.mismatch"] += 1
+            self._line = None
+            return net, SearchResult("mismatch", seconds=time.perf_counter() - started)
+        self._line = None
+        self._ban_refused(decision, net, andor, marking)
+        if not andor.my_turn(marking):
+            self.counters["search.notMyTurn"] += 1
+            return net, SearchResult("notMyTurn", seconds=time.perf_counter() - started)
+        budget = self.max_ms if self._proved_turn == decision.game.turn else self.first_pns_ms
+        self._proved_turn = decision.game.turn
+        result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
+        self._record(result)
+        self.pns_ms.append(1000 * result.seconds)
+        self.counters[f"pns.{result.status}"] += 1
+        if result.status != "proven" or result.root is None:
+            status = "dead" if result.status == "disproven" else "budget"
+            return net, SearchResult(status, nodes=result.nodes, seconds=result.seconds)
+        self._line = {"net": net, "node": result.root, "result": result}
+        found = self._as_search(andor, result.root, "proven", started)
+        self.plan_lengths.append(len(found.plan))
+        return net, found
+
+    def _ban_refused(self, decision: Decision, net: PetriNet, andor: AndOrSearch,
+                     marking: Mapping[str, float]) -> None:
+        """Verify the net's moves against the Engine at the root: a cast, land or activation the
+        net has enabled with no legal Engine action for it (a rule the Engine does not support, a
+        restriction the net misses) is left out of every search for the rest of the turn."""
+        turn = decision.game.turn
+        if self._banned_turn != turn:
+            self._banned_turn, self._banned = turn, set()
+        if decision.kind == "priority":
+            for steps, _ in andor.all_my_moves.moves(marking, forced=False):
+                step = self._action_step(net, steps)
+                if step is None or net.transitions[step.transition].kind not in {"cast", "land", "activate"}:
+                    continue
+                if not self._matching(decision, net, step):
+                    if step.transition not in self._banned:
+                        self.counters["verify.refused"] += 1
+                    self._banned.add(step.transition)
+        andor.ban(self._banned)
+
+    def _record(self, result: AdversarialResult) -> None:
+        self.h_me_ms += result.h_me_ms
+        self.h_opp_ms += result.h_opp_ms
+        self.nodes.append(result.nodes)
+
+    def _as_search(self, andor: AndOrSearch, node: Node, how: str, started: float) -> SearchResult:
+        """The proven line from `node` (the opponent passing) as a plan for Playbook v3's mapping."""
+        line, responses = andor.proof_line(node)
+        plan = [step for steps, side in line if side == "me" for step in steps]
+        result = SearchResult("found", plan, nodes=0, seconds=time.perf_counter() - started)
+        self._proof = {"how": how, "responses": responses, "line": line}
+        return result
+
+    def _follow(self, andor: AndOrSearch, node: Node, marking: Mapping[str, float]) -> Node | None:
+        """The proof tree's OR node the Engine's position is at: the deepest one along the proof
+        that agrees with it on the compared places and the step."""
+        step = _step(marking)
+        observed = _compared(marking)
+        found: Node | None = None
+        for candidate in andor.proof_nodes(node, mine=True):
+            if _step(candidate.marking) == step and _compared(candidate.marking) == observed:
+                found = candidate
+        return found
+
+    # -- not proven: Playbook v2, with the minimax's veto
+
+    async def _fall_back(self, decision: Decision, reason: str | None,
+                         search: SearchResult | None = None) -> DecisionResponse:
+        if reason in {"dead", "budget", "notMyTurn"} and decision.kind == "priority":
+            try:
+                return await self._vetoed(decision, reason, search)
+            except Exception as error:  # noqa: BLE001 - the planner never stops the game
+                if len(self.errors) < 5:
+                    self.errors.append(f"{type(error).__name__}: {error} @ veto")
+        return await self._plain_fallback(decision, reason, search)
+
+    async def _plain_fallback(self, decision: Decision, reason: str | None,
+                              search: SearchResult | None) -> DecisionResponse:
+        response = await super()._fall_back(decision, reason, search)
+        if reason is not None and isinstance(self._explanation, dict):
+            self._explanation["netPlan"] = {**dict(self._explanation.get("netPlan") or {}), "model": MODEL}
+        return response
+
+    async def _vetoed(self, decision: Decision, reason: str, search: SearchResult | None) -> DecisionResponse:
+        response = await self.fallback.make_decision(decision)
+        base = getattr(self.fallback, "last_decision_explanation", None)
+        chosen = next((a for a in decision.actions if a.id == response.action_id), None)
+        net, andor = self._searcher(decision)
+        marking = self._marking(net, decision)
+        self._ban_refused(decision, net, andor, marking)
+        result = andor.minimax(marking, depth=self.depth, max_seconds=self.minimax_ms / 1000)
+        self._record(result)
+        self.minimax_ms_list.append(1000 * result.seconds)
+        self.counters["fallback"] += 1
+        self.counters[f"fallback.{reason}"] += 1
+        mine = [m for m in result.moves if chosen is not None and self._same(net, m["_steps"], decision, chosen)]
+        v2_value = max((m["value"] for m in mine), default=None)
+        best = max(result.moves, key=lambda m: m["value"], default=None)
+        net_plan: dict[str, Any] = {"model": MODEL, "fallback": reason, "minimax": result.to_dict(),
+                                    "v2Value": v2_value}
+        if best is not None and v2_value is not None and self._overrides(best["value"], v2_value):
+            action = self._action_for(decision, net, best["_steps"])
+            if action is not None:
+                self.counters["veto.override"] += 1
+                narrowed = Decision(decision.request_id, decision.player_id,
+                                    {**decision.raw, "options": [a.raw for a in action]}, decision.game)
+                override = await self.fallback.make_decision(narrowed)
+                label = next((a.label for a in action if a.id == override.action_id), None) or str(override.action_id)
+                was = (chosen.label or chosen.id) if chosen is not None else "?"
+                self._explanation = {**(getattr(self.fallback, "last_decision_explanation", None) or {}),
+                                     "kind": decision.kind, "choice": label,
+                                     "reason": (f"{label}: against their best reply ({best['reply'] or 'pass'}) it "
+                                                f"leaves h_opp - h_me = {best['value']}; Playbook v2's {was} would "
+                                                f"leave {v2_value}."),
+                                     "netPlan": {**net_plan, "override": True}}
+                return override
+        self.counters["veto.kept" if v2_value is not None else "veto.unmapped"] += 1
+        reply = next((m["reply"] for m in mine if m["value"] == v2_value), None)
+        reason_text = (f"Playbook v2's choice stands: against their best reply ({reply or 'pass'}) it leaves "
+                       f"h_opp - h_me = {v2_value}" + (f"; the best other move: {best['move']} at {best['value']}."
+                                                       if best is not None else ".")) if v2_value is not None else None
+        self._explanation = {**(base or {}), "netPlan": {**net_plan, **({"reason": reason_text} if reason_text else {})}}
+        return response
+
+    def _overrides(self, best: float, v2: float) -> bool:
+        if v2 <= -WIN / 2 < best:
+            return True  # v2's move loses by force, another does not
+        if best >= WIN / 2 > v2:
+            return True  # another move wins by force
+        return best - v2 >= self.margin
+
+    @staticmethod
+    def _action_step(net: PetriNet, steps: Sequence[Step]) -> Step | None:
+        for step in steps:
+            if net.transitions[step.transition].kind not in NOT_ACTIONS:
+                return step
+        return None
+
+    def _same(self, net: PetriNet, steps: Sequence[Step], decision: Decision, action: Action) -> bool:
+        """Is this root move the Engine action Playbook v2 chose (same kind, same card)?"""
+        step = self._action_step(net, steps)
+        if step is None:
+            return False
+        t = net.transitions[step.transition]
+        if action.kind == "passPriority":
+            return t.kind == "pass"
+        kind = {"castSpell": "cast", "playLand": "land", "activateAbility": "activate"}.get(action.kind)
+        return kind == t.kind and t.side in (None, "me") and \
+            _fold(t.card) in _names(getattr(decision.card_for(action), "name", None))
+
+    def _action_for(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
+        step = self._action_step(net, steps)
+        if step is None:
+            return None
+        if net.transitions[step.transition].kind == "pass":
+            action = decision.first("passPriority")
+            return [action] if action is not None else None
+        return self._matching(decision, net, step) or None
+
+    def _matching(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
+        """Playbook v3's legal actions for the card, narrowed to the target the plan chose (the
+        creature kind a removal, a keyword or an Aura goes to), when the Engine's options show it."""
+        actions = super()._matching(decision, net, step)
+        t = net.transitions[step.transition]
+        kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind")
+        if not actions or not isinstance(kind, str):
+            return actions
+        sides = ("opponent", "me") if t.provenance.get("target") or t.provenance.get("grant") == "cantBlock" \
+            else ("me", "opponent")
+        info = next((net.kinds[(side, kind)] for side in sides if (side, kind) in net.kinds), None)
+        card = info.get("card") if info else None
+        if not card:
+            return actions
+        narrowed = [a for a in actions
+                    if any(_fold(str(card)) in _names(getattr(decision.game.card(i), "name", None))
+                           for i in _target_ids(a.raw.get("decisions")))]
+        return narrowed or actions
+
+    # -- explanations
+
+    def _reason(self, net: PetriNet, chosen: str, result: SearchResult) -> str:
+        proof = getattr(self, "_proof", None) or {}
+        shown = [net.transitions[s.transition].label + (f" x{s.times}" if s.times > 1 else "")
+                 for s in result.plan if net.transitions[s.transition].kind not in {"pass", *NOT_ACTIONS - {"draw"}}]
+        responses = proof.get("responses") or []
+        answered = "; ".join(f"if {_them(r['response'])}, {r['answer']}" for r in responses[:4]) or \
+            "they have no response that touches the plan"
+        how = "line followed (the Engine is where the proof said)" if proof.get("how") == "followed" else "proved"
+        return (f"{chosen}, because this line wins this turn against every response considered ({how}): "
+                f"{'; '.join(shown[:10]) or 'pass'}{'; ...' if len(shown) > 10 else ''}. "
+                f"Responses checked: {len(responses)}; {answered}{'; ...' if len(responses) > 4 else ''}.")
+
+    def _explain(self, decision: Decision, choice: str, net: PetriNet, result: SearchResult,
+                 base: Mapping[str, object] | None = None) -> None:
+        super()._explain(decision, choice, net, result, base)
+        proof = getattr(self, "_proof", None) or {}
+        if isinstance(self._explanation, dict):
+            self._explanation["netPlan"] = {**dict(self._explanation.get("netPlan") or {}), "model": MODEL,
+                                            "proof": proof.get("how"), "responses": proof.get("responses", [])[:10]}
+
+    async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
+        self._line = None
+        await super().on_game_start(game, known_deck)
+
+    # -- report
+
+    def summary(self) -> dict[str, Any]:
+        out = super().summary()
+
+        def stats(values: Sequence[float]) -> dict[str, Any]:
+            ordered = sorted(values)
+            if not ordered:
+                return {"n": 0}
+            return {"median": round(ordered[len(ordered) // 2], 3),
+                    "p95": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 3), "n": len(ordered)}
+
+        out.update({"model": MODEL, "hMeMs": stats(self.h_me_ms), "hOppMs": stats(self.h_opp_ms),
+                    "pnsMs": stats(self.pns_ms), "minimaxMs": stats(self.minimax_ms_list),
+                    "margin": self.margin, "depth": self.depth})
+        return out
+
+
+def _target_ids(value: Any) -> set[str]:
+    """The instance ids an action's decisions name (its chosen targets); mana payments name
+    their sources under another key."""
+    out: set[str] = set()
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key == "instanceId" and isinstance(item, str):
+                out.add(item)
+            elif key != "manaPayment":
+                out |= _target_ids(item)
+    elif isinstance(value, list):
+        for item in value:
+            out |= _target_ids(item)
+    return out
+
+
+def _them(label: str) -> str:
+    return label.replace("opponent ", "they ", 1) if label.startswith("opponent ") else f"they answer {label}"
+
+
+def _step(marking: Mapping[str, float]) -> str | None:
+    for place, value in marking.items():
+        if place.startswith("phase:") and value >= 1:
+            return place
+    return None
+
+
+def _compared(marking: Mapping[str, float]) -> tuple[tuple[str, float], ...]:
+    """The compared places; a kind with a keyword granted until end of turn (`kind+keyword`)
+    counts as its base kind (the Engine's position does not show granted keywords)."""
+    out: dict[str, float] = {}
+    for p, v in marking.items():
+        if abs(v) > 1e-9 and (p.startswith(COMPARED_PREFIXES) and p.count(":") == 1 or p.startswith(COMBAT_PREFIXES)):
+            key = p.split("+", 1)[0]
+            out[key] = out.get(key, 0.0) + v
+    return tuple(sorted((p, round(v, 3)) for p, v in out.items()))
+
