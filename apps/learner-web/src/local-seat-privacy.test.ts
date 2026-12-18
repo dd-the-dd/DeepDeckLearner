@@ -41,3 +41,17 @@ test('only this viewer’s explicit known cards, current choices and public reve
   raw.state!.turnNumber=4;
   expect(JSON.stringify(viewForLocalSeat(raw,'a').state!.players![3].hand)).not.toContain('Private');
 });
+
+test('a search grant shows this viewer the searched zone, and nobody else',()=>{
+  const raw=fixture();
+  raw.state!.ruleModifiers=[
+    {kind:'cardVisibility',viewerId:'a',playerId:'b',zone:'hand',cardInstanceIds:['b-hand'],duration:{kind:'whileResolving'}},
+    {kind:'cardVisibility',viewerId:'a',playerId:'b',zone:'library',cardInstanceIds:['b-library'],duration:{kind:'whileResolving'}},
+  ];
+  const searcher=viewForLocalSeat(raw,'a');
+  expect(JSON.stringify(searcher.state!.players![1].hand)).toContain('Private b-hand');
+  expect(JSON.stringify(searcher.state!.players![1].library)).toContain('Private b-library');
+  const other=viewForLocalSeat(raw,'c');
+  expect(JSON.stringify(other.state!.players![1])).not.toContain('Private');
+  expect(JSON.stringify(other.state!.ruleModifiers)).not.toContain('cardVisibility');
+});

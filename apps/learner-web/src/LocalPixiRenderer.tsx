@@ -469,6 +469,44 @@ function paidActionLabel(action: any, state: unknown) {
   return warning ? `${actionLabel(action)} — ${warning}` : actionLabel(action);
 }
 
+const ZONE_LABELS: Record<string, string> = {
+  exile: "Exile",
+  graveyard: "Graveyard",
+  hand: "Hand",
+  library: "Library",
+};
+
+function zoneLabel(zone: unknown) {
+  return ZONE_LABELS[String(zone ?? "")] ?? String(zone ?? "");
+}
+
+// "Searched: hand (4), library (21)": what the engine let the chooser see.
+function revealedCardsLegend(cards: any[]) {
+  const counts = new Map<string, number>();
+  for (const card of cards) counts.set(zoneLabel(card.sourceZone), (counts.get(zoneLabel(card.sourceZone)) ?? 0) + 1);
+  return `Searched: ${[...counts].map(([zone, count]) => `${zone.toLowerCase()} (${count})`).join(", ")}`;
+}
+
+// The cards of the choice window: the choosable cards off the table, then
+// every card a visibility grant reveals for this decision, choosable ones
+// first within each zone, each card once.
+// eslint-disable-next-line react-refresh/only-export-components -- exported for visibility regression coverage.
+export function choiceWindowCardList(zoneCards: any[], revealedCards: any[]) {
+  const revealedIds = new Set(revealedCards.map((card: any) => String(card.id)));
+  const zones = [...new Set(revealedCards.map((card: any) => String(card.sourceZone ?? "")))];
+  const ordered = zones.flatMap((zone) => {
+    const inZone = revealedCards.filter((card: any) => String(card.sourceZone ?? "") === zone);
+    return [
+      ...inZone.filter((card: any) => card.selectable !== false),
+      ...inZone.filter((card: any) => card.selectable === false),
+    ];
+  });
+  return [
+    ...zoneCards.filter((card: any) => !revealedIds.has(String(card.id))),
+    ...ordered.map((card: any) => ({ ...card, revealed: true })),
+  ];
+}
+
 // eslint-disable-next-line react-refresh/only-export-components -- exported for visibility regression coverage.
 export function visibleCardNameChoices(projection: Projection) {
   const players = projection.players ?? [];
@@ -789,6 +827,13 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const zoneChoiceCards = useMemo(
     () => (cardChoice?.cards ?? []).filter((card: any) => !tableCardIds.has(String(card.id))),
     [cardChoice, tableCardIds],
+  );
+  // A search of a hidden zone (Surgical Extraction, a tutor on an opponent's
+  // library): the engine shows the chooser every card found while the effect
+  // resolves. The window lists them all, face up, the choosable ones lit.
+  const choiceWindowCards = useMemo(
+    () => choiceWindowCardList(zoneChoiceCards, cardChoice?.revealedCards ?? []),
+    [cardChoice, zoneChoiceCards],
   );
   const tableChoiceIds = useMemo(
     () => new Set<string>(tableChoiceCards.map((card: any) => String(card.id))),
@@ -1255,7 +1300,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const orderLegend = cardOrderLegend(cardChoice);
   const zoneChoicePanelWidth = Math.min(
     54,
-    Math.max(16, Math.min(zoneChoiceCards.length, 6) * 8.25 + 1.6),
+    Math.max(16, Math.min(choiceWindowCards.length, 6) * 8.25 + 1.6),
   );
   const searchableAbstractActions = abstractActions.length > 12;
   const filteredAbstractActions = searchableAbstractActions
@@ -1516,8 +1561,8 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       onHover={setHoveredCard}
       onSubmit={(actionId, cardInstanceIds) => submit(actionId, { cardInstanceIds })}
     />}
-    {cardChoice && zoneChoiceCards.length > 0 && <div
-      className={`pixi-card-choice${tableChoiceCards.length ? " mixed-zone-choice" : ""}`}
+    {cardChoice && choiceWindowCards.length > 0 && <div
+      className={`pixi-card-choice${tableChoiceCards.length && !cardChoice.revealedCards?.length ? " mixed-zone-choice" : ""}`}
       role="dialog"
       aria-label={cardChoice.prompt}
       style={tableChoiceCards.length ? undefined : {
@@ -1525,16 +1570,25 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       }}
     >
       <header><div>
-        <strong>{tableChoiceCards.length ? "Cards outside the table" : cardChoice.prompt}</strong>
+        <strong>{cardChoice.revealedCards?.length
+          ? cardChoice.prompt
+          : tableChoiceCards.length ? "Cards outside the table" : cardChoice.prompt}</strong>
+        {cardChoice.revealedCards?.length > 0 && <small className="pixi-revealed-legend">{revealedCardsLegend(cardChoice.revealedCards)}</small>}
         <span>Select {cardChoice.minimum}–{cardChoice.maximum}</span>
         {orderLegend && <small className="pixi-order-legend">{orderLegend}</small>}
       </div></header>
-      <div className="pixi-card-choice-grid">{zoneChoiceCards.map((card: any) => {
+      <div className="pixi-card-choice-grid">{choiceWindowCards.map((card: any) => {
         const order = selectedCardIds.indexOf(card.id);
+        const choosable = card.selectable !== false;
         return <button
           key={card.id}
           type="button"
-          className={order >= 0 ? "selected" : ""}
+          className={[
+            order >= 0 ? "selected" : "",
+            card.revealed ? (choosable ? "choosable" : "revealed-only") : "",
+          ].filter(Boolean).join(" ")}
+          disabled={!choosable}
+          aria-label={card.revealed ? `${card.name} (${zoneLabel(card.sourceZone)}${choosable ? "" : ", not choosable"})` : undefined}
           onClick={() => chooseCard(String(card.id))}
           onMouseEnter={() => setHoveredCard(card)}
           onMouseLeave={() => setHoveredCard(null)}
@@ -1543,6 +1597,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         >
           <img src={card.imageUrl} alt="" />
           <span>{card.name}</span>
+          {card.revealed && <small className="pixi-choice-zone">{zoneLabel(card.sourceZone)}</small>}
           {order >= 0 && <b>{order + 1}</b>}
         </button>;
       })}</div>

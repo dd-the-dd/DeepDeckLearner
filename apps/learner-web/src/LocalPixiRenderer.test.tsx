@@ -34,6 +34,7 @@ import {
   pixiScene,
   sortGameNoteCards,
   stackEventPlaybackEntries,
+  choiceWindowCardList,
   visibleCardNameChoices,
 } from "./LocalPixiRenderer";
 
@@ -506,5 +507,30 @@ describe("decision dock and table status", () => {
     expect(scene.turn).toEqual({ number: 7, playerName: "Pilot" });
     expect(scene.controls).toMatchObject({ showAdvance: false, advanceLabel: "" });
     expect(scene.status).toBe("");
+  });
+});
+
+describe("search choice window", () => {
+  test("lists every card a search reveals, choosable ones first in each zone", () => {
+    const graveyardShock = { id: "g-shock", name: "Shock", sourceZone: "graveyard" };
+    const revealed = [
+      { id: "h-bear", name: "Grizzly Bears", selectable: false, sourceZone: "hand" },
+      { id: "h-shock", name: "Shock", selectable: true, sourceZone: "hand" },
+      { id: "l-island", name: "Island", selectable: false, sourceZone: "library" },
+      { id: "l-shock", name: "Shock", selectable: true, sourceZone: "library" },
+    ];
+    const cards = choiceWindowCardList([graveyardShock, revealed[3]], revealed);
+    expect(cards.map((card: { id: string; revealed?: boolean; selectable?: boolean }) => [card.id, Boolean(card.revealed), card.selectable !== false])).toEqual([
+      ["g-shock", false, true],
+      ["h-shock", true, true],
+      ["h-bear", true, false],
+      ["l-shock", true, true],
+      ["l-island", true, false],
+    ]);
+  });
+
+  test("without a reveal the window keeps the choosable cards off the table", () => {
+    const cards = [{ id: "a", name: "A" }];
+    expect(choiceWindowCardList(cards, [])).toEqual(cards);
   });
 });
