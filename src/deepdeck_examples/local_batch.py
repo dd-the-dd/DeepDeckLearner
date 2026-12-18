@@ -705,6 +705,11 @@ def _save_replay(
                     "agentId": seat.get("agentId"),
                     "deckId": deck["id"],
                     **(
+                        {"displayName": seat["displayName"], "persona": seat.get("persona")}
+                        if seat.get("displayName")
+                        else {}
+                    ),
+                    **(
                         {"playbook": selection}
                         if (selection := playbook_selection(seat, str(deck["id"])))
                         else {}
@@ -835,7 +840,8 @@ async def _one_game(
         players.append(
             {
                 "id": player_id,
-                "name": str(seat["name"]),
+                # A competition entrant plays under its character's name at the table.
+                "name": str(seat.get("displayName") or seat["name"]),
                 "startingLife": starting_life,
                 "cards": deck["cards"],
             }

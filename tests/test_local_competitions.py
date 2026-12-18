@@ -847,3 +847,39 @@ def test_ai_entrants_get_memorable_names_stable_and_unique_with_the_pilot_kept(
     # A taken name moves the next entry to its next candidate.
     own = entrant_name(pilot, None, "deck-a1", set())
     assert entrant_name(pilot, None, "deck-a1", {own.casefold()}) != own
+
+
+def test_ai_entrants_are_characters_with_a_first_name_a_flag_and_a_portrait(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Gontran « Gobelin Comptable »: the same character for the same entry, never twice."""
+    from deepdeck_learner.competition_names import COUNTRIES, FIRST_NAMES, entrant_persona
+
+    _agents_with_decks(tmp_path)
+    monkeypatch.setattr(competitions.deck_legality, "check", lambda root, deck, **_: {"status": "ok"})
+    store, _ = service(tmp_path)
+    monkeypatch.setattr(store, "_start", lambda: None)
+    pilot = "programmatic-aaaaaaaaaaaa"
+    entrants = [
+        {"agent_id": pilot, "deck_id": "deck-a1", "name": "Pilot 0 · Deck deck-a1"},
+        {"agent_id": pilot, "deck_id": "deck-a2", "name": "Pilot 0 · Deck deck-a2"},
+        {"agent_id": pilot, "deck_id": "deck-a2", "name": "My own name"},
+    ]
+    first = store.create({"type": "single", "seed": 1, "seeding": "registration",
+                          "entrants": entrants})
+    again = store.create({"type": "single", "seed": 5, "seeding": "registration",
+                          "entrants": [entrants[0], entrants[2]]})
+    one, two, own = first["entrants"]
+    for p in (one, two):
+        persona = p["persona"]
+        assert persona["firstName"] in FIRST_NAMES and persona["country"] in COUNTRIES
+        assert p["name"] == f"{persona['firstName']} « {persona['nickname']} »"
+        assert isinstance(persona["portrait"], int)
+    assert one["name"] != two["name"]
+    assert again["entrants"][0]["name"] == one["name"]
+    assert again["entrants"][0]["persona"] == one["persona"]
+    # A typed name stays; the entrant still gets its flag and portrait.
+    assert own["name"] == "My own name" and set(own["persona"]) == {"country", "portrait"}
+    assert entrant_persona(pilot, None, "deck-a1", set()) == entrant_persona(
+        pilot, None, "deck-a1", set()
+    )

@@ -1,0 +1,6 @@
+/* A competition entrant's portrait, name and flag (PlayerPortrait.tsx). */
+.player-portrait { flex: none; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .12); background: var(--dd-card); }
+.country-flag { flex: none; margin-left: 6px; vertical-align: -1px; border-radius: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .15); }
+.entrant-badge { display: inline-flex; align-items: center; gap: 8px; min-width: 0; vertical-align: middle; }
+.entrant-badge-text { display: inline-flex; flex-direction: column; min-width: 0; }
+.entrant-badge-name { display: inline-flex; align-items: center; }

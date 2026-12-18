@@ -1,4 +1,5 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
+import { EntrantBadge } from './PlayerPortrait';
 import { lazyWithReload } from './stale-build';
 
 import AsyncActionButton from './AsyncActionButton';
@@ -210,16 +211,16 @@ export default function ReplayHub({ agents, localDecks = [], settings, jobs = []
       <header><span className="replay-origin">{item.source === 'league' ? 'League server' : 'Local Engine'}</span><span>{item.gameMode || 'Magic'}{item.roundNumber ? item.matchSummary?.scope === 'game' ? ` · Game ${item.roundNumber}` : ` · ${item.roundNumber} round${item.roundNumber > 1 ? 's' : ''}` : ''}</span>{star(item)}</header>
       <div className="replay-competitors">{(item.decks.length ? item.decks : ['']).map((id, index) => {
         const deck: DeckSummary = decks.get(id) ?? { id, name: item.deckNames?.[index] || `Deck ${index + 1}`, version: 1, colors: [], playableCardCount: 0, unavailable: !id };
-        return <div className="replay-competitor" key={`${id}:${index}`}><DeckArtwork deck={deck} /><div><small>Seat {index + 1} · {item.participants?.[index]?.kind === 'human' ? 'Player' : 'Pilot'}</small><strong>{item.deckNames?.[index] || deck.name}</strong><span>{item.participants?.[index]?.name || item.modelName}</span>{decks.has(id) && <ManaColors colors={deck.colors} />}</div></div>;
+        return <div className="replay-competitor" key={`${id}:${index}`}><DeckArtwork deck={deck} /><div><small>Seat {index + 1} · {item.participants?.[index]?.kind === 'human' ? 'Player' : 'Pilot'}</small><strong>{item.deckNames?.[index] || deck.name}</strong><span><EntrantBadge name={item.participants?.[index]?.displayName || item.participants?.[index]?.name || item.modelName || ''} persona={item.participants?.[index]?.persona} size={24} /></span>{decks.has(id) && <ManaColors colors={deck.colors} />}</div></div>;
       })}</div>
-      <ReplayMatchFacts summary={item.matchSummary} names={item.participants?.map((participant) => participant.name)} />
+      <ReplayMatchFacts summary={item.matchSummary} names={item.participants?.map((participant) => participant.displayName || participant.name)} />
       <footer><div><strong className={complete(item) ? 'recording-complete' : 'recording-partial'}>{complete(item) ? 'Completed match' : recordingStatusLabel(item.gameStatus)}</strong><small>{dateLabel(item.createdAtUnixMs)}{item.durationSeconds != null ? ` · ${Math.round(item.durationSeconds)}s recorded` : ''} · {item.frameCount} steps</small></div><button type="button" className="primary-action replay-watch" onClick={() => { setSelected(item); setOpenError(''); }}>Watch match <span aria-hidden="true">↗</span></button></footer>
     </article>)}</section>}
     {!loading && !visible.length && libraryError && <EmptyState title="Recordings could not be confirmed in this view">Retry the unavailable libraries. A read failure does not mean your recordings were removed.</EmptyState>}
     {!loading && hasSnapshot && !libraryError && !visible.length && <EmptyState title={favoritesOnly ? 'No favorite in this view' : 'No recording in this view'}>{favoritesOnly ? 'Star a match to find it here and keep it safe.' : 'Choose All games or Local to see playtests. League recordings arrive after your agent plays online.'}</EmptyState>}
     {selected && <dialog className="replay-theater" ref={dialog} aria-labelledby="replay-theater-title" onCancel={(event) => { event.preventDefault(); setSelected(null); }}>
       <header className="replay-theater-header"><button type="button" className="secondary-action" onClick={() => setSelected(null)}>← Back to replays</button><div><small>{selected.source === 'league' ? 'League server' : 'Local Engine'} · {selected.gameMode || 'Magic'}</small><h2 id="replay-theater-title">{matchTitle(selected)}</h2></div>{star(selected)}<details><summary>Match details</summary><div><p>{selected.participants?.map((participant) => participant.name).join(' vs ') || selected.modelName}</p>{replay && <ReplayPlaySettings metadata={replay.metadata} />}<small>{dateLabel(selected.createdAtUnixMs)}</small></div></details></header>
-      <ReplayMatchFacts summary={selected.matchSummary} names={selected.participants?.map((participant) => participant.name)} />
+      <ReplayMatchFacts summary={selected.matchSummary} names={selected.participants?.map((participant) => participant.displayName || participant.name)} />
       {!complete(selected) && <p className="replay-partial-notice" role="status">{recordingStatusNotice(selected.gameStatus)} You can watch every saved step, but the rest of the match was not recorded.</p>}
       {openError && <Notice tone="error">{openError}</Notice>}
       <div className="replay-stage">{replay ? <Suspense fallback={<p className="stage-loading">Opening table…</p>}><LocalPixiReplay key={replay.id} replay={replay} deckVersionIds={selected.decks} frameIndex={frame} onFrameIndexChange={setFrame} onExit={() => setSelected(null)} /></Suspense> : <p className="stage-loading" role="status">{openError ? 'The recording could not be loaded.' : 'Opening recording…'}</p>}</div>

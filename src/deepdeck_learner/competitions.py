@@ -1064,16 +1064,26 @@ class CompetitionService:
 
     @staticmethod
     def _name_entrants(c: dict[str, Any]) -> None:
-        """A memorable name for every AI entrant still named after its pilot, unique in the
-        competition and the same for the same agent, variant and deck. A name the player
-        typed is kept; the pilot's technical name stays in `pilotName`."""
-        from .competition_names import entrant_name
+        """A memorable character for every AI entrant still named after its pilot: a first name
+        and a nickname ("Gontran « Gobelin Comptable »"), unique in the competition and the same
+        for the same agent, variant and deck. Every AI entrant gets a `persona` (country flag and
+        portrait seed); a name the player typed is kept, and the pilot's technical name stays in
+        `pilotName`."""
+        from .competition_names import entrant_persona
 
         renamed = [p for p in c["entrants"] if p.pop("_defaultName", False)]
         taken = {str(p["name"]).casefold() for p in c["entrants"] if p not in renamed}
-        for p in renamed:
-            p["name"] = entrant_name(p["agent_id"], p.get("playbook"), p["deck_id"], taken)
-            taken.add(p["name"].casefold())
+        for p in c["entrants"]:
+            if p.get("kind") == "human":
+                continue
+            rename = p in renamed
+            persona = entrant_persona(
+                p["agent_id"], p.get("playbook"), p["deck_id"], taken, rename=rename
+            )
+            if rename:
+                p["name"] = str(persona.pop("name"))
+                taken.add(str(persona["nickname"]).casefold())
+            p["persona"] = persona
 
     def _draw_random_entrants(self, c: dict[str, Any]) -> None:
         """Draw every random agent and deck once, from the tournament seed, before any match.
@@ -1512,6 +1522,10 @@ class CompetitionService:
                         "player_name": people[p]["name"],
                     }
                     if people[p].get("kind") == "human"
+                    # The entrant's character: its name on the table and in the replay, with its
+                    # flag and portrait; the pilot keeps its own name in the statistics.
+                    else {"display_name": people[p]["name"], "persona": people[p]["persona"]}
+                    if people[p].get("persona")
                     else {}
                 ),
             }
