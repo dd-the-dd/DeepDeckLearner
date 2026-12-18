@@ -17,6 +17,7 @@ from urllib.parse import quote
 import httpx
 import psutil
 
+from .database import connect
 from .experience import experience_settings, write_replay
 from .league_connection import normalize_platform_url, platform_url
 from .replay_lock import replay_storage_lock
@@ -213,7 +214,7 @@ class LeagueReplayCollector:
         self.run, _ = find_model_run(self.root, model_id)
         self.database = self.root / ".deepdeck" / "league-replays" / "collector.db"
         self.database.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.database) as connection:
+        with connect(self.database) as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS replay_inbox ("
@@ -257,7 +258,7 @@ class LeagueReplayCollector:
         games = snapshot.get("games", [])
         if not games and snapshot.get("gameId") and snapshot.get("status") in FINISHED:
             games = [{"id": snapshot["gameId"], "status": snapshot["status"]}]
-        with sqlite3.connect(self.database) as connection:
+        with connect(self.database) as connection:
             for game in games:
                 if not isinstance(game, dict) or game.get("status") not in FINISHED:
                     continue
@@ -310,7 +311,7 @@ class LeagueReplayCollector:
                 )
         base_url = platform_url()
         checked = int(time.time() * 1000)
-        with sqlite3.connect(self.database) as connection:
+        with connect(self.database) as connection:
             rows = connection.execute(
                 "SELECT game_id, snapshot,claim_token,claim_owner_pid,claim_owner_started FROM replay_inbox "
                 "WHERE model_id = ? AND status = 'pending' AND source_url=? "
@@ -327,7 +328,7 @@ class LeagueReplayCollector:
                 continue  # A slow live download is not an expired crashed worker.
             token = uuid.uuid4().hex
             attempted = int(time.time() * 1000)
-            with sqlite3.connect(self.database) as connection:
+            with connect(self.database) as connection:
                 claimed = connection.execute(
                     "UPDATE replay_inbox SET claim_token=?,claim_expires_at=?,last_attempt_at=?,claim_owner_pid=?,claim_owner_started=? "
                     "WHERE model_id=? AND game_id=? AND status='pending' AND (claim_expires_at IS NULL OR claim_expires_at<=?)",
@@ -360,14 +361,14 @@ class LeagueReplayCollector:
                     body = response.json()
                     trace = _object(_object(body).get("data", body))
                     self._save(replay_id, trace, json.loads(raw))
-                with sqlite3.connect(self.database) as connection:
+                with connect(self.database) as connection:
                     connection.execute(
                         "UPDATE replay_inbox SET status = 'collected', last_error = NULL, snapshot='{}', "
                         "collected_at = ? WHERE model_id = ? AND game_id = ? AND claim_token=?",
                         (int(time.time() * 1000), self.model_id, game_id, token),
                     )
             except (httpx.HTTPError, ValueError, OSError) as error:
-                with sqlite3.connect(self.database) as connection:
+                with connect(self.database) as connection:
                     connection.execute(
                         "UPDATE replay_inbox SET last_error = ? WHERE model_id = ? AND game_id = ? AND claim_token=?",
                         (str(error), self.model_id, game_id, token),
@@ -378,7 +379,7 @@ class LeagueReplayCollector:
                 ):
                     break
             finally:
-                with sqlite3.connect(self.database) as connection:
+                with connect(self.database) as connection:
                     connection.execute(
                         "UPDATE replay_inbox SET claim_token=NULL,claim_expires_at=NULL,claim_owner_pid=NULL,claim_owner_started=NULL WHERE model_id=? AND game_id=? AND claim_token=?",
                         (self.model_id, game_id, token),
@@ -438,7 +439,7 @@ class LeagueReplayCollector:
                 write_replay(self.root, destination, value)
 
     def status(self, *, enabled: bool = True) -> dict[str, Any]:
-        with sqlite3.connect(self.database) as connection:
+        with connect(self.database) as connection:
             counts = dict(
                 connection.execute(
                     "SELECT status, count(*) FROM replay_inbox WHERE model_id = ? GROUP BY status",

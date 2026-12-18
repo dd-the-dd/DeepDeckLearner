@@ -24,6 +24,7 @@ import networkx as nx  # type: ignore[import-untyped]
 
 from . import deck_legality
 from .commander_season import SCHEDULE_VERSION, required_match_step, season_tables
+from .database import connect
 from .local_seats import competition_player_id, local_player_ids
 from .memory_guard import admits_another_match
 from .play_settings import (
@@ -969,7 +970,7 @@ class CompetitionService:
                     )
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=DATABASE_TIMEOUT_SECONDS)
+        return connect(self.path, timeout=DATABASE_TIMEOUT_SECONDS)
 
     def _save(self, c: dict[str, Any]) -> None:
         c["updatedAt"] = now()
