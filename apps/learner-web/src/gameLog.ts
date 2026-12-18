@@ -153,8 +153,16 @@ export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): G
         return who(event.playerId, `pay ${detail.amount} life.`, `pays ${detail.amount} life.`);
       case "cardDiscarded":
         return who(event.playerId, `discard ${card(event)}.`, `discards ${card(event)}.`);
-      case "librarySearched":
-        return who(event.playerId, "search your library.", "searches their library.");
+      case "librarySearched": {
+        // The Engine names whose library was searched (Surgical Extraction
+        // searches its target's owner's library, a tutor the searcher's own).
+        const owner = detail.libraryOwnerId;
+        if (!owner || owner === event.playerId) {
+          return who(event.playerId, "search your library.", "searches their library.");
+        }
+        const library = isYou(owner) ? "your library" : `${playerNames.get(String(owner)) ?? "a player"}'s library`;
+        return who(event.playerId, `search ${library}.`, `searches ${library}.`);
+      }
       case "tokenCreated":
         return who(event.playerId, `create ${card(event)}.`, `creates ${card(event)}.`);
       case "permanentDied":
