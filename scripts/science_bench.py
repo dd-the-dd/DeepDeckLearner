@@ -92,6 +92,8 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     "main-pilot": lambda: _main_pilot(),
     "main-pilot-no-playbook": lambda: _main_pilot(playbook=False),
     "main-pilot-plans": lambda: _main_pilot(plans=True),
+    # Playbook v2 as the app runs it: the main pilot, its playbook, combat plans and cast equity.
+    "main-pilot-v2": lambda: _main_pilot_v2(),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 
@@ -283,6 +285,12 @@ def _main_pilot(*, playbook: bool = True, plans: bool = False) -> Agent:
     if not plans:
         agent._attack_planner = None  # type: ignore[attr-defined]
         agent._block_planner = None  # type: ignore[attr-defined]
+    return agent
+
+
+def _main_pilot_v2() -> Agent:
+    agent = _main_pilot(plans=True)
+    agent.enable_cast_equity()  # type: ignore[attr-defined]
     return agent
 
 
