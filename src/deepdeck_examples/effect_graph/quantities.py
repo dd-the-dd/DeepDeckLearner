@@ -29,7 +29,9 @@ def evaluate_quantity(
         return None
     kind = quantity.get("kind")
     if kind == "integer":
-        return float(quantity.get("value", 0))
+        value = quantity.get("value", 0)
+        # A malformed integer (not a number) is unknown, never a crash.
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
     if kind == "revealUntil":
         return reveal_until(quantity, library)
     if kind == "revealTake":

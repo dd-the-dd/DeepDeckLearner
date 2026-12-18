@@ -106,6 +106,13 @@ def test_a_planner_error_falls_back_and_is_recorded() -> None:
     assert agent.counters["fallback.error"] == 1 and agent.errors[0].startswith("ValueError: boom")
 
 
+def test_a_malformed_integer_quantity_is_unknown() -> None:
+    from deepdeck_examples.effect_graph.quantities import evaluate_quantity
+
+    assert evaluate_quantity({"kind": "integer", "value": {"kind": "x"}}) is None
+    assert evaluate_quantity({"kind": "integer", "value": 2}) == 2.0
+
+
 def test_the_v3_seat_variant_is_named() -> None:
     assert playbook_variant("v3") == "v3"
     assert with_playbook_suffix("Tempo", "v3") == "Tempo · Playbook v3"
