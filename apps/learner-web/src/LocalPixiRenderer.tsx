@@ -487,6 +487,20 @@ function revealedCardsLegend(cards: any[]) {
   return `Searched: ${[...counts].map(([zone, count]) => `${zone.toLowerCase()} (${count})`).join(", ")}`;
 }
 
+/**
+ * The selection a card choice starts with. A search that shows the cards it
+ * looked through ("any number" of the cards found, as Surgical Extraction)
+ * starts with every card found chosen, when they all fit: the usual play is
+ * to take them all, and the player can still drop some or choose none.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- exported for selection regression coverage.
+export function initialCardSelection(cardChoice: any): string[] {
+  const initial = cardChoice?.initialSelectedCardIds ?? [];
+  if (initial.length || !cardChoice?.revealedCards?.length || cardChoice.kind === "cardOrder") return initial;
+  const ids = (cardChoice.cards ?? []).map((card: any) => String(card.id));
+  return ids.length > 0 && ids.length <= Number(cardChoice.maximum ?? 0) ? ids : [];
+}
+
 // The cards of the choice window: the choosable cards off the table, then
 // every card a visibility grant reveals for this decision, choosable ones
 // first within each zone, each card once.
@@ -970,7 +984,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   };
   const initialScene = useRef(scene);
   const initialSelectionKey = JSON.stringify(
-    projection.resolutionCardChoice?.initialSelectedCardIds ?? [],
+    initialCardSelection(projection.resolutionCardChoice),
   );
   const loopNumber = loopNumberPrompt(projection.numberChoice);
   // Loop counts default to the maximum (accept / ask for everything); others to the minimum.
@@ -1601,7 +1615,19 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
           {order >= 0 && <b>{order + 1}</b>}
         </button>;
       })}</div>
-      {tableChoiceCards.length === 0 && <button type="button" disabled={!cardSelectionValid} onClick={() => submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds })}>Confirm selection</button>}
+      {cardChoice.revealedCards?.length > 0 && <div className="pixi-choice-bulk">
+        <button
+          type="button"
+          disabled={cardChoice.cards.length > Number(cardChoice.maximum) || selectedCardIds.length === cardChoice.cards.length}
+          onClick={() => setSelectedCardIds(cardChoice.cards.map((card: any) => String(card.id)))}
+        >Choose all ({cardChoice.cards.length})</button>
+        <button
+          type="button"
+          disabled={selectedCardIds.length === 0 || Number(cardChoice.minimum) > 0}
+          onClick={() => setSelectedCardIds([])}
+        >Choose none</button>
+      </div>}
+      {(tableChoiceCards.length === 0 || cardChoice.revealedCards?.length > 0) && <button type="button" disabled={!cardSelectionValid} onClick={() => submit(cardChoice.options[0].actionId, { cardInstanceIds: selectedCardIds })}>Confirm selection ({selectedCardIds.length})</button>}
     </div>}
     {projection.numberChoice && <div className="pixi-action-palette">
       <strong>{loopNumber?.label ?? projection.numberChoice.prompt}</strong>

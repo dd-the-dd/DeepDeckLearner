@@ -34,7 +34,7 @@ import {
   pixiScene,
   sortGameNoteCards,
   stackEventPlaybackEntries,
-  choiceWindowCardList,
+  choiceWindowCardList, initialCardSelection,
   visibleCardNameChoices,
 } from "./LocalPixiRenderer";
 
@@ -532,5 +532,22 @@ describe("search choice window", () => {
   test("without a reveal the window keeps the choosable cards off the table", () => {
     const cards = [{ id: "a", name: "A" }];
     expect(choiceWindowCardList(cards, [])).toEqual(cards);
+  });
+
+  test("a search starts with every card found chosen when they all fit", () => {
+    // Surgical Extraction on Mishra's Bauble: the graveyard target, the copy
+    // in hand and the copy in the library.
+    const search = {
+      cards: [{ id: "g-bauble" }, { id: "h-bauble" }, { id: "l-bauble" }],
+      maximum: 3,
+      minimum: 0,
+      revealedCards: [{ id: "h-bauble", selectable: true, sourceZone: "hand" }],
+    };
+    expect(initialCardSelection(search)).toEqual(["g-bauble", "h-bauble", "l-bauble"]);
+    // Thoughtseize takes one card among several: nothing is chosen for it.
+    expect(initialCardSelection({ ...search, maximum: 1 })).toEqual([]);
+    // A choice that reveals nothing keeps the engine's initial selection.
+    expect(initialCardSelection({ ...search, revealedCards: undefined, initialSelectedCardIds: ["x"] })).toEqual(["x"]);
+    expect(initialCardSelection({ ...search, revealedCards: undefined })).toEqual([]);
   });
 });
