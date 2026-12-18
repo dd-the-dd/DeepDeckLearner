@@ -23,7 +23,14 @@ def configure_local_http_loop() -> None:
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
-WORKER_MODULES = frozenset({"deepdeck_examples.run", "deepdeck_examples.local_batch"})
+WORKER_MODULES = frozenset(
+    {
+        "deepdeck_examples.run",
+        "deepdeck_examples.local_batch",
+        # The format pilots' background playbook compile (`format_pilots.compile_command`).
+        "deepdeck_learner.deck_playbooks",
+    }
+)
 
 
 def frozen() -> bool:

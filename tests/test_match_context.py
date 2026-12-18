@@ -409,3 +409,37 @@ def test_a_deck_name_ending_in_s_takes_a_bare_apostrophe() -> None:
     assert possessive("Boros Humains") == "Boros Humains'"
     row = {"card": "Bolt", "dropEarly": [0, 0, 0], "cutValue": 0.1, "cutEarly": [0, 0, 0], "cuts": [], "turnShift": 0}
     assert top_reason(row, [], {}, "Boros Humains") == "Takes 10 pts off Boros Humains' wins"
+
+
+def test_closing_never_waits_for_a_running_report_and_writes_no_cache(tmp_path: Path) -> None:
+    """The Player's exit must not wait for a report: the workers are daemon threads that Python
+    does not join at exit (a ThreadPoolExecutor's are), and a report finishing after `close()`
+    writes no cache file."""
+    import concurrent.futures.thread as executor_threads
+
+    two_decks(tmp_path)
+    started, release = threading.Event(), threading.Event()
+    calls: list[dict[str, Any]] = []
+
+    def slow(payload: dict[str, Any]) -> dict[str, Any]:
+        calls.append(payload)
+        started.set()
+        release.wait(5)
+        return report()
+
+    contexts = MatchContexts(tmp_path, slow, digest=lambda payload: "digest")
+    assert contexts.get(["aggro", "reanimator"], "legacy")["status"] == "pending"
+    assert started.wait(5)
+    workers = list(contexts._pool._threads)
+    assert workers and all(t.daemon for t in workers)
+    assert not any(t in executor_threads._threads_queues for t in workers)
+    contexts.close()
+    # Another pair (the other deck on the play) is not started any more.
+    assert contexts.get(["reanimator", "aggro"], "legacy")["status"] == "pending"
+    release.set()
+    for worker in workers:
+        worker.join(5)
+        assert not worker.is_alive()
+    assert len(calls) == 1  # Nothing new started after close().
+    assert not list((tmp_path / ".deepdeck" / "cache").rglob("*.json"))
+    assert not list((tmp_path / ".deepdeck" / "cache").rglob("*.pending"))

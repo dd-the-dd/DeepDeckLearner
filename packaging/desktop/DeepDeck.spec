@@ -35,7 +35,7 @@ app = EXE(gui_pyz, gui.scripts, [], exclude_binaries=True, name="DeepDeck", cons
 worker = Analysis(
     [str(repo / "packaging" / "desktop" / "worker.py")],
     datas=[], binaries=[],
-    hiddenimports=["deepdeck_examples.run", "deepdeck_examples.local_batch"],
+    hiddenimports=["deepdeck_examples.run", "deepdeck_examples.local_batch", "deepdeck_learner.deck_playbooks"],
     **common,
 )
 worker_pyz = PYZ(worker.pure)

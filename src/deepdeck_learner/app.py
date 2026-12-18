@@ -189,6 +189,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         precompiler.start_backfill()  # Background: startup never waits on the Engine.
         yield
+        match_contexts.close()  # A report still computing must not hold the exit.
 
     app = FastAPI(title="DeepDeckLearner local controller", version="1.0", lifespan=lifespan)
     app.state.playbook_lab = playbook_lab

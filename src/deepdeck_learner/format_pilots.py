@@ -275,6 +275,15 @@ def compile_deck_playbook(
     )
 
 
+def compile_command(spec: Path) -> list[str]:
+    """The child that compiles one playbook from its spec file. From source it is this Python
+    with `-m deepdeck_learner.deck_playbooks`; in the packaged Player, `sys.executable` is the
+    windowed DeepDeck.exe, which takes no `-m`, so the bundled console worker runs the module."""
+    from .runtime import worker_argv
+
+    return worker_argv([sys.executable, "-m", "deepdeck_learner.deck_playbooks", str(spec)])
+
+
 def compile_in_child(
     root: Path,
     deck_id: str,
@@ -298,7 +307,7 @@ def compile_in_child(
             encoding="utf-8",
         )
         process = subprocess.Popen(
-            [sys.executable, "-m", "deepdeck_learner.deck_playbooks", str(spec)],
+            compile_command(spec),
             env=dict(os.environ),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
