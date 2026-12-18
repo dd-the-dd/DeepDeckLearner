@@ -805,7 +805,7 @@ class NetBuilder:
                     if zone:
                         inputs.append((f"{zone}:{owner}", Least(amount, tokens(f"{zone}:{owner}"))))
                         outputs.append((f"exile:{owner}", amount))
-                        if short == "lib":
+                        if zone == "lib":
                             outputs.append((f"libOut:{owner}", amount))
                 else:
                     self.net.unclassified[f"edge:moves:{source}->{target}"] += 1

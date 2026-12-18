@@ -182,3 +182,18 @@ def test_budgets_make_turns_cost_passes() -> None:
     assert budgeted.plan["mill"] == 3 and budgeted.plan["draw:p2"] == 5
     assert budgeted.passes > plain.passes and budgeted.hmax > plain.hmax
     assert plain.plan["mill"] == 4
+
+
+def test_a_spell_that_exiles_the_top_of_its_library_counts_the_cards_removed() -> None:
+    library = {"kind": "library", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}
+    peek: dict[str, Any] = {
+        "name": "Peek", "typeLine": "Sorcery", "manaCost": "{1}",
+        "rules": [{"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+            {"id": "topCards", "kind": "bind",
+             "value": {"kind": "libraryTopCards", "count": {"kind": "integer", "value": 1}, "zone": library}},
+            {"kind": "moveCards", "cards": {"kind": "boundObjects", "binding": "topCards"},
+             "to": {"kind": "exile", "faceDown": False, "player": {"kind": "ownerOf", "object": {"kind": "candidate"}}}},
+        ]}],
+    }
+    outputs = {place for place, _ in build_petri_net([peek]).transitions["cast:me:Peek"].outputs}
+    assert {"exile:me", "libOut:me"} <= outputs
