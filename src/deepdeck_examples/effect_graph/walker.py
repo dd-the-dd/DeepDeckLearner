@@ -1003,8 +1003,12 @@ class CardWalker:
         elif kind == "grantPlayerKeyword":
             # Hexproof for a player (Veil of Summer).
             self.emit("protects", self.ability, res(me, "life"), path, protection=str(effect.get("keyword") or kind))
-        elif kind in {"putCounters", "modifyPowerToughness"}:
-            self.emit("produces", self.ability, res(me, "counters" if kind == "putCounters" else "creatures"), path, quantity=effect.get("count") or effect.get("power"))
+        elif kind == "putCounters":
+            self.emit("produces", self.ability, res(me, "counters"), path, quantity=effect.get("count"))
+        elif kind == "modifyPowerToughness":
+            # a pump: more power on a creature (no new body), for the turn when it has a duration
+            self.emit("produces", self.ability, res(me, "creatures"), path, quantity=effect.get("power"),
+                      effect=kind, untilEndOfTurn=bool(effect.get("duration")) or None)
         elif kind == "sacrificePermanent":
             self.emit("consumes", res(me, "permanents"), self.ability, path)
         elif kind not in STRUCTURAL:

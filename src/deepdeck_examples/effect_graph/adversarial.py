@@ -472,7 +472,7 @@ class AndOrSearch:
         kind = t.id.split(":")[2]
         info = self.net.kinds.get((self.player, kind), {})
         return float(info.get("power", 0.0)) + marking.get(f"anthem:{self.player}", 0.0) \
-            + marking.get(f"boost:{self.player}:{kind}", 0.0)
+            + marking.get(f"boost:{self.player}:{kind}", 0.0) + marking.get(f"boostEot:{self.player}:{kind}", 0.0)
 
     def _block_trade(self, t: Transition) -> int:
         """2 when the blockers kill the attacker and one survives, 1 when either, 0 for a chump."""
@@ -684,7 +684,8 @@ class Expectimax:
                 continue
             count = sum(marking.get(f"{zone}:{q}:{kind}", 0.0) for zone in ("bf", "tapped", "new", "atk", "blocking"))
             if count > 0:
-                power = float(info.get("power", 0.0)) + marking.get(f"anthem:{q}", 0.0) + marking.get(f"boost:{q}:{kind}", 0.0)
+                power = float(info.get("power", 0.0)) + marking.get(f"anthem:{q}", 0.0) \
+                    + marking.get(f"boost:{q}:{kind}", 0.0) + marking.get(f"boostEot:{q}:{kind}", 0.0)
                 total += count * max(0.0, power) * (2 if "doubleStrike" in info.get("keywords", ()) else 1)
         return total
 
