@@ -245,16 +245,16 @@ test('conceding asks for confirmation, then concedes the human seat at the engin
   const conceded = { ...view, revision: 2, decision: null, state: { ...view.state, status: "completed", outcome: { winner: "local-agent", reason: "concession" } } };
   const fetchMock = vi.fn<typeof fetch>((_url, init) => response(init?.method === 'POST' ? conceded : view));
   vi.stubGlobal('fetch', fetchMock);
-  const confirm = vi.fn(() => false);
-  vi.stubGlobal('confirm', confirm);
   render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={vi.fn()} />);
   await screen.findByTestId('pixi-renderer');
   fireEvent.click(screen.getByRole('button', { name: 'Concede' }));
-  expect(confirm).toHaveBeenCalledOnce();
+  expect(screen.getByRole('alertdialog', { name: 'Concede this game?' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 
-  confirm.mockReturnValue(true);
   fireEvent.click(screen.getByRole('button', { name: 'Concede' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Concede game' }));
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/concede'))).toBe(true));
   const [url, init] = fetchMock.mock.calls.find(([target]) => String(target).endsWith('/concede'))!;
   expect(url).toBe("http://127.0.0.1:8897/game/sessions/game-session:8/concede");

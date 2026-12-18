@@ -12,6 +12,7 @@ import {
 
 import type { DeckPresentation } from "./api";
 import { submitActionSequence } from "./actionSequence";
+import { useConfirm } from "./ConfirmPanel";
 import { viewForLocalSeat } from './local-seat-privacy';
 import './local-seat-privacy.css';
 
@@ -258,10 +259,16 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
   // In shared-screen play only the seat looking at the screen concedes.
   const concedingPlayer = hotSeat ? viewerId : humans[0] ?? null;
   const concedingLost = Boolean(concedingPlayer && currentView?.state?.outcome && currentView.state.outcome.winner !== concedingPlayer);
+  const confirmConcede = useConfirm();
   const canConcede = Boolean(currentView && !handover && concedingPlayer && !concedingLost && !matchFinished(currentView));
   const concede = useCallback(async () => {
     if (!concedingPlayer || busy) return;
-    if (!window.confirm("Concede this game? You lose it immediately; in a best-of-three the match goes on.")) return;
+    const confirmed = await confirmConcede.ask({
+      title: "Concede this game?",
+      children: "You lose this game immediately. In a best-of-three, the match goes on with the next game.",
+      confirmLabel: "Concede game",
+    });
+    if (!confirmed) return;
     setBusy(true);
     setError("");
     try {
@@ -271,7 +278,7 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
     } finally {
       setBusy(false);
     }
-  }, [acceptView, busy, concedingPlayer, engineUrl, sessionId]);
+  }, [acceptView, busy, concedingPlayer, confirmConcede, engineUrl, sessionId]);
 
   // "Attack all" / "Clear attackers": one Engine step per id, busy throughout.
   const submitSequence = useCallback(async (actionIds: string[]) => {
@@ -345,6 +352,7 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
       {/* Pixi draws its own "Back to lab" in the top bar; this one only covers the screens without it. */}
       {(!currentView || handover) && <button className="local-table-exit" type="button" disabled={closing} onClick={() => void leave()}>{closing ? 'Saving replay & closing…' : 'Back to lab'}</button>}
       {canConcede && !closing && <button className="local-table-concede" type="button" disabled={busy} onClick={() => void concede()}>Concede</button>}
+      {confirmConcede.panel && <div className="local-table-concede-confirm">{confirmConcede.panel}</div>}
       {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
       <main className="local-game-stage">
         {(closeError || error) && <p className="form-error" role="alert">{closeError || (hotSeat ? 'The local table could not refresh or accept the action. Private hands are hidden while reconnecting; no action is automatically retried.' : error)}</p>}
