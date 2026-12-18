@@ -1,19 +1,21 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { defineComponent, nextTick } from "vue";
 
-const seen = vi.hoisted(() => ({ props: [] as Array<Record<string, unknown>>, stage: null as null | { emit: (event: string, value: unknown) => void } }));
+const seen = vi.hoisted(() => ({ props: [] as Array<Record<string, unknown>>, stage: null as null | { emit: (event: string, value: unknown) => void }, game: null as null | { emit: (event: string, value: unknown) => void } }));
 
 vi.mock("@deepdeck/pixi", () => ({
   PixiGame: defineComponent({
     name: "PixiGame",
-    props: { matchContext: { type: Object, default: null }, scene: Object, mode: String },
-    setup(props) {
+    props: { matchContext: { type: Object, default: null }, scene: Object, mode: String, sound: { type: Object, default: null } },
+    emits: ["sound-state"],
+    setup(props, { emit }) {
+      seen.game = { emit: (event, value) => emit(event as "sound-state", value) };
       return () => { seen.props.push({ component: "PixiGame", ...props }); return null; };
     },
   }),
   PixiBroadcastStage: defineComponent({
     name: "PixiBroadcastStage",
-    props: { labels: Object, matchContext: { type: Object, default: null }, scene: Object, scenes: Array, frameIndex: Number, playing: Boolean, settings: [String, Object] },
+    props: { labels: Object, matchContext: { type: Object, default: null }, scene: Object, scenes: Array, frameIndex: Number, playing: Boolean, settings: [String, Object], sound: { type: Object, default: null } },
     emits: ["hold", "update:playbackRate", "broadcast-cue"],
     setup(props, { attrs, emit }) {
       seen.stage = { emit: (event, value) => emit(event as "hold", value) };
@@ -30,7 +32,22 @@ const events = { controls: noop, decision: noop, settled: noop, card: noop, exit
 const context: MatchContext = { status: "ready", players: {}, favourite: null, event: null };
 const mounted: Array<{ unmount: () => void }> = [];
 
-afterEach(() => { mounted.splice(0).forEach((vue) => vue.unmount()); seen.props = []; seen.stage = null; });
+afterEach(() => { mounted.splice(0).forEach((vue) => vue.unmount()); seen.props = []; seen.stage = null; seen.game = null; });
+
+test("both tables get the host's sound and report its state; without it they stay silent", async () => {
+  const state = vi.fn();
+  const sound = { settings: { enabled: true, theme: "auto" }, layer: "calm", signal: null, decks: null, gameKey: "g", resetKey: "g:0" };
+  for (const mode of ["play", "replay"] as const) {
+    const table = mountPixi(document.createElement("div"), {}, { ...events, soundState: { current: state } } as never, mode);
+    mounted.push(table.vue);
+    expect(seen.props.at(-1)?.sound).toBeNull();
+    table.currentSound.value = sound as never;
+    await nextTick();
+    expect(seen.props.at(-1)?.sound).toEqual(sound);
+  }
+  seen.game?.emit("sound-state", { running: true, needsGesture: false, error: "", theme: "tides" });
+  expect(state).toHaveBeenCalledWith({ running: true, needsGesture: false, error: "", theme: "tides" });
+});
 
 test("spectator tables pass the match context to Pixi, player tables never do", async () => {
   const replay = mountPixi(document.createElement("div"), {}, events as never, "replay");

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { createSoundGraph, currentSoundGraph, disposeSoundGraph } from './audio-engine';
+import { createSoundGraph, currentSoundGraph, disposeSoundGraph } from '../../../external/deepdeck-pixi/src/helpers/audio/audioEngine.mjs';
 import { createFakeAudioContext } from './fake-audio-context';
 import { createReplayRecorder, cropPlan, DISPLAY_MEDIA_OPTIONS, extensionFor, pickMimeType, recordingFileName, RECORDING_SIZES } from './replay-recorder';
 import { FakeMediaRecorder, fakeEnvironment, fakeSoundGraph, installMediaStream } from './replay-recorder-fakes';
