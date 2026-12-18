@@ -382,6 +382,27 @@ def check(root: Path, deck: Mapping[str, Any], *, fetch: bool = True) -> dict[st
     return enforce(root, cards, str(deck.get("format", "legacy")), fetch=fetch)[1]
 
 
+def illegal_report(root: Path, deck_id: str) -> dict[str, Any] | None:
+    """The report of a downloaded deck that cannot be made legal, else None.
+
+    Uses the cached card legalities, like the deck pickers, so a launch never waits on
+    Scryfall. A deck that cannot be read, or has no card list, is left to the launch, which
+    reports it."""
+    try:
+        deck = json.loads((root / ".deepdeck" / "decks" / f"{deck_id}.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(deck, dict) or not deck.get("cards"):
+        return None
+    report = check(root, deck, fetch=False)
+    return report if report["status"] == "illegal" else None
+
+
+def legal_deck_ids(root: Path, deck_ids: Iterable[str]) -> list[str]:
+    """The decks a random draw may pick: never one that cannot be made legal."""
+    return [deck_id for deck_id in deck_ids if illegal_report(root, str(deck_id)) is None]
+
+
 _REASONS = {
     "banned": "banned",
     "not_legal": "not legal in this format",

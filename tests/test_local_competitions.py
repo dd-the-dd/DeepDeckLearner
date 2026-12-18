@@ -695,6 +695,52 @@ def test_random_agents_and_decks_are_drawn_once_at_start_from_the_seed(
         assert deck_ids == {drawn[player]["deck_id"]}
 
 
+def test_a_random_draw_never_picks_a_deck_that_cannot_be_made_legal(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    _agents_with_decks(tmp_path)
+    decks = tmp_path / ".deepdeck" / "decks"
+    # Far under 60 cards: no legal Legacy copy can be made. Pilot 1 keeps only illegal decks.
+    (decks / "deck-a1.json").write_text(
+        json.dumps({"id": "deck-a1", "name": "Deck deck-a1", "format": "legacy",
+                    "cards": [{"name": "Island", "quantity": 60, "section": "main",
+                               "typeLine": "Basic Land — Island"}]}),
+        encoding="utf-8",
+    )
+    for deck_id in ("deck-a2", "deck-b1", "deck-b2"):
+        (decks / f"{deck_id}.json").write_text(
+            json.dumps({"id": deck_id, "name": f"Deck {deck_id}", "format": "legacy",
+                        "cards": [{"name": "Island", "quantity": 10, "section": "main"}]}),
+            encoding="utf-8",
+        )
+    for seed in range(8):
+        store, _ = service(tmp_path)
+        monkeypatch.setattr(store, "_start", lambda: None)
+        c = store.create(
+            {
+                "type": "round_robin",
+                "seed": seed,
+                "parallel_matches": 1,
+                "entrants": [
+                    {"agent_id": "random", "deck_id": "random", "name": "Random agent"},
+                    {"agent_id": "programmatic-aaaaaaaaaaaa", "deck_id": "random", "name": "Mine"},
+                ],
+            }
+        )
+        assert {p["deck_id"] for p in c["entrants"]} == {"deck-a1"}
+        assert c["entrants"][0]["agent_id"] == "programmatic-aaaaaaaaaaaa"
+    with pytest.raises(ValueError, match="none of this agent's decks is legal"):
+        store.create(
+            {
+                "type": "round_robin",
+                "entrants": [
+                    {"agent_id": "programmatic-bbbbbbbbbbbb", "deck_id": "random", "name": "B"},
+                    {"agent_id": "programmatic-aaaaaaaaaaaa", "deck_id": "deck-a1", "name": "A"},
+                ],
+            }
+        )
+
+
 def test_random_agent_is_accepted_but_not_with_a_chosen_deck() -> None:
     c = create_competition(
         {

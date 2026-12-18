@@ -41,3 +41,22 @@ test('human random pools use matching local decks without requiring agent master
   const result=playPool({kind:'human',agentId:'',deckId:'random',deckTag:'tempo'},'legacy',[first],[tempo,combo]);
   expect(result.decks.map(d=>d.id)).toEqual(['tempo']);expect(result.candidates).toEqual([]);expect(result.problem).toBe('');
 });
+test('a deck that cannot be made legal is never drawn at random, for a player or an AI',()=>{
+  const broken={...combo,id:'broken',name:'Broken',legality:{status:'illegal',problems:['Too few cards'],changes:[]}} as DeckSummary;
+  const adjusted={...tempo,legality:{status:'adjusted',problems:[],changes:[{name:'Brainstorm',section:'main',reason:'copy_limit',quantity:1}]}} as DeckSummary;
+  const pilot={...first,deckVersionIds:['tempo','broken'],decks:[tempo,broken]};
+  const ai=playPool(seat,'legacy',[pilot],[adjusted,broken]);
+  expect(ai.decks.map(d=>d.id)).toEqual(['tempo']);expect(ai.problem).toBe('');
+  const human=playPool({kind:'human',agentId:'',deckId:'random'},'legacy',[],[adjusted,broken]);
+  expect(human.decks.map(d=>d.id)).toEqual(['tempo']);
+  // Only illegal decks: no pool at all, so the table cannot start.
+  expect(playPool(seat,'legacy',[{...first,deckVersionIds:['broken'],decks:[broken]}],[broken]).problem).toContain('legal');
+});
+test('choosing a deck that cannot be made legal is refused with its reason',()=>{
+  const broken={...combo,id:'broken',name:'Broken',legality:{status:'illegal',problems:['Too few cards'],changes:[]}} as DeckSummary;
+  for(const kind of ['human','agent'] as const){
+    const result=playPool({kind,agentId:kind==='agent'?'random':'',deckId:'broken'},'legacy',[{...first,deckVersionIds:['broken'],decks:[broken]}],[broken]);
+    expect(result.decks).toEqual([]);
+    expect(result.problem).toBe('Broken is not legal in Legacy: Too few cards. Fix it in Decks or choose another deck.');
+  }
+});

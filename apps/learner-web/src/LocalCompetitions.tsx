@@ -209,7 +209,9 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const entrantDecks = (p: DraftEntrant) => {
     const pool = p.kind === 'human' ? decks : p.agent_id === 'random' ? available.flatMap(a => a.decks) : available.find(a => a.id === p.agent_id)?.decks ?? [];
     return pool.filter(d => d.id === p.deck_id || (p.kind !== 'human' && p.deck_id === 'random'))
-      .map(d => decks.find(known => known.id === d.id) ?? d);
+      .map(d => decks.find(known => known.id === d.id) ?? d)
+      // A random draw never picks a deck that cannot be made legal: those leave the pool.
+      .filter(d => p.deck_id !== 'random' || d.legality?.status !== 'illegal');
   };
   const checkedDecks = [...new Map(entrants.flatMap(entrantDecks).map(d => [d.id, d])).values()];
   const flaggedDecks = checkedDecks.filter(d => d.legality && d.legality.status !== 'ok');
@@ -219,6 +221,7 @@ export function CompetitionBuilder({ agents, decks = [], refreshDecks, engineUrl
   const validation = n < 2 ? 'Add at least two entrants.'
     : checkedDecks.some(d => d.legality?.status === 'illegal') ? 'A selected deck cannot be made legal. Fix it or choose another deck.'
     : entrants.some(p => p.kind === 'human' ? !decks.some(d => d.id === p.deck_id && d.format === format && !d.unavailable) : !(p.agent_id === 'random' ? available.length > 0 && p.deck_id === 'random' : available.some(a => a.id === p.agent_id && (p.deck_id === 'random' || a.decks.some(d => d.id === p.deck_id && !d.unavailable))))) ? 'Choose a local deck for the player and an available agent with a mastered deck for each AI.'
+    : entrants.some(p => p.kind !== 'human' && p.deck_id === 'random' && !entrantDecks(p).length) ? 'A random deck needs at least one legal mastered deck. Fix a deck in Decks or choose another agent.'
     : entrants.some(p => p.kind !== 'human' && p.playbook && !available.some(a => a.id === p.agent_id && supportsPlaybookVariant(a))) ? 'A Playbook entrant needs a pilot that supports the Playbook variant.'
     : rr && !whole(legs, 1, 10) ? 'Choose a whole number of round-robin legs from 1 to 10.'
     : cutField && !whole(playoffCut, 2, n) ? `Choose between 2 and ${n} playoff qualifiers.`
