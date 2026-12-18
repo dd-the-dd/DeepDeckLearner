@@ -231,6 +231,75 @@ def alternate_clock(value: Card | Mapping[str, Any]) -> tuple[float, float]:
     return mill, poison
 
 
+SPELL_TAX_MODIFIERS = frozenset({"additionalCastingCost", "increaseCastingCost"})
+"""Static-ability modifiers that make spells cost more (Thalia, Glowrider, Sphere of Resistance).
+`increaseOwnCastingCost` (Fireball's extra targets) is a cost of the card itself, not a tax."""
+
+
+def spell_tax(value: Card | Mapping[str, Any]) -> str | None:
+    """Which spells a permanent's static ability taxes, read from the Engine IR: "noncreature"
+    (Thalia, Guardian of Thraben), "spells" (any other filter), or None when it taxes nothing
+    or only its controller's spells."""
+    rules = value.rules if isinstance(value, Card) else _definition(value).get("rules", [])
+    for node in _ir_nodes(rules):
+        if node.get("kind") != "staticAbility":
+            continue
+        for modifier in node.get("modifiers") or ():
+            if not isinstance(modifier, Mapping) or modifier.get("kind") not in SPELL_TAX_MODIFIERS:
+                continue
+            players = modifier.get("players")
+            if isinstance(players, Mapping) and players.get("kind") in {"you", "controller"}:
+                continue
+            where = modifier.get("where")
+            operand = where.get("operand") if isinstance(where, Mapping) else None
+            if (
+                isinstance(where, Mapping)
+                and where.get("kind") == "not"
+                and isinstance(operand, Mapping)
+                and operand.get("kind") == "cardTypeContains"
+                and str(operand.get("value", "")).casefold() == "creature"
+            ):
+                return "noncreature"
+            return "spells"
+    return None
+
+
+def taxed_cards(tax: str | None, cards: Iterable[Card]) -> int:
+    """How many of `cards` (a hand) a `spell_tax` makes cost more: nonland cards, and only the
+    noncreature ones for a noncreature tax."""
+    if tax is None:
+        return 0
+    return sum(
+        not card.is_type("Land") and (tax != "noncreature" or not card.is_type("Creature"))
+        for card in cards
+    )
+
+
+def burn_damage(card: Card | Mapping[str, Any], action: Action | None = None, default: int = 3) -> int:
+    """Damage a burn spell deals to each chosen target: X from the cast's `xValue` decision
+    (Fireball's damage is X, split evenly among its targets), else the IR's `dealDamage`
+    amount, else `default`. Read from the IR, never from the card's text."""
+    action = compatible_action(action) if action is not None else None
+    decisions = action.raw.get("decisions") if action is not None else None
+    decisions = decisions if isinstance(decisions, Mapping) else {}
+    x_value = decisions.get("xValue")
+    rules = card.rules if isinstance(card, Card) else _definition(card).get("rules", [])
+    nodes = list(_ir_nodes(rules))
+    if isinstance(x_value, (int, float)) and not isinstance(x_value, bool):
+        divided = any(node.get("kind") == "dealDividedDamage" for node in nodes)
+        targets = (len(action.target_player_ids) + len(action.target_permanent_ids)) if action else 1
+        return int(x_value) // max(1, targets) if divided else int(x_value)
+    if "{x}" in card_mana_cost(card).casefold():
+        return 0  # an X spell without its X: nothing known to be dealt
+    for node in nodes:
+        if node.get("kind") in {"dealDamage", "dealDividedDamage"}:
+            amount = node.get("amount")
+            amount = amount.get("value") if isinstance(amount, Mapping) else amount
+            if isinstance(amount, (int, float)) and not isinstance(amount, bool):
+                return int(amount)
+    return default
+
+
 def _definition(value: Card | Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(value, Card):
         return value.definition
@@ -579,7 +648,10 @@ def _base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
         tags.update(("mill", "alternate_clock"))
     if poison:
         tags.update(("poison", "alternate_clock"))
-    if any(token in text for token in ("deal damage", "dealdamage", "loses life", "loselife")):
+    if any(
+        token in text
+        for token in ("deal damage", "dealdamage", "dealdivideddamage", "loses life", "loselife")
+    ):
         tags.add("burn")
     if any(token in text for token in ("gain life", "gainlife", "lifelink")):
         tags.add("life_gain")
@@ -645,6 +717,7 @@ def _base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
         )
     ):
         tags.add("ramp")
+    own_cost = "increaseowncastingcost" in text or "this spell costs" in text
     if any(
         token in text
         for token in (
@@ -653,7 +726,9 @@ def _base_card_tags(value: Card | Mapping[str, Any]) -> set[str]:
             "cost more to cast",
             "enters the battlefield tapped",
         )
-    ):
+    ) and not own_cost or spell_tax(value):
+        # Thalia's "Noncreature spells cost {1} more" matches none of the phrases: its IR does.
+        # Fireball's "This spell costs {1} more" is its own cost, not a tax on the opponent.
         tags.add("tax")
     if mana_value(value) >= 6 and "creature" in tags:
         tags.add("combo_payoff")
@@ -1635,6 +1710,56 @@ class WeightedDecisionGraph:
             total += permanent_value(target) if value is None else value
         return total
 
+    def _score_combat_fog(
+        self,
+        decision: Decision,
+        action: Action,
+        source: Card | None,
+        targets: Sequence[Card],
+        adjustments: Mapping[str, float],
+        values: list[ScoreContribution],
+    ) -> None:
+        """An activation that prevents a target's combat damage (Maze of Ith), read from the IR:
+        worth the power of the opposing attacker it stops, most when it stops lethal damage."""
+        if source is None or action.kind != "activateAbility" or not targets:
+            return
+        parameters = action.raw.get("decisions", {})
+        rule_index = parameters.get("abilityRuleIndex") if isinstance(parameters, dict) else None
+        rules = source.rules
+        rule = rules[rule_index] if type(rule_index) is int and 0 <= rule_index < len(rules) else None
+        if not isinstance(rule, Mapping) or not any(
+            node.get("kind") == "preventDamage"
+            and node.get("combatOnly")
+            and isinstance(node.get("recipient"), Mapping)
+            and node["recipient"].get("kind") == "chosenTarget"
+            for node in _ir_nodes(rule.get("effects", []))
+        ):
+            return
+        combat = decision.game.raw.get("combat")
+        attacks = combat.get("attackers", []) if isinstance(combat, Mapping) else []
+        attackers = {str(a.get("attackerId")) for a in attacks if isinstance(a, Mapping)}
+        opponents = {player.id for player in decision.game.opponents}
+        stopped = [t for t in targets if t.id in attackers and t.controller in opponents]
+        if not stopped:
+            return
+        power = sum(max(0, t.power) for t in stopped)
+        incoming = sum(
+            max(0, card.power)
+            for player in decision.game.opponents
+            for card in player.battlefield
+            if card.id in attackers
+        )
+        life = decision.game.me.life
+        lethal = incoming >= life > incoming - power
+        self._add(
+            values,
+            "combat_survival",
+            30 + 15 * power + (200 if lethal else 0),
+            f"Stop {power} combat damage from {stopped[0].name}"
+            + (": it would be lethal." if lethal else "."),
+            weight_adjustment=adjustments.get("combat_survival", 0.0),
+        )
+
     def _score_land_denial(
         self,
         decision: Decision,
@@ -1783,18 +1908,20 @@ class WeightedDecisionGraph:
                 )
             )
             lost_colors = (available_colors(source) - other_colors) & own_demand
+            # The trade is one land for one land: they lose one too, priced above. Only our own
+            # mana shortage after it costs extra.
             scarcity = (
-                125
+                100
                 if not remaining
-                else 75
+                else 40
                 if len(remaining) == 1
-                else 25
+                else 10
                 if len(remaining) == 2
                 else 0
             )
             add(
                 "resource_preservation",
-                -(50 + scarcity),
+                -(30 + scarcity),
                 f"Sacrificing {source.name} leaves {len(remaining)} of our lands: account for our own mana development.",
             )
             if lost_colors:
@@ -2039,11 +2166,14 @@ class WeightedDecisionGraph:
                 ),
                 default=20,
             )
+            damage = burn_damage(source, action) if source is not None else 3
+            # Fireball for X = 1 into 20 life is not Lightning Bolt: the clock moves by the damage.
             self._add(
                 values,
                 "clock_pressure",
-                42 + max(0, 10 - target_life) * 7,
-                "Direct damage advances the active clock.",
+                42 * min(1.0, damage / 3) + max(0, 10 - target_life) * 7 * min(1.0, damage / 3)
+                + (120 if 0 < target_life <= damage else 0),
+                f"Direct damage ({damage}) advances the active clock.",
                 weight_adjustment=adjustments.get("clock_pressure", 0.0),
             )
         aimed = self._player_threat(
@@ -2076,6 +2206,30 @@ class WeightedDecisionGraph:
                 "Answer opposing permanent value and board pressure.",
                 weight_adjustment=adjustments.get("interaction", 0.0),
             )
+            # A permanent that taxes our spells (Thalia) slows every turn we keep it: a priority target.
+            taxed = max(
+                (
+                    taxed_cards(
+                        spell_tax(target),
+                        [card for card in decision.game.me.hand if source is None or card.id != source.id],
+                    )
+                    for target in opposing_targets
+                ),
+                default=0,
+            )
+            taxing = any(spell_tax(target) for target in opposing_targets)
+            if taxing:
+                self._add(
+                    values,
+                    "clock_disruption",
+                    40 + 15 * min(4, taxed),
+                    f"Remove a tax on our spells ({taxed} in hand cost more while it stays).",
+                    weight_adjustment=adjustments.get("clock_disruption", 0.0),
+                )
+            # Land denial (Wasteland) prices its land target in `_score_land_denial`.
+            denial = source is not None and source.is_type("Land") and all(
+                target.is_type("Land") for target in opposing_targets
+            )
             combo_targets = sum(
                 bool(
                     set(card_tags(target, self.policy.patterns))
@@ -2099,7 +2253,7 @@ class WeightedDecisionGraph:
                     "Disrupt a clock that is close to winning.",
                     weight_adjustment=adjustments.get("clock_disruption", 0.0),
                 )
-            elif opposing_value < 40:
+            elif opposing_value < 40 and not taxing and not denial:
                 self._add(
                     values,
                     "resource_preservation",
@@ -2110,6 +2264,7 @@ class WeightedDecisionGraph:
         if friendly_value:
             self._add(values, "card_value", -0.8 * friendly_value, "Avoid harming our permanents.")
         self._score_land_denial(decision, action, source, targets, adjustments, values)
+        self._score_combat_fog(decision, action, source, targets, adjustments, values)
         if "protection" in tags and friendly_targets:
             self._add(
                 values,

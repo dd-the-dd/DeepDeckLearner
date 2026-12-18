@@ -1,0 +1,614 @@
+{
+ "Wasteland": {
+  "typeLine": "Land",
+  "manaCost": "",
+  "oracleText": "{T}: Add {C}.\n{T}, Sacrifice this land: Destroy target nonbasic land.",
+  "power": null,
+  "toughness": null,
+  "rules": [
+   {
+    "costs": [
+     {
+      "kind": "tap",
+      "object": {
+       "kind": "self"
+      }
+     }
+    ],
+    "effects": [
+     {
+      "kind": "addMana",
+      "mana": "{C}",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     }
+    ],
+    "kind": "manaAbility",
+    "source": {
+     "kind": "self"
+    }
+   },
+   {
+    "costs": [
+     {
+      "kind": "tap",
+      "object": {
+       "kind": "self"
+      }
+     },
+     {
+      "kind": "sacrificePermanent",
+      "permanent": {
+       "kind": "self"
+      }
+     }
+    ],
+    "declaration": {
+     "decisions": [
+      {
+       "candidates": {
+        "kind": "permanents",
+        "where": {
+         "kind": "and",
+         "operands": [
+          {
+           "kind": "not",
+           "operand": {
+            "kind": "typeLineContains",
+            "value": "Basic"
+           }
+          },
+          {
+           "kind": "cardTypeContains",
+           "value": "Land"
+          }
+         ]
+        }
+       },
+       "id": "targetPermanent",
+       "kind": "chooseTargets",
+       "maximum": 1,
+       "minimum": 1
+      }
+     ],
+     "kind": "castingDeclaration"
+    },
+    "effects": [
+     {
+      "kind": "destroyPermanent",
+      "permanent": {
+       "id": "targetPermanent",
+       "kind": "chosenTarget"
+      }
+     }
+    ],
+    "kind": "activatedAbility",
+    "source": {
+     "kind": "self"
+    }
+   }
+  ]
+ },
+ "Volcanic Island": {
+  "typeLine": "Land — Island Mountain",
+  "manaCost": "",
+  "oracleText": "({T}: Add {U} or {R}.)",
+  "power": null,
+  "toughness": null,
+  "rules": []
+ },
+ "Lightning Bolt": {
+  "typeLine": "Instant",
+  "manaCost": "{R}",
+  "oracleText": "Lightning Bolt deals 3 damage to any target.",
+  "power": null,
+  "toughness": null,
+  "rules": [
+   {
+    "declaration": {
+     "decisions": [
+      {
+       "candidates": {
+        "kind": "anyTarget"
+       },
+       "id": "targetDamageable",
+       "kind": "chooseTargets",
+       "maximum": 1,
+       "minimum": 1
+      }
+     ],
+     "kind": "castingDeclaration"
+    },
+    "effects": [
+     {
+      "amount": {
+       "kind": "integer",
+       "value": 3
+      },
+      "kind": "dealDamage",
+      "recipient": {
+       "id": "targetDamageable",
+       "kind": "chosenTarget"
+      },
+      "source": {
+       "kind": "self"
+      }
+     }
+    ],
+    "kind": "spellAbility",
+    "source": {
+     "kind": "self"
+    }
+   }
+  ]
+ },
+ "Ponder": {
+  "typeLine": "Sorcery",
+  "manaCost": "{U}",
+  "oracleText": "Look at the top three cards of your library, then put them back in any order. You may shuffle.\nDraw a card.",
+  "power": null,
+  "toughness": null,
+  "rules": [
+   {
+    "effects": [
+     {
+      "bind": "lookedCards",
+      "count": {
+       "kind": "integer",
+       "value": 3
+      },
+      "kind": "lookAtTopCards",
+      "zone": {
+       "kind": "library",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     },
+     {
+      "id": "remainderOrder",
+      "kind": "chooseOrder",
+      "objects": {
+       "binding": "lookedCards",
+       "kind": "boundObjects"
+      },
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     {
+      "cards": {
+       "decisionId": "remainderOrder",
+       "kind": "decisionResult"
+      },
+      "kind": "moveCards",
+      "order": {
+       "decisionId": "remainderOrder",
+       "kind": "decisionOrder"
+      },
+      "to": {
+       "kind": "library",
+       "player": {
+        "kind": "ownerOf",
+        "object": {
+         "kind": "candidate"
+        }
+       },
+       "position": "top"
+      }
+     },
+     {
+      "effects": [
+       {
+        "kind": "shuffleZone",
+        "zone": {
+         "kind": "library",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       }
+      ],
+      "kind": "optionalEffects",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     }
+    ],
+    "kind": "spellAbility",
+    "source": {
+     "kind": "self"
+    }
+   },
+   {
+    "effects": [
+     {
+      "count": {
+       "kind": "integer",
+       "value": 1
+      },
+      "kind": "drawCards",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     }
+    ],
+    "kind": "spellAbility",
+    "source": {
+     "kind": "self"
+    }
+   }
+  ]
+ },
+ "Brainstorm": {
+  "typeLine": "Instant",
+  "manaCost": "{U}",
+  "oracleText": "Draw three cards, then put two cards from your hand on top of your library in any order.",
+  "power": null,
+  "toughness": null,
+  "rules": [
+   {
+    "effects": [
+     {
+      "count": {
+       "kind": "integer",
+       "value": 3
+      },
+      "kind": "drawCards",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     {
+      "count": {
+       "kind": "minimum",
+       "operands": [
+        {
+         "kind": "integer",
+         "value": 2
+        },
+        {
+         "kind": "countObjects",
+         "objects": {
+          "kind": "cardsInZone",
+          "where": null,
+          "zone": {
+           "kind": "hand",
+           "player": {
+            "kind": "controllerOf",
+            "object": {
+             "kind": "self"
+            }
+           }
+          }
+         }
+        }
+       ]
+      },
+      "from": {
+       "kind": "cardsInZone",
+       "where": null,
+       "zone": {
+        "kind": "hand",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      "id": "chosenZoneCards",
+      "kind": "chooseCards",
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     {
+      "id": "remainderOrder",
+      "kind": "chooseOrder",
+      "objects": {
+       "decisionId": "chosenZoneCards",
+       "kind": "decisionResult"
+      },
+      "player": {
+       "kind": "controllerOf",
+       "object": {
+        "kind": "self"
+       }
+      }
+     },
+     {
+      "cards": {
+       "decisionId": "remainderOrder",
+       "kind": "decisionResult"
+      },
+      "kind": "moveCards",
+      "order": {
+       "decisionId": "remainderOrder",
+       "kind": "decisionOrder"
+      },
+      "to": {
+       "kind": "library",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       },
+       "position": "top"
+      }
+     }
+    ],
+    "kind": "spellAbility",
+    "source": {
+     "kind": "self"
+    }
+   }
+  ]
+ },
+ "Thalia, Guardian of Thraben": {
+  "typeLine": "Legendary Creature — Human Soldier",
+  "manaCost": "{1}{W}",
+  "oracleText": "First strike\nNoncreature spells cost {1} more to cast.",
+  "power": "2",
+  "toughness": "1",
+  "rules": [
+   {
+    "ability": {
+     "kind": "firstStrike"
+    },
+    "kind": "keywordAbility",
+    "source": {
+     "kind": "self"
+    }
+   },
+   {
+    "activeWhile": {
+     "kind": "inZone",
+     "object": {
+      "kind": "self"
+     },
+     "zone": {
+      "kind": "battlefield"
+     }
+    },
+    "kind": "staticAbility",
+    "modifiers": [
+     {
+      "cost": {
+       "kind": "payMana",
+       "manaCost": "{1}"
+      },
+      "kind": "additionalCastingCost",
+      "players": {
+       "kind": "eachPlayer"
+      },
+      "where": {
+       "kind": "not",
+       "operand": {
+        "kind": "cardTypeContains",
+        "value": "Creature"
+       }
+      }
+     }
+    ],
+    "source": {
+     "kind": "self"
+    }
+   }
+  ]
+ },
+ "Plains": {
+  "typeLine": "Basic Land — Plains",
+  "manaCost": "",
+  "oracleText": "({T}: Add {W}.)",
+  "power": null,
+  "toughness": null,
+  "rules": []
+ },
+ "Scrubland": {
+  "typeLine": "Land — Plains Swamp",
+  "manaCost": "",
+  "oracleText": "({T}: Add {W} or {B}.)",
+  "power": null,
+  "toughness": null,
+  "rules": []
+ },
+ "Mountain": {
+  "typeLine": "Basic Land — Mountain",
+  "manaCost": "",
+  "oracleText": "({T}: Add {R}.)",
+  "power": null,
+  "toughness": null,
+  "rules": []
+ },
+ "Fireball": {
+  "typeLine": "Sorcery",
+  "manaCost": "{X}{R}",
+  "oracleText": "This spell costs {1} more to cast for each target beyond the first.\nFireball deals X damage divided evenly, rounded down, among any number of targets.",
+  "power": null,
+  "toughness": null,
+  "rules": [
+   {
+    "activeWhile": {
+     "kind": "inZone",
+     "object": {
+      "kind": "self"
+     },
+     "zone": {
+      "kind": "stackOrCast"
+     }
+    },
+    "kind": "staticAbility",
+    "modifiers": [
+     {
+      "kind": "increaseOwnCastingCost",
+      "manaCost": "{1}",
+      "per": "targetBeyondFirst"
+     }
+    ],
+    "source": {
+     "kind": "self"
+    }
+   },
+   {
+    "declaration": {
+     "decisions": [
+      {
+       "candidates": {
+        "kind": "anyTarget"
+       },
+       "id": "targetDamageable",
+       "kind": "chooseTargets",
+       "maximum": {
+        "kind": "add",
+        "left": {
+         "allPlayers": true,
+         "kind": "countPermanents"
+        },
+        "right": {
+         "kind": "countPlayers"
+        }
+       },
+       "minimum": 0
+      }
+     ],
+     "kind": "castingDeclaration"
+    },
+    "effects": [
+     {
+      "amount": {
+       "decisionId": "xValue",
+       "kind": "decisionResult"
+      },
+      "division": "evenlyRoundedDown",
+      "kind": "dealDividedDamage",
+      "source": {
+       "kind": "self"
+      },
+      "targetsDecisionId": "targetDamageable"
+     }
+    ],
+    "kind": "spellAbility",
+    "source": {
+     "kind": "self"
+    }
+   }
+  ]
+ },
+ "Maze of Ith": {
+  "typeLine": "Land",
+  "manaCost": "",
+  "oracleText": "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.",
+  "power": null,
+  "toughness": null,
+  "rules": [
+   {
+    "costs": [
+     {
+      "kind": "tap",
+      "object": {
+       "kind": "self"
+      }
+     }
+    ],
+    "declaration": {
+     "decisions": [
+      {
+       "candidates": {
+        "kind": "permanents",
+        "where": {
+         "kind": "and",
+         "operands": [
+          {
+           "kind": "isAttacking"
+          },
+          {
+           "kind": "cardTypeContains",
+           "value": "Creature"
+          }
+         ]
+        }
+       },
+       "id": "targetPermanent",
+       "kind": "chooseTargets",
+       "maximum": 1,
+       "minimum": 1
+      }
+     ],
+     "kind": "castingDeclaration"
+    },
+    "effects": [
+     {
+      "kind": "untapPermanent",
+      "permanent": {
+       "id": "targetPermanent",
+       "kind": "chosenTarget"
+      }
+     },
+     {
+      "amount": {
+       "kind": "all"
+      },
+      "combatOnly": true,
+      "duration": {
+       "kind": "untilEndOfCurrentTurn"
+      },
+      "kind": "preventDamage",
+      "recipient": {
+       "id": "targetPermanent",
+       "kind": "chosenTarget"
+      },
+      "recipientAlsoSource": true
+     }
+    ],
+    "kind": "activatedAbility",
+    "source": {
+     "kind": "self"
+    }
+   }
+  ]
+ },
+ "Grizzly Bears": {
+  "typeLine": "Creature — Bear",
+  "manaCost": "{1}{G}",
+  "oracleText": "",
+  "power": "2",
+  "toughness": "2",
+  "rules": []
+ },
+ "Craw Wurm": {
+  "typeLine": "Creature — Wurm",
+  "manaCost": "{4}{G}{G}",
+  "oracleText": "",
+  "power": "6",
+  "toughness": "4",
+  "rules": []
+ }
+}
