@@ -1042,7 +1042,8 @@ class NetBuilder:
                     arc = (f"lifeLost:{owner}", amount)
                     outputs.append(arc)
                     self._face[(ability, str(edge.get("provenance", {}).get("path")))] = arc
-                elif resource in {"creatures", "permanents"} and owner != side and edge.get("effect") in TARGET_EFFECTS:
+                elif resource in {"creatures", "permanents"} and owner != side and \
+                        edge.get("effect") in TARGET_EFFECTS and not self.own_choice(side, name, index):
                     picks.append((edge, "target", resource))
                 elif resource == "hand" and (f"res:{owner}:library", edge["provenance"].get("path")) in draw_paths:
                     outputs.append((f"drawReq:{owner}", amount))
@@ -1090,6 +1091,20 @@ class NetBuilder:
                     self.net.unclassified[f"edge:moves:{source}->{target}"] += 1
         picks += self.grants(side, name, index)
         return inputs, outputs, picks
+
+    def own_choice(self, side: str, name: str, index: int) -> bool:
+        """The ability's objects are chosen among its controller's own permanents (an IR
+        `choosePermanents` whose candidates the source's controller controls): no removal."""
+        rules = [r for r in self.definitions.get(side, {}).get(name, {}).get("rules") or [] if isinstance(r, Mapping)]
+        if index >= len(rules):
+            return False
+        for effect in rules[index].get("effects") or []:
+            if isinstance(effect, Mapping) and str(effect.get("kind", "")).startswith("choose"):
+                controller = (effect.get("candidates") or {}).get("controller") or {}
+                if controller.get("kind") in {"you", "controllerOf"} and \
+                        (controller.get("object") or {"kind": "self"}).get("kind") == "self":
+                    return True
+        return False
 
     def grants(self, side: str, name: str, index: int) -> list[tuple[Mapping[str, Any], str, str]]:
         """Keywords an ability grants until end of turn, read from the rule's effects (the v1
@@ -1415,7 +1430,9 @@ class NetBuilder:
                 inputs, outputs = [], [(f"boost:{q}:{kind}", const(attached["power"]))]
             out.append(Transition(
                 f"{base.id}@{kind}", base.kind, base.side, base.card, f"{base.label} on {kind}",
-                inputs=[*base.inputs, *inputs], reads=list(base.reads), guards=list(base.guards),
+                inputs=[*base.inputs, *inputs],
+                reads=[*base.reads, *([] if inputs else [(f"bf:{q}:{kind}", const(1))])],  # a creature to enchant
+                guards=list(base.guards),
                 outputs=[*base.outputs, *outputs], generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "enchants": kind},
             ))

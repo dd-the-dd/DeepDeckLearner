@@ -83,6 +83,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         started = time.perf_counter()
         net, andor = self._searcher(decision)
         marking = self._marking(net, decision)
+        if decision.game.raw.get("stack"):
+            # the net has no stack: something waits to resolve (a trigger of the line's own
+            # move, too), Playbook v2 answers (it passes); a line in progress is kept
+            self.counters["search.stack"] += 1
+            return net, SearchResult("stack", seconds=time.perf_counter() - started)
         if self._line is not None and self._line["net"] is net:
             node = self._follow(andor, self._line["node"], marking)
             if node is not None and node.proven:
@@ -119,7 +124,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         turn = decision.game.turn
         if self._banned_turn != turn:
             self._banned_turn, self._banned = turn, set()
-        if decision.kind == "priority":
+        if decision.kind == "priority" and not decision.game.raw.get("stack"):
             for steps, _ in andor.all_my_moves.moves(marking, forced=False):
                 step = self._action_step(net, steps)
                 if step is None or net.transitions[step.transition].kind not in {"cast", "land", "activate"}:
@@ -153,6 +158,18 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if _step(candidate.marking) == step and _compared(candidate.marking) == observed:
                 found = candidate
         return found
+
+    async def _priority(self, decision: Decision) -> DecisionResponse:
+        if self._line is not None and decision.game.raw.get("stack"):
+            # a proven line waits for the stack to resolve (its own move's trigger, say): pass
+            action = decision.first("passPriority")
+            if action is not None:
+                self.counters["line.waitStack"] += 1
+                self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
+                                     "reason": "Pass priority: the proven line goes on once the stack resolves.",
+                                     "netPlan": {"model": MODEL, "proof": "waiting"}}
+                return decision.choose(action)
+        return await super()._priority(decision)
 
     # -- not proven: Playbook v2, with the minimax's veto
 
