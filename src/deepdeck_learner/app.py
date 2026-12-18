@@ -124,6 +124,7 @@ from .matchup_analysis import (
     matchup_lines_report,
 )
 from .models import deck_statistics, local_models, training_statistics
+from .playbook_lab import PlaybookLab
 from .playbooks import (
     agent_playbooks,
     check_shared_playbook,
@@ -175,6 +176,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     from .benchmarks import BenchmarkService
 
     local_benchmarks = BenchmarkService(resolved_root, manager)
+    playbook_lab = PlaybookLab(manager)
     from .league_queue import LeagueQueueService, QueueConflict
 
     league_rotation = LeagueQueueService(resolved_root, manager)
@@ -189,6 +191,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         yield
 
     app = FastAPI(title="DeepDeckLearner local controller", version="1.0", lifespan=lifespan)
+    app.state.playbook_lab = playbook_lab
 
     def adopt(*deck_ids: Any) -> None:
         deck_imported(resolved_root, deck_ids)
@@ -740,6 +743,49 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(error)) from error
         except ValueError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+
+    # The playbook lab: each step of the playbook agent, run by hand and timed (playbook_lab.py).
+    @app.post("/api/v1/playbook-lab/compile")
+    def playbook_lab_compile(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return playbook_lab.compile(payload, local_engine_url())
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @app.post("/api/v1/playbook-lab/{lab_id}/infer")
+    def playbook_lab_infer(lab_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return playbook_lab.infer(lab_id, payload)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail=str(error.args[0])) from error
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/playbook-lab/{lab_id}/game")
+    async def playbook_lab_game(
+        lab_id: str, payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return await playbook_lab.capture_game(lab_id, payload, local_engine_url())
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail=str(error.args[0])) from error
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/playbook-lab/{lab_id}/decide")
+    async def playbook_lab_decide(lab_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return await playbook_lab.decide(lab_id, payload)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail=str(error.args[0])) from error
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.put("/api/v1/agent-studio/agents/{agent_id}/playbook/overlays")
     def save_programmatic_agent_playbook_overlay(

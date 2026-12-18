@@ -1,0 +1,46 @@
+.playbook-lab { display: grid; gap: 18px; max-width: 1200px; }
+.playbook-lab .lab-intro h2 { margin: 0 0 6px; }
+.playbook-lab .lab-pipeline { display: flex; gap: 8px; padding: 0; margin: 8px 0 0; list-style: none; counter-reset: lab; flex-wrap: wrap; }
+.playbook-lab .lab-pipeline li { counter-increment: lab; padding: 4px 10px; border-radius: 999px; background: var(--surface-2, rgba(127, 127, 127, .12)); }
+.playbook-lab .lab-pipeline li::before { content: counter(lab) ". "; font-weight: 700; }
+.playbook-lab .lab-step { display: grid; gap: 12px; padding: 16px; border-radius: 12px; border: 1px solid var(--line, rgba(127, 127, 127, .25)); background: var(--surface, transparent); }
+.playbook-lab .lab-step h3 { margin: 0; }
+.playbook-lab .lab-inputs { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.playbook-lab .lab-inputs > * { min-width: 220px; }
+.playbook-lab .lab-inputs label { display: grid; gap: 4px; }
+.playbook-lab .lab-note { padding: 10px 14px; border-left: 3px solid #7c6cf0; border-radius: 6px; background: rgba(124, 108, 240, .08); font-size: .92em; }
+.playbook-lab .lab-note strong:first-child { display: block; margin-bottom: 4px; }
+.playbook-lab .lab-note p { margin: 4px 0; }
+.playbook-lab .lab-result { display: grid; gap: 10px; }
+.playbook-lab .lab-latency { display: inline-block; padding: 2px 8px; border-radius: 6px; font-variant-numeric: tabular-nums; background: rgba(46, 160, 67, .14); }
+.playbook-lab .lab-table { width: 100%; border-collapse: collapse; font-size: .9em; }
+.playbook-lab .lab-table th, .playbook-lab .lab-table td { padding: 4px 8px; border-bottom: 1px solid var(--line, rgba(127, 127, 127, .2)); text-align: left; vertical-align: top; }
+.playbook-lab .lab-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.playbook-lab .lab-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
+.playbook-lab .lab-chip { display: inline-flex; gap: 4px; align-items: center; margin: 2px 4px 2px 0; padding: 2px 8px; border-radius: 999px; background: var(--surface-2, rgba(127, 127, 127, .14)); font-size: .9em; }
+.playbook-lab .lab-chip small { opacity: .7; }
+.playbook-lab .lab-chip.theirs { background: rgba(220, 80, 80, .14); }
+.playbook-lab .lab-chip.tapped { font-style: italic; opacity: .75; }
+.playbook-lab .lab-chip button { padding: 0 4px; border: 0; background: none; cursor: pointer; }
+.playbook-lab .lab-muted { opacity: .7; }
+.playbook-lab .lab-book summary { cursor: pointer; font-weight: 600; }
+.playbook-lab .lab-book h4 { margin: 10px 0 4px; }
+.playbook-lab .lab-hit td, .playbook-lab .lab-playbook td { background: rgba(124, 108, 240, .08); }
+.playbook-lab .lab-outside td { background: rgba(220, 150, 40, .12); }
+.playbook-lab .lab-selected td { background: rgba(46, 160, 67, .12); }
+.playbook-lab .lab-sum td { font-weight: 600; }
+.playbook-lab .lab-verdict { margin: 0; }
+.playbook-lab .lab-decisions { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; max-height: 320px; overflow: auto; }
+.playbook-lab .lab-decisions button { display: grid; gap: 2px; text-align: left; padding: 6px 8px; border-radius: 8px; }
+.playbook-lab .lab-decisions button.selected { outline: 2px solid #2ea043; }
+.playbook-lab .lab-decisions span { font-size: .85em; opacity: .8; }
+.playbook-lab .lab-chosen { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; padding: 12px 16px; border-radius: 10px; background: rgba(46, 160, 67, .12); }
+.playbook-lab .lab-chosen strong { font-size: 1.4em; }
+.playbook-lab .lab-state { display: grid; gap: 6px; }
+.playbook-lab .lab-state h4 { margin: 0; }
+.playbook-lab .lab-side { padding: 6px 0; border-top: 1px solid var(--line, rgba(127, 127, 127, .2)); }
+.playbook-lab .lab-side label { display: inline-flex; gap: 6px; align-items: center; }
+.playbook-lab .lab-side label input { width: 70px; }
+.playbook-lab .lab-side p { margin: 4px 0; }
+.playbook-lab .lab-check { display: flex; gap: 6px; align-items: center; }
+.playbook-lab .lab-pre { max-height: 300px; overflow: auto; font-size: .8em; }
