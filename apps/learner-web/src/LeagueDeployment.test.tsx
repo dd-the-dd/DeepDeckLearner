@@ -117,7 +117,7 @@ test('the deck list marks League errors and warnings before anything is sent',as
   const list=screen.getByRole('listbox',{name:'Deck choices'});
   const row=(name:string)=>within(list).getByRole('option',{name:new RegExp(`^${name}`)});
   expect(row('Banned')).toHaveAttribute('aria-disabled','true');expect(row('Banned')).toHaveTextContent('⛔ Not legal in Legacy: Too many copies of Brainstorm');
-  expect(row('Trimmed')).toHaveAttribute('aria-disabled','true');expect(row('Trimmed')).toHaveTextContent('⛔ Cards not legal in Legacy: Mana Drain');
+  expect(row('Trimmed')).toHaveAttribute('aria-disabled','true');expect(row('Trimmed')).toHaveTextContent('⛔ Banned in Legacy: Mana Drain');
   expect(row('Draft')).toHaveAttribute('aria-disabled','true');expect(row('Draft')).toHaveTextContent('⛔ Private: sign in to the League site to publish it');
   expect(row('Orphan')).toHaveAttribute('aria-disabled','true');expect(row('Orphan')).toHaveTextContent('⛔ No agent masters this deck');
   expect(row('Tempo')).not.toHaveAttribute('aria-disabled');expect(row('Tempo')).toHaveTextContent('⚠ Legality not checked yet');
