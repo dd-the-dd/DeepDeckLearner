@@ -28,7 +28,7 @@ _wal_guard = threading.Lock()
 def connect(path: Path, **options: Any) -> sqlite3.Connection:
     """Open ``path``, waiting up to ``BUSY_TIMEOUT_SECONDS`` for another writer."""
     options.setdefault("timeout", BUSY_TIMEOUT_SECONDS)
-    connection = sqlite3.connect(path, **options)
+    connection: sqlite3.Connection = sqlite3.connect(path, **options)
     if not options.get("uri"):
         _enable_wal(Path(path), connection)
     return connection

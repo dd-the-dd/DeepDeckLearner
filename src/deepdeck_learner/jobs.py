@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import random
@@ -359,7 +360,7 @@ class JobManager:
             pending = list(self._unsaved.values())
         for item in pending:
             try:
-                with_retry(lambda item=item: self._write_job(item))
+                with_retry(functools.partial(self._write_job, item))
             except sqlite3.Error as error:
                 print(f"DEEPDECK_JOB_STATE_UNSAVED {item.id} {error}", file=sys.stderr, flush=True)
                 return
