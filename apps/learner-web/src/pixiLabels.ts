@@ -206,6 +206,13 @@ export const PIXI_LABELS = {
   zoneAll: "All",
   zoneEmpty: "No cards",
   zoneHint: "Hover to read a card · newest first",
+  zoneCount: "How many",
+  zoneHintTop: "Hover to read a card · top first",
+  zoneListHidden: "face down",
+  zoneListOpen: "Show the cards",
+  zoneLists: "Zone lists",
+  zoneListsPinned: "Pinned open",
+  zoneOperations: "Zone operations",
   zoneNames: {
     commandZone: "Command zone",
     exile: "Exile",
