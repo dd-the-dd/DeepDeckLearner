@@ -166,3 +166,19 @@ def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_keeps_the_pum
     grant = next(t for t in net.transitions.values() if t.id.startswith("act:me:Berserker:0+menace"))
     outputs = {p: w for p, w in grant.outputs}
     assert outputs["boostEot:me:Berserker+menace"].const == 1.0 and "boostEot:me:Berserker" not in outputs
+
+
+def test_a_spell_that_untaps_chosen_lands_readies_that_many() -> None:
+    lands = {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Land"}}
+    snap = {"name": "Snap", "typeLine": "Instant", "manaCost": "{1}", "rules": [{
+        "kind": "spellAbility", "source": SELF, "effects": [
+            {"kind": "choosePermanents", "id": "lands", "candidates": lands, "minimum": number(0),
+             "maximum": number(2), "player": CONTROLLER},
+            {"kind": "untapPermanents", "objects": {"kind": "decisionResult", "decisionId": "lands"}}]}]}
+    net = build_petri_net([snap, MOUNTAIN], [BEAR])
+    assert ("untapLands:me", 2.0) in {(p, w.const) for p, w in net.transitions["cast:me:Snap"].outputs}
+    marking = main_phase(net, **{"untapLands:me": 2, "tapped:me:Mountain": 3})
+    once = net.fire(marking, "untapLand:me:Mountain")
+    twice = net.fire(once, "untapLand:me:Mountain")
+    assert twice["bf:me:Mountain"] == 2 and twice["tapped:me:Mountain"] == 1
+    assert not net.enabled(twice, net.transitions["untapLand:me:Mountain"])

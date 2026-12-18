@@ -509,6 +509,7 @@ def add_control_net(net: PetriNet) -> None:
             # damage wears off, like the mana pool
             t.resets += [f"dmg:{side}:{kind}" for side, kind in net.kinds]
             t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
+            t.resets += [place for place in net.places if place.startswith("untapLands:")]
             # a keyword granted until end of turn ends: the creature is its base kind again
             for (side, kind), info in net.kinds.items():
                 if info.get("base"):
@@ -1445,6 +1446,7 @@ class NetBuilder:
         for index, rule in enumerate(rules):
             if rule.get("kind") == "spellAbility":
                 ins, outs, more = self.effect_arcs(side, name, index)
+                outs = [*outs, *self.land_untaps(side, rule)]
                 t.inputs += ins
                 if storm:
                     outs = [(place, _with_copies(weight, side)) for place, weight in outs]
@@ -1834,6 +1836,41 @@ class NetBuilder:
             out = variants
         return out
 
+    def land_untaps(self, side: str, rule: Mapping[str, Any]) -> list[tuple[str, Expr]]:
+        """A spell that untaps up to N lands its controller chooses: N tokens of `untapLands`, each
+        spent by `untapLand:side:L` on one tapped land L (no choice made at the cast)."""
+        chosen: dict[str, float] = {}
+        out: list[tuple[str, Expr]] = []
+        for effect in rule.get("effects") or []:
+            if not isinstance(effect, Mapping):
+                continue
+            if effect.get("kind") == "choosePermanents":
+                from .walker import _types_in
+
+                where = (effect.get("candidates") or {}).get("where")
+                most = effect.get("maximum") or {}
+                if "Land" in _types_in(where) and most.get("kind") == "integer":
+                    chosen[str(effect.get("id"))] = _number(most.get("value"))
+            elif effect.get("kind") == "untapPermanents":
+                decision = str((effect.get("objects") or {}).get("decisionId"))
+                if decision in chosen:
+                    out.append((f"untapLands:{side}", const(chosen[decision])))
+                    self.untapped_lands.add(side)
+                else:
+                    self.net.unclassified["untap:notChosenLands"] += 1
+        return out
+
+    def add_land_untaps(self) -> None:
+        for side in sorted(self.untapped_lands):
+            for card, definition in sorted(self.definitions.get(side, {}).items()):
+                if _is_type(definition, "Land"):
+                    self.net.add(Transition(
+                        f"untapLand:{side}:{card}", "untap", side, card, f"{side} untaps {card}",
+                        inputs=[(f"untapLands:{side}", const(1)), (f"tapped:{side}:{card}", const(1))],
+                        outputs=[(f"bf:{side}:{card}", const(1))],
+                        provenance={"card": card, "path": "untapPermanents"},
+                    ))
+
     def untap_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
         """An ability that untaps a target permanent: one activation per tapped land or creature
         kind of its controller the target's filter accepts, which is ready again."""
@@ -2056,6 +2093,7 @@ class NetBuilder:
             register_kind(self.net, side, UNKNOWN_KIND, power=0.0, toughness=1.0)
         self.etb: dict[str, list[Any]] = defaultdict(list)
         self.etb_if: dict[str, list[Any]] = defaultdict(list)
+        self.untapped_lands: set[str] = set()
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
                 for rule in definition.get("rules") or []:
@@ -2080,6 +2118,7 @@ class NetBuilder:
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.add_land_untaps()
         add_control_net(self.net)
         self.zone_change_signals()
         return self.net
