@@ -727,34 +727,37 @@ sacrifice itself, mana colours, the statics' modifiers). No card is named in the
 
 - **Places, per side.** Cards by name and zone (`hand:me:Brainstorm`, `lib:`, `bf:` untapped,
   `tapped:`, `new:` summoning sick, `gy:`), zone counts (hand, library, graveyard, exile, lands,
-  creatures, artifacts, permanents), mana by colour and in total, power on board (`power`,
-  `powerNew`, `powerEot`), the storm count, counters that only grow (`lifeLost`, `lifeGained`,
-  `poison`, `libOut` = cards removed from the library, `wins`), and the rule parameters: land drops
-  left, extra-land permissions, hand-size limit, "no maximum hand size", attacks left, draw
-  requests, once-per-turn uses (`once:`), starting life and library size.
+  creatures, artifacts, permanents), mana by colour and in total, the anthem bonus (`anthem`) and
+  the pumps until end of turn (`powerEot`), the storm count, counters that only grow (`lifeLost`,
+  `lifeGained`, `poison`, `libOut` = cards removed from the library, `wins`), and the rule
+  parameters: land drops left, extra-land permissions, hand-size limit, "no maximum hand size",
+  attacks left, draw requests, once-per-turn uses (`once:`), starting life and library size. The
+  combat places per creature kind are listed under *Combat* below.
 - **Transitions.** A cast per card (plus a flash variant when a timing static allows it, and one
   per alternative cost), a land play (from the graveyard too with that permission), one per mana
   ability and colour choice, one per activated ability, one per non-enter trigger (enter triggers
-  fold into the entering), a draw per library card (all outcomes kept), the attack, and the
-  control net's passes. Costs are weighted input arcs; the generic part of a mana cost is an arc
+  fold into the entering), a cast from the graveyard per graveyard keyword (flashback, escape,
+  jump-start, retrace), a draw per library card (all outcomes kept), the combat transitions, and
+  the control net's passes. Storm multiplies a spell's outputs by `1 + storm count`. Costs are weighted input arcs; the generic part of a mana cost is an arc
   expression of the marking (a reducer subtracts its tokens, affinity subtracts the artifacts, a
   tax adds). A move that takes a card by name (tutor, fetch, reanimation) becomes one transition
   per matching card.
-- **Control net.** One phase token per game runs through the 12 steps of every player's turn;
+- **Control net.** One phase token per game runs through the 13 steps of every player's turn
+  (the first-strike damage step included);
   `pass` moves it. Casts read (do not consume) a window place: `window:sorcery:p` in p's main
   phases, `window:instant:p` in every step with priority.
 - **Reset and transfer arcs on passes.** Every pass resets the mana pools. The pass into a
-  player's untap transfers `tapped:` to `bf:`, `new:` to `bf:` and `powerNew` to `power`, resets the
-  land drops to `1 + extraLand` and the attack to 1, refills `once:` places. The pass into the
-  draw step adds a draw request. The pass out of cleanup discards the hand count down to the limit
-  (an arc weight `max(0, hand − limit)`, zero with "no maximum hand size") and resets `powerEot` and
-  the storm count.
+  player's untap transfers `tapped:` to `bf:` and `new:` to `bf:`, resets the land drops to
+  `1 + extraLand`, refills `once:` places. The pass into the draw step adds a draw request. The
+  pass out of cleanup discards the hand count down to the limit (an arc weight
+  `max(0, hand − limit)`, zero with "no maximum hand size"), resets `powerEot`, the storm count and
+  every creature's DamageMarked (like the mana pool). The combat passes are under *Combat*.
 - **Statics, four families** (counted per net in `staticFamilies`): *permission* (tokens added
   while the source stays: extra land drop, no maximum hand size, lands from the graveyard);
   *prohibition* (an inhibitor guard on the targeted side's casts, activations, draws, ...);
   *cost* (a term of the generic arc weight: a reducer, or a tax); *timing* (a flash cast reading
   the instant window and the permission, or an inhibitor on instant-speed casts). Anthems
-  (`modifyPowerToughness`) are read as power while they stay.
+  (`modifyPowerToughness`) add to `anthem:p`, which every attacker of p adds to its power.
 - **End of the game.** Each player starts with one `Alive` token. A loss (urgent, fires once: a
   state-based action) resets the loser's `Alive` and gives +1 to every player still alive; `claim`
   trades n `Alive` (n players) for `Victory`. "You win the game" makes each opponent lose. Losses
@@ -768,14 +771,51 @@ sacrifice itself, mana colours, the statics' modifiers). No card is named in the
   Thresholds are set from now: life lost 0 against the current life, cards removed 0 against the
   current library.
 
+### Combat
+
+Creatures are coloured tokens grouped by **kind**: a card name, a token a card makes
+(`token:{card}:{index}`), or `unlisted` per side for a creature no list names (power 0, its live
+power carried by the kind's `boost`). A kind has its power, toughness and combat keywords; its
+tokens move through `bf` (Untapped), `tapped`, `new` (summoning sick), `atk` (Attacking), `struck`
+(between the two hits of double strike), `done`, `blocking`, and the pair places
+`pair:p:a:q:b` (BlockedBy: an attacker kind and the blocker kinds on it). `dmg` is DamageMarked.
+Identical creatures are interchangeable: the choice is how many of a kind attack (k + 1 options),
+not which subset, so a swarm of 50 tokens is one attack transition fired up to 50 times.
+
+- **Attack** (`attack:p:a`, batch): `bf → atk`, spending one of `attacks:p`, read in p's
+  declare-attackers step. `attacks:p` is set to the creatures on board when that step begins and
+  reset when it ends; summoning-sick creatures sit in `new` and cannot attack.
+- **Block** (`block:p:a:q:b`, the defender's choice, batch): `atk:p:a` plus the blocker tokens
+  `bf:q:b` into the pair, in the declare-blockers step. Flying needs a blocker with flying or
+  reach; menace needs two (pairs of kinds `b1+b2`). Each kind blocks one attacker.
+- **Damage**, per damage step of the kind (first strike: the first-strike step; double strike:
+  both; else the regular step). An unblocked attacker (`hit`) adds `power + anthem + boost` to the
+  defender's `lifeLost`; lifelink adds the same to its controller's `lifeGained`. A blocked pair
+  (`strike`) adds the power to the first blocker's `dmg`; deathtouch marks its whole toughness;
+  trample marks only what is lethal (`min(power, lethal)`) and sends the excess to `lifeLost`.
+  The blockers strike back the same way. Hits and strikes are urgent with a higher priority than
+  state-based actions: all of a step's damage is dealt before any death is checked, so the damage
+  is simultaneous, and first strike kills before the regular step's blocker strikes.
+- **Death** (`die`, urgent): `dmg ≥ toughness` sends the creature to the graveyard (a token or an
+  unlisted creature only to the graveyard count).
+- **End of combat**: attackers go to `tapped` (to `bf` with vigilance), blockers back to `bf`,
+  `unblockedHits` and the owed strikes reset. Pumps until end of turn (`powerEot`) land with the
+  first unblocked hit. Cleanup resets `dmg`.
+
+The defender is the next player (the opponent with two). The agent's combat plans
+(`combat_plan.py`, `combat_game.py`) are untouched; this is the net's model for the coming search,
+where blocks become an opponent (min) node with identical creatures grouped.
+
 ### h, the relaxed heuristic
 
 Tokens are never removed (consumption, resets ignored); prohibition guards and tax terms are
 ignored; a weight that reads the marking takes its optimistic value between `lo` (initial tokens)
 and `hi` (all tokens ever received). A transfer moves what entered its source and was not moved
-yet. The opponents' own actions (casts, abilities, attacks) are left out of my h: they are their
-choices (a relaxed opponent paying 7 life into my win is no plan); the search's opponent nodes
-handle them.
+yet. The opponents' own actions (casts, abilities, attacks, **blocks**) are left out of my h: they
+are their choices (a relaxed opponent paying 7 life into my win is no plan); the search's opponent
+nodes handle them. Every attacker is unblocked in h, so h stays optimistic and admissible whatever
+blockers the opponent has. A batch transition (an attack, a hit) fired k times in one layer costs
+one action: declaring 20 goblins is one decision.
 
 - **Plain delete relaxation** (`budgets=False`): each layer fires every applicable transition once.
 - **Budgets** (`budgets=True`, default): a transition that spends a *conserved* place (a card, a
@@ -791,11 +831,16 @@ share. `h = inf` when no transition that never fired can become applicable (a sa
 after a whole round of the turn with nothing new; the round's growth is extrapolated linearly to
 skip the waiting). The relevant cards (the outs) are the cards of the plan's transitions.
 
-Unit tests (`tests/test_effect_graph_petri.py`): land drop and Exploration (real IR), mana
+Unit tests (`tests/test_effect_graph_petri.py`; combat in
+`tests/test_effect_graph_petri_combat.py`): land drop and Exploration (real IR), mana
 emptying between steps, the hand limit with and without Reliquary Tower (through a marking read
 from an observation), the 2- and 4-player death cascades (exact firing and h), a simultaneous loss
 (no claim, `h = inf` for both), a mill win reachable through `libOut ≥ libSize` and unreachable
-through the zero test `lib ≤ 0`, and budgets making turns cost passes.
+through the zero test `lib ≤ 0`, and budgets making turns cost passes. Combat: flying and reach,
+menace, trample (the excess and the blocker's strike back), deathtouch both ways, lifelink, first
+strike, vigilance and the cleanup reset of DamageMarked, an unlisted creature dying as a count, a
+swarm of 50 goblins (two attack transitions, the plan attacks with 20, 4 actions, under 10 layers)
+and h unchanged by the opponent's potential blockers.
 
 ### Measure (10 bench games, 456 decision states)
 
@@ -823,12 +868,33 @@ games at once), then `scripts/petri_h_bench.py`. Each h is the best of 3 runs of
 Most frequent outs with budgets: Death's Shadow, the black and blue lands, Brainstorm, Orcish
 Bowmasters, Murktide Regent, Ponder, Reanimate.
 
+**With combat** (same 456 states, same Engine numbers): the nets grow to 744–970 places and
+638–890 transitions (339–482 relevant), and h stays two orders of magnitude under an Engine step.
+
+| Quantity | Before combat, median / p95 | With combat, median / p95 |
+|---|---|---|
+| Net build | 43.5 / 61.0 ms | 55.7 / 83.3 ms |
+| Relaxation compile | 3.7 / 4.8 ms | 18.8 / 55.0 ms |
+| Marking from a decision | 0.54 / 0.65 ms | 0.64 / 0.87 ms |
+| **h with budgets** | **3.75 / 6.36 ms** | **5.00 / 8.08 ms** (max 12.5) |
+| h, plain delete relaxation | 4.68 / 11.36 ms | 8.85 / 15.87 ms |
+| Share with h = inf (both modes) | 0 % | 0 % |
+| h with budgets / delete (actions) | 51 / 82, 25 / 37 | 56 / 87, 31 / 54 |
+| Actions without passes, budgets / delete | 8 / 34, 9 / 14 | 10 / 20, 8 / 22 |
+| hmax with budgets / delete (layers) | 48 / 72, 19 / 29 | 51 / 79, 23 / 32 |
+| Relevant cards with budgets | 3 / 5 | 2 / 6 |
+
+h grows by the combat it now plays (an attack and its hit in each of the turns before the kill,
+the extra damage step) and loses the extra actions of the old single attack with all the power.
+
 **Looseness: pending.** The gap between h and the true remaining action count needs the puzzle
 bench (a session started from a position, then solved). A proxy only: on the 253 states of the
-4 won games, `hmax / 12` (player turns) never exceeds the turns actually left; it is short by a
-median of 3.0 player turns with budgets (p90 11) and 4.8 without (p90 12.6).
+4 won games, `hmax / 13` (player turns, 13 steps each) never exceeds the turns actually left; it
+is short by a median of 2.9 player turns with budgets (p90 10.9) and 4.8 without (p90 12.5).
+Before combat (`hmax / 12`, 12 steps): 3.0 (p90 11) and 4.8 (p90 12.6).
 
-**Verdict.** h costs about 1/40 of an Engine decision step (3.75 ms against 160 ms, p95 6.4 ms):
+**Verdict.** h costs about 1/30 of an Engine decision step (5.0 ms against 160 ms with combat,
+p95 8.1 ms; 3.75 ms before):
 the DNN criterion's first branch (h costs more than one Engine step) is far from met, so a learned
 h is not worth it for speed. The second branch (h too loose) stays open until the puzzle bench
 measures the gap. Budgets are both tighter and faster than the plain delete relaxation; they are
@@ -839,7 +905,8 @@ the default.
 Not turned into arcs, listed by `net.unclassified`:
 
 - Interaction aimed at the other side: `targets` creatures (11 / 8), stack (6 / 4), lands (4 / 2),
-  permanents (3 / 2), hand (1 / 4, discard), graveyard (2 / 0). The search handles answers; the net
+  permanents (3 / 2), hand (1 / 5 with combat, 4 before: the flashback cast of a discard spell
+  counts its effect again), graveyard (2 / 0). The search handles answers; the net
   only counts what each side can do for itself.
 - Moves: library → library (4 / 0, Brainstorm's put-back), hand → library (1 / 1), graveyard →
   creatures across sides (1 / 2, Reanimate on the opponent's graveyard), a library pick with no
@@ -851,6 +918,10 @@ Not turned into arcs, listed by `net.unclassified`:
   `combatDamageToPlayer` (0 / 2), `permanentDied` (0 / 1).
 - Statics outside the four families: `cantBeCountered` (0 / 1).
 
-Also left to later: storm copies, casts from the graveyard (flashback and kin), vigilance and
-blockers (one attack a turn with all the power), damage marked on creatures, which card a cleanup
-discard takes (the hand count is exact, the card places are not).
+Covered since: storm copies, casts from the graveyard (flashback and kin), vigilance and blockers,
+damage marked on creatures. Still left to later: which card a cleanup discard takes (the hand
+count is exact, the card places are not); in multiplayer the defender is always the next player;
+damage and boosts are aggregated per kind (a kind's DamageMarked is shared by its tokens, a boost
+is the kind's average); a marking read in the middle of combat is best effort (attackers and
+blockers are read into Attacking and Blocking, but the BlockedBy pairs are not rebuilt, so a
+blocked attacker reads as unblocked).

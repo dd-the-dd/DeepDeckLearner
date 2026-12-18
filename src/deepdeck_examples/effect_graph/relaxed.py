@@ -4,9 +4,10 @@ The relaxation keeps everything that helps and drops the rest:
 
 - tokens are never taken away: inputs, resets and transfers out are ignored (consumption ignored);
 - an inhibitor of a hoser (a prohibition guard) is ignored; a tax term of a cost is ignored;
-- the opponents' own actions (casts, land plays, abilities, attacks) are left out: they are their
-  choices, and a relaxed opponent paying life into my win is no plan (the search's opponent
-  nodes handle them);
+- the opponents' own actions (casts, land plays, abilities, attacks, blocks) are left out: they
+  are their choices, and a relaxed opponent paying life into my win is no plan (the search's
+  opponent nodes handle them). So every attacker is unblocked: the opponent's potential blockers
+  never change h;
 - a weight that reads the marking takes its optimistic value: every place lies between its initial
   tokens (`lo`) and all the tokens it ever got (`hi`); a cost reducer counts `hi`, a "player who has
   lost" test counts `lo`.
@@ -19,6 +20,10 @@ Two modes:
   place (a card in hand, a land drop, the phase token, mana) fires at most as often as that place
   ever got tokens. Still a relaxation (any real firing sequence stays within it), much tighter:
   turns are no longer free, a card in hand is cast once.
+
+A batch transition (an attack, a hit: one firing per creature of a kind) costs one action per
+combat it is used in, not one per creature: the plan counts `ceil(firings / most in one layer)`.
+A swarm of 50 identical tokens is one attack and one hit a combat.
 
 `hmax` is the first layer where `Victory(me)` holds. `h` is the length of a relaxed plan extracted
 backwards FF-style (each sub-goal "place >= k" taken from its earliest achievers, repeated
@@ -44,7 +49,7 @@ from typing import Any
 from .petri import STEPS, Expr, PetriNet, Transition
 
 INF = math.inf
-CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack"})
+CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack", "block"})
 """Transitions a player chooses to fire (or that need their choices first). The control net's
 passes, draws, losses and the claim are not choices of the side they belong to."""
 MAX_LAYERS = 20000
@@ -83,6 +88,9 @@ class _Compiled:
     outputs: list[tuple[str, Expr]]
     transfers: list[tuple[str, str]]
     watch: set[str]
+    stuck: list[tuple[str, float]]
+    """Needs on places nothing in the relaxation fills (only the opponent's choices, such as a
+    block): met by the initial marking or never."""
 
 
 class Relaxation:
@@ -149,7 +157,10 @@ class Relaxation:
             outputs = [(p, w) for p, w in t.outputs if p in wanted]
             transfers = [(a, b) for a, b in t.transfers if b in wanted]
             watch |= {a for a, _ in transfers}
-            compiled[t.id] = _Compiled(t, consumed, list(t.reads), ge, le, outputs, transfers, watch)
+            stuck = [(p, w.constant() or 0.0) for p, w, _ in consumed if p not in producers]
+            stuck += [(p, w.constant() or 0.0) for p, w in t.reads if p not in producers]
+            compiled[t.id] = _Compiled(t, consumed, list(t.reads), ge, le, outputs, transfers, watch,
+                                       [(p, w) for p, w in stuck if w > 0])
         return compiled
 
     # -- the relaxed planning graph
@@ -185,12 +196,14 @@ class Relaxation:
         lo = dict(marking)
         hi = dict(marking)
         alive = [c for c in self.compiled.values()
-                 if all(lo.get(p, 0.0) <= rhs.bound(hi, lo, True) for p, rhs in c.le)]
+                 if all(lo.get(p, 0.0) <= rhs.bound(hi, lo, True) for p, rhs in c.le)
+                 and all(lo.get(p, 0.0) >= w for p, w in c.stuck)]
         watchers: dict[str, list[_Compiled]] = defaultdict(list)
         for c in alive:
             for p in c.watch:
                 watchers[p].append(c)
         fires: dict[str, int] = defaultdict(int)
+        peak: dict[str, int] = defaultdict(int)
         moved: dict[str, float] = defaultdict(float)
         used: dict[str, float] = defaultdict(float)
         """Tokens of a conserved place spent so far: in one layer every consumer may spend what is
@@ -245,6 +258,8 @@ class Relaxation:
                         out_now.setdefault(tid, {})[place] = out_now.get(tid, {}).get(place, 0.0) + amount
                 fires[tid] += k
                 fired_now[tid] = k
+                if k > peak[tid]:
+                    peak[tid] = k
                 if tid not in first:
                     first[tid] = layer
                     new = True
@@ -280,7 +295,9 @@ class Relaxation:
                 history.clear()
                 quiet = 0
         plan = self._extract(marking, hi, lo, fires, first, produced)
-        return self._result(sum(plan.values()), float(layer), plan, computed, jumps, started)
+        cost = sum(math.ceil(n / max(1, peak[tid])) if self.net.transitions[tid].batch else n
+                   for tid, n in plan.items())
+        return self._result(cost, float(layer), plan, computed, jumps, started)
 
     def _periods_to_next(self, alive: list[_Compiled], fires: Mapping[str, int], hi: Mapping[str, float],
                          lo: Mapping[str, float], history: deque[Any]) -> float:
