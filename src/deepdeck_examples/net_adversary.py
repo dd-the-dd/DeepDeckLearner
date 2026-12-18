@@ -273,7 +273,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         divergences favour me (`comparator.favourable`) agrees."""
         net = andor.net
         observed = self._observed(net, decision, marking)
-        skip = hidden_keys(decision.game.raw, decision.player_id)
+        # a line may resolve its own triggers later in the step than the Engine does (their
+        # effects still show on the other quantities): the waiting triggers are not compared
+        skip = hidden_keys(decision.game.raw, decision.player_id) | {"triggers:"}
         step = _step(marking)
         found: Node | None = None
         closest: tuple[int, list[Divergence], list[str]] | None = None
