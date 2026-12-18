@@ -1125,6 +1125,56 @@ P(win). Without a proof, the audit gives each candidate move's expected P(win) a
 fears most, with that answer's probability and the P(win) after it: "Playbook v2's choice stands:
 expected P(win) 62% (feared: they cast X -> Bear, P = 50%, then 25%); moves: …".
 
+### Measure: win-this-turn positions from an external puzzle set (local only)
+
+The same 38 positions and scripted defender as for Playbook v3. Aggregates only:
+
+| | Playbook v3.1 | Playbook v3 | Reference agent |
+|---|---|---|---|
+| Solved | **7 / 38** | 4 / 38 | 4 / 38 |
+| Failed / timed out / Engine error | 27 / 0 / 4 | 30 / 2 / 2 | 30 / 2 / 2 |
+| Solved by this agent only (vs the reference) | 3 | 1 | |
+| Decision time, median of the per-position medians | 68 ms | 51 ms | |
+| Proof search time, median of the per-position medians | 372 ms | | |
+| h_me / h_opp per evaluation, median | 1.2 / 1.8 ms | | |
+
+Reading: the target was 10. Every position the reference solves is solved, plus three; one of
+them needs an Aura on the one creature that can win, which the net now reads.
+The rest fail on what the net does not read: equipping, triggers on a permanent dying or leaving
+play, edicts, fights, and quantities read from a decision. A proof found on a misread card was
+unsound, and the checks against the Engine catch it: a refused move is banned, and a position
+the proof did not foresee drops the line.
+
+### Measure: Eldrazi mirror, 10 deals, paired
+
+`scripts/science_bench.py run --variant main-pilot-v31 --label mirror-v31 --games 10 --opponent
+"Eldrazi Aggro" --deck 1a8e8160-dc8a-4698-b59b-6bcbdb6c034d --opponent-variant main-pilot-v2`,
+compared with the control (`main-pilot-v2` against itself on the same deals), at most 4 games at
+once.
+
+| | Playbook v3.1 | Playbook v2 (control) |
+|---|---|---|
+| Score (Eldrazi seat) | **5 / 10** | 4 / 10 |
+| Paired | 1 better, 0 worse; 4 identical decision traces | |
+| Decision time (priority, attack, block), median of the per-game medians | 312 ms (89–1,025) | |
+| Decision time, p95 per game | 0.9–2.5 s (the turn's first proof search has 1.5 s) | |
+| Agent ms per decision, all kinds, median game | 409 | 49 |
+| Expectimax, median of the per-game medians | 21 ms | |
+| h_me / h_opp per evaluation, median of the per-game medians | 5.4 / 4.4 ms | |
+| Vetoes of Playbook v2's move | 30 overridden, 102 kept, 44 unmapped | |
+
+Two earlier designs, on the same deals:
+
+| | Score | Paired |
+|---|---|---|
+| Minimax with h_opp − h_me at the leaves (13-point veto) | 4 / 10 | 0 better, 0 worse |
+| Expectimax, first P(win) leaf (h as the clock of a side with no creature; cards in hand only) | 2 / 10 | 1 better, 3 worse (85 vetoes) |
+
+The first P(win) leaf preferred passing to playing a land, since a land left the hand. It also
+preferred holding a creature to casting it, since h promised a faster clock than the board.
+Counting cards in hand and in play, and using h only as a lower bound on a clock, removed both
+biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
+
 ### Not yet
 
 - **Determinization.** Hidden cards are weighed one by one, as if independent. Sampling whole
