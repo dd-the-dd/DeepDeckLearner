@@ -306,3 +306,25 @@ def test_bundled_worker_runs_the_playbook_compile_module(monkeypatch) -> None:
     assert ran == [
         ("deepdeck_learner.deck_playbooks", ["deepdeck_learner.deck_playbooks", "spec.json"])
     ]
+
+
+def test_every_module_the_worker_runs_by_name_is_bundled_in_the_worker() -> None:
+    """DeepDeckWorker runs WORKER_MODULES with runpy, by name: PyInstaller cannot see that
+    import, so each one must be a hidden import of the worker in DeepDeck.spec."""
+    import ast
+
+    spec = (
+        Path(__file__).resolve().parents[1] / "packaging" / "desktop" / "DeepDeck.spec"
+    ).read_text("utf-8")
+    worker_analysis = next(
+        node
+        for node in ast.walk(ast.parse(spec))
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "worker" for target in node.targets)
+    )
+    hidden = next(
+        keyword.value
+        for keyword in worker_analysis.value.keywords
+        if keyword.arg == "hiddenimports"
+    )
+    assert set(runtime.WORKER_MODULES) <= set(ast.literal_eval(hidden))
