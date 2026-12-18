@@ -55,3 +55,9 @@ test('a search grant shows this viewer the searched zone, and nobody else',()=>{
   expect(JSON.stringify(other.state!.players![1])).not.toContain('Private');
   expect(JSON.stringify(other.state!.ruleModifiers)).not.toContain('cardVisibility');
 });
+
+test('the cast costs of a pending decision reach only the seat that decides',()=>{
+  const raw={...fixture(),castCosts:{'cast:a-hand':'{1}{R}'}};
+  expect(viewForLocalSeat(raw,'a').castCosts).toEqual({'cast:a-hand':'{1}{R}'});
+  expect(viewForLocalSeat(raw,'b').castCosts).toBeUndefined();
+});

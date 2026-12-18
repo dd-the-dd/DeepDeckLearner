@@ -240,3 +240,31 @@ test('a connection failure hides the hand and requires a new ready gesture after
   fireEvent.click(screen.getByRole('button',{name:/I’m ready/}));
   await screen.findByTestId('pixi-renderer');
 });
+
+test('conceding asks for confirmation, then concedes the human seat at the engine', async () => {
+  const conceded = { ...view, revision: 2, decision: null, state: { ...view.state, status: "completed", outcome: { winner: "local-agent", reason: "concession" } } };
+  const fetchMock = vi.fn<typeof fetch>((_url, init) => response(init?.method === 'POST' ? conceded : view));
+  vi.stubGlobal('fetch', fetchMock);
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={vi.fn()} />);
+  await screen.findByTestId('pixi-renderer');
+  fireEvent.click(screen.getByRole('button', { name: 'Concede' }));
+  expect(screen.getByRole('alertdialog', { name: 'Concede this game?' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Concede' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Concede game' }));
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/concede'))).toBe(true));
+  const [url, init] = fetchMock.mock.calls.find(([target]) => String(target).endsWith('/concede'))!;
+  expect(url).toBe("http://127.0.0.1:8897/game/sessions/game-session:8/concede");
+  expect(JSON.parse(String(init?.body))).toEqual({ playerId: "local-human" });
+});
+
+test('a seat that already lost the game is not offered to concede', async () => {
+  const lost = { ...view, revision: 3, decision: null, state: { ...view.state, status: "completed", outcome: { winner: "local-agent" } } };
+  vi.stubGlobal('fetch', vi.fn(() => response(lost)));
+  render(<LocalPixiTable engineUrl="http://127.0.0.1:8897" sessionId={view.sessionId} matchup="Test" onClose={vi.fn()} />);
+  await screen.findByTestId('pixi-renderer');
+  expect(screen.queryByRole('button', { name: 'Concede' })).toBeNull();
+});
