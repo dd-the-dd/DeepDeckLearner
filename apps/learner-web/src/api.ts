@@ -705,7 +705,7 @@ export async function loadJobs(view: 'all' | 'player' = 'all'): Promise<Job[]> {
 }
 
 export type LocalCompetitionKind = 'single' | 'double' | 'round_robin' | 'round_robin_cut' | 'swiss' | 'swiss_cut' | 'loss_limit' | 'groups_cut' | 'random_season' | 'random_season_cut';
-export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; kind?: 'human' | 'agent'; playbook?: boolean | 'v2';
+export type CompetitionEntrant = { id: string; name: string; seed: number; agent_id: string; deck_id: string; player_id?: string; agentName?: string; pilotName?: string; kind?: 'human' | 'agent'; playbook?: boolean | 'v2';
   /** Drawn once from the tournament seed when the competition started. */
   randomAgent?: boolean; randomDeck?: boolean; deckName?: string };
 export type CompetitionMatch = {
