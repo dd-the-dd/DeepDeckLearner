@@ -163,12 +163,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # move, too), Playbook v2 answers (it passes); a line in progress is kept
             self.counters["search.stack"] += 1
             return net, SearchResult("stack", seconds=time.perf_counter() - started)
-        if self._line is not None and self._line["net"] is net:
-            node, divergences = self._follow(andor, self._line, decision, marking)
+        if self._line is not None:
+            # the line is followed in the net it was proven in, even when the cards seen since
+            # would build another one (a stolen creature leaves the opponent's zones)
+            line_net, line_andor = self._line["net"], self._line["andor"]
+            seen = marking if line_net is net else self._marking(line_net, decision)
+            node, divergences = self._follow(line_andor, self._line, decision, seen)
             if node is not None and node.proven:
                 self.counters["line.followed"] += 1
                 self._line["node"] = node
-                return net, self._as_search(andor, node, "followed", started)
+                return line_net, self._as_search(line_andor, node, "followed", started)
             self.counters["line.mismatch"] += 1
             for d in divergences:
                 self.counters[f"divergence.{d.primitive or 'line'}"] += 1
@@ -200,7 +204,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if risk is not None:
             self.counters["pns.hiddenRisk"] += 1
             return net, SearchResult("hidden", nodes=result.nodes, seconds=result.seconds)
-        self._line = {"net": net, "node": result.root, "result": result, "root": result.root,
+        self._line = {"net": net, "andor": andor, "node": result.root, "result": result, "root": result.root,
                       "baseline": (view(net, marking), self._observed(net, decision, marking))}
         found = self._as_search(andor, result.root, "proven", started)
         self.plan_lengths.append(len(found.plan))

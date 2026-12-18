@@ -14,7 +14,8 @@ The view (`view`, `observed_view`) is what both sides can say about a position: 
 poison, the counts per zone (hand, graveyard, exile, library, permanents, creatures, lands,
 artifacts), each card in hand and graveyard, each permanent kind on the battlefield with how many
 are tapped, attacking and blocking, the tapped lands, the damage marked, the creatures' total
-power and toughness, the mana pool, the triggers waiting to resolve, and the step. Quantities the
+power and toughness, the mana left (pool and untapped lands), the triggers waiting to resolve,
+and the step. Quantities the
 Engine reads from its own model (live power and toughness, triggers on the stack) are compared as
 changes from a baseline position, so a static effect both sides already count does not show.
 What the observation has and the net has no place for (other counters, attachments) is listed by
@@ -39,7 +40,7 @@ TAPPED = ("tapped", "atk", "struck", "done")
 """Zones whose permanents are tapped (an attacker with vigilance is the exception)."""
 CHANGES = ("power", "toughness", "triggers")
 """View quantities compared as changes from a baseline position (the Engine's live values)."""
-COUNTED = ("poison", "hand", "gy", "exile", "lib", "perms", "creatures", "lands", "artifacts", "mana")
+COUNTED = ("poison", "hand", "gy", "exile", "lib", "perms", "creatures", "lands", "artifacts")
 EPSILON = 1e-6
 
 
@@ -90,6 +91,9 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         out[f"lost:{side}"] = get(f"Lost:{side}", 0.0)
         for family in COUNTED:
             out[f"{family}:{side}"] = get(f"{family}:{side}", 0.0)
+        # mana left: the pool plus the untapped lands (the net makes mana before a cast, the
+        # Engine as it pays; which lands it taps is the Engine's choice)
+        out[f"manaLeft:{side}"] = get(f"mana:{side}", 0.0) + get(f"lands:{side}", 0.0)
     paired: dict[tuple[str, str], float] = defaultdict(float)
     for place, value in marking.items():
         if not value:
@@ -123,7 +127,10 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
             land = bool(net.cards.get(f"{side}:{base}", {}).get("land"))
             vigilant = "vigilance" in (net.kinds.get((side, name)) or {}).get("keywords", ())
             if zone in TAPPED and not (zone != "tapped" and vigilant):
-                out[f"tappedLands:{side}" if land else f"tapped:{side}:{base}"] += value
+                if land:
+                    out[f"manaLeft:{side}"] -= value
+                else:
+                    out[f"tapped:{side}:{base}"] += value
             if zone in {"atk", "struck", "done", "blocking"}:
                 out[f"{'blocking' if zone == 'blocking' else 'attacking'}:{side}:{base}"] += value
         elif zone == "dmg":
@@ -355,6 +362,8 @@ def _keys_of_place(net: PetriNet, place: str) -> set[str]:
             return {f"lost:{side}"}
         if family in {"anthem", "powerEot"}:
             return {f"power:{side}"}
+        if family in {"mana", "lands"}:
+            return {f"manaLeft:{side}", place}
         return {place}
     if parts[0] == "trig" and len(parts) >= 2:
         return {f"triggers:{parts[1]}"}
@@ -366,14 +375,16 @@ def _keys_of_place(net: PetriNet, place: str) -> set[str]:
         return {place, f"{zone}:{side}"}
     if zone in ON_BATTLEFIELD:
         keys = {f"bf:{side}:{base}", f"power:{side}", f"toughness:{side}", f"tapped:{side}:{base}",
-                f"tappedLands:{side}", f"attacking:{side}:{base}", f"blocking:{side}:{base}"}
+                f"manaLeft:{side}", f"attacking:{side}:{base}", f"blocking:{side}:{base}"}
         return keys
     if zone == "boost":
         return {f"power:{side}"}
     if zone == "dmg":
         return {f"dmg:{side}:{base}"}
-    if zone in {"mana", "lib", "exile"}:
+    if zone in {"lib", "exile"}:
         return {f"{zone}:{side}"}
+    if zone == "mana":
+        return {f"manaLeft:{side}"}
     return set()
 
 
