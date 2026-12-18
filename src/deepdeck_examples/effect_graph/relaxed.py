@@ -263,7 +263,7 @@ class Relaxation:
                 if periods == INF:
                     return self._result(INF, INF, {}, computed, jumps, started)
                 if periods > 1:
-                    skip = periods - 1
+                    skip = int(periods) - 1
                     for d, f, out, spent in history:
                         for place, amount in d.items():
                             hi[place] = hi.get(place, 0.0) + amount * skip
@@ -294,7 +294,7 @@ class Relaxation:
         for c in alive:
             if fires.get(c.t.id, 0) > 0:
                 continue
-            need = 1
+            need: float = 1
             conditions = [(p, w.bound(hi, lo, False)) for p, w in c.reads]
             conditions += [(p, r.bound(hi, lo, False)) for p, r in c.ge]
             conditions += [(p, w.bound(hi, lo, False)) for p, w, _ in c.consumed]
@@ -397,7 +397,7 @@ class Relaxation:
     def _result(self, h: float, hmax: float, plan: dict[str, int], computed: int, jumps: int,
                 started: float) -> HResult:
         passes = sum(n for tid, n in plan.items() if self.net.transitions[tid].kind == "pass")
-        cards = sorted({self.net.transitions[tid].card for tid in plan if self.net.transitions[tid].card})
+        cards = sorted({card for tid in plan if (card := self.net.transitions[tid].card)})
         return HResult(h=h, hmax=hmax, actions=(h - passes) if h != INF else INF,
                        passes=passes if h != INF else INF, plan=plan, relevant_cards=cards,
                        layers=computed, jumps=jumps, seconds=time.perf_counter() - started)

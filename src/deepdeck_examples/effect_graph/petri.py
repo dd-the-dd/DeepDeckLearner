@@ -318,8 +318,8 @@ class PetriNet:
             after[target] = after.get(target, 0.0) + moved
         for place in t.resets:
             after[place] = 0.0
-        for place, amount in produced:
-            after[place] = after.get(place, 0.0) + amount
+        for place, gain in produced:
+            after[place] = after.get(place, 0.0) + gain
         if t.max_fires is not None:
             after[f"fired:{t.id}"] = after.get(f"fired:{t.id}", 0.0) + 1
         return {k: v for k, v in after.items() if v != 0.0}
@@ -482,7 +482,7 @@ def add_combat(net: PetriNet) -> None:
     life (blockers are the opponent's choice, left to the search)."""
     for player in net.players:
         damage = Lin(0.0, ((1.0, f"power:{player}", False), (1.0, f"powerEot:{player}", False)))
-        outputs = [(f"lifeLost:{q}", damage) for q in net.players if q != player]
+        outputs: list[tuple[str, Expr]] = [(f"lifeLost:{q}", damage) for q in net.players if q != player]
         net.add(Transition(
             f"attack:{player}", "attack", player, label=f"{player} attacks",
             inputs=[(f"attacks:{player}", const(1))],
@@ -495,8 +495,8 @@ def add_draws(net: PetriNet, libraries: Mapping[str, Mapping[str, int]] | None =
     """A draw spends a draw request and a card of the library (by name when the library is known,
     all outcomes kept) and counts a card removed from it; with no card left, the request is a loss."""
     for player in net.players:
-        common_in = [(f"drawReq:{player}", const(1)), (f"lib:{player}", const(1))]
-        common_out = [(f"hand:{player}", const(1)), (f"libOut:{player}", const(1))]
+        common_in: list[tuple[str, Expr]] = [(f"drawReq:{player}", const(1)), (f"lib:{player}", const(1))]
+        common_out: list[tuple[str, Expr]] = [(f"hand:{player}", const(1)), (f"libOut:{player}", const(1))]
         names = sorted((libraries or {}).get(player, {}))
         if names:
             for name in names:
@@ -801,9 +801,9 @@ class NetBuilder:
                     inputs.append((f"hand:{owner}", amount))
                     outputs.append((f"gy:{owner}", amount))
                 elif target == "exile":
-                    short = {"graveyard": "gy", "hand": "hand", "library": "lib"}.get(source)
-                    if short:
-                        inputs.append((f"{short}:{owner}", Least(amount, tokens(f"{short}:{owner}"))))
+                    zone = {"graveyard": "gy", "hand": "hand", "library": "lib"}.get(source)
+                    if zone:
+                        inputs.append((f"{zone}:{owner}", Least(amount, tokens(f"{zone}:{owner}"))))
                         outputs.append((f"exile:{owner}", amount))
                         if short == "lib":
                             outputs.append((f"libOut:{owner}", amount))
@@ -953,7 +953,7 @@ class NetBuilder:
             self.net.add(transition)
 
     def land_play(self, side: str, name: str, definition: Mapping[str, Any]) -> None:
-        sources = [("hand", [])]
+        sources: list[tuple[str, list[tuple[str, Expr]]]] = [("hand", [])]
         if self.permissions.get(f"landsFromGraveyard:{side}"):
             sources.append(("gy", [(self.permissions[f"landsFromGraveyard:{side}"], const(1))]))
         for zone, extra_reads in sources:
@@ -1190,8 +1190,8 @@ class NetBuilder:
                 elif kind in COSTS:
                     self.net.families[f"cost:{kind}"] += 1
                     if COSTS[kind] == "reducer":
-                        amount = modifier.get("amount")
-                        per = self.quantity(amount, side) if amount is not None else const(1)
+                        raw = modifier.get("amount")
+                        per = self.quantity(raw, side) if raw is not None else const(1)
                         where = modifier.get("where") or ({"kind": "self", "name": name}
                                                           if kind == "reduceOwnGenericCastingCost" else None)
                         if kind == "reduceOwnGenericCastingCost" and per.constant() is None:
@@ -1203,8 +1203,8 @@ class NetBuilder:
                             owner = side if kind == "reduceOwnGenericCastingCost" else side
                             self.reducers[owner].append((where, (-k, here, False)))
                     else:
-                        amount = modifier.get("amount")
-                        k = (self.quantity(amount, side).constant() or 1.0) if amount is not None else 1.0
+                        raw = modifier.get("amount")
+                        k = (self.quantity(raw, side).constant() or 1.0) if raw is not None else 1.0
                         for s in targets if player_kind else [other(side), side]:
                             if kind == "increaseOwnCastingCost" and s != side:
                                 continue
@@ -1357,8 +1357,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 marking[target] += weight.value(marking)
         if side == "me" and decks and decks.get("me"):
             known = Counter(str(_definition(c).get("name", "")) for c in _main(decks["me"]))
-            for name, count in known.items():
-                left = count - seen.get(name, 0)
+            for name, copies in known.items():
+                left = copies - seen.get(name, 0)
                 if left > 0 and f"lib:me:{name}" in net.places:
                     marking[f"lib:me:{name}"] = float(left)
         pool = player.get("manaPool") or []
