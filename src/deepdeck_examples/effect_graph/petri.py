@@ -1590,23 +1590,23 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"Lost:{side}"] = 1
         else:
             marking[f"Alive:{side}"] = 1 + len(lost)
-        marking[f"startLife:{side}"] = float(player.get("life", 20) or 0)
+        marking[f"startLife:{side}"] = _number(player.get("life", 20))
         library = player.get("library")
-        size = float(len(library) if isinstance(library, list) else player.get("libraryCount")
-                     or player.get("librarySize") or 0)
+        size = float(len(library)) if isinstance(library, list) else \
+            _number(player.get("libraryCount") or player.get("librarySize"))
         marking[f"libSize:{side}"] = size
         marking[f"lib:{side}"] = size
         limit = player.get("maxHandSize", 7)
         if limit is None:
             marking[f"noMaxHand:{side}"] = max(marking[f"noMaxHand:{side}"], 1)
-        marking[f"handLimit:{side}"] = float(limit if limit is not None else 7)
+        marking[f"handLimit:{side}"] = _number(limit if limit is not None else 7)
         counters = player.get("counters") or {}
         if isinstance(counters, Mapping):
-            marking[f"poison:{side}"] = float(counters.get("poison", 0) or 0)
+            marking[f"poison:{side}"] = _number(counters.get("poison"))
         hand = player.get("hand")
         hand_cards = [c for c in hand if isinstance(c, Mapping)] if isinstance(hand, list) else []
-        marking[f"hand:{side}"] = float(len(hand_cards) if hand_cards or isinstance(hand, list)
-                                        else player.get("handCount") or player.get("handSize") or 0)
+        marking[f"hand:{side}"] = float(len(hand_cards)) if hand_cards or isinstance(hand, list) else \
+            _number(player.get("handCount") or player.get("handSize"))
         seen: Counter[str] = Counter()
         for card in hand_cards:
             name = _card_name(card)
@@ -1638,8 +1638,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 zone = "atk"
             elif creature and instance in blocking:
                 zone = "blocking"
-            if creature and float(card.get("damageMarked") or 0) > 0:
-                marking[f"dmg:{side}:{kind}"] += float(card.get("damageMarked") or 0)
+            if creature and _number(card.get("damageMarked")) > 0:
+                marking[f"dmg:{side}:{kind}"] += _number(card.get("damageMarked"))
             if creature and (side, kind) in net.kinds:
                 boosts[kind].append(_live_power(card, definition) - net.kinds[(side, kind)]["power"])
             marking[net.place(f"{zone}:{side}:{kind}", "card", side)] += 1
@@ -1689,9 +1689,28 @@ def _live_power(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float
     printed = str(definition.get("power") or "0")
     base = float(printed) if printed.lstrip("-").isdigit() else 0.0
     counters = card.get("counters") or {}
-    plus = float(counters.get("+1/+1", 0) or 0) if isinstance(counters, Mapping) else 0.0
-    minus = float(counters.get("-1/-1", 0) or 0) if isinstance(counters, Mapping) else 0.0
-    return base + float(card.get("powerModifier") or 0) + plus - minus
+    plus = _number(counters.get("+1/+1")) if isinstance(counters, Mapping) else 0.0
+    minus = _number(counters.get("-1/-1")) if isinstance(counters, Mapping) else 0.0
+    return base + _number(card.get("powerModifier")) + plus - minus
+
+
+def _number(value: Any) -> float:
+    """A count from an observation field: a number, a numeric string, or a mapping holding one
+    (`count`, `amount`, `value`); anything else is 0."""
+    if isinstance(value, bool):
+        return float(value)
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return 0.0
+    if isinstance(value, Mapping):
+        for key in ("count", "amount", "value"):
+            if key in value:
+                return _number(value[key])
+    return 0.0
 
 
 def _with_copies(weight: Expr, side: str) -> Expr:

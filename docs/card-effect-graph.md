@@ -963,3 +963,32 @@ Opponent actions stay outside the search (they never cast, attack or block, as i
 draw outcome is a separate move (the search picks the best draw). The chance and opponent (min)
 nodes of AO\* plug into `NetSearch.successors`.
 
+### Measure: Eldrazi mirror, 10 deals, paired
+
+`scripts/science_bench.py run --variant main-pilot-v3 --label mirror-v3 --games 10 --opponent
+"Eldrazi Aggro" --deck 1a8e8160-dc8a-4698-b59b-6bcbdb6c034d --opponent-variant main-pilot-v2`, and
+the control `main-pilot-v2` against `main-pilot-v2` on the same deals (seats alternate; at most 4
+games at once, so the time budget is spent on a shared CPU).
+
+| | Playbook v3 | Playbook v2 (control) |
+|---|---|---|
+| Score (Eldrazi seat) | 3 / 10 (95 % CI 11–60 %) | 4 / 10 |
+| Paired | 9 same result, 0 better, 1 worse; 8 identical decision traces | |
+| Agent ms per decision (all kinds) | 283 | 39–87 per game |
+| Engine ms per decision step, median game | 231 | 295 |
+
+Over the 245 priority, attack and block decisions of v3:
+
+| | |
+|---|---|
+| Search status | 6 plans found, 197 out of budget, 4 dead ends (the rest are later declarations of a planned or fallen-back combat) |
+| **Fallback rate** | **94 %** (222 budget, 8 dead end, 0 unmapped) |
+| Decision time (search + mapping + fallback), median / p95 | 355 / 660 ms |
+| Plan length (actions, passes included), median / p95 | 6 / 37 |
+
+Reading: the budgeted search finds plans only when the win is a turn or two away (on the dumped
+states of the h measure it solves those with a root h of 6 to 11, against a median h of 56).
+Elsewhere v3 plays Playbook v2, which is why 8 of 10 traces are identical to the control. In the
+one worse deal v3 found a single plan (6 actions); the search ignores the opponent's actions and
+blocks, so a plan it calls lethal can fail. That is the AO\* step's job (the opponent's min nodes).
+

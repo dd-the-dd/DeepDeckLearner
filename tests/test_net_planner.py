@@ -89,6 +89,23 @@ def test_v3_falls_back_to_playbook_v2_without_a_plan_and_counts_it() -> None:
     assert (agent.last_decision_explanation or {})["netPlan"]["fallback"] == "budget"  # type: ignore[index]
 
 
+def test_a_planner_error_falls_back_and_is_recorded() -> None:
+    stub = Stub()
+    agent = NetPlannerAgent(stub)
+    agent.use_deck([{**WURM, "quantity": 1}])
+    raw = observation("precombatMain", 5)
+    raw["players"][0]["life"] = {"unexpected": "shape"}
+
+    async def broken(decision: Decision) -> Any:
+        raise ValueError("boom")
+
+    agent._priority = broken  # type: ignore[method-assign]
+    options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    decision_ = Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+    assert asyncio.run(agent.make_decision(decision_)).action_id == "pass"
+    assert agent.counters["fallback.error"] == 1 and agent.errors[0].startswith("ValueError: boom")
+
+
 def test_the_v3_seat_variant_is_named() -> None:
     assert playbook_variant("v3") == "v3"
     assert with_playbook_suffix("Tempo", "v3") == "Tempo · Playbook v3"

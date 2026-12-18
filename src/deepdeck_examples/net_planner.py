@@ -19,6 +19,7 @@ h); the chance and opponent nodes of AO* plug into `NetSearch.successors`.
 from __future__ import annotations
 
 import time
+import traceback
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -65,6 +66,8 @@ class NetPlannerAgent(Agent):
         self.search_ms: list[float] = []
         self.nodes: list[int] = []
         self.plan_lengths: list[int] = []
+        self.errors: list[str] = []
+        """The first planner errors (each falls back to Playbook v2)."""
 
     def __getattr__(self, name: str) -> Any:
         if name == "fallback":
@@ -124,9 +127,16 @@ class NetPlannerAgent(Agent):
             self.counters["decisions"] += 1
             if not self._deck:
                 return await self._fall_back(decision, "noDeck")
-            if decision.kind == "priority":
-                return await self._priority(decision)
-            return await self._combat_step(decision)
+            try:
+                if decision.kind == "priority":
+                    return await self._priority(decision)
+                return await self._combat_step(decision)
+            except Exception as error:  # noqa: BLE001 - the planner never stops the game
+                if len(self.errors) < 5:
+                    self.errors.append("".join(traceback.format_exception_only(type(error), error)).strip()
+                                       + " @ " + traceback.extract_tb(error.__traceback__)[-1].name)
+                self._combat = {}
+                return await self._fall_back(decision, "error")
         finally:
             if decision.kind in PLANNED:
                 self.decision_ms.append(1000 * (time.perf_counter() - started))
@@ -336,5 +346,6 @@ class NetPlannerAgent(Agent):
                 "nodes": {"median": median(self.nodes), "p95": p95(self.nodes)},
                 "planLength": {"median": median(self.plan_lengths), "p95": p95(self.plan_lengths),
                                "n": len(self.plan_lengths)},
+                "errors": self.errors,
                 "decisionMsList": [round(x, 1) for x in self.decision_ms],
                 "planLengths": self.plan_lengths}
