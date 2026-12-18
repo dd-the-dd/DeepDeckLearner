@@ -1157,8 +1157,7 @@ The same 38 positions and scripted defender as for Playbook v3. Aggregates only:
 | Proof search time, median of the per-position medians | 372 ms | | |
 | h_me / h_opp per evaluation, median | 1.2 / 1.8 ms | | |
 
-Reading: the target was 10. Every position the reference solves is solved, plus three; one of
-them needs an Aura on the one creature that can win, which the net now reads.
+Reading: the target was 10. Every position the reference solves is solved, plus three.
 The rest fail on what the net does not read: equipping, triggers on a permanent dying or leaving
 play, edicts, fights, and quantities read from a decision. A proof found on a misread card was
 unsound, and the checks against the Engine catch it: a refused move is banned, and a position
