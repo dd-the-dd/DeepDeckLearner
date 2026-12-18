@@ -41,7 +41,15 @@ from .effect_graph.adversarial import (
     Holdings,
     Node,
 )
-from .effect_graph.comparator import Divergence, blame, compare, hidden_keys, observed_view, view
+from .effect_graph.comparator import (
+    Divergence,
+    blame,
+    compare,
+    favourable,
+    hidden_keys,
+    observed_view,
+    view,
+)
 from .effect_graph.petri import PetriNet, marking_from_decision
 from .effect_graph.search import SearchResult, Step
 from .net_planner import NOT_ACTIONS, NetPlannerAgent, _fold, _names
@@ -257,7 +265,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The proof tree's OR node the Engine's position is at: the deepest one, from the node
         the line was at, whose whole view (`comparator.view`) agrees with the Engine's position.
         None, with the divergences of the closest node blamed on the line's transitions, when no
-        node agrees: the net predicted something the Engine did not do."""
+        node agrees: the net predicted something the Engine did not do. A node whose only
+        divergences favour me (`comparator.favourable`) agrees."""
         net = andor.net
         observed = self._observed(net, decision, marking)
         skip = hidden_keys(decision.game.raw, decision.player_id)
@@ -270,6 +279,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
+            if divergences and all(favourable(d) for d in divergences):
+                # the Engine is ahead of the proof (a creature stronger than the net reads): the
+                # proof still holds; the divergence is kept for the audit
+                self.counters["line.favourable"] += 1
+                self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
+                                                          **d.to_dict()} for d in divergences)][-MAX_DIVERGENCES:]
+                divergences = []
             if not divergences:
                 found = candidate
             elif closest is None or len(divergences) < closest[0]:

@@ -236,6 +236,24 @@ def compare(predicted: Mapping[str, float], observed: Mapping[str, float], *,
     return out
 
 
+FAVOURABLE = {"life": 1.0, "power": 1.0, "toughness": 1.0, "poison": -1.0}
+"""The direction in which a quantity of mine is better for me (the opponent's: the other way)."""
+
+
+def favourable(d: Divergence, me: str = "me") -> bool:
+    """The Engine's position is ahead of the prediction for `me` on this quantity: more life,
+    power or toughness on my side, less on the opponent's (poison the other way round). The net's
+    arcs only grow with these (damage with power, survival with toughness), so a line proven on
+    the prediction still holds; anything else may not."""
+    family, _, side = d.quantity.partition(":")
+    sign = FAVOURABLE.get(family)
+    if sign is None or ":" in side:
+        return False
+    if side != me:
+        sign = -sign
+    return sign * (d.observed - d.predicted) > 0
+
+
 def blame(net: PetriNet, path: Sequence[str], divergences: Iterable[Divergence]) -> list[Divergence]:
     """Each divergence with the last transition of `path` that wrote its quantity, and the IR
     primitive behind that transition; a quantity no transition of the path wrote is "unmodeled"

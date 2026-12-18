@@ -7,9 +7,10 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from test_effect_graph_petri_leaves import MARTYR, ZAP
+
 from deepdeck_examples.effect_graph import comparator as C
 from deepdeck_examples.effect_graph.petri import build_petri_net, const
-from test_effect_graph_petri_leaves import MARTYR, ZAP
 
 CONTROLLER = {"kind": "controllerOf", "object": {"kind": "self"}}
 DRAIN = {"name": "Drain", "typeLine": "Sorcery", "manaCost": "{R}", "rules": [{
@@ -154,3 +155,12 @@ def test_a_block_is_reached_and_the_blocked_attacker_still_attacks() -> None:
     assert target["attacking:opponent:Bear"] == 1 and target["blocking:me:Bear"] == 1
     found = C.reach(net, marking, target, baseline=baseline)
     assert found.found and found.path == ["block:opponent:Bear:me:Bear"]
+
+
+def test_a_divergence_in_my_favour_is_told_apart() -> None:
+    assert C.favourable(C.Divergence("power:me", 3.0, 5.0))
+    assert C.favourable(C.Divergence("toughness:opponent", 4.0, 2.0))
+    assert C.favourable(C.Divergence("life:opponent", 3.0, 1.0))
+    assert not C.favourable(C.Divergence("power:me", 5.0, 3.0))
+    assert not C.favourable(C.Divergence("life:me", 20.0, 18.0))
+    assert not C.favourable(C.Divergence("bf:me:Bear", 1.0, 2.0))  # a count: no direction
