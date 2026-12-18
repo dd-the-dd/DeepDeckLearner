@@ -218,6 +218,7 @@ export const PIXI_LABELS = {
     zoneListSideboard: "Unroll my sideboard",
     zoneListOpponents: "Unroll the opponents' piles too",
     zoneListPinned: "Lists pinned open",
+    animateCardMoves: "Animate card moves",
     spectatorPresentation: "Spectator presentation",
     artistic: "Artistic",
     standard: "Standard",
