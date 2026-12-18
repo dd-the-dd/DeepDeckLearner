@@ -244,6 +244,7 @@ class ForgeReferenceAgent(Agent):
         soft_counters: bool = False,
         put_back_equity: bool = False,
         combat_plan: bool = True,
+        combat_race: bool = True,
     ):
         self.profile = ForgeReferenceProfile(profile)
         self._legacy_weights = dict(weights or {})
@@ -275,8 +276,8 @@ class ForgeReferenceAgent(Agent):
         # Science journal E2: Brainstorm-like "put cards from hand on top" ranked in equity.
         self._put_back_equity = put_back_equity
         # Attack plan from the combat game (`combat_plan.py`): who attacks, decided once per combat.
-        self._attack_planner = AttackPlanner() if combat_plan else None
-        self._block_planner = BlockPlanner() if combat_plan else None
+        self._attack_planner = AttackPlanner(combat_race) if combat_plan else None
+        self._block_planner = BlockPlanner(combat_race) if combat_plan else None
         self.playbook_stats: PlaybookStats | None = None
         if playbook is not None:
             self.attach_playbook(playbook)

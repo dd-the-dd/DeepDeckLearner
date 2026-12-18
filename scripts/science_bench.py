@@ -84,6 +84,8 @@ VARIANTS: dict[str, Callable[[], Agent]] = {
     "no-attack-plan": lambda: ForgeReferenceAgent(combat_plan=False),
     # Combat regime, PR 2: the block plan alone added (attack plan on); the control is the agent of PR 1.
     "no-block-plan": lambda: _without_block_plan(),
+    # Combat regime, PR 3: the plans without the race (trades by profile, chumps only at lethal).
+    "no-race": lambda: ForgeReferenceAgent(combat_race=False),
 }
 """Subject-seat agents. An experiment adds its variant here (and its switch in the agent)."""
 
