@@ -515,6 +515,7 @@ def main() -> None:
     finally:
         if process.poll() is None:
             (profile / ".deepdeck" / "desktop-stop.request").touch()
+            stopping = time.monotonic()
             try:
                 process.wait(timeout=30)
             except subprocess.TimeoutExpired as error:
@@ -522,6 +523,11 @@ def main() -> None:
                 raise RuntimeError(
                     "The owned standalone process did not shut down cleanly."
                 ) from error
+            report["shutdownSeconds"] = round(time.monotonic() - stopping, 1)
+            print(
+                f"Player shutdown: {report['shutdownSeconds']} s after the stop request.",
+                flush=True,
+            )
     assert process.returncode == 0
     if arguments.native:
         native = subprocess.Popen(

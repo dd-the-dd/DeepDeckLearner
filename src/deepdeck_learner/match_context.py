@@ -10,6 +10,12 @@ the first request starts it on one background worker and answers `pending` with 
 requests answer `ready` from memory, or `unavailable` (with the decklists) when it failed. A failure is
 retried after `RETRY_SECONDS`.
 
+The workers are daemon threads, never a `ThreadPoolExecutor`: Python joins an executor's threads at
+exit, so a report still computing (tens of seconds) held the closing Player open. `close()` (the app's
+shutdown) drops the queued reports and keeps a running one from writing its cache; a report cut off by
+the exit writes nothing, or only its `.pending` file (the cache is replaced atomically), and is simply
+computed again at the next start.
+
 The favourite comes from real recorded games between the two decks when there are at least
 `MIN_GAMES` (`source: 'results'`), otherwise from the analysis (`source: 'estimate'`, bounded, and left
 out when a deck has no real plan).
@@ -29,12 +35,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import queue
 import re
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +77,45 @@ Report = Callable[[dict[str, Any]], dict[str, Any]]
 """`matchup_lines_report` bound to the manager and Engine URL: payload -> report."""
 
 
+class _Workers:
+    """Daemon worker threads fed by a queue: unlike a `ThreadPoolExecutor`, the interpreter does
+    not wait for them at exit. Started on the first task; `close()` drops the tasks not started."""
+
+    def __init__(self, workers: int, name: str) -> None:
+        self._count = workers
+        self._name = name
+        self._tasks: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
+        self._threads: list[threading.Thread] = []
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def submit(self, task: Callable[[], None]) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            if len(self._threads) < self._count:
+                thread = threading.Thread(
+                    target=self._run, name=f"{self._name}_{len(self._threads)}", daemon=True
+                )
+                self._threads.append(thread)
+                thread.start()
+        self._tasks.put(task)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            threads = len(self._threads)
+        for _ in range(threads):
+            self._tasks.put(None)
+
+    def _run(self) -> None:
+        while True:
+            task = self._tasks.get()
+            if task is None or self._closed:
+                return
+            task()
+
+
 class MatchContexts:
     """Background computation of the matchup part, remembered in memory and on disk, by deck pair and format.
 
@@ -88,9 +133,18 @@ class MatchContexts:
         self._done: OrderedDict[tuple[str, ...], tuple[str, Any, float]] = OrderedDict()
         self._running: set[tuple[str, ...]] = set()
         self._results: dict[tuple[str, str], tuple[dict[str, Any] | None, float]] = {}
-        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="match-context")
+        self._closed = False
+        self._pool = _Workers(workers, "match-context")
         # Multiplayer tables queue up to six pair reports: their own worker, so a duel never waits behind them.
-        self._field_pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="match-context-field")
+        self._field_pool = _Workers(workers, "match-context-field")
+
+    def close(self) -> None:
+        """The app is shutting down: start no report, drop the queued ones, and let a running one
+        finish (or be cut off by the exit) without writing its cache."""
+        with self._lock:
+            self._closed = True
+        self._pool.close()
+        self._field_pool.close()
 
     def get(self, deck_ids: Sequence[str], game_format: str | None = None,
             event: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -170,9 +224,9 @@ class MatchContexts:
                     self._done.move_to_end(key)
                     return state, value
                 del self._done[key]
-            if key not in self._running:
+            if key not in self._running and not self._closed:
                 self._running.add(key)
-                (self._field_pool if field else self._pool).submit(self._compute, key)
+                (self._field_pool if field else self._pool).submit(lambda: self._compute(key))
         return "pending", None
 
     def _compute(self, key: tuple[str, ...]) -> None:
@@ -183,7 +237,7 @@ class MatchContexts:
             value: Any = _read_cache(path) if path else None
             if value is None:
                 value = slim(self.report(payload))
-                if path:
+                if path and not self._closed:
                     _write_cache(path, value)
             state = "ready"
         except JobValidationError as error:

@@ -265,3 +265,44 @@ def test_native_close_of_idle_saved_work_needs_no_extra_confirmation() -> None:
         create_confirmation_dialog=lambda *args: pytest.fail("No destructive work is pending"),
     )
     assert desktop._allow_window_close(window, SimpleNamespace(list_jobs=lambda: []), False) is True
+
+
+def test_playbook_compile_command_from_source_and_in_the_packaged_player(
+    tmp_path, monkeypatch
+) -> None:
+    from deepdeck_learner.format_pilots import compile_command
+
+    spec = tmp_path / "a spec.json"
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    assert compile_command(spec) == [
+        sys.executable,
+        "-m",
+        "deepdeck_learner.deck_playbooks",
+        str(spec),
+    ]
+    # Packaged: DeepDeck.exe is windowed and takes no `-m`; the console worker runs it.
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    executable = tmp_path / "DeepDeck.exe"
+    worker = tmp_path / ("DeepDeckWorker.exe" if os.name == "nt" else "DeepDeckWorker")
+    worker.touch()
+    monkeypatch.setattr(sys, "executable", str(executable))
+    assert compile_command(spec) == [
+        str(worker),
+        "-m",
+        "deepdeck_learner.deck_playbooks",
+        str(spec),
+    ]
+
+
+def test_bundled_worker_runs_the_playbook_compile_module(monkeypatch) -> None:
+    ran = []
+    monkeypatch.setattr(
+        desktop_worker.runpy, "run_module", lambda module, **kwargs: ran.append((module, sys.argv))
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["DeepDeckWorker.exe", "-m", "deepdeck_learner.deck_playbooks", "spec.json"]
+    )
+    desktop_worker.main()
+    assert ran == [
+        ("deepdeck_learner.deck_playbooks", ["deepdeck_learner.deck_playbooks", "spec.json"])
+    ]
