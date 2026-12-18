@@ -1097,6 +1097,22 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   with that keyword. The derived kind reverts to its base kind in the cleanup step.
 - An Aura's power and keywords go to the creature it enchants, one cast variant per creature kind,
   instead of to all creatures.
+- **Dies and leaves-the-battlefield triggers** (`permanentDied`, `permanentLeftBattlefield`) are
+  read once the whole net is built (`NetBuilder.zone_change_signals`), from the arcs of each
+  transition:
+  - **Which transitions:** any transition that takes a permanent off its side's count (`perms`,
+    not given back). That covers removal, bounce, a sacrifice cost and a combat death alike.
+  - **Which permanent:** the one it consumes from a battlefield place (ready, tapped,
+    summoning-sick, attacking or blocking), or, for a combat death, the creature whose damage it
+    reads.
+  - **Where it goes:** the zone the outputs name. A creature that goes to the graveyard (a token
+    too) dies; exile, hand or library is only leaving.
+  - **What it fires:** its own trigger, one token per copy that leaves, and every watcher whose IR
+    matches. A watcher checks the controller (its own side, the opponents', anyone's), the
+    `where` filter and `excludeSource` ("another"). It gets one token per copy of the watching
+    card in play, minus the one leaving when it says "another".
+  - **Not read:** "dies after this source damaged it this turn", the death of the permanent an
+    Aura or Equipment is attached to, and "whenever you sacrifice".
 
 ### Checking in the Engine
 
@@ -1106,7 +1122,10 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   proof tree's OR nodes on life, poison, the victory places, creature and hand counts, attackers
   and blockers. A granted keyword counts as its base kind, since the Engine's position does not
   show it.
-- A mismatch drops the line and Playbook v2 answers.
+- A mismatch drops the line. The net was wrong somewhere, so the agent stops trusting it for the
+  rest of that turn: no proof search runs, so no "disproven" verdict can make it give up, and
+  Playbook v2 decides under the expectimax's veto until the next turn. The audit records the
+  expected and the observed places (`netPlan.distrust`).
 - With the opponent's hand hidden, a proof covers only the answers it surely has. The proof's move
   is also valued by the expectimax, and the line is followed only if that move is within 5 points
   of the best expected move.
@@ -1181,5 +1200,5 @@ biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
   hands (their size fixed) and voting would keep their correlation.
 - **The opponent's deck list.** It is guessed from the cards seen, at 4 copies.
 - **Draws beyond the turn**, for both players, at depth 2.
-- **IR shapes the net still misses**: equipping, effects that follow a permanent dying or leaving
-  play, edicts, fights, and quantities read from a decision.
+- **IR shapes the net still misses**: equipping, edicts, fights, quantities read from a decision,
+  and the dies triggers listed as not read above.
