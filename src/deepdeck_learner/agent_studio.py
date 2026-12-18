@@ -211,6 +211,17 @@ of its format, so it may hold many decks, or none once they are all deleted."""
 FORMAT_PILOT_MAX_DECKS = 2_000
 
 
+def is_general_agent(policy: dict[str, Any]) -> bool:
+    """A general agent plays many decks: a format pilot, or an agent that masters several decks
+    (a frozen benchmark opponent is not one).
+
+    Random agent draws use only these when any exists; a deck's own pilot stays saved and can still
+    be chosen by id (the app's pickers no longer offer it)."""
+    decks = policy.get("deckVersionIds") or policy.get("decks") or []
+    tags = policy.get("tags") or []
+    return FORMAT_PILOT_TAG in tags or (len(decks) > 1 and "benchmark-opponent" not in tags)
+
+
 def _deck_ids(
     payload: dict[str, Any], current: dict[str, Any] | None = None, *, format_pilot: bool = False
 ) -> list[str]:

@@ -49,7 +49,7 @@ def resolve_seats(
 
     A deck that cannot be made legal in the format is never drawn at random, and choosing it
     is refused with its reason (the deck pickers show it disabled)."""
-    from .agent_studio import list_agents
+    from .agent_studio import is_general_agent, list_agents
     from .deck_legality import check, describe
 
     rng = random.Random(seed)
@@ -110,6 +110,9 @@ def resolve_seats(
                 and matches(agent, seat, "agent")
                 and eligible_decks(agent)
             ]
+            if agent_id == "random" and any(is_general_agent(item) for item in candidates):
+                # A random agent is a general one: a deck's own pilot is not drawn.
+                candidates = [item for item in candidates if is_general_agent(item)]
             if not candidates:
                 raise ValueError(
                     f"Seat {index}: no agent with a legal mastered deck matches the selected "

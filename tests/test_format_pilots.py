@@ -92,10 +92,11 @@ def test_a_renamed_pilot_is_reused_and_user_agents_are_left_alone(tmp_path: Path
     update_agent(tmp_path, pilot["id"], {"name": "My autopilot"})
     user = create_agent(tmp_path, {"name": "Tempo", "format": "legacy", "deckVersionIds": ["mine"]})
 
-    assert attach_decks(tmp_path, ["b", "mine"]) == ["b"]
+    # A deck with its own pilot joins the general pilot too; the user's agent is left as it is.
+    assert attach_decks(tmp_path, ["b", "mine"]) == ["b", "mine"]
 
     assert [agent["name"] for agent in _pilots(tmp_path)] == ["My autopilot"]
-    assert find_agent(tmp_path, pilot["id"])[1]["deckVersionIds"] == ["a", "b"]
+    assert find_agent(tmp_path, pilot["id"])[1]["deckVersionIds"] == ["a", "b", "mine"]
     assert find_agent(tmp_path, user["id"])[1]["revision"] == 1
 
 
@@ -166,7 +167,7 @@ def test_compile_uses_the_batch_worker_deck_and_name(tmp_path: Path, monkeypatch
     assert seen == {"name": "Deck a", "cards": [{"name": "Island", "compiled": True}]}
 
 
-def test_startup_backfill_attaches_unmastered_decks_and_lists_missing_playbooks(
+def test_startup_backfill_attaches_every_deck_and_lists_missing_playbooks(
     tmp_path: Path,
 ) -> None:
     _snapshot(tmp_path, "a")
@@ -177,10 +178,11 @@ def test_startup_backfill_attaches_unmastered_decks_and_lists_missing_playbooks(
         SimpleNamespace(root=tmp_path), lambda: "http://127.0.0.1:8787"
     )
 
-    assert precompiler.backfill() == ["edh", "a"]
-    assert precompiler.backfill() == ["edh", "a"]  # Idempotent: the same pilots, no new deck.
+    # A deck with its own pilot ("owned") joins the general pilot, which compiles its playbook.
+    assert precompiler.backfill() == ["edh", "a", "owned"]
+    assert precompiler.backfill() == ["edh", "a", "owned"]  # Idempotent: no new deck.
     legacy = find_format_pilot(tmp_path, "legacy")
-    assert legacy is not None and legacy["deckVersionIds"] == ["a"]
+    assert legacy is not None and legacy["deckVersionIds"] == ["a", "owned"]
     assert len(_pilots(tmp_path)) == 2
 
 

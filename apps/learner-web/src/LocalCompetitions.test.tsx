@@ -530,30 +530,58 @@ test('Add all agents enters every pilot and its Playbook variants, and names age
   expect(screen.getByText('Not added, no available deck: Lost pilot.')).toBeInTheDocument();
 });
 
-test('Add N random agents draws distinct entries not already entered, reproducibly with a seed', async () => {
-  const many = Array.from({length: 6}, (_, i) => ({...agents[0], id: `pilot-${i}`, name: `Pilot ${i}`})) as ProgrammaticAgent[];
+test('Add N random decks draws distinct legal decks not entered yet, each with the Default agent, reproducibly with a seed', () => {
+  sessionStorage.clear();
+  const library = Array.from({length: 6}, (_, i) => ({id: `deck-${i}`, name: `Deck ${i}`, format: 'legacy', version: 1})) as DeckSummary[];
+  const field = [formatPilot([...library, broken])] as ProgrammaticAgent[];
   const names = () => screen.queryAllByLabelText(/^Entrant \d+ name$/).map(input => (input as HTMLInputElement).value);
   const draw = () => {
-    render(<CompetitionBuilder agents={many} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+    render(<CompetitionBuilder agents={field} decks={[...library, broken]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
     fireEvent.click(screen.getByText('Playtest settings'));
     fireEvent.change(screen.getByLabelText('Shuffle seed'), {target: {value: '7'}});
-    fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-0'}});
-    fireEvent.change(screen.getByLabelText('Number of random agents'), {target: {value: '5'}});
-    fireEvent.click(screen.getByRole('button', {name: 'Add 5 random agents'}));
+    fireEvent.change(screen.getByLabelText('Number of random decks'), {target: {value: '3'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Add 3 random decks'}));
     return names();
   };
   const first = draw();
-  expect(first).toHaveLength(6);
-  expect(new Set(first).size).toBe(6);
-  expect(first.filter(name => name === 'Pilot 0')).toHaveLength(1);
+  expect(first).toHaveLength(3);
+  expect(new Set(first).size).toBe(3);
+  expect(first.every(name => /^Legacy pilot · Playbook v2 · Deck \d$/.test(name))).toBe(true);
   cleanup();
   expect(draw()).toEqual(first);
-  fireEvent.change(screen.getByLabelText('Number of random agents'), {target: {value: '20'}});
-  fireEvent.click(screen.getByRole('button', {name: 'Add 20 random agents'}));
-  // Each pilot enters as itself, its Playbook and its Playbook v2 variant: 18 options.
-  expect(names()).toHaveLength(18);
-  expect(new Set(names()).size).toBe(18);
-  expect(screen.getByText('Only 12 agents were not entered yet.')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Number of random decks'), {target: {value: '20'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Add 20 random decks'}));
+  // Six decks in all: the deck that cannot be made legal is never drawn, and none enters twice.
+  expect(names()).toHaveLength(6);
+  expect(new Set(names()).size).toBe(6);
+  expect(names().some(name => name.includes('Oops'))).toBe(false);
+  expect(screen.getByText('Only 3 decks were not entered yet.')).toBeInTheDocument();
+});
+
+test('a new Default agent takes over the entrants already added, except an agent chosen on its row', () => {
+  sessionStorage.clear();
+  const library = agents.flatMap(a => a.decks) as DeckSummary[];
+  const general = formatPilot(library);
+  const other = formatPilot(library, {id: 'pilot-other', name: 'Other pilot', tags: [], updatedAt: '2026-01-01T00:00:00Z'});
+  render(<CompetitionBuilder agents={[...agents, general, other]} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  // Deck pilots are not offered once a general agent plays the format.
+  expect(within(screen.getByLabelText('Default agent')).queryByRole('option', {name: /^Tempo pilot/})).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Legacy pilot · Playbook v2 · Delver');
+  fireEvent.change(screen.getByLabelText('Entrant 2 agent'), {target: {value: 'pilot-other'}});
+  fireEvent.change(screen.getByLabelText('Entrant 1 name'), {target: {value: 'My champion'}});
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-other::playbook'}});
+  expect(screen.getByLabelText('Entrant 1 agent')).toHaveValue('pilot-other::playbook');
+  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('My champion');
+  expect(screen.getByLabelText('Entrant 2 agent')).toHaveValue('pilot-other');
+  // A deck chosen on a row takes the Default agent too.
+  fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'random'}});
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-general::playbook-v2'}});
+  fireEvent.click(screen.getByRole('button', {name: 'Remove entrant 3'}));
+  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
+  chooseDeck('Entrant 3 deck', 'Sneak');
+  expect(screen.getByLabelText('Entrant 3 agent')).toHaveValue('pilot-general::playbook-v2');
+  sessionStorage.clear();
 });
 
 test('a random agent is sent as random and drawn when the competition starts', async () => {
@@ -599,7 +627,7 @@ test('Add all decks gives each deck the default agent when it masters it, the au
   render(<CompetitionBuilder agents={field} decks={field.flatMap(a => a.decks) as DeckSummary[]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
   fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
   fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
-  expect(screen.getByText('Combo pilot · Playbook does not master Delver: automatic agent used.')).toBeInTheDocument();
+  expect(screen.getByText('Combo pilot · Playbook does not master Delver: another agent pilots it.')).toBeInTheDocument();
   expect(JSON.parse(sessionStorage.getItem('deepdeck.competition.defaultAgent') ?? '{}')).toEqual({legacy: 'pilot-b::playbook'});
   fireEvent.click(screen.getByRole('button', {name: 'Start competition'}));
   await waitFor(() => expect(api.createLocalCompetition).toHaveBeenCalled());
@@ -791,16 +819,16 @@ test('Add all decks pilots every deck with the latest general agent in its newes
 test('the Default agent picker overrides the general agent, or goes back to the automatic per-deck agent', () => {
   sessionStorage.clear();
   const library = agents.flatMap(a => a.decks) as DeckSummary[];
-  render(<CompetitionBuilder agents={[...agents, formatPilot(library)]} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-b::playbook'}});
+  const other = formatPilot(library, {id: 'pilot-other', name: 'Other pilot', tags: [], updatedAt: '2026-01-01T00:00:00Z'});
+  render(<CompetitionBuilder agents={[...agents, formatPilot(library), other]} decks={library} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'pilot-other::playbook'}});
   fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
-  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Tempo pilot · Delver');
-  expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Combo pilot · Playbook · Sneak');
+  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Other pilot · Playbook · Delver');
+  expect(screen.getByLabelText('Entrant 2 name')).toHaveValue('Other pilot · Playbook · Sneak');
   fireEvent.change(screen.getByLabelText('Default agent'), {target: {value: 'automatic'}});
   expect(JSON.parse(sessionStorage.getItem('deepdeck.competition.defaultAgent') ?? '{}')).toEqual({legacy: 'automatic'});
-  fireEvent.click(screen.getByRole('button', {name: 'Add all decks'}));
-  expect(screen.getByLabelText('Entrant 3 name')).toHaveValue('Tempo pilot · Delver');
-  expect(screen.getByLabelText('Entrant 4 name')).toHaveValue('Combo pilot · Sneak');
+  // Automatic: each deck's latest general agent, which also takes over the entrants already added.
+  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Legacy pilot · Playbook v2 · Delver');
   sessionStorage.clear();
 });
 
@@ -808,7 +836,8 @@ test('a deck that cannot be made legal shows disabled with its reason, and leave
   const illegal = {id: 'deck-x', name: 'Oops', format: 'legacy', version: 1, legality: {status: 'illegal', problems: ['Too few cards'], changes: []}, colors: [], playableCardCount: 40} as DeckSummary;
   const field = [agents[0], {...agents[1], deckVersionIds: ['deck-b', 'deck-x'], decks: [...agents[1].decks, illegal]}] as ProgrammaticAgent[];
   render(<CompetitionBuilder agents={field} decks={[...agents.flatMap(a => a.decks) as DeckSummary[], illegal]} engineUrl="http://127.0.0.1:8787" ready onCreated={vi.fn()} />);
-  addTwo();
+  // Combo pilot masters two decks: the general agent, so it is the one offered.
+  for (let i = 0; i < 2; i++) fireEvent.change(screen.getByLabelText('Add an entrant'), {target: {value: 'pilot-b'}});
   fireEvent.focus(screen.getByRole('combobox', {name: 'Entrant 2 deck'}));
   const option = screen.getByRole('option', {name: /^Oops/});
   expect(option).toHaveAttribute('aria-disabled', 'true');
@@ -886,7 +915,7 @@ test('an AI entrant chooses its deck first: the agent follows the deck and lists
   expect(deckField.compareDocumentPosition(screen.getByLabelText('Entrant 1 agent')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   chooseDeck('Entrant 1 deck', 'Sneak');
   expect(screen.getByLabelText('Entrant 1 agent')).toHaveValue('pilot-b');
-  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Combo pilot');
+  expect(screen.getByLabelText('Entrant 1 name')).toHaveValue('Combo pilot · Sneak');
   const listed = (within(screen.getByLabelText('Entrant 1 agent')).getAllByRole('option') as HTMLOptionElement[]).map(o => o.value).filter(v => v && v !== 'random');
   expect(listed).toEqual(agentChoices(agents, {format: 'legacy', masters: 'deck-b'}).map(choice => choice.value));
 });

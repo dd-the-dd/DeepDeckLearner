@@ -8,13 +8,14 @@ does not create another one); it is not a benchmark opponent and has no playbook
 gets the shared-playbook variant (`deck_playbooks`). Agents the player created are never touched.
 
 A deck is offered to a pilot once (`.deepdeck/format-pilots.json`): removing it from the pilot in
-the agent workshop sticks, and a deck another agent already masters is left alone. Deleting a deck
-drops it from the pilot.
+the agent workshop sticks. A deck that has its own pilot joins the format pilot too (the pickers
+offer only general agents), and that deck pilot is left as it is. Deleting a deck drops it from
+the pilot.
 
 Newly attached decks get their generic playbook compiled in the background (`PlaybookPrecompiler`,
 one deck at a time, the same compile as the batch worker's `ensure_deck_playbook`). An Engine
 failure leaves the playbook uncompiled; it is then compiled at the first Playbook match. At startup
-(`start_backfill`), the existing decks no agent masters are attached the same way, and the pilots'
+(`start_backfill`), the existing decks not offered yet are attached the same way, and the pilots'
 decks that have no playbook yet are compiled after a delay, with a pause between decks.
 """
 
@@ -159,8 +160,8 @@ def _kept(root: Path, policy: dict[str, Any], without: str | None = None) -> lis
 def attach_decks(root: Path, deck_ids: Iterable[Any]) -> list[str]:
     """Add these decks to their format pilot (created if missing) and return the ones added.
 
-    Skipped: decks already offered once, empty or non-Legacy/Commander decks, and decks another
-    agent masters."""
+    Skipped: decks already offered once (a removal sticks), decks the pilot already masters, and
+    empty or non-Legacy/Commander decks. A deck another agent masters is attached too."""
     with _lock:
         offered = _offered(root)
         candidates: dict[str, str] = {}
@@ -171,13 +172,15 @@ def attach_decks(root: Path, deck_ids: Iterable[Any]) -> list[str]:
         if not candidates:
             return []
         policies = _policies(root)
-        mastered = {str(deck) for policy in policies for deck in policy.get("deckVersionIds") or []}
         attached: list[str] = []
         for game_format in sorted(set(candidates.values())):
+            pilot = find_format_pilot(root, game_format, policies)
+            # Every deck of the format, even one that has its own pilot: the general pilot is the
+            # one the pickers offer, so it must be able to play them all.
+            mastered = {str(deck) for deck in (pilot or {}).get("deckVersionIds") or []}
             new = [d for d, f in candidates.items() if f == game_format and d not in mastered]
             if not new:
                 continue
-            pilot = find_format_pilot(root, game_format, policies)
             if pilot is None:
                 create_agent(
                     root,
@@ -433,7 +436,7 @@ class PlaybookPrecompiler:
         return False
 
     def backfill(self) -> list[str]:
-        """Attach the decks no agent masters; return the pilot decks that have no playbook yet."""
+        """Attach the decks not offered yet; return the pilot decks that have no playbook yet."""
         from .deck_playbooks import deck_playbook_status
 
         try:

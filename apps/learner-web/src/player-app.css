@@ -4,11 +4,10 @@
 .field-help-button { display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:1px solid #79838c;border-radius:50%;color:#263746;background:#f5f2ed;font-size:13px;cursor:help; }
 .field-help-button:focus-visible { outline:3px solid #a53657;outline-offset:2px; }
 .field-tooltip { position:absolute;z-index:100;bottom:calc(100% + 8px);right:0;width:min(270px,70vw);padding:12px 14px;border-radius:8px;background:#243442;color:#fff;box-shadow:0 6px 22px #18202b40;font-size:13px;line-height:1.5;white-space:normal; }
-.competition-form-grid label,.competition-entrants label,.entrant-add label,.local-play-fields label {position:relative;}
-.competition-form-grid label > .field-help,.competition-entrants label > .field-help,.entrant-add label > .field-help,.local-play-fields label > .field-help {position:absolute;right:0;top:-6px;}
-.competition-entrants li { flex-wrap:wrap; }
+.competition-form-grid label,.competition-entrants label,.entrant-add label,.entrant-bulk label,.local-play-fields label {position:relative;}
+.competition-form-grid label > .field-help,.competition-entrants label > .field-help,.entrant-add label > .field-help,.entrant-bulk label > .field-help,.local-play-fields label > .field-help {position:absolute;right:0;top:-6px;}
 .competition-form-grid input[type="checkbox"] { width:24px;min-height:24px;justify-self:start;accent-color:#922b4b; }
-@media(max-width:700px) { .field-help-button {width:44px;height:44px;} .field-tooltip {position:fixed;left:16px;right:16px;bottom:84px;width:auto;} .competition-entrants li {display:flex;flex-wrap:wrap;} .competition-entrants li > label {flex:1 1 160px;} }
+@media(max-width:700px) { .field-help-button {width:44px;height:44px;} .field-tooltip {position:fixed;left:16px;right:16px;bottom:84px;width:auto;} }
 .spectator-perspective,.match-sound-controls,.live-playback-controls {display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 12px;background:#f6f3ee;color:#263746;border-bottom:1px solid #d8d0c5;}
 .spectator-perspective label,.match-sound-controls label,.live-playback-controls label {display:flex;align-items:center;gap:8px;font-size:13px;}
 .spectator-perspective select,.live-playback-controls select {max-width:100%;padding:8px;border:1px solid #c8c0b5;border-radius:6px;background:white;}
@@ -101,25 +100,54 @@
 .competition-entry strong,.competition-entry small { display:block; }
 .competition-entry small { color:var(--dd-muted); margin-top:4px; }
 .competition-form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:18px; margin-top:22px; }
-.competition-form-grid label,.competition-entrants label,.entrant-add label { display:grid; gap:7px; min-width:0; font-size:13px; }
-.competition-form-grid input,.competition-form-grid select,.competition-entrants input,.competition-entrants select,.entrant-add select { width:100%; min-width:0; padding:11px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); color:var(--dd-ink); }
+.competition-form-grid label,.competition-entrants label,.entrant-add label,.entrant-bulk label { display:grid; gap:7px; min-width:0; font-size:13px; }
+.competition-form-grid input,.competition-form-grid select,.competition-entrants input,.competition-entrants select,.entrant-add select,.entrant-bulk select,.entrant-bulk input[type="number"] { width:100%; min-width:0; padding:11px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); color:var(--dd-ink); }
 .competition-explainer { padding:16px; background:var(--dd-paper-deep); border-left:3px solid var(--dd-burgundy); line-height:1.6; }
 .competition-builder .muted,.competition-builder small,.competition-history small { color:var(--dd-muted); }
 .competition-empty { padding:36px 20px; text-align:center; color:var(--dd-muted); }
-.competition-entrants { list-style:none; margin:18px 0 0; padding:0; display:grid; gap:12px; }
-.competition-entrants li { display:flex;flex-wrap:wrap; gap:12px; align-items:center; padding:14px; border:1px solid var(--dd-line); border-radius:8px; }
-.competition-entrants li > label {flex:1 1 170px;}
-/* The deck chooser is a size container (its intrinsic width is 0): give it a real share of the row,
-   so its field never collapses over the Remove button. */
-.competition-entrants li > .deck-chooser {flex:1 1 220px;}
-.competition-entrants li > button {flex:none;}
+/* Build your field: its pickers open over the page, never cut by the card. */
+.competition-builder .setup-card { overflow:visible; }
+/* Every entrant row shares one column grid: seed, art, type, name, deck, agent, issues, remove. */
+.competition-entrants { list-style:none; margin:18px 0 0; padding:0; display:grid; gap:10px; }
+.competition-entrants > li { display:grid; grid-template-columns:28px 48px auto minmax(0,1fr) minmax(0,1.2fr) minmax(0,1.2fr) 32px auto;
+  grid-template-areas:"seed art kind name deck agent issue remove"; column-gap:14px; row-gap:10px; align-items:start; padding:12px 14px; border:1px solid var(--dd-line); border-radius:8px; background:var(--dd-card); }
+.competition-entrants > li > .entrant-seed { grid-area:seed; align-self:center; text-align:center; }
+.competition-entrants > li > .entrant-art { grid-area:art; align-self:center; }
+/* Labels sit on one line above the controls; the controls without a label line up with the fields. */
+.competition-entrants > li > .seat-kind { grid-area:kind; align-self:start; margin-top:24px; height:44px; }
+.competition-entrants > li > .seat-kind button { height:100%; }
+.competition-entrants > li > .seat-kind button { min-width:52px; }
+.competition-entrants > li > .entrant-name { grid-area:name; }
+.competition-entrants > li > .deck-chooser { grid-area:deck; min-width:0; }
+.competition-entrants > li > .entrant-agent { grid-area:agent; }
+.competition-entrants > li > .entrant-issue-toggle,.competition-entrants > li > .entrant-issue-slot { grid-area:issue; align-self:start; margin-top:30px; }
+.competition-entrants > li > .entrant-remove { grid-area:remove; align-self:start; margin-top:24px; height:44px; }
+.competition-entrants > li > .entrant-issues { grid-column:1 / -1; }
+.competition-entrants > li input,.competition-entrants > li select,.competition-entrants .deck-chooser-field { height:44px; min-height:44px; box-sizing:border-box; }
+.competition-entrants > li input,.competition-entrants > li select { padding:0 10px; }
+.competition-entrants .deck-chooser { gap:7px; }
+.competition-entrants .deck-chooser-label { position:relative; display:flex; min-height:17px; font-size:13px; font-weight:400; }
+.competition-entrants .deck-chooser-label > .field-help { position:absolute; right:0; top:-6px; }
+.competition-entrants .deck-chooser-field input { height:42px; min-height:0; border:0; padding:0 2px; background:transparent; }
 .competition-entrants .deck-chooser .field-help-button {padding:0;}
-.entrant-bulk { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:14px; }
-.entrant-random { display:inline-flex; gap:6px; align-items:center; }
-.entrant-random input { width:72px; padding:9px; border:1px solid var(--dd-line); border-radius:6px; background:var(--dd-card); color:var(--dd-ink); }
+.competition-entrants .deck-chooser-options { min-width:min(340px,calc(100vw - 48px)); }
+/* The controls above the list: one grid, each label over a control of the same height. */
+.entrant-bulk { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:16px 18px; align-items:end; margin-top:18px; padding:16px; border-radius:8px; background:var(--dd-paper-deep); }
+.entrant-bulk-field { display:grid; gap:7px; min-width:0; font-size:13px; }
+.entrant-bulk-label { display:inline-flex; align-items:center; gap:4px; font-weight:400; }
+.entrant-bulk-row { display:flex; gap:8px; min-width:0; }
+.entrant-bulk-row > button { flex:1 1 auto; white-space:nowrap; }
+.entrant-bulk-row > input[type="number"] { flex:0 0 72px; width:72px; }
+.entrant-bulk select,.entrant-bulk input[type="number"],.entrant-bulk-row > button,.entrant-add select { height:44px; box-sizing:border-box; }
+.entrant-bulk-label { position:relative; min-height:17px; }
+.entrant-bulk-label > .field-help { position:absolute; right:0; top:-6px; }
+.entrant-bulk select,.entrant-bulk input[type="number"] { padding:0 10px; }
+.entrant-bulk-flagged { grid-column:1 / -1; display:flex !important; align-items:center; gap:8px; }
+.entrant-bulk-flagged input { width:18px; height:18px; accent-color:#922b4b; }
+.entrant-add { margin-top:16px; max-width:520px; }
 .entrant-bulk-note { margin:8px 0 0; font-size:12px; }
 .entrant-draw { display:block; font-weight:400; font-size:11px; color:var(--dd-muted); margin-top:3px; }
-.competition-entrants .entrant-art { width:48px; height:65px; border-radius:4px; overflow:hidden; }
+.competition-entrants .entrant-art { width:48px; height:65px; border-radius:4px; overflow:hidden; background:var(--dd-paper-deep); }
 .entrant-seed { color:var(--dd-burgundy); font-weight:700; }
 .competition-history-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr)); gap:20px; }
 .competition-history-card { text-align:left; padding:24px; border:1px solid var(--dd-line); border-top:3px solid var(--dd-burgundy); border-radius:9px; background:var(--dd-card); cursor:pointer; box-shadow:var(--dd-shadow); }
@@ -221,7 +249,9 @@
 .competition-match > small { display:block; margin-top:8px; font-size:10px; }
 .competition-match .match-deck-name { display:block; font-weight:400; margin-top:4px; }
 @media(max-width:700px) { .competition-builder .setup-card,.competition-history .setup-card { padding:16px; } }
-@media(max-width:700px) { .competition-entrants li { grid-template-columns:24px 40px minmax(0,1fr); } .competition-entrants li > label:last-of-type { grid-column:2 / -1; } .competition-entrants li > button { grid-column:2 / -1; } .competition-entry > span:last-child { display:none; } .competition-summary .competition-actions { max-width:none; } }
+@media(max-width:1100px) { .competition-entrants > li { grid-template-columns:28px 48px minmax(0,1fr) 32px auto; grid-template-areas:"seed art kind issue remove" "name name name name name" "deck deck deck deck deck" "agent agent agent agent agent"; } .competition-entrants > li > .seat-kind { align-self:center; justify-self:start; } .competition-entrants > li > .seat-kind,.competition-entrants > li > .entrant-remove,.competition-entrants > li > .entrant-issue-toggle,.competition-entrants > li > .entrant-issue-slot { margin-top:0; align-self:center; } }
+@media(min-width:701px) and (max-width:1100px) { .competition-entrants > li { grid-template-columns:28px 48px minmax(0,1fr) minmax(0,1fr) 32px auto; grid-template-areas:"seed art kind kind issue remove" "name name name name name name" "deck deck deck agent agent agent"; } }
+@media(max-width:700px) { .competition-entry > span:last-child { display:none; } .competition-summary .competition-actions { max-width:none; } }
 
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; margin: 0; }
@@ -1037,7 +1067,7 @@ button { color: inherit; }
 .entrant-issue-toggle { width:32px; height:32px; padding:0; border-radius:50%; border:1px solid; font-size:16px; line-height:1; cursor:pointer; }
 .entrant-issue-toggle.adjusted { background:#fff4ce; border-color:#c99700; color:#4a3800; }
 .entrant-issue-toggle.illegal { background:#fde2e1; border-color:#c4352b; color:#c4352b; }
-.competition-entrants li > .entrant-issues { flex:1 1 100%; }
+.competition-entrants > li > .entrant-issues { grid-column:1 / -1; }
 
 /* Match boxes stay compact: live and replay are icons in the header's top-right corner. */
 .competition-match .match-header-end { display:inline-flex; align-items:center; gap:6px; }

@@ -149,3 +149,18 @@ def test_a_random_agent_whose_only_decks_are_illegal_is_never_drawn(tmp_path):
         )
         assert seat["agent_id"] == first["id"]
         assert seat["_selection"]["agentCandidates"] == [first["id"]]
+
+
+def test_a_random_agent_is_a_general_one_never_a_deck_pilot(tmp_path):
+    # First masters two decks (a general agent); Second is the pilot of deck c only.
+    first, second = catalog(tmp_path)
+    for seed in range(10):
+        (seat,) = resolve_seats(
+            tmp_path, [{"kind": "agent", "agent_id": "random", "deck_id": "random"}], "legacy", seed
+        )
+        assert seat["_selection"]["agentCandidates"] == [first["id"]]
+    # Chosen by id, the deck pilot still plays.
+    (seat,) = resolve_seats(
+        tmp_path, [{"kind": "agent", "agent_id": second["id"], "deck_id": "c"}], "legacy", 1
+    )
+    assert seat["agent_id"] == second["id"]

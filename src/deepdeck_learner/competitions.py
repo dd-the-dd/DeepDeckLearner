@@ -1081,7 +1081,7 @@ class CompetitionService:
         ``randomAgent``/``randomDeck`` keep that they were drawn, for display. Each entrant has
         its own generator (keyed by its registration id), so a draw does not depend on seeding.
         """
-        from .agent_studio import find_agent, list_agents
+        from .agent_studio import find_agent, is_general_agent, list_agents
 
         pool: builtins.list[dict[str, Any]] | None = None
         for p in c["entrants"]:
@@ -1099,6 +1099,9 @@ class CompetitionService:
                             [str(d["id"]) for d in a.get("decks", []) if not d.get("unavailable")],
                         )
                     ]
+                # A random agent is a general one when any exists: a deck's own pilot is not drawn.
+                if any(is_general_agent(a) for a in pool):
+                    pool = [a for a in pool if is_general_agent(a)]
                 # Every pilot, and its "· Playbook" variant where the format offers one.
                 options = [(a, False) for a in pool] + [
                     (a, True)
