@@ -135,11 +135,16 @@ export default function LiveMatchViewer({ initialJob, onClose }: { initialJob: J
         if (!active) return;
         setJob(observed); finished = terminal(observed);
         const details = observed.details;
+        // Opened after a game ended: nothing is live, so show the last finished
+        // game from its saved replay instead of an empty table.
+        const nothingLive = finished || !details?.sessionId || details.sessionStatus === 'finished';
+        const lastFinished = details?.completed ?? 0;
+        if (nothingLive && !newest.current && !sessions.current.size && lastFinished > 0) sessions.current.set(lastFinished, `saved-game-${lastFinished}`);
         const recoveredTail = await recoverCompleted(observed);
         if (!active) return;
         if (!recoveredTail) { finished = false; return; }
         if (finished) { setNotice(observed.status === 'failed' ? 'The match stopped with an error. Check its diagnostic recording in Replays.' : observed.status === 'stopped' ? 'The session was stopped. Any saved recording is in Replays.' : 'Session finished. The recording is available in Replays.'); setError(''); return; }
-        if (!details?.sessionId || details.sessionStatus === 'finished') { setNotice('Waiting for the next match…'); setError(''); return; }
+        if (!details?.sessionId || details.sessionStatus === 'finished') { setNotice(newest.current ? 'Game finished · showing its saved replay. The next game appears here when it starts.' : 'Waiting for the next match…'); setError(''); return; }
         const base = new URL(details.engineUrl || 'http://127.0.0.1:8787');
         if (!['http:', 'https:'].includes(base.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname) || base.username) throw new Error('Only your local Engine can be watched here.');
         sessions.current.set(details.currentMatchIndex ?? 1, details.sessionId);

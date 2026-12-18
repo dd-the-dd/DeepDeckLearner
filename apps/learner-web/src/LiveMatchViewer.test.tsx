@@ -151,3 +151,20 @@ test('a match streamed to its last frame is not downloaded again from the saved 
   expect(screen.getByText(/Session finished/)).toBeVisible();
   expect(calls.filter(url => url.includes('/replays/'))).toEqual([]);
 });
+
+test('joining a game that already finished shows its saved replay, not an empty table', async () => {
+  const calls: string[] = [];
+  // The job still reads "running" (its last state could not be saved) but its only game is over.
+  const finished = {...job, details: {...job.details, batchId: 'e5dbfa67fcca484c', agents: ['programmatic-izzet'], sessionStatus: 'finished', completed: 1, total: 1}} as Job;
+  vi.mocked(api.loadJob).mockResolvedValue(finished);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    calls.push(url);
+    if (url.includes('/replays/')) return {ok: true, status: 200, json: async () => ({id: 'batch-e5dbfa67fcca484c-0001', frames: [1, 2].map(sequence => ({spectatorSequence: sequence, state: {turnNumber: sequence, players: []}}))})};
+    return {ok: false, status: 404, json: async () => ({})};
+  }));
+  render(<LiveMatchViewer initialJob={finished} onClose={vi.fn()} />);
+  expect(await screen.findByText(/Table saved-game-1/)).toBeVisible();
+  expect(calls).toContain('/api/v1/models/programmatic-izzet/replays/batch-e5dbfa67fcca484c-0001');
+  expect(await screen.findByText(/showing its saved replay/)).toBeVisible();
+  expect(calls.some(url => url.includes('/game/sessions/'))).toBe(false);
+});

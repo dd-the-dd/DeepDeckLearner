@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import random
@@ -33,6 +34,7 @@ from .card_models import (
     enrich_card_characteristics,
     refresh_playtest_deck,
 )
+from .database import connect, with_retry
 from .deck_sync import published_deck_version
 from .dependencies import (
     current_revision,
@@ -174,6 +176,9 @@ class JobManager:
         self._initialize_database()
         self._jobs: dict[str, Job] = {}
         self._lock = threading.Lock()
+        # Jobs whose latest state could not be written yet (database busy).
+        self._unsaved: dict[str, Job] = {}
+        self._unsaved_lock = threading.Lock()
 
     def games_running(self) -> bool:
         """Whether a game process (competition match, playtest, matchmaking) is playing."""
@@ -198,7 +203,7 @@ class JobManager:
             if kinds
             else "1=1"
         )
-        with sqlite3.connect(self.database_path) as connection:
+        with connect(self.database_path) as connection:
             rows = connection.execute(
                 "SELECT payload FROM (SELECT id, created_at, payload FROM jobs WHERE "
                 + predicate
@@ -324,7 +329,7 @@ class JobManager:
 
     def _initialize_database(self) -> None:
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.database_path) as connection:
+        with connect(self.database_path) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS jobs ("
                 "id TEXT PRIMARY KEY, created_at TEXT NOT NULL, "
@@ -335,13 +340,42 @@ class JobManager:
                 "WHERE json_extract(payload, '$.status') IN ('queued','running')"
             )
 
-    def _persist(self, job: Job) -> None:
+    def _write_job(self, job: Job) -> None:
         payload = job.public()
-        with sqlite3.connect(self.database_path) as connection:
+        with connect(self.database_path) as connection:
             connection.execute(
                 "INSERT OR REPLACE INTO jobs (id, created_at, kind, payload) VALUES (?, ?, ?, ?)",
                 (job.id, job.created_at, job.kind, json.dumps(payload)),
             )
+
+    def _persist(self, job: Job) -> None:
+        """Save a job's state; a busy or failing database never stops the job.
+
+        Each write waits for the SQLite lock and is retried a bounded number of
+        times. If it still fails, the job keeps running from memory and its
+        latest state is written by the next successful save.
+        """
+        with self._unsaved_lock:
+            self._unsaved[job.id] = job
+            pending = list(self._unsaved.values())
+        for item in pending:
+            try:
+                with_retry(functools.partial(self._write_job, item))
+            except sqlite3.Error as error:
+                print(f"DEEPDECK_JOB_STATE_UNSAVED {item.id} {error}", file=sys.stderr, flush=True)
+                return
+            with self._unsaved_lock:
+                if self._unsaved.get(item.id) is item:
+                    self._unsaved.pop(item.id)
+
+    def flush_unsaved(self) -> int:
+        """Write the jobs a busy database could not save; return how many remain."""
+        with self._unsaved_lock:
+            pending = list(self._unsaved.values())
+        if pending:
+            self._persist(pending[-1])
+        with self._unsaved_lock:
+            return len(self._unsaved)
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -350,7 +384,7 @@ class JobManager:
                 return job.public()
         # A rotation may have produced more than the dashboard's 100 rows.
         # Resolve its exact durable handle, not only the recent-list window.
-        with sqlite3.connect(self.database_path) as db:
+        with connect(self.database_path) as db:
             row = db.execute("SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None:
             return None
@@ -368,7 +402,7 @@ class JobManager:
         The observer must already have checked the exact process identity. This
         timestamps the observation, not the lost worker's duration or exit time.
         """
-        with self._lock, sqlite3.connect(self.database_path) as db:
+        with self._lock, connect(self.database_path) as db:
             if job_id in self._jobs:
                 return
             row = db.execute("SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -410,7 +444,7 @@ class JobManager:
         from .league_rotation_io import identifier, turn_paths
 
         identifier(queue_id)
-        with self._lock, sqlite3.connect(self.database_path) as db:
+        with self._lock, connect(self.database_path) as db:
             rows = db.execute(
                 "SELECT payload FROM jobs WHERE kind=? AND json_extract(payload,'$.details.leagueQueueId')=? "
                 "ORDER BY created_at DESC",
@@ -1231,7 +1265,7 @@ class JobManager:
             if re.fullmatch(r"[A-Za-z0-9-]{1,64}", job_id):
                 with contextlib.suppress(OSError):
                     (logs / f"{job_id}.log").unlink(missing_ok=True)
-            with sqlite3.connect(self.database_path, timeout=30) as db:
+            with connect(self.database_path) as db:
                 db.execute("DELETE FROM jobs WHERE id=?", (job_id,))
             removed += 1
         return removed
@@ -2801,6 +2835,10 @@ class JobManager:
             job.logs.append(f"Unable to start process: {error}")
             job.status = "failed"
             job.exit_code = -1
+        except Exception as error:  # noqa: BLE001 - a job must never stay "running"
+            job.logs.append(f"The job stopped on an unexpected error: {error}")
+            job.status = "stopped" if job.stop_requested else "failed"
+            job.exit_code = job.exit_code if job.exit_code is not None else -1
         finally:
             job.process = None
             job.finished_at = utc_now()

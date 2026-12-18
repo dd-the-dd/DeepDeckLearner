@@ -23,6 +23,11 @@ MIN_LIMIT = 1024**2
 MAX_LIMIT = 10 * 1024**3
 
 
+# A batch worker saving a finished game waits this long for another save or a
+# reader; readers hold the lock only while they copy the rows.
+WRITE_WAIT_SECONDS = 120.0
+
+
 class StatisticsStorageError(OSError):
     pass
 
@@ -235,7 +240,7 @@ def write_match_results(
     match_id = identities.pop()
     key = hashlib.sha256(match_id.encode()).hexdigest()
     path = _directory(root) / f"{key}.json"
-    with replay_storage_lock(root, namespace="statistics"):
+    with replay_storage_lock(root, timeout=WRITE_WAIT_SECONDS, namespace="statistics"):
         data = _object(path) or {
             "version": "deepdeck-statistics-match/v1",
             "id": match_id,
@@ -280,18 +285,24 @@ def note_engine_analytics(root: Path, disabled: bool) -> None:
         pass
 
 
-def iter_rows(root: Path, *, include_profiles: bool = False) -> Iterator[dict[str, Any]]:
+def _snapshot(root: Path) -> list[dict[str, Any]]:
+    """Copy every stored row, holding the lock only while the files are read."""
     with replay_storage_lock(root, namespace="statistics"):
-        for path in _directory(root).glob("*.json"):
-            rows = _object(path).get("rows")
-            if isinstance(rows, dict):
-                for row in rows.values():
-                    if isinstance(row, dict):
-                        yield (
-                            row
-                            if include_profiles
-                            else {k: v for k, v in row.items() if k != "profile"}
-                        )
+        files = [_object(path).get("rows") for path in _directory(root).glob("*.json")]
+    return [
+        row
+        for rows in files
+        if isinstance(rows, dict)
+        for row in rows.values()
+        if isinstance(row, dict)
+    ]
+
+
+def iter_rows(root: Path, *, include_profiles: bool = False) -> Iterator[dict[str, Any]]:
+    # Read first, then yield: a caller that stops early, or computes slowly,
+    # must not keep a game's statistics write waiting.
+    for row in _snapshot(root):
+        yield row if include_profiles else {k: v for k, v in row.items() if k != "profile"}
 
 
 def stored_rows(root: Path) -> list[dict[str, Any]]:

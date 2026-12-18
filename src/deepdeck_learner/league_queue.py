@@ -10,7 +10,6 @@ import json
 import math
 import random
 import secrets
-import sqlite3
 import threading
 import uuid
 from collections.abc import Callable
@@ -19,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .database import connect
 from .league_capacity import league_capacity
 from .league_lifecycle import LeagueRunLimits
 from .league_rotation_io import read_result, read_stop, stop_through, turn_paths
@@ -115,7 +115,7 @@ class LeagueQueueService:
         self._controller_error: str | None = None
         self._thread_lock = threading.Lock()
         self._wake = threading.Event()
-        with replay_storage_lock(root, namespace="league"), sqlite3.connect(self.path) as db:
+        with replay_storage_lock(root, namespace="league"), connect(self.path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS league_rotation (singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TEXT NOT NULL)"
             )
@@ -162,7 +162,7 @@ class LeagueQueueService:
                 db.execute("INSERT INTO league_rotation VALUES (1,?)", (json.dumps(queue),))
 
     def get(self) -> dict[str, Any]:
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             row = db.execute("SELECT payload FROM league_rotation WHERE singleton=1").fetchone()
         if row is None:
             raise RuntimeError("League queue is unavailable.")
@@ -175,7 +175,7 @@ class LeagueQueueService:
         queue["updatedAt"] = now()
         queue.pop("controllerError", None)
         queue["history"] = queue["history"][-30:]
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             db.execute(
                 "UPDATE league_rotation SET payload=? WHERE singleton=1", (json.dumps(queue),)
             )
@@ -403,7 +403,7 @@ class LeagueQueueService:
             if not turn:
                 continue
             if not turn.get("jobId"):
-                with sqlite3.connect(self.path) as db:
+                with connect(self.path) as db:
                     rows = db.execute(
                         "SELECT id FROM jobs WHERE json_extract(payload,'$.details.leagueQueueDispatchId')=?",
                         (turn["dispatchId"],),

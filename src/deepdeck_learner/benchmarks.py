@@ -13,7 +13,6 @@ import builtins
 import json
 import math
 import secrets
-import sqlite3
 import threading
 import uuid
 from collections.abc import Iterable
@@ -21,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .database import connect
 from .play_settings import local_play_settings
 
 SCHEMA_VERSION = "deepdeck-benchmark/v1"
@@ -415,7 +415,7 @@ class BenchmarkService:
         self.path = root / ".deepdeck" / "learner.db"
         self.lock = threading.RLock()
         self.thread: threading.Thread | None = None
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS local_benchmarks (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
@@ -439,13 +439,13 @@ class BenchmarkService:
     def _save(self, b: dict[str, Any]) -> None:
         b["updatedAt"] = now()
         b.pop("summary", None)
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             db.execute(
                 "INSERT OR REPLACE INTO local_benchmarks VALUES (?, ?)", (b["id"], json.dumps(b))
             )
 
     def get(self, key: str) -> dict[str, Any]:
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             row = db.execute("SELECT payload FROM local_benchmarks WHERE id=?", (key,)).fetchone()
         if row is None:
             raise KeyError("Benchmark not found.")
@@ -454,7 +454,7 @@ class BenchmarkService:
         return b
 
     def list(self) -> list[dict[str, Any]]:
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             values = [
                 json.loads(row[0]) for row in db.execute("SELECT payload FROM local_benchmarks")
             ]
@@ -575,7 +575,7 @@ class BenchmarkService:
             "seed": seed,
             "createdAt": now(),
         }
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             db.execute(
                 "INSERT INTO local_benchmark_comparisons VALUES (?, ?)",
                 (comparison_id, json.dumps(comparison)),
@@ -583,7 +583,7 @@ class BenchmarkService:
         return self.get_comparison(comparison_id)
 
     def get_comparison(self, key: str) -> dict[str, Any]:
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             row = db.execute(
                 "SELECT payload FROM local_benchmark_comparisons WHERE id=?", (key,)
             ).fetchone()
@@ -621,7 +621,7 @@ class BenchmarkService:
         return comparison
 
     def list_comparisons(self) -> builtins.list[dict[str, Any]]:
-        with sqlite3.connect(self.path) as db:
+        with connect(self.path) as db:
             keys = [row[0] for row in db.execute("SELECT id FROM local_benchmark_comparisons")]
         values = [self.get_comparison(key) for key in keys]
         return sorted(values, key=lambda c: c["createdAt"], reverse=True)
