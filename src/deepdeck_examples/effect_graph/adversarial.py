@@ -45,6 +45,7 @@ from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
 from .petri import STEPS, PetriNet, Transition, phase_place
+from .reduction import NO_WINDOW, Commutation
 from .relaxed import CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 
@@ -163,6 +164,8 @@ class Mover:
                             if not t.urgent and t.kind == "mana" and t.side == player), key=lambda t: t.id)
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
                             or p.startswith(f"mana:{player}:") and len(p.split(":")) == 3]
+        self.skipped = 0
+        """Moves left out because they sleep (partial-order reduction)."""
         self.banned: set[str] = set()
         """Transitions the Engine refused (no legal action for them where the net had them
         enabled): left out of the search."""
@@ -200,7 +203,17 @@ class Mover:
         """Each enabled move: its steps (mana first) and the settled marking after it. A batch
         transition gives one move per number of repeats. `after`: only choices whose id sorts
         after it (a canonical order for several responses in a row)."""
-        out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        return [(steps, child) for steps, child, _ in self.moves_quiet(marking, choices=choices, forced=forced,
+                                                                       after=after)]
+
+    def moves_quiet(self, marking: Mapping[str, float], *, choices: Sequence[Transition] | None = None,
+                    forced: bool = True, after: str | None = None,
+                    skip: frozenset[tuple[Step, ...]] = frozenset()
+                    ) -> list[tuple[tuple[Step, ...], dict[str, float], bool]]:
+        """`moves`, each with whether it is quiet: a move the opponent cannot answer (`NO_WINDOW`),
+        with no mana made first, after which no urgent transition fires (settling changes
+        nothing). Moves in `skip` (a sleep set, `reduction.py`) are left out."""
+        out: list[tuple[tuple[Step, ...], dict[str, float], bool]] = []
         pool = list(self.choices if choices is None else choices) + (self.forced if forced else [])
         for t in pool:
             if t.id in self.banned:
@@ -216,13 +229,23 @@ class Mover:
             for s in mana:
                 current = self.net.fire(current, s.transition)
             current = self.net.fire(current, t)
-            out.append(((*mana, Step(t.id)), self.net.settle(current)))
+            watch = t.kind in NO_WINDOW and not mana
+            steps = (*mana, Step(t.id))
+            if steps in skip:
+                self.skipped += 1
+            else:
+                settled = self.net.settle(current)
+                out.append((steps, settled, watch and settled == current))
             if t.batch and not mana:
                 for times in range(2, MAX_BATCH + 1):
                     if not self.net.enabled(current, t):
                         break
                     current = self.net.fire(current, t)
-                    out.append(((Step(t.id, times),), self.net.settle(current)))
+                    if (Step(t.id, times),) in skip:
+                        self.skipped += 1
+                        continue
+                    settled = self.net.settle(current)
+                    out.append(((Step(t.id, times),), settled, watch and settled == current))
         return out
 
 
@@ -271,6 +294,17 @@ class Node:
     h_me: float | None = None
     terminal: str | None = None
     """"win", "loss" or "horizon" (the turn ended without a win)."""
+    sleep: frozenset[tuple[Step, ...]] = frozenset()
+    """My node: moves not explored here because they commute with the move that led here and
+    were tried before it (`reduction.py`)."""
+    _key: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def key(self) -> Any:
+        """`marking_key` of the marking, computed once."""
+        if self._key is None:
+            self._key = marking_key(self.marking)
+        return self._key
 
     @property
     def proven(self) -> bool:
@@ -298,6 +332,8 @@ class AdversarialResult:
     """expectimax: each root move with its expected P(win) and the answer it fears most."""
     nodes: int = 0
     evaluations: int = 0
+    transpositions: int = 0
+    """expectimax: values read from the transposition table."""
     seconds: float = 0.0
     h_me_ms: list[float] = field(default_factory=list)
     h_opp_ms: list[float] = field(default_factory=list)
@@ -305,6 +341,7 @@ class AdversarialResult:
 
     def to_dict(self) -> dict[str, Any]:
         return {"mode": self.mode, "status": self.status, "nodes": self.nodes, "evaluations": self.evaluations,
+                "transpositions": self.transpositions,
                 "ms": round(1000 * self.seconds, 2), "value": self.value,
                 "line": [[side, [f"{s.transition}x{s.times}" if s.times > 1 else s.transition for s in steps]]
                          for steps, side in self.line],
@@ -335,6 +372,13 @@ class AndOrSearch:
         """Every choice of mine, relevant to my goal or not: the expectimax's root (so a move of
         Playbook v2's that does not lead to my goal is valued too)."""
         self.their_moves = Mover(net, self.opponent, relevant=None, own_turn_moves=False)
+        self.reduce = False
+        """Partial-order reduction (`reduction.py`): my moves that commute are explored in one order.
+        Off by default: the proof search's transposition table already merges the orders of
+        commuting moves, so sleep sets only save edges there, and the sleep test reads h on
+        positions the search would not have evaluated yet; on the puzzle positions it explored
+        no fewer nodes."""
+        self.commutation = Commutation(net)
         self._h: dict[tuple[str, tuple[tuple[str, float], ...]], HResult] = {}
         self.h_me_ms: list[float] = []
         self.h_opp_ms: list[float] = []
@@ -348,8 +392,9 @@ class AndOrSearch:
 
     # -- evaluations, cached per marking
 
-    def h(self, marking: Mapping[str, float], *, theirs: bool = False) -> HResult:
-        key = ("them" if theirs else "me", marking_key(marking))
+    def h(self, marking: Mapping[str, float], *, theirs: bool = False, key: Any = None) -> HResult:
+        """`key`: the marking's `marking_key` when the caller has it."""
+        key = ("them" if theirs else "me", marking_key(marking) if key is None else key)
         if key not in self._h:
             started = time.perf_counter()
             self._h[key] = (self.them if theirs else self.me).evaluate(marking)
@@ -377,19 +422,44 @@ class AndOrSearch:
         self.my_moves.banned = set(transitions)
         self.all_my_moves.banned = set(transitions)
 
-    def my_children(self, node: Node, *, every: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
+    def my_children(self, node: Node, *, every: bool = False, sleep: bool = True,
+                    wake: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
+        """My moves at `node`, the ones in its sleep set left out (all of them when `wake`). With
+        `sleep`, each child after a quiet move the opponent cannot answer gets its sleep set:
+        the earlier such moves it commutes with here (`reduction.py`)."""
         out: list[tuple[tuple[Step, ...], Node]] = []
-        for steps, child in (self.all_my_moves if every else self.my_moves).moves(node.marking):
+        quiet: list[tuple[tuple[Step, ...], Node]] = []
+        mover = self.all_my_moves if every else self.my_moves
+        skip = frozenset() if wake or not self.reduce else node.sleep
+        for steps, child, still in mover.moves_quiet(node.marking, skip=skip):
             action = self.net.transitions[steps[-1].transition].kind  # mana first, then the action
-            if action in {"attack", "land"}:
+            if action in NO_WINDOW:
                 # declarations are one batch; a land uses no stack: no answer to either
                 out.append((steps, Node(child, mine=True)))
+                if still and sleep and self.reduce:
+                    quiet.append(out[-1])
                 continue
             steps, child = self._follow(steps, child)
             last_kind = self.net.transitions[steps[-1].transition].kind
             into_blocks = last_kind == "pass" and child.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1
             out.append((steps, Node(child, mine=False, blocks_ok=into_blocks)))
+        if len(quiet) > 1:
+            self._sleep_sets(node.marking, quiet)
         return out
+
+    def _sleep_sets(self, marking: Mapping[str, float], quiet: list[tuple[tuple[Step, ...], Node]]) -> None:
+        """Each quiet child sleeps on the earlier quiet moves it commutes with at `marking`. A
+        move is swapped only when the position after it is no terminal, is still my turn and
+        keeps a finite h: neither search prunes the swapped line."""
+        ok = [(steps, child) for steps, child in quiet
+              if self.terminal(child.marking, horizon=False) is None and self.my_turn(child.marking)
+              and self.h(child.marking, key=child.key).h != INF]
+        for i, (steps, child) in enumerate(ok):
+            mine = [s.transition for s in steps]
+            child.sleep = frozenset(
+                other for other, before in ok[:i]
+                if self.commutation.commute(mine, [s.transition for s in other], marking, child.marking,
+                                            before.marking))
 
     def _follow(self, steps: tuple[Step, ...], child: dict[str, float]) -> tuple[tuple[Step, ...], dict[str, float]]:
         """Forced passes: while my only move is a pass and the turn goes on, take it."""
@@ -425,7 +495,7 @@ class AndOrSearch:
         out: list[tuple[tuple[Step, ...], Node]] = [((), Node(dict(node.marking), mine=True))]  # pass
         relevant = [t for t in self.responses(node, landmarks, their_plan) if t.kind != "block"]
         if node.blocks_ok:
-            seen = {marking_key(node.marking)}
+            seen = {node.key}
             for steps, child in self.block_sets(node.marking, landmarks):
                 key = marking_key(child)
                 if key not in seen:
@@ -485,8 +555,8 @@ class AndOrSearch:
             and "deathtouch" not in attacker.get("keywords", ())
         return int(kills) + int(survives)
 
-    def landmarks_at(self, marking: Mapping[str, float]) -> Landmarks:
-        result = self.h(marking)
+    def landmarks_at(self, marking: Mapping[str, float], *, key: Any = None) -> Landmarks:
+        result = self.h(marking, key=key)
         if result.h == INF:
             return Landmarks()
         return plan_landmarks(self.me, result)
@@ -544,7 +614,7 @@ class AndOrSearch:
         if node.terminal is not None:
             node.pn, node.dn = INF, 0.0
             return
-        h = self.h(node.marking).h
+        h = self.h(node.marking, key=node.key).h
         node.h_me = h
         if h == INF:
             node.pn, node.dn = INF, 0.0  # not even the relaxed world wins: a safe cut
@@ -553,13 +623,13 @@ class AndOrSearch:
 
     @staticmethod
     def _key(node: Node) -> Any:
-        return (marking_key(node.marking), node.mine, node.blocks_ok, node.after)
+        return (node.key, node.mine, node.blocks_ok, node.after, node.sleep)
 
     def _expand(self, node: Node, their_plan: frozenset[str], horizon: bool) -> None:
         if node.mine:
             children = self.my_children(node)
         else:
-            children = self.their_children(node, self.landmarks_at(node.marking), their_plan)
+            children = self.their_children(node, self.landmarks_at(node.marking, key=node.key), their_plan)
         node.children = []
         for steps, child in children:
             # transpositions: one node per position (moves in another order reach the same one)
@@ -667,8 +737,13 @@ class Expectimax:
     only prunes (a branch where I can no longer win), ranks the opponent's answers, and bounds a
     clock from below."""
 
-    def __init__(self, search: AndOrSearch) -> None:
+    def __init__(self, search: AndOrSearch, *, transpositions: bool = True) -> None:
         self.s = search
+        self.transpositions = transpositions
+        """Keep each node's value, keyed by its position, side, flags, sleep set and remaining
+        depth, for the rest of the run (`_value`)."""
+        self.table: dict[Any, tuple[float, dict[str, Any] | None]] = {}
+        self.hits = 0
 
     # -- leaf: P(win) from the race between the two clocks, plus the cards in hand
 
@@ -696,13 +771,14 @@ class Expectimax:
         board = max(1.0, math.ceil(max(1.0, self._life(marking, other)) / damage)) if damage > 0 else NO_CLOCK
         return max(board, math.ceil(h / self.s.pass_turn)) if h != INF else NO_CLOCK
 
-    def win_probability(self, marking: Mapping[str, float], root: Mapping[str, float]) -> float:
+    def win_probability(self, marking: Mapping[str, float], root: Mapping[str, float], *, key: Any = None) -> float:
         end = self.s.terminal(marking, horizon=False)
         if end is not None:
             return 1.0 if end == "win" else 0.0
         me, them = self.s.player, self.s.opponent
-        h_me = self.s.h(marking).h
-        h_opp = self.s.h(marking, theirs=True).h
+        key = marking_key(marking) if key is None else key
+        h_me = self.s.h(marking, key=key).h
+        h_opp = self.s.h(marking, theirs=True, key=key).h
         if h_me == INF and h_opp == INF:
             return 0.5
         ours = NO_CLOCK if h_me == INF else self._turns(marking, me, them, h_me)
@@ -729,9 +805,11 @@ class Expectimax:
         their_plan = frozenset(s.h(root_marking, theirs=True).plan)
         root = Node(root_marking, mine=True)
         state: dict[str, Any] = {"nodes": 1, "deadline": started + max_seconds, "max_nodes": max_nodes, "cut": False}
-        children = s.my_children(root, every=True)
+        self.table, self.hits = {}, 0
+        # every root move is valued on its own (the veto compares two of them): no sleep set here
+        children = s.my_children(root, every=True, sleep=False)
         # a move after which I can still win first; h orders, it does not value
-        children.sort(key=lambda sc: s.h(sc[1].marking).h)
+        children.sort(key=lambda sc: s.h(sc[1].marking, key=sc[1].key).h)
         moves: list[dict[str, Any]] = []
         for steps, child in children:
             if state["cut"] and moves:
@@ -739,7 +817,7 @@ class Expectimax:
             value, feared = self._value(child, depth if child.mine else depth - 1, their_plan, state)
             moves.append({"steps": steps, "value": value, "feared": feared})
         result = AdversarialResult("expectimax", "budget" if state["cut"] else "done", root=root,
-                                   nodes=int(state["nodes"]), evaluations=s.evaluations,
+                                   nodes=int(state["nodes"]), evaluations=s.evaluations, transpositions=self.hits,
                                    seconds=time.perf_counter() - started,
                                    h_me_ms=list(s.h_me_ms), h_opp_ms=list(s.h_opp_ms))
         moves.sort(key=lambda m: -m["value"])
@@ -757,11 +835,29 @@ class Expectimax:
         if depth <= 0 or time.perf_counter() >= state["deadline"] or state["nodes"] >= state["max_nodes"]:
             if depth > 0:
                 state["cut"] = True
-            return self.win_probability(node.marking, self.root_marking)
+            return self.win_probability(node.marking, self.root_marking, key=node.key)
         return None
 
     def _value(self, node: Node, depth: int, their_plan: frozenset[str],
                state: dict[str, Any]) -> tuple[float, dict[str, Any] | None]:
+        """The node's value, from the transposition table when this position was valued at the
+        same remaining depth (and with the same side, flags and sleep set) earlier in the run. A
+        value is stored only when no budget cut happened while it was computed (once the budget
+        is out, the leaves are estimates, not the search's value)."""
+        if not self.transpositions:
+            return self._compute(node, depth, their_plan, state)
+        key = (node.key, node.mine, node.blocks_ok, node.after, node.sleep, depth)
+        hit = self.table.get(key)
+        if hit is not None:
+            self.hits += 1
+            return hit
+        value = self._compute(node, depth, their_plan, state)
+        if not state["cut"]:
+            self.table[key] = value
+        return value
+
+    def _compute(self, node: Node, depth: int, their_plan: frozenset[str],
+                 state: dict[str, Any]) -> tuple[float, dict[str, Any] | None]:
         leaf = self._leaf(node, depth, state)
         if leaf is not None:
             return leaf, None
@@ -769,14 +865,23 @@ class Expectimax:
         s = self.s
         if node.mine:
             children = s.my_children(node)
-            if not children:
-                return self.win_probability(node.marking, self.root_marking), None
             draws = [(steps, child) for steps, child in children
                      if s.net.transitions[steps[0].transition].kind == "draw"]
             if draws:
                 return self._chance(draws, depth, their_plan, state), None
+            asleep: frozenset[tuple[Step, ...]] = frozenset()
+            if node.sleep and s.reduce and not any(s.h(c.marking, key=c.key).h != INF for _, c in children):
+                # no awake move keeps me alive: which moves the unreduced search would try (the
+                # alive ones, else all) depends on the sleeping ones too; the sleeping alive
+                # ones are still left out (their lines are valued from an earlier sibling)
+                children = s.my_children(node, wake=True)
+                if any(s.h(c.marking, key=c.key).h != INF for _, c in children):
+                    asleep = node.sleep
+            if not children:
+                return self.win_probability(node.marking, self.root_marking, key=node.key), None
             # prune: a move after which my relaxed h is infinite cannot win; keep it only if all are
-            alive = [(st, c) for st, c in children if s.h(c.marking).h != INF] or children
+            alive = [(st, c) for st, c in children if s.h(c.marking, key=c.key).h != INF] or children
+            alive = [(st, c) for st, c in alive if st not in asleep]
             best = 0.0
             for _, child in alive:
                 # a move the opponent cannot answer (a land, an attack declaration) is no ply
@@ -808,7 +913,7 @@ class Expectimax:
         weighted by P(it holds it and none of the worse ones); what it surely has (a pass, a
         block, a card seen in hand) has probability 1 and ends the sum."""
         s = self.s
-        landmarks = s.landmarks_at(node.marking)
+        landmarks = s.landmarks_at(node.marking, key=node.key)
         entries: list[tuple[float, float, str]] = []
         for steps, child in s.their_children(node, landmarks, their_plan):
             v, _ = self._value(child, depth if steps else depth - 1, their_plan, state)
