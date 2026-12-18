@@ -105,6 +105,18 @@ type Interaction = {
   prompt?: string;
 };
 
+// The Engine reports, for every viewer, the card name a permanent chose as it
+// entered: `chosenValues[instanceId].chosenCardName`.
+// eslint-disable-next-line react-refresh/only-export-components -- read by the table tests.
+export function chosenCardNames(view: any): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const [id, values] of Object.entries(view?.chosenValues ?? {})) {
+    const name = (values as any)?.chosenCardName;
+    if (typeof name === "string" && name) names[id] = name;
+  }
+  return names;
+}
+
 export type GameNoteSort = "observed" | "name" | "type" | "mana" | "quantity";
 
 function normalizedCardName(value: unknown) {
@@ -172,8 +184,11 @@ export type StackPlaybackEntry = {
 
 const pixi = DeepDeckPixi as unknown as PixiRuntime;
 
-function sceneCard(card: any, kind: string, zone: string, interaction: Interaction) {
+function sceneCard(card: any, kind: string, zone: string, interaction: Interaction, chosenNames: Record<string, string> = {}) {
   const id = String(card?.id ?? "");
+  // A permanent that named a card as it entered (Anointed Peacekeeper, Pithing
+  // Needle) shows that name with its own, so the table says what it stops.
+  const chosenName = zone === "battlefield" ? chosenNames[id] : undefined;
   const selected = Boolean(interaction.selectedIds?.has(id));
   const targetable = !selected && Boolean(interaction.targetableIds?.has(id));
   const selectedIndex = interaction.orderedIds?.indexOf(id) ?? -1;
@@ -188,7 +203,8 @@ function sceneCard(card: any, kind: string, zone: string, interaction: Interacti
     kind,
     knownToViewer: Boolean(card?.knownToViewer),
     linkedTo: card?.state?.linkedExileSourceId ?? null,
-    name: card?.name ?? "Unknown card",
+    chosenName: chosenName ?? null,
+    name: chosenName ? `${card?.name ?? "Unknown card"} · names ${chosenName}` : card?.name ?? "Unknown card",
     raw: card,
     selectionOrder: interaction.badges?.get(id) ?? (selectedIndex >= 0 ? selectedIndex + 1 : null),
     sourceZone: card?.sourceZone ?? zone,
@@ -206,6 +222,7 @@ export function pixiScene(
   interaction: Interaction = {},
   spectator?: string,
   viewMode: "player" | "spectator" = "player",
+  chosenNames: Record<string, string> = {},
 ) {
   const players = projection.players ?? [];
   const local = (spectator && spectator !== 'global' ? players.find((player: any) => player.key === spectator) : null)
@@ -224,13 +241,13 @@ export function pixiScene(
       active: player.key === projection.step?.playerKey,
       battlefield: [
         ...(battlefield.lands ?? []).map(
-          (card: any) => sceneCard(card, "land", "battlefield", interaction),
+          (card: any) => sceneCard(card, "land", "battlefield", interaction, chosenNames),
         ),
         ...(battlefield.creatures ?? []).map(
-          (card: any) => sceneCard(card, "creature", "battlefield", interaction),
+          (card: any) => sceneCard(card, "creature", "battlefield", interaction, chosenNames),
         ),
         ...(battlefield.nonCreaturePermanents ?? []).map(
-          (card: any) => sceneCard(card, "other", "battlefield", interaction),
+          (card: any) => sceneCard(card, "other", "battlefield", interaction, chosenNames),
         ),
       ],
       commanderDamage: player.commanderDamage ?? [],
@@ -839,6 +856,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         interaction,
         isReplay ? spectatorPerspective : undefined,
         isReplay ? "spectator" : "player",
+        chosenCardNames(view),
       ), !attackLocked);
       return sceneWithStackPlayback(
         {
@@ -855,7 +873,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         activeStackPlayback,
       );
     },
-    [activeStackPlayback, attackLocked, gameLog, interaction, isReplay, matchLabel, matchup, projection, quickPlayControls, spectatorPerspective, visualMarker],
+    [activeStackPlayback, attackLocked, gameLog, interaction, isReplay, matchLabel, matchup, projection, quickPlayControls, spectatorPerspective, view, visualMarker],
   );
   // One "Attack all" / "Clear attackers" sequence at a time; clicks meanwhile are ignored.
   const sequenceHandlerRef = useRef(onActionSequence);
@@ -1160,7 +1178,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   const directorScenes = useMemo(() => isReplay && directorViews
     ? directorViews.map(frame => pixiScene(
       pixi.projectGameSessionView(frame, { cardCatalog, playerRoleById: { "local-human": "human", "local-agent": "ai" } }),
-      { targeting: true }, "global", "spectator"))
+      { targeting: true }, "global", "spectator", chosenCardNames(frame)))
     : null, [cardCatalog, directorViews, isReplay]);
   const stageProps = useMemo<BroadcastStageProps>(
     () => ({ scenes: directorScenes, frameIndex, playing, settings: broadcastSettings }),

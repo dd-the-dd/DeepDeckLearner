@@ -55,6 +55,13 @@ export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): G
   const who = (playerId: string | undefined, you: string, them: string) => isYou(playerId)
     ? `You ${you}`
     : `${playerNames.get(String(playerId)) ?? "A player"} ${them}`;
+  // A permanent that named a card as it entered says so right after it is cast.
+  const chosenNames = new Map<string, string>(
+    Object.entries(view?.chosenValues ?? {})
+      .map(([id, values]: [string, any]) => [id, values?.chosenCardName])
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""),
+  );
+  const namedAnnounced = new Set<string>();
   const card = (event: EngineEvent) => event.detail?.cardName
     ?? names.get(String(event.cardInstanceId))
     ?? tokenName(event.cardInstanceId)
@@ -100,6 +107,12 @@ export function gameLogEntries(view: any, localPlayerId?: string, limit = 40): G
     if (text) {
       flush();
       push(event, text);
+    }
+    const instanceId = String(event.cardInstanceId ?? "");
+    const chosen = chosenNames.get(instanceId);
+    if (chosen && (kind === "spellCast" || kind === "landPlayed") && !namedAnnounced.has(instanceId)) {
+      namedAnnounced.add(instanceId);
+      entries.push({ id: `${event.sequence ?? entries.length}:named`, turn: Number(event.turnNumber ?? 0), text: `${card(event)} names ${chosen}.` });
     }
   }
   flush();

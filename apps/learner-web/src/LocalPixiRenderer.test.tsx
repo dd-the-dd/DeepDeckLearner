@@ -30,6 +30,7 @@ import { render, screen, within } from "@testing-library/react";
 import {
   DecisionDock,
   gameNoteCardPresentation,
+  chosenCardNames,
   pixiScene,
   sortGameNoteCards,
   stackEventPlaybackEntries,
@@ -53,6 +54,16 @@ describe("Pixi local-seat projection", () => {
       expect(global.players[1].hand[1].faceDown).toBe(true);
       expect(global.players[1].hand[1].imageUrl).toBe('');
     }
+  });
+  test("a permanent that named a card shows that name on the table", () => {
+    const players = [{ key: "a", role: "human", zones: { battlefield: { creatures: [
+      { id: "a:peace:1", name: "Anointed Peacekeeper" },
+      { id: "a:bear:2", name: "Grizzly Bears" },
+    ] } } }];
+    const names = chosenCardNames({ chosenValues: { "a:peace:1": { chosenCardName: "Lightning Bolt" } } });
+    const [peacekeeper, bear] = pixiScene({ players } as never, {}, undefined, "player", names).players[0].battlefield;
+    expect(peacekeeper).toMatchObject({ chosenName: "Lightning Bolt", name: "Anointed Peacekeeper \u00b7 names Lightning Bolt" });
+    expect(bear).toMatchObject({ chosenName: null, name: "Grizzly Bears" });
   });
   test("a finished game's scene names its winner for the outcome banner and the to-play tag", () => {
     const players = [

@@ -41,6 +41,18 @@ describe("game log", () => {
     expect(entries[0]).toMatchObject({ id: "1", turn: 3 });
   });
 
+  it("says which card a permanent named, right after it is cast", () => {
+    const named = { ...view([
+      event(1, "spellCast", { playerId: "p1", cardInstanceId: "p1:peace:3", detail: { cardName: "Anointed Peacekeeper" } }),
+      event(2, "lifeLost", { playerId: "p2", detail: { amount: 1 } }),
+    ]), chosenValues: { "p1:peace:3": { chosenCardName: "Lightning Bolt" } } };
+    expect(gameLogEntries(named, "p1").map((entry) => entry.text)).toEqual([
+      "You cast Anointed Peacekeeper.",
+      "Anointed Peacekeeper names Lightning Bolt.",
+      "Reanimator loses 1 life.",
+    ]);
+  });
+
   it("never names a card that is still hidden", () => {
     const [entry] = gameLogEntries(view([
       event(1, "cardDiscarded", { playerId: "p2", cardInstanceId: "p2:secret:9" }),
