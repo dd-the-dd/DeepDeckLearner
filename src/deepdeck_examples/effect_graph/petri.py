@@ -303,8 +303,11 @@ class PetriNet:
             if marking.get(place, 0.0) < weight.value(marking):
                 return False
         if transition.generic is not None:
+            # the generic part is paid from the mana left once the coloured pips are taken
             side, amount = transition.generic
-            if marking.get(f"mana:{side}", 0.0) < amount.value(marking):
+            pool = f"mana:{side}"
+            pips = sum(weight.value(marking) for place, weight in transition.inputs if place == pool)
+            if marking.get(pool, 0.0) - pips < amount.value(marking):
                 return False
         return all(g.holds(marking) for g in transition.guards)
 

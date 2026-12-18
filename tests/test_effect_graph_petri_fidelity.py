@@ -187,3 +187,15 @@ def test_a_spell_that_untaps_chosen_lands_readies_that_many() -> None:
     twice = net.fire(once, "untapLand:me:Mountain")
     assert twice["bf:me:Mountain"] == 2 and twice["tapped:me:Mountain"] == 1
     assert not net.enabled(twice, net.transitions["untapLand:me:Mountain"])
+
+
+def test_a_cast_needs_its_pips_and_its_generic_mana() -> None:
+    rage = {"name": "Rage", "typeLine": "Sorcery", "manaCost": "{1}{R}", "rules": [{
+        "kind": "spellAbility", "source": SELF, "effects": [
+            {"kind": "loseLife", "amount": number(1), "player": {"kind": "opponentsOf", "player": CONTROLLER}}]}]}
+    net = build_petri_net([rage, MOUNTAIN], [BEAR])
+    cast = net.transitions["cast:me:Rage"]
+    one = main_phase(net, **{"hand:me:Rage": 1, "hand:me": 1, "mana:me:R": 1, "mana:me": 1})
+    assert not net.enabled(one, cast)  # the R pip leaves nothing for {1}
+    two = main_phase(net, **{"hand:me:Rage": 1, "hand:me": 1, "mana:me:R": 2, "mana:me": 2})
+    assert net.enabled(two, cast) and net.fire(two, cast).get("mana:me", 0) == 0
