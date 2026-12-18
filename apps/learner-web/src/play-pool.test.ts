@@ -50,7 +50,8 @@ test('a deck that cannot be made legal is never drawn at random, for a player or
   const human=playPool({kind:'human',agentId:'',deckId:'random'},'legacy',[],[adjusted,broken]);
   expect(human.decks.map(d=>d.id)).toEqual(['tempo']);
   // Only illegal decks: no pool at all, so the table cannot start.
-  expect(playPool(seat,'legacy',[{...first,deckVersionIds:['broken'],decks:[broken]}],[broken]).problem).toContain('legal');
+  const none=playPool(seat,'legacy',[{...first,deckVersionIds:['broken'],decks:[broken]}],[broken]);
+  expect(none.decks).toEqual([]);expect(none.problem).not.toBe('');
 });
 test('choosing a deck that cannot be made legal is refused with its reason',()=>{
   const broken={...combo,id:'broken',name:'Broken',legality:{status:'illegal',problems:['Too few cards'],changes:[]}} as DeckSummary;
