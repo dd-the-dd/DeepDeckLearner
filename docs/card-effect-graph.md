@@ -992,3 +992,24 @@ Elsewhere v3 plays Playbook v2, which is why 8 of 10 traces are identical to the
 one worse deal v3 found a single plan (6 actions); the search ignores the opponent's actions and
 blocks, so a plan it calls lethal can fail. That is the AO\* step's job (the opponent's min nodes).
 
+### Measure: win-this-turn positions from an external puzzle set (local only)
+
+38 positions played from a set position against a scripted defender (Engine sessions started from
+a position; the set itself stays off the repository). Aggregates only:
+
+| | Playbook v3 | Reference agent |
+|---|---|---|
+| Solved | 4 / 38 | 4 / 38 |
+| Failed / timed out / Engine error | 30 / 2 / 2 | 30 / 2 / 2 |
+| Solved by one agent only | 1 | 1 |
+| Decisions planned (no fallback) | 263 / 300 (88 %) | |
+| Fallbacks | 25 out of budget, 12 unmapped | |
+| Decision time, median of the per-position medians | 51 ms | |
+| Plan length, median of the per-position medians | 9 actions | |
+
+Reading: on short positions the search does find plans (80 % of the searches), but they do not
+turn into more wins. The plans are optimistic (the defender never acts, every draw is the best
+one), and the net still reads a share of the IR as unclassified (interaction aimed at the other
+side, some quantities read as 1), so many "lethal" plans are not lethal in the Engine. Next steps:
+the opponent's min nodes (AO\*), and the unclassified shapes these positions use.
+

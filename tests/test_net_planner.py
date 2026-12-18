@@ -111,6 +111,11 @@ def test_a_malformed_integer_quantity_is_unknown() -> None:
 
     assert evaluate_quantity({"kind": "integer", "value": {"kind": "x"}}) is None
     assert evaluate_quantity({"kind": "integer", "value": 2}) == 2.0
+    odd = {"name": "Odd", "typeLine": "Sorcery", "manaCost": "{1}", "rules": [
+        {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+            {"kind": "drawCards", "count": {"kind": "integer", "value": {"kind": "x"}},
+             "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    assert build_petri_net([odd]).unclassified["quantity:integerNotANumber"] >= 1  # read as 1, no crash
 
 
 def test_the_v3_seat_variant_is_named() -> None:

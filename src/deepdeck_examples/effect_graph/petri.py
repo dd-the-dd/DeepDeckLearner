@@ -917,7 +917,11 @@ class NetBuilder:
         if isinstance(quantity, Mapping):
             kind = quantity.get("kind")
             if kind == "integer":
-                return const(float(quantity.get("value") or 0))
+                value = quantity.get("value")
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    return const(float(value))
+                self.net.unclassified["quantity:integerNotANumber"] += 1  # read as 1, like any unknown
+                return const(1)
             if kind in {"countPermanents", "countObjects", "countCards"}:
                 objects = quantity.get("objects") or quantity
                 zone = (objects.get("zone") or quantity.get("zone") or {}).get("kind") \
