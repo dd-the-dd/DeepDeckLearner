@@ -1309,3 +1309,13 @@ def test_an_anthem_for_other_creatures_of_a_type_leaves_the_others_out() -> None
                     toughness_of("me", name, net.kinds[("me", name)]).value(marking))
              for name in ("Vemlord", "Vemkin", "Hedgeling")}
     assert stats == {"Vemlord": (2, 2), "Vemkin": (3, 3), "Hedgeling": (2, 2)}
+    # the reader takes the live power: an anthem the Engine does not apply now adds nothing
+    for modifier in (0, 1):
+        cards = [{"instanceId": f"c{i}", "controller": "p1", "owner": "p1", "definition": definition,
+                  "powerModifier": modifier if definition is kin else 0, "toughnessModifier": 0}
+                 for i, definition in enumerate((lord, kin))]
+        observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": cards},
+                                   {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                       "activePlayerId": "p1", "step": "precombatMain"}
+        read = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+        assert power_of("me", "Vemkin", net.kinds[("me", "Vemkin")]).value(read) == 2 + modifier

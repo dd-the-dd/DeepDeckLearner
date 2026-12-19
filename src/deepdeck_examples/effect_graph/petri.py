@@ -3920,10 +3920,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             # one kind, one power: the creatures' live power differs from the kind's by its average;
             # the side's anthem, which the net adds itself, is out of a live power
             bonus = sum(values) / len(values) - (marking.get(f"anthem:{side}", 0.0) if kind in live_kinds else 0.0)
-            if bonus:
+            # the live value replaces what a static's presence put on the kind (an anthem whose
+            # condition does not hold now adds nothing), a zero too
+            if bonus or marking.get(f"boost:{side}:{kind}"):
                 marking[f"boost:{side}:{kind}"] = bonus
         for kind, values in toughs.items():
-            if any(values):
+            if any(values) or marking.get(f"tough:{side}:{kind}"):
                 marking[f"tough:{side}:{kind}"] = sum(values) / len(values)
         if side == "me" and decks and decks.get("me"):
             known = Counter(str(_definition(c).get("name", "")) for c in _main(decks["me"]))
