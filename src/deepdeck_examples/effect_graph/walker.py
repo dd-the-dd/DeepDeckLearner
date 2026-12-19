@@ -149,6 +149,8 @@ class CardWalker:
         kind = player.get("kind")
         if kind == "boundValue" and str(player.get("id", "")) in self.players:
             return self.sides(self.players[str(player.get("id", ""))])
+        if kind == "filterPlayers":
+            return self.sides(player.get("players"))
         if kind in {"opponentsOf", "opponent"}:
             return [other(self.side)]
         if kind == "eachPlayer" or kind == "chosenTarget":
@@ -916,11 +918,17 @@ class CardWalker:
         elif kind == "gainLife":
             self.emit("produces", self.ability, res(me, "life"), path, quantity=effect.get("amount"))
         elif kind == "loseLife":
-            for s in self.sides(effect.get("player")):
+            # "each opponent (who ...) loses": the player bound by `forEachPlayer`, its filter kept
+            performer = effect.get("performer") or {}
+            each = self.players.get(str(performer.get("id", ""))) if performer.get("kind") == "boundValue" else None
+            loser = performer if each is not None else effect.get("player")
+            where = each.get("where") if isinstance(each, Mapping) and each.get("kind") == "filterPlayers" else None
+            extra = {"playerWhere": where} if where else {}
+            for s in self.sides(loser):
                 if s == me:
-                    self.emit("consumes", res(s, "life"), self.ability, path, quantity=effect.get("amount"))
+                    self.emit("consumes", res(s, "life"), self.ability, path, quantity=effect.get("amount"), **extra)
                 else:
-                    self.emit("targets", self.ability, res(s, "life"), path, quantity=effect.get("amount"))
+                    self.emit("targets", self.ability, res(s, "life"), path, quantity=effect.get("amount"), **extra)
         elif kind == "mill":
             for s in self.sides(effect.get("player")):
                 self.emit("moves", res(s, "library"), res(s, "graveyard"), path, via=self.ability, quantity=effect.get("count"))
