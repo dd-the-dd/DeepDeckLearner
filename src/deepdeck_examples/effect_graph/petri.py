@@ -2337,6 +2337,10 @@ class NetBuilder:
             if inputs is leave and q != side:
                 # an attacking creature removed deals no combat damage: the instant-speed answer
                 variants.append((":attacking", [(f"atk:{q}:{kind}", const(1)), *leave[1:]]))
+                if effect != "gainControlPermanent":
+                    # removed while tapped (it attacked on its controller's turn) or just arrived
+                    variants += [(f":{zone}", [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]])
+                                 for zone in IDLE_ZONES if zone != "bf"]
             elif inputs is leave:
                 # one of my own, ready, tapped or just arrived
                 variants = [(f"{'' if zone == 'bf' else '@' + zone}:mine", [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]])
@@ -2344,7 +2348,7 @@ class NetBuilder:
             for suffix, taken in variants:
                 out.append(Transition(
                     f"{base.id}@{kind}{suffix}", base.kind, base.side, base.card,
-                    f"{base.label} -> {kind}{' (attacking)' if suffix else ''}",
+                    f"{base.label} -> {kind}{' (' + suffix.lstrip(':@') + ')' if suffix else ''}",
                     inputs=[*base.inputs, *taken], reads=list(base.reads), guards=[*base.guards, *finish],
                     outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
                     provenance={**base.provenance, "target": kind, "effect": effect},
@@ -3206,7 +3210,24 @@ class NetBuilder:
                                     for source in self.untapped_source(anywhere, side, name):
                                         for tapped in self.tap_chosen_variants(source, side, name, rule):
                                             self.net.add(tapped)
+                                            self._derive_target_base(tapped, transition)
             self._chosen = {}
+
+    def _derive_target_base(self, variant: Transition, targeted: Transition) -> None:
+        """A targeted move's variant made after its targets (its source in another zone, a cost
+        paid another way) has as its untargeted move the same variant of the move the target was
+        added to: that move with the target's arcs taken out (`held_targets`, `target_bases`)."""
+        base = self.target_bases.get(targeted.id)
+        if base is None or variant.id == targeted.id or variant.id in self.target_bases or \
+                not variant.id.startswith(targeted.id):
+            return
+        self.target_bases[variant.id] = replace(
+            variant, id=f"{base.id}{variant.id[len(targeted.id):]}",
+            inputs=_arc_difference(variant.inputs, _arc_difference(targeted.inputs, base.inputs)),
+            reads=_arc_difference(variant.reads, _arc_difference(targeted.reads, base.reads)),
+            outputs=_arc_difference(variant.outputs, _arc_difference(targeted.outputs, base.outputs)),
+            guards=_guard_difference(variant.guards, _guard_difference(targeted.guards, base.guards)),
+            provenance={k: v for k, v in variant.provenance.items() if k not in {"target", "effect", "targetId"}})
 
     def granted_abilities(self) -> None:
         """An activated ability a spell grants a target creature of its caster's until end of
@@ -4886,7 +4907,7 @@ class NetBuilder:
                             if p in present})
             for place in zones:
                 self.net.add(Transition(
-                    f"{first.id.split('@', 1)[0]}@{kind}~cast{'' if place.startswith('bf:') else '@' + place.split(':', 1)[0]}",
+                    f"{base.id}@{kind}~cast{'' if place.startswith('bf:') else '@' + place.split(':', 1)[0]}",
                     first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
                     guards=[*base.guards, Guard(lock, "<=", const(0))],

@@ -354,3 +354,8 @@ def test_a_destroy_aimed_at_an_artifact_takes_an_artifact_creature_and_no_other(
     after = net.fire(marking, move.id)
     assert after["gy:opponent:Golem"] == 1 and after.get("artifacts:opponent", 0) == 0
     assert after["gy:me:Smasher"] == 1
+    # a tapped target (it attacked on its controller's turn), from a source that just arrived
+    late = next(t for t in net.transitions.values()
+                if t.card == "Smasher" and {"tapped:opponent:Golem", "new:me:Smasher"} <= {p for p, _ in t.inputs})
+    marking = {**marking, "bf:opponent:Golem": 0, "tapped:opponent:Golem": 1, "bf:me:Smasher": 0, "new:me:Smasher": 1}
+    assert net.fire(marking, late.id)["gy:opponent:Golem"] == 1
