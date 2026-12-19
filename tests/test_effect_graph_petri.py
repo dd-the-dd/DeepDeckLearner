@@ -999,3 +999,58 @@ def test_a_card_bound_for_a_replaced_graveyard_is_exiled_instead() -> None:
     marking = net.settle(marking)
     assert marking.get("gy:me:Bear", 0) == 0 and marking.get("gy:me", 0) == 0 and marking["exile:me"] == 1
     assert "exileInstead:opponent:Bear" not in net.transitions  # only the opponents' graveyards
+
+
+RIG: dict[str, Any] = {  # equipped creature gets +1/+1; whenever a creature you control enters, you may attach this to it
+    "name": "Rig", "typeLine": "Artifact — Equipment", "manaCost": "{1}",
+    "rules": [{"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+                  {"kind": "modifyPowerToughness", "objects": {"kind": "attachedPermanent", "attachment": {"kind": "self"}},
+                   "power": {"kind": "integer", "value": 1}, "toughness": {"kind": "integer", "value": 1}}]},
+              {"kind": "triggeredAbility", "source": {"kind": "self"},
+               "event": {"kind": "permanentEntered", "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+                         "where": {"kind": "cardTypeContains", "value": "Creature"}},
+               "effects": [{"kind": "optionalEffects", "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+                            "effects": [{"kind": "attachPermanent", "attachment": {"kind": "self"},
+                                         "to": {"kind": "observedEventObject", "event": "permanentEntered"}}]}]},
+              {"kind": "keywordAbility", "source": {"kind": "self"},
+               "ability": {"kind": "equip", "costs": [{"kind": "payMana", "manaCost": "{2}"}]}}],
+}
+GOAT: dict[str, Any] = {"name": "Goat", "typeLine": "Creature — Goat", "manaCost": "{W}", "power": "0",
+                        "toughness": "1", "rules": []}
+
+
+def test_an_equipment_moves_its_bonus_from_the_creature_it_was_on() -> None:
+    net = build_petri_net([RIG] * 5 + [BEAR] * 10 + [GOAT] * 5, [BEAR] * 20)
+    assert "cast:me:Rig@Bear" not in net.transitions  # it enters attached to nothing
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Rig": 1, "carry:me:Rig:Bear": 1, "boost:me:Bear": 1, "tough:me:Bear": 1,
+                    "bf:me:Bear": 1, "creatures:me": 1, "perms:me": 2, "hand:me": 1, "hand:me:Goat": 1,
+                    "mana:me": 1, "mana:me:W": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Goat"))
+    marking = net.fire(marking, "trigger:me:Rig:1")
+    assert marking["equipReq:me:Rig"] == 1
+    marking = net.fire(marking, "attach:me:Rig:Bear>Goat@new")
+    assert marking.get("boost:me:Bear", 0) == 0 and marking.get("tough:me:Bear", 0) == 0
+    assert marking["boost:me:Goat"] == 1 and marking["tough:me:Goat"] == 1 and marking["carry:me:Rig:Goat"] == 1
+    assert "attach:me:Rig:stays" in net.transitions and "equip:me:Rig" in net.transitions
+
+
+def test_the_reader_places_an_equipment_on_the_creature_it_is_attached_to() -> None:
+    net = build_petri_net([RIG] * 5 + [BEAR] * 15, [BEAR] * 20)
+    bear = {"instanceId": "b1", "controller": "p1", "owner": "p1", "definition": BEAR}
+    rig = {"instanceId": "r1", "controller": "p1", "owner": "p1", "attachedTo": "b1", "definition": RIG}
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [bear, rig]},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain"}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking.get("carry:me:Rig:Bear") == 1 and not marking.get("loose:me:Rig")
+
+
+def test_the_reader_keeps_the_colour_of_floating_mana() -> None:
+    net = build_petri_net([BEAR] * 20, [BEAR] * 20)
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [],
+                                "manaPool": [{"symbol": "W"}, {"symbol": "W"}, {"symbol": "G"}]},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain"}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking["mana:me:W"] == 2 and marking["mana:me:G"] == 1 and not marking.get("mana:me:C")
