@@ -99,6 +99,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The view quantities on which the Engine left the proven lines, blamed on a transition
         and its IR primitive (the most recent `MAX_DIVERGENCES`)."""
         self._distrust: dict[str, Any] | None = None
+        self._aimed: tuple[str, str, bool] | None = None
+        """The last planned step's (source card, target card, the target is the opponent's): a
+        target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
@@ -531,6 +534,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if t.kind == "mana":
             return _mana_actions(decision, net, t)
         actions = super()._matching(decision, net, step)
+        self._aimed = None
         costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
@@ -567,24 +571,55 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                          if any((player == decision.player_id) == mine for player in _target_players(a.raw.get("decisions")))]
             actions = at_player or actions
         kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
-            t.provenance.get("granted")  # the creature a spell grants an ability to
+            t.provenance.get("granted") or t.provenance.get("counters")  # a creature granted an ability, given counters
         if not actions or not isinstance(kind, str):
             return actions
-        sides = ("opponent", "me") if t.provenance.get("target") or t.provenance.get("grant") == "cantBlock" \
-            else ("me", "opponent")
-        info = next((net.kinds[(side, kind)] for side in sides if (side, kind) in net.kinds), None)
+        sides: tuple[str, ...] = ("opponent", "me") if t.provenance.get("target") or \
+            t.provenance.get("grant") == "cantBlock" else ("me", "opponent")
+        # counters go on the kind of the side the variant names (`...#<side>:<kind>`)
+        holder = _counters_side(t) if kind == t.provenance.get("counters") else None
+        if holder is not None:
+            sides = (holder,)
+        found = next((side for side in sides if (side, kind) in net.kinds), None)
+        info = net.kinds[(found, kind)] if found is not None else None
         card = info.get("card") if info else None
         if not card:
             return actions
-        mine_only = bool(t.provenance.get("granted"))  # granted to a creature of mine, not the opponent's
+        if t.provenance.get("target"):
+            self._aimed = (str(_acting_card(net, t)), str(card), found == "opponent")
+        mine_only = bool(t.provenance.get("granted")) or holder == "me"  # a creature of mine, not the opponent's
+        theirs_only = holder == "opponent"
 
         def aimed_at(i: str) -> bool:
             target = decision.game.card(i)
+            controller = getattr(target, "controller", None)
             return _fold(str(card)) in _names(getattr(target, "name", None)) and \
-                (not mine_only or getattr(target, "controller", None) == decision.player_id)
+                (not mine_only or controller == decision.player_id) and \
+                (not theirs_only or controller not in {None, decision.player_id})
 
         narrowed = [a for a in actions if any(aimed_at(i) for i in _target_ids(_without(a, costs.get(a.id, set()))))]
         return narrowed or actions
+
+    def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
+        planned = super()._planned_sacrifice(decision)
+        if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
+            return planned
+        # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
+        # the one the plan's step aimed at, on the side it aimed at
+        source, card, theirs = self._aimed
+        for action in decision.actions:
+            if _fold(source) not in _names(getattr(decision.card_for(action), "name", None)):
+                continue
+            targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
+            if targets and all(target is not None and _fold(card) in _names(target.name)
+                               and (target.controller != decision.player_id) == theirs for target in targets):
+                self._aimed = None
+                self.counters["planned.target"] += 1
+                self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
+                                     "reason": f"{action.label or action.id}: the plan's step aimed at {card}.",
+                                     "netPlan": {"model": MODEL}}
+                return decision.choose(action)
+        return None
 
     # -- explanations
 
@@ -739,6 +774,13 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
                 getattr(permanent, "controller", None) != decision.player_id:
             return False
     return True
+
+
+def _counters_side(t: Transition) -> str | None:
+    """The side whose creature a counters variant (`<move>#<side>:<kind>`) puts counters on."""
+    marker = t.id.rsplit("#", 1)[1] if "#" in t.id else ""
+    side = marker.split(":", 1)[0]
+    return side if side in {"me", "opponent"} else None
 
 
 def _card_name(decision: Decision, instance_id: str) -> str | None:

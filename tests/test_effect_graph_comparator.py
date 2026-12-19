@@ -166,3 +166,17 @@ def test_a_divergence_in_my_favour_is_told_apart() -> None:
     assert not C.favourable(C.Divergence("bf:me:Bear", 1.0, 2.0))  # a count: no direction
     assert C.favourable(C.Divergence("tapped:opponent:Bear", 0.0, 1.0))  # it cannot block
     assert not C.favourable(C.Divergence("tapped:me:Bear", 0.0, 1.0))
+
+
+def test_a_stolen_creature_attacking_is_in_the_view() -> None:
+    # a kind's name with a colon (`stolen:<card>`): zone and side are its place's first two parts
+    net = build_petri_net([MOUNTAIN], [MOUNTAIN])
+    seen = C.view(net, {"atk:me:stolen:Bear": 1.0})
+    assert seen["attacking:me:stolen:Bear"] == 1.0 and seen["bf:me:stolen:Bear"] == 1.0
+    assert seen["tapped:me:stolen:Bear"] == 1.0
+
+
+def test_more_mana_left_for_me_is_favourable() -> None:
+    assert C.favourable(C.Divergence("manaLeft:me", 5.0, 6.0))
+    assert C.favourable(C.Divergence("manaLeft:opponent", 3.0, 2.0))
+    assert not C.favourable(C.Divergence("manaLeft:me", 5.0, 4.0))
