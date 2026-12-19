@@ -101,3 +101,13 @@ def test_a_filter_that_does_not_match_does_not_fire() -> None:
     net = build_petri_net([ZOMBIE_LORD, BEAR, zombie], [ZAP])
     assert "trig:me:Lord:0" in fires(net, "cast:opponent:Zap@Ghoul")
     assert "trig:me:Lord:0" not in fires(net, "cast:opponent:Zap@Bear")
+
+
+def test_a_stolen_creature_does_not_leave_the_battlefield() -> None:
+    # a change of control is not leaving the battlefield: no dies trigger (CR 603.6c)
+    steal = spell("Borrow", {"kind": "gainControlPermanent", "permanent": TARGET,
+                             "duration": {"kind": "untilEndOfCurrentTurn"}})
+    net = build_petri_net([steal] * 10 + [ZAP] * 10, [MARTYR] * 20)
+    stealing = [t for t in net.transitions.values() if t.id.startswith("cast:me:Borrow@Martyr")]
+    assert stealing and not any(place.startswith("trig:") for t in stealing for place, _ in t.outputs)
+    assert any(place.startswith("trig:opponent:Martyr") for place, _ in net.transitions["cast:me:Zap@Martyr"].outputs)

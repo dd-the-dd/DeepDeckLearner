@@ -2854,10 +2854,25 @@ class NetBuilder:
                 kind = t.card
             if kind is None:
                 continue
+            if self._changes_control(t, side, kind):
+                continue
             zone = next((z for z in ("exile", "hand", "lib") if any(p == f"{z}:{side}" or p.startswith(f"{z}:{side}:")
                                                                      for p, _ in t.outputs)), "gy")
             out.append((side, kind, zone))
         return out
+
+    def _changes_control(self, t: Transition, side: str, kind: str) -> bool:
+        """Whether `t` puts the permanent of `kind` on another player's battlefield: a change of
+        control, which is not leaving the battlefield (CR 603.6c, 603.10a)."""
+        card = (self.net.kinds.get((side, kind)) or {}).get("card") or kind
+        for place, _ in t.outputs:
+            zone, _, rest = place.partition(":")
+            other, _, arrived = rest.partition(":")
+            if zone in BATTLEFIELD_ZONES and other in self.net.players and other != side and arrived:
+                info = self.net.kinds.get((other, arrived)) or {}
+                if (info.get("card") or arrived.removeprefix("stolen:")) == card:
+                    return True
+        return False
 
     def _watched(self, side: str, card: str, creature: bool, where: Any) -> bool:
         if not where:
