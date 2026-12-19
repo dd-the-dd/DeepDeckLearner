@@ -763,3 +763,155 @@ def test_a_minus_one_on_a_target_kills_a_one_toughness_creature() -> None:
                     "hand:me:Wither": 1, "mana:me": 1, "mana:me:B": 1})
     marking = net.settle(net.fire(marking, "cast:me:Wither@Elf"))
     assert marking.get("bf:opponent:Elf", 0) == 0 and marking["gy:opponent"] == 1
+
+
+GUIDE: dict[str, Any] = {  # a 1/1 flyer with an Adventure: target creature gets +2/+1 until end of turn
+    "name": "Guide // Gift", "typeLine": "Creature — Faerie // Sorcery — Adventure", "manaCost": "{W} // {1}{W}",
+    "power": "1", "toughness": "1",
+    "rules": [{"kind": "keywordAbility", "ability": {"kind": "flying"}, "source": {"kind": "self"}},
+              {"kind": "adventureSpell", "spell": {
+                  "name": "Gift", "manaCost": "{1}{W}", "typeLine": "Sorcery — Adventure",
+                  "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
+                             "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 2},
+                                          "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}}],
+}
+
+
+def test_an_adventure_is_cast_from_the_hand_then_its_creature_from_exile() -> None:
+    net = build_petri_net([GUIDE] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Guide // Gift": 1, "mana:me": 3, "mana:me:W": 3})
+    marking = net.settle(net.fire(marking, "cast:me:Gift"))
+    assert marking["lifeGained:me"] == 2 and marking["exile:me"] == 1 and marking["adventure:me:Guide // Gift"] == 1
+    assert marking.get("hand:me:Guide // Gift", 0) == 0 and marking.get("gy:me", 0) == 0
+    marking = net.settle(net.fire(marking, "cast:me:Guide // Gift@adventure"))
+    assert marking.get("exile:me", 0) == 0 and marking["creatures:me"] == 1 and marking.get("mana:me", 0) == 0
+    cast = net.transitions["cast:me:Guide // Gift"]  # from the hand: the creature, for its own cost
+    assert not any(p.startswith("gy:") for p, _ in cast.outputs) and ("mana:me:W", 1.0) in \
+        [(p, w.value({})) for p, w in cast.inputs]
+
+
+MAMMOTH: dict[str, Any] = {  # a modal double-faced card: a 3/3 for {1}{G}{G}, or a land that enters tapped
+    "name": "Mammoth // Valley", "typeLine": "Creature — Elephant // Land", "manaCost": "{1}{G}{G}",
+    "power": "3", "toughness": "3",
+    "rules": [{"kind": "rulesMarker", "text": "Modal double-faced card faces.", "splitFaces": [
+        {"name": "Mammoth", "typeLine": "Creature — Elephant", "manaCost": "{1}{G}{G}", "power": "3",
+         "toughness": "3", "rules": []},
+        {"name": "Valley", "typeLine": "Land", "manaCost": "", "power": None, "toughness": None,
+         "rules": [{"kind": "replacementEffect", "event": {"kind": "wouldEnterBattlefield", "object": {"kind": "self"}},
+                    "replacement": [{"kind": "setEnteringState", "object": {"kind": "self"}, "tapped": True}],
+                    "source": {"kind": "self"}},
+                   {"kind": "manaAbility", "source": {"kind": "self"}, "costs": [{"kind": "tap", "object": {"kind": "self"}}],
+                    "effects": [{"kind": "addMana", "mana": "{G}",
+                                 "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}]}],
+}
+SPLIT: dict[str, Any] = {  # a split card: gain 2 life for {W}, or draw a card for {U}
+    "name": "Gain // Draw", "typeLine": "Instant // Instant", "manaCost": "{W} // {U}",
+    "rules": [{"kind": "rulesMarker", "text": "Split card faces.", "splitFaces": [
+        {"name": "Gain", "typeLine": "Instant", "manaCost": "{W}", "rules": [
+            {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+                {"kind": "gainLife", "amount": {"kind": "integer", "value": 2},
+                 "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]},
+        {"name": "Draw", "typeLine": "Instant", "manaCost": "{U}", "rules": [
+            {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+                {"kind": "drawCards", "count": {"kind": "integer", "value": 1},
+                 "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}]}],
+}
+
+
+def test_a_modal_double_faced_card_is_played_as_its_land_or_cast_as_its_creature() -> None:
+    net = build_petri_net([MAMMOTH] * 5, [BEAR] * 20)
+    assert "play:me:Mammoth // Valley" not in net.transitions and "cast:me:Mammoth // Valley" not in net.transitions
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 2, "hand:me:Mammoth // Valley": 2, "mana:me": 3, "mana:me:G": 3})
+    played = net.settle(net.fire(marking, "play:me:Valley"))
+    assert played.get("creatures:me", 0) == 0 and played.get("mana:me", 0) == 3  # it enters tapped
+    assert played.get("tapped:me:Valley") == 1 and ("me", "Mammoth // Valley") not in net.kinds
+    assert played["hand:me:Mammoth // Valley"] == 1
+    cast = net.settle(net.fire(marking, "cast:me:Mammoth"))
+    assert cast["creatures:me"] == 1 and cast.get("bf:me:Valley", 0) == 0 and cast["hand:me:Mammoth // Valley"] == 1
+    assert net.kinds[("me", "Mammoth")]["card"] == "Mammoth // Valley"  # it dies as its card
+
+
+def test_each_half_of_a_split_card_is_cast_from_the_card_in_hand() -> None:
+    net = build_petri_net([SPLIT] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Gain // Draw": 1, "mana:me": 1, "mana:me:W": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Gain"))
+    assert marking["lifeGained:me"] == 2 and marking["gy:me:Gain // Draw"] == 1 and marking.get("hand:me", 0) == 0
+    assert any((p, w.value({})) == ("hand:me:Gain // Draw", 1.0) for p, w in net.transitions["cast:me:Draw"].inputs)
+
+
+def test_a_modal_double_faced_land_is_read_as_its_card() -> None:
+    shelter = {"name": "Shelter // Glacier", "typeLine": "Instant // Land", "manaCost": "{1}{W}", "rules": []}
+    net = build_petri_net([shelter] * 5, [BEAR] * 20)
+    land = {"instanceId": "l1", "controller": "p1", "owner": "p1",
+            "definition": {"name": "Glacier", "typeLine": "Land", "rules": []}}
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [land]},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain"}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking.get("bf:me:Shelter // Glacier") == 1
+
+
+BOOST: dict[str, Any] = {  # target creature gets +2/+1 until end of turn; any creature may be the target
+    "name": "Boost", "typeLine": "Instant", "manaCost": "{W}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"id": "targetPermanent", "kind": "chooseTargets", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+               "effects": [{"kind": "modifyPowerToughness", "duration": {"kind": "untilEndOfCurrentTurn"},
+                            "object": {"kind": "chosenTarget", "id": "targetPermanent"},
+                            "power": {"kind": "integer", "value": 2}, "toughness": {"kind": "integer", "value": 1}}]}],
+}
+
+
+def test_a_pump_on_any_target_creature_may_go_on_an_opponents_creature() -> None:
+    net = build_petri_net([BOOST] * 10 + [BEAR] * 10, [BEAR] * 20)
+    mine = net.transitions["cast:me:Boost"]
+    assert ("powerEot:me", 2.0) in [(p, w.value({})) for p, w in mine.outputs]
+    theirs = net.transitions["cast:me:Boost@Bear"]
+    outputs = {p: w.value({}) for p, w in theirs.outputs}
+    assert outputs["boostEot:opponent:Bear"] == 2 and outputs["toughEot:opponent:Bear"] == 1
+    assert "powerEot:me" not in outputs and ("bf:opponent:Bear", 1.0) in [(p, w.value({})) for p, w in theirs.reads]
+
+
+LANDFALL_COBRA: dict[str, Any] = {  # landfall: add one mana of any colour
+    "name": "Cobra", "typeLine": "Creature — Snake", "manaCost": "{1}{G}", "power": "2", "toughness": "1",
+    "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"},
+               "event": {"kind": "permanentEntered", "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+                         "where": {"kind": "cardTypeContains", "value": "Land"}},
+               "effects": [{"kind": "addMana", "mana": {"amount": 1, "kind": "chooseColor"},
+                            "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}],
+}
+LANDFALL_BALOTH: dict[str, Any] = {  # landfall: this creature gets +2/+2 until end of turn
+    "name": "Baloth", "typeLine": "Creature — Beast", "manaCost": "{2}{G}{G}", "power": "4", "toughness": "4",
+    "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"},
+               "event": {"kind": "permanentEntered", "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+                         "where": {"kind": "cardTypeContains", "value": "Land"}},
+               "effects": [{"kind": "modifyPowerToughness", "duration": {"kind": "untilEndOfCurrentTurn"},
+                            "object": {"kind": "self"}, "power": {"kind": "integer", "value": 2},
+                            "toughness": {"kind": "integer", "value": 2}}]}],
+}
+
+
+def test_a_landfall_trigger_adds_mana_and_pumps_its_own_creature() -> None:
+    net = build_petri_net([LANDFALL_COBRA] * 5 + [LANDFALL_BALOTH] * 5 + [FOREST] * 10, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Forest": 1, "bf:me:Cobra": 1, "bf:me:Baloth": 1, "creatures:me": 2})
+    marking = net.settle(net.fire(marking, "play:me:Forest"))
+    assert marking["trig:me:Cobra:0"] == 1 and marking["trig:me:Baloth:0"] == 1
+    marking = net.settle(net.fire(net.fire(marking, "trigger:me:Cobra:0:G"), "trigger:me:Baloth:0"))
+    assert marking["mana:me:G"] == 1 and marking["mana:me"] == 1
+    assert marking["boostEot:me:Baloth"] == 2 and marking["toughEot:me:Baloth"] == 2
+    assert marking.get("powerEot:me", 0) == 0
+
+
+def test_a_trigger_that_puts_a_counter_on_itself_grows_its_kind() -> None:
+    fledgling = {**LANDFALL_BALOTH, "name": "Fledgling", "rules": [{
+        **LANDFALL_BALOTH["rules"][0],
+        "effects": [{"kind": "putCounters", "counter": "+1/+1", "count": {"kind": "integer", "value": 1},
+                     "permanent": {"kind": "self"}}]}]}
+    net = build_petri_net([fledgling] * 5 + [FOREST] * 10, [BEAR] * 20)
+    outputs = {p: w.value({}) for p, w in net.transitions["trigger:me:Fledgling:0"].outputs}
+    assert outputs == {"boost:me:Fledgling": 1, "tough:me:Fledgling": 1}
