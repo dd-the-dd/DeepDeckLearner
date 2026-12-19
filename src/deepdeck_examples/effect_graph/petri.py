@@ -564,6 +564,10 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
 
 
 IDLE_ZONES = ("bf", "tapped", "new")
+SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
+"""Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
+(before or after its combat damage; it then deals none). A blocked or blocking creature is held by
+its block pair, which the net does not undo."""
 """Where a creature out of combat is: ready, tapped, or arrived this turn."""
 
 BONUS_ZONES = ("boost", "tough", "boostEot", "toughEot")
@@ -2159,7 +2163,7 @@ class NetBuilder:
         if creature and not any(arc[0] == f"creatures:{side}" for arc in t.inputs):
             t.inputs.append((f"creatures:{side}", const(1)))
         out = [t]
-        for zone in ("tapped", "new") if creature else ("tapped",):
+        for zone in [z for z in SACRIFICE_ZONES if z != "bf"] if creature else ("tapped",):
             out.append(Transition(
                 f"{t.id}@{zone}", t.kind, t.side, t.card, f"{t.label} ({zone})",
                 inputs=[(f"{zone}:{side}:{name}", const(1)) if arc is ready else arc for arc in t.inputs],
@@ -2306,7 +2310,8 @@ class NetBuilder:
 
     def own_sacrifices(self, t: Transition, side: str, name: str, where: Any, exclude_source: bool) -> list[Transition]:
         """`t` sacrificing one creature of its controller's: one variant per creature kind of
-        theirs the filter accepts, in any idle zone (it leaves the battlefield and dies). A
+        theirs the filter accepts, in any zone it may be sacrificed from (it leaves the battlefield
+        and dies). A
         quantity read on the sacrificed creature (`bound:power`, `bound:toughness`) becomes the
         power or toughness of the kind."""
         # the sacrifice's own count arc (the walker's `consumes`) is the sacrificed creature's
@@ -2322,7 +2327,7 @@ class NetBuilder:
             if where and definition is not None and not self._matches(definition, where):
                 continue
             stats = {"bound:power": power_of(q, kind, info), "bound:toughness": toughness_of(q, kind, info)}
-            for zone in IDLE_ZONES:  # ready, tapped or just arrived: any of them may be sacrificed
+            for zone in SACRIFICE_ZONES:
                 variants.append(Transition(
                     f"{t.id}~{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
                     f"{t.label}, sacrificing {kind}",

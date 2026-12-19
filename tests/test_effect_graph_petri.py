@@ -941,3 +941,25 @@ def test_a_creature_sacrificed_for_its_own_cost_may_have_just_arrived() -> None:
     marking = net.settle(net.fire(marking, "act:me:Retainer:0:Heir@new"))
     assert marking["creatures:me"] == 1 and marking["gy:me:Retainer"] == 1 and marking.get("gy:me:Heir", 0) == 0
     assert marking.get("new:me:Retainer", 0) == 0 and marking["new:me:Heir"] == 1
+
+
+OUTLET: dict[str, Any] = {  # sacrifice another creature: this gains indestructible until end of turn
+    "name": "Outlet", "typeLine": "Creature — Vampire", "manaCost": "{2}{B}", "power": "2", "toughness": "2",
+    "rules": [{"kind": "activatedAbility", "source": {"kind": "self"},
+               "costs": [{"kind": "sacrificePermanent", "permanent": {"kind": "chosenObject", "id": "sacrificed"}}],
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"id": "sacrificed", "kind": "chooseObjects", "quantity": {"kind": "exactly", "value": {"kind": "integer", "value": 1}},
+                    "candidates": {"kind": "permanents", "excludeSource": True,
+                                   "controller": {"kind": "controllerOf", "object": {"kind": "self"}},
+                                   "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+               "effects": [{"kind": "grantKeyword", "keyword": "indestructible", "object": {"kind": "self"},
+                            "duration": {"kind": "untilEndOfCurrentTurn"}}]}],
+}
+
+
+def test_an_attacking_creature_may_be_sacrificed_before_it_deals_damage() -> None:
+    net = build_petri_net([OUTLET] * 10 + [BEAR] * 10, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Outlet": 1, "atk:me:Bear": 1, "creatures:me": 2, "perms:me": 2})
+    marking = net.fire(marking, "act:me:Outlet:0~Bear@atk")
+    assert marking.get("atk:me:Bear", 0) == 0 and marking["creatures:me"] == 1 and marking["gy:me:Bear"] == 1
