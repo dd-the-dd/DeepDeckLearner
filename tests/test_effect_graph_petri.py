@@ -1119,3 +1119,17 @@ def test_bolster_puts_its_counters_on_the_creature_with_the_least_toughness() ->
     # once the Bear is bigger (5 toughness), the Wall (4) is the least
     marking.update({"hand:me": 1, "hand:me:Rally": 1, "mana:me": 1, "mana:me:G": 1})
     assert net.enabled(marking, on_wall) and not net.enabled(marking, net.transitions["cast:me:Rally#me:Bear"])
+
+
+def test_damage_marked_on_a_creature_leaves_with_the_last_of_its_kind() -> None:
+    theirs = {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"},
+              "controller": {"kind": "playersExcept", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}}
+    net = build_petri_net([_removal("Recall", "returnToOwnersHand", theirs)] * 5 + [OGRE] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Recall": 1, "mana:me": 1, "mana:me:B": 1, "bf:opponent:Bear": 2,
+                    "creatures:opponent": 2, "perms:opponent": 2, "dmg:opponent:Bear": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Recall@Bear"))
+    assert marking["dmg:opponent:Bear"] == 1  # one Bear is left: the kind keeps its damage
+    marking.update({"hand:me": 1, "hand:me:Recall": 1, "mana:me": 1, "mana:me:B": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Recall@Bear"))
+    assert not marking.get("bf:opponent:Bear") and not marking.get("dmg:opponent:Bear")
