@@ -3820,10 +3820,11 @@ class NetBuilder:
             picks: list[tuple[Mapping[str, Any], str, str]] = []
             for card, entries, theirs in entering:
                 for k, (ins, outs, more) in enumerate(entries):
-                    if more and not theirs and len(entering) > 1:
-                        # a trigger with a target, among several cards entering at once: it waits on
-                        # the stack as its own move (`trig:`), its targets read on its card's rules,
-                        # rather than every card's targets multiplied in this one move
+                    if more and not theirs:
+                        # a trigger with a target: it waits on the stack as its own move (`trig:`),
+                        # its targets read on its card's rules once the move has resolved, so it
+                        # may take a card entering with it (CR 603.3d), and the move itself has no
+                        # target of the trigger's; nor are several cards' targets multiplied in it
                         t.outputs.append((self._pending_enter(str(t.side), card, k, ins, outs, more), const(1)))
                         continue
                     t.inputs += list(ins)

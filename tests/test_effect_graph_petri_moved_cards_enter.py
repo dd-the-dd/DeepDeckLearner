@@ -40,11 +40,12 @@ RANKS: dict[str, Any] = {  # return X target creature cards from your graveyard 
 def test_each_returned_creature_has_its_enter_trigger_on_a_creature_it_targets() -> None:
     net = build_petri_net([RANKS] * 6 + [CHEER] * 7 + [BEAR] * 7, [BEAR] * 20)
     moves = {t.id: t for t in net.transitions.values() if t.card == "Ranks" and t.kind == "cast"}
-    # one card: its trigger in the move, a variant per target, read on its own rules
+    # one card: the move puts its trigger on the stack, the move itself has no target of the trigger's
     alone = [m for m in moves.values() if m.provenance.get("picks") == "Cheer"]
-    assert alone and all("powerEot:me" not in {p for p, _ in m.outputs} for m in alone)
-    on_bear = {p: w.value({}) for p, w in next(m for m in alone if m.id.endswith("@Bear:mine")).outputs}
-    assert on_bear["boostEot:me:Bear"] == 1 and on_bear["toughEot:me:Bear"] == 1
+    assert [m.id for m in alone] == ["cast:me:Ranks:x1:Cheer"]
+    assert [w.value({}) for p, w in alone[0].outputs if p == "trig:me:Cheer:enter0"] == [1.0]
+    # the trigger may take a card that entered with it
+    assert "trigger:me:Cheer:enter0@Bear@new:mine" in net.transitions
     # several cards with triggers: each targeted one waits on the stack as its own move
     pairs = [m for m in moves.values() if m.provenance.get("picks") == "2xCheer"]
     assert len(pairs) == 1
