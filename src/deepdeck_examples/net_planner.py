@@ -277,6 +277,8 @@ class NetPlannerAgent(Agent):
                 self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
                                      "reason": f"{action.label or action.id}: the plan's step sacrifices it.",
                                      "netPlan": {"model": MODEL}}
+                if (decision.choice or {}).get("kind") == "cardSelection":
+                    return decision.choose_cards(*ids)  # a card selection is answered with its cards
                 return decision.choose(action)
         return None
 

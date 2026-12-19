@@ -162,7 +162,14 @@ def test_the_creature_the_plan_sacrifices_is_chosen_as_the_effect_resolves() -> 
         {"id": "cast", "kind": "castSpell", "cardInstanceId": "o1", "label": "Cast Offering from hand"}]}, Game(raw, ME))
     agent = NetPlannerAgent(Stub())
     assert [a.id for a in agent._matching(cast, net, Step("cast:me:Offering~Wurm"))] == ["cast"]
-    choice = Decision("r", ME, {"id": "r", "kind": "resolutionChoice", "playerId": ME, "options": [
-        {"id": f"pick-{i}", "kind": "chooseResolution", "label": f"Choose {i}",
-         "decisions": {"sacrificePermanents": [i]}} for i in ("b1", "w1")]}, Game(raw, ME))
+    options = [{"id": f"pick-{i}", "kind": "chooseResolution", "label": f"Choose {i}",
+                "decisions": {"sacrificePermanents": [i]}} for i in ("b1", "w1")]
+    choice = Decision("r", ME, {"id": "r", "kind": "resolutionChoice", "playerId": ME, "options": options},
+                      Game(raw, ME))
     assert asyncio.run(agent.make_decision(choice)).action_id == "pick-w1"  # the Wurm, not the cheaper Bear
+    agent._matching(cast, net, Step("cast:me:Offering~Wurm"))
+    selection = Decision("s", ME, {"id": "s", "kind": "resolutionChoice", "playerId": ME, "options": options,
+                                   "choice": {"kind": "cardSelection", "decisionId": "sacrificePermanents",
+                                              "candidateCardInstanceIds": ["b1", "w1"], "minimum": 1, "maximum": 1}},
+                         Game(raw, ME))
+    assert asyncio.run(agent.make_decision(selection)).card_instance_ids == ["w1"]  # answered with its card
