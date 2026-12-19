@@ -1372,3 +1372,30 @@ def test_an_equipment_that_attaches_to_the_creature_that_entered_offers_only_tha
     assert declined["carry:me:Rig:Bear"] == 1 and not declined.get("equipReq:me:Rig>Goat")
     moved = net.settle(net.fire(net.fire(marking, "trigger:me:Rig:1@Goat"), "attach:me:Rig:Bear>Goat@new:entered"))
     assert moved["carry:me:Rig:Goat"] == 1 and moved["boost:me:Goat"] == 1 and not moved.get("boost:me:Bear")
+
+
+def test_a_keyword_shown_on_an_enchanted_creature_finds_its_kind_through_the_aura() -> None:
+    leaper = {"name": "Leaper", "typeLine": "Creature — Cat", "manaCost": "{1}{R}", "power": "2", "toughness": "2",
+              "rules": [{"kind": "activatedAbility", "source": {"kind": "self"},  # it gains flying this turn
+                         "effects": [{"kind": "grantKeyword", "keyword": "flying", "object": {"kind": "self"},
+                                      "duration": {"kind": "untilEndOfCurrentTurn"}}]}]}
+    mark = {"name": "Ember Mark", "typeLine": "Enchantment — Aura", "manaCost": "{R}", "rules": [  # +1/+0, trample
+        {"kind": "keywordAbility", "source": {"kind": "self"},
+         "ability": {"kind": "enchant", "where": {"kind": "cardTypeContains", "value": "Creature"}}},
+        {"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+            {"kind": "modifyPowerToughness", "objects": {"kind": "attachedPermanent", "attachment": {"kind": "self"}},
+             "power": {"kind": "integer", "value": 1}, "toughness": {"kind": "integer", "value": 0}},
+            {"kind": "grantKeyword", "keyword": "trample",
+             "objects": {"kind": "attachedPermanent", "attachment": {"kind": "self"}}}]}]}
+    net = build_petri_net([leaper] * 10 + [mark] * 10, [BEAR] * 20)
+    me = {"id": "p1", "life": 20, "library": [{}] * 30, "hand": [], "graveyard": [], "exile": [], "battlefield": [
+        {"definition": leaper, "instanceId": "leaper", "tapped": False},
+        {"definition": mark, "instanceId": "mark", "attachedTo": "leaper", "tapped": False}]}
+    them = {"id": "p2", "life": 20, "library": [{}] * 30, "hand": [{}] * 7, "battlefield": [], "graveyard": []}
+    observation = {"players": [me, them], "activePlayer": 0, "step": "precombatMain", "turnNumber": 3,
+                   "calculatedStats": {"leaper": {"currentPower": 3, "currentToughness": 2,
+                                                  "keywords": ["flying", "trample"]}}}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    seen = C.view(net, marking)
+    assert seen["keyword:me:Leaper:flying"] == 1 and seen["keyword:me:Leaper:trample"] == 1
+    assert seen["power:me"] == 3  # the live power, once
