@@ -448,7 +448,8 @@ class AndOrSearch:
         home); and for each attacking kind my plan uses, that kind blocked by its best blocker
         alone. Enumerating every assignment grows as attackers^blockers; these are the defender's
         natural answers to a lethal attack."""
-        blocks = [t for t in self.their_moves.choices if t.kind == "block"]
+        # single blocks (two with menace): a helper joining a block is not one of these answers
+        blocks = [t for t in self.their_moves.choices if t.kind == "block" and "#help" not in t.id]
         if not blocks:
             return []
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []

@@ -49,7 +49,7 @@ from typing import Any
 from .petri import STEPS, Expr, PetriNet, Transition
 
 INF = math.inf
-CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack", "block"})
+CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack", "block", "assign"})
 """Transitions a player chooses to fire (or that need their choices first). The control net's
 passes, draws, losses and the claim are not choices of the side they belong to."""
 MAX_LAYERS = 20000

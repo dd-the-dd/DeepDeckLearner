@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from deepdeck_examples.effect_graph import comparator as C
 from deepdeck_examples.effect_graph.petri import (
     Transition,
     add_control_net,
@@ -36,12 +37,14 @@ RELIQUARY_TOWER: dict[str, Any] = {
 }
 
 
-def fire_passes_until(net, marking, player: str, step: str) -> dict[str, float]:
+def fire_passes_until(net, marking, player: str, step: str, settle: bool = False) -> dict[str, float]:
     for _ in range(200):
         if marking.get(f"phase:{player}:{step}"):
             return marking
         passing = next(t for t in net.enabled_transitions(marking) if t.kind == "pass")
         marking = net.fire(marking, passing)
+        if settle:
+            marking = net.settle(marking)  # the strikes and deaths, urgent
     raise AssertionError("the phase token never got there")
 
 
@@ -97,6 +100,109 @@ def test_marking_from_a_decision_sets_thresholds_from_now() -> None:
     assert marking["hand:opponent"] == 7 and marking["bf:me:Forest"] == 1
     assert marking["lib:me:Forest"] == 17  # 20 less the 2 in hand and the 1 in play
     assert marking["Alive:me"] == 1 and marking["Alive:opponent"] == 1
+
+
+BEAR: dict[str, Any] = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{1}{G}", "power": "2",
+                        "toughness": "2", "rules": []}
+WALL: dict[str, Any] = {"name": "Wall", "typeLine": "Creature — Wall", "manaCost": "{1}{W}", "power": "0",
+                        "toughness": "4", "rules": []}
+
+
+def _combat_observation(step: str, blocked: bool) -> dict[str, Any]:
+    """My two Bears attack, the second one blocked by the opponent's Wall or not."""
+    me = {"id": "p1", "life": 20, "library": [{}] * 30, "hand": [], "graveyard": [], "exile": [],
+          "battlefield": [{"definition": BEAR, "instanceId": f"bear{i}", "tapped": True} for i in (1, 2)]}
+    them = {"id": "p2", "life": 20, "library": [{}] * 40, "hand": [], "graveyard": [],
+            "battlefield": [{"definition": WALL, "instanceId": "wall", "tapped": False}]}
+    combat = {"attackers": [{"attackerId": "bear1"}, {"attackerId": "bear2"}],
+              "blockers": [{"attackerId": "bear2", "blockerId": "wall"}] if blocked else []}
+    return {"playerId": "p1", "observation": {"players": [me, them], "activePlayer": 0, "step": step,
+                                               "turnNumber": 3, "combat": combat}}
+
+
+def test_a_blocked_attacker_is_read_in_its_pair() -> None:
+    net = build_petri_net([BEAR] * 20, [WALL] * 20)
+    marking = net.settle(marking_from_decision(net, _combat_observation("declareBlockers", blocked=True)))
+    assert marking["atk:me:Bear"] == 1 and marking["pair:me:Bear:opponent:Wall"] == 1
+    assert marking["blocking:opponent:Wall"] == 1
+    marking = fire_passes_until(net, marking, "me", "endCombat", settle=True)
+    assert marking["lifeLost:opponent"] == 2  # only the unblocked Bear hits the player
+    assert marking["dmg:opponent:Wall"] == 2
+
+
+def test_damage_dealt_in_the_current_step_is_not_dealt_again() -> None:
+    net = build_petri_net([BEAR] * 20, [WALL] * 20)
+    for blocked in (False, True):
+        marking = net.settle(marking_from_decision(net, _combat_observation("combatDamage", blocked)))
+        assert marking.get("atk:me:Bear", 0) == 0
+        marking = fire_passes_until(net, marking, "me", "main2", settle=True)
+        assert marking.get("lifeLost:opponent", 0) == 0 and marking.get("dmg:opponent:Wall", 0) == 0
+
+
+OGRE: dict[str, Any] = {"name": "Ogre", "typeLine": "Creature — Ogre", "manaCost": "{4}{R}", "power": "5",
+                        "toughness": "5", "rules": []}
+
+
+def _ogre_attacks(blockers: list[str]) -> dict[str, Any]:
+    """My Ogre attacks; the opponent's Bear and Wall, blocking it or not yet."""
+    me = {"id": "p1", "life": 20, "library": [{}] * 30, "hand": [], "graveyard": [], "exile": [],
+          "battlefield": [{"definition": OGRE, "instanceId": "ogre", "tapped": True}]}
+    them = {"id": "p2", "life": 20, "library": [{}] * 40, "hand": [], "graveyard": [],
+            "battlefield": [{"definition": BEAR, "instanceId": "bear", "tapped": False},
+                            {"definition": WALL, "instanceId": "wall", "tapped": False}]}
+    combat = {"attackers": [{"attackerId": "ogre"}],
+              "blockers": [{"attackerId": "ogre", "blockerId": b} for b in blockers]}
+    return {"playerId": "p1", "observation": {"players": [me, them], "activePlayer": 0, "step": "declareBlockers",
+                                               "turnNumber": 3, "combat": combat}}
+
+
+def test_two_creatures_block_one_attacker_and_share_its_damage() -> None:
+    net = build_petri_net([OGRE] * 20, [BEAR] * 10 + [WALL] * 10)
+    marking = net.settle(marking_from_decision(net, _ogre_attacks([])))
+    assert not net.enabled(marking, net.transitions["block:me:Ogre:opponent:Wall#help"])  # no block to join yet
+    marking = net.fire(marking, "block:me:Ogre:opponent:Bear")
+    marking = net.fire(marking, "block:me:Ogre:opponent:Wall#help")
+    marking = net.fire(marking, "assign:me:Ogre:opponent:Bear:lethal")
+    assert not net.enabled(marking, net.transitions["assign:me:Ogre:opponent:Bear:rest"])  # one share each
+    marking = net.fire(marking, "assign:me:Ogre:opponent:Wall:rest")
+    marking = fire_passes_until(net, marking, "me", "endCombat", settle=True)
+    assert marking["dmg:opponent:Wall"] == 3  # lethal damage to the Bear, the rest to the Wall
+    assert marking["gy:opponent"] == 1 and marking.get("lifeLost:opponent", 0) == 0
+    assert marking["dmg:me:Ogre"] == 2  # the Bear's strike, the Wall has no power
+
+
+def test_an_observed_double_block_is_read_as_a_pair_and_a_helper() -> None:
+    net = build_petri_net([OGRE] * 20, [BEAR] * 10 + [WALL] * 10)
+    marking = net.settle(marking_from_decision(net, _ogre_attacks(["bear", "wall"])))
+    assert marking["pair:me:Ogre:opponent:Bear"] == 1 and marking["help:me:Ogre:opponent:Wall"] == 1
+    assert marking["blocking:opponent:Bear"] == 1 and marking["blocking:opponent:Wall"] == 1
+    marking = net.fire(marking, "assign:me:Ogre:opponent:Wall:rest")  # all of it to the Wall
+    marking = fire_passes_until(net, marking, "me", "endCombat", settle=True)
+    assert marking.get("lifeLost:opponent", 0) == 0 and marking.get("dmg:opponent:Bear", 0) == 0
+    assert marking["gy:opponent"] == 1 and marking["blocking:opponent:Bear"] == 1  # the Wall died, not the Bear
+    assert marking["dmg:me:Ogre"] == 2
+
+
+def test_the_comparator_reaches_a_double_block() -> None:
+    net = build_petri_net([OGRE] * 20, [BEAR] * 10 + [WALL] * 10)
+    start = net.settle(marking_from_decision(net, _ogre_attacks([])))
+    end = start
+    for t in ("block:me:Ogre:opponent:Bear", "block:me:Ogre:opponent:Wall#help", "assign:me:Ogre:opponent:Wall:rest",
+              "pass:me:declareBlockers", "pass:me:firstStrikeDamage"):
+        end = net.settle(net.fire(end, t))
+    assert end["gy:opponent"] == 1 and end["blocking:opponent:Bear"] == 1 and end["dmg:me:Ogre"] == 2
+    found = C.reach(net, start, C.view(net, end))  # the blocks in their one canonical order
+    assert found.found and any(t.endswith("#help") for t in found.path)
+
+
+def test_a_step_whose_phase_is_out_of_reach_is_decided_at_once() -> None:
+    net = build_petri_net([FOREST] * 20)
+    start = initial_marking(net, active="me", step="main1")
+    start["bf:me:Forest"] = 1
+    target = {k: v for k, v in C.view(net, start).items() if not k.startswith("phase:")}
+    target["phase:opponent:main2"] = 1  # 19 passes away
+    found = C.reach(net, start, target, max_depth=10)
+    assert not found.found and not found.cut and found.nodes < 5  # every pass leads further away
 
 
 def _burn_net(players: tuple[str, ...]) -> Any:
