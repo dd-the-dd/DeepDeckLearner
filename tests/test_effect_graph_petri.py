@@ -1133,3 +1133,24 @@ def test_damage_marked_on_a_creature_leaves_with_the_last_of_its_kind() -> None:
     marking.update({"hand:me": 1, "hand:me:Recall": 1, "mana:me": 1, "mana:me:B": 1})
     marking = net.settle(net.fire(marking, "cast:me:Recall@Bear"))
     assert not marking.get("bf:opponent:Bear") and not marking.get("dmg:opponent:Bear")
+
+
+def test_a_target_opponent_discards_what_their_hand_holds() -> None:
+    spite = {"name": "Spite", "typeLine": "Creature — Spirit", "manaCost": "{1}{B}", "power": "2", "toughness": "1",
+             "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"},  # dies: target opponent discards a card
+                        "event": {"kind": "permanentDied", "object": {"kind": "self"}},
+                        "declaration": {"kind": "castingDeclaration", "decisions": [
+                            {"kind": "chooseTargets", "id": "targetPlayer", "minimum": 1, "maximum": 1,
+                             "candidates": {"kind": "players", "where": {"kind": "isOpponentOf", "player": {
+                                 "kind": "controllerOf", "object": {"kind": "self"}}}}}]},
+                        "effects": [{"kind": "discardCards", "count": {"kind": "integer", "value": 1},
+                                     "player": {"kind": "chosenTarget", "id": "targetPlayer"}}]}]}
+    net = build_petri_net([BEAR] * 20, [spite] * 20)
+    trigger = net.transitions["trigger:opponent:Spite:0"]
+    assert [p for p, _ in trigger.inputs if p.startswith("hand:")] == ["hand:me"]  # mine, not its controller's
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"trig:opponent:Spite:0": 1, "hand:opponent": 3})
+    assert not net.settle(marking).get("trig:opponent:Spite:0")  # my empty hand: it resolves, discarding nothing
+    marking.update({"hand:me": 2})
+    after = net.settle(marking)
+    assert after["hand:me"] == 1 and after["gy:me"] == 1 and after["hand:opponent"] == 3

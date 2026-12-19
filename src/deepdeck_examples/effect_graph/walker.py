@@ -153,7 +153,15 @@ class CardWalker:
             return self.sides(player.get("players"))
         if kind in {"opponentsOf", "opponent"}:
             return [other(self.side)]
-        if kind == "eachPlayer" or kind == "chosenTarget":
+        if kind == "chosenTarget":
+            # a target player: its candidates may say whose ("target opponent")
+            chosen = self.bindings.get(str(player.get("id", ""))) or {}
+            where = chosen.get("where") or {}
+            if chosen.get("targets") == "players" and where.get("kind") == "isOpponentOf" and \
+                    (where.get("player") or {}).get("kind") in {"controllerOf", "you"}:
+                return [other(self.side)]
+            return [self.side, other(self.side)]
+        if kind == "eachPlayer":
             return [self.side, other(self.side)]
         target = player.get("object") or {}
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in {"chosenTarget", "target"}:
@@ -872,7 +880,8 @@ class CardWalker:
                 if edge == "moves":
                     self.emit("moves", res(s, "hand"), res(s, "graveyard"), path, via=self.ability, quantity=effect.get("count"))
                 else:
-                    self.emit("targets", self.ability, res(s, "hand"), path, quantity=effect.get("count"))
+                    self.emit("targets", self.ability, res(s, "hand"), path, quantity=effect.get("count"),
+                              effect="discardCards")
         elif kind == "createTokens":
             token = effect.get("token") or {}
             types = token.get("types") or []
