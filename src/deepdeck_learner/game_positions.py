@@ -505,7 +505,8 @@ def _resolve_cards(names: list[str]) -> dict[str, dict[str, Any]]:
             if not isinstance(card, dict) or not card.get("id") or not card.get("name"):
                 continue
             entry = _resolved_card(card, quantity=1, section="main", tags=[])
-            faces = card.get("card_faces") if isinstance(card.get("card_faces"), list) else []
+            raw_faces = card.get("card_faces")
+            faces: list[Any] = raw_faces if isinstance(raw_faces, list) else []
             face_names = [face.get("name") for face in faces if isinstance(face, dict)]
             for name in [card["name"], *face_names]:
                 if isinstance(name, str):
