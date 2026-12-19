@@ -119,6 +119,25 @@ def test_a_discard_cost_discards_one_named_card() -> None:
     assert after["gy:me"] == 1 and after["gy:me:Mountain"] == 1
 
 
+def test_vigilance_granted_to_each_creature_keeps_the_attackers_untapped() -> None:
+    mine = {"kind": "eachPermanent", "player": CONTROLLER, "where": CREATURE}
+    rally = {"name": "Rally", "typeLine": "Enchantment", "manaCost": "{W}", "rules": [{
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+        "effects": [{"kind": "modifyPowerToughness", "object": mine, "power": number(2), "toughness": number(1),
+                     "duration": UNTIL_EOT},
+                    {"kind": "grantKeyword", "keyword": "vigilance", "object": mine, "duration": UNTIL_EOT}]}]}
+    wolf = creature("Wolf", 3, 3)
+    net = build_petri_net([rally, BEAR, wolf, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"hand:me": 1, "hand:me:Rally": 1, "mana:me": 1, "mana:me:W": 1,
+                                 "bf:me:Bear": 2, "tapped:me:Bear": 1, "creatures:me": 3, "perms:me": 3})
+    after = net.fire(marking, "cast:me:Rally")
+    assert after.get("bf:me:Bear", 0) == 0 and after["bf:me:Bear+vigilance"] == 2  # each one, tapped or not
+    assert after["tapped:me:Bear+vigilance"] == 1
+    assert after["boostEot:me:Bear+vigilance"] == 2 and after["toughEot:me:Bear+vigilance"] == 1  # its pump
+    assert after.get("bf:me:Wolf+vigilance", 0) == 0  # no Wolf on the battlefield
+    assert "vigilance" in net.kinds[("me", "Bear+vigilance")]["keywords"]
+
+
 def test_an_untap_ability_readies_a_land_and_a_self_pump_stays_on_its_creature() -> None:
     sculptor = creature("Sculptor", 2, 2, activated(
         [{"kind": "tap", "object": SELF}],
