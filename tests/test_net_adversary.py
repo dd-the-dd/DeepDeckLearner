@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
 from deepdeck_agent import Agent, Decision, Game
 
+from deepdeck_examples.effect_graph import adversarial
 from deepdeck_examples.effect_graph.adversarial import (
     PROPAGATE_CAP,
     AndOrSearch,
@@ -314,6 +316,7 @@ def test_an_answer_it_cannot_pay_for_has_no_weight() -> None:
     assert Expectimax(search).hypotheses(node, search.landmarks_at(node.marking), frozenset()) == []
 
 
+@pytest.mark.skipif(not adversarial.__file__.endswith(".py"), reason="replaces a method: pure Python only")
 def test_a_draw_is_a_chance_node_weighted_by_the_library() -> None:
     net = build_petri_net([WURM, OX, MOUNTAIN], [BEAR])
     marking = initial_marking(net, active="me", step="main1", life=20)

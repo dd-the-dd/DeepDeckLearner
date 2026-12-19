@@ -308,14 +308,14 @@ class Mover:
 
 def at_least_one(unseen: float, copies: float, drawn: float) -> float:
     """Hypergeometric P(at least one of `copies` cards among `drawn` cards taken from `unseen`)."""
-    unseen, copies, drawn = int(unseen), int(copies), int(drawn)
-    if copies <= 0 or drawn <= 0 or unseen <= 0:
+    u, k, h = int(unseen), int(copies), int(drawn)
+    if k <= 0 or h <= 0 or u <= 0:
         return 0.0
-    if drawn >= unseen or copies >= unseen:
+    if h >= u or k >= u:
         return 1.0
     none = 1.0
-    for i in range(drawn):  # P(no copy) = C(U-k, h) / C(U, h), as a product
-        none *= max(0.0, (unseen - copies - i) / (unseen - i))
+    for i in range(h):  # P(no copy) = C(U-k, h) / C(U, h), as a product
+        none *= max(0.0, (u - k - i) / (u - i))
     return 1.0 - none
 
 

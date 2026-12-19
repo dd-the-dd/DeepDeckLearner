@@ -1292,6 +1292,20 @@ biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
   - the abilities of named tokens (Clue, Treasure): the Engine's IR names them without their
     rules.
 
+### Compiled search (optional)
+
+`python scripts/build_mypyc.py` compiles `relaxed.py`, `search.py` and `adversarial.py` with
+mypyc, in place. It needs the dev extra (mypy) and a C compiler (MSVC Build Tools on Windows).
+Python then loads the compiled modules instead of the sources; `--clean` removes them. Without
+them, everything runs as plain Python, as in CI. The package warns when a compiled module is
+older than its source: rebuild after editing one.
+
+On the bench positions' nets, offline, the results are the same: the same h on the recorded
+markings, and the same tree at a fixed node budget. In CPU time, a relaxed evaluation runs
+×1.8–2.0 faster and the proof search ×1.35–1.65. `petri.py` stays in Python. Its net builder
+picks an arc and then drops it by identity (`arc is not own`), and mypyc copies small tuples,
+so that test would fail.
+
 ## Hypothesis verifier (`effect_graph/hypothesis_verifier.py`)
 
 A hypothesis is a set of linear constraints on the marking at the end of named steps of the
