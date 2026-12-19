@@ -566,3 +566,80 @@ def test_a_quantity_read_on_the_source_is_its_own_toughness() -> None:
     gain = [w for place, w in net.transitions["cast:me:Hulk"].outputs if place == "lifeGained:me"]  # enters with it
     assert gain and gain[0].value({}) == 4
     assert gain[0].value({"toughEot:me:Hulk": 2}) == 6  # its live toughness
+
+
+DRAINER: dict[str, Any] = {  # when it dies: target player loses 1 life, you gain 1
+    "name": "Drainer", "typeLine": "Creature — Vampire", "manaCost": "{B}", "power": "2", "toughness": "2",
+    "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"},
+               "event": {"kind": "permanentDied", "object": {"kind": "self"}},
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"kind": "chooseTargets", "id": "targetPlayer", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "players"}}]},
+               "effects": [{"kind": "loseLife", "amount": {"kind": "integer", "value": 1},
+                            "player": {"kind": "chosenTarget", "id": "targetPlayer"}},
+                           {"kind": "gainLife", "amount": {"kind": "integer", "value": 1},
+                            "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}],
+}
+JOLT: dict[str, Any] = {  # 3 damage to any target
+    "name": "Jolt", "typeLine": "Instant", "manaCost": "{R}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "anyTarget"}}]},
+               "effects": [{"kind": "dealDamage", "amount": {"kind": "integer", "value": 3},
+                            "recipient": {"kind": "chosenTarget", "id": "target"}, "source": {"kind": "self"}}]}],
+}
+
+
+def _life_arcs(t: Any) -> dict[str, float]:
+    return {place: weight.value({}) for place, weight in t.outputs if place.startswith("lifeLost:")}
+
+
+def test_a_target_player_effect_hits_the_one_player_chosen() -> None:
+    net = build_petri_net([DRAINER] * 5, [BEAR] * 20)
+    drains = [t for t in net.transitions.values() if t.kind == "trigger" and t.card == "Drainer"]
+    assert sorted((t.provenance["targetPlayer"], tuple(_life_arcs(t).items())) for t in drains) == [
+        ("me", (("lifeLost:me", 1.0),)), ("opponent", (("lifeLost:opponent", 1.0),))]
+
+
+def test_damage_to_any_target_may_be_aimed_at_its_controller() -> None:
+    net = build_petri_net([JOLT] * 5, [BEAR] * 20)
+    assert _life_arcs(net.transitions["cast:me:Jolt"]) == {"lifeLost:opponent": 3.0}
+    assert _life_arcs(net.transitions["cast:me:Jolt^self"]) == {"lifeLost:me": 3.0}
+    assert _life_arcs(net.transitions["cast:me:Jolt@Bear"]) == {}  # a creature target: no player hit
+    only_opponents = {**JOLT, "name": "Bolt", "rules": [{**JOLT["rules"][0], "declaration": {
+        "kind": "castingDeclaration", "decisions": [{**JOLT["rules"][0]["declaration"]["decisions"][0],
+                                                     "candidates": {"kind": "opponents"}}]}}]}
+    assert "cast:me:Bolt^self" not in build_petri_net([only_opponents] * 5, [BEAR] * 20).transitions
+
+
+def _removal(name: str, effect: str, candidates: dict[str, Any]) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Instant", "manaCost": "{B}",
+            "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
+                       "declaration": {"kind": "castingDeclaration", "decisions": [
+                           {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1,
+                            "candidates": candidates}]},
+                       "effects": [{"kind": effect, "permanent": {"id": "target", "kind": "chosenTarget"}}]}]}
+
+
+_CREATURES = {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}
+
+
+def test_a_removal_may_target_its_controllers_own_creature() -> None:
+    net = build_petri_net([_removal("Doom", "destroyPermanent", _CREATURES)] * 5 + [OGRE] * 5, [BEAR] * 20)
+    assert {"cast:me:Doom@Bear", "cast:me:Doom@Ogre:mine", "cast:me:Doom@Ogre@tapped:mine"} <= set(net.transitions)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"tapped:me:Ogre": 1, "creatures:me": 1, "perms:me": 1, "hand:me": 1, "hand:me:Doom": 1,
+                    "mana:me": 1, "mana:me:B": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Doom@Ogre@tapped:mine"))
+    assert marking.get("tapped:me:Ogre", 0) == 0 and marking["gy:me"] == 2 and marking.get("creatures:me", 0) == 0
+
+
+def test_a_target_creature_you_control_is_never_the_opponents() -> None:
+    yours = {**_CREATURES, "controller": {"kind": "controllerOf", "object": {"kind": "self"}}}
+    net = build_petri_net([_removal("Recall", "returnToOwnersHand", yours)] * 5 + [OGRE] * 5, [BEAR] * 20)
+    recalls = {t for t in net.transitions if t.startswith("cast:me:Recall@")}
+    assert "cast:me:Recall@Ogre:mine" in recalls and not any("Bear" in t for t in recalls)
+    theirs = {**_CREATURES, "controller": {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}}
+    net = build_petri_net([_removal("Smite", "destroyPermanent", theirs)] * 5 + [OGRE] * 5, [BEAR] * 20)
+    assert "cast:me:Smite@Bear" in net.transitions and not any(t.endswith(":mine") for t in net.transitions)
