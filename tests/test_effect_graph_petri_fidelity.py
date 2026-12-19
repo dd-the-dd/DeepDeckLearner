@@ -218,6 +218,26 @@ def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_takes_the_pum
     assert not any(p.startswith(("boost:", "tough:")) for p, _ in grant.outputs)
 
 
+def test_an_equipment_that_sacrifices_what_it_leaves_takes_that_creature_as_it_moves() -> None:
+    attached = {"kind": "attachedPermanent", "attachment": SELF}
+    graft = {"name": "Graft", "typeLine": "Artifact — Equipment", "manaCost": "{2}", "rules": [
+        {"kind": "staticAbility", "source": SELF, "modifiers": [
+            {"kind": "modifyPowerToughness", "objects": attached, "power": number(2), "toughness": number(2)}]},
+        {"kind": "triggeredAbility", "source": SELF, "event": {"kind": "permanentUnattached", "object": SELF},
+         "effects": [{"kind": "sacrificePermanent", "permanent": {"kind": "triggeringPermanent"}}]},
+        {"kind": "keywordAbility", "source": SELF,
+         "ability": {"kind": "equip", "costs": [{"kind": "payMana", "manaCost": "{2}"}]}}]}
+    net = build_petri_net([graft, BEAR, creature("Elk", 1, 1), MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"bf:me:Graft": 1, "carry:me:Graft:Bear": 1, "boost:me:Bear": 2, "tough:me:Bear": 2,
+                                 "bf:me:Bear": 1, "bf:me:Elk": 1, "creatures:me": 2, "perms:me": 3,
+                                 "mana:me": 2, "mana:me:R": 2})
+    marking = net.fire(marking, "equip:me:Graft")
+    assert "attach:me:Graft:Bear>Elk" not in net.transitions  # leaving the Bear always sacrifices it
+    after = net.fire(marking, "attach:me:Graft:Bear:sacrificed>Elk")
+    assert after["gy:me:Bear"] == 1 and after.get("bf:me:Bear", 0) == 0 and after["creatures:me"] == 1
+    assert after["carry:me:Graft:Elk"] == 1 and after["boost:me:Elk"] == 2
+
+
 def test_a_spell_that_untaps_chosen_lands_readies_that_many() -> None:
     lands = {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Land"}}
     snap = {"name": "Snap", "typeLine": "Instant", "manaCost": "{1}", "rules": [{
