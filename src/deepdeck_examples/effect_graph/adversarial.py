@@ -62,6 +62,8 @@ H_CACHE = 20000
 """Relaxed evaluations kept per search (a full cache is cleared)."""
 SETTLE_CACHE = 50000
 """Settled markings kept per move generator (a full cache is cleared)."""
+TREE_CAP = 200000
+"""Nodes a kept proof tree may hold before a search starts a new one."""
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -594,17 +596,32 @@ class AndOrSearch:
     # -- proof-number search
 
     def prove(self, marking: Mapping[str, float], *, max_nodes: int = 300, max_seconds: float = 0.5,
-              horizon: bool = True) -> AdversarialResult:
-        """Is there a move such that for every response considered I win before the turn ends?"""
+              horizon: bool = True, resume: bool = False) -> AdversarialResult:
+        """Is there a move such that for every response considered I win before the turn ends?
+
+        `resume`: when the last search's tree holds this position (one of my nodes, same marking,
+        same banned moves, horizon and holdings), the search goes on from that node with its subtree and
+        the whole table (its numbers stand: the same net and position give the same tree), so
+        the budgets of successive decisions on a line add up. Otherwise it starts a new tree."""
         started = time.perf_counter()
         self.evaluations = 0
         self.h_me_ms, self.h_opp_ms = [], []
         root_marking = self.net.settle(marking)
         their_plan = frozenset(self.h(root_marking, theirs=True).plan)
-        root = Node(root_marking, mine=True)
-        self._table: dict[Any, Node] = {self._key(root): root}
+        fresh = Node(root_marking, mine=True)
+        tree = (frozenset(self.my_moves.banned), horizon, self.holdings)
+        root: Node | None = None
+        if resume and getattr(self, "_tree", None) == tree and len(self._table) < TREE_CAP:
+            root = self._table.get(self._key(fresh))
+        self.resumed = root is not None
+        """Whether the last `prove` went on from the kept tree."""
+        if root is None:
+            root = fresh
+            self._table: dict[Any, Node] = {self._key(root): root}
+        self._tree = tree
         nodes = 0
-        self._init(root, horizon)
+        if not root.evaluated:
+            self._init(root, horizon)
         while not root.proven and not root.disproven:
             if nodes >= max_nodes or time.perf_counter() - started >= max_seconds:
                 break
@@ -731,6 +748,16 @@ class AndOrSearch:
                 return self._label(pick[0]) if pick else None
             node = node.children[0][1]
         return None
+
+    @staticmethod
+    def most_proving_move(node: Node) -> tuple[tuple[Step, ...], Node] | None:
+        """At one of my nodes the search has not settled: my move whose subtree is closest to a
+        proof (the smallest proof number; the first such move, as the search picks it), None when
+        every move is disproven or the node was never expanded."""
+        if not node.mine or not node.children:
+            return None
+        open_ = [(s, c) for s, c in node.children if not c.disproven]
+        return min(open_, key=lambda sc: sc[1].pn) if open_ else None
 
     @staticmethod
     def proven_move(node: Node) -> tuple[tuple[Step, ...], Node] | None:

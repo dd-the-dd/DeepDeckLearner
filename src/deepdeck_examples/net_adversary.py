@@ -66,9 +66,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def __init__(self, fallback: Agent, *, pns_nodes: int = 3000, pns_ms: float = 400.0,
                  first_pns_ms: float = 1500.0, expectimax_ms: float = 300.0, depth: int = 2,
-                 margin: float = 0.05) -> None:
+                 margin: float = 0.05, carry_tree: bool = False) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
         self.first_pns_ms = first_pns_ms
+        self.carry_tree = carry_tree
+        """Off by default. When a proof search runs out of budget with the opponent's hand known
+        (full information, as in a puzzle), play my move closest to a proof (the most-proving
+        child) instead of Playbook v2's, and keep the tree: the next decision's search goes on
+        from the position that move reaches, so the budgets along a line add up."""
         """The first proof search of each of my turns gets this budget; the others `pns_ms`."""
         self._proved_turn: Any = None
         self.divergences: list[dict[str, Any]] = []
@@ -193,10 +198,21 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return net, SearchResult("notMyTurn", seconds=time.perf_counter() - started)
         budget = self.max_ms if self._proved_turn == decision.game.turn else self.first_pns_ms
         self._proved_turn = decision.game.turn
-        result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
+        result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000,
+                             resume=self.carry_tree)
         self._record(result)
         self.pns_ms.append(1000 * result.seconds)
         self.counters[f"pns.{result.status}"] += 1
+        if self.carry_tree and andor.resumed:
+            self.counters["pns.resumed"] += 1
+        if result.status == "budget" and self.carry_tree and andor.holdings is None and result.root is not None:
+            move = andor.most_proving_move(result.root)
+            if move is not None:
+                steps, child = move
+                self.counters["pns.carried"] += 1
+                self._proof = {"how": "mostProving", "responses": [], "line": [(steps, "me")],
+                               "pn": child.pn, "h": child.h_me, "nodes": result.nodes}
+                return net, SearchResult("found", list(steps), nodes=result.nodes, seconds=result.seconds)
         if result.status != "proven" or result.root is None:
             status = "dead" if result.status == "disproven" else "budget"
             return net, SearchResult(status, nodes=result.nodes, seconds=result.seconds)
@@ -458,6 +474,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         proof = getattr(self, "_proof", None) or {}
         shown = [net.transitions[s.transition].label + (f" x{s.times}" if s.times > 1 else "")
                  for s in result.plan if net.transitions[s.transition].kind not in {"pass", *NOT_ACTIONS - {"draw"}}]
+        if proof.get("how") == "mostProving":
+            return (f"{chosen}: no proof yet, so the move closest to one (proof number {proof.get('pn')}, relaxed "
+                    f"distance {proof.get('h')}) after {proof.get('nodes')} nodes; the next decision's search goes on "
+                    f"from the position it reaches: {'; '.join(shown[:10]) or 'pass'}.")
         responses = proof.get("responses") or []
         answered = "; ".join(f"if {_them(r['response'])}, {r['answer']}" for r in responses[:4]) or \
             "they have no response that touches the plan"

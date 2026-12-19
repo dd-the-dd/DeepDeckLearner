@@ -122,6 +122,54 @@ def test_a_settled_marking_is_cached_and_handed_out_as_a_copy() -> None:
     assert mover.settle(marking) == net.settle(marking)
 
 
+def test_a_search_resumed_on_a_position_of_its_tree_goes_on_from_that_node() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    search = AndOrSearch(net, "me")
+    first = search.prove(marking, max_nodes=1, max_seconds=10, resume=True)
+    assert first.status == "budget" and not search.resumed
+    move = AndOrSearch.most_proving_move(first.root)
+    assert move is not None
+    steps, child = move
+    assert child.pn == min(c.pn for _, c in first.root.children if not c.disproven)
+    table = search._table
+    second = search.prove(marking, max_nodes=3, max_seconds=10, resume=True)  # the same position
+    assert search.resumed and search._table is table and second.root is first.root
+    later = next(c for _, a in first.root.children for _, c in a.children or [] if c.mine and c.evaluated)
+    third = search.prove(later.marking, max_nodes=1000, max_seconds=10, resume=True)  # a node of its tree
+    assert search.resumed and search._table is table and third.root is later
+    child = later
+    second = third
+    again = search.prove(child.marking, max_nodes=1000, max_seconds=10)  # resume off: a new tree
+    assert not search.resumed and again.status == second.status
+    search.ban({steps[-1].transition})  # other banned moves: another tree
+    search.prove(child.marking, max_nodes=10, max_seconds=10, resume=True)
+    assert not search.resumed
+
+
+def test_carry_tree_plays_the_most_proving_move_when_the_budget_runs_out() -> None:
+    stub = Stub()
+    agent = AdversarialPlannerAgent(stub, pns_nodes=1, first_pns_ms=10000, pns_ms=10000, carry_tree=True)
+    agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    response = asyncio.run(agent.make_decision(
+        decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)))
+    assert response.action_id in {"attack:w1", "attack:o1", "finish"}
+    assert agent.counters["pns.budget"] == 1 and agent.counters["pns.carried"] == 1
+    assert agent.counters["fallback"] == 0
+    explanation = agent.last_decision_explanation or {}
+    assert "no proof yet" in str(explanation["reason"])
+    assert explanation["netPlan"]["proof"] == "mostProving"  # type: ignore[index]
+
+
+def test_without_carry_tree_a_budget_falls_back() -> None:
+    agent = AdversarialPlannerAgent(Stub(), pns_nodes=1, first_pns_ms=10000, pns_ms=10000, expectimax_ms=500)
+    agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    asyncio.run(agent.make_decision(
+        decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)))
+    assert agent.counters["pns.budget"] == 1 and agent.counters["pns.carried"] == 0
+
+
 def test_a_full_evaluation_cache_starts_over_without_losing_the_new_entry(monkeypatch: Any) -> None:
     monkeypatch.setattr("deepdeck_examples.effect_graph.adversarial.H_CACHE", 2)
     net, marking = position(["Wurm"])
