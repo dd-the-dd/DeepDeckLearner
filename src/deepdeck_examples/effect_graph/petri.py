@@ -541,6 +541,9 @@ BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
 """The kind's keyword for "can block only creatures with flying" (a `blockRestriction`)."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
                              "doubleStrike", "vigilance", "haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker"})
+SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker"}
+"""The kind keywords the Engine lists on a creature (its live stats' `keywords`) and that make a kind
+of their own: haste is read with summoning sickness; the others are not keywords the Engine shows."""
 GRANTED = {"cantBeBlocked": "unblockable"}
 """IR keywords a grant gives, under the kind's keyword name."""
 
@@ -586,10 +589,10 @@ difference the Engine shows) and until end of turn (`boostEot`, `toughEot`: a pu
 
 def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> str:
     """The kind a creature of `kind` is in when the Engine shows it with the keywords `shown`: the
-    kind derived from it (a keyword grant, an Aura) whose combat keywords are the most of its own
-    and the shown ones, without one it is not shown with; `kind` itself when none adds any."""
+    kind derived from it (a keyword grant, an Aura) whose keywords are the most of its own and the
+    shown ones (`SHOWN_KEYWORDS`), without one it is not shown with; `kind` itself when none adds any."""
     own = net.kinds[(side, kind)]["keywords"]
-    want = own | {k for k in shown if k in COMBAT_KEYWORDS}
+    want = own | {k for k in shown if k in SHOWN_KEYWORDS}
     best, most = kind, own
     for (q, other), info in net.kinds.items():
         if q == side and other.startswith(f"{kind}+") and own < info["keywords"] <= want and \

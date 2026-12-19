@@ -31,7 +31,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .petri import STEPS, PetriNet, Transition, marking_from_decision, power_of, toughness_of
+from .petri import (
+    SHOWN_KEYWORDS,
+    STEPS,
+    PetriNet,
+    Transition,
+    marking_from_decision,
+    power_of,
+    toughness_of,
+)
 
 ON_BATTLEFIELD = ("bf", "tapped", "new", "atk", "struck", "done", "blocking")
 """The places of a permanent on the battlefield: ready, tapped, summoning-sick, attacking (before,
@@ -82,11 +90,13 @@ class Reach:
 
 
 def _gained(net: PetriNet, side: str, kind: str) -> frozenset[str]:
-    """The keywords a derived kind (a keyword grant, an Aura) has that its card's own kind lacks."""
+    """The keywords a derived kind (a keyword grant, an Aura) has that its card's own kind lacks,
+    of those the Engine shows (`SHOWN_KEYWORDS`)."""
     base = kind.split("+", 1)[0]
     if base == kind or (side, kind) not in net.kinds:
         return frozenset()
-    return frozenset(net.kinds[(side, kind)]["keywords"] - (net.kinds.get((side, base)) or {}).get("keywords", frozenset()))
+    own = (net.kinds.get((side, base)) or {}).get("keywords", frozenset())
+    return frozenset((net.kinds[(side, kind)]["keywords"] - own) & SHOWN_KEYWORDS)
 
 
 def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
