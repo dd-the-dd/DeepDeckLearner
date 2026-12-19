@@ -1759,7 +1759,9 @@ class NetBuilder:
         other = defender_of(self.net, side)
         out = [] if own else [base]
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if kind == UNKNOWN_KIND or keyword in info["keywords"]:
+            if kind == UNKNOWN_KIND:
+                continue
+            if keyword in info["keywords"]:
                 continue
             moved = list(base.outputs)
             if keyword == "cantBlock":
@@ -1791,6 +1793,29 @@ class NetBuilder:
                 outputs=[*moved, *outputs], generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "grant": keyword, "kind": kind},
             ))
+        if own:
+            # a kind of the source that has the keyword already (an earlier activation made it,
+            # or it has it printed): the ability may still be activated, its costs paid, with
+            # nothing to move; its pump lands on that kind
+            for (q, kind), info in sorted(self.net.kinds.items()):
+                if q != side or kind == UNKNOWN_KIND or keyword not in info["keywords"] or \
+                        (info.get("base") or kind) != effect.get("source"):
+                    continue
+                source_kind = str(info.get("base") or kind)
+                # the source is this kind now: its presence, its tap and its pump read this kind
+                here = {f"{zone}:{q}:{source_kind}": f"{zone}:{q}:{kind}"
+                        for zone in (*BATTLEFIELD_ZONES, "boostEot", "toughEot")}
+                reads = [(here.get(p, p), w) for p, w in base.reads]
+                if not any(p == f"bf:{q}:{kind}" for p, _ in reads):
+                    reads.append((f"bf:{q}:{kind}", const(1)))
+                out.append(Transition(
+                    f"{base.id}+{keyword}@{kind}", base.kind, base.side, base.card,
+                    f"{base.label}: {kind} has {keyword} already",
+                    inputs=[(here.get(p, p), w) for p, w in base.inputs], reads=reads,
+                    guards=list(base.guards), outputs=[(here.get(p, p), w) for p, w in base.outputs],
+                    generic=base.generic, max_fires=base.max_fires,
+                    provenance={**base.provenance, "grant": keyword, "kind": kind, "again": True},
+                ))
         return out or [base]
 
     def expand_targets(self, base: Transition, edge: Mapping[str, Any]) -> list[Transition]:

@@ -1171,3 +1171,17 @@ def test_a_target_opponent_discards_what_their_hand_holds() -> None:
     marking.update({"hand:me": 2})
     after = net.settle(marking)
     assert after["hand:me"] == 1 and after["gy:me"] == 1 and after["hand:opponent"] == 3
+
+
+def test_an_ability_granting_a_keyword_the_creature_has_may_be_activated_again() -> None:
+    leaper = {"name": "Leaper", "typeLine": "Creature — Cat", "manaCost": "{1}{R}", "power": "2", "toughness": "2",
+              "rules": [{"kind": "activatedAbility", "source": {"kind": "self"},  # it gains flying this turn
+                         "effects": [{"kind": "grantKeyword", "keyword": "flying", "object": {"kind": "self"},
+                                      "duration": {"kind": "untilEndOfCurrentTurn"}}]}]}
+    net = build_petri_net([leaper] * 20, [BEAR] * 20)
+    first, again = "act:me:Leaper:0+flying@Leaper", "act:me:Leaper:0+flying@Leaper+flying"
+    assert first in net.transitions and again in net.transitions
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Leaper": 1, "creatures:me": 1, "perms:me": 1})
+    marking = net.settle(net.fire(net.settle(net.fire(marking, first)), again))  # activated twice
+    assert marking["bf:me:Leaper+flying"] == 1 and not marking.get("bf:me:Leaper")  # one creature, flying
