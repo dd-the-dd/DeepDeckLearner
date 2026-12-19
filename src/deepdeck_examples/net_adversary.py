@@ -43,6 +43,7 @@ from .effect_graph.adversarial import (
 )
 from .effect_graph.comparator import (
     Divergence,
+    _keys_of_place,
     blame,
     compare,
     favourable,
@@ -302,7 +303,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         step = _step(marking)
         found: Node | None = None
         closest: tuple[int, list[Divergence], list[str]] | None = None
-        for candidate, path in _proof_paths(andor, line["root"]):
+        current = line.get("node")
+        for candidate, path, chain in _proof_paths(andor, line["root"]):
             if not candidate.mine:
                 continue
             divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
@@ -316,9 +318,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                         divergences = early
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
-            if divergences and all(favourable(d) for d in divergences):
+            if divergences and all(favourable(d) for d in divergences) and \
+                    not _unseen_changes(net, _after(chain, current)):
                 # the Engine is ahead of the proof (a creature stronger than the net reads): the
-                # proof still holds; the divergence is kept for the audit
+                # proof still holds; the divergence is kept for the audit. Not when the moves the
+                # node assumes since the line's node changed what the view cannot tell apart (a
+                # keyword gained, as a derived kind the view folds into its base kind): the node
+                # may assume a move the Engine has not made, so only an exact match counts
                 self.counters["line.favourable"] += 1
                 self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
                                                           **d.to_dict()} for d in divergences)][-MAX_DIVERGENCES:]
@@ -631,19 +637,51 @@ def _drawn_as_shown(net: PetriNet, player: str, marking: Mapping[str, float],
     return net.settle(current) if drew else None
 
 
-def _proof_paths(andor: AndOrSearch, root: Node, limit: int = 400) -> list[tuple[Node, list[str]]]:
-    """The proof tree's nodes with the transitions from the root to each, breadth first (my
-    proven move at OR nodes, every answer at AND nodes)."""
-    out: list[tuple[Node, list[str]]] = []
-    queue: list[tuple[Node, list[str]]] = [(root, [])]
+def _after(chain: Sequence[Node], node: Node | None) -> list[Node]:
+    """The part of `chain` from `node` on (the whole chain when `node` is not on it)."""
+    for i, n in enumerate(chain):
+        if n is node:
+            return list(chain[i:])
+    return list(chain)
+
+
+def _unseen(net: PetriNet, place: str) -> bool:
+    """A place of a derived kind (`kind+keyword`: a keyword gained, an Aura's bonus) the
+    comparator's view cannot tell apart: no view quantity reads it, or the view counts it under
+    its base kind. Other places the view leaves out are the turn's bookkeeping (windows, combat
+    scratch), which the view's own quantities follow."""
+    name = place.rsplit(":", 1)[-1]
+    if "+" not in name:
+        return False
+    return not any(k.endswith(":" + name) for k in _keys_of_place(net, place))
+
+
+def _unseen_changes(net: PetriNet, chain: Sequence[Node]) -> list[str]:
+    """The places that change between consecutive nodes of `chain` that the view cannot see."""
+    out: set[str] = set()
+    for before, after in zip(chain, chain[1:], strict=False):
+        for place in set(before.marking) | set(after.marking):
+            if before.marking.get(place, 0.0) != after.marking.get(place, 0.0) and _unseen(net, place):
+                out.add(place)
+    return sorted(out)
+
+
+def _proof_paths(andor: AndOrSearch, root: Node,
+                 limit: int = 400) -> list[tuple[Node, list[str], list[Node]]]:
+    """The proof tree's nodes with the transitions from the root to each and the nodes on the
+    way (the root first, the node last), breadth first (my proven move at OR nodes, every answer
+    at AND nodes)."""
+    out: list[tuple[Node, list[str], list[Node]]] = []
+    queue: list[tuple[Node, list[str], list[Node]]] = [(root, [], [root])]
     while queue and len(out) < limit:
-        node, path = queue.pop(0)
-        out.append((node, path))
+        node, path, chain = queue.pop(0)
+        out.append((node, path, chain))
         if node.children is None or node.terminal is not None:
             continue
         picks = [andor.proven_move(node)] if node.mine else list(node.children)
         for pick in picks:
             if pick is not None:
                 steps, child = pick
-                queue.append((child, [*path, *(s.transition for s in steps for _ in range(s.times))]))
+                queue.append((child, [*path, *(s.transition for s in steps for _ in range(s.times))],
+                              [*chain, child]))
     return out

@@ -17,6 +17,7 @@ from deepdeck_examples.effect_graph.adversarial import (
     plan_landmarks,
     verified_landmarks,
 )
+from deepdeck_examples.effect_graph.comparator import view
 from deepdeck_examples.effect_graph.petri import Transition, build_petri_net, const, initial_marking
 from deepdeck_examples.effect_graph.search import NetSearch
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent, _drawn_as_shown
@@ -496,3 +497,34 @@ def test_a_spell_granting_an_ability_targets_the_creature_of_mine_the_plan_chose
     decision_ = Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
     agent = AdversarialPlannerAgent(Stub())
     assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Lesson@granted:Bear"))] == ["cast-b1"]
+
+
+def _line_to(net: Any, changes: dict[str, float]) -> tuple[Node, Node, dict[str, Any]]:
+    """A proven line: the root, my move, the opponent's pass, a node with `changes` applied."""
+    from deepdeck_examples.effect_graph.search import Step
+
+    _, marking = position(["Wurm", "Ox"])
+    root = Node(net.settle(marking), mine=True, pn=0.0, evaluated=True)
+    later = Node({**root.marking, **changes}, mine=True, pn=0.0, evaluated=True, children=[])
+    answer = Node(dict(later.marking), mine=False, pn=0.0, evaluated=True, children=[((), later)])
+    root.children = [((Step("act:me:Ox:0"),), answer)]
+    line = {"root": root, "node": root, "baseline": (view(net, root.marking), view(net, root.marking))}
+    return root, later, line
+
+
+def test_a_favourable_match_is_refused_when_the_node_assumes_a_keyword_the_view_folds() -> None:
+    net, _ = position(["Wurm", "Ox"])
+    agent = AdversarialPlannerAgent(Stub())
+    search = AndOrSearch(net, "me")
+    tapped = {"bf:me:Ox": 0.0, "tapped:me:Ox": 1.0}  # the node's Ox is tapped, the Engine's is not
+    root, later, line = _line_to(net, tapped)
+    agent._observed = lambda net_, decision_, marking_: view(net, root.marking)  # type: ignore[method-assign]
+    engine = decision("priority", "precombatMain", [], [])
+    node, _ = agent._follow(search, line, engine, root.marking)
+    assert node is later  # only a favourable difference: the deeper node is accepted
+    flying = {**tapped, "bf:me:Wurm": 0.0, "bf:me:Wurm+flying": 1.0}  # and the Wurm gained flying
+    root, later, line = _line_to(net, flying)
+    agent._observed = lambda net_, decision_, marking_: view(net, root.marking)  # type: ignore[method-assign]
+    assert view(net, later.marking)["bf:me:Wurm"] == 1  # the view folds the derived kind away
+    node, _ = agent._follow(search, line, engine, root.marking)
+    assert node is root  # the Engine has not made the move: only the exact match counts
