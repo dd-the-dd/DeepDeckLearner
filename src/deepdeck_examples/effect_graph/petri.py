@@ -278,6 +278,8 @@ class PetriNet:
         Where it is: `loose:side:E` (attached to nothing) or `carry:side:E:kind`."""
         self._urgent: tuple[int, list[Transition]] = (-1, [])
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
+        self.kernel: Any = None
+        """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
 
     # building
 
@@ -301,6 +303,8 @@ class PetriNet:
     # semantics
 
     def enabled(self, marking: Mapping[str, float], transition: Transition) -> bool:
+        if self.kernel is not None and (done := self.kernel.enabled(marking, transition)) is not None:
+            return done  # type: ignore[no-any-return]
         if transition.max_fires is not None and marking.get(f"fired:{transition.id}", 0.0) >= transition.max_fires:
             return False
         for place, weight in transition.inputs:
@@ -320,6 +324,8 @@ class PetriNet:
 
     def enabled_transitions(self, marking: Mapping[str, float]) -> list[Transition]:
         """Enabled transitions; only the urgent ones (state-based losses) while any is enabled."""
+        if self.kernel is not None and (done := self.kernel.enabled_transitions(marking)) is not None:
+            return done  # type: ignore[no-any-return]
         ready = [t for t in self.transitions.values() if self.enabled(marking, t)]
         urgent = [t for t in ready if t.urgent]
         if urgent:
@@ -330,6 +336,8 @@ class PetriNet:
     def fire(self, marking: Mapping[str, float], transition: Transition | str) -> dict[str, float]:
         """The marking after `transition` fires. Output weights are read on the marking before it;
         inputs are taken, then transfers and resets apply, then outputs are added."""
+        if self.kernel is not None and (done := self.kernel.fire(marking, transition)) is not None:
+            return done  # type: ignore[no-any-return]
         t = self.transitions[transition] if isinstance(transition, str) else transition
         if not self.enabled(marking, t):
             raise ValueError(f"{t.id} is not enabled")
@@ -356,6 +364,8 @@ class PetriNet:
     def settle(self, marking: Mapping[str, float]) -> dict[str, float]:
         """Fire urgent transitions (combat damage, then deaths, losses and the cascade) until none
         is enabled."""
+        if self.kernel is not None and (done := self.kernel.settle(marking)) is not None:
+            return done  # type: ignore[no-any-return]
         if self._urgent[0] != len(self.transitions):
             urgent = [t for t in self.transitions.values() if t.urgent]
             self._urgent = (len(self.transitions), urgent)

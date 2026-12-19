@@ -19,3 +19,8 @@ runs/
 *.pt
 *.pth
 *.ckpt
+
+# the optional net kernel (scripts/build_netkernel.py)
+src/deepdeck_examples/effect_graph/_netkernel*.pyd
+src/deepdeck_examples/effect_graph/_netkernel*.so
+src/deepdeck_examples/effect_graph/_netkernel.cpp

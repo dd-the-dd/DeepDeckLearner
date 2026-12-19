@@ -161,6 +161,9 @@ class Relaxation:
         for items in self._anchored.values():
             items.sort(key=lambda tv: tv[1])  # released in order of need as the place grows
         self._all = list(self.compiled.values())
+        from .netkernel import attach_relaxation
+        self.kernel: Any = attach_relaxation(self)
+        """The compiled integer net's evaluation (`netkernel`, off by default); None: Python."""
 
     def _compile(self) -> dict[str, _Compiled]:
         net = self.net
@@ -261,6 +264,8 @@ class Relaxation:
         return int(allowed), ()
 
     def evaluate(self, marking: Mapping[str, float]) -> HResult:
+        if self.kernel is not None:
+            return self.kernel.evaluate(marking)  # type: ignore[no-any-return]
         started = time.perf_counter()
         lo = dict(marking)
         hi = dict(marking)
