@@ -1479,6 +1479,8 @@ class NetBuilder:
                 elif source in {"library", "graveyard", "hand"} and \
                         target in {"hand", "lands", "creatures", "permanents", "artifacts"} and owner == owner_to:
                     picks.append((edge, source, target))
+                elif source == "graveyard" and target in {"creatures", "permanents"} and owner != owner_to:
+                    picks.append((edge, source, target))  # another player's card, onto my battlefield
                 elif source == "hand" and target == "graveyard":
                     inputs.append((f"hand:{owner}", amount))
                     outputs.append((f"gy:{owner}", amount))
@@ -1776,6 +1778,7 @@ class NetBuilder:
         owner = str(edge["from"]).split(":")[1]
         zone = {"library": "lib", "graveyard": "gy", "hand": "hand"}[source]
         wanted = {"lands": "Land", "creatures": "Creature", "artifacts": "Artifact"}.get(target)
+        hasty = self._moved_with_haste(base, edge)
         out: list[Transition] = []
         for name, definition in sorted(self.definitions.get(owner, {}).items()):
             if wanted and not _is_type(definition, wanted):
@@ -1792,16 +1795,48 @@ class NetBuilder:
             )
             if zone == "lib":
                 t.outputs.append((f"libOut:{owner}", const(1)))
+            controller = str(edge["to"]).split(":")[1]
             if target == "hand":
                 t.outputs += [(f"hand:{owner}:{name}", const(1)), (f"hand:{owner}", const(1))]
+            elif controller != owner:
+                # another player's card under my control: a creature of mine of a stolen kind, as
+                # the reader reads a creature whose owner does not control it
+                if not _is_type(definition, "Creature"):
+                    continue
+                info = self.net.kinds.get((owner, name)) or {}
+                stolen = register_kind(self.net, controller, f"stolen:{name}",
+                                       power=info.get("power", _number(definition.get("power"))),
+                                       toughness=info.get("toughness", _number(definition.get("toughness"))),
+                                       keywords=info.get("keywords", _keywords(definition)), card=name)
+                t.outputs += [(f"{'bf' if hasty else 'new'}:{controller}:{stolen}", const(1)),
+                              (f"creatures:{controller}", const(1)), (f"perms:{controller}", const(1))]
             else:
                 t.outputs += self.enter_arcs(owner, name, definition)
+                if hasty:
+                    t.outputs = [(f"bf:{owner}:{name}", w) if p == f"new:{owner}:{name}" else (p, w)
+                                 for p, w in t.outputs]
             t.provenance["picks"] = name
             out.append(t)
         if not out:
             self.net.unclassified[f"pick:{source}->{target}:noMatch"] += 1
             return [base]
         return out
+
+    def _moved_with_haste(self, base: Transition, edge: Mapping[str, Any]) -> bool:
+        """The card the move at `edge` puts onto the battlefield gains haste from the same
+        ability (`grantKeyword` haste on the move's binding): it may attack at once."""
+        from .cast_profile import _walk
+
+        path = str(edge.get("provenance", {}).get("path", ""))
+        side = base.side or str(edge["from"]).split(":")[1]
+        definition = self.definitions.get(side, {}).get(str(base.card)) or {}
+        move = _node_at(definition.get("rules"), path)
+        rule = _node_at(definition.get("rules"), path.split(".", 1)[0])
+        bind = move.get("bind") if isinstance(move, Mapping) else None
+        if not bind or not isinstance(rule, Mapping):
+            return False
+        return any(e.get("kind") == "grantKeyword" and e.get("keyword") == "haste"
+                   and (e.get("object") or {}).get("binding") == bind for e in _walk(rule.get("effects")))
 
     def enter_arcs(self, side: str, name: str, definition: Mapping[str, Any], *, cast: bool = False) -> list[
             tuple[str, Expr]]:
