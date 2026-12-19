@@ -1143,6 +1143,7 @@ class NetBuilder:
 
     def __init__(self, deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
                  *, zero_test_library: bool = False) -> None:
+        from .cast_profile import _walk
         from .game_pieces import game_piece, inline_tokens, named_tokens
         from .graph import build_effect_graph
 
@@ -1237,6 +1238,19 @@ class NetBuilder:
                     self.definitions[side][lent] = {"name": lent, "typeLine": "Ability", "manaCost": "",
                                                     "rules": [ability]}
                     self.pieces[side].add(lent)
+        # the other side's creatures a side's cards can take control of: walked as that side's too
+        # (pieces, with no kind of their own), so a stolen creature's triggers are its new
+        # controller's (the stolen kind keeps the card's name)
+        self.borrowed: dict[str, set[str]] = {side: set() for side in self.decks}
+        for side, deck in self.decks.items():
+            if not any(node.get("kind") == "gainControlPermanent" for d in deck for node in _walk(d.get("rules"))):
+                continue
+            for theirs in self.decks["opponent" if side == "me" else "me"]:
+                name = str(theirs.get("name", ""))
+                if _is_type(theirs, "Creature") and name and name not in self.definitions[side]:
+                    self.definitions[side][name] = theirs
+                    self.pieces[side].add(name)
+                    self.borrowed[side].add(name)
         # a transforming card's back face (CR 712): a kind of its own with that face's rules, which a
         # transformed permanent is read in; in no list, cast from no hand
         for side, deck in self.decks.items():
@@ -1380,6 +1394,28 @@ class NetBuilder:
         finally:
             self._scope = None
 
+    def _unless_controls(self, amount: Expr, owner: str, where: Any) -> Expr:
+        """A player's loss for "each opponent who controls no <permanent>" (a `filterPlayers`
+        whose filter counts that player's matching permanents below 1): nothing while a creature
+        of a matching kind of that player is on the battlefield. Constant amounts only; another
+        filter is not read (the loss stays)."""
+        if not where:
+            return amount
+        value = amount.constant()
+        operand = where.get("operand") or {} if isinstance(where, Mapping) and where.get("kind") == "not" else {}
+        left, right = operand.get("left") or {}, operand.get("right") or {}
+        if value is None or operand.get("kind") != "compare" or operand.get("operator") != ">=" or \
+                left.get("kind") != "countPermanents" or right.get("kind") != "integer" or _number(right.get("value")) != 1:
+            self.net.unclassified["playerFilter:unread"] += 1
+            return amount
+        terms = []
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("base") or kind)) or \
+                self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            if q == owner and definition is not None and (not left.get("where") or self._matches(definition, left["where"])):
+                terms += [(-value, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES]
+        return Lin(value, tuple(terms), 0.0) if terms else amount
+
     def _team_pump(self, side: str, name: str, path: str) -> list[tuple[str, Expr]]:
         """+X/+Y until end of turn on each creature of a side (each permanent the filter accepts):
         each creature kind of that side gets it on its own `boostEot` and `toughEot`, weighted by
@@ -1489,7 +1525,7 @@ class NetBuilder:
                 if resource == "life" and edge.get("effect") in (None, "dealDamage"):
                     # damage to a player is life lost; "any target" also has a creature edge,
                     # whose variants drop this arc (`expand_targets`)
-                    arc = (f"lifeLost:{owner}", amount)
+                    arc = (f"lifeLost:{owner}", self._unless_controls(amount, owner, edge.get("playerWhere")))
                     outputs.append(arc)
                     self._face[(ability, str(edge.get("provenance", {}).get("path")))] = arc
                     self._note_player_arc(ability, side, name, edge, owner, arc)
@@ -1517,7 +1553,7 @@ class NetBuilder:
                 if resource == "life" and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
                     continue  # a life cost: the rule's costs pay it, with its amount
                 if resource == "life":
-                    arc = (f"lifeLost:{owner}", amount)
+                    arc = (f"lifeLost:{owner}", self._unless_controls(amount, owner, edge.get("playerWhere")))
                     outputs.append(arc)
                     self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource in {"library", "mana"}:
@@ -3076,7 +3112,8 @@ class NetBuilder:
                                                     "land": _is_type(definition, "Land"),
                                                     "rules": [r for r in definition.get("rules") or []
                                                               if isinstance(r, Mapping)]}
-                if _is_type(definition, "Creature") and not _split_faces(definition):  # its faces are the kinds
+                if _is_type(definition, "Creature") and not _split_faces(definition) and \
+                        name not in self.borrowed[side]:  # its faces are the kinds; a borrowed card has none
                     register_kind(self.net, side, name, power=_entering_power(definition),
                                   toughness=_toughness(definition), keywords=_keywords(definition))
                     if definition.get("transformedFrom"):
