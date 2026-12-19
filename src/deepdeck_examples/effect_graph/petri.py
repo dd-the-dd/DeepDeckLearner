@@ -1319,6 +1319,37 @@ class NetBuilder:
         finally:
             self._scope = None
 
+    def _team_pump(self, side: str, name: str, path: str) -> list[tuple[str, Expr]]:
+        """+X/+Y until end of turn on each creature of a side (each permanent the filter accepts):
+        each creature kind of that side gets it on its own `boostEot` and `toughEot`, weighted by
+        its presence, as the creatures there now are the ones affected (CR 611.2c). Non-negative
+        constants only; else nothing (the side-wide pump stays)."""
+        from .graph import other
+
+        effect = _node_at((self.definitions.get(side, {}).get(name) or {}).get("rules"), path)
+        if not isinstance(effect, Mapping) or not effect.get("duration") or \
+                (effect.get("object") or {}).get("kind") != "eachPermanent":
+            return []
+        values = [effect.get(key) or {} for key in ("power", "toughness")]
+        if any(v.get("kind") != "integer" or _number(v.get("value")) < 0 for v in values):
+            return []
+        power, toughness = (_number(v.get("value")) for v in values)
+        target = effect["object"]
+        player = (target.get("player") or {}).get("kind")
+        sides = [side] if player in {"controllerOf", "you"} else [other(side)] if player in {"opponentsOf", "opponent"} \
+            else [side, other(side)]
+        arcs: list[tuple[str, Expr]] = []
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            if q not in sides or (target.get("where") and definition is not None
+                                  and not self._matches(definition, target["where"])):
+                continue
+            for place, amount in ((f"boostEot:{q}:{kind}", power), (f"toughEot:{q}:{kind}", toughness)):
+                if amount:
+                    there = Lin(0.0, tuple((amount, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES))
+                    arcs.append((place, Least(const(amount), there)))
+        return arcs
+
     def _effect_arcs(self, side: str, name: str, index: int) -> tuple[
             list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[Mapping[str, Any], str, str]]]:
         inputs: list[tuple[str, Expr]] = []
@@ -1341,6 +1372,9 @@ class NetBuilder:
                         _shrink(self.definitions.get(side, {}).get(name) or {},
                                 str(edge.get("provenance", {}).get("path", ""))) is not None:
                     picks.append((edge, "target", resource))  # -X/-X on a target creature
+                elif resource == "creatures" and edge.get("effect") == "modifyPowerToughness" and \
+                        (team := self._team_pump(side, name, str(edge.get("provenance", {}).get("path", "")))):
+                    outputs += team  # each creature of a side: on each kind there
                 elif resource == "creatures" and edge.get("effect") == "modifyPowerToughness":
                     # a pump: its power lands with my first unblocked hit (`self_pumps` puts a pump
                     # on the ability's own creature on that creature)
