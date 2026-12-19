@@ -425,6 +425,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         creature kind a removal, a keyword or an Aura goes to), when the Engine's options show it."""
         actions = super()._matching(decision, net, step)
         t = net.transitions[step.transition]
+        aimed = t.provenance.get("targetPlayer")
+        if actions and aimed in {"me", "opponent"}:
+            # the player the plan's effect is aimed at: its controller, or an opponent
+            mine = aimed == "me"
+            at_player = [a for a in actions
+                         if any((player == decision.player_id) == mine for player in _target_players(a.raw.get("decisions")))]
+            actions = at_player or actions
         kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind")
         if not actions or not isinstance(kind, str):
             return actions
@@ -517,6 +524,21 @@ def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _target_players(value: Any) -> set[str]:
+    """The player ids an action's decisions target (`{"player": {"playerId": ...}}`)."""
+    out: set[str] = set()
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key == "player" and isinstance(item, Mapping) and isinstance(item.get("playerId"), str):
+                out.add(str(item["playerId"]))
+            elif key != "manaPayment":
+                out |= _target_players(item)
+    elif isinstance(value, list):
+        for item in value:
+            out |= _target_players(item)
+    return out
 
 
 def _target_ids(value: Any) -> set[str]:

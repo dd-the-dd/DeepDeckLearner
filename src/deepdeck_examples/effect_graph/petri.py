@@ -30,6 +30,7 @@ Losses are urgent transitions (state-based actions): while one is enabled, nothi
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1104,6 +1105,9 @@ class NetBuilder:
         """Event (`spellCast:me`, `landEnters:opponent`, ...) to (trigger place, side, card)."""
         self.statics: list[tuple[str, str, Mapping[str, Any]]] = []
         self._scope: tuple[str, str] | None = None
+        self._player_arcs: dict[str, dict[str, dict[str, tuple[str, Expr]]]] = defaultdict(dict)
+        """Per ability, per effect path: the life arc to each player an effect on a target player
+        gives (one of them is chosen: `player_variants`)."""
         """The card whose ability `effect_arcs` reads: its bound values (`_bindings`)."""
 
     # -- helpers
@@ -1219,6 +1223,7 @@ class NetBuilder:
         picks: list[tuple[Mapping[str, Any], str, str]] = []
         ability = f"ability:{side}:{name}:{index}"
         edges = self.edges.get(ability, [])
+        other_side = "opponent" if side == "me" else "me"
         draw_paths = {(e["from"], e["provenance"].get("path")) for e in edges
                       if e["type"] == "consumes" and str(e["from"]).endswith(":library")}
         for edge in edges:
@@ -1276,9 +1281,18 @@ class NetBuilder:
                     arc = (f"lifeLost:{owner}", amount)
                     outputs.append(arc)
                     self._face[(ability, str(edge.get("provenance", {}).get("path")))] = arc
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource in {"creatures", "permanents"} and owner != side and \
                         edge.get("effect") in TARGET_EFFECTS and not self.own_choice(side, name, index):
                     picks.append((edge, "target", resource))
+                elif resource in {"creatures", "permanents"} and edge.get("effect") in OWN_REMOVALS:
+                    # a removal of its controller's own creature: the opponent's edge of the same
+                    # effect has its variants on my creatures too (`expand_targets`); alone, it is
+                    # "target creature you control"
+                    path = edge.get("provenance", {}).get("path")
+                    if not any(e["type"] == "targets" and e.get("provenance", {}).get("path") == path
+                               and str(e["to"]).startswith(f"res:{other_side}:") for e in edges):
+                        picks.append((edge, "target", resource))
                 elif resource == "hand" and (f"res:{owner}:library", edge["provenance"].get("path")) in draw_paths:
                     outputs.append((f"drawReq:{owner}", amount))
                 elif resource == "counters":
@@ -1292,7 +1306,9 @@ class NetBuilder:
                 if resource == "life" and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
                     continue  # a life cost: the rule's costs pay it, with its amount
                 if resource == "life":
-                    outputs.append((f"lifeLost:{owner}", amount))
+                    arc = (f"lifeLost:{owner}", amount)
+                    outputs.append(arc)
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource in {"library", "mana"}:
                     continue  # draws are the draw transitions; mana costs come from the rule
                 elif resource == "counters":
@@ -1327,6 +1343,47 @@ class NetBuilder:
                     self.net.unclassified[f"edge:moves:{source}->{target}"] += 1
         picks += self.grants(side, name, index)
         return inputs, outputs, picks
+
+    def _note_player_arc(self, ability: str, side: str, name: str, edge: Mapping[str, Any], owner: str,
+                         arc: tuple[str, Expr]) -> None:
+        path = str(edge.get("provenance", {}).get("path", ""))
+        if _targets_a_player(self.definitions.get(side, {}).get(name) or {}, path):
+            self._player_arcs[ability].setdefault(path, {})[owner] = arc
+
+    def player_variants(self, t: Transition, side: str, name: str) -> list[Transition]:
+        """An effect on a target player (damage to any target, "target player loses life")
+        reaches the one player chosen (CR 115.1): the move hits the opponent, and a variant
+        hits its controller instead. The walker gives the opponent's arc, and both players'
+        when it reads the target as either: the variant keeps one of them."""
+        out = [t]
+        prefix = f"ability:{side}:{name}"
+        groups = [group for ability, paths in self._player_arcs.items() if ability.rsplit(":", 1)[0] == prefix
+                  for group in paths.values()]
+        for group in groups:
+            foe = group.get("opponent" if side == "me" else "me")
+            if foe is None:
+                continue
+            own = group.get(side)
+            variants = []
+            for base in out:
+                if not any(arc is foe for arc in base.outputs):
+                    variants.append(base)  # a variant aimed at a creature dropped the player's arc
+                    continue
+                kept = [arc for arc in base.outputs if own is None or arc is not own]
+                aimed = [arc for arc in base.outputs if arc is not foe]
+                if own is None or not any(arc is own for arc in base.outputs):
+                    aimed.append((f"lifeLost:{side}", foe[1]))
+                variants.append(Transition(
+                    base.id, base.kind, base.side, base.card, base.label, inputs=list(base.inputs),
+                    reads=list(base.reads), guards=list(base.guards), outputs=kept, generic=base.generic,
+                    max_fires=base.max_fires, provenance={**base.provenance, "targetPlayer": "opponent"}))
+                variants.append(Transition(
+                    f"{base.id}^self", base.kind, base.side, base.card, f"{base.label}, aimed at its controller",
+                    inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards), outputs=aimed,
+                    generic=base.generic, max_fires=base.max_fires,
+                    provenance={**base.provenance, "targetPlayer": "me"}))
+            out = variants
+        return out
 
     def own_choice(self, side: str, name: str, index: int) -> bool:
         """The ability's objects are chosen among its controller's own permanents (an IR
@@ -1439,8 +1496,19 @@ class NetBuilder:
                 self.net.unclassified["target:damageNotConstant"] += 1
                 return [base]
         out = [base]
+        # whose creatures the target may be (CR 115.1: any the candidates accept); a removal
+        # aimed at its controller's own creature is a variant too
+        source = self.definitions.get(side, {}).get(str(base.card)) or {}
+        path = str(edge.get("provenance", {}).get("path", ""))
+        controllers = _target_controllers(source, path)
+        decision = _target_decision(source, path, "permanent", "object", "recipient") or {}
+        another = bool((decision.get("candidates") or {}).get("excludeSource"))
+        sides = {s for s, allowed in ((owner, "foe" in controllers),
+                                      (side, "own" in controllers and effect in OWN_REMOVALS)) if allowed}
+        if not sides:
+            return [base]
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if q != owner or kind == UNKNOWN_KIND:
+            if q not in sides or kind == UNKNOWN_KIND or another and q == side and info.get("card") == base.card:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if edge.get("filter") and (definition is None or not self._matches(definition, edge["filter"])):
@@ -1468,9 +1536,13 @@ class NetBuilder:
                     outputs.append((f"{zone}:{q}:{info['card']}", const(1)))
             arcs = [arc for arc in base.outputs if face is None or arc is not face]
             variants = [("", inputs)]
-            if inputs is leave:
+            if inputs is leave and q != side:
                 # an attacking creature removed deals no combat damage: the instant-speed answer
                 variants.append((":attacking", [(f"atk:{q}:{kind}", const(1)), *leave[1:]]))
+            elif inputs is leave:
+                # one of my own, ready, tapped or just arrived
+                variants = [(f"{'' if zone == 'bf' else '@' + zone}:mine", [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]])
+                            for zone in IDLE_ZONES]
             for suffix, taken in variants:
                 out.append(Transition(
                     f"{base.id}@{kind}{suffix}", base.kind, base.side, base.card,
@@ -1661,8 +1733,9 @@ class NetBuilder:
         for case, case_picks in self.conditioned(t, side, name, picks, permanent):
             for transition in self.expand_picks(case, case_picks):
                 for variant in self.attach_variants(transition, side, name):
-                    for paid in (self.own_sacrifices(variant, side, name, *sacrificed) if sacrificed else [variant]):
-                        self.net.add(paid)
+                    for aimed in self.player_variants(variant, side, name):
+                        for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
+                            self.net.add(paid)
 
     def conditioned(self, t: Transition, side: str, name: str,
                     picks: list[tuple[Mapping[str, Any], str, str]], permanent: bool = True) -> list[
@@ -1893,7 +1966,8 @@ class NetBuilder:
         untaps = any(isinstance(e, Mapping) and e.get("kind") == "untapPermanent" for e in rule.get("effects") or [])
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
-        for transition in self.expand_picks(t, picks):
+        for transition in (aimed for picked in self.expand_picks(t, picks)
+                           for aimed in self.player_variants(picked, side, name)):
             for paid in self.sacrifice_variants(transition, side, name, rule):
                 for discarded in self.discard_variants(paid, side, rule):
                     for countered in self.counter_variants(discarded, side, rule):
@@ -2178,7 +2252,8 @@ class NetBuilder:
                     provenance={"card": name, "ability": index, "path": f"rules[{index}].effects", "declined": True},
                 ))
             for transition in self.expand_picks(t, picks):
-                self.net.add(transition)
+                for aimed in self.player_variants(transition, side, name):
+                    self.net.add(aimed)
 
     # -- statics: four families
 
@@ -2626,6 +2701,70 @@ def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[s
             marking[f"help:{p}:{a}:{q}:{b}"] += 1
             marking[f"helped:{p}:{a}"] += 1
             marking[f"owedH:{p}:{a}:{q}:{b}"] += len(owed)
+
+
+def _node_at(root: Any, path: str) -> Any:
+    """The IR node at a provenance path (`rules[1].effects[0]`), or None."""
+    node: Any = {"rules": root}
+    for name, index in re.findall(r"([A-Za-z_]+)(?:\[(\d+)\])?", path):
+        node = node.get(name) if isinstance(node, Mapping) else None
+        if index:
+            node = node[int(index)] if isinstance(node, list) and int(index) < len(node) else None
+        if node is None:
+            return None
+    return node
+
+
+OWN_REMOVALS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand"})
+
+
+def _target_decision(definition: Mapping[str, Any], path: str, *keys: str) -> Mapping[str, Any] | None:
+    """The target decision of the effect at `path` (its `keys` name a chosen target), declared
+    by the effect's rule or by another rule of the card."""
+    effect = _node_at(definition.get("rules"), path)
+    if not isinstance(effect, Mapping):
+        return None
+    aimed = next((effect.get(k) for k in keys if isinstance(effect.get(k), Mapping)), None) or {}
+    if aimed.get("kind") not in {"chosenTarget", "chosenTargets"}:
+        return None
+    rule = _node_at(definition.get("rules"), path.split(".", 1)[0])
+    for rules in ([rule], definition.get("rules") or []):
+        for candidate_rule in rules:
+            decisions = ((candidate_rule or {}).get("declaration") or {}).get("decisions") or [] \
+                if isinstance(candidate_rule, Mapping) else []
+            for decision in decisions:
+                if isinstance(decision, Mapping) and decision.get("id") == aimed.get("id"):
+                    return decision
+    return None
+
+
+def _target_controllers(definition: Mapping[str, Any], path: str) -> set[str]:
+    """Whose permanents the target of the effect at `path` may be: {"foe", "own"} unless its
+    candidates name a controller; the opponent's when the target is not read."""
+    decision = _target_decision(definition, path, "permanent", "object", "recipient")
+    if decision is None:
+        return {"foe"}
+    controller = (decision.get("candidates") or {}).get("controller")
+    if not isinstance(controller, Mapping):
+        return {"foe", "own"}
+    if controller.get("kind") in {"opponentsOf", "opponent"}:
+        return {"foe"}
+    if controller.get("kind") in {"you", "controllerOf"} and \
+            (controller.get("object") or {"kind": "self"}).get("kind") == "self":
+        return {"own"}
+    return {"foe", "own"}
+
+
+def _targets_a_player(definition: Mapping[str, Any], path: str) -> bool:
+    """Is the effect at `path` aimed at a chosen target that may be either player (its
+    candidates are players or any target, not only opponents)?"""
+    decision = _target_decision(definition, path, "player", "recipient")
+    if decision is None:
+        return False
+    candidates = decision.get("candidates") or {}
+    kinds = {candidates.get("kind")} | {part.get("kind") for part in candidates.get("sets") or []
+                                        if isinstance(part, Mapping)}
+    return bool(kinds & {"players", "anyTarget"})
 
 
 def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:

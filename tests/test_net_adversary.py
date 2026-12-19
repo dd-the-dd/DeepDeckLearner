@@ -308,3 +308,11 @@ def test_after_a_line_mismatch_the_net_is_not_trusted_until_the_next_turn() -> N
     later.game.raw["turnNumber"] = 5
     asyncio.run(agent.make_decision(Decision("d", ME, later.raw, Game(later.game.raw, ME))))
     assert agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.budget"] == proofs + 1
+
+
+def test_the_player_an_action_targets_is_read_from_its_decisions() -> None:
+    from deepdeck_examples.net_adversary import _target_players
+
+    decisions = {"manaPayment": [{"sourceId": "p1:swamp"}], "targetDamageable": [{"player": {"playerId": "p1"}}]}
+    assert _target_players(decisions) == {"p1"}
+    assert _target_players({"targetPermanent": {"permanent": {"instanceId": "p2:bear"}}}) == set()
