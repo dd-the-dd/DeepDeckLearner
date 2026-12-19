@@ -2433,12 +2433,14 @@ class NetBuilder:
         if not added_by_choice:
             self.net.unclassified["manaAbility:noAddMana"] += 1
             return
+        # its other effects (a painland's damage to its controller): the ability's own arcs
+        ins, outs, _ = self.effect_arcs(side, name, index)
         for choice, added in added_by_choice:
             t = Transition(
                 f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}", "mana", side, name,
                 f"{name} adds {''.join(c * n for c, n in added.items())}",
-                inputs=list(inputs), reads=list(reads), generic=generic,
-                outputs=[*outputs, *[(f"mana:{side}:{c}", const(n)) for c, n in added.items()],
+                inputs=[*inputs, *ins], reads=list(reads), generic=generic,
+                outputs=[*outputs, *outs, *[(f"mana:{side}:{c}", const(n)) for c, n in added.items()],
                          (f"mana:{side}", const(sum(added.values())))],
                 provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
             )
