@@ -597,6 +597,8 @@ GRANTED = {"cantBeBlocked": "unblockable"}
 LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
 """Trigger events read from a permanent leaving the battlefield (`zone_change_signals`)."""
 BATTLEFIELD_ZONES = ("bf", "tapped", "new", "atk", "blocking")
+MADE_TOKEN: Mapping[str, Any] = {"name": "", "typeLine": "Token Creature", "types": ["Creature"], "rules": []}
+"""What the net knows of a creature token a card makes with no kind of its own (`token:card:i`)."""
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
                             "tapPermanent", "gainControlPermanent", "damageByPower"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
@@ -1451,6 +1453,8 @@ class NetBuilder:
         # an activated ability a spell grants a creature until end of turn: walked as a piece of its
         # own (`Card:granted:n`), whose activation `granted_abilities` moves onto the creature
         self.sweep_filters: dict[str, Any] = {}
+        self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        """Per pending `eachDestroy:` place: the sides, the filter, and the mode it belongs to."""
         """A pending damage to each creature place -> the IR filter of the creatures it hits."""
         self.lent: dict[str, dict[str, list[str]]] = {side: defaultdict(list) for side in self.decks}
         """Per side, a card's name to its granted abilities' pieces."""
@@ -1800,6 +1804,15 @@ class NetBuilder:
                     place = self.net.place(f"swept:{owner}:{name}:{index}", "rule", owner)
                     self.sweep_filters[place] = edge.get("filter")
                     outputs.append((place, amount))
+                elif resource in {"creatures", "permanents"} and edge.get("effect") == "destroyPermanent" and \
+                        (each := self._each_destroyed(side, name, str(edge.get("provenance", {}).get("path", ""))))\
+                        is not None:
+                    # "destroy each permanent a filter accepts": no target; `destroy_each` moves them
+                    # once every kind is registered (one placeholder per effect, whatever its edges)
+                    place = self.net.place(f"eachDestroy:{side}:{name}:{index}:{len(self.each_destroys)}", "rule", side)
+                    if not any(self.each_destroys.get(p) == each for p, _ in outputs):
+                        self.each_destroys[place] = each
+                        outputs.append((place, const(1)))
                 elif resource in {"creatures", "permanents"} and owner != side and \
                         edge.get("effect") in TARGET_EFFECTS and not self.own_choice(side, name, index):
                     picks.append((edge, "target", resource))
@@ -3375,6 +3388,97 @@ class NetBuilder:
                 outputs=[(f"gy:{side}", there),
                          *([(f"gy:{side}:{aura}", there)] if f"gy:{side}:{aura}" in self.net.places else [])]))
 
+    def _each_destroyed(self, side: str, name: str, path: str) -> tuple[tuple[str, ...], Any, str | None] | None:
+        """A `destroyPermanent` of each permanent a filter accepts (`eachPermanent`): the sides it
+        reaches (both, unless a player or controller is named), its filter, and the mode of a
+        one-mode spell it belongs to (its `selectionContains` condition), else None."""
+        from .graph import other
+
+        rules = (self.definitions.get(side, {}).get(name) or {}).get("rules")
+        effect = _node_at(rules, path)
+        target = (effect or {}).get("permanent") if isinstance(effect, Mapping) else None
+        if not isinstance(target, Mapping) or target.get("kind") != "eachPermanent":
+            return None
+        player = ((target.get("player") or target.get("controller")) or {}).get("kind")
+        sides = (side,) if player in {"controllerOf", "you"} else (other(side),) if player in {"opponentsOf", "opponent"} \
+            else (side, other(side))
+        head = re.match(r"(rules\[\d+\]\.effects\[\d+\])\.then\[\d+\]$", path)
+        parent = _node_at(rules, head.group(1)) if head else None
+        condition = (parent or {}).get("condition") or {} if isinstance(parent, Mapping) else {}
+        mode = str(condition.get("value")) if condition.get("kind") == "selectionContains" else None
+        return sides, target.get("where"), mode
+
+    def destroy_each(self) -> None:
+        """"Destroy each permanent a filter accepts" (CR 701.7): every creature of each kind the
+        filter accepts (keywords as granted) and every copy of each other permanent card it accepts,
+        on each side it reaches, goes to its owner's graveyard at once (a token ceases to exist),
+        the counts falling with them; an Aura destroyed leaves its links. A one-mode spell (at most
+        one mode chosen) with such a destroy in more than one mode: one move per mode."""
+        for t in list(self.net.transitions.values()):
+            pending = [p for p, _ in t.outputs if p in self.each_destroys]
+            if not pending:
+                continue
+            modes: list[str | None] = [*sorted({str(self.each_destroys[p][2]) for p in pending
+                                                if self.each_destroys[p][2] is not None})]
+            del self.net.transitions[t.id]
+            for mode in modes or [None]:
+                chosen = [p for p in pending if mode is None or self.each_destroys[p][2] in {None, mode}]
+                variant = replace(t, id=t.id if mode is None else f"{t.id}#{mode}",
+                                  inputs=list(t.inputs), outputs=[arc for arc in t.outputs if arc[0] not in pending],
+                                  transfers=list(t.transfers), resets=list(t.resets),
+                                  provenance={**t.provenance, **({"mode": mode} if mode else {})})
+                for place in chosen:
+                    self._destroy_each_arcs(variant, *self.each_destroys[place][:2])
+                self.net.add(variant)
+
+    def _destroy_each_arcs(self, t: Transition, sides: tuple[str, ...], where: Any) -> None:
+        for q in sides:
+            gone: dict[str, list[str]] = defaultdict(list)  # count place -> the places that leave
+            cards: set[str] = set()
+            for (k_side, kind), info in sorted(self.net.kinds.items()):
+                # a token a card makes with no kind of its own (`token:card:i`) is a creature token,
+                # not its maker
+                made = kind.startswith("token:")
+                definition = MADE_TOKEN if made else self.definitions.get(q, {}).get(str(info.get("card") or kind))
+                if k_side != q or kind == UNKNOWN_KIND or definition is None or \
+                        not self.kind_accepts(definition, info, where):
+                    continue
+                for zone in BATTLEFIELD_ZONES:
+                    place = f"{zone}:{q}:{kind}"
+                    if place not in self.net.places:
+                        continue
+                    gone["creatures"].append(place)
+                    if made or info.get("token") or not info.get("cardCopy"):
+                        t.resets.append(place)
+                    else:
+                        gone["gy"].append(place)
+                        t.transfers.append((place, f"gy:{q}:{info['card']}"))
+                t.resets.append(f"dmg:{q}:{kind}")
+                if not made:
+                    cards.add(str(info.get("card")))
+            for card, definition in sorted(self.definitions.get(q, {}).items()):
+                if card in cards or _is_type(definition, "Creature") or _is_type(definition, "Instant") or \
+                        _is_type(definition, "Sorcery") or not self._matches(definition, where):
+                    continue
+                for zone in ("bf", "tapped"):
+                    place = f"{zone}:{q}:{card}"
+                    if place not in self.net.places:
+                        continue
+                    gone["gy"].append(place)
+                    t.transfers.append((place, f"gy:{q}:{card}"))
+                    for card_type, count in (("Land", "lands"), ("Artifact", "artifacts")):
+                        if _is_type(definition, card_type):
+                            gone[count].append(place)
+                if _is_type(definition, "Aura"):
+                    t.resets += [p for p in sorted(self.net.places) if p.startswith(f"enchants:{q}:{card}:")]
+                gone["noncreature"] += [p for p in (f"bf:{q}:{card}", f"tapped:{q}:{card}") if p in self.net.places]
+            counts = {key: Lin(0.0, tuple((1.0, p, False) for p in places)) for key, places in gone.items()}
+            every = Lin(0.0, (*counts.get("creatures", Lin(0.0)).terms, *counts.get("noncreature", Lin(0.0)).terms))
+            t.inputs += [(f"perms:{q}", every)] + [(f"{key}:{q}", w) for key, w in counts.items()
+                                                   if key in {"creatures", "lands", "artifacts"}]
+            if "gy" in counts:
+                t.outputs.append((f"gy:{q}", counts["gy"]))
+
     def sweeps(self) -> None:
         """Damage to each creature a filter accepts (CR 120.3): the pending amount of a move
         (`swept:side:card:n`) goes to each creature kind of that side that the filter accepts
@@ -4676,6 +4780,7 @@ class NetBuilder:
         self.equipment_moves()
         self.exile_instead()
         self.sweeps()
+        self.destroy_each()
         self.add_land_untaps()
         add_control_net(self.net)
         self.attack_restrictions()
