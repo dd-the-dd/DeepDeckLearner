@@ -1601,6 +1601,11 @@ class NetBuilder:
                         picks.append((edge, "target", resource))
                 elif resource == "hand" and (f"res:{owner}:library", edge["provenance"].get("path")) in draw_paths:
                     outputs.append((f"drawReq:{owner}", amount))
+                elif resource == "hand" and edge.get("effect") == "discardCards":
+                    # another player discards: as many as the hand holds, up to the count
+                    taken = Least(amount, tokens(f"hand:{owner}"))
+                    inputs.append((f"hand:{owner}", taken))
+                    outputs.append((f"gy:{owner}", taken))
                 elif resource == "counters":
                     outputs.append((f"poison:{owner}" if str(edge.get("counter")) == "poison"
                                     else f"counters:{owner}", amount))
@@ -1638,8 +1643,10 @@ class NetBuilder:
                 elif source == "graveyard" and target in {"creatures", "permanents"} and owner != owner_to:
                     picks.append((edge, source, target))  # another player's card, onto my battlefield
                 elif source == "hand" and target == "graveyard":
-                    inputs.append((f"hand:{owner}", amount))
-                    outputs.append((f"gy:{owner}", amount))
+                    # a discard: as many as the hand holds, up to the count (none from an empty hand)
+                    taken = Least(amount, tokens(f"hand:{owner}"))
+                    inputs.append((f"hand:{owner}", taken))
+                    outputs.append((f"gy:{owner}", taken))
                 elif target == "exile":
                     zone = {"graveyard": "gy", "hand": "hand", "library": "lib"}.get(source)
                     if zone:
