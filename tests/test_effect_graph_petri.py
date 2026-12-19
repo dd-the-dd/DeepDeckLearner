@@ -1525,3 +1525,73 @@ def test_a_search_of_an_unknown_or_empty_library_still_pays_its_costs() -> None:
     found = [t.id for t in net.transitions.values() if t.card == "Grave Seeker" and net.enabled(marking, t)]
     assert found == ["act:opponent:Grave Seeker:0:unknown"]
     assert net.fire(marking, found[0])["hand:opponent"] == marking.get("hand:opponent", 0) + 1
+
+
+def _count(where: dict[str, Any], **player: Any) -> dict[str, Any]:
+    return {"kind": "countPermanents", "where": where, **player}
+
+
+AURA_TYPE = {"kind": "subtypeContains", "value": "Aura"}
+ENCHANTMENT_TYPE = {"kind": "cardTypeContains", "value": "Enchantment"}
+VEIL = {"name": "Veil Ward", "typeLine": "Enchantment — Aura", "manaCost": "{W}", "rules": [  # enchant creature
+    {"kind": "keywordAbility", "source": {"kind": "self"},
+     "ability": {"kind": "enchant", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]}
+
+
+def test_a_creature_grows_with_each_aura_on_the_battlefield() -> None:
+    horn = {"name": "Glimmerhorn", "typeLine": "Creature — Beast", "manaCost": "{G}", "power": "2", "toughness": "2",
+            "rules": [{"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+                {"kind": "modifyPowerToughness", "objects": {"kind": "self"},
+                 "power": _count(AURA_TYPE, allPlayers=True), "toughness": _count(AURA_TYPE, allPlayers=True)}]}]}
+    net = build_petri_net([horn] * 10 + [VEIL] * 10, [VEIL] * 10 + [BEAR] * 10)
+    assert net.families["count:self"]
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Veil Ward": 1, "mana:me": 1, "mana:me:W": 1, "bf:me:Glimmerhorn": 1,
+                    "creatures:me": 1, "perms:me": 1, "bf:opponent:Veil Ward": 1, "perms:opponent": 1})
+    marking = net.settle(marking)  # the opponent's Aura counts too
+    assert marking["boost:me:Glimmerhorn"] == 1 and marking["tough:me:Glimmerhorn"] == 1
+    cast = next(t for t in net.transitions if t.startswith("cast:me:Veil Ward"))
+    marking = net.settle(net.fire(marking, cast))
+    assert marking["boost:me:Glimmerhorn"] == 2
+    marking["bf:opponent:Veil Ward"] = 0  # an Aura leaves: one less
+    assert net.settle(marking)["boost:me:Glimmerhorn"] == 1
+
+
+def test_an_aura_gives_its_creature_a_bonus_for_each_enchantment_its_controller_has() -> None:
+    crest = {"name": "Hollow Crest", "typeLine": "Enchantment — Aura", "manaCost": "{W}", "rules": [
+        {"kind": "keywordAbility", "source": {"kind": "self"},
+         "ability": {"kind": "enchant", "where": {"kind": "cardTypeContains", "value": "Creature"}}},
+        {"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+            {"kind": "modifyPowerToughness", "objects": {"kind": "attachedPermanent", "attachment": {"kind": "self"}},
+             "power": {"kind": "multiply", "left": {"kind": "integer", "value": 2},
+                       "right": _count(ENCHANTMENT_TYPE, player={"kind": "controllerOf", "object": {"kind": "self"}})},
+             "toughness": {"kind": "multiply", "left": {"kind": "integer", "value": 2},
+                           "right": _count(ENCHANTMENT_TYPE, player={"kind": "controllerOf", "object": {"kind": "self"}})}}]}]}
+    net = build_petri_net([crest] * 5 + [VEIL] * 5 + [BEAR] * 10, [VEIL] * 10 + [BEAR] * 10)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 2, "hand:me:Hollow Crest": 1, "hand:me:Veil Ward": 1, "mana:me": 2, "mana:me:W": 2,
+                    "bf:me:Bear": 1, "creatures:me": 1, "perms:me": 1, "bf:opponent:Veil Ward": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Hollow Crest@Bear"))
+    assert marking["boost:me:Bear"] == 2 and marking["tough:me:Bear"] == 2  # itself; not the opponent's
+    cast = next(t for t in net.transitions if t.startswith("cast:me:Veil Ward"))
+    assert net.settle(net.fire(marking, cast))["boost:me:Bear"] == 4
+    # an Equipment with the same bonus enters attached to nothing
+    band = {**crest, "name": "Lattice Band", "typeLine": "Artifact — Equipment", "rules": [
+        crest["rules"][1], {"kind": "keywordAbility", "source": {"kind": "self"},
+                            "ability": {"kind": "equip", "costs": [{"kind": "payMana", "manaCost": "{1}"}]}}]}
+    net = build_petri_net([band] * 5 + [VEIL] * 5 + [BEAR] * 10, [BEAR] * 20)
+    assert [t for t in net.transitions if t.startswith("cast:me:Lattice Band")] == ["cast:me:Lattice Band"]
+
+
+def test_the_reader_gives_a_count_bonus_to_a_creature_not_out_yet() -> None:
+    horn = {"name": "Glimmerhorn", "typeLine": "Creature — Beast", "manaCost": "{G}", "power": "2", "toughness": "2",
+            "rules": [{"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+                {"kind": "modifyPowerToughness", "objects": {"kind": "self"},
+                 "power": _count(AURA_TYPE, allPlayers=True), "toughness": _count(AURA_TYPE, allPlayers=True)}]}]}
+    net = build_petri_net([horn] * 10 + [VEIL] * 10, [BEAR] * 20)
+    me = {"id": "p1", "life": 20, "library": [{}] * 30, "hand": [{"definition": horn, "instanceId": "h"}],
+          "graveyard": [], "exile": [], "battlefield": [{"definition": VEIL, "instanceId": "v", "tapped": False}]}
+    them = {"id": "p2", "life": 20, "library": [{}] * 30, "hand": [{}] * 7, "battlefield": [], "graveyard": []}
+    observation = {"players": [me, them], "activePlayer": 0, "step": "precombatMain", "turnNumber": 3}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking["boost:me:Glimmerhorn"] == 1 and net.settle(marking) == marking  # in step: nothing moves

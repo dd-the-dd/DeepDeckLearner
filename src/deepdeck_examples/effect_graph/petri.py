@@ -30,6 +30,7 @@ Losses are urgent transitions (state-based actions): while one is enabled, nothi
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -282,6 +283,12 @@ class PetriNet:
         (`replaceDamage` statics, while their source is there; `shielded`)."""
         """Per side and Equipment: the power and toughness it gives the creature it is attached to.
         Where it is: `loose:side:E` (attached to nothing) or `carry:side:E:kind`."""
+        self.counted: dict[str, Expr] = {}
+        """`counted:i` -> the number of permanents a count bonus reads ("+1/+1 for each Aura"):
+        the count its bonuses were last brought to (`count_bonuses`); the reader sets it."""
+        self.count_unborn: list[tuple[str, str, str, float]] = []
+        """(counted place, creature kind zone prefix side:kind, bonus place, per-unit amount): the
+        bonus a creature's count static gives its kind, for the reader to set while none is out."""
         self._urgent: tuple[int, list[Transition]] = (-1, [])
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
@@ -2721,9 +2728,11 @@ class NetBuilder:
         A creature that grows with each Aura or Equipment attached to it (a static on itself
         counting the permanents attached to it) grows by that much more."""
         attached = getattr(self, "attached", {}).get(f"{side}:{name}")
-        if not attached or (not attached["power"] and not attached["toughness"] and not attached["keywords"]) or \
-                (side, name) in self.net.equipment:  # an Equipment enters attached to nothing (`equipment_moves`)
-            return [base]
+        if not attached or (not attached["power"] and not attached["toughness"] and not attached["keywords"]
+                            and not attached.get("counted")) or \
+                (side, name) in self.net.equipment or \
+                _is_type(self.definitions.get(side, {}).get(name) or {}, "Equipment"):
+            return [base]  # an Equipment enters attached to nothing (`equipment_moves`)
         from .graph import other
 
         malus = attached["power"] < 0 or attached["toughness"] < 0
@@ -2760,6 +2769,10 @@ class NetBuilder:
                                        (f"tough:{q}:{kind}", carried_const(toughness))]
             holder = derived if extra else kind
             outputs.append((self.net.place(f"enchants:{side}:{name}:{q}:{holder}", "rule", side), const(1)))
+            for counted, target, s, n, per_power, per_toughness in self.count_bonuses_of:
+                if (target, s, n) == ("attached", side, name):  # its count bonus as it is now
+                    outputs += [(f"boost:{q}:{holder}", Lin(0.0, ((per_power, counted, False),), floor=-1e9)),
+                                (f"tough:{q}:{holder}", Lin(0.0, ((per_toughness, counted, False),), floor=-1e9))]
             out.append(Transition(
                 f"{base.id}@{kind}", base.kind, base.side, base.card, f"{base.label} on {kind}",
                 inputs=[*base.inputs, *inputs],
@@ -3821,6 +3834,10 @@ class NetBuilder:
         self.permissions: dict[str, str] = {}
         self.attached: dict[str, dict[str, Any]] = {}
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
+        self.count_filters: dict[str, tuple[tuple[str, ...], Any]] = {}
+        """`counted:i` -> the sides and filter of the permanents a count bonus counts."""
+        self.count_bonuses_of: list[tuple[str, str, str, str, float, float]] = []
+        """(counted place, "self" or "attached", side, card, power, toughness per permanent)."""
         self.gy_exile: set[str] = set()
         self.counter_plus: dict[str, float] = {}
         """Per player, how many more counters each placement on their permanents gets per copy of
@@ -3914,6 +3931,8 @@ class NetBuilder:
                     attached = self.attached.setdefault(f"{side}:{name}",
                                                         {"power": 0.0, "toughness": 0.0, "keywords": set()})
                     power, toughness = modifier.get("power"), modifier.get("toughness")
+                    if kind in CONTINUOUS and self._count_bonus(side, name, modifier, "attached"):
+                        attached["counted"] = True
                     if kind in CONTINUOUS and isinstance(power, Mapping) and power.get("kind") == "integer":
                         attached["power"] += _number(power.get("value"))
                     if kind in CONTINUOUS and isinstance(toughness, Mapping) and toughness.get("kind") == "integer":
@@ -3935,6 +3954,9 @@ class NetBuilder:
                         place = self.net.place(f"gyExile:{q}", "rule", q, conserved=False)
                         presence.append((place, const(1)))
                         self.gy_exile.add(q)
+                elif kind in CONTINUOUS and (modifier.get("objects") or {}).get("kind") == "self" and \
+                        self._count_bonus(side, name, modifier, "self"):
+                    self.net.families["count:self"] += 1
                 elif kind in CONTINUOUS:
                     power = modifier.get("power")
                     if isinstance(power, Mapping) and power.get("kind") == "integer":
@@ -4072,6 +4094,75 @@ class NetBuilder:
                      for suffix, extra, guards in cases for k in range(3)]
         return cases
 
+    def _count_bonus(self, side: str, name: str, modifier: Mapping[str, Any], target: str) -> bool:
+        """+X/+X for each permanent a filter accepts ("for each Aura on the battlefield", "for
+        each enchantment you control", `k * count`), on itself or on the creature it enchants:
+        kept for `count_bonuses`. The count reads every player's permanents (`allPlayers`) or its
+        controller's. The affected creature left out of the count (`excludeAffectedObject`) is
+        not told apart: it counts only when it matches the filter itself."""
+        parsed = [_counted(modifier.get(key)) for key in ("power", "toughness")]
+        counts = [count for _, count in (p for p in parsed if p is not None)]
+        if any(p is None for p in parsed) or any(c != counts[0] for c in counts):
+            return False
+        count = counts[0]
+        player = count.get("player") or {}
+        if count.get("allPlayers"):
+            sides: tuple[str, ...] = tuple(self.net.players)
+        elif not player or (player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") == "self"):
+            sides = (side,)
+        else:
+            return False
+        key = json.dumps([sides, count.get("where")], sort_keys=True)
+        place = next((p for p, f in self.count_filters.items() if json.dumps([f[0], f[1]], sort_keys=True) == key),
+                     None) or self.net.place(f"counted:{len(self.count_filters)}", "rule", None, conserved=False)
+        self.count_filters[place] = (sides, count.get("where"))
+        self.count_bonuses_of.append((place, target, side, name, parsed[0][0], parsed[1][0]))  # type: ignore[index]
+        return True
+
+    def count_bonuses(self) -> None:
+        """The bonus a count static gives follows its count: `counted:i` holds the count the
+        bonuses were brought to, and an urgent move brings them one step up or down while it
+        differs from the permanents the filter accepts on the battlefield (the kinds' zones for a
+        creature card). A creature's own count static adds to its kind's `boost` and `tough`
+        (kept while none is out, so one that enters has it); an Aura's adds per Aura on the kinds
+        it enchants (`enchants`), and its cast gives the count at once (`attach_variants`)."""
+        for place, (sides, where) in sorted(self.count_filters.items()):
+            terms: list[tuple[float, str, bool]] = []
+            for q in sides:
+                for card, definition in sorted(self.definitions.get(q, {}).items()):
+                    if not self._matches(definition, where):
+                        continue
+                    kinds = [k for (s, k), info in self.net.kinds.items() if s == q and str(info.get("card") or k) == card]
+                    zones = [f"{z}:{q}:{k}" for k in kinds for z in BATTLEFIELD_ZONES] if kinds else [f"bf:{q}:{card}"]
+                    terms += [(1.0, z, False) for z in zones if z in self.net.places]
+            self.net.counted[place] = Lin(0.0, tuple(terms))
+            unit: list[tuple[str, Lin]] = []
+            for counted, target, side, name, power, toughness in self.count_bonuses_of:
+                if counted != place:
+                    continue
+                if target == "self":
+                    for (q, kind), info in sorted(self.net.kinds.items()):
+                        if q == side and str(info.get("card") or kind) == name and not info.get("parents"):
+                            unit += [(f"boost:{q}:{kind}", carried_const(power)), (f"tough:{q}:{kind}", carried_const(toughness))]
+                            self.net.count_unborn += [(place, f"{q}:{kind}", f"boost:{q}:{kind}", power),
+                                                      (place, f"{q}:{kind}", f"tough:{q}:{kind}", toughness)]
+                    continue
+                for enchants in sorted(p for p in self.net.places if p.startswith(f"enchants:{side}:{name}:")):
+                    q, kind = enchants.split(":", 4)[3:]
+                    unit += [(f"boost:{q}:{kind}", Lin(0.0, ((power, enchants, False),), floor=-1e9)),
+                             (f"tough:{q}:{kind}", Lin(0.0, ((toughness, enchants, False),), floor=-1e9))]
+            if not unit or not terms:
+                continue
+            down: list[tuple[str, Expr]] = [(p, Lin(-w.const, tuple((-c, x, h) for c, x, h in w.terms), floor=-1e9))
+                                            for p, w in unit]
+            card = next(n for c, _, _, n, _, _ in self.count_bonuses_of if c == place)
+            self.net.add(Transition(f"{place}:up", "count", None, card, f"{card}'s count goes up", urgent=True,
+                                    guards=[Guard(place, "<=", Lin(-1.0, tuple(terms), floor=-1e9))],
+                                    outputs=[(place, const(1)), *[(p, w) for p, w in unit]]))
+            self.net.add(Transition(f"{place}:down", "count", None, card, f"{card}'s count goes down", urgent=True,
+                                    guards=[Guard(place, ">=", Lin(1.0, tuple(terms)))],
+                                    inputs=[(place, const(1))], outputs=down))
+
     def _filtered_anthem(self, side: str, name: str, modifier: Mapping[str, Any]) -> list[tuple[str, Expr]] | None:
         """+X/+Y to the creatures of its controller that a filter accepts ("other Vampires you
         control get +1/+1"): the lasting bonus of each creature kind of that side the filter
@@ -4193,6 +4284,7 @@ class NetBuilder:
         add_control_net(self.net)
         self.damage_leaves()
         self.auras_fall()
+        self.count_bonuses()
         self.artifacts_leave()
         self.zone_change_signals()
         self.combat_signals()
@@ -4699,6 +4791,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     for place in net.places:
         if place.startswith(f"once:{active}:"):
             marking[place] = 1
+    for counted_place, counted_expr in net.counted.items():
+        # the count bonuses are in the bonuses the Engine shows; a kind with none out keeps its own
+        marking[counted_place] = counted_expr.value(marking)
+    for counted_place, holder, bonus_place, unit in net.count_unborn:
+        if not any(marking.get(f"{zone}:{holder}") for zone in BATTLEFIELD_ZONES):
+            marking[bonus_place] += unit * marking[counted_place]
     return {k: v for k, v in marking.items() if v}
 
 
@@ -5083,6 +5181,21 @@ def _per_attachment(definition: Mapping[str, Any]) -> tuple[float, float]:
             for index, key in enumerate(("power", "toughness")):
                 out[index] += _per_attached_count(modifier.get(key))
     return out[0], out[1]
+
+
+def _counted(quantity: Any) -> tuple[float, Mapping[str, Any]] | None:
+    """`count` or `k * count` of permanents: (k, the count)."""
+    if not isinstance(quantity, Mapping):
+        return None
+    if quantity.get("kind") == "countPermanents" and "attachedTo" not in str(quantity.get("where")):
+        return 1.0, quantity
+    if quantity.get("kind") == "multiply":
+        left, right = quantity.get("left") or {}, quantity.get("right") or {}
+        for factor, count in ((left, right), (right, left)):
+            inner = _counted(count)
+            if isinstance(factor, Mapping) and factor.get("kind") == "integer" and inner is not None:
+                return _number(factor.get("value")) * inner[0], inner[1]
+    return None
 
 
 def _per_attached_count(quantity: Any) -> float:
