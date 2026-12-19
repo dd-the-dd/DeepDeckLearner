@@ -1595,3 +1595,27 @@ def test_the_reader_gives_a_count_bonus_to_a_creature_not_out_yet() -> None:
     observation = {"players": [me, them], "activePlayer": 0, "step": "precombatMain", "turnNumber": 3}
     marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
     assert marking["boost:me:Glimmerhorn"] == 1 and net.settle(marking) == marking  # in step: nothing moves
+
+
+def test_a_creature_that_may_enter_as_a_copy_enters_as_one_of_mine_or_dies() -> None:
+    twin = {"name": "Glass Twin", "typeLine": "Creature — Shapeshifter", "manaCost": "{2}{U}", "power": "0",
+             "toughness": "0", "rules": [{
+                 "kind": "replacementEffect", "source": {"kind": "self"},
+                 "event": {"kind": "wouldEnterBattlefield", "object": {"kind": "self"}},
+                 "decisions": [{"id": "entryCopy", "kind": "chooseBattlefieldPermanent", "optional": True,
+                                "controlledByEnteringController": True,
+                                "where": {"kind": "cardTypeContains", "value": "Creature"}}],
+                 "replacement": [{"kind": "copyEnteringPermanent", "decisionId": "entryCopy", "tapped": False}]}]}
+    net = build_petri_net([twin] * 10 + [BEAR] * 10, [BEAR] * 20)
+    copy = net.transitions["cast:me:Glass Twin~copy:Bear"]
+    assert {p for p, _ in copy.outputs} >= {"new:me:Bear", "creatures:me"} and "new:me:Glass Twin" not in \
+        {p for p, _ in copy.outputs}
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Glass Twin": 1, "mana:me": 3, "mana:me:U": 3})
+    assert not net.enabled(marking, copy)  # no creature of mine to copy
+    marking.update({"bf:me:Bear": 1, "creatures:me": 1, "perms:me": 1})
+    assert net.settle(net.fire(marking, copy))["new:me:Bear"] == 1
+    nothing = net.settle(net.fire(marking, "cast:me:Glass Twin"))  # a 0/0 that copies nothing dies
+    assert nothing["gy:me:Glass Twin"] == 1 and nothing["creatures:me"] == 1 and not nothing.get("new:me:Glass Twin")
+    boosted = net.settle(net.fire({**marking, "tough:me:Glass Twin": 1}, "cast:me:Glass Twin"))
+    assert boosted["new:me:Glass Twin"] == 1  # with toughness, it stays

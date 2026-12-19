@@ -2575,7 +2575,8 @@ class NetBuilder:
         for chosen, numbers in self.chosen_variants(t, side, spell_rules):
             self._chosen = numbers  # the targets' damage reads the chosen number too
             cases = [c for x_case in self.x_variants(chosen, side, name, definition)
-                     for c in self.conditioned(x_case, side, name, picks, permanent)]
+                     for copy_case in self.copy_variants(x_case, side, name, definition)
+                     for c in self.conditioned(copy_case, side, name, picks if copy_case is x_case else [], permanent)]
             for case, case_picks in cases:
                 for transition in self.expand_picks(case, case_picks):
                     for variant in self.attach_variants(transition, side, name):
@@ -2689,6 +2690,56 @@ class NetBuilder:
                 provenance={**base.provenance, "x": x},
             ))
         return out
+
+    def copy_variants(self, base: Transition, side: str, name: str, definition: Mapping[str, Any]) -> list[
+            Transition]:
+        """A creature that may enter as a copy of a creature its controller has (a replacement
+        `copyEnteringPermanent` on its entering, with an optional choice of the creature): one
+        cast per creature kind of mine its filter accepts, which enters as one more creature of
+        that kind (its body, its enter triggers' arcs; the triggers' choices are left out); and
+        the cast that copies nothing, which enters as itself. A copy that dies goes to the
+        graveyard as the card it copied: not told apart."""
+        choice = _entry_copy(definition)
+        if choice is None or (side, name) not in self.net.kinds:
+            return [base]
+        stays = {f"{zone}:{side}:{name}" for zone in IDLE_ZONES} | \
+            {f"{count}:{side}" for count in ("perms", "creatures", "artifacts", "lands")} | \
+            {place for place, _ in self.net.cards.get(f"{side}:{name}", {}).get("presence", [])}
+        own = [arc for arc in base.outputs if arc[0] not in stays]
+        out = [base]  # it copies nothing: it enters as itself (with no toughness, it dies: `zero_toughness_dies`)
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            copied = self.definitions.get(side, {}).get(str(info.get("card") or kind))
+            if q != side or kind in (UNKNOWN_KIND, name) or info.get("parents") or copied is None or \
+                    not self._matches(copied, choice):
+                continue
+            enters, taken = self.enter_arcs(side, kind, copied), list[tuple[str, Expr]]()
+            for ins, outs, _ in self.etb.get(f"{side}:{kind}", []):
+                enters, taken = [*enters, *outs], [*taken, *ins]
+            out.append(Transition(
+                f"{base.id}~copy:{kind}", base.kind, base.side, base.card, f"{base.label}, as a copy of {kind}",
+                inputs=[*base.inputs, *taken], reads=list(base.reads),
+                guards=[*base.guards, _present(side, kind)], outputs=[*own, *enters],
+                generic=base.generic, max_fires=base.max_fires, provenance={**base.provenance, "copies": kind}))
+        return out
+
+    def zero_toughness_dies(self) -> None:
+        """A creature with toughness 0 or less is put into its owner's graveyard (CR 704.5f), as a
+        state-based check: an urgent move from each place of a kind whose printed toughness is 0
+        or less, while its bonuses leave it there (a card whose toughness is not a number, `*`,
+        is left out: its toughness is not read). It dies: its dies triggers fire."""
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
+            printed = str(definition.get("toughness", ""))
+            if kind == UNKNOWN_KIND or info.get("parents") or not printed.lstrip("-").isdigit() or float(printed) > 0:
+                continue
+            # tough + toughEot <= -printed
+            left = Lin(-float(printed), ((-1.0, f"toughEot:{q}:{kind}", False),), floor=-1e9)
+            for zone in BATTLEFIELD_ZONES:
+                self.net.add(Transition(
+                    f"zero:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
+                    f"{kind} dies with no toughness", urgent=True,
+                    guards=[Guard(f"tough:{q}:{kind}", "<=", left)],
+                    inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)], outputs=_to_graveyard(q, info)))
 
     def _spell_counters(self, t: Transition, side: str, definition: Mapping[str, Any]) -> list[Transition]:
         out = [t]
@@ -4282,6 +4333,7 @@ class NetBuilder:
         self.sweeps()
         self.add_land_untaps()
         add_control_net(self.net)
+        self.zero_toughness_dies()
         self.damage_leaves()
         self.auras_fall()
         self.count_bonuses()
@@ -5258,6 +5310,25 @@ def _x_entering(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
         return []
     options = entering_options(definition)
     return options if len({o["x"] for o in options}) > 1 else []
+
+
+def _entry_copy(definition: Mapping[str, Any]) -> Any:
+    """The filter of the creature a permanent may enter as a copy of, among its controller's:
+    a replacement of its own entering that copies a chosen permanent. None otherwise."""
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "replacementEffect" or \
+                (rule.get("event") or {}).get("kind") != "wouldEnterBattlefield" or \
+                ((rule.get("event") or {}).get("object") or {}).get("kind") != "self":
+            continue
+        for replacement in rule.get("replacement") or []:
+            if not isinstance(replacement, Mapping) or replacement.get("kind") != "copyEnteringPermanent":
+                continue
+            decision = next((d for d in rule.get("decisions") or [] if isinstance(d, Mapping)
+                             and d.get("id") == replacement.get("decisionId")), None)
+            if decision is not None and decision.get("kind") == "chooseBattlefieldPermanent" and \
+                    decision.get("controlledByEnteringController"):
+                return decision.get("where") or {"kind": "cardTypeContains", "value": "Creature"}
+    return None
 
 
 def _toughness_printed(definition: Mapping[str, Any]) -> float:
