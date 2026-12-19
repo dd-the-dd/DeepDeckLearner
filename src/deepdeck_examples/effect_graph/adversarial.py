@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
-from .petri import STEPS, PetriNet, Transition, phase_place
+from .petri import STEPS, PetriNet, Transition, instant_window, phase_place
 from .relaxed import CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 
@@ -581,6 +581,11 @@ class AndOrSearch:
         self._taking: dict[str, list[int]] = defaultdict(list)
         self._growing: dict[str, list[int]] = defaultdict(list)
         self._their_order = {t.id: i for i, t in enumerate(self.their_moves.choices)}
+        window = instant_window(self.opponent)
+        self._their_instant = [i for i, t in enumerate(self.their_moves.choices)
+                               if t.kind == "activate" and any(p == window for p, _ in t.reads)]
+        """The opponent's activated abilities at instant speed (CR 602.2: whenever they have
+        priority): answers at every AND node, whatever places they touch."""
         for i, t in enumerate(self.their_moves.choices):
             taken, grown = self.their_arcs[t.id]
             for place in taken:
@@ -697,6 +702,7 @@ class AndOrSearch:
         for place in landmarks.harmful:
             touched.update(self._growing.get(place, ()))
         touched.update(self._their_order[tid] for tid in their_plan if tid in self._their_order)
+        touched.update(self._their_instant)
         choices = self.their_moves.choices
         out = []
         for i in sorted(touched):
@@ -719,8 +725,17 @@ class AndOrSearch:
                 if key not in seen:
                     seen.add(key)
                     out.append((steps, Node(child, mine=False)))  # then their other answers, if any
+        # two answers that leave the same position (one ability from two sources): one child, the
+        # one whose id sorts first (it allows the most answers after it)
+        reached: dict[Any, int] = {marking_key(node.marking): -1}
         for steps, child in self.their_moves.moves(node.marking, choices=relevant, forced=False, after=node.after):
-            out.append((steps, Node(child, mine=False, after=steps[-1].transition)))
+            key = marking_key(child)
+            at = reached.get(key)
+            if at is None:
+                reached[key] = len(out)
+                out.append((steps, Node(child, mine=False, after=steps[-1].transition)))
+            elif at >= 0 and steps[-1].transition < out[at][0][-1].transition:
+                out[at] = (steps, Node(child, mine=False, after=steps[-1].transition))
         return out
 
     def block_sets(self, marking: Mapping[str, float],
