@@ -2367,7 +2367,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     marking: dict[str, float] = defaultdict(float)
     lost = [s for s, p in sides.items() if p.get("hasLost")]
     combat = observation.get("combat") or {}
-    stats = observation.get("calculatedStats") if isinstance(observation.get("calculatedStats"), Mapping) else {}
+    live_stats = observation.get("calculatedStats")
+    stats: Mapping[str, Any] = live_stats if isinstance(live_stats, Mapping) else {}
     attacking = {str(a.get("attackerId")) for a in combat.get("attackers") or [] if isinstance(a, Mapping)}
     blocking = {str(b.get("blockerId")) for b in combat.get("blockers") or [] if isinstance(b, Mapping)}
     placed: dict[str, tuple[str, str]] = {}
@@ -2448,7 +2449,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             if creature and (side, kind) in net.kinds:
                 # the live power and toughness the Engine computes (an Aura on it, a static, a
                 # pump) when it shows them; else the printed ones with modifiers and counters
-                live = stats.get(instance) if isinstance(stats.get(instance), Mapping) else {}
+                shown = stats.get(instance)
+                live: Mapping[str, Any] = shown if isinstance(shown, Mapping) else {}
                 if "currentPower" in live and "currentToughness" in live:
                     live_kinds.add(kind)
                     power, toughness = _number(live["currentPower"]), _number(live["currentToughness"])
