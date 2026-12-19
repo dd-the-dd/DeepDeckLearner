@@ -236,6 +236,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self.divergences = [*self.divergences, *({"turn": decision.game.turn, **d.to_dict()}
                                                      for d in divergences)][-MAX_DIVERGENCES:]
             self._line = None
+            # the Engine is not where the line said: prove again from where it is (the divergence
+            # may not matter, or another line may win); the net is distrusted only if that fails
+            found = self._prove_here(decision, net, andor, marking, started)
+            if found[1].status == "found" and (self._proof or {}).get("how") == "proven":
+                self.counters["line.reproved"] += 1
+                return found
+            self.counters["line.reproveFailed"] += 1
             self._distrust = {"turn": decision.game.turn, "step": decision.game.raw.get("step"),
                               "divergences": [d.to_dict() for d in divergences[:12]]}
             return net, SearchResult("mismatch", seconds=time.perf_counter() - started)
@@ -244,6 +251,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # the net was wrong this turn: no proof (and no "disproven" give-up) until the next
             self.counters["search.distrust"] += 1
             return net, SearchResult("distrust", seconds=time.perf_counter() - started)
+        return self._prove_here(decision, net, andor, marking, started)
+
+    def _prove_here(self, decision: Decision, net: PetriNet, andor: AndOrSearch, marking: Mapping[str, float],
+                    started: float) -> tuple[PetriNet, SearchResult]:
+        """The proof search from the Engine's position (no line followed)."""
         self._ban_refused(decision, net, andor, marking)
         if not andor.my_turn(marking):
             self.counters["search.notMyTurn"] += 1
@@ -526,6 +538,27 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if not actions:
                 self.counters["line.sacrificeMismatch"] += 1
                 return []
+        picked = t.provenance.get("picks")
+        if actions and isinstance(picked, str):
+            # the card the move takes by name (from a graveyard, a library): the option naming it
+            named = [a for a in actions if any(_fold(picked) in _names(_card_name(decision, i))
+                                               for i in _target_ids(a.raw.get("decisions")))]
+            actions = named or actions
+        if actions and t.kind == "activate" and t.provenance.get("grant") and isinstance(t.provenance.get("kind"), str):
+            # an ability of the source on itself: the copy that is the move's kind now (one an
+            # earlier activation gave the keyword to is another kind)
+            info = net.kinds.get((t.side or "me", str(t.provenance["kind"])))
+            if info is not None:
+                wanted = {_keyword(k) for k in info.get("keywords") or ()}
+                stats = decision.game.raw.get("calculatedStats") or {}
+                same = [a for a in actions if {_keyword(k) for k in
+                                               (stats.get(a.card_instance_id) or {}).get("keywords") or ()} == wanted]
+                actions = same or actions
+        if len({len(_modes(a)) for a in actions}) > 1:
+            # a modal spell: the net plays one mode at its base cost; more modes (an escalate,
+            # a spree) are another move
+            fewest = min(len(_modes(a)) for a in actions)
+            actions = [a for a in actions if len(_modes(a)) == fewest]
         aimed = t.provenance.get("targetPlayer")
         if actions and aimed in {"me", "opponent"}:
             # the player the plan's effect is aimed at: its controller, or an opponent
@@ -706,6 +739,21 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
                 getattr(permanent, "controller", None) != decision.player_id:
             return False
     return True
+
+
+def _card_name(decision: Decision, instance_id: str) -> str | None:
+    card = decision.game.card(instance_id)
+    return card.name if card is not None else None
+
+
+def _keyword(name: object) -> str:
+    """A keyword compared across the net and the Engine ("double strike", "doubleStrike")."""
+    return "".join(ch for ch in str(name).casefold() if ch.isalpha())
+
+
+def _modes(action: Action) -> list[Any]:
+    modes = (action.raw.get("decisions") or {}).get("chosenModes")
+    return list(modes) if isinstance(modes, list) else []
 
 
 def _target_ids(value: Any) -> set[str]:
