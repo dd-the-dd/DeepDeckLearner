@@ -69,6 +69,10 @@ TREE_CAP = 200000
 """Nodes a kept proof tree may hold before a search starts a new one."""
 PROPAGATE_CAP = 5000
 """Node updates one expansion may pass up through the parents of shared positions."""
+PAYMENTS = 16
+"""Distinct payments tried per move (the greedy one first)."""
+PAYMENT_SLACK = 2
+"""Taps a payment may have beyond the greedy one's (a filter, a source making more than one)."""
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -189,6 +193,13 @@ class Mover:
         """How many mana abilities each permanent has (a land making one colour, or one of several)."""
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
                             or p.startswith(f"mana:{player}:") and len(p.split(":")) == 3]
+        self.mana_group, self.groups = mana_classes(net, self.mana)
+        """Each mana ability's class of interchangeable abilities (`mana_classes`), and each class's
+        abilities in order: a payment taps one ability per class and count, not per source."""
+        self.truncated = 0
+        """Moves whose payments were cut at `PAYMENTS`."""
+        self.all_payments = True
+        """One move per distinct payment (`payments`); off: the greedy payment only."""
         self.banned: set[str] = set()
         """Transitions the Engine refused (no legal action for them where the net had them
         enabled): left out of the search."""
@@ -270,6 +281,59 @@ class Mover:
                 return steps
         return None
 
+    def payments(self, marking: Mapping[str, float], t: Transition) -> list[list[Step]]:
+        """Every distinct way to make the mana `t` needs, the greedy one (`with_mana`) first: []
+        when none does, [[]] when `t` is enabled as is. A payment is a multiset of taps, one per
+        class of interchangeable abilities (`mana_classes`) and count, and minimal (no tap can be
+        left out). At most `PAYMENTS`."""
+        greedy = self.with_mana(marking, t)
+        if greedy is None:
+            return []
+        if not greedy:
+            return [[]]
+        out = [greedy]
+        seen = {self._payment_key(greedy)}
+        limit = len(greedy) + PAYMENT_SLACK
+
+        def tap(current: Mapping[str, float], group: int) -> Transition | None:
+            return next((m for m in self.groups[group] if self.net.enabled(current, m)), None)
+
+        def walk(current: dict[str, float], first: int, taps: list[Transition]) -> None:
+            for group in range(first, len(self.groups)):
+                if len(out) >= PAYMENTS:
+                    self.truncated += 1
+                    return
+                m = tap(current, group)
+                if m is None:
+                    continue
+                after = self.net.fire(current, m)
+                chosen = [*taps, m]
+                if self.net.enabled(after, t):
+                    steps = [Step(x.id) for x in chosen]
+                    key = self._payment_key(steps)
+                    if key not in seen and self._minimal(marking, t, chosen):
+                        seen.add(key)
+                        out.append(steps)
+                elif len(chosen) < limit:
+                    walk(after, group, chosen)
+
+        walk(dict(marking), 0, [])
+        return out
+
+    def _payment_key(self, steps: Sequence[Step]) -> tuple[int, ...]:
+        return tuple(sorted(self.mana_group[s.transition] for s in steps))
+
+    def _minimal(self, marking: Mapping[str, float], t: Transition, taps: Sequence[Transition]) -> bool:
+        """No tap of `taps` can be left out: without any one of them, `t` is not enabled."""
+        for skip in range(len(taps)):
+            current: Mapping[str, float] = marking
+            for i, m in enumerate(taps):
+                if i != skip and self.net.enabled(current, m):
+                    current = self.net.fire(current, m)
+            if self.net.enabled(current, t):
+                return False
+        return True
+
     def moves(self, marking: Mapping[str, float], *, choices: Sequence[Transition] | None = None,
               forced: bool = True, after: str | None = None) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
         """Each enabled move: its steps (mana first) and the settled marking after it. A batch
@@ -286,21 +350,107 @@ class Mover:
                 continue
             if after is not None and t.kind in CHOICES and t.id <= after:
                 continue
-            mana = self.with_mana(marking, t)
-            if mana is None:
-                continue
-            current = dict(marking)
-            for s in mana:
-                current = self.net.fire(current, s.transition)
-            current = self.net.fire(current, t)
-            out.append(((*mana, Step(t.id)), self.settle(current)))
-            if t.batch and not mana:
+            if self.all_payments:
+                payments = self.payments(marking, t)
+            else:
+                greedy = self.with_mana(marking, t)
+                payments = [] if greedy is None else [greedy]
+            reached: set[Any] = set()
+            for mana in payments:
+                current = dict(marking)
+                for s in mana:
+                    current = self.net.fire(current, s.transition)
+                current = self.net.fire(current, t)
+                child = self.settle(current)
+                key = marking_key(child)
+                if key not in reached:  # two payments that leave the same position: one move
+                    reached.add(key)
+                    out.append(((*mana, Step(t.id)), child))
+            if payments == [[]] and t.batch:
                 for times in range(2, MAX_BATCH + 1):
                     if not self.net.enabled(current, t):
                         break
                     current = self.net.fire(current, t)
                     out.append(((Step(t.id, times),), self.settle(current)))
         return out
+
+
+def _swap(place: str, a: str, b: str) -> str:
+    parts = place.split(":")
+    if a not in parts and b not in parts:
+        return place
+    return ":".join(b if x == a else a if x == b else x for x in parts)
+
+
+def _form(t: Transition, a: str = "", b: str = "") -> tuple[Any, ...]:
+    """`t` without its id, every place of card `a` renamed to card `b`'s and back."""
+    def weight(w: Any) -> str:
+        text = repr(w)
+        moved = [(q, _swap(q, a, b)) for q in sorted(w.places()) if _swap(q, a, b) != q]
+        for i, (q, _) in enumerate(moved):
+            text = text.replace(repr(q), f"<{i}>")
+        for i, (_, r) in enumerate(moved):
+            text = text.replace(f"<{i}>", repr(r))
+        return text
+
+    arcs = [*(("in", p, weight(w)) for p, w in t.inputs), *(("read", p, weight(w)) for p, w in t.reads),
+            *(("out", p, weight(w)) for p, w in t.outputs),
+            *(("guard", g.place, g.op, weight(g.rhs), g.family) for g in t.guards),
+            *(("reset", p) for p in t.resets), *(("move", x, y) for x, y in t.transfers)]
+    swapped = [tuple(_swap(x, a, b) if i == 1 or (arc[0] == "move" and i == 2) else x for i, x in enumerate(arc))
+               for arc in arcs]
+    generic = (t.generic[0], weight(t.generic[1])) if t.generic is not None else None
+    return (t.kind, t.side, t.urgent, t.priority, t.batch, t.max_fires, generic, tuple(sorted(map(repr, swapped))))
+
+
+def mana_classes(net: PetriNet, mana: Sequence[Transition]) -> tuple[dict[str, int], list[list[Transition]]]:
+    """Mana abilities that are interchangeable, read from the net. Two sources (cards whose
+    permanents a mana ability taps) are interchangeable when swapping their names in every place
+    leaves the net as it is: each transition that touches one maps to a transition the net has.
+    So their abilities make the same colours for the same costs, and what else touches them
+    touches both alike (the untap step, a land drop). A transition for one of them only (an untap
+    effect, a sacrifice, a cost that taps an untapped permanent, another ability) keeps it a class
+    of its own. Returns each ability's class index and each class's abilities (by id)."""
+    abilities: dict[str, list[Transition]] = defaultdict(list)
+    for m in mana:
+        abilities[str(m.card or m.id)].append(m)
+    touching: dict[str, set[str]] = defaultdict(set)
+    for t in net.transitions.values():
+        places = {p for p, _ in [*t.inputs, *t.reads, *t.outputs]} | {g.place for g in t.guards} | set(t.resets) \
+            | {p for pair in t.transfers for p in pair}
+        for _, w in [*t.inputs, *t.reads, *t.outputs]:
+            places |= w.places()
+        for p in places:
+            for part in p.split(":"):
+                if part in abilities:
+                    touching[part].add(t.id)
+    known = {_form(t) for t in net.transitions.values()}
+
+    def same(a: str, b: str) -> bool:
+        return all(_form(net.transitions[i], a, b) in known for i in touching[a] | touching[b])
+
+    group: dict[str, int] = {}
+    groups: list[list[Transition]] = []
+    representatives: list[str] = []
+    for card in sorted(abilities, key=lambda c: min(m.id for m in abilities[c])):
+        twin = next((r for r in representatives if same(r, card)), None)
+        if twin is None:
+            representatives.append(card)
+            for m in sorted(abilities[card], key=lambda m: m.id):
+                group[m.id] = len(groups)
+                groups.append([m])
+            continue
+        for m in sorted(abilities[card], key=lambda m: m.id):
+            # the twin's ability that this one maps to under the swap
+            image = _form(m, card, twin)
+            match = next((x for x in abilities[twin] if _form(x) == image), None)
+            if match is None:  # no ability of the twin is its image: a class of its own
+                group[m.id] = len(groups)
+                groups.append([m])
+                continue
+            group[m.id] = group[match.id]
+            groups[group[m.id]].append(m)
+    return group, groups
 
 
 # -- the AND-OR tree ------------------------------------------------------------------------------
