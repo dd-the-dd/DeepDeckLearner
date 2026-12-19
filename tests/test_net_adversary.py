@@ -1057,3 +1057,23 @@ def test_a_change_the_view_cannot_see_is_explained_by_a_move_the_follower_played
     unseen = ["bf:me:Wurm+unblockable"]
     assert _unexplained(net, unseen, ()) == unseen  # not played: the node may assume it
     assert _unexplained(net, unseen, {"act:me:Key:0+unblockable@Wurm"}) == []
+
+
+def test_the_target_of_the_trigger_of_the_card_a_move_puts_onto_the_battlefield() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm"])
+    t_id = "act:me:Wurm:0:Ox@Bear"  # the Wurm returns an Ox; the Ox's enter trigger targets their Bear
+    _with(net, Transition(t_id, "activate", "me", "Wurm", "Wurm: Ox -> Bear", inputs=[("bf:opponent:Bear", const(1))],
+                          provenance={"card": "Wurm", "ability": 0, "picks": "Ox", "entered": "Ox", "target": "Bear"}))
+    activate = [{"id": "act-w", "kind": "activateAbility", "cardInstanceId": "w1", "label": "Activate Wurm",
+                 "decisions": {"abilityRuleIndex": 0}}]
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(_priority([], [card("w1", WURM, ME)], [], activate), net, Step(t_id))] == ["act-w"]
+    options = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "o1", "label": "Choose targets",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("x3", "b2")]
+    game = _priority([], [card("w1", WURM, ME), card("o1", OX, ME)], [], []).game.raw
+    game["players"][1]["battlefield"] = [card("x3", OX, THEM), card("b2", BEAR, THEM)]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-b2" and agent.counters["planned.target"] == 1

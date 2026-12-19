@@ -99,8 +99,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The view quantities on which the Engine left the proven lines, blamed on a transition
         and its IR primitive (the most recent `MAX_DIVERGENCES`)."""
         self._distrust: dict[str, Any] | None = None
-        self._aimed: tuple[str, str, bool] | None = None
-        """The last planned step's (source card, target card, the target is the opponent's): a
+        self._aimed: tuple[frozenset[str], str, bool] | None = None
+        """The last planned step's (source cards, target card, the target is the opponent's): a
         target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
@@ -610,7 +610,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if not card:
             return actions
         if t.provenance.get("target"):
-            self._aimed = (str(_acting_card(net, t)), str(card), found == "opponent")
+            # the trigger that chooses it may be the move's own, or that of the card it puts
+            # onto the battlefield (`entered`, `picks`)
+            sources = {str(_acting_card(net, t)), *(str(t.provenance[k]) for k in ("entered", "picks")
+                                                     if isinstance(t.provenance.get(k), str))}
+            self._aimed = (frozenset(_fold(n) for n in sources), str(card), found == "opponent")
         mine_only = bool(t.provenance.get("granted")) or holder == "me"  # a creature of mine, not the opponent's
         theirs_only = holder == "opponent"
 
@@ -630,10 +634,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
         # the one the plan's step aimed at, on the side it aimed at
-        source, card, theirs = self._aimed
+        sources, card, theirs = self._aimed
         on_side: list[Action] = []
         for action in decision.actions:
-            if _fold(source) not in _names(getattr(decision.card_for(action), "name", None)):
+            if not sources & _names(getattr(decision.card_for(action), "name", None)):
                 continue
             targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
             if not targets or not all(target is not None and (target.controller != decision.player_id) == theirs
