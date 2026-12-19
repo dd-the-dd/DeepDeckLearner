@@ -462,6 +462,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         creature kind a removal, a keyword or an Aura goes to), when the Engine's options show it."""
         actions = super()._matching(decision, net, step)
         t = net.transitions[step.transition]
+        costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
+        if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
+            # the permanent the plan sacrifices: an option that pays with another one is not the plan
+            actions = [a for a in actions if _sacrifices(decision, a, costs[a.id], self._sacrifice)]
+            if not actions:
+                self.counters["line.sacrificeMismatch"] += 1
+                return []
         aimed = t.provenance.get("targetPlayer")
         if actions and aimed in {"me", "opponent"}:
             # the player the plan's effect is aimed at: its controller, or an opponent
@@ -486,7 +493,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return _fold(str(card)) in _names(getattr(target, "name", None)) and \
                 (not mine_only or getattr(target, "controller", None) == decision.player_id)
 
-        narrowed = [a for a in actions if any(aimed_at(i) for i in _target_ids(a.raw.get("decisions")))]
+        narrowed = [a for a in actions if any(aimed_at(i) for i in _target_ids(_without(a, costs.get(a.id, set()))))]
         return narrowed or actions
 
     # -- explanations
@@ -586,6 +593,45 @@ def _target_players(value: Any) -> set[str]:
         for item in value:
             out |= _target_players(item)
     return out
+
+
+def _sacrifice_keys(card: Any) -> set[str]:
+    """The decision ids under which a card's cast names the permanents it sacrifices as a cost:
+    the chosen object of each `sacrificePermanent` additional cost in its IR."""
+    definition = getattr(card, "definition", None)
+    keys: set[str] = set()
+    for rule in (definition.get("rules") or []) if isinstance(definition, Mapping) else []:
+        declaration = rule.get("declaration") if isinstance(rule, Mapping) else None
+        for cost in (declaration.get("additionalCosts") or []) if isinstance(declaration, Mapping) else []:
+            if not isinstance(cost, Mapping) or cost.get("kind") != "sacrificePermanent":
+                continue
+            chosen = cost.get("permanent")
+            if isinstance(chosen, Mapping) and chosen.get("kind") == "chosenObject" and chosen.get("id"):
+                keys.add(str(chosen["id"]))
+    return keys
+
+
+def _without(action: Action, keys: set[str]) -> Any:
+    """An action's decisions without the ones its costs choose (what is left names its targets)."""
+    decisions = action.raw.get("decisions")
+    if not keys or not isinstance(decisions, Mapping):
+        return decisions
+    return {k: v for k, v in decisions.items() if k not in keys}
+
+
+def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -> bool:
+    """Does the option sacrifice `card` (one of mine)? An option whose decisions do not name the
+    sacrificed permanent (chosen later, on resolution) cannot be told apart: it stays."""
+    decisions = action.raw.get("decisions")
+    chosen = _target_ids([decisions.get(k) for k in keys]) if isinstance(decisions, Mapping) else set()
+    if not chosen:
+        return True
+    for i in chosen:
+        permanent = decision.game.card(i)
+        if _fold(card) not in _names(getattr(permanent, "name", None)) or \
+                getattr(permanent, "controller", None) != decision.player_id:
+            return False
+    return True
 
 
 def _target_ids(value: Any) -> set[str]:
