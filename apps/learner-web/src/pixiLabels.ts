@@ -113,6 +113,7 @@ export const PIXI_LABELS = {
     ward: "Spells and abilities that target it are countered unless their controller pays the ward cost.",
   },
   libraryShort: "Library",
+  showCards: "Show cards",
   linkedExile: "Linked exile",
   linkedExileShort: "LINKED",
   liveHint: "",
@@ -163,6 +164,7 @@ export const PIXI_LABELS = {
   showControls: "Show controls",
   spectatorHands: "Visible hands",
   stack: "Stack",
+  stackControlledBy: "Controlled by {name}",
   stackEmpty: "The stack is empty.",
   stackKinds: {
     activatedAbility: "Activated ability",

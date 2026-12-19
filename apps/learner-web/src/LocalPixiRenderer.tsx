@@ -610,7 +610,8 @@ function projectedCardById(projection: Projection, cardInstanceId: string) {
   return null;
 }
 
-function sceneWithStackPlayback(
+// eslint-disable-next-line react-refresh/only-export-components -- exported for playback regression coverage.
+export function sceneWithStackPlayback(
   scene: Record<string, any>,
   projection: Projection,
   playback: StackPlaybackEntry | undefined,
@@ -627,7 +628,12 @@ function sceneWithStackPlayback(
       ? "Stack object copied"
       : playback.kind === "triggeredAbility" ? "Triggered ability" : "Activated ability";
   const count = playback.count > 1 ? ` ×${playback.count}` : "";
+  const stack = [...(scene.stack ?? [])];
+  const existing = stack.findIndex((item: any) => item.id === playback.stackId);
+  // Its controller stays the engine's: the stack object's, else the player the event names.
+  const controllerId = stack[existing]?.raw?.controllerKey ?? event?.playerId ?? null;
   const replayItem = {
+    controllerId,
     card: card ?? { id: playback.cardInstanceId, imageUrl: "", name },
     detail: `${activity}${count}`,
     id: playback.stackId,
@@ -637,8 +643,6 @@ function sceneWithStackPlayback(
     targetable: false,
     type: playback.kind,
   };
-  const stack = [...(scene.stack ?? [])];
-  const existing = stack.findIndex((item: any) => item.id === playback.stackId);
   if (existing >= 0) stack[existing] = { ...stack[existing], ...replayItem };
   else stack.push(replayItem);
   return {

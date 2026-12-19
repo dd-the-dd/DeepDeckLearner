@@ -33,6 +33,7 @@ import {
   chosenCardNames,
   pixiScene,
   sortGameNoteCards,
+  sceneWithStackPlayback,
   stackEventPlaybackEntries,
   choiceWindowCardList, initialCardSelection,
   visibleCardNameChoices,
@@ -150,6 +151,28 @@ describe("Pixi local-seat projection", () => {
     expect(cards.map(card => card.name)).toEqual([
       "Force of Will", "Birds of Paradise", "Unknown", "Forest",
     ]);
+  });
+
+  test("each stack object keeps the engine's controller, matched to a seat, also while it is played back", () => {
+    const players = [{ key: "a", name: "Ada", role: "human", zones: {} }, { key: "b", name: "Bo", role: "ai", zones: {} }];
+    const stack = [
+      { card: { id: "bolt", name: "Lightning Bolt" }, controllerKey: "a", id: "stack:1", label: "Lightning Bolt", type: "spell" },
+      { card: { id: "bowmasters", name: "Orcish Bowmasters" }, controllerKey: "b", id: "stack:2", label: "Orcish Bowmasters - triggeredAbility", type: "triggeredAbility" },
+    ];
+    const projection = { players, stack, state: { events: [
+      { cardInstanceId: "bowmasters", detail: { stackId: "stack:2" }, kind: "triggeredAbilityPutOnStack", playerId: "b", sequence: 4 },
+      { cardInstanceId: "ponder", detail: { stackId: "stack:3" }, kind: "spellCast", playerId: "a", sequence: 5 },
+    ] } } as never;
+    const scene = pixiScene(projection);
+    expect(scene.players.map((player: { id: string }) => player.id)).toEqual(["a", "b"]);
+    expect(scene.stack.map((item: { raw: { controllerKey: string } }) => item.raw.controllerKey)).toEqual(["a", "b"]);
+    const entry = (stackId: string, firstSequence: number) => ({ cardInstanceId: "", count: 1, durationMs: 300, firstSequence, kind: "spell" as const, lastSequence: firstSequence, stackId });
+    // A played-back object already on the stack keeps the engine's controller.
+    const replayed = sceneWithStackPlayback(scene, projection, entry("stack:2", 4));
+    expect(replayed.stack[1].controllerId).toBe("b");
+    // One not yet in the view: the player the engine's event names.
+    const ahead = sceneWithStackPlayback(scene, projection, entry("stack:3", 5));
+    expect(ahead.stack[2].controllerId).toBe("a");
   });
 
   test("plays every new stack object for 300ms and compresses repeated triggers", () => {
