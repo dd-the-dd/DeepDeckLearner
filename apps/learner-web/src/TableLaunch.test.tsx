@@ -5,7 +5,10 @@ import TableLaunch, { mergeObservedJob } from './TableLaunch';
 import * as api from './api';
 import type { Job } from './api';
 
-vi.mock('./api', async (original) => ({ ...await original<typeof import('./api')>(), loadJob: vi.fn(), stopJob: vi.fn() }));
+vi.mock('./api', async (original) => {
+  const actual = await original<typeof import('./api')>();
+  return { ...actual, loadJob: vi.fn(), stopJob: vi.fn(), watchRoute: vi.fn(actual.watchRoute) };
+});
 const job: Job = { id: 'owned-job', kind: 'playtest.table', status: 'running', label: 'Your Legacy table', details: {}, logs: [], argv: [], created_at: '', started_at: null, finished_at: null, exit_code: null, artifact_path: null };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(api.loadJob).mockResolvedValue(job); vi.mocked(api.stopJob).mockResolvedValue({ ...job, status: 'stopped' }); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
@@ -71,4 +74,16 @@ test('deck setup errors are readable without opening a traceback', () => {
   render(<TableLaunch job={{ ...job, status: 'failed', logs: ['Traceback (most recent call last):', 'ValueError: The Engine could not start this table: illegal game setup: Death and Taxes [legacy-sideboard-count]: Legacy permits at most 15 sideboard cards; found 16'] }} onUpdate={vi.fn()} onClose={vi.fn()} />);
   expect(screen.getByRole('alert')).toHaveTextContent('Death and Taxes · Legacy permits at most 15 sideboard cards; found 16');
   expect(document.querySelector('details')).not.toHaveAttribute('open');
+});
+
+test('the job is read every 250 ms while the session is awaited, and no longer once it ends', () => {
+  const { rerender } = render(<TableLaunch job={job} onUpdate={vi.fn()} onClose={vi.fn()} />);
+  expect(api.watchRoute).toHaveBeenLastCalledWith('/api/v1/jobs/owned-job', 250, expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function));
+  rerender(<TableLaunch job={{ ...job, details: { sessionId: 'game-session:1' } }} onUpdate={vi.fn()} onClose={vi.fn()} />);
+  expect(api.watchRoute).toHaveBeenLastCalledWith('/api/v1/jobs/owned-job', 1000, expect.any(Function), expect.any(Function), expect.any(Function), expect.any(Function));
+  vi.mocked(api.watchRoute).mockClear();
+  for (const status of ['completed', 'failed', 'stopped'] as const) {
+    rerender(<TableLaunch job={{ ...job, status }} onUpdate={vi.fn()} onClose={vi.fn()} />);
+  }
+  expect(api.watchRoute).not.toHaveBeenCalled();
 });

@@ -289,8 +289,13 @@ def prepare_playbooks(
         from deepdeck_learner.deck_playbooks import ensure_deck_playbook
 
         ensure = ensure_deck_playbook
+    # A table someone waits at never compiles a playbook stale only by code, nor a missing one:
+    # it plays the stale one (or the plain pilot) and the Learner recompiles it in the background
+    # (`recompile` in the progress marker). Batches and competitions keep compiling first.
+    defer = {"defer": True} if spec.get("interactive") else {}
     needed = {str(deck["id"]): deck for _seat, deck in seats}
     todo = [deck_id for deck_id in needed if deck_id not in cache]
+    recompile: list[str] = []
     for index, deck_id in enumerate(todo, start=1):
         deck = needed[deck_id]
         name = str(deck.get("name") or deck_id)
@@ -298,14 +303,27 @@ def prepare_playbooks(
         started = time.perf_counter()
         try:
             status = ensure(root, deck_id, name, deck["cards"],
-                            log=lambda line: print(line, flush=True))
-            cache[deck_id] = {"ok": True, "folder": status["folder"], "compiled": status["compiled"],
-                              "seconds": round(time.perf_counter() - started, 1)}
+                            log=lambda line: print(line, flush=True), **defer)
+            deferred = status.get("deferred")
+            if deferred:
+                recompile.append(deck_id)
+            if deferred == "missing":
+                cache[deck_id] = {"ok": False, "deferred": deferred,
+                                  "error": "Not compiled yet: it compiles in the background for the next game."}
+            else:
+                cache[deck_id] = {"ok": True, "folder": status["folder"], "compiled": status["compiled"],
+                                  "seconds": round(time.perf_counter() - started, 1),
+                                  **({"deferred": deferred} if deferred else {})}
         except Exception as error:  # A playbook never stops the match: play the plain pilot.
             print(f"The playbook of {name} could not be prepared: {error}", flush=True)
             cache[deck_id] = {"ok": False, "error": f"{type(error).__name__}: {error}"[:300]}
-    failed = [str(needed[d].get("name") or d) for d in needed if not cache[d]["ok"]]
-    note = f"Playing without a playbook for {', '.join(failed)}: it could not be prepared." if failed else None
+    failed = [str(needed[d].get("name") or d) for d in needed if not cache[d]["ok"]
+              and not cache[d].get("deferred")]
+    waiting = [str(needed[d].get("name") or d) for d in needed if not cache[d]["ok"] and cache[d].get("deferred")]
+    notes = ([f"Playing without a playbook for {', '.join(failed)}: it could not be prepared."] if failed else []) + (
+        [f"Playing without a playbook for {', '.join(waiting)}: it is compiling in the background for the next game."]
+        if waiting else [])
+    note = " ".join(notes) or None
     for seat, deck in seats:
         # Every playbook this seat's pilot has needed so far, so its runner keeps them all.
         pool = {str(d["id"]) for d in seat.get("decks") or []} | {str(deck["id"])}
@@ -314,8 +332,9 @@ def prepare_playbooks(
         seat["playbookVariant"] = {"decks": {d: {k: v for k, v in r.items() if k != "folder"}
                                              for d, r in mine.items()}, "note": note}
     if todo:
-        _playbook_progress(state="fallback" if failed else "ready", total=len(todo), note=note,
-                           compiled=sum(bool(cache[d].get("compiled")) for d in todo))
+        _playbook_progress(state="fallback" if note else "ready", total=len(todo), note=note,
+                           compiled=sum(bool(cache[d].get("compiled")) for d in todo),
+                           **({"recompile": recompile} if recompile else {}))
 
 
 def _playbook_progress(**fields: Any) -> None:
@@ -1002,7 +1021,8 @@ async def _one_game(
         result.append(final)
         return result
 
-    note_engine_analytics(root, view.get("analyticsRecording") is False)
+    # The session marker first: the Learner opens the table as soon as it reads it, and the
+    # analytics flag below may wait for a lock and a disk flush.
     print(
         "DEEPDECK_PLAYTEST_SESSION "
         + json.dumps(
@@ -1023,6 +1043,7 @@ async def _one_game(
         ),
         flush=True,
     )
+    note_engine_analytics(root, view.get("analyticsRecording") is False)
     last_revision: int | None = None
     interrupted = False
     stop_path = root / ".deepdeck" / "batches" / batch_id / "stop.request"
