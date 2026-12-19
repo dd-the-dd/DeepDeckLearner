@@ -2338,6 +2338,24 @@ class NetBuilder:
         if not out:
             self.net.unclassified[f"pick:{source}->{target}:noMatch"] += 1
             return [base]
+        if zone == "lib":
+            # a library whose cards are not all known (the opponent's): a search may find one of the
+            # unknown ones (to the hand: a card, no name); an empty library: it finds nothing, and
+            # the costs are still paid
+            named = tuple((1.0, f"lib:{owner}:{name}", False) for name in sorted(self.definitions.get(owner, {}))
+                          if f"lib:{owner}:{name}" in self.net.places)
+            if target == "hand":
+                out.append(Transition(
+                    f"{base.id}:unknown", base.kind, base.side, base.card, f"{base.label} -> an unknown card",
+                    inputs=[*base.inputs, (f"lib:{owner}", const(1))], reads=list(base.reads),
+                    guards=[*base.guards, Guard(f"lib:{owner}", ">=", Lin(1.0, named))], generic=base.generic,
+                    outputs=[*base.outputs, (f"libOut:{owner}", const(1)), (f"hand:{owner}", const(1))],
+                    max_fires=base.max_fires, provenance={**base.provenance, "picks": None}))
+            out.append(Transition(
+                f"{base.id}:nothing", base.kind, base.side, base.card, f"{base.label} -> nothing (an empty library)",
+                inputs=list(base.inputs), reads=list(base.reads), guards=[*base.guards, Guard(f"lib:{owner}", "<=", const(0))],
+                outputs=list(base.outputs), generic=base.generic, max_fires=base.max_fires,
+                provenance={**base.provenance, "picks": None}))
         return out
 
     def _moved_with_haste(self, base: Transition, edge: Mapping[str, Any]) -> bool:
