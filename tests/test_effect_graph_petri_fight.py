@@ -40,19 +40,26 @@ def _ready(net: Any) -> Any:
 def test_the_pumped_creature_kills_the_other_and_survives_with_its_damage() -> None:
     net = build_petri_net([BRAWL] * 10 + [BEAR] * 10, [WOLF] * 20)
     fights = {t.id for t in net.transitions.values() if t.card == "Brawl" and t.kind == "cast"}
-    assert fights and all("@fight:" in f for f in fights)  # no cast without the two creatures
-    marking = _ready(net)
-    enabled = [f for f in sorted(fights) if net.enabled(marking, net.transitions[f])]
-    assert enabled == ["cast:me:Brawl@fight:Bear:Wolf:lives:dies@bf"]  # 3/4 against 3/3
-    marking = net.settle(net.fire(marking, enabled[0]))
+    assert fights == {"cast:me:Brawl@fight:Bear:Wolf"}  # one per pair; no cast without the two creatures
+    marking = net.settle(net.fire(_ready(net), "cast:me:Brawl@fight:Bear:Wolf"))  # 3/4 against 3/3
     assert not marking.get("bf:opponent:Wolf") and marking["gy:opponent:Wolf"] == 1
     assert marking["bf:me:Bear"] == 1 and marking["dmg:me:Bear"] == 3
     assert marking["boostEot:me:Bear"] == 1 and marking["toughEot:me:Bear"] == 2
+    assert not any(place.startswith("fought:") for place in marking)
 
 
 def test_without_the_pump_both_die() -> None:
     net = build_petri_net([BRAWL] * 10 + [BEAR] * 10, [BEAR] * 20)
     marking = _ready(net)
-    marking.update({"bf:opponent:Bear": 1, "bf:opponent:Wolf": 0, "dmg:me:Bear": 2})  # already hurt
-    enabled = [t.id for t in net.transitions.values() if t.card == "Brawl" and t.kind == "cast" and net.enabled(marking, t)]
-    assert enabled == ["cast:me:Brawl@fight:Bear:Bear:dies@bf:dies@bf"]
+    marking.update({"bf:opponent:Bear": 1, "bf:opponent:Wolf": 0, "dmg:me:Bear": 2, "tapped:me:Bear": 1,
+                    "bf:me:Bear": 0})  # already hurt, tapped
+    marking = net.settle(net.fire(marking, "cast:me:Brawl@fight:Bear:Bear"))
+    assert not marking.get("tapped:me:Bear") and not marking.get("bf:opponent:Bear")
+    assert marking["gy:me:Bear"] == 1 and marking["gy:opponent:Bear"] == 1
+
+
+def test_no_fight_without_a_creature_of_each_kind() -> None:
+    net = build_petri_net([BRAWL] * 10 + [BEAR] * 10, [WOLF] * 20)
+    marking = _ready(net)
+    marking["bf:opponent:Wolf"] = 0
+    assert not net.enabled(marking, net.transitions["cast:me:Brawl@fight:Bear:Wolf"])
