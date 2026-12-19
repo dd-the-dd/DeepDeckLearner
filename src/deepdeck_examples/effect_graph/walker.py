@@ -272,7 +272,7 @@ class CardWalker:
             self.bindings[str(decision.get("id", ""))] = {
                 "zone": candidates.get("zone"), "where": candidates.get("where"),
                 "targets": candidates.get("kind"), "sets": candidates.get("sets"),
-                "controller": candidates.get("controller"),
+                "controller": candidates.get("controller"), "owner": candidates.get("owner"),
                 "count": {"kind": "integer", "value": decision.get("maximum", 1)},
                 "chosen": True,
             }
@@ -1166,6 +1166,10 @@ class CardWalker:
             origins = [r for part in source["zones"] for r in self.zone_resources(part.get("zone"), part.get("where"))]
         else:
             origins = self.zone_resources(source.get("zone"), filter_)
+            if source.get("owner") and (source.get("zone") or {}).get("kind") == "anyGraveyard":
+                # cards an owner owns, in any graveyard: that owner's graveyard
+                owners = set(self.sides(source["owner"]))
+                origins = [o for o in origins if o.split(":")[1] in owners]
         if not origins:
             self.missing("moveCards:zone", path)
             return
