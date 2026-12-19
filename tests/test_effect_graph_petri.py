@@ -1441,3 +1441,27 @@ def test_a_spell_on_the_stack_is_out_of_the_library() -> None:
     observation["observation"]["stack"] = [{"card": {"definition": bolt, "instanceId": "v1", "owner": "p1"}}]
     marking = marking_from_decision(net, observation, decks={"me": [bolt] * 2 + [FOREST] * 18})
     assert marking["lib:me:Twin Verdict"] == 1  # one cast, one left
+
+
+def test_my_equipment_moves_once_a_turn_unless_a_move_pays() -> None:
+    def ready(net: Any) -> dict[str, float]:
+        marking = initial_marking(net, active="me", step="main1")
+        marking.update({"bf:me:Rig": 1, "loose:me:Rig": 1, "bf:me:Bear": 1, "bf:me:Goat": 1, "creatures:me": 2,
+                        "perms:me": 3, "mana:me": 4, "mana:me:C": 4})
+        marking = net.settle(net.fire(marking, "equip:me:Rig"))
+        return net.settle(net.fire(marking, "attach:me:Rig:loose>Bear"))
+    net = build_petri_net([RIG] * 5 + [BEAR] * 10 + [GOAT] * 5, [BEAR] * 20)
+    moved = ready(net)
+    assert moved["carry:me:Rig:Bear"] == 1 and moved["equipped:me:Rig"] == 1
+    assert not net.enabled(moved, net.transitions["equip:me:Rig"])  # a second move this turn: only its bonus moves
+    theirs = build_petri_net([BEAR] * 20, [RIG] * 5 + [BEAR] * 15)
+    assert not theirs.transitions["equip:opponent:Rig"].guards  # the opponent's moves are never pruned
+    turn = fire_passes_until(net, moved, "me", "end", settle=True)
+    assert not fire_passes_until(net, turn, "opponent", "upkeep", settle=True).get("equipped:me:Rig")  # a new turn
+    # a creature of mine that rewards being targeted: moving it again may pay
+    wary = {**GOAT, "name": "Hedgeling", "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"},
+            "event": {"kind": "becameTarget", "object": {"kind": "self"}},
+            "effects": [{"kind": "drawCards", "count": {"kind": "integer", "value": 1},
+                         "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    net = build_petri_net([RIG] * 5 + [BEAR] * 10 + [GOAT] * 4 + [wary], [BEAR] * 20)
+    assert not net.transitions["equip:me:Rig"].guards and net.enabled(ready(net), net.transitions["equip:me:Rig"])
