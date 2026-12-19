@@ -68,8 +68,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def __init__(self, fallback: Agent, *, pns_nodes: int = 3000, pns_ms: float = 400.0,
                  first_pns_ms: float = 1500.0, expectimax_ms: float = 300.0, depth: int = 2,
                  margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False,
-                 pay_as_planned: bool = True) -> None:
+                 pay_as_planned: bool = True, workers: int = 1, parallel: str = "split") -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
+        self.workers = workers
+        """Processes for the proof search: 1 (default) searches here; more run a
+        `ParallelProver` (`effect_graph/parallel.py`), whose first proof wins. Its tree stays in
+        the workers, so `carry_tree` does not resume with it."""
+        self.parallel = parallel
+        """With `workers` > 1: "split" (each worker a share of my first moves) or "portfolio"
+        (each worker the whole tree in its own order)."""
+        self._prover: Any = None
         self.pay_as_planned = pay_as_planned
         """A planned move with mana steps taps those sources in the Engine first, one mana ability
         per decision, then casts with that mana: the Engine's own payment would pick its sources."""
@@ -242,8 +250,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return net, SearchResult("notMyTurn", seconds=time.perf_counter() - started)
         budget = self.max_ms if self._proved_turn == decision.game.turn else self.first_pns_ms
         self._proved_turn = decision.game.turn
-        result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000,
-                             resume=self.carry_tree)
+        if self.workers > 1:
+            if self._prover is None:
+                from .effect_graph.parallel import ParallelProver
+
+                self._prover = ParallelProver(self.workers, self.parallel)
+            andor.resumed = False
+            result = self._prover.prove(andor, marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
+        else:
+            result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000,
+                                 resume=self.carry_tree)
         self._record(result)
         self.pns_ms.append(1000 * result.seconds)
         self.counters[f"pns.{result.status}"] += 1

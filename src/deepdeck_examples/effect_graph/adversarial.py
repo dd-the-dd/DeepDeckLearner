@@ -41,9 +41,10 @@ vote) instead of independent per-card probabilities.
 from __future__ import annotations
 
 import math
+import random
 import time
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -69,6 +70,8 @@ TREE_CAP = 200000
 """Nodes a kept proof tree may hold before a search starts a new one."""
 PROPAGATE_CAP = 5000
 """Node updates one expansion may pass up through the parents of shared positions."""
+STOP_EVERY = 32
+"""Nodes between two asks of `AndOrSearch.stop`."""
 PAYMENTS = 16
 """Distinct payments tried per move (the greedy one first)."""
 PAYMENT_SLACK = 2
@@ -590,6 +593,15 @@ class AndOrSearch:
         """Equity of one card in hand (the mean value of a draw, `ZoneValuer.mean_draw`)."""
         self.pass_turn = float(2 * len(STEPS))
         """The passes in one round: h counts them, so h / pass_turn is a number of turns."""
+        self.root_part: tuple[int, int] | None = None
+        """(k, n): the root keeps only its children k, k + n, k + 2n, ... (a worker's share of a
+        root split, `parallel.py`). A proof is still a full proof; a disproof is of the share."""
+        self.shuffle: int | None = None
+        """A seed: each expanded node's children in a shuffled order (a portfolio worker's
+        search, `parallel.py`). Equal numbers then pick another child first."""
+        self.stop: Callable[[], bool] | None = None
+        """Asked every `STOP_EVERY` nodes: True ends the search (another worker proved it)."""
+        self._root: Node | None = None
 
     # -- evaluations, cached per marking
 
@@ -782,11 +794,14 @@ class AndOrSearch:
             root = fresh
             self._table: dict[Any, Node] = {self._key(root): root}
         self._tree = tree
+        self._root = root
         nodes = 0
         if not root.evaluated:
             self._init(root, horizon)
         while not root.proven and not root.disproven:
             if nodes >= max_nodes or time.perf_counter() - started >= max_seconds:
+                break
+            if self.stop is not None and nodes % STOP_EVERY == 0 and self.stop():
                 break
             path = [root]
             on_path = {id(root)}
@@ -864,6 +879,12 @@ class AndOrSearch:
             children = self._chance(node, self.my_children(node))
         else:
             children = self.their_children(node, self.landmarks_at(node.marking), their_plan)
+        if node is self._root and self.root_part is not None:
+            k, n = self.root_part
+            children = children[k::n]
+        if self.shuffle is not None and node.outcomes is None:
+            children = list(children)
+            random.Random(self.shuffle * 1_000_003 + len(self._table)).shuffle(children)
         node.children = []
         for steps, child in children:
             # transpositions: one node per position (moves in another order reach the same one)
