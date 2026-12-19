@@ -3797,23 +3797,74 @@ class NetBuilder:
             name = t.provenance.get("picks")
             if not name or t.provenance.get("entered"):
                 continue
-            owner = next((p.split(":")[1] for p, _ in t.outputs
-                          if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [name]), None)
-            entries = self.etb.get(f"{owner}:{name}") if owner else None
-            stolen = next((p.split(":")[1] for p, _ in t.outputs
-                           if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [f"stolen:{name}"]), None)
-            if stolen and not entries:
-                # another player's card entering under my control: its enter triggers are mine, so
-                # what they do to "you" and "an opponent" is seen from my side (CR 603.3a)
-                entries = [_mirrored_arcs(entry) for entry in self.etb.get(f"{_other(stolen)}:{name}") or []]
-            if not entries:
+            # the cards it puts there: one, or each of the X it picks (`name+name`)
+            entering: list[tuple[str, list[Any], bool]] = []
+            for card in self._picked_cards(str(t.side), str(name)):
+                owner = next((p.split(":")[1] for p, _ in t.outputs
+                              if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [card]), None)
+                entries = self.etb.get(f"{owner}:{card}") if owner else None
+                stolen = next((p.split(":")[1] for p, _ in t.outputs
+                               if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [f"stolen:{card}"]), None)
+                if stolen and not entries:
+                    # another player's card entering under my control: its enter triggers are mine,
+                    # so what they do to "you" and "an opponent" is seen from my side (CR 603.3a)
+                    entries = [_mirrored_arcs(entry) for entry in self.etb.get(f"{_other(stolen)}:{card}") or []]
+                if entries:
+                    entering.append((card, entries, stolen is not None))
+            if not entering:
                 continue
             del self.net.transitions[t.id]
-            t.inputs += [arc for ins, _, _ in entries for arc in ins]
-            t.outputs += [arc for _, outs, _ in entries for arc in outs]
             t.provenance = {**t.provenance, "entered": name}
-            for variant in self.expand_picks(t, [pick for _, _, more in entries for pick in more]):
+            picks: list[tuple[Mapping[str, Any], str, str]] = []
+            for card, entries, theirs in entering:
+                for k, (ins, outs, more) in enumerate(entries):
+                    if more and not theirs and len(entering) > 1:
+                        # a trigger with a target, among several cards entering at once: it waits on
+                        # the stack as its own move (`trig:`), its targets read on its card's rules,
+                        # rather than every card's targets multiplied in this one move
+                        t.outputs.append((self._pending_enter(str(t.side), card, k, ins, outs, more), const(1)))
+                        continue
+                    t.inputs += list(ins)
+                    t.outputs += list(outs)
+                    picks += [(pick, card) for pick in more]  # type: ignore[misc]
+            variants = [t]
+            for card in dict.fromkeys(card for _, card in picks):  # type: ignore[misc]
+                # a target its trigger chooses is read on that card's own rules, not the spell's
+                reader = card if card in self.definitions.get(str(t.side), {}) else t.card
+                mine = [pick for pick, c in picks if c == card]  # type: ignore[misc]
+                variants = [replace(variant, card=t.card) for v in variants
+                            for variant in self.expand_picks(replace(v, card=reader), mine)]
+            for variant in variants:
                 self.net.add(variant)
+
+    def _picked_cards(self, side: str, label: str) -> list[str]:
+        """The cards a pick names, one per copy: `a`, or the X a move picks (`a+2xb`, `x_variants`)."""
+        from .graph import other
+
+        cards: list[str] = []
+        for part in label.split("+"):
+            many = re.match(r"(\d+)x(.+)$", part)
+            known = self.definitions.get(side, {}) | self.definitions.get(other(side), {})
+            if many and part not in known and many.group(2) in known:
+                cards += [many.group(2)] * int(many.group(1))
+            else:
+                cards.append(part)
+        return cards
+
+    def _pending_enter(self, side: str, card: str, k: int, inputs: list[tuple[str, Expr]],
+                       outputs: list[tuple[str, Expr]], picks: list[tuple[Mapping[str, Any], str, str]]) -> str:
+        """An enter trigger of `card` put on the stack by a move (`picked_enters`): its place
+        `trig:side:card:enter<k>` and, once, its resolution with a variant per target."""
+        place = f"trig:{side}:{card}:enter{k}"
+        if place not in self.net.places:
+            self.net.place(place, "event", side, "enters")
+            base = Transition(
+                f"trigger:{side}:{card}:enter{k}", "trigger", side, card, f"{card} trigger (enters)",
+                inputs=[(place, const(1)), *inputs], outputs=list(outputs),
+                provenance={"card": card, "path": "enters"})
+            for variant in self.expand_picks(base, picks):
+                self.net.add(variant)
+        return place
 
     def prowess(self) -> None:
         """Prowess (CR 702.108): each noncreature spell its controller casts gives each creature
