@@ -196,9 +196,15 @@ class NetPlannerAgent(Agent):
             if str(player.get("id")) == decision.player_id:
                 for card in player.get("battlefield") or []:
                     definition = card.get("definition") if isinstance(card, Mapping) else None
-                    if isinstance(definition, Mapping) and definition.get("name") and \
-                            (definition.get("isToken") or card.get("isToken")):
+                    if not isinstance(definition, Mapping) or not definition.get("name"):
+                        continue
+                    if definition.get("isToken") or card.get("isToken"):
                         mine.setdefault(str(definition["name"]), {**definition, "isToken": True})
+                    elif str(card.get("owner") or decision.player_id) != decision.player_id:
+                        # an opponent's card I control (a gain of control): its rules stay on its
+                        # owner's side, read from my list when I play it too
+                        name = _fold(str(definition["name"]))
+                        seen.setdefault(name, self._rules.get(name, definition))
                 continue
             for zone in ("battlefield", "graveyard", "exile"):
                 for card in player.get(zone) or []:

@@ -173,3 +173,16 @@ def test_the_creature_the_plan_sacrifices_is_chosen_as_the_effect_resolves() -> 
                                               "candidateCardInstanceIds": ["b1", "w1"], "minimum": 1, "maximum": 1}},
                          Game(raw, ME))
     assert asyncio.run(agent.make_decision(selection)).card_instance_ids == ["w1"]  # answered with its card
+
+
+def test_an_opponent_s_card_i_control_keeps_its_rules_in_the_net() -> None:
+    raider = {**creature("Raider", 2, 2), "rules": [  # whenever this attacks, its controller gains 1 life
+        {"kind": "triggeredAbility", "source": {"kind": "self"}, "event": {"kind": "declaredAttacker", "object": {"kind": "self"}},
+         "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 1},
+                      "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    raw = observation("precombatMain", 20)
+    raw["players"][0]["battlefield"].append({"instanceId": "r1", "controller": ME, "owner": THEM, "definition": raider})
+    agent = NetPlannerAgent(Stub())
+    agent._set_deck([creature("Wurm", 5, 5)] * 20)
+    net, _ = agent._net(Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": []}, Game(raw, ME)))
+    assert "trigger:opponent:Raider:0" in net.transitions  # its rules are its owner's
