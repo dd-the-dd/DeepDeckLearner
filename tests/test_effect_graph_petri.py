@@ -1284,3 +1284,38 @@ def test_looking_at_the_top_cards_and_ordering_them_marks_them_seen() -> None:
         assert drawn["libSeen:me"] == seen - 1 and drawn["lib:me"] == library - 1  # the top card left
     peeked = net.settle(net.fire(marking, "cast:me:Peek"))  # looked at, not ordered: nothing seen
     assert not peeked.get("libSeen:me")
+
+
+def test_an_anthem_for_other_creatures_of_a_type_leaves_the_others_out() -> None:
+    from deepdeck_examples.effect_graph.petri import power_of, toughness_of
+
+    def creature(name: str, subtype: str, rules: list) -> dict:
+        return {"name": name, "typeLine": f"Creature — {subtype}", "manaCost": "{1}{B}", "power": "2",
+                "toughness": "2", "rules": rules}
+    lord = creature("Vemlord", "Vampire", [{  # other Vampires you control get +1/+1
+        "kind": "staticAbility", "source": {"kind": "self"},
+        "activeWhile": {"kind": "inZone", "object": {"kind": "self"}, "zone": {"kind": "battlefield"}},
+        "modifiers": [{"kind": "modifyPowerToughness", "power": {"kind": "integer", "value": 1},
+                       "toughness": {"kind": "integer", "value": 1},
+                       "objects": {"kind": "permanents", "excludeSource": True,
+                                   "controller": {"kind": "controllerOf", "object": {"kind": "self"}},
+                                   "where": {"kind": "subtypeContains", "value": "Vampire"}}}]}])
+    kin, other = creature("Vemkin", "Vampire", []), creature("Hedgeling", "Human", [])
+    net = build_petri_net([lord] * 7 + [kin] * 7 + [other] * 6, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me:Vemlord": 1, "hand:me": 1, "mana:me": 2, "mana:me:B": 2})
+    marking = net.settle(net.fire(marking, "cast:me:Vemlord"))
+    stats = {name: (power_of("me", name, net.kinds[("me", name)]).value(marking),
+                    toughness_of("me", name, net.kinds[("me", name)]).value(marking))
+             for name in ("Vemlord", "Vemkin", "Hedgeling")}
+    assert stats == {"Vemlord": (2, 2), "Vemkin": (3, 3), "Hedgeling": (2, 2)}
+    # the reader takes the live power: an anthem the Engine does not apply now adds nothing
+    for modifier in (0, 1):
+        cards = [{"instanceId": f"c{i}", "controller": "p1", "owner": "p1", "definition": definition,
+                  "powerModifier": modifier if definition is kin else 0, "toughnessModifier": 0}
+                 for i, definition in enumerate((lord, kin))]
+        observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": cards},
+                                   {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                       "activePlayerId": "p1", "step": "precombatMain"}
+        read = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+        assert power_of("me", "Vemkin", net.kinds[("me", "Vemkin")]).value(read) == 2 + modifier

@@ -3480,9 +3480,36 @@ class NetBuilder:
                     if isinstance(power, Mapping) and power.get("kind") == "integer":
                         objects = modifier.get("objects") or {}
                         if objects.get("kind") != "self":
-                            presence.append((f"anthem:{side}", const(float(power.get("value") or 0))))
+                            filtered = self._filtered_anthem(side, name, modifier)
+                            presence += filtered if filtered is not None else \
+                                [(f"anthem:{side}", const(float(power.get("value") or 0)))]
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
+
+    def _filtered_anthem(self, side: str, name: str, modifier: Mapping[str, Any]) -> list[tuple[str, Expr]] | None:
+        """+X/+Y to the creatures of its controller that a filter accepts ("other Vampires you
+        control get +1/+1"): the lasting bonus of each creature kind of that side the filter
+        accepts, the source's own kind left out for "other" (CR 613.4c). None (the side-wide
+        anthem) when the modifier has no filter or reaches another player's creatures."""
+        objects = modifier.get("objects") or {}
+        where, another = objects.get("where"), bool(objects.get("excludeSource"))
+        controller = objects.get("controller") or {}
+        if objects.get("kind") != "permanents" or not (where or another) or \
+                controller.get("kind") != "controllerOf" or (controller.get("object") or {}).get("kind") != "self":
+            return None
+        values = [modifier.get(key) or {} for key in ("power", "toughness")]
+        if any(not isinstance(v, Mapping) or v.get("kind") != "integer" for v in values):
+            return None
+        power, toughness = (_number(v.get("value")) for v in values)
+        arcs: list[tuple[str, Expr]] = []
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            if q != side or kind == UNKNOWN_KIND or definition is None or another and info.get("card") == name or \
+                    where and not self._matches(definition, where):
+                continue
+            arcs += [(place, carried_const(amount)) for place, amount in
+                     ((f"boost:{q}:{kind}", power), (f"tough:{q}:{kind}", toughness)) if amount]
+        return arcs
 
     def _matches(self, definition: Mapping[str, Any], where: Any) -> bool:
         from .cast_profile import matches
@@ -3893,10 +3920,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             # one kind, one power: the creatures' live power differs from the kind's by its average;
             # the side's anthem, which the net adds itself, is out of a live power
             bonus = sum(values) / len(values) - (marking.get(f"anthem:{side}", 0.0) if kind in live_kinds else 0.0)
-            if bonus:
+            # the live value replaces what a static's presence put on the kind (an anthem whose
+            # condition does not hold now adds nothing), a zero too
+            if bonus or marking.get(f"boost:{side}:{kind}"):
                 marking[f"boost:{side}:{kind}"] = bonus
         for kind, values in toughs.items():
-            if any(values):
+            if any(values) or marking.get(f"tough:{side}:{kind}"):
                 marking[f"tough:{side}:{kind}"] = sum(values) / len(values)
         if side == "me" and decks and decks.get("me"):
             known = Counter(str(_definition(c).get("name", "")) for c in _main(decks["me"]))
