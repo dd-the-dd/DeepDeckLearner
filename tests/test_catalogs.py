@@ -173,3 +173,49 @@ def test_downloaded_deck_count_excludes_tokens_and_keeps_their_snapshot(
     assert "zombie-token" in (tmp_path / ".deepdeck" / "decks" / "deck-version.json").read_text(
         encoding="utf-8"
     )
+
+
+def test_many_missing_artworks_are_resolved_in_one_batched_scryfall_call(monkeypatch, tmp_path):
+    monkeypatch.setattr(catalogs, "_artwork_by_name", {})
+    posted: list[list[dict[str, str]]] = []
+
+    def post_collection(identifiers, **kwargs):
+        posted.append(identifiers)
+        return {
+            "data": [
+                {
+                    "id": f"id-{entry['name']}",
+                    "name": entry["name"],
+                    "image_uris": {"normal": f"https://cards.scryfall.io/normal/front/{index}.jpg"},
+                }
+                for index, entry in enumerate(identifiers)
+                if entry["name"] != "Not a card"
+            ]
+        }
+
+    monkeypatch.setattr(catalogs.scryfall, "post_collection", post_collection)
+    # A position already resolved this card on this computer: no Scryfall call for it.
+    (tmp_path / ".deepdeck").mkdir()
+    (tmp_path / ".deepdeck" / "position-cards.json").write_text(
+        '{"schemaVersion": "position-cards/v1", "cards": {"daze": {"name": "Daze",'
+        ' "imageUrl": "https://cards.scryfall.io/normal/front/daze.jpg", "scryfallId": "daze"}}}',
+        encoding="utf-8",
+    )
+    names = ["Delver of Secrets", "Force of Will", "Daze", "Not a card", "Delver of Secrets"]
+    artwork = catalogs.scryfall_cards_artwork(
+        [{"name": name, "token": False} for name in names], tmp_path
+    )
+    assert posted == [[{"name": "Delver of Secrets"}, {"name": "Force of Will"}, {"name": "Not a card"}]]
+    assert [entry and entry["imageUrl"] for entry in artwork] == [
+        "https://cards.scryfall.io/normal/front/0.jpg",
+        "https://cards.scryfall.io/normal/front/1.jpg",
+        "https://cards.scryfall.io/normal/front/daze.jpg",
+        None,
+        "https://cards.scryfall.io/normal/front/0.jpg",
+    ]
+    # Remembered: the next frame, or the next table, makes no call.
+    catalogs.scryfall_cards_artwork([{"name": "Force of Will"}, {"name": "Not a card"}], tmp_path)
+    assert len(posted) == 1
+    for bad in ([{"name": "Hidden card"}], [{"name": ""}], [{"name": "x"}] * 129, ["Ponder"]):
+        with pytest.raises(catalogs.CatalogError):
+            catalogs.scryfall_cards_artwork(bad, tmp_path)

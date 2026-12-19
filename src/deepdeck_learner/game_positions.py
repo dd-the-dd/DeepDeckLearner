@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 
+from .card_images import prefetch_in_background
 from .card_kinds import auxiliary_flags
 from .card_models import card_identifier, compile_oracle_rules, refresh_playtest_deck
 from .scryfall import post_collection
@@ -682,6 +683,8 @@ def prepare_position(
 ) -> dict[str, Any]:
     """Setup decks (one per player) and the Engine `position` for a validated position."""
     resolved = resolve_cards(root, card_names(position))
+    # The table shows these cards first: warm their images while the Engine sets up.
+    prefetch_in_background(root, list(resolved.values()))
     cards = {key: _deck_card(entry) for key, entry in resolved.items()}
     refreshed = refresh_playtest_deck(root, engine_url, "position", list(cards.values()))
     by_id = {card_identifier(card): card for card in refreshed}

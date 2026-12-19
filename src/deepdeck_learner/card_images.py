@@ -4,7 +4,9 @@ Scryfall asks clients to cache images rather than re-fetch them. Images are
 kept under ``<root>/.deepdeck/cache/images/`` keyed by their validated
 ``cards.scryfall.io`` path; the folder is bounded and the least recently used
 files (by mtime) are evicted first. Concurrent requests for one image share a
-single fetch and at most ``UPSTREAM_CONCURRENCY`` fetches run at once.
+single fetch and at most ``UPSTREAM_CONCURRENCY`` fetches run at once. A table's
+prefetch uses that same bound, so a cold deck warms in parallel rather than one
+image after the other, and its requests are spaced by Scryfall's CDN pacer.
 
 The DeepDeck site serves card data (``/cards/cheapest-printings``) but no image
 endpoint, and its ``imageUri`` values point at ``cards.scryfall.io`` too, so
@@ -22,7 +24,7 @@ import threading
 import uuid
 from collections import OrderedDict
 from collections.abc import Iterable
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -34,6 +36,10 @@ from . import scryfall
 LOGGER = logging.getLogger(__name__)
 
 SCRYFALL_IMAGE_ORIGIN = "https://cards.scryfall.io/"
+SCRYFALL_BACK_ORIGIN = "https://backs.scryfall.io/"
+"""Card backs. The usual Magic back as a 488x680 JPEG (about 80 KB), where the
+``cards.scryfall.io/back.png`` the table used before weighs 1.1 MB."""
+MAGIC_CARD_BACK_PATH = "normal/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg"
 SCRYFALL_SYMBOL_ORIGIN = "https://svgs.scryfall.io/"
 """Mana symbols (`card-symbols/R.svg`), cached like card images in their own folder."""
 IMAGE_HEADERS = {"Accept": "image/*", "User-Agent": "DeepDeckLearner/0.2"}
@@ -41,7 +47,7 @@ DEFAULT_DISK_BUDGET = 2 * 1024 * 1024 * 1024
 DEFAULT_MEMORY_BUDGET = 32 * 1024 * 1024
 MEMORY_MAX_ENTRIES = 128
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-UPSTREAM_CONCURRENCY = 4
+UPSTREAM_CONCURRENCY = 6
 PREFETCH_LIMIT = 400
 EVICT_TARGET_RATIO = 0.9
 
@@ -99,6 +105,8 @@ class CardImageCache:
         self._disk_lock = threading.Lock()
         self._disk_bytes: int | None = None
         self._warmed: set[str] = set()
+        self._resolve_lock = threading.Lock()
+        self._resolved: Path | None = None
 
     # -- public -------------------------------------------------------------
 
@@ -128,21 +136,29 @@ class CardImageCache:
                 self._inflight.pop(image_path, None)
 
     def prefetch(self, image_paths: Iterable[str]) -> int:
-        """Warm the disk cache one image at a time; never raises."""
-        fetched = 0
+        """Warm the disk cache, ``UPSTREAM_CONCURRENCY`` images at a time; never raises."""
+        pending = []
         for image_path in image_paths:
             if image_path in self._warmed:
                 continue
             # Tried once per process: a failure is left to the on-demand path.
             self._warmed.add(image_path)
-            try:
-                if self._disk_file(image_path).is_file():
-                    continue
-                self.get(image_path)
-                fetched += 1
-            except Exception as error:  # noqa: BLE001 - a warm-up must never fail a match.
-                LOGGER.debug("Card image prefetch skipped %s: %s", image_path, error)
-        return fetched
+            pending.append(image_path)
+        if not pending:
+            return 0
+        workers = min(UPSTREAM_CONCURRENCY, len(pending))
+        with ThreadPoolExecutor(workers, thread_name_prefix="card-image-prefetch") as pool:
+            return sum(pool.map(self._prefetch_one, pending))
+
+    def _prefetch_one(self, image_path: str) -> bool:
+        try:
+            if self._disk_file(image_path).is_file():
+                return False
+            self.get(image_path)
+            return True
+        except Exception as error:  # noqa: BLE001 - a warm-up must never fail a match.
+            LOGGER.debug("Card image prefetch skipped %s: %s", image_path, error)
+            return False
 
     # -- memory -------------------------------------------------------------
 
@@ -178,10 +194,22 @@ class CardImageCache:
         if self.directory is None:
             raise CardImageError("No disk cache.")
         parts = [part for part in validate_image_path(image_path).split("/") if part]
-        target = self.directory.joinpath(*parts)
-        if self.directory.resolve() not in target.resolve().parents:
+        base = self._resolved_directory()
+        target = base.joinpath(*parts)
+        if not parts or base not in target.parents:
             raise CardImageError("Invalid Scryfall image path.")
         return target
+
+    def _resolved_directory(self) -> Path:
+        # Resolved once, never per image: resolving a path while another prefetch
+        # thread creates its folders can fail on Windows.
+        assert self.directory is not None
+        with self._resolve_lock:
+            if self._resolved is None:
+                with contextlib.suppress(OSError):
+                    self.directory.mkdir(parents=True, exist_ok=True)
+                self._resolved = self.directory.resolve()
+            return self._resolved
 
     def _disk_get(self, image_path: str) -> tuple[bytes, str] | None:
         if self.directory is None:
@@ -254,7 +282,7 @@ class CardImageCache:
         with self._upstream:
             try:
                 response = scryfall.get_paced(
-                    self.origin + image_path, headers=IMAGE_HEADERS, timeout=20.0
+                    self.origin + image_path, headers=IMAGE_HEADERS, timeout=20.0, cdn=True
                 )
             except httpx.HTTPError as error:
                 raise CardImageError(f"The Scryfall image request failed: {error}") from error
@@ -297,6 +325,21 @@ def symbol_cache(root: Path | None) -> CardImageCache:
             directory = root / ".deepdeck" / "cache" / "mana-symbols" if root is not None else None
             cache = CardImageCache(directory, origin=SCRYFALL_SYMBOL_ORIGIN)
             _symbol_caches[key] = cache
+        return cache
+
+
+_back_caches: dict[str, CardImageCache] = {}
+
+
+def back_cache(root: Path | None) -> CardImageCache:
+    """Card backs from `backs.scryfall.io`: memory, then `.deepdeck/cache/card-backs`, then Scryfall."""
+    key = str(root.resolve()) if root is not None else ""
+    with _caches_lock:
+        cache = _back_caches.get(key)
+        if cache is None:
+            directory = root / ".deepdeck" / "cache" / "card-backs" if root is not None else None
+            cache = CardImageCache(directory, origin=SCRYFALL_BACK_ORIGIN)
+            _back_caches[key] = cache
         return cache
 
 

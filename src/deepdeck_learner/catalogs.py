@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from . import card_images, deck_legality
+from . import card_images, deck_legality, scryfall
 from .card_kinds import playable_card_count
 from .deck_visuals import deck_cover
 from .jobs import is_loopback_url
@@ -378,26 +378,137 @@ def scryfall_card_artwork(
         reverse=True,
     )
     for card in candidates:
-        faces = card.get("card_faces") or []
-        image = (card.get("image_uris") or {}).get("normal")
-        if not image and faces:
-            # Transform, modal and reversible cards may only have face images.
-            face = next(
-                (f for f in faces if str(f.get("name", "")).casefold() == name.casefold()), faces[0]
-            )
-            image = (face.get("image_uris") or {}).get("normal")
-        if not isinstance(image, str) or not image.startswith("https://cards.scryfall.io/"):
-            continue
-        return {
-            "name": card.get("name", name),
-            "imageUrl": image,
-            "scryfallId": card.get("id"),
-            "isToken": is_token,
-            "urlBack": (
-                (faces[1].get("image_uris") or {}).get("normal", "") if len(faces) > 1 else ""
-            ),
-        }
+        artwork = _scryfall_card_artwork_entry(card, name, is_token)
+        if artwork is not None:
+            return artwork
     return None
+
+
+def _scryfall_card_artwork_entry(
+    card: dict[str, Any], name: str, is_token: bool
+) -> dict[str, Any] | None:
+    """The artwork of one Scryfall card object, only from ``cards.scryfall.io``."""
+    faces = [face for face in card.get("card_faces") or [] if isinstance(face, dict)]
+    image = (card.get("image_uris") or {}).get("normal")
+    if not image and faces:
+        # Transform, modal and reversible cards may only have face images.
+        face = next(
+            (f for f in faces if str(f.get("name", "")).casefold() == name.casefold()), faces[0]
+        )
+        image = (face.get("image_uris") or {}).get("normal")
+    if not isinstance(image, str) or not image.startswith("https://cards.scryfall.io/"):
+        return None
+    return {
+        "name": card.get("name", name),
+        "imageUrl": image,
+        "scryfallId": card.get("id"),
+        "isToken": is_token,
+        "urlBack": (
+            (faces[1].get("image_uris") or {}).get("normal", "") if len(faces) > 1 else ""
+        ),
+    }
+
+
+MAX_ARTWORK_BATCH = 128
+_COLLECTION_BATCH = 75
+_artwork_by_name: dict[str, dict[str, Any] | None] = {}
+_ARTWORK_BY_NAME_LIMIT = 4096
+
+
+def _position_card_artwork(root: Path | None, name: str) -> dict[str, Any] | None:
+    """Artwork a position already resolved on this computer (no Scryfall call)."""
+    if root is None:
+        return None
+    try:
+        raw = json.loads((root / ".deepdeck" / "position-cards.json").read_text(encoding="utf-8"))
+        entry = raw["cards"].get(name.casefold())
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return None
+    image = entry.get("imageUrl") if isinstance(entry, dict) else None
+    if not isinstance(image, str) or not image.startswith("https://cards.scryfall.io/"):
+        return None
+    return {
+        "name": entry.get("name", name),
+        "imageUrl": image,
+        "scryfallId": entry.get("scryfallId") or entry.get("printingId"),
+        "isToken": False,
+        "urlBack": entry.get("urlBack", "") if isinstance(entry.get("urlBack"), str) else "",
+    }
+
+
+def scryfall_cards_artwork(
+    requests: list[dict[str, Any]], root: Path | None = None
+) -> list[dict[str, Any] | None]:
+    """Artwork for many visible cards at once, in request order (``None``: not found).
+
+    Each request is ``{name, token, power, toughness}`` and passes the same checks as
+    :func:`scryfall_card_artwork`. Cards are looked up together through Scryfall's
+    collection endpoint (75 names per paced call) instead of one call per name; tokens
+    keep their search, and names a position already resolved here need no call at all.
+    """
+    if len(requests) > MAX_ARTWORK_BATCH:
+        raise CatalogError("Too many cards in one artwork request.")
+    results: list[dict[str, Any] | None] = [None] * len(requests)
+    wanted: dict[str, list[int]] = {}
+    for index, request in enumerate(requests):
+        if not isinstance(request, dict):
+            raise CatalogError("Invalid card artwork request.")
+        name = str(request.get("name", "")).strip()
+        power, toughness = str(request.get("power", "")), str(request.get("toughness", ""))
+        if not 1 <= len(name) <= 150 or any(c in name for c in "\r\n\0"):
+            raise CatalogError("Invalid card artwork name.")
+        if re.match(r"^(?:hidden|unknown)(?:\s|:|$)", name, re.I):
+            raise CatalogError("Concealed card identities cannot be resolved.")
+        if len(power) > 12 or len(toughness) > 12:
+            raise CatalogError("Invalid token characteristics.")
+        if request.get("token"):
+            results[index] = scryfall_card_artwork(name, True, power, toughness)
+            continue
+        key = name.casefold()
+        if key in _artwork_by_name:
+            results[index] = _artwork_by_name[key]
+            continue
+        local = _position_card_artwork(root, name)
+        if local is not None:
+            _remember_artwork(key, local)
+            results[index] = local
+            continue
+        wanted.setdefault(name, []).append(index)
+    names = list(wanted)
+    for start in range(0, len(names), _COLLECTION_BATCH):
+        batch = names[start : start + _COLLECTION_BATCH]
+        try:
+            body = scryfall.post_collection(
+                # A two-faced card is asked by its front face ("Front // Back" is not found).
+                [{"name": name.split(" // ")[0]} for name in batch],
+                user_agent="DeepDeckLearner/0.2",
+                timeout=30.0,
+            )
+        except httpx.HTTPError as error:
+            raise CatalogError("Card artwork lookup is temporarily unavailable.") from error
+        found: dict[str, dict[str, Any]] = {}
+        for card in body.get("data", []):
+            if not isinstance(card, dict) or not isinstance(card.get("name"), str):
+                continue
+            faces = [face for face in card.get("card_faces") or [] if isinstance(face, dict)]
+            for card_name in [card["name"], *[str(face.get("name", "")) for face in faces]]:
+                if card_name and card_name.casefold() not in found:
+                    artwork = _scryfall_card_artwork_entry(card, card_name, False)
+                    if artwork is not None:
+                        found[card_name.casefold()] = artwork
+        for name in batch:
+            artwork = found.get(name.casefold()) or found.get(name.split(" // ")[0].casefold())
+            # Only a definite answer is kept: a failed call above raised before this.
+            _remember_artwork(name.casefold(), artwork)
+            for index in wanted[name]:
+                results[index] = artwork
+    return results
+
+
+def _remember_artwork(key: str, artwork: dict[str, Any] | None) -> None:
+    if len(_artwork_by_name) >= _ARTWORK_BY_NAME_LIMIT:
+        _artwork_by_name.pop(next(iter(_artwork_by_name)))
+    _artwork_by_name[key] = artwork
 
 
 @lru_cache(maxsize=256)

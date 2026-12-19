@@ -84,6 +84,8 @@ type PixiRuntime = {
   ) => Record<string, unknown>;
   pixiCombatLinks: (combat: Record<string, unknown>) => any[];
   projectGameSessionView: (view: EngineView, options: Record<string, unknown>) => Projection;
+  /** A Scryfall image URL routed through the host's image cache (PixiImageUrl.mjs). */
+  pixiImageUrl: (url: string) => string;
   // Pass turn loop shared with the site (PixiQuickPlay.mjs).
   passTurnStep: (projection: Projection, run: QuickPlayRun | null) => QuickPlayStep;
   rememberStack: (run: QuickPlayRun, projection: Projection) => QuickPlayRun;
@@ -183,6 +185,27 @@ export type StackPlaybackEntry = {
 };
 
 const pixi = DeepDeckPixi as unknown as PixiRuntime;
+
+/**
+ * A card image in the table's own windows (choices, previews): through the
+ * Learner's image cache like the board, a name tile while there is no image
+ * yet, and one more try after a failure before keeping the tile.
+ */
+function TableCardImage({ url, name, alt = "" }: { url?: string; name: string; alt?: string }) {
+  const src = url ? pixi.pixiImageUrl(url) : "";
+  const [state, setState] = useState({ src, attempt: 0, failed: false });
+  const current = state.src === src ? state : { src, attempt: 0, failed: false };
+  if (!src || current.failed) return <span className="pixi-table-card-fallback" role="img" aria-label={alt || undefined}>{name}</span>;
+  return <img
+    key={current.attempt}
+    src={src}
+    alt={alt}
+    onError={() => {
+      if (current.attempt) setState({ ...current, failed: true });
+      else window.setTimeout(() => setState({ ...current, attempt: 1 }), 1000);
+    }}
+  />;
+}
 
 function sceneCard(card: any, kind: string, zone: string, interaction: Interaction, chosenNames: Record<string, string> = {}) {
   const id = String(card?.id ?? "");
@@ -384,7 +407,7 @@ const SPECTATOR_STAGE: BroadcastStageProps = { scenes: null, frameIndex: 0, play
 /** Host settings for every Pixi table: Learner branding, English text, no diagnostics. */
 export const PIXI_HOST_PROPS = {
   brandName: "Deep Deck Learner",
-  cardBackUrl: "/api/scryfall-images/back.png",
+  cardBackUrl: "/api/scryfall-backs/normal/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg",
   // Mana symbols through the Learner's own cache: the browser never calls svgs.scryfall.io.
   manaSymbolBaseUrl: "/api/scryfall-symbols/card-symbols/",
   labels: PIXI_LABELS,
@@ -953,7 +976,12 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       void runSequence(actionIds);
     };
   }, [actionsBusy, runSequence]);
-  const missingArtKey = JSON.stringify(missingArtworkRequests(scene));
+  // The cards an open choice shows (Ponder's top three, a search) sit in a hidden
+  // zone: they are on none of the scene's lists, so they are added here.
+  const missingArtKey = JSON.stringify(missingArtworkRequests(scene, [
+    ...(cardChoice?.cards ?? []),
+    ...(cardChoice?.revealedCards ?? []),
+  ]));
   useEffect(() => {
     let active = true;
     for (const request of JSON.parse(missingArtKey) as ArtworkRequest[]) {
@@ -1549,7 +1577,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       </div>}
     </aside>}
     {hoveredCard?.imageUrl && <div className="pixi-hover-preview" aria-hidden="true">
-      <img src={hoveredCard.imageUrl} alt="" />
+      <TableCardImage url={hoveredCard.imageUrl} name={hoveredCard.name} />
     </div>}
     {visualError && <div className="pixi-visual-error" role="alert">Pixi: {visualError}</div>}
     {!isReplay && <>{dungeonChoice && <div className="pixi-dungeon-choice" role="dialog" aria-label={dungeonChoice.prompt}>
@@ -1613,7 +1641,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
           onFocus={() => setHoveredCard(card)}
           onBlur={() => setHoveredCard(null)}
         >
-          <img src={card.imageUrl} alt="" />
+          <TableCardImage url={card.imageUrl} name={card.name} />
           <span>{card.name}</span>
           {card.revealed && <small className="pixi-choice-zone">{zoneLabel(card.sourceZone)}</small>}
           {order >= 0 && <b>{order + 1}</b>}

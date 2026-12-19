@@ -191,3 +191,50 @@ def test_prefetch_never_raises_and_warms_the_disk(
     assert card_images.prefetch_in_background(tmp_path, object()) is None
     monkeypatch.setattr(card_images, "image_cache", lambda root: 1 / 0)
     assert card_images.prefetch_in_background(tmp_path, decks) is None
+
+
+def test_prefetch_warms_a_cold_deck_in_parallel_within_the_upstream_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    active = 0
+    peak = 0
+    lock = threading.Lock()
+    paced: list[bool] = []
+
+    def get_paced(url: str, *, cdn: bool = False, **kwargs: Any) -> httpx.Response:
+        nonlocal active, peak
+        paced.append(cdn)
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        threading.Event().wait(0.05)  # Scryfall's round trip.
+        with lock:
+            active -= 1
+        return image_response(url)
+
+    monkeypatch.setattr(scryfall, "get_paced", get_paced)
+    cache = CardImageCache(tmp_path)
+    paths = [f"normal/front/a/card{index}.jpg" for index in range(20)]
+    started = time.perf_counter()
+    assert cache.prefetch(paths) == 20
+    elapsed = time.perf_counter() - started
+    assert all((tmp_path / path).is_file() for path in paths)
+    # One after the other would take 20 round trips; in parallel, a handful.
+    assert 1 < peak <= card_images.UPSTREAM_CONCURRENCY
+    assert elapsed < 20 * 0.05 / 2
+    # Image files are spaced by the CDN pacer, never queued behind card-data calls.
+    assert paced == [True] * 20
+    assert cache.prefetch(paths) == 0  # Tried once per process.
+
+
+def test_cdn_pacing_is_separate_from_the_api_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scryfall, "MIN_INTERVAL_SECONDS", 0.1)
+    monkeypatch.setattr(scryfall, "CDN_MIN_INTERVAL_SECONDS", 0.02)
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    monkeypatch.setattr(time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(scryfall, "_last_request_at", 1000.0)
+    monkeypatch.setattr(scryfall, "_cdn_last_request_at", 1000.0)
+    scryfall._wait_for_cdn_turn()
+    scryfall._wait_for_turn()
+    assert slept == [pytest.approx(0.02), pytest.approx(0.1)]

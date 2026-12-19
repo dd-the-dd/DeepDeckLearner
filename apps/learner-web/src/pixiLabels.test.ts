@@ -62,7 +62,7 @@ describe("Pixi table text", () => {
     expect(PIXI_HOST_PROPS.showDiagnostics).toBe(false);
     expect(PIXI_HOST_PROPS.labels).toBe(PIXI_LABELS);
     // F-08: images and mana symbols only through the Learner's proxies.
-    expect(PIXI_HOST_PROPS.cardBackUrl).toBe("/api/scryfall-images/back.png");
+    expect(PIXI_HOST_PROPS.cardBackUrl).toBe("/api/scryfall-backs/normal/0/a/0aeebaf5-8c7d-4636-9e82-8c27447861f7.jpg");
     expect(PIXI_HOST_PROPS.manaSymbolBaseUrl).toBe("/api/scryfall-symbols/card-symbols/");
   });
 });
