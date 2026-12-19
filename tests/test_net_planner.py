@@ -140,3 +140,29 @@ def test_an_ability_granted_to_a_creature_is_activated_from_that_creature() -> N
     decision_ = Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
     step = Step("act:me:Lesson:granted:0:0@Wolf@by:Bear")
     assert [a.id for a in NetPlannerAgent(Stub())._matching(decision_, net, step)] == ["act"]
+
+
+def test_the_creature_the_plan_sacrifices_is_chosen_as_the_effect_resolves() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    offering = {"name": "Offering", "typeLine": "Sorcery", "manaCost": "{R}", "rules": [  # sacrifice a creature: its power to each player
+        {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+            {"kind": "sacrificePermanents", "bind": "actionResult:0", "count": {"kind": "integer", "value": 1},
+             "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+             "where": {"kind": "cardTypeContains", "value": "Creature"}},
+            {"kind": "dealDamage", "source": {"kind": "self"}, "recipient": {"kind": "eachPlayer"},
+             "amount": {"kind": "powerOf", "object": {"kind": "singleBoundObject", "binding": "actionResult:0"}}}]}]}
+    bear, wurm = creature("Bear", 2, 2), creature("Wurm", 5, 5)
+    net = build_petri_net([offering] * 10 + [bear] * 5 + [wurm] * 5, [bear] * 20)
+    assert "cast:me:Offering~Wurm" in net.transitions
+    raw = observation("precombatMain", 20)
+    raw["players"][0]["hand"] = [{"instanceId": "o1", "definition": offering}]
+    raw["players"][0]["battlefield"].append({"instanceId": "b1", "controller": ME, "definition": bear})
+    cast = Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": [
+        {"id": "cast", "kind": "castSpell", "cardInstanceId": "o1", "label": "Cast Offering from hand"}]}, Game(raw, ME))
+    agent = NetPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(cast, net, Step("cast:me:Offering~Wurm"))] == ["cast"]
+    choice = Decision("r", ME, {"id": "r", "kind": "resolutionChoice", "playerId": ME, "options": [
+        {"id": f"pick-{i}", "kind": "chooseResolution", "label": f"Choose {i}",
+         "decisions": {"sacrificePermanents": [i]}} for i in ("b1", "w1")]}, Game(raw, ME))
+    assert asyncio.run(agent.make_decision(choice)).action_id == "pick-w1"  # the Wurm, not the cheaper Bear

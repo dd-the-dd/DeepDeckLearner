@@ -71,6 +71,9 @@ class NetPlannerAgent(Agent):
         self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
         self._combat: dict[str, Any] = {}
         self._explanation: dict[str, object] | None = None
+        self._sacrifice: str | None = None
+        """The card of the creature the last chosen plan step sacrifices: an effect that has me
+        choose it as it resolves (a `resolutionChoice`) takes that one."""
         self.counters: Counter[str] = Counter()
         self.decision_ms: list[float] = []
         self.search_ms: list[float] = []
@@ -134,6 +137,9 @@ class NetPlannerAgent(Agent):
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         started = time.perf_counter()
         try:
+            planned = self._planned_sacrifice(decision)
+            if planned is not None:
+                return planned
             if decision.kind not in PLANNED:
                 return await self._fall_back(decision, None)
             self.counters["decisions"] += 1
@@ -255,8 +261,30 @@ class NetPlannerAgent(Agent):
                 return step
         return None
 
+    def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
+        """A choice made as an effect resolves (`resolutionChoice`) of the permanent to sacrifice:
+        the creature of the card the plan's step sacrificed, when an option names only that card."""
+        if decision.kind != "resolutionChoice" or not self._sacrifice:
+            return None
+        wanted = _fold(self._sacrifice)
+        for action in decision.actions:
+            chosen = action.raw.get("decisions") or {}
+            ids = [i for key, value in chosen.items() if "sacrific" in str(key).casefold() and isinstance(value, list)
+                   for i in value if isinstance(i, str)]
+            if ids and all(wanted in _names(getattr(decision.game.card(i), "name", None)) for i in ids):
+                self._sacrifice = None
+                self.counters["planned.sacrifice"] += 1
+                self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
+                                     "reason": f"{action.label or action.id}: the plan's step sacrifices it.",
+                                     "netPlan": {"model": MODEL}}
+                return decision.choose(action)
+        return None
+
     def _matching(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
         t = net.transitions[step.transition]
+        sacrificed = t.provenance.get("sacrifices")
+        info = net.kinds.get(("me", sacrificed)) if isinstance(sacrificed, str) else None
+        self._sacrifice = str((info or {}).get("card") or sacrificed) if sacrificed else None
         kind = {"cast": "castSpell", "land": "playLand", "activate": "activateAbility"}.get(t.kind)
         if kind is None or t.side not in (None, "me"):
             return []
