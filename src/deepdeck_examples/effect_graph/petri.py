@@ -4293,6 +4293,16 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         declared = sum(1 for c in sides.get(active, {}).get("battlefield") or []
                        if isinstance(c, Mapping) and str(c.get("instanceId") or "") in attacking)
         marking[f"attacks:{active}"] = max(0.0, marking[f"creatures:{active}"] - declared)
+        if not any(isinstance(e, Mapping) and e.get("kind") == "attackDeclared" and e.get("turnNumber") == turn
+                   for e in observation.get("events") or []):
+            # not finished yet: the attack triggers of the creatures declared so far are still to
+            # come (the Engine puts them on the stack once the declaration is done, CR 508.3a)
+            for instance in sorted(attacking):
+                attacker = placed.get(instance)
+                attack = net.transitions.get(f"attack:{attacker[0]}:{attacker[1]}") if attacker else None
+                for place, weight in attack.outputs if attack is not None else []:
+                    if place.startswith("trig:"):
+                        marking[place] += weight.value(marking)
     for place in net.places:
         if place.startswith(f"once:{active}:"):
             marking[place] = 1
