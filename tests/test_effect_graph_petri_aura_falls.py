@@ -87,3 +87,17 @@ def test_an_aura_follows_its_creature_into_a_derived_kind() -> None:
     marking = net.settle(net.fire(marking, "cast:me:Wing@Wolf+haste"))
     assert marking["bf:me:Swift"] == 1 and marking["bf:me:Wing"] == 1  # neither falls
     assert marking["enchants:me:Swift:me:Wolf+haste+flying"] == 1
+
+
+def test_the_reader_puts_an_enchanted_creature_in_the_aura_s_derived_kind() -> None:
+    wing = _keyword_aura("Wing", "flying")
+    net = build_petri_net([wing] * 10 + [WOLF] * 10, [WOLF] * 20)
+    mine = {"instanceId": "w1", "controller": "p1", "owner": "p1", "definition": WOLF}
+    plain = {"instanceId": "w2", "controller": "p1", "owner": "p1", "tapped": True, "definition": WOLF}
+    aura = {"instanceId": "a1", "controller": "p1", "owner": "p1", "attachedTo": "w1", "definition": wing}
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [mine, plain, aura]},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain"}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking["bf:me:Wolf+flying"] == 1 and marking["enchants:me:Wing:me:Wolf+flying"] == 1
+    assert not marking.get("bf:me:Wolf") and marking["tapped:me:Wolf"] == 1  # the other one stays plain
