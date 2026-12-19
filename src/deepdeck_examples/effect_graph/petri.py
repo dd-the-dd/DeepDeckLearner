@@ -1460,6 +1460,8 @@ class NetBuilder:
         # an activated ability a spell grants a creature until end of turn: walked as a piece of its
         # own (`Card:granted:n`), whose activation `granted_abilities` moves onto the creature
         self.sweep_filters: dict[str, Any] = {}
+        self._only_mode: tuple[str, str] | None = None
+        """While a spell of several modes is cast one mode at a time: its decision and the mode."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
         """Per pending `eachDestroy:` place: the sides, the filter, and the mode it belongs to."""
         self.untargetable: list[tuple[str, str, Any, str | None]] = []
@@ -1760,6 +1762,8 @@ class NetBuilder:
         for edge in edges:
             kind = edge["type"]
             q = edge.get("quantity")
+            if self._other_mode(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                continue  # an effect of a mode this move does not choose
             if _delayed(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 # a delayed trigger's effect ("at the beginning of the next end step, sacrifice
                 # it"): not done as the ability resolves, so the next main phase and combat do not see it
@@ -2052,6 +2056,18 @@ class NetBuilder:
         kept = [t for t in out if t.id not in self._bare_pumps]
         self._grant_pump, self._bare_pumps = False, set()
         return kept or out
+
+    def _other_mode(self, definition: Mapping[str, Any], path: str) -> bool:
+        """The effect at `path` belongs to a mode other than the one the move being built chooses
+        (`self._only_mode`: the decision and the mode), under its `selectionContains` condition."""
+        if self._only_mode is None:
+            return False
+        head = re.match(r"(rules\[\d+\]\.effects\[\d+\])", path)
+        node = _node_at(definition.get("rules"), head.group(1)) if head else None
+        condition = (node or {}).get("condition") or {} if isinstance(node, Mapping) else {}
+        selection = condition.get("selection") or {}
+        return condition.get("kind") == "selectionContains" and \
+            selection.get("decisionId") == self._only_mode[0] and str(condition.get("value")) != self._only_mode[1]
 
     def _modal_target_edges(self, base: Transition, edges: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """The target edges whose variants are expanded: the first one; or, for a spell whose
@@ -2850,6 +2866,19 @@ class NetBuilder:
         permanent. With storm, each effect of the spell repeats once per spell cast before it this
         turn (the copies), read on the storm count before this cast adds to it."""
         rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
+        modes = _several_modes(rules) if self._only_mode is None else None
+        if modes is not None:
+            # "choose one or more": one cast per mode, each with that mode's effects only (more
+            # modes at once, and what escalate makes them cost, are not built)
+            decision, options = modes
+            for mode in options:
+                self._only_mode = (decision, mode)
+                try:
+                    self.cast(side, name, definition, f"{suffix}#{mode}", reads, extra, mana_cost,
+                              zone=zone, after=after, card=card)
+                finally:
+                    self._only_mode = None
+            return
         reducers = tuple(r for card_filter, r in self.reducers.get(side, []) if self._matches(definition, card_filter))
         mana_arcs, generic = self.mana_cost_arcs(side, mana_cost, reducers)
         life = [a for a in extra if a[0] == "life"]
@@ -2859,7 +2888,7 @@ class NetBuilder:
             inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)), *mana_arcs, *extra],
             reads=reads, generic=generic,
             outputs=[(f"storm:{side}", const(1)), *[(f"lifeLost:{side}", w) for _, w in life]],
-            provenance={"card": name, "path": "manaCost"},
+            provenance={"card": name, "path": "manaCost", **({"mode": self._only_mode[1]} if self._only_mode else {})},
         )
         t.guards += [Guard(place, "<=", const(0), "prohibition") for place in self.prohibited.get(f"cast:{side}", [])]
         permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
@@ -3564,8 +3593,8 @@ class NetBuilder:
             pending = [p for p, _ in t.outputs if p in self.each_destroys]
             if not pending:
                 continue
-            modes: list[str | None] = [*sorted({str(self.each_destroys[p][2]) for p in pending
-                                                if self.each_destroys[p][2] is not None})]
+            modes: list[str | None] = [] if t.provenance.get("mode") else \
+                [*sorted({str(self.each_destroys[p][2]) for p in pending if self.each_destroys[p][2] is not None})]
             del self.net.transitions[t.id]
             for mode in modes or [None]:
                 chosen = [p for p in pending if mode is None or self.each_destroys[p][2] in {None, mode}]
@@ -6046,6 +6075,23 @@ def _mirrored_arcs(entry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
     return [(_mirrored_place(p), w) for p, w in inputs], [(_mirrored_place(p), w) for p, w in outputs], [({**edge, "from": _mirrored_place(str(edge.get("from"))),
                                            "to": _mirrored_place(str(edge.get("to")))}, how, what)
                                           for edge, how, what in picks]
+
+
+def _several_modes(rules: Sequence[Mapping[str, Any]]) -> tuple[str, list[str]] | None:
+    """A spell whose caster chooses one or more of its modes (a `chooseModes` of a maximum above
+    1, its effects conditioned on the choice): the decision's id and its modes, else None."""
+    for rule in rules:
+        if rule.get("kind") != "spellAbility":
+            continue
+        for decision in (rule.get("declaration") or {}).get("decisions") or []:
+            if not isinstance(decision, Mapping) or decision.get("kind") != "chooseModes":
+                continue
+            maximum = decision.get("maximum")
+            top = _number(maximum.get("value")) if isinstance(maximum, Mapping) else _number(maximum)
+            options = [str(o) for o in decision.get("options") or []]
+            if top > 1 and len(options) > 1:
+                return str(decision.get("id")), options
+    return None
 
 
 def _delayed(definition: Mapping[str, Any], path: str) -> bool:
