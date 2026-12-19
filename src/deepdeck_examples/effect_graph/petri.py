@@ -4181,6 +4181,10 @@ class NetBuilder:
         self.reducers: dict[str, list[tuple[Any, tuple[float, str, bool]]]] = defaultdict(list)
         self.flash: dict[str, list[tuple[Any, str]]] = defaultdict(list)
         self.prohibited: dict[str, list[str]] = defaultdict(list)
+        self.attack_filters: dict[str, Any] = {}
+        """Per `prohibit:attack:` place: the creatures it keeps from attacking (None: every one)."""
+        self.attack_taxes: dict[str, list[tuple[float, str]]] = defaultdict(list)
+        """Per attacking player: (mana per attacker, source card's `side:name`) of each attack tax."""
         self.permissions: dict[str, str] = {}
         self.attached: dict[str, dict[str, Any]] = {}
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
@@ -4226,6 +4230,16 @@ class NetBuilder:
                         place = self.net.place(f"prohibit:{scope}:{s}:{name}", "prohibition", s, conserved=False)
                         self.prohibited[f"{scope}:{s}"].append(place)
                         presence.append((place, const(1)))
+                        if scope == "attack":
+                            objects = modifier.get("objects") or {}
+                            self.attack_filters[place] = objects.get("where") if isinstance(objects, Mapping) else None
+                elif kind == "attackTax":
+                    # each creature attacking the source's controller costs its controller this much
+                    # (CR 508.1h): a generic cost on its attack, not on any spell
+                    self.net.families[f"cost:{kind}"] += 1
+                    raw = modifier.get("amount")
+                    k = (self.quantity(raw, side).constant() or 1.0) if raw is not None else 1.0
+                    self.attack_taxes[other(side)].append((k, f"{side}:{name}"))
                 elif kind in COSTS:
                     self.net.families[f"cost:{kind}"] += 1
                     if COSTS[kind] == "reducer":
@@ -4632,6 +4646,7 @@ class NetBuilder:
         self.sweeps()
         self.add_land_untaps()
         add_control_net(self.net)
+        self.attack_restrictions()
         self.regenerations()
         self.zero_toughness_dies()
         self.damage_leaves()
@@ -4649,6 +4664,33 @@ class NetBuilder:
         self.attach_at_once()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def attack_restrictions(self) -> None:
+        """What keeps a creature from attacking, or makes it cost (CR 508.1c, 508.1h): a "can't
+        attack" static blocks each attack whose creature its filter accepts while its source stays
+        (`prohibit:attack:` > 0); an attack tax is a generic cost on each attack, per copy of its
+        source on the battlefield. Run once the control net has the attacks."""
+        from .graph import other
+
+        for t in self.net.transitions.values():
+            if t.kind != "attack" or t.side is None:
+                continue
+            side, kind = str(t.side), t.id.split(":", 2)[2]
+            info = self.net.kinds.get((side, kind))
+            if info is None:
+                continue
+            definition = next((self.definitions.get(q, {}).get(str(name)) for q in (side, other(side))
+                               for name in (info.get("base") or kind, info.get("card") or kind)
+                               if self.definitions.get(q, {}).get(str(name)) is not None), None)
+            for place in self.prohibited.get(f"attack:{side}", []):
+                where = self.attack_filters.get(place)
+                if where and not (definition is not None and self.kind_accepts(definition, info, where)):
+                    continue
+                t.guards.append(Guard(place, "<=", const(0), "prohibition"))
+            terms = tuple((k, f"{zone}:{source.split(':', 1)[0]}:{source.split(':', 1)[1]}", False)
+                          for k, source in self.attack_taxes.get(side, []) for zone in BATTLEFIELD_ZONES)
+            if terms:
+                t.generic = (side, Lin(0.0, terms, floor=0.0))
 
     def held_targets(self) -> None:
         """A targeted move whose target the other player can take at instant speed waits on the
