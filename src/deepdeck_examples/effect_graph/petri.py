@@ -3923,6 +3923,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             if name and f"hand:{side}:{name}" in net.places:
                 marking[f"hand:{side}:{name}"] += 1
             seen[name] += 1
+        for item in observation.get("stack") or []:
+            # a spell of the player's on the stack is a card out of its library too
+            card = item.get("card") if isinstance(item, Mapping) else None
+            if isinstance(card, Mapping) and str(card.get("owner") or card.get("controller")) == str(player.get("id")):
+                seen[faces.get(_card_name(card), _card_name(card))] += 1
         for zone, short in (("graveyard", "gy"), ("exile", "exile")):
             cards = [c for c in player.get(zone) or [] if isinstance(c, Mapping)]
             marking[f"{short}:{side}"] = float(len(cards))

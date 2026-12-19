@@ -1432,3 +1432,12 @@ def test_an_ability_that_must_target_a_creature_has_no_move_without_one() -> Non
              "then": [{"kind": "destroyPermanent", "permanent": {"id": "targetPermanent", "kind": "chosenTarget"}}]}]}]}
     net = build_petri_net([snuff] * 10 + [BEAR] * 10, [BEAR] * 20)
     assert "cast:me:Snuff" in net.transitions and "cast:me:Snuff@Bear" in net.transitions
+
+
+def test_a_spell_on_the_stack_is_out_of_the_library() -> None:
+    bolt = {"name": "Twin Verdict", "typeLine": "Instant", "manaCost": "{R}", "rules": []}
+    net = build_petri_net([bolt] * 2 + [FOREST] * 18, [BEAR] * 20)
+    observation = _observation([], 0)
+    observation["observation"]["stack"] = [{"card": {"definition": bolt, "instanceId": "v1", "owner": "p1"}}]
+    marking = marking_from_decision(net, observation, decks={"me": [bolt] * 2 + [FOREST] * 18})
+    assert marking["lib:me:Twin Verdict"] == 1  # one cast, one left
