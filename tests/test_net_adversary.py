@@ -931,3 +931,39 @@ def test_payments_other_than_the_greedy_one_are_searched_once_it_loses() -> None
     assert root.children is None and root.pn < INF
     search._expand(root, frozenset(), True)
     assert not root.held and len(root.children or []) > first
+
+
+def test_counters_go_on_the_creature_of_the_side_the_variant_names() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm"])
+    _with(net, Transition("act:me:Wurm:1#me:Ox", "activate", "me", "Wurm", "Wurm: a counter on Ox",
+                          inputs=[("bf:me:Wurm", const(1))], outputs=[("bf:me:Wurm", const(1))],
+                          provenance={"card": "Wurm", "ability": 1, "counters": "Ox"}))
+    options = [{"id": f"act-{i}", "kind": "activateAbility", "cardInstanceId": "w1", "label": "Activate Wurm",
+                "decisions": {"abilityRuleIndex": 1, "targetPermanent": [{"permanent": {"instanceId": i}}]}}
+               for i in ("o2", "o1")]
+    decision_ = _priority([], [card("w1", WURM, ME), card("o1", OX, ME)], [], options)
+    decision_.game.raw["players"][1]["battlefield"].append(card("o2", OX, THEM))
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("act:me:Wurm:1#me:Ox"))] == ["act-o1"]
+
+
+def test_a_target_chosen_as_the_trigger_resolves_is_the_one_the_plan_aimed_at() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position([], hand=("Zap",), lands=1, deck=(WURM, ZAP))
+    zap = {"instanceId": "z1", "controller": ME, "owner": ME, "definition": ZAP}
+    cast = [{"id": "cast-zap", "kind": "castSpell", "cardInstanceId": "z1", "label": "Cast Zap",
+             "decisions": {"castSourceZone": "hand"}}]  # the target is chosen later
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(_priority([zap], [], [], cast), net, Step("cast:me:Zap@Bear"))] == ["cast-zap"]
+    # the trigger's target, as it resolves: my own Wurm first, their Bear second
+    options = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "z1", "label": "Choose targets",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("w1", "b2")]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
+    game = _priority([], [card("w1", WURM, ME)], [], []).game.raw
+    game["players"][0]["hand"] = [zap]
+    game["players"][1]["battlefield"] = [card("b2", BEAR, THEM)]
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-b2" and agent.counters["planned.target"] == 1

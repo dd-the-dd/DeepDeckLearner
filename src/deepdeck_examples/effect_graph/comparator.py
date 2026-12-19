@@ -130,7 +130,8 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         if place.startswith("phase:"):
             out[place] = value
             continue
-        parts = place.split(":")
+        # a kind's name may hold a colon (`stolen:<card>`, `token:<name>`): zone and side first
+        parts = place.split(":", 2)
         if parts[0] == "trig" and len(parts) >= 2:
             out[f"triggers:{parts[1]}"] += value
             continue
@@ -270,9 +271,10 @@ def compare(predicted: Mapping[str, float], observed: Mapping[str, float], *,
     return out
 
 
-FAVOURABLE = {"life": 1.0, "power": 1.0, "toughness": 1.0, "poison": -1.0, "tapped": -1.0}
+FAVOURABLE = {"life": 1.0, "power": 1.0, "toughness": 1.0, "poison": -1.0, "tapped": -1.0, "manaLeft": 1.0}
 """The direction in which a quantity of mine is better for me (the opponent's: the other way).
-More of my permanents tapped is worse for me; more of the opponent's is better."""
+More of my permanents tapped is worse for me; more of the opponent's is better. More mana left
+(a mana floating that the net spent, an untapped land) only adds payments a line need not use."""
 
 
 def favourable(d: Divergence, me: str = "me") -> bool:
