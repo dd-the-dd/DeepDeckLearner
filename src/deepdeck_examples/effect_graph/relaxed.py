@@ -236,9 +236,9 @@ class Relaxation:
              fired: int, used: Mapping[str, float]) -> tuple[int, tuple[str, ...]]:
         """How often `c` fires in this layer, and when it cannot, the places whose growth may let
         it (none: never again in this evaluation)."""
-        allowed = INF
+        allowed: float = INF
         if c.t.max_fires is not None:
-            allowed = c.t.max_fires - fired
+            allowed = float(c.t.max_fires - fired)
             if allowed <= 0:
                 return 0, ()
         for place, weight, value, blockers in c.reads_c:
@@ -440,7 +440,7 @@ class Relaxation:
         for c in alive:
             if fires.get(c.t.id, 0) > 0:
                 continue
-            need: float = 1
+            need: float = 1.0
             conditions = [(p, w.bound(hi, lo, False)) for p, w in c.reads]
             conditions += [(p, r.bound(hi, lo, False)) for p, r in c.ge]
             conditions += [(p, w.bound(hi, lo, False)) for p, w, _ in c.consumed]
