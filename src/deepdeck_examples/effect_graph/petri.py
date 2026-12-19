@@ -651,6 +651,55 @@ def carried(place: str) -> Lin:
     return Lin(0.0, ((1.0, place, False),), floor=-1e9)
 
 
+DEFENSIVE_KEYWORDS = frozenset({"flying", "reach", "firstStrike", "doubleStrike", "deathtouch", "indestructible",
+                                "hexproof", "shroud", "protection", "lifelink"})
+"""Keywords that change what a creature does against an attack or a spell on its opponent's turn
+(the rest, haste, unblockable, menace, trample, only matter when it attacks)."""
+
+
+def instant_answers(net: PetriNet, player: str) -> list[Transition]:
+    """The player's moves at instant speed (outside its own turn: casts and activations that read
+    its instant window) that can change the outcome of its opponent's turn, read from their arcs:
+    - a permanent of its leaves the battlefield (a sacrifice, an exile, a return: what the
+      opponent's line targets or fights may be gone);
+    - its creatures grow (a bonus, counters), get a defensive keyword (`DEFENSIVE_KEYWORDS`), untap,
+      or a creature enters (one more blocker);
+    - it gains life, puts a card in its hand, or touches the opponent's side (its life, its
+      creatures, its spells).
+    Left out: mana, the bookkeeping of what is attached to its creatures, and moves whose only
+    effect is to tap its own creatures or to give them keywords that matter when they attack
+    (they only take blockers away)."""
+    out = []
+    window = instant_window(player)
+    foe = defender_of(net, player)
+    for t in net.transitions.values():
+        if t.urgent or t.side != player or t.kind not in {"activate", "cast"} or \
+                not any(p == window for p, _ in t.reads):
+            continue
+        taken = sum(w.constant() or 1.0 for p, w in t.inputs if p == f"perms:{player}")
+        given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{player}")
+        grows = any(p.split(":", 1)[0] in (*BONUS_ZONES, "ctr") and p.split(":")[1:2] == [player]
+                    and (w.constant() is None or (w.constant() or 0) > 0) for p, w in t.outputs)
+        def kinds_in(arcs: list[tuple[str, Expr]]) -> set[str]:
+            return {p.split(":", 2)[2] for p, _ in arcs if p.split(":", 1)[0] in BATTLEFIELD_ZONES
+                    and p.split(":")[1:2] == [player] and (player, p.split(":", 2)[2]) in net.kinds}
+
+        def defensive(kind: str) -> set[str]:
+            return set(DEFENSIVE_KEYWORDS & net.kinds[(player, kind)]["keywords"])
+
+        before = set().union(*(defensive(k) for k in kinds_in(t.inputs))) if kinds_in(t.inputs) else set()
+        guarded = any(defensive(k) - before for k in kinds_in(t.outputs) - kinds_in(t.inputs))
+        untaps = any(p.startswith(f"tapped:{player}:") for p, _ in t.inputs) and \
+            any(p.startswith(f"bf:{player}:") for p, _ in t.outputs)
+        enters = any(p == f"creatures:{player}" for p, _ in t.outputs)
+        gains = any(p in {f"lifeGained:{player}", f"hand:{player}"} for p, _ in t.outputs)
+        touches = any(p.split(":")[1:2] == [foe] and not p.startswith(("mana:", "window:", "enchants:", "carry:", "loose:"))
+                      for p, _ in [*t.inputs, *t.outputs])
+        if taken > given or grows or guarded or untaps or enters or gains or touches:
+            out.append(t)
+    return out
+
+
 def defender_of(net: PetriNet, player: str) -> str:
     """Who a player's creatures attack: the next player (the opponent, with two)."""
     index = net.players.index(player)
