@@ -3412,7 +3412,7 @@ class NetBuilder:
         """"Destroy each permanent a filter accepts" (CR 701.7): every creature of each kind the
         filter accepts (keywords as granted) and every copy of each other permanent card it accepts,
         on each side it reaches, goes to its owner's graveyard at once (a token ceases to exist),
-        the counts falling with them; an Aura destroyed leaves its links. A one-mode spell (at most
+        the counts falling with them; a destroyed Aura keeps its links (`auras_leave`). A one-mode spell (at most
         one mode chosen) with such a destroy in more than one mode: one move per mode."""
         for t in list(self.net.transitions.values()):
             pending = [p for p, _ in t.outputs if p in self.each_destroys]
@@ -3469,8 +3469,7 @@ class NetBuilder:
                     for card_type, count in (("Land", "lands"), ("Artifact", "artifacts")):
                         if _is_type(definition, card_type):
                             gone[count].append(place)
-                if _is_type(definition, "Aura"):
-                    t.resets += [p for p in sorted(self.net.places) if p.startswith(f"enchants:{q}:{card}:")]
+                # a destroyed Aura's links stay: `auras_leave` sees it gone and undoes its bonus
                 gone["noncreature"] += [p for p in (f"bf:{q}:{card}", f"tapped:{q}:{card}") if p in self.net.places]
             counts = {key: Lin(0.0, tuple((1.0, p, False) for p in places)) for key, places in gone.items()}
             every = Lin(0.0, (*counts.get("creatures", Lin(0.0)).terms, *counts.get("noncreature", Lin(0.0)).terms))
@@ -3478,6 +3477,49 @@ class NetBuilder:
                                                    if key in {"creatures", "lands", "artifacts"}]
             if "gy" in counts:
                 t.outputs.append((f"gy:{q}", counts["gy"]))
+
+    def auras_leave(self) -> None:
+        """An Aura that leaves the battlefield takes its bonus with it (CR 613): while an Aura of a
+        name has more links (`enchants:side:Aura:q:kind`) than copies on the battlefield, one link
+        goes, as a state-based check. A creature the Aura moved to a derived kind (its keywords,
+        its body with the bonus) goes back to the kind it came from, in the zone it is in; a
+        bonus the Aura put on the kind's `boost` and `tough` is taken off. Run after
+        `auras_fall`."""
+        links: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for place in sorted(p for p in self.net.places if p.startswith("enchants:")):
+            _, side, aura, _, _ = place.split(":", 4)
+            links[(side, aura)].append(place)
+        for (side, aura), places in sorted(links.items()):
+            attached = getattr(self, "attached", {}).get(f"{side}:{aura}")
+            if not attached:
+                continue
+            # more links than copies of the Aura on the battlefield: one of them has left
+            gone = Guard(f"bf:{side}:{aura}", "<=", Lin(-1.0, tuple((1.0, p, False) for p in places), floor=-1e9))
+            for place in places:
+                q, holder = place.split(":", 4)[3:]
+                info = self.net.kinds.get((q, holder))
+                if info is None:
+                    continue
+                parents: tuple[str, ...] = tuple(info.get("parents") or ())
+                parent = self.net.kinds.get((q, parents[0])) if parents else None
+                gained = set(info["keywords"]) - set(parent["keywords"]) if parent is not None else set()
+                label = f"{aura} has left {holder}"
+                if parent is not None and gained and gained <= set(attached["keywords"]):
+                    for zone in BATTLEFIELD_ZONES:
+                        self.net.add(Transition(
+                            f"unattach:{side}:{aura}:{q}:{holder}{'' if zone == 'bf' else '@' + zone}", "fall", side,
+                            aura, label, urgent=True, guards=[gone],
+                            inputs=[(place, const(1)), (f"{zone}:{q}:{holder}", const(1))],
+                            outputs=[(f"{zone}:{q}:{parents[0]}", const(1))]))
+                    continue
+                definition = self.definitions.get(q, {}).get(str(info.get("card")), {})
+                more_power, more_toughness = _per_attachment(definition)
+                power, toughness = attached["power"] + more_power, attached["toughness"] + more_toughness
+                self.net.add(Transition(
+                    f"unattach:{side}:{aura}:{q}:{holder}", "fall", side, aura, label, urgent=True, guards=[gone],
+                    inputs=[(place, const(1))],
+                    outputs=[(f"boost:{q}:{holder}", carried_const(-power)),
+                             (f"tough:{q}:{holder}", carried_const(-toughness))]))
 
     def sweeps(self) -> None:
         """Damage to each creature a filter accepts (CR 120.3): the pending amount of a move
@@ -4802,6 +4844,7 @@ class NetBuilder:
         self.damage_leaves()
         self.aura_links()
         self.auras_fall()
+        self.auras_leave()
         self.count_bonuses()
         self.artifacts_leave()
         self.held_targets()
