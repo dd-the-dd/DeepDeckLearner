@@ -507,7 +507,12 @@ cdef class RelaxKernel:
             if not ok:
                 verdict = False
                 break
-        self.verdict[c] = 1 if verdict else 0
+        # a plain statement: Cython 3.3 compiles `vector[i] = a if b else c` through an unbound
+        # reference temporary, a write to stray memory
+        if verdict:
+            self.verdict[c] = 1
+        else:
+            self.verdict[c] = 0
         self.v_l.push_back(c)
         return verdict
 
