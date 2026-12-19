@@ -58,6 +58,8 @@ HYPOTHESES = 3
 """Hidden answers searched per opponent window: the most damaging ones it may hold."""
 """The side that moves next at a leaf is half an action closer."""
 LOSS_PLACES = ("lifeLost", "poison", "libOut")
+H_CACHE = 20000
+"""Relaxed evaluations kept per search (a full cache is cleared)."""
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -173,8 +175,8 @@ class Mover:
         self.banned: set[str] = set()
         """Transitions the Engine refused (no legal action for them where the net had them
         enabled): left out of the search."""
-        self.needs = {t.id: tuple(p for p, w in [*t.inputs, *t.reads]
-                                  if (w.constant() or 0.0) > 0 and not p.startswith("mana:"))
+        self.needs = {t.id: frozenset(p for p, w in [*t.inputs, *t.reads]
+                                      if (w.constant() or 0.0) > 0 and not p.startswith("mana:"))
                       for t in [*self.choices, *self.forced]}
         """Places (other than mana) each move needs a token from: a quick test before its arcs."""
 
@@ -221,12 +223,13 @@ class Mover:
         after it (a canonical order for several responses in a row)."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         pool = list(self.choices if choices is None else choices) + (self.forced if forced else [])
+        held = {p for p, v in marking.items() if v > 0}
         for t in pool:
+            if not self.needs.get(t.id, frozenset()) <= held:
+                continue
             if t.id in self.banned:
                 continue
             if after is not None and t.kind in CHOICES and t.id <= after:
-                continue
-            if any(marking.get(p, 0.0) <= 0 for p in self.needs.get(t.id, ())):
                 continue
             mana = self.with_mana(marking, t)
             if mana is None:
@@ -370,23 +373,31 @@ class AndOrSearch:
 
     def h(self, marking: Mapping[str, float], *, theirs: bool = False) -> HResult:
         key = ("them" if theirs else "me", marking_key(marking))
-        if key not in self._h:
-            started = time.perf_counter()
-            self._h[key] = (self.them if theirs else self.me).evaluate(marking)
-            (self.h_opp_ms if theirs else self.h_me_ms).append(1000 * (time.perf_counter() - started))
-            self.evaluations += 1
-            if len(self._h) > 20000:
-                self._h.clear()
-        return self._h[key]
+        cached = self._h.get(key)
+        if cached is not None:
+            return cached
+        started = time.perf_counter()
+        result = (self.them if theirs else self.me).evaluate(marking)
+        (self.h_opp_ms if theirs else self.h_me_ms).append(1000 * (time.perf_counter() - started))
+        self.evaluations += 1
+        if len(self._h) >= H_CACHE:
+            self._h.clear()  # a full cache starts over (the entry just computed is kept below)
+        self._h[key] = result
+        return result
 
     def my_turn(self, marking: Mapping[str, float]) -> bool:
         return any(marking.get(phase_place(self.player, s), 0.0) >= 1 for s in STEPS)
 
     def terminal(self, marking: Mapping[str, float], *, horizon: bool) -> str | None:
+        """"win" once my `Victory` token is there, or once every opponent has lost while I have
+        not: the game is over (CR 104.2a), and `claim` only moves the token, so a line need not
+        spend a move on it."""
         if marking.get(self.goal, 0.0) >= 1:
             return "win"
         if marking.get(self.their_goal, 0.0) >= 1 or marking.get(f"Lost:{self.player}", 0.0) >= 1:
             return "loss"
+        if all(marking.get(f"Lost:{q}", 0.0) >= 1 for q in self.net.players if q != self.player):
+            return "win"
         if horizon and not self.my_turn(marking):
             return "horizon"
         return None
@@ -584,7 +595,10 @@ class AndOrSearch:
         node.children = []
         for steps, child in children:
             # transpositions: one node per position (moves in another order reach the same one)
-            node.children.append((steps, self._table.setdefault(self._key(child), child)))
+            child = self._table.setdefault(self._key(child), child)
+            if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
+                self._init(child, horizon)  # a finished game needs no h: its numbers are known now
+            node.children.append((steps, child))
         if not node.children:
             node.pn, node.dn = (INF, 0.0) if node.mine else (0.0, INF)
 

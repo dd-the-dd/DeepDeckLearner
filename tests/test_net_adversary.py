@@ -69,7 +69,7 @@ def test_proof_numbers_prove_a_win_through_every_block() -> None:
     result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
     assert result.status == "proven"
     mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
-    assert {"attack:me:Wurm", "attack:me:Ox"} <= set(mine) and mine[-1] == "claim:me"
+    assert {"attack:me:Wurm", "attack:me:Ox"} <= set(mine)
     answered = {r["response"] for r in result.responses}
     assert {"opponent blocks Wurm with Bear", "opponent blocks Ox with Bear"} <= answered
 
@@ -95,6 +95,33 @@ def test_damage_to_any_target_hits_the_player_or_a_creature_not_both() -> None:
     assert not any(p == "lifeLost:opponent" for p, _ in kill.outputs)
     assert any(p == "bf:opponent:Bear" for p, _ in kill.inputs)
     assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+
+
+def test_a_full_evaluation_cache_starts_over_without_losing_the_new_entry(monkeypatch: Any) -> None:
+    monkeypatch.setattr("deepdeck_examples.effect_graph.adversarial.H_CACHE", 2)
+    net, marking = position(["Wurm"])
+    search = AndOrSearch(net, "me")
+    for life in (3, 4, 5, 6):
+        assert search.h({**marking, "startLife:opponent": life}).h is not None
+    assert len(search._h) <= 2 and search.evaluations == 4
+
+
+def test_an_opponent_who_lost_is_a_win_without_the_claim_move() -> None:
+    net, marking = position([], their_life=3, hand=("Bolt",), lands=1, deck=(BOLT,))
+    search = AndOrSearch(net, "me")
+    lost = {**marking, "Lost:opponent": 1.0}
+    assert search.terminal(lost, horizon=True) == "win"
+    assert search.terminal({**lost, "Lost:me": 1.0}, horizon=True) == "loss"
+    search.ban(["claim:me"])  # the Engine ends the game at 0 life: no move needed after the hit
+    result = search.prove(marking, max_nodes=200, max_seconds=10)
+    assert result.status == "proven"
+    assert "cast:me:Bolt" in [s.transition for steps, side in result.line if side == "me" for s in steps]
+
+
+def test_a_move_that_ends_the_game_is_known_when_its_parent_is_expanded() -> None:
+    net, marking = position([], their_life=3, hand=("Bolt",), lands=1, deck=(BOLT,))
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=1, max_seconds=10)
+    assert result.status == "proven" and result.nodes == 1  # the root's expansion sees the win
 
 
 def test_expectimax_values_each_move_as_a_probability_of_winning() -> None:
