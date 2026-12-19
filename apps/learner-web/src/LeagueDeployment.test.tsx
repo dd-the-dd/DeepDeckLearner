@@ -143,14 +143,49 @@ test('League dropdown uses the selected agent format, case-insensitively',async(
   expect(screen.getByRole('option',{name:/Legacy League/})).toBeInTheDocument();
   expect(screen.queryByRole('option',{name:/Commander League|Closed League/})).toBeNull();
 });
-test('local drafts require explicit publication consent before joining',async()=>{
+test('sending an unpublished deck publishes it first, then sends its agent',async()=>{
   const draft={...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]};
-  show({agents:[draft],siteAccount:account});await choose();
-  expect(api.syncDeckWorkspace).not.toHaveBeenCalled();expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button',{name:'Publish decks & join'}));
+  let published:()=>void=()=>{};
+  vi.mocked(api.syncDeckWorkspace).mockImplementation(()=>new Promise(resolve=>{published=()=>resolve({} as api.DeckWorkspace);}));
+  show({agents:[draft],siteAccount:account});
+  await pickDeck();
+  expect(screen.getByText('Publishes the deck, then adds')).toBeInTheDocument();
+  await waitFor(()=>expect(screen.getByLabelText('League')).toBeEnabled());
+  fireEvent.change(screen.getByLabelText('League'),{target:{value:competition.versionId}});
+  expect(await screen.findByText('Publishing deck…')).toBeInTheDocument();
+  // The deck's own Publish path, which never replaces a conflicting site version.
+  expect(api.syncDeckWorkspace).toHaveBeenCalledExactlyOnceWith('localdeck-abc','publish',false,1);
+  expect(api.prepareLeagueDecks).not.toHaveBeenCalled();expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
+  published();
   await waitFor(()=>expect(api.appendLeagueQueueEntry).toHaveBeenCalledOnce());
-  expect(api.syncDeckWorkspace).toHaveBeenCalledWith('localdeck-abc','publish',false,1);
   expect(api.prepareLeagueDecks).toHaveBeenCalledWith(['localdeck-abc']);
+  expect(vi.mocked(api.appendLeagueQueueEntry).mock.calls[0][1].deckVersionIds).toEqual(['localdeck-abc']);
+});
+test('a failed publication names the deck, sends nothing and leaves the row retryable',async()=>{
+  const draft={...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]};
+  vi.mocked(api.syncDeckWorkspace).mockRejectedValueOnce(new api.ApiError('The site draft changed since your last sync. Download its changes or explicitly replace it with this local version.',409));
+  show({agents:[draft],siteAccount:account});await choose();
+  expect(await screen.findByRole('alert')).toHaveTextContent('Tempo could not be published: The site draft changed since your last sync.');
+  expect(screen.getByRole('alert')).not.toHaveTextContent('Refresh');
+  expect(api.prepareLeagueDecks).not.toHaveBeenCalled();expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
+  expect(screen.queryByText('Refresh to reconcile')).toBeNull();
+  // No refresh: choosing the League again retries, and still never forces the site version.
+  expect(screen.getByLabelText('League')).toHaveValue('');
+  await waitFor(()=>expect(screen.getByLabelText('League')).toBeEnabled());
+  vi.mocked(api.syncDeckWorkspace).mockResolvedValueOnce({} as api.DeckWorkspace);
+  fireEvent.change(screen.getByLabelText('League'),{target:{value:competition.versionId}});
+  await waitFor(()=>expect(api.appendLeagueQueueEntry).toHaveBeenCalledOnce());
+  expect(vi.mocked(api.syncDeckWorkspace).mock.calls.map(call=>call[2])).toEqual([false,false]);
+});
+test('only the selected deck is checked and sent, not the agent\'s other decks',async()=>{
+  // The pilot also masters an unpublished draft; sending its published deck never touches it.
+  const draft={...deck,id:'localdeck-mill',name:'Mono blue mill'};
+  const pilot={...agent,deckVersionIds:['localdeck-mill',deck.id],decks:[draft,deck]};
+  show({agents:[pilot],siteAccount:account});await choose();
+  await waitFor(()=>expect(api.appendLeagueQueueEntry).toHaveBeenCalledOnce());
+  expect(api.prepareLeagueDecks).toHaveBeenCalledExactlyOnceWith([deck.id]);
+  expect(api.syncDeckWorkspace).not.toHaveBeenCalled();
+  expect(vi.mocked(api.appendLeagueQueueEntry).mock.calls[0][1].deckVersionIds).toEqual([deck.id]);
 });
 test('API key alone does not authorize publication of private drafts',async()=>{
   show({agents:[{...agent,deckVersionIds:['localdeck-abc'],decks:[{...deck,id:'localdeck-abc'}]}]});
@@ -168,11 +203,16 @@ test('missing mastered deck blocks append and publication',async()=>{
   expect(within(screen.getByRole('listbox',{name:'Deck choices'})).getByRole('option',{name:/^Tempo/})).toHaveTextContent('⛔ Not on this computer');
   expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();expect(api.syncDeckWorkspace).not.toHaveBeenCalled();
 });
-test('deck preparation failure does not append and requires explicit reconciliation',async()=>{
+test('deck preparation failure does not append and leaves the row retryable without a refresh',async()=>{
   vi.mocked(api.prepareLeagueDecks).mockRejectedValueOnce(new api.ApiError('Deck changed on site',409));
   show({siteAccount:account});await choose();
   expect(await screen.findByRole('alert')).toHaveTextContent('Deck changed on site');
-  expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();expect(screen.getByLabelText('Agent')).toBeDisabled();
+  expect(api.appendLeagueQueueEntry).not.toHaveBeenCalled();
+  expect(screen.queryByText('Refresh to reconcile')).toBeNull();
+  await waitFor(()=>expect(screen.getByLabelText('League')).toBeEnabled());
+  expect(screen.getByLabelText('Agent')).toHaveValue(agent.id);
+  fireEvent.change(screen.getByLabelText('League'),{target:{value:competition.versionId}});
+  await waitFor(()=>expect(api.appendLeagueQueueEntry).toHaveBeenCalledOnce());
 });
 test('uncertain append never retries automatically, even after error dismissal',async()=>{
   vi.mocked(api.appendLeagueQueueEntry).mockRejectedValueOnce(new TypeError('Connection lost'));

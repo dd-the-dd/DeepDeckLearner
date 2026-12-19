@@ -323,6 +323,9 @@ def _agent_and_config(arguments: argparse.Namespace) -> tuple[Agent, AgentConfig
                     raise ValueError("Invalid League deck bindings")
                 published = []
                 for deck_id in policy.get("deckVersionIds", []):
+                    # A mastered deck without a published version is not advertised.
+                    if deck_id not in bindings:
+                        continue
                     version_id = str(bindings[deck_id])
                     UUID(version_id)
                     published.append(version_id)

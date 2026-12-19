@@ -35,7 +35,7 @@ from .card_models import (
     refresh_playtest_deck,
 )
 from .database import connect, with_retry
-from .deck_sync import published_deck_version
+from .deck_sync import league_deck_bindings
 from .dependencies import (
     current_revision,
     engine_binary,
@@ -2716,9 +2716,10 @@ class JobManager:
             if not set(decks).issubset(allowed):
                 raise JobValidationError("Choose only decks attached to this agent.")
             try:
-                # The SDK manifest must advertise published versions for every deck
-                # this agent supports, while local policy/source retain local IDs.
-                bindings = {value: published_deck_version(self.root, value) for value in allowed}
+                # The SDK manifest advertises published versions, while the local policy and
+                # source keep local IDs. Only the decks sent must be published; the agent's
+                # other decks are advertised when they already are.
+                bindings = league_deck_bindings(self.root, sorted(allowed), decks)
             except ValueError as error:
                 raise JobValidationError(str(error)) from error
             decks = list(dict.fromkeys(bindings[value] for value in decks))

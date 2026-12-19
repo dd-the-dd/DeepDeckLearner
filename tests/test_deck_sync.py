@@ -254,6 +254,47 @@ def test_deployment_maps_all_published_decks_without_modifying_local_agent(
     assert list_agents(tmp_path)[0]["decks"][0]["syncStatus"]["needsPublishing"] is True
 
 
+def test_sending_one_deck_never_requires_the_agents_other_unpublished_decks(
+    tmp_path: Path, site: Site
+) -> None:
+    """Regression: a League send checked every deck its agent masters and named an
+    unrelated unpublished deck ("Publish the current version of Mono blue mill...")."""
+    chosen = _deck(tmp_path)
+    other = deck_workshop.create_deck(
+        tmp_path,
+        {
+            "name": "Mono blue mill",
+            "format": "legacy",
+            "cards": [{"name": "Island", "quantity": 60, "section": "main"}],
+        },
+    )
+    policy = create_agent(
+        tmp_path,
+        {"name": "Pilot", "format": "legacy", "deckVersionIds": [other["id"], chosen["id"]]},
+    )
+    deck_sync.publish_deck(tmp_path, chosen["id"])
+    manager = JobManager(tmp_path)
+    payload = {
+        "model_id": policy["id"],
+        "competition_version_id": "competition-1",
+        "deck_version_ids": [chosen["id"]],
+        "continuous": True,
+    }
+    argv, _, _ = manager._matchmaking_command(payload)
+    assert argv[argv.index("--deck-version-id") + 1] == VERSION_ID
+    mapping_path = Path(argv[argv.index("--league-deck-id-map") + 1])
+    # The unpublished deck is not advertised; the worker still loads the agent.
+    assert json.loads(mapping_path.read_text()) == {chosen["id"]: VERSION_ID}
+    _, config = _agent_and_config(parser().parse_args(argv[3:]))
+    assert config.decks.deck_ids == (VERSION_ID,)
+    assert deck_sync.league_deck_bindings(
+        tmp_path, [other["id"], chosen["id"]], [chosen["id"]]
+    ) == {chosen["id"]: VERSION_ID}
+    # Sending the unpublished deck itself names that deck.
+    with pytest.raises(JobValidationError, match="Mono blue mill"):
+        manager._matchmaking_command({**payload, "deck_version_ids": [other["id"]]})
+
+
 def test_league_playbook_variant_reaches_the_worker_with_each_local_deck(
     tmp_path: Path, site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:

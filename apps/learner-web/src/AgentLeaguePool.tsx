@@ -16,6 +16,8 @@ import Notice from './Notice';
 import { DECK_FORMATS, formatLabel } from './deck-search';
 
 export type AgentLeaguePoolProps={account:AccountStatus|null;siteAccount:LeagueAccount|null;connection?:LeagueConnection|null;agents:ProgrammaticAgent[];decks?:DeckSummary[];competitions:CompetitionSummary[];jobs:Job[];refresh:()=>void|Promise<void>;openSettings:()=>void;preferredAgentId?:string;capacity?:LeagueCapacity|null};
+/** A send that failed before anything reached the pool: the row stays as chosen and retryable. */
+class RetryableSendError extends Error {}
 const activeJob=(job:Job)=>job.kind==='matchmaking.agent'&&['queued','running'].includes(job.status);
 const sameFormat=(a:string,b:string)=>a.trim().toLowerCase()===b.trim().toLowerCase();
 export function poolAgentStatus(entry:LeagueQueueEntry,jobs:Job[],queue?:LeagueQueue|null):string {
@@ -112,28 +114,40 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,d
   async function act(operation:()=>Promise<void>){
     if(pending.current)return;
     pending.current=true;epoch.current+=1;setBusy(true);setError('');setNotice('');
-    try{await operation();}catch(reason){if(mounted.current){setError(reason instanceof Error?reason.message:'The change could not be confirmed.');setReconcile(true);}}
+    try{await operation();}catch(reason){if(mounted.current){
+      setError(reason instanceof Error?reason.message:'The change could not be confirmed.');
+      // Only an outcome the pool cannot confirm locks the row until a refresh.
+      if(reason instanceof RetryableSendError)setLeagueId('');else setReconcile(true);
+    }}
     finally{epoch.current+=1;pending.current=false;if(mounted.current){setBusy(false);setProgress('');}}
   }
   async function reloadPool(){if(pending.current)return;await act(async()=>{const value=await loadLeagueQueue();setQueue(value);setReadError('');setReconcile(false);});setReload(value=>value+1);}
-  async function add(id:string,competitionId:string,publish=false,variant:PlaybookChoice=playbook,chosenDeck:string=deckId){
+  /** Sends the selected deck's agent to the League. Only the selected deck is checked and sent;
+   * when its current version is not published yet, the player's send publishes it first through
+   * the deck's own Publish path, which never replaces a conflicting site version. */
+  async function add(id:string,competitionId:string,variant:PlaybookChoice=playbook,chosenDeck:string=deckId){
     const selected=agents.find(item=>item.id===id);
     const entryDeck=leagueDecks.find(item=>item.id===chosenDeck);
     const league=competitions.find(item=>item.versionId===competitionId&&item.status.trim().toLowerCase()==='active');
     if(locked||!account?.valid||!selected||!league||!entryDeck||!sameFormat(selected.format,league.format)||!mastersDeck(selected,entryDeck.id)||issuesOf(entryDeck).some(issue=>issue.level==='error')||occupied.has(id))return;
     const drafts=isLocalDraft(entryDeck)?[entryDeck]:[];
-    // Selecting a league never silently publishes private local deck drafts.
-    if(drafts.length&&(!publish||!siteAccount?.valid))return;
+    if(drafts.length&&!siteAccount?.valid)return;
     await act(async()=>{
       let accepted=false,writing=false,published=0;
       try{
         let current=await loadLeagueQueue();
         if(current.entries.some(entry=>entry.agentId===id))throw new Error('This agent is already in the pool. Refresh to see its status.');
-        for(const deck of drafts){setProgress(`Publishing ${deck.name}…`);await syncDeckWorkspace(deck.id,'publish',false,deck.version);published+=1;}
-        if(siteAccount?.valid){setProgress('Checking League decks…');await prepareLeagueDecks([entryDeck.id]);}
+        for(const deck of drafts){
+          setProgress('Publishing deck…');
+          try{await syncDeckWorkspace(deck.id,'publish',false,deck.version);}
+          catch(reason){throw new Error(`${deck.name} could not be published: ${reason instanceof Error?reason.message:'the site did not confirm it.'}`);}
+          published+=1;
+        }
+        setProgress('Sending…');
+        if(siteAccount?.valid)await prepareLeagueDecks([entryDeck.id]);
         current=await loadLeagueQueue();
         if(current.entries.some(entry=>entry.agentId===id))throw new Error('This agent was added elsewhere. Refresh the pool.');
-        setProgress('Adding agent…');writing=true;
+        writing=true;
         const saved=await appendLeagueQueueEntry(current.revision,{agentId:id,competitionVersionId:competitionId,deckVersionIds:[entryDeck.id],lease:{mode:'continuous'},...(variant?{playbook:variant}:{})});
         accepted=true;setQueue(saved);setDeckId('');setAgentId('');setPlaybook(false);setLeagueId('');
         if(saved.status==='paused'&&!saved.entries.some(entry=>entry.turn)&&!saved.controllerError){
@@ -142,11 +156,14 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,d
         setNotice(`${selected.name} added. ${saved.status==='pausing'?'The pool is pausing; resume it when ready.':'Server places are assigned as capacity becomes available.'}`);
       }catch(reason){
         const uncertain=writing&&(!(reason instanceof ApiError)||reason.status>=500);
-        throw new Error((accepted?'Agent added; pool activation could not be confirmed.':uncertain?'The pool update could not be confirmed.':reason instanceof Error?reason.message:'The agent could not be added.')+' Refresh before retrying.'+(published?` ${published} deck publication(s) remain saved on the site.`:''));
+        const kept=published?` ${entryDeck.name} is now published on the League site.`:'';
+        if(accepted||uncertain)throw new Error((accepted?'Agent added; pool activation could not be confirmed.':'The pool update could not be confirmed.')+' Refresh before retrying.'+kept);
+        // Nothing reached the pool: the row stays as chosen; choose the League again to retry.
+        throw new RetryableSendError((reason instanceof Error?reason.message:'The agent could not be added.')+kept);
       }finally{try{await refresh();}catch{if(accepted)setNotice('Agent added. The library could not refresh; do not add it again. Refresh the pool to check.');}}
     });
   }
-  function chooseAgent(id:string,variant:PlaybookChoice){setAgentId(id);setPlaybook(variant);const next=agents.find(a=>a.id===id),league=competitions.find(c=>c.versionId===leagueId);if(league&&next&&sameFormat(league.format,next.format))void add(id,leagueId,false,variant);else setLeagueId('');}
+  function chooseAgent(id:string,variant:PlaybookChoice){setAgentId(id);setPlaybook(variant);const next=agents.find(a=>a.id===id),league=competitions.find(c=>c.versionId===leagueId);if(league&&next&&sameFormat(league.format,next.format))void add(id,leagueId,variant);else setLeagueId('');}
   /** Choosing a deck preselects the latest general agent among its pilots that are free to join. */
   function chooseDeck(id:string){
     setDeckId(id);setLeagueId('');
@@ -191,7 +208,7 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,d
         <span role="cell"><DeckPicker variant="compact" label="" ariaLabel="Deck" placeholder="+ Choose a deck" decks={leagueDecks} value={deckId} issues={issuesOf} onChange={chooseDeck}/></span>
         <span role="cell"><AgentPicker label="" ariaLabel="Agent" placeholder={deck?'Choose its pilot':'Choose a deck first'} disabled={locked||!account?.valid||!deck} agents={agents} masters={deckId||undefined} agentId={agentId} playbook={playbook} disabledReason={poolNote} onChange={choice=>chooseAgent(choice.agentId,choice.playbook)}/></span>
         <label role="cell"><span className="sr-only">League</span><select aria-label="League" disabled={locked||!account?.valid||!agent} value={leagueId} onChange={event=>chooseLeague(event.target.value)}><option value="">Choose a League</option>{eligible.map(item=><option key={item.versionId} value={item.versionId}>{item.name} · {item.timeControl}</option>)}</select></label>
-        <span role="cell" className="agent-pool-add-status">{busy?progress||'Saving…':reconcile?'Refresh to reconcile':agent&&leagueId&&localDrafts.length?'Deck publication needed':'Adds automatically'}</span><span role="cell"/>
+        <span role="cell" className="agent-pool-add-status">{busy?progress||'Saving…':reconcile?'Refresh to reconcile':localDrafts.length&&siteAccount?.valid?'Publishes the deck, then adds':'Adds automatically'}</span><span role="cell"/>
       </div>
       {queue?.entries.map(entry=><div className="agent-pool-row" role="row" key={entry.id}><span role="cell">{entry.deckVersionIds.map(id=>leagueDecks.find(item=>item.id===id)?.name??'Saved deck').join(', ')}</span><span role="cell"><strong>{entry.name}</strong><small>{formatLabel(entry.format)}</small></span><span role="cell">{competitions.find(item=>item.versionId===entry.competitionVersionId)?.name??'Saved League'}</span><span role="cell"><AgentStatus entry={entry} jobs={jobs} queue={queue}/></span><span role="cell" className="agent-pool-row-actions">{entry.state==='blocked'&&editable&&<button type="button" disabled={locked} onClick={()=>void act(async()=>{setQueue(await controlLeagueQueue('retry',queue!.revision,entry.id));})}>Review & retry</button>}<button type="button" aria-label={`Remove ${entry.name}`} title={entry.turn?'Pause and let this competition finish before removal.':'Remove from the pool'} disabled={locked||!!entry.turn} onClick={()=>void act(async()=>{setQueue(await removeLeagueQueueEntry(entry.id,queue!.revision));})}>Remove</button></span></div>)}
       {independent.map(job=><div className="agent-pool-row" role="row" key={job.id}><span role="cell"/><span role="cell"><strong>{agents.find(agent=>agent.id===job.model_id)?.name??job.label}</strong></span><span role="cell">Independent League connection</span><span role="cell"><span className="agent-pool-status">{job.details?.leagueRun?.activeEntries?'In competition':job.details?.leagueRun?.serverRegistered?'Connected to server':'Connecting'}</span></span><span role="cell"/></div>)}
@@ -199,6 +216,6 @@ export default function AgentLeaguePool({account,siteAccount,connection,agents,d
     {!queue&&!readError&&<p role="status">Loading your agents…</p>}
     {agent&&!eligible.length&&<Notice>No active {formatLabel(agent.format)} League is available.</Notice>}
     {deckProblem&&<Notice tone="error">{deckProblem}</Notice>}
-    {agent&&leagueId&&localDrafts.length>0&&<Notice>{localDrafts.length} local deck(s) need publishing. {siteAccount?.valid?<button type="button" disabled={locked||!!deckProblem} onClick={()=>void add(agent.id,leagueId,true)}>Publish decks & join</button>:<button type="button" onClick={openSettings}>Sign in to publish decks</button>}</Notice>}
+    {localDrafts.length>0&&!siteAccount?.valid&&<Notice>Sign in to the League site to publish {localDrafts[0].name} when its agent joins. <button type="button" onClick={openSettings}>Sign in to publish decks</button></Notice>}
   </section>;
 }

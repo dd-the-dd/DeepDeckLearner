@@ -622,8 +622,25 @@ def published_deck_version(root: Path, deck_id: str) -> str:
             f"Publish the current version of {deck['name']} before sending its agent to the League."
         )
     if deck.get("sync", {}).get("platformUrl") != platform_url():
-        raise ValueError("This deck was published to another League server.")
+        raise ValueError(f"{deck['name']} was published to another League server.")
     return str(summary["publishedVersionId"])
+
+
+def league_deck_bindings(root: Path, mastered: Any, selected: list[str]) -> dict[str, str]:
+    """The published League version of each deck an agent advertises when it is sent.
+
+    The selected decks are the ones it plays: each must have its current version published on
+    this League server, and an error names that deck. The agent's other mastered decks are
+    advertised only when they already are; one that is not is left out rather than blocking a
+    send that does not use it."""
+    bindings = {deck: published_deck_version(root, deck) for deck in selected}
+    for deck in mastered:
+        if deck not in bindings:
+            try:
+                bindings[deck] = published_deck_version(root, deck)
+            except ValueError:
+                continue
+    return bindings
 
 
 def prepare_league_decks(root: Path, deck_ids: list[str]) -> dict[str, Any]:
