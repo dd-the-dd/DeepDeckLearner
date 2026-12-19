@@ -771,3 +771,88 @@ def test_the_reduced_search_still_proves_and_reports_no_disproof() -> None:
     search = AndOrSearch(net, "me")
     search.reduce = True
     assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "budget"
+
+
+# -- following a line: the Engine's options the plan's move is -----------------------------------------
+
+
+def test_a_divergence_the_proof_survives_is_proven_again_not_distrusted() -> None:
+    agent = AdversarialPlannerAgent(Stub(), first_pns_ms=10000, pns_ms=10000, expectimax_ms=2000)
+    agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    passing = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    first = asyncio.run(agent.make_decision(decision("priority", "precombatMain", passing, mine)))
+    assert first.action_id == "pass" and agent.counters["pns.proven"] == 1
+    # I lost life the proof did not foresee: the line diverges, the win does not
+    later = decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)
+    later.game.raw["players"][0]["life"] = 17
+    second = asyncio.run(agent.make_decision(Decision("d", ME, later.raw, Game(later.game.raw, ME))))
+    assert agent.counters["line.mismatch"] == 1 and agent.counters["line.reproved"] == 1
+    assert agent._distrust is None and second.action_id in {"attack:w1", "attack:o1"}
+
+
+def _with(net: Any, transition: Transition) -> Any:
+    for place, _ in [*transition.inputs, *transition.outputs]:
+        net.place(place, "test", "me")
+    net.add(transition)
+    return net
+
+
+def _priority(hand: list[dict[str, Any]], battlefield: list[dict[str, Any]], graveyard: list[dict[str, Any]],
+              options: list[dict[str, Any]], stats: dict[str, Any] | None = None) -> Decision:
+    raw = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0, "calculatedStats": stats or {},
+           "players": [{"id": ME, "life": 20, "library": [], "hand": hand, "battlefield": battlefield,
+                        "graveyard": graveyard, "landPlaysRemaining": 0},
+                       {"id": THEM, "life": 20, "libraryCount": 40, "handCount": 3, "battlefield": [],
+                        "graveyard": []}]}
+    return Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+
+
+def test_the_engine_option_takes_the_card_the_plan_picks() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    raise_ = {**creature("Raise", 0, 0), "typeLine": "Sorcery"}
+    net, _ = position([])
+    _with(net, Transition("cast:me:Raise:Ox", "cast", "me", "Raise", "Raise: Ox", inputs=[("hand:me:Raise", const(1))],
+                          outputs=[("bf:me:Ox", const(1))], provenance={"card": "Raise", "picks": "Ox"}))
+    options = [{"id": f"cast-{i}", "kind": "castSpell", "cardInstanceId": "r1", "label": "Cast Raise from hand",
+                "decisions": {"castSourceZone": "hand", "targetCard": [{"card": {"instanceId": i}}]}}
+               for i in ("w1", "o1")]
+    decision_ = _priority([{"instanceId": "r1", "definition": raise_}], [],
+                          [{"instanceId": "w1", "definition": WURM}, {"instanceId": "o1", "definition": OX}], options)
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Raise:Ox"))] == ["cast-o1"]
+
+
+def test_an_ability_on_its_own_source_is_activated_from_the_copy_of_the_moves_kind() -> None:
+    from deepdeck_examples.effect_graph.petri import register_kind
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm"])
+    register_kind(net, "me", "Wurm+menace", power=5, toughness=5, keywords={"menace"}, card="Wurm")
+    for kind in ("Wurm", "Wurm+menace"):
+        _with(net, Transition(f"act:me:Wurm:0+menace@{kind}", "activate", "me", "Wurm", f"Wurm: {kind} gets menace",
+                              inputs=[(f"bf:me:{kind}", const(1))], outputs=[("bf:me:Wurm+menace", const(1))],
+                              provenance={"card": "Wurm", "ability": 0, "grant": "menace", "kind": kind}))
+    options = [{"id": f"act-{i}", "kind": "activateAbility", "cardInstanceId": i, "label": "Activate Wurm",
+                "decisions": {"abilityRuleIndex": 0}} for i in ("w1", "w2")]
+    stats = {"w1": {"keywords": ["menace"]}, "w2": {}}
+    decision_ = _priority([], [card("w1", WURM, ME), card("w2", WURM, ME)], [], options, stats)
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("act:me:Wurm:0+menace@Wurm"))] == ["act-w2"]
+    assert [a.id for a in agent._matching(decision_, net, Step("act:me:Wurm:0+menace@Wurm+menace"))] == ["act-w1"]
+
+
+def test_a_modal_spell_is_cast_with_one_mode_at_its_base_cost() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    charm = {**creature("Charm", 0, 0), "typeLine": "Instant"}
+    net, _ = position([])
+    _with(net, Transition("cast:me:Charm", "cast", "me", "Charm", "Charm", inputs=[("hand:me:Charm", const(1))],
+                          outputs=[("charmed", const(1))], provenance={"card": "Charm"}))
+    options = [{"id": f"cast-{'-'.join(modes)}", "kind": "castSpell", "cardInstanceId": "c1", "label": "Cast Charm",
+                "decisions": {"castSourceZone": "hand", "chosenModes": modes}}
+               for modes in (["mode1", "mode2"], ["mode2"], ["mode1", "mode2", "mode3"])]
+    decision_ = _priority([{"instanceId": "c1", "definition": charm}], [], [], options)
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Charm"))] == ["cast-mode2"]
