@@ -597,6 +597,8 @@ GRANTED = {"cantBeBlocked": "unblockable"}
 LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
 """Trigger events read from a permanent leaving the battlefield (`zone_change_signals`)."""
 BATTLEFIELD_ZONES = ("bf", "tapped", "new", "atk", "blocking")
+MADE_TOKEN: Mapping[str, Any] = {"name": "", "typeLine": "Token Creature", "types": ["Creature"], "rules": []}
+"""What the net knows of a creature token a card makes with no kind of its own (`token:card:i`)."""
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
                             "tapPermanent", "gainControlPermanent", "damageByPower"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
@@ -3401,7 +3403,10 @@ class NetBuilder:
             gone: dict[str, list[str]] = defaultdict(list)  # count place -> the places that leave
             cards: set[str] = set()
             for (k_side, kind), info in sorted(self.net.kinds.items()):
-                definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+                # a token a card makes with no kind of its own (`token:card:i`) is a creature token,
+                # not its maker
+                made = kind.startswith("token:")
+                definition = MADE_TOKEN if made else self.definitions.get(q, {}).get(str(info.get("card") or kind))
                 if k_side != q or kind == UNKNOWN_KIND or definition is None or \
                         not self.kind_accepts(definition, info, where):
                     continue
@@ -3410,13 +3415,14 @@ class NetBuilder:
                     if place not in self.net.places:
                         continue
                     gone["creatures"].append(place)
-                    if info.get("token") or not info.get("cardCopy"):
+                    if made or info.get("token") or not info.get("cardCopy"):
                         t.resets.append(place)
                     else:
                         gone["gy"].append(place)
                         t.transfers.append((place, f"gy:{q}:{info['card']}"))
                 t.resets.append(f"dmg:{q}:{kind}")
-                cards.add(str(info.get("card")))
+                if not made:
+                    cards.add(str(info.get("card")))
             for card, definition in sorted(self.definitions.get(q, {}).items()):
                 if card in cards or _is_type(definition, "Creature") or _is_type(definition, "Instant") or \
                         _is_type(definition, "Sorcery") or not self._matches(definition, where):
