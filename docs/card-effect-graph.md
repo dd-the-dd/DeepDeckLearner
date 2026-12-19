@@ -1040,6 +1040,10 @@ same tree:
    is expanded first. A transposition table is keyed on the marking and who is to move, and
    cycles are excluded on the current path. The horizon is the end of my turn. Budget: 3,000
    nodes and 400 ms (1,500 ms for the turn's first search).
+   - A position is won once every opponent has lost and I have not (CR 104.2a): the line needs
+     no `claim` move. A child that ends the game is evaluated as soon as its parent is expanded,
+     so a winning move is never left behind its siblings by the tie of unevaluated children
+     (pn = dn = 1).
    In a puzzle every card is known, so each probability is 0 or 1: the proof search is the right
    mode there (exact as far as the net reads the cards).
 2. **Expectimax** (*-minimax, Ballard 1983) for real games, when no proof exists:
