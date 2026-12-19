@@ -203,6 +203,8 @@ class Mover:
         """Moves whose payments were cut at `PAYMENTS`."""
         self.all_payments = True
         """One move per distinct payment (`payments`); off: the greedy payment only."""
+        self.held_back = False
+        """Whether the last `moves(greedy_only=True)` left out a payment."""
         self.banned: set[str] = set()
         """Transitions the Engine refused (no legal action for them where the net had them
         enabled): left out of the search."""
@@ -338,11 +340,14 @@ class Mover:
         return True
 
     def moves(self, marking: Mapping[str, float], *, choices: Sequence[Transition] | None = None,
-              forced: bool = True, after: str | None = None) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
+              forced: bool = True, after: str | None = None,
+              greedy_only: bool = False) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
         """Each enabled move: its steps (mana first) and the settled marking after it. A batch
         transition gives one move per number of repeats. `after`: only choices whose id sorts
-        after it (a canonical order for several responses in a row)."""
+        after it (a canonical order for several responses in a row). `greedy_only`: each move's
+        greedy payment alone (`held_back` says whether there were others)."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        self.held_back = False
         pool = self.candidates(marking, forced=forced) if choices is None \
             else list(choices) + (self.forced if forced else [])
         held = {p for p, v in marking.items() if v > 0}
@@ -355,6 +360,9 @@ class Mover:
                 continue
             if self.all_payments:
                 payments = self.payments(marking, t)
+                if greedy_only and len(payments) > 1:
+                    payments = payments[:1]
+                    self.held_back = True
             else:
                 greedy = self.with_mana(marking, t)
                 payments = [] if greedy is None else [greedy]
@@ -508,6 +516,9 @@ class Node:
     """Partial-order reduction (`AndOrSearch.reduce`): my moves (their action's transition) not
     played here because they commute with the moves that led here and were tried before them.
     An opponent's node passes it to its pass child."""
+    held: bool = False
+    """My node expanded with each move's greedy payment only, other payments held back: once every
+    child is disproven it is expanded again with all of them (`AndOrSearch.defer_payments`)."""
     parents: list[Node] = field(default_factory=list, repr=False, compare=False)
     """The nodes that have this one as a child: one position reached by several move orders is
     one node with several parents, and a change of its numbers is passed to each of them."""
@@ -608,6 +619,12 @@ class AndOrSearch:
         self.shuffle: int | None = None
         """A seed: each expanded node's children in a shuffled order (a portfolio worker's
         search, `parallel.py`). Equal numbers then pick another child first."""
+        self.held_back = False
+        """Whether the last `my_children(greedy_only=True)` left out a payment."""
+        self.defer_payments = True
+        """A node of mine is expanded first with each move's greedy payment; the others are added
+        only if every child is disproven (a proof stands as it is; a disproof has tried every
+        payment). Off: every payment at once."""
         self.stop: Callable[[], bool] | None = None
         """Asked every `STOP_EVERY` nodes: True ends the search (another worker proved it)."""
         self._root: Node | None = None
@@ -661,9 +678,13 @@ class AndOrSearch:
         self.my_moves.banned = set(transitions)
         self.all_my_moves.banned = set(transitions)
 
-    def my_children(self, node: Node, *, every: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
+    def my_children(self, node: Node, *, every: bool = False,
+                    greedy_only: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
         out: list[tuple[tuple[Step, ...], Node]] = []
-        for steps, child in (self.all_my_moves if every else self.my_moves).moves(node.marking):
+        mover = self.all_my_moves if every else self.my_moves
+        moves = mover.moves(node.marking, greedy_only=greedy_only)
+        self.held_back = mover.held_back  # before `_follow` asks for moves again
+        for steps, child in moves:
             action = self.net.transitions[steps[-1].transition].kind  # mana first, then the action
             if action in {"attack", "land"}:
                 # declarations are one batch; a land uses no stack: no answer to either
@@ -906,7 +927,10 @@ class AndOrSearch:
         if node.outcomes is not None:
             children = node.outcomes
         elif node.mine:
-            children = self._chance(node, self.my_children(node))
+            # a node held back before is expanded again (its disproven children are in the table)
+            first = self.defer_payments and not node.held
+            children = self._chance(node, self.my_children(node, greedy_only=first))
+            node.held = first and self.held_back
             if self.reduce:
                 children = self._asleep(node, children)
         else:
@@ -1048,6 +1072,10 @@ class AndOrSearch:
         if node.mine:
             node.pn = min(pns)
             node.dn = INF if any(d == INF for d in dns) else sum(dns)
+            if node.pn == INF and node.held:
+                # the greedy payments lose: expand again with every payment
+                node.children = None
+                node.pn, node.dn = max(1.0, node.h_me or 1.0), 1.0
         else:
             node.pn = INF if any(p == INF for p in pns) else sum(pns)
             node.dn = min(dns)
