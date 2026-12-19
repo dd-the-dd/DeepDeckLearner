@@ -48,3 +48,21 @@ def test_damage_marked_with_no_sweep_pending_kills_nothing() -> None:
     start = initial_marking(net, active="me", step="main1")
     start.update({"bf:me:Wolf": 2, "dmg:me:Wolf": 4, "creatures:me": 2, "perms:me": 2})  # 2 on each
     assert net.settle(start)["bf:me:Wolf"] == 2
+
+
+TOLL: dict[str, Any] = {  # when this dies, each player loses 4 life
+    "name": "Toll", "typeLine": "Creature — Spirit", "manaCost": "{3}{B}", "power": "4", "toughness": "2",
+    "rules": [{"kind": "triggeredAbility", "source": SELF, "event": {"kind": "permanentDied", "object": SELF},
+               "effects": [{"kind": "loseLife", "amount": {"kind": "integer", "value": 4},
+                            "player": {"kind": "eachPlayer"}}]}]}
+
+
+def test_an_opponent_trigger_with_no_choice_resolves_on_its_own() -> None:
+    net = build_petri_net([SWEEPER] * 10 + [WOLF] * 10, [TOLL] * 20)
+    assert net.transitions["trigger:opponent:Toll:0"].urgent
+    start = initial_marking(net, active="me", step="main1")
+    start.update({"hand:me": 1, "hand:me:Sweeper": 1, "mana:me": 1, "mana:me:R": 1, "bf:opponent:Toll": 1,
+                  "creatures:opponent": 1, "perms:opponent": 1, "lifeLost:me": 16, "lifeLost:opponent": 16})
+    after = net.settle(net.fire(start, "cast:me:Sweeper"))
+    assert after["lifeLost:me"] >= 20 and after["lifeLost:opponent"] >= 20  # both at 0: the Toll is paid
+    assert not after.get("Victory:me")  # a draw is no win

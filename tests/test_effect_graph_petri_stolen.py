@@ -42,6 +42,8 @@ def _attack(net: Any, side: str, kind: str, **places: float) -> Any:
     marking.update({f"bf:{side}:{kind}": 1, f"creatures:{side}": 1, f"perms:{side}": 1, f"attacks:{side}": 1, **places})
     marking = net.settle(net.fire(marking, f"attack:{side}:{kind}"))
     card = kind.removeprefix("stolen:")
+    if net.transitions[f"trigger:{side}:{card}:0"].urgent:  # an opponent's forced trigger resolves on its own
+        return marking
     assert marking.get(f"trig:{side}:{card}:0") == 1  # its attack trigger, its controller's
     return net.settle(net.fire(marking, f"trigger:{side}:{card}:0"))
 
