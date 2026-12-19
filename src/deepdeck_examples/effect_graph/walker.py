@@ -1038,6 +1038,16 @@ class CardWalker:
             elif controller and self.sides(controller) == [self.side]:
                 power_of = "ownCreature"  # fling one of yours (Self-Destruct)
         quantity = amount or None
+        aimed = (recipient.get("object") or {}) if recipient.get("kind") == "controllerOf" else {}
+        measured = (effect.get("amount") or {}).get("object") or {}
+        if aimed.get("kind") == "chosenTarget" and (effect.get("amount") or {}).get("kind") == "powerOf" \
+                and measured.get("kind") == "chosenTarget" and measured.get("id") == aimed.get("id"):
+            # a target creature deals damage equal to its power to its controller (`damageByPower`):
+            # an edge to the creatures it may be, the net weighs it with the chosen kind's power
+            controller = (self.bindings.get(str(aimed.get("id", ""))) or {}).get("controller")
+            for s in self.sides(controller) if controller else [other(self.side), self.side]:
+                self.emit("targets", self.ability, self.b.resource(s, "creatures"), path, effect="damageByPower")
+            return
         if recipient.get("kind") in {"boundValue", "controllerOf", "opponentsOf", "eachPlayer"}:
             for s in self.sides(recipient):
                 if s == self.side:
