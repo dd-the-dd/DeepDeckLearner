@@ -1,0 +1,50 @@
+"""Damage to each creature without flying, read from hand-built Engine IR."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+
+SELF = {"kind": "self"}
+BEAR: dict[str, Any] = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{1}{G}", "power": "2",
+                        "toughness": "2", "rules": []}
+WOLF: dict[str, Any] = {"name": "Wolf", "typeLine": "Creature — Wolf", "manaCost": "{2}{G}", "power": "3",
+                        "toughness": "3", "rules": []}
+HAWK: dict[str, Any] = {"name": "Hawk", "typeLine": "Creature — Bird", "manaCost": "{W}", "power": "1",
+                        "toughness": "1", "rules": [{"kind": "keywordAbility", "ability": {"kind": "flying"}}]}
+SWEEPER: dict[str, Any] = {  # 2 damage to each creature without flying
+    "name": "Sweeper", "typeLine": "Sorcery", "manaCost": "{R}",
+    "rules": [{"kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "dealDamage", "source": SELF, "amount": {"kind": "integer", "value": 2},
+         "recipient": {"kind": "eachPermanent", "where": {"kind": "and", "operands": [
+             {"kind": "cardTypeContains", "value": "Creature"},
+             {"kind": "not", "operand": {"kind": "hasKeyword", "value": "flying"}}]}}}]}]}
+
+
+def _cast(marking: dict[str, float]) -> dict[str, float]:
+    net = build_petri_net([SWEEPER] * 10 + [WOLF] * 10, [BEAR] * 10 + [HAWK] * 10)
+    start = initial_marking(net, active="me", step="main1")
+    start.update({"hand:me": 1, "hand:me:Sweeper": 1, "mana:me": 1, "mana:me:R": 1, **marking})
+    return net.settle(net.fire(start, "cast:me:Sweeper"))
+
+
+def test_each_creature_without_flying_takes_the_damage() -> None:
+    after = _cast({"bf:me:Wolf": 1, "creatures:me": 1, "perms:me": 1, "bf:opponent:Bear": 1,
+                   "tapped:opponent:Bear": 1, "bf:opponent:Hawk": 1, "creatures:opponent": 3, "perms:opponent": 3})
+    assert not after.get("bf:opponent:Bear") and not after.get("tapped:opponent:Bear")
+    assert after["gy:opponent:Bear"] == 2 and after["bf:opponent:Hawk"] == 1  # the flyer is spared
+    assert after["bf:me:Wolf"] == 1 and after["dmg:me:Wolf"] == 2  # it survives, the damage marked
+    assert not any(p.startswith("swept:") for p in after)
+
+
+def test_damage_already_marked_makes_it_lethal() -> None:
+    after = _cast({"bf:me:Wolf": 1, "dmg:me:Wolf": 1, "creatures:me": 1, "perms:me": 1})
+    assert not after.get("bf:me:Wolf") and after["gy:me:Wolf"] == 1 and not after.get("dmg:me:Wolf")
+
+
+def test_damage_marked_with_no_sweep_pending_kills_nothing() -> None:
+    net = build_petri_net([SWEEPER] * 10 + [WOLF] * 10, [BEAR] * 20)
+    start = initial_marking(net, active="me", step="main1")
+    start.update({"bf:me:Wolf": 2, "dmg:me:Wolf": 4, "creatures:me": 2, "perms:me": 2})  # 2 on each
+    assert net.settle(start)["bf:me:Wolf"] == 2

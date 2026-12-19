@@ -13,7 +13,7 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from .cast_profile import entering_options
+from .cast_profile import _walk, entering_options
 from .game_pieces import game_piece
 from .graph import GraphBuilder, other
 from .quantities import LAND_FILTER
@@ -1069,8 +1069,17 @@ class CardWalker:
             return
         if recipient.get("kind") == "eachPermanent":
             # damage to each permanent of a filter (a sweep, "each other creature with that name"):
-            # permanents, never a player's life
-            self.missing("dealDamage:eachPermanent", path)
+            # permanents, never a player's life. Each creature of a filter, with no controller
+            # named: an edge to each side's creatures, with the filter (`dealDamageEach`)
+            where = recipient.get("where")
+            creatures = any(node.get("kind") == "cardTypeContains" and node.get("value") == "Creature"
+                            for node in _walk(where))
+            if not creatures or recipient.get("controller") or recipient.get("excludeSource"):
+                self.missing("dealDamage:eachPermanent", path)
+                return
+            for s in (self.side, other(self.side)):
+                self.emit("targets", self.ability, self.b.resource(s, "creatures"), path, quantity=quantity,
+                          effect="dealDamageEach", filter=where)
             return
         target = self.bindings.get(str(recipient.get("id", "")), {})
         candidates = target.get("targets")
