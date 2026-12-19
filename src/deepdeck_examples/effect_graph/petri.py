@@ -1917,9 +1917,15 @@ class NetBuilder:
         controllers = _target_controllers(source, path)
         decision = _target_decision(source, path, "permanent", "object", "recipient") or {}
         another = bool((decision.get("candidates") or {}).get("excludeSource"))
+        # a target it must have (a creature or other permanent, chosen as it is cast, in no mode of
+        # its own): no move without one, its damage on its own controller's creatures too
+        mandatory = decision.get("kind") == "chooseTargets" and _number(decision.get("minimum", 1)) >= 1 and \
+            (decision.get("candidates") or {}).get("kind") == "permanents" and not decision.get("condition")
         foe = "opponent" if side == "me" else "me"
         sides = {s for s, allowed in ((foe, "foe" in controllers),
-                                      (side, "own" in controllers and effect in OWN_REMOVALS)) if allowed}
+                                      (side, "own" in controllers and (effect in OWN_REMOVALS
+                                                                       or mandatory and effect == "dealDamage")))
+                 if allowed}
         pump: tuple[float, float] | None = None
         if effect == "modifyPowerToughness":
             # -X/-X until end of turn: the creature dies when X reaches its toughness (CR 704.5f)
@@ -2030,7 +2036,8 @@ class NetBuilder:
                 ))
         if resource == "permanents" and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
             out += self._noncreature_targets(base, edge, effect, sides, side, another)
-        return out
+        # a pump's base is its target among its controller's creatures (the side-wide bonus): kept
+        return out[1:] if mandatory and pump is None and len(out) > 1 else out
 
     def _noncreature_targets(self, base: Transition, edge: Mapping[str, Any], effect: str, sides: set[str],
                              side: str, another: bool) -> list[Transition]:
