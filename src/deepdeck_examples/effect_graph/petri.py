@@ -4215,11 +4215,43 @@ class NetBuilder:
             if "Creature" not in _types_in(where) and not any(
                     q == side and self._matches(self.definitions.get(q, {}).get(str(info.get("card"))) or {}, where)
                     for (q, _), info in self.net.kinds.items() if info.get("card")):
-                # no creature of mine fits (a subtype filter names creatures: "a Saproling")
-                self.net.unclassified["cost:sacrificeAnother:notCreature"] += 1
+                # no creature of mine fits: a noncreature permanent of mine ("sacrifice an artifact")
+                variants = [v for t in out for v in self.own_card_sacrifices(
+                    t, side, name, where, bool(candidates.get("excludeSource")))]
+                if not variants:
+                    self.net.unclassified["cost:sacrificeAnother:notCreature"] += 1
+                    continue
+                out = variants
                 continue
             out = [v for t in out for v in self.own_sacrifices(t, side, name, where, bool(candidates.get("excludeSource")))]
         return out
+
+    def own_card_sacrifices(self, t: Transition, side: str, name: str, where: Any,
+                            exclude_source: bool) -> list[Transition]:
+        """`t` sacrificing one noncreature permanent of its controller's ("sacrifice an artifact"):
+        one variant per such card of theirs the filter accepts, untapped or tapped. It leaves the
+        battlefield, with the counts of its types, for its owner's graveyard (a token: nowhere,
+        CR 111.7); none there, no activation."""
+        variants = []
+        for card, definition in sorted(self.definitions.get(side, {}).items()):
+            if _is_type(definition, "Creature") or _is_type(definition, "Instant") or \
+                    _is_type(definition, "Sorcery") or exclude_source and card == name or \
+                    where and not self._matches(definition, where):
+                continue
+            counts = [(f"{count}:{side}", const(1)) for card_type, count in (("Artifact", "artifacts"), ("Land", "lands"))
+                      if _is_type(definition, card_type)]
+            token = card in self.pieces.get(side, set()) or "Token" in str(definition.get("typeLine") or "")
+            for zone in ("bf", "tapped"):
+                place = f"{zone}:{side}:{card}"
+                if place not in self.net.places:
+                    continue
+                variants.append(Transition(
+                    f"{t.id}~{card}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
+                    f"{t.label}, sacrificing {card}",
+                    inputs=[*t.inputs, (place, const(1)), *counts], reads=list(t.reads), guards=list(t.guards),
+                    outputs=[*t.outputs, *([] if token else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))])],
+                    generic=t.generic, max_fires=t.max_fires, provenance={**t.provenance, "sacrifices": card}))
+        return variants
 
     def own_sacrifices(self, t: Transition, side: str, name: str, where: Any, exclude_source: bool) -> list[Transition]:
         """`t` sacrificing one creature of its controller's: one variant per creature kind of
