@@ -456,6 +456,10 @@ class CardWalker:
             )
         elif kind == "discardCard":
             self.emit("moves", self.b.resource(self.side, "hand"), self.b.resource(self.side, "graveyard"), path, via=self.ability)
+        elif kind == "millCards":
+            # Mill as a cost (CR 701.13): the top cards of your library go to your graveyard.
+            self.emit("moves", self.b.resource(self.side, "library"), self.b.resource(self.side, "graveyard"), path,
+                      via=self.ability, quantity=cost.get("count"))
         elif kind == "tapPermanentsWithTotalPower":
             self.emit("reads", self.b.resource(self.side, "creatures"), self.ability, path)
         elif kind == "payLoyalty":

@@ -2531,6 +2531,11 @@ class NetBuilder:
                 if here == "hand":
                     sacrificed = True
                 # else: the walker's hand -> graveyard move of the cost counts the card (`effect_arcs`)
+            elif kind == "millCards":
+                # a cost is paid in full (CR 118.3): the library must hold the cards to mill; the
+                # walker's library -> graveyard move mills them (`effect_arcs`)
+                count = self.quantity(cost.get("count"), side) if cost.get("count") is not None else const(1)
+                reads.append((f"lib:{side}", count))
             elif kind == "payLoyalty":
                 once = self.net.place(f"once:{side}:{name}", "rule", side)
                 inputs.append((once, const(1)))
