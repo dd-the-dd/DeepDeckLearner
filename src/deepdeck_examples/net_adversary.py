@@ -362,7 +362,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         line, responses = andor.proof_line(node)
         plan = [step for steps, side in line if side == "me" for step in steps]
         result = SearchResult("found", plan, nodes=0, seconds=time.perf_counter() - started)
-        self._proof = {"how": how, "responses": responses, "line": line}
+        sound = andor.sound(node)
+        if not sound:
+            self.counters["proof.unsoundBlocks"] += 1
+        self._proof = {"how": how, "responses": responses, "line": line, "unsoundBlocks": not sound}
         return result
 
     def _observed(self, net: PetriNet, decision: Decision, marking: Mapping[str, float]) -> dict[str, float]:
@@ -706,7 +709,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         proof = getattr(self, "_proof", None) or {}
         if isinstance(self._explanation, dict):
             self._explanation["netPlan"] = {**_mapping(self._explanation.get("netPlan")), "model": MODEL,
-                                            "proof": proof.get("how"), "responses": proof.get("responses", [])[:10]}
+                                            "proof": proof.get("how"), "responses": proof.get("responses", [])[:10],
+                                            **({"unsoundBlocks": True} if proof.get("unsoundBlocks") else {})}
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._line = None

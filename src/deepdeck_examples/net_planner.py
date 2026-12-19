@@ -28,6 +28,7 @@ from deepdeck_agent import Agent, Decision, DecisionResponse, Game
 from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
+from .effect_graph.adversarial import block_parts
 from .effect_graph.petri import PetriNet, Transition, build_petri_net, marking_from_decision
 from .effect_graph.search import NetSearch, SearchResult, Step
 
@@ -351,9 +352,9 @@ class NetPlannerAgent(Agent):
                 card = self._kind_card(net, "me", t.id.split(":", 2)[2])
                 todo += [(card, None)] * step.times
             elif t.kind == "block" and t.side == "me":
-                _, p, a, _, label = t.id.split(":", 4)
+                p, a, _, names = block_parts(t)
                 attacker = self._kind_card(net, p, a)
-                for b in label.split("#")[0].split("+"):  # a helper's label: "<kind>#help..."
+                for b in names:
                     todo += [(attacker, self._kind_card(net, "me", b))] * step.times
         listed = {_fold(str(info["card"])) for info in net.kinds.values() if info.get("cardCopy")}
         return {"net": net, "result": result, "todo": todo, "listed": listed}
