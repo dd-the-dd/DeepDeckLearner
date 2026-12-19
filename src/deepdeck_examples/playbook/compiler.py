@@ -59,7 +59,7 @@ CODE_MODULES = (
     "rule_language.py",
     "effect_graph/__init__.py", "effect_graph/analysis.py", "effect_graph/cast_profile.py",
     "effect_graph/cast_report.py", "effect_graph/castability.py", "effect_graph/cuts.py",
-    "effect_graph/distributions.py", "effect_graph/factors.py", "effect_graph/graph.py",
+    "effect_graph/distributions.py", "effect_graph/factors.py", "effect_graph/game_pieces.py", "effect_graph/graph.py",
     "effect_graph/hands.py", "effect_graph/interaction.py", "effect_graph/land_play.py",
     "effect_graph/lethal.py", "effect_graph/line_odds.py", "effect_graph/line_sim.py",
     "effect_graph/lines.py", "effect_graph/locks.py", "effect_graph/loops.py",
@@ -127,8 +127,12 @@ def import_closure() -> list[str]:
     return sorted(p.relative_to(PACKAGE).as_posix() for p in seen)
 
 
+CODE_DATA = ("effect_graph/game_pieces.json",)
+"""Data files the modules in `CODE_MODULES` read during a compile (the Engine's predefined tokens)."""
+
+
 def code_modules() -> list[Path]:
-    return [PACKAGE / name for name in sorted(CODE_MODULES)]
+    return [PACKAGE / name for name in sorted(CODE_MODULES + CODE_DATA)]
 
 
 _digests: dict[tuple[tuple[str, int, int], ...], str] = {}

@@ -1035,13 +1035,29 @@ class NetBuilder:
 
     def __init__(self, deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
                  *, zero_test_library: bool = False) -> None:
+        from .game_pieces import game_piece, named_tokens
         from .graph import build_effect_graph
 
         self.decks = {"me": _main(deck_a), "opponent": _main(deck_b)}
-        self.graph = build_effect_graph(deck_a, deck_b)
         self.definitions: dict[str, dict[str, Mapping[str, Any]]] = {
             side: {str(d.get("name", "")): d for d in deck} for side, deck in self.decks.items()
         }
+        # the predefined tokens the cards make (a Clue, a Treasure): their abilities are walked
+        # like a card's; they are in no list, cast from no hand, and go to no graveyard
+        self.pieces: dict[str, set[str]] = {side: set() for side in self.decks}
+        for side, deck in self.decks.items():
+            for definition in deck:
+                for token, controller in named_tokens(definition.get("rules")):
+                    mine = isinstance(controller, Mapping) and controller.get("kind") == "controllerOf" \
+                        and (controller.get("object") or {}).get("kind") == "self"
+                    for owner in [side] if mine else list(self.decks):
+                        piece = game_piece(token)
+                        if piece is not None and token not in self.definitions[owner]:
+                            self.definitions[owner][token] = piece
+                            self.pieces[owner].add(token)
+        self.graph = build_effect_graph(
+            [*deck_a, *(self.definitions["me"][t] for t in sorted(self.pieces["me"]))],
+            [*deck_b, *(self.definitions["opponent"][t] for t in sorted(self.pieces["opponent"]))])
         self.counts = {side: Counter(str(d.get("name", "")) for d in deck) for side, deck in self.decks.items()}
         self._face: dict[tuple[str, str], tuple[str, Expr]] = {}
         """Damage to a player per (ability, target path): the arc a creature-target variant drops."""
@@ -1162,8 +1178,12 @@ class NetBuilder:
                     outputs.append((f"landDrops:{owner}", amount))
                 elif resource in {"artifacts", "permanents", "lands"}:
                     short = {"artifacts": "artifacts", "permanents": "perms", "lands": "lands"}[resource]
-                    outputs += [(f"{short}:{owner}", const(1)), (f"perms:{owner}", const(1))] \
-                        if short != "perms" else [(f"perms:{owner}", const(1))]
+                    piece = str(edge.get("tokenName") or "")
+                    count = amount if piece in self.pieces[owner] else const(1)
+                    outputs += [(f"{short}:{owner}", count), (f"perms:{owner}", count)] \
+                        if short != "perms" else [(f"perms:{owner}", count)]
+                    if piece in self.pieces[owner]:
+                        outputs.append((f"bf:{owner}:{piece}", amount))  # its abilities can be used
                 elif resource == "mana":
                     continue  # mana abilities are read with their colours; reducers are statics
                 else:
@@ -1452,6 +1472,8 @@ class NetBuilder:
 
         for side in ("me", "opponent"):
             for name, definition in sorted(self.definitions[side].items()):
+                if name in self.pieces[side]:
+                    continue  # a predefined token is made, never cast
                 if _is_type(definition, "Land"):
                     self.land_play(side, name, definition)
                     continue
@@ -1708,8 +1730,11 @@ class NetBuilder:
                     inputs.append((f"bf:{side}:{name}", const(1)))
                 else:
                     outputs.remove((f"tapped:{side}:{name}", const(1)))
-                outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
+                if name not in self.pieces[side]:  # a token ceases to exist (CR 111.7)
+                    outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
                 inputs.append((f"perms:{side}", const(1)))
+                if name in self.pieces[side] and _is_type(self.definitions[side][name], "Artifact"):
+                    inputs.append((f"artifacts:{side}", const(1)))
             if not tapped and not sacrificed:
                 reads.append((f"bf:{side}:{name}", const(1)))
         else:

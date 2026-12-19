@@ -187,8 +187,15 @@ def observed_view(net: PetriNet, observation: Mapping[str, Any], player_id: str,
 
 
 def hidden_keys(observation: Mapping[str, Any], player_id: str) -> set[str]:
-    """Families the observation does not show: the cards of a hidden hand."""
+    """Families the observation does not show: the cards of a hidden hand; attackers and blockers
+    once the game is over (the Engine ends the combat with the game); the creatures' live power
+    and toughness without the Engine's `calculatedStats` (a game's final state has none)."""
     out: set[str] = set()
+    players = [p for p in observation.get("players") or [] if isinstance(p, Mapping)]
+    if observation.get("outcome") or any(p.get("hasLost") for p in players):
+        out |= {"attacking:", "blocking:"}
+    if not observation.get("calculatedStats"):
+        out |= {"power:", "toughness:"}
     for player_key, side in _sides(observation, player_id).items():
         hand = _zone(observation, player_key, "hand")
         if any(_hidden(card) for card in hand) or not isinstance(_player(observation, player_key).get("hand"), list):
