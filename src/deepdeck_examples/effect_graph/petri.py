@@ -517,6 +517,10 @@ def add_control_net(net: PetriNet) -> None:
             p = nxt_player
             t.resets.append(f"landDrops:{p}")
             t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
+            # the life each player has lost so far: "life lost this turn" counts from here
+            # (`lifeLost` less this snapshot; outputs read the marking before the resets)
+            t.resets += [f"lostAtTurn:{q}" for q in players]
+            t.outputs += [(f"lostAtTurn:{q}", tokens(f"lifeLost:{q}")) for q in players]
             t.outputs.append((f"landDrops:{p}", Lin(1.0, ((1.0, f"extraLand:{p}", False),))))
             for place in list(net.places):
                 if place.startswith((f"tapped:{p}:", f"new:{p}:")):
@@ -1486,6 +1490,17 @@ class NetBuilder:
                     return tokens(f"{short}:{side}")
             if kind in {"spellsCastThisTurn"}:
                 return tokens(f"storm:{side}")
+            if kind == "countEventsThisTurn" and quantity.get("event") == "lifeLost" and \
+                    quantity.get("measure") == "amount" and not quantity.get("where"):
+                # the life a player lost this turn: what the net counts lost, less what it had lost
+                # when the turn started (the reader sets that to minus the loss before the read)
+                from .graph import other
+
+                who = (quantity.get("player") or {}).get("kind")
+                q = side if who in {"controllerOf", "you"} else other(side) if who in {"opponentsOf", "opponent"} \
+                    else None
+                if q is not None:
+                    return Lin(0.0, ((1.0, f"lifeLost:{q}", False), (-1.0, f"lostAtTurn:{q}", False)), floor=0.0)
             value = evaluate_quantity(quantity, self.decks.get(side, ()))
             if value is not None:
                 return const(round(value, 3))
@@ -3051,6 +3066,23 @@ class NetBuilder:
                                                                                                          floor=-1e9))],
                 inputs=[(marked, tokens(marked))]))
 
+    def aura_links(self) -> None:
+        """Every Aura that may enchant a creature can be read on one (`enchants:side:Aura:q:kind`),
+        whatever it does to it: an Aura the net gives no bonus or keyword (a creature that can't
+        attack or block) still goes to the graveyard when its creature leaves (`auras_fall`)."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions.get(side, {}).items()):
+                where = _enchant_filter(definition)
+                if "Aura" not in str(definition.get("typeLine") or "") or where is None or \
+                        "Creature" not in str(where):
+                    continue
+                for (q, kind), info in self.net.kinds.items():
+                    if kind == UNKNOWN_KIND or info.get("card") is None:
+                        continue
+                    creature = self.definitions.get(q, {}).get(str(info.get("card")))
+                    if self.kind_accepts(creature, info, where):
+                        self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)
+
     def auras_fall(self) -> None:
         """An Aura attached to a creature that leaves the battlefield goes to its owner's graveyard
         (CR 704.5m), as a state-based check. `enchants:side:Aura:q:kind` counts the Auras of that
@@ -4192,6 +4224,7 @@ class NetBuilder:
         self.add_land_untaps()
         add_control_net(self.net)
         self.damage_leaves()
+        self.aura_links()
         self.auras_fall()
         self.artifacts_leave()
         self.zone_change_signals()
@@ -4480,6 +4513,16 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     attackers_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                                   if isinstance(e, Mapping) and e.get("kind") == "attackerDeclared"
                                   and e.get("turnNumber") == turn)
+    # the life each player lost this turn before this read: life paid or lost, and damage to the
+    # player (not to a permanent; infect gives poison instead)
+    lost_this_turn: dict[str, float] = defaultdict(float)
+    for e in observation.get("events") or []:
+        if not isinstance(e, Mapping) or e.get("turnNumber") != turn:
+            continue
+        detail = e.get("detail") or {}
+        if e.get("kind") == "lifeLost" or e.get("kind") == "damageDealt" and not e.get("cardInstanceId") \
+                and not detail.get("infect"):
+            lost_this_turn[str(e.get("playerId"))] += _number(detail.get("amount", 0))
     # a card with two faces on the battlefield shows the face it was put there with; the net names
     # its card ("Front // Back") unless that face is a kind of its own
     faces = {face: name for name in (key.split(":", 1)[1] for key in net.cards) if " // " in name
@@ -4496,6 +4539,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     for side in net.players:  # every life first: a static's condition may read another player's
         player = sides.get(side, {})
         marking[f"startLife:{side}"] = _number(player.get("life", 20))
+        if lost_this_turn.get(str(player.get("id"))):
+            marking[f"lostAtTurn:{side}"] = -float(lost_this_turn[str(player.get("id"))])
         if f"startTotal:{side}" in net.places:
             marking[f"startTotal:{side}"] = _number(player.get("startingLife", player.get("startingLifeTotal", 20)))
     for side in net.players:
