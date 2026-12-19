@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .cast_profile import entering_options
+from .game_pieces import game_piece
 from .graph import GraphBuilder, other
 from .quantities import LAND_FILTER
 
@@ -872,7 +873,12 @@ class CardWalker:
                     self.emit("targets", self.ability, res(s, "hand"), path, quantity=effect.get("count"))
         elif kind == "createTokens":
             token = effect.get("token") or {}
-            name = "creatures" if "Creature" in (token.get("types") or []) else "artifacts" if "Artifact" in (token.get("types") or []) else "permanents"
+            types = token.get("types") or []
+            if token.get("kind") == "namedToken":
+                # a predefined token (Clue, Treasure, ...): its types are the Engine's definition's
+                piece = game_piece(str(token.get("name") or "")) or {}
+                types = [t for t in ("Creature", "Artifact") if t in str(piece.get("typeLine") or "")]
+            name = "creatures" if "Creature" in types else "artifacts" if "Artifact" in types else "permanents"
             for s in self.sides(effect.get("controller")):
                 self.emit("produces", self.ability, res(s, name), path, quantity=effect.get("quantity"), power=token.get("power"), token=True, optional=opt,
                           tokenName=token.get("name"))

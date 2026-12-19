@@ -348,3 +348,28 @@ def test_a_choice_of_colours_is_one_mana_ability_per_colour_and_paid_last() -> N
     steps = Mover(net, "me", relevant=None, own_turn_moves=True).with_mana(marking, net.transitions["cast:me:Squire"])
     # {1}{W}: the white from the Monument, the generic from a Forest
     assert steps is not None and sorted(s.transition for s in steps) == ["mana:me:Forest:type:G", "mana:me:Monument:0:W"]
+
+
+STUDY: dict[str, Any] = {
+    "name": "Study", "typeLine": "Instant", "manaCost": "{G}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
+               "effects": [{"kind": "createTokens", "controller": CONTROLLER, "quantity": {"kind": "integer", "value": 1},
+                            "token": {"kind": "namedToken", "name": "Clue"}}]}],
+}
+
+
+def test_a_predefined_token_is_made_with_the_engines_rules_and_used() -> None:
+    net = build_petri_net([FOREST] * 10 + [STUDY] * 10)
+    assert "act:me:Clue:0" in net.transitions and "cast:me:Clue" not in net.transitions
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Forest": 3, "hand:me": 1, "hand:me:Study": 1, "lib:me": 10, "lib:me:Forest": 5,
+                    "lib:me:Study": 5})
+    marking = net.settle(net.fire(net.fire(marking, "mana:me:Forest:type:G"), "cast:me:Study"))
+    assert marking["bf:me:Clue"] == 1 and marking["artifacts:me"] == 1
+    for t in ("mana:me:Forest:type:G", "mana:me:Forest:type:G", "act:me:Clue:0"):  # {2}, sacrifice it: draw
+        marking = net.settle(net.fire(marking, t))
+    assert marking.get("bf:me:Clue", 0) == 0 and marking.get("artifacts:me", 0) == 0
+    assert marking.get("gy:me:Clue", 0) == 0  # a token goes to no graveyard
+    assert marking["drawReq:me"] == 1
+    marking = net.fire(marking, "draw:me:Forest")
+    assert marking["hand:me"] == 1  # Study left the hand, the Clue drew a card

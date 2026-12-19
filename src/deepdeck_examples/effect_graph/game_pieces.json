@@ -1,0 +1,726 @@
+{
+ "definitions": {
+  "blood": {
+   "id": "token:blood",
+   "isGamePiece": true,
+   "isToken": true,
+   "manaCost": "",
+   "name": "blood",
+   "power": null,
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{1}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "card": {
+        "id": "discardCost1",
+        "kind": "chosenTarget"
+       },
+       "kind": "discardCard"
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "cards",
+         "where": null,
+         "zone": {
+          "kind": "hand",
+          "player": {
+           "kind": "controllerOf",
+           "object": {
+            "kind": "self"
+           }
+          }
+         }
+        },
+        "id": "discardCost1",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "toughness": null,
+   "typeLine": "Token Artifact - Blood"
+  },
+  "clue": {
+   "id": "token:clue",
+   "isGamePiece": true,
+   "isToken": true,
+   "manaCost": "",
+   "name": "clue",
+   "power": null,
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{2}"
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "drawCards",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "toughness": null,
+   "typeLine": "Token Artifact - Clue"
+  },
+  "food": {
+   "id": "token:food",
+   "isGamePiece": true,
+   "isToken": true,
+   "manaCost": "",
+   "name": "food",
+   "power": null,
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{2}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "amount": {
+        "kind": "integer",
+        "value": 3
+       },
+       "kind": "gainLife",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "toughness": null,
+   "typeLine": "Token Artifact - Food"
+  },
+  "heartwood": {
+   "id": "token:heartwood",
+   "isGamePiece": true,
+   "isToken": true,
+   "manaCost": "",
+   "name": "heartwood",
+   "power": null,
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "kind": "chooseOne",
+        "options": [
+         "{R}",
+         "{G}"
+        ]
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    },
+    {
+     "colorIndicator": [
+      "R",
+      "G"
+     ],
+     "kind": "rulesMarker",
+     "text": "Color indicator: R, G."
+    }
+   ],
+   "toughness": null,
+   "typeLine": "Token Artifact - Heartwood"
+  },
+  "lander": {
+   "id": "token:lander",
+   "isGamePiece": true,
+   "isToken": true,
+   "manaCost": "",
+   "name": "lander",
+   "power": null,
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{2}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "candidates": {
+        "kind": "cards",
+        "where": {
+         "kind": "and",
+         "operands": [
+          {
+           "kind": "typeLineContains",
+           "value": "Basic"
+          },
+          {
+           "kind": "cardTypeContains",
+           "value": "Land"
+          }
+         ]
+        },
+        "zone": {
+         "kind": "library",
+         "player": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         }
+        }
+       },
+       "id": "searchedCards",
+       "kind": "chooseCards",
+       "maximum": 1,
+       "minimum": 0,
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "moveCards",
+       "to": {
+        "kind": "battlefield",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        },
+        "tapped": true
+       }
+      },
+      {
+       "kind": "shuffleZone",
+       "zone": {
+        "kind": "library",
+        "player": {
+         "kind": "controllerOf",
+         "object": {
+          "kind": "self"
+         }
+        }
+       }
+      },
+      {
+       "cards": {
+        "decisionId": "searchedCards",
+        "kind": "decisionResult"
+       },
+       "kind": "recordLibrarySearch",
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "toughness": null,
+   "typeLine": "Token Artifact - Lander"
+  },
+  "map": {
+   "id": "token:map",
+   "isGamePiece": true,
+   "isToken": true,
+   "manaCost": "",
+   "name": "map",
+   "power": null,
+   "rules": [
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{1}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "controller": {
+          "kind": "controllerOf",
+          "object": {
+           "kind": "self"
+          }
+         },
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "id": "explore:subject",
+       "kind": "bind",
+       "value": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      },
+      {
+       "id": "explore:controller",
+       "kind": "bind",
+       "value": {
+        "kind": "controllerOfObject",
+        "object": {
+         "id": "explore:subject",
+         "kind": "boundValue"
+        }
+       }
+      },
+      {
+       "bind": "explore:top",
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "kind": "lookAtTopCards",
+       "zone": {
+        "kind": "library",
+        "player": {
+         "id": "explore:controller",
+         "kind": "boundValue"
+        }
+       }
+      },
+      {
+       "cards": {
+        "binding": "explore:top",
+        "kind": "boundObjects"
+       },
+       "kind": "revealCards"
+      },
+      {
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "kind": "countObjects",
+         "objects": {
+          "kind": "filterObjects",
+          "objects": {
+           "binding": "explore:top",
+           "kind": "boundObjects"
+          },
+          "where": {
+           "kind": "cardTypeContains",
+           "value": "Land"
+          }
+         }
+        },
+        "operator": ">",
+        "right": {
+         "kind": "integer",
+         "value": 0
+        }
+       },
+       "else": [
+        {
+         "condition": {
+          "kind": "objectOnBattlefield",
+          "object": {
+           "id": "explore:subject",
+           "kind": "boundValue"
+          }
+         },
+         "else": [],
+         "kind": "conditional",
+         "then": [
+          {
+           "count": {
+            "kind": "integer",
+            "value": 1
+           },
+           "counter": "+1/+1",
+           "kind": "putCounters",
+           "permanent": {
+            "id": "explore:subject",
+            "kind": "boundValue"
+           },
+           "placedBy": {
+            "id": "explore:controller",
+            "kind": "boundValue"
+           }
+          }
+         ]
+        },
+        {
+         "condition": {
+          "kind": "compare",
+          "left": {
+           "kind": "countObjects",
+           "objects": {
+            "binding": "explore:top",
+            "kind": "boundObjects"
+           }
+          },
+          "operator": ">",
+          "right": {
+           "kind": "integer",
+           "value": 0
+          }
+         },
+         "else": [],
+         "kind": "conditional",
+         "then": [
+          {
+           "effects": [
+            {
+             "cards": {
+              "binding": "explore:top",
+              "kind": "boundObjects"
+             },
+             "from": {
+              "kind": "library",
+              "player": {
+               "id": "explore:controller",
+               "kind": "boundValue"
+              }
+             },
+             "kind": "moveCards",
+             "to": {
+              "kind": "graveyard",
+              "player": {
+               "id": "explore:controller",
+               "kind": "boundValue"
+              }
+             }
+            }
+           ],
+           "kind": "optionalEffects",
+           "player": {
+            "id": "explore:controller",
+            "kind": "boundValue"
+           }
+          }
+         ]
+        }
+       ],
+       "kind": "conditional",
+       "then": [
+        {
+         "cards": {
+          "binding": "explore:top",
+          "kind": "boundObjects"
+         },
+         "from": {
+          "kind": "library",
+          "player": {
+           "id": "explore:controller",
+           "kind": "boundValue"
+          }
+         },
+         "kind": "moveCards",
+         "to": {
+          "kind": "hand",
+          "player": {
+           "id": "explore:controller",
+           "kind": "boundValue"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "abilityId": "explore",
+       "kind": "emitAbilitySignal",
+       "object": {
+        "id": "explore:subject",
+        "kind": "boundValue"
+       },
+       "player": {
+        "id": "explore:controller",
+        "kind": "boundValue"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "toughness": null,
+   "typeLine": "Token Artifact - Map"
+  },
+  "mutagen": {
+   "id": "token:mutagen",
+   "isGamePiece": true,
+   "isToken": true,
+   "manaCost": "",
+   "name": "mutagen",
+   "power": null,
+   "rules": [
+    {
+     "activationCondition": {
+      "kind": "sorceryTiming"
+     },
+     "costs": [
+      {
+       "kind": "payMana",
+       "manaCost": "{1}"
+      },
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "declaration": {
+      "decisions": [
+       {
+        "candidates": {
+         "kind": "permanents",
+         "where": {
+          "kind": "cardTypeContains",
+          "value": "Creature"
+         }
+        },
+        "id": "targetPermanent",
+        "kind": "chooseTargets",
+        "maximum": 1,
+        "minimum": 1
+       }
+      ],
+      "kind": "castingDeclaration"
+     },
+     "effects": [
+      {
+       "count": {
+        "kind": "integer",
+        "value": 1
+       },
+       "counter": "+1/+1",
+       "kind": "putCounters",
+       "permanent": {
+        "id": "targetPermanent",
+        "kind": "chosenTarget"
+       }
+      }
+     ],
+     "kind": "activatedAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "toughness": null,
+   "typeLine": "Token Artifact - Mutagen"
+  },
+  "treasure": {
+   "id": "token:treasure",
+   "isGamePiece": true,
+   "isToken": true,
+   "manaCost": "",
+   "name": "treasure",
+   "power": null,
+   "rules": [
+    {
+     "costs": [
+      {
+       "kind": "tap",
+       "object": {
+        "kind": "self"
+       }
+      },
+      {
+       "kind": "sacrificePermanent",
+       "permanent": {
+        "kind": "self"
+       }
+      }
+     ],
+     "effects": [
+      {
+       "kind": "addMana",
+       "mana": {
+        "amount": {
+         "kind": "integer",
+         "value": 1
+        },
+        "kind": "chooseColor"
+       },
+       "player": {
+        "kind": "controllerOf",
+        "object": {
+         "kind": "self"
+        }
+       }
+      }
+     ],
+     "kind": "manaAbility",
+     "source": {
+      "kind": "self"
+     }
+    }
+   ],
+   "toughness": null,
+   "typeLine": "Token Artifact - Treasure"
+  }
+ },
+ "schemaVersion": "deepdeck-game-piece-runtime/v1",
+ "source": "DeepDeck Engine, crates/deepdeck-engine-runtime/generated/builtin-game-pieces-runtime.json (6409ab9e)"
+}
