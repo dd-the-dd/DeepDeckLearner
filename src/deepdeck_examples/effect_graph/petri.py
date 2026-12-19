@@ -3573,6 +3573,24 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
 # -- a marking from a live Engine decision -------------------------------------------------------
 
 
+def _aura_kinds(net: PetriNet) -> dict[tuple[str, str, str, str], str]:
+    """(Aura's side, Aura, creature's side, kind) -> the derived kind the Aura's cast moves a
+    creature of that kind to, read from the casts themselves (a creature leaves `bf:q:kind` for
+    `bf:q:derived`, the Aura enchanting the derived kind)."""
+    out: dict[tuple[str, str, str, str], str] = {}
+    for t in net.transitions.values():
+        if t.kind != "cast" or not t.card or t.side is None:
+            continue
+        left = [p.split(":", 2) for p, _ in t.inputs if p.startswith("bf:") and p.count(":") >= 2]
+        entered = {p.split(":", 2)[2] for p, _ in t.outputs if p.startswith("bf:") and p.count(":") >= 2}
+        for _, q, kind in left:
+            for derived in entered:
+                if derived != kind and f"enchants:{t.side}:{t.card}:{q}:{derived}" in net.places and \
+                        kind in net.kinds.get((q, derived), {}).get("parents", ()):
+                    out[(t.side, str(t.card), q, kind)] = derived
+    return out
+
+
 def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                           decks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None) -> dict[str, float]:
     """The marking of the visible state of one Engine decision, as an agent receives it:
@@ -3603,6 +3621,15 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     # its card ("Front // Back") unless that face is a kind of its own
     faces = {face: name for name in (key.split(":", 1)[1] for key in net.cards) if " // " in name
              for face in name.split(" // ") if not any(f"bf:{s}:{face}" in net.places for s in net.players)}
+    # an Aura that gives keywords holds its creature in a derived kind (`attach_variants`): the
+    # Auras on each creature, and the kind each Aura's cast moves a creature of a kind to
+    auras_on: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for side in net.players:
+        for card in sides.get(side, {}).get("battlefield") or []:
+            if isinstance(card, Mapping) and card.get("attachedTo") and \
+                    "Aura" in str(_definition(card).get("typeLine") or ""):
+                auras_on[str(card["attachedTo"])].append((side, faces.get(_card_name(card), _card_name(card))))
+    derived_by = _aura_kinds(net) if auras_on else {}
     for side in net.players:
         player = sides.get(side, {})
         if attackers_this_turn.get(str(player.get("id"))):
@@ -3660,6 +3687,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             stolen = bool(owner) and owner != str(card.get("controller") or owner) and (side, f"stolen:{name}") in net.kinds
             kind = f"stolen:{name}" if stolen else \
                 name if (side, name) in net.kinds or not creature else UNKNOWN_KIND
+            for aura_side, aura in auras_on.get(str(card.get("instanceId") or ""), []):
+                kind = derived_by.get((aura_side, aura, side, kind), kind)
             tapped = bool(card.get("tapped"))
             # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
             # 702.10): a land or an artifact that entered this turn taps at once
