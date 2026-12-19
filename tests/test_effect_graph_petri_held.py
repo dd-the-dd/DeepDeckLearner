@@ -78,3 +78,30 @@ def test_the_search_answers_a_waiting_move_then_resolves_it_when_they_pass() -> 
     assert not answered.mine and any(v and p.startswith("held:") for p, v in answered.marking.items())
     (_, fizzled), *_ = search.their_children(answered, Landmarks(), frozenset())
     assert fizzled.marking.get("gy:opponent:Martyr") == 1 and not fizzled.marking.get("exile:opponent")
+
+
+WARD_RING: dict[str, Any] = {  # when it enters, exile another target creature
+    "name": "Ward Ring", "typeLine": "Enchantment", "manaCost": "{1}{W}",
+    "rules": [{"kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"kind": "chooseTargets", "id": "targetPermanent", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "permanents", "excludeSource": True, "where": CREATURE}}]},
+               "effects": [{"kind": "exilePermanent", "permanent": TARGET}]}]}
+
+
+def test_an_enter_trigger_whose_target_left_takes_another() -> None:
+    net = build_petri_net([WARD_RING] * 20, [MARTYR] * 10 + [BEAR] * 10)
+    cast = next(t for t in net.transitions if t.startswith("cast:me:Ward Ring") and t.endswith("Martyr~cast"))
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:opponent:Martyr": 1, "bf:opponent:Bear": 1, "creatures:opponent": 2, "perms:opponent": 2,
+                    "hand:me:Ward Ring": 1, "hand:me": 1, "mana:me": 2, "mana:me:W": 1})
+    held = net.settle(net.fire(net.settle(marking), cast))
+    answered = net.resolve_held(net.settle(net.fire(held, "act:opponent:Martyr:0")))
+    assert answered.get("bf:me:Ward Ring") == 1  # the permanent enters all the same
+    assert not answered.get("exile:opponent")
+    enabled = {t.id for t in net.enabled_transitions(answered)}
+    assert any(t.endswith("@Bear~retarget") for t in enabled)  # its trigger takes the Bear
+    assert not any(net.transitions[t].kind == "pass" and net.transitions[t].side == "me" for t in enabled)
+    retarget = next(t for t in enabled if t.endswith("@Bear~retarget"))
+    after = net.settle(net.fire(answered, retarget))
+    assert not after.get("bf:opponent:Bear") and after.get("exile:opponent") == 1

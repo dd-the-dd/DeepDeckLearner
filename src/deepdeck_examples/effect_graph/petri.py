@@ -1344,6 +1344,7 @@ class NetBuilder:
                  seed_kinds: Mapping[tuple[str, str], Mapping[str, Any]] | None = None) -> None:
         self.seed_kinds = dict(seed_kinds or {})
         self.target_bases: dict[str, Transition] = {}
+        self.enter_targets: set[str] = set()
         """Creature kinds a previous build derived (`build_petri_net`): registered before any move
         is expanded, so a move that enumerates kinds sees every one, whatever order made them."""
         from .cast_profile import _walk
@@ -2262,6 +2263,12 @@ class NetBuilder:
         self._follow_target(out[1:], decision, effect, sides, side)
         if resource == "permanents" and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
             out += self._noncreature_targets(base, edge, effect, sides, side, another)
+        rule = _node_at(source.get("rules"), path.split(".", 1)[0])
+        if base.kind == "cast" and isinstance(rule, Mapping) and rule.get("kind") == "triggeredAbility" and \
+                (rule.get("event") or {}).get("kind") == "enterBattlefield":
+            # a permanent spell whose target is its enter trigger's: chosen once it is on the
+            # battlefield (CR 603.3d), another one when the first is gone
+            self.enter_targets.add(base.id)
         for t in out[1:]:
             # the untargeted move it was made from: its costs, and what happens if it fizzles
             self.target_bases[t.id] = base
@@ -4265,6 +4272,9 @@ class NetBuilder:
                 if zone in BATTLEFIELD_ZONES and kind and q in self.net.players:
                     takers.add((f"{u.side}>{q}", kind))
         held: dict[tuple[str, str, str], list[Transition]] = defaultdict(list)
+        # every targeted variant as built, the held ones included: an enter trigger's new target
+        originals = {tid: t for tid, t in self.net.transitions.items() if tid in self.target_bases}
+        retarget: dict[str, tuple[Transition, str]] = {}
         for tid, t in list(self.net.transitions.items()):
             base = self.target_bases.get(tid)
             aimed = t.provenance.get("target")
@@ -4313,16 +4323,52 @@ class NetBuilder:
                     provenance={**t.provenance, "held": mark}))
             card = str(first.card or "")
             own = [(p, w) for p, w in base.outputs if _own_place(p, side, card)]
-            steps.append(Transition(
-                f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
-                inputs=[(mark, const(1)), (lock, const(1))],
-                # once no resolution can take its target: gone, or somewhere the move cannot reach it
-                # (its worst case for me, so a proof that holds with it holds)
-                guards=[Guard(place, "<=", const(0)) for place in zones], outputs=own,
-                provenance={**first.provenance, "held": mark, "fizzle": True}))
+            # once no resolution can take its target: gone, or somewhere the move cannot reach it
+            # (its worst case for me, so a proof that holds with it holds)
+            gone = [Guard(place, "<=", const(0)) for place in zones]
+            if base.id in self.enter_targets:
+                again = f"retarget:{side}:{base.id}"
+                steps.append(Transition(
+                    f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card,
+                    f"{base.label}: it enters, its trigger needs another target",
+                    inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=[*own, (again, const(1))],
+                    provenance={**first.provenance, "held": mark, "fizzle": True}))
+                retarget.setdefault(again, (base, side))
+            else:
+                steps.append(Transition(
+                    f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
+                    inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=own,
+                    provenance={**first.provenance, "held": mark, "fizzle": True}))
             for step in steps:
                 self.net.add(step)
             self.net.resolvers[mark] = steps
+        self._retargets(retarget, originals)
+
+    def _retargets(self, retarget: Mapping[str, tuple[Transition, str]], originals: Mapping[str, Transition]) -> None:
+        """An enter trigger whose first target left before it was put on the stack takes another
+        (CR 603.3d): one choice of mine per target its card's variants name, the permanent already
+        there. It is not optional while one is left (my passes wait for it); with none left, it
+        is removed from the stack."""
+        for again, (base, side) in retarget.items():
+            variants = [t for tid, t in originals.items() if self.target_bases.get(tid) is base]
+            places: list[str] = []
+            for t in variants:
+                taken = _arc_difference(t.inputs, base.inputs)
+                read = _arc_difference(t.reads, base.reads)
+                places += [p for p, _ in (*taken, *read) if p.split(":", 1)[0] in BATTLEFIELD_ZONES
+                           and p.split(":", 2)[2:] == [str(t.provenance.get("target"))]]
+                self.net.add(Transition(
+                    f"{t.id}~retarget", "trigger", t.side, t.card, f"{t.label} (its trigger's new target)",
+                    inputs=[(again, const(1)), *taken], reads=read, guards=_guard_difference(t.guards, base.guards),
+                    outputs=_arc_difference(t.outputs, base.outputs), transfers=list(t.transfers),
+                    resets=list(t.resets), provenance={**t.provenance, "retarget": again}))
+            self.net.add(Transition(
+                f"{base.id}~notarget", "trigger", side, base.card, f"{base.label}: its trigger has no target",
+                inputs=[(again, const(1))], guards=[Guard(p, "<=", const(0)) for p in sorted(set(places))],
+                provenance={"retarget": again}))
+            for t in self.net.transitions.values():
+                if t.kind == "pass" and t.side == side:
+                    t.guards.append(Guard(again, "<=", const(0)))
 
     def library_seen_leaves(self) -> None:
         """The cards a player has looked at and ordered on top of their library (`libSeen`) are
