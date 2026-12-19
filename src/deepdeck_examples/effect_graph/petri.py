@@ -270,6 +270,9 @@ class PetriNet:
         with its power, toughness and combat keywords (`register_kind`)."""
         self.pairs: dict[str, tuple[str, str]] = {}
         """BlockedBy pair place -> (attacking side, attacker kind)."""
+        self.equipment: dict[tuple[str, str], dict[str, float]] = {}
+        """Per side and Equipment: the power and toughness it gives the creature it is attached to.
+        Where it is: `loose:side:E` (attached to nothing) or `carry:side:E:kind`."""
         self._urgent: tuple[int, list[Transition]] = (-1, [])
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
 
@@ -1760,6 +1763,8 @@ class NetBuilder:
             if _is_type(definition, card_type):
                 arcs.append((f"{place}:{side}", const(1)))
         arcs += self.net.cards.get(f"{side}:{name}", {}).get("presence", [])
+        if (side, name) in self.net.equipment:
+            arcs.append((self.net.place(f"loose:{side}:{name}", "rule", side, conserved=False), const(1)))
         event = "landEnters" if _is_type(definition, "Land") else "creatureEnters" if creature else None
         if event:
             arcs += self.signal(f"{event}:{side}")
@@ -1956,7 +1961,8 @@ class NetBuilder:
         A creature that grows with each Aura or Equipment attached to it (a static on itself
         counting the permanents attached to it) grows by that much more."""
         attached = getattr(self, "attached", {}).get(f"{side}:{name}")
-        if not attached or (not attached["power"] and not attached["toughness"] and not attached["keywords"]):
+        if not attached or (not attached["power"] and not attached["toughness"] and not attached["keywords"]) or \
+                (side, name) in self.net.equipment:  # an Equipment enters attached to nothing (`equipment_moves`)
             return [base]
         from .graph import other
 
@@ -2148,6 +2154,44 @@ class NetBuilder:
                             for anywhere in self.sacrificed_itself(variant, side, name, rule):
                                 self.net.add(anywhere)
 
+    def _attach_request(self, side: str, name: str) -> list[tuple[str, Expr]]:
+        if (side, name) not in self.net.equipment:
+            return []
+        return [(self.net.place(f"equipReq:{side}:{name}", "rule", side, conserved=False), const(1))]
+
+    def equipment_moves(self) -> None:
+        """An Equipment asked to attach (`equipReq`, by equip or by its own trigger) moves from
+        where it is (attached to nothing, or to a creature kind) to a creature kind of its
+        controller's: its power and toughness leave the old kind's `boost` and `tough` for the new
+        one's. Or it stays where it is: attaching it to the creature it is on does nothing
+        (CR 701.3b). Base kinds only (a derived kind reads its parent's bonus); its keywords do not
+        move with it."""
+        for (side, name), bonus in sorted(self.net.equipment.items()):
+            request = f"equipReq:{side}:{name}"
+            if request not in self.net.places:
+                continue
+            self.net.add(Transition(f"attach:{side}:{name}:stays", "attach", side, name, f"{name} stays",
+                                    inputs=[(request, const(1))], provenance={"card": name, "attach": "stays"}))
+            kinds = [k for (q, k), info in sorted(self.net.kinds.items())
+                     if q == side and k != UNKNOWN_KIND and not info.get("parents") and not k.startswith("stolen:")]
+            for source in [None, *kinds]:
+                held = f"loose:{side}:{name}" if source is None else \
+                    self.net.place(f"carry:{side}:{name}:{source}", "rule", side, conserved=False)
+                off = [] if source is None else [(f"boost:{side}:{source}", carried_const(-bonus["power"])),
+                                                 (f"tough:{side}:{source}", carried_const(-bonus["toughness"]))]
+                for kind in kinds:
+                    if kind == source:
+                        continue
+                    carry = self.net.place(f"carry:{side}:{name}:{kind}", "rule", side, conserved=False)
+                    for zone in IDLE_ZONES:
+                        self.net.add(Transition(
+                            f"attach:{side}:{name}:{source or 'loose'}>{kind}{'' if zone == 'bf' else '@' + zone}",
+                            "attach", side, name, f"{name} moves to {kind}",
+                            inputs=[(request, const(1)), (held, const(1))], reads=[(f"{zone}:{side}:{kind}", const(1))],
+                            outputs=[(carry, const(1)), *off, (f"boost:{side}:{kind}", carried_const(bonus["power"])),
+                                     (f"tough:{side}:{kind}", carried_const(bonus["toughness"]))],
+                            provenance={"card": name, "attach": kind}))
+
     def exile_instead(self) -> None:
         """A card that reaches a graveyard while that graveyard is replaced by exile (`gyExile`)
         goes on to exile at once, before anything else fires."""
@@ -2163,14 +2207,13 @@ class NetBuilder:
 
     def equip(self, side: str, name: str, index: int, ability: Mapping[str, Any]) -> None:
         """Equip (CR 702.6a): at sorcery speed, pay its costs to attach the Equipment to a creature
-        of its controller's. The bonus is given when the Equipment arrives (`attach_variants`, as
-        for an Aura); an equip after that only pays its costs: moving the bonus from one creature to
-        another is not read (equipping the creature it is on does nothing, CR 701.3b)."""
+        of its controller's: the costs here, the move after (`equipment_moves`), so a choice of
+        cost and a choice of creature add up rather than multiply."""
         costs = [c for c in [ability.get("cost"), *(ability.get("costs") or [])] if isinstance(c, Mapping)]
         inputs, outputs, reads, generic, _ = self.costs(side, name, {"costs": costs})
         t = Transition(
             f"equip:{side}:{name}", "activate", side, name, f"{side} equips {name}",
-            inputs=inputs, outputs=outputs,
+            inputs=inputs, outputs=[*outputs, *self._attach_request(side, name)],
             reads=[*reads, (sorcery_window(side), const(1)), (f"creatures:{side}", const(1))],
             generic=generic, provenance={"card": name, "ability": index, "path": f"rules[{index}].ability"},
         )
@@ -2506,6 +2549,11 @@ class NetBuilder:
                 provenance={"card": name, "ability": index, "path": f"rules[{index}].event"},
             )
             self.self_pumps(t, side, name, rule)  # "this creature gets +N/+N": on its own kind
+            from .cast_profile import _walk
+
+            if any(node.get("kind") == "attachPermanent" and (node.get("attachment") or {}).get("kind") == "self"
+                   for node in _walk(rule.get("effects"))):
+                t.outputs += self._attach_request(side, name)  # an Equipment's "attach this to it"
             if _optional(rule):
                 # "you may (pay to) ...": the trigger resolves doing nothing when its controller declines
                 self.net.add(Transition(
@@ -2676,6 +2724,11 @@ class NetBuilder:
                     if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility":
                         self.statics.append((side, name, rule))
         self.classify_statics()
+        for key, attached in sorted(self.attached.items()):
+            side, name = key.split(":", 1)
+            if _is_type(self.definitions[side].get(name) or {}, "Equipment") and \
+                    (attached["power"] or attached["toughness"]):
+                self.net.equipment[(side, name)] = {"power": attached["power"], "toughness": attached["toughness"]}
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
@@ -2696,6 +2749,7 @@ class NetBuilder:
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.equipment_moves()
         self.exile_instead()
         self.add_land_untaps()
         add_control_net(self.net)
@@ -2829,6 +2883,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     attacking = {str(a.get("attackerId")) for a in combat.get("attackers") or [] if isinstance(a, Mapping)}
     blocking = {str(b.get("blockerId")) for b in combat.get("blockers") or [] if isinstance(b, Mapping)}
     placed: dict[str, tuple[str, str]] = {}
+    attachments: list[tuple[str, str, str]] = []
     turn = observation.get("turnNumber")
     attackers_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                                   if isinstance(e, Mapping) and e.get("kind") == "attackerDeclared"
@@ -2909,6 +2964,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 zone = "blocking"
             if creature and (side, kind) in net.kinds:
                 placed[instance] = (side, kind)
+            if (side, name) in net.equipment:
+                attachments.append((side, name, str(card.get("attachedTo") or "")))
             if creature and _number(card.get("damageMarked")) > 0:
                 marking[f"dmg:{side}:{kind}"] += _number(card.get("damageMarked"))
             if creature and (side, kind) in net.kinds:
@@ -2949,7 +3006,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     marking[f"lib:me:{name}"] = float(left)
         pool = player.get("manaPool") or []
         for unit in pool if isinstance(pool, list) else []:
-            color = str(unit.get("color") if isinstance(unit, Mapping) else unit or "C")[:1].upper()
+            # a unit of the pool, as the Engine shows it: {"symbol": "W"} (or a bare symbol)
+            symbol = (unit.get("symbol") or unit.get("color")) if isinstance(unit, Mapping) else unit
+            color = str(symbol or "C").strip("{}")[:1].upper()
             color = color if color in COLORS else "C"
             marking[f"mana:{side}:{color}"] += 1
             marking[f"mana:{side}"] += 1
@@ -2959,6 +3018,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     step = ENGINE_STEPS.get(str(observation.get("step") or "main1"), "main1")
     _set_phase(marking, net.players, active, step)
     _combat_progress(net, marking, combat, placed, step)
+    for side, name, holder in attachments:
+        # an Equipment is attached to a creature of a kind, or to nothing
+        carrier = placed.get(holder)
+        place = f"carry:{side}:{name}:{carrier[1]}" if carrier and carrier[0] == side else f"loose:{side}:{name}"
+        if place in net.places:
+            marking[place] += 1
     remaining = sides.get(active, {}).get("landPlaysRemaining")
     marking[f"landDrops:{active}"] = float(remaining) if isinstance(remaining, (int, float)) else \
         1 + marking[f"extraLand:{active}"]
