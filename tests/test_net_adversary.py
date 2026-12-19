@@ -8,6 +8,7 @@ from typing import Any
 from deepdeck_agent import Agent, Decision, Game
 
 from deepdeck_examples.effect_graph.adversarial import (
+    PROPAGATE_CAP,
     AndOrSearch,
     Expectimax,
     Holdings,
@@ -209,6 +210,46 @@ def test_an_opponent_node_starts_at_my_distance_to_the_win_like_mine() -> None:
         node = Node(net.settle(marking), mine=mine)
         search._init(node, True)
         assert (node.pn, node.dn) == (h, 1.0)
+
+
+def _link(parent: Node, *children: Node) -> None:
+    parent.evaluated = True
+    parent.children = [((), child) for child in children]
+    for child in children:
+        child.evaluated = True
+        child.parents.append(parent)
+
+
+def test_a_shared_position_passes_its_new_numbers_to_every_parent() -> None:
+    net, marking = position(["Wurm"], their_life=20)
+    search = AndOrSearch(net, "me")
+    search.propagated = 0
+    # one position reached by two move orders: two opponent nodes share it as a child
+    root = Node({}, mine=True)
+    first, second = Node({}, mine=False), Node({}, mine=False)
+    shared, other = Node({}, mine=True, pn=5.0, dn=1.0), Node({}, mine=True, pn=5.0, dn=1.0)
+    _link(root, first, second)
+    _link(first, shared, other)
+    _link(second, shared)
+    for node in (first, second, root):
+        AndOrSearch._update(node)
+    assert (second.pn, root.pn) == (5.0, 5.0)
+    shared.pn, shared.dn = 0.0, float("inf")  # proven through the first order
+    search._propagate(shared)
+    assert second.proven and root.proven  # the second order was not on the path, it is known too
+    assert first.pn == 5.0  # its other answer is still open
+
+
+def test_passing_numbers_up_a_cycle_ends() -> None:
+    net, marking = position(["Wurm"], their_life=20)
+    search = AndOrSearch(net, "me")
+    search.propagated = 0
+    a, b = Node({}, mine=False), Node({}, mine=False)
+    leaf = Node({}, mine=True, pn=2.0, dn=1.0)
+    _link(a, b, leaf)
+    _link(b, a)
+    search._propagate(leaf)  # each sum feeds the other: the cap stops it
+    assert search.propagated == PROPAGATE_CAP
 
 
 def test_a_move_that_ends_the_game_is_known_when_its_parent_is_expanded() -> None:
