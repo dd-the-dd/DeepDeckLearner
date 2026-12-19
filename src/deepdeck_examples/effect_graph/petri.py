@@ -1116,7 +1116,10 @@ class NetBuilder:
         from .game_pieces import game_piece, inline_tokens, named_tokens
         from .graph import build_effect_graph
 
-        self.decks = {"me": _main(deck_a), "opponent": _main(deck_b)}
+        given = {"me": _main(deck_a), "opponent": _main(deck_b)}
+        # a token given with the lists (one in play): a kind of its own, in no library
+        tokens = {side: [d for d in deck if d.get("isToken")] for side, deck in given.items()}
+        self.decks = {side: [d for d in deck if not d.get("isToken")] for side, deck in given.items()}
         self.definitions: dict[str, dict[str, Mapping[str, Any]]] = {
             side: {str(d.get("name", "")): d for d in deck} for side, deck in self.decks.items()
         }
@@ -1152,6 +1155,14 @@ class NetBuilder:
                         elif known != token_definition:
                             continue
                         self.token_kinds[(owner, _token_key(spec))] = name
+        # tokens given in play: a kind of their own, unless a card makes a token of that name (its
+        # kind, which the reader reads them in)
+        for side in self.decks:
+            for in_play in tokens[side]:
+                name = str(in_play.get("name", ""))
+                if name and name not in self.definitions[side]:
+                    self.definitions[side][name] = in_play
+                    self.pieces[side].add(name)
         # an adventurer's Adventure (CR 715): a spell of its own, walked like a card, cast from
         # the hand with the card, which goes to exile "on an adventure" and may then be cast from there
         self.adventures: dict[str, dict[str, str]] = {side: {} for side in self.decks}

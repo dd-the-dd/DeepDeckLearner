@@ -169,11 +169,20 @@ class NetPlannerAgent(Agent):
         return net, result
 
     def _net(self, decision: Decision) -> tuple[PetriNet, NetSearch]:
-        """The net of my list and the opponents' cards seen so far (their rules read from my list
-        when I play the same card; otherwise the visible body only). Rebuilt when a new card shows."""
+        """The net of my list, my tokens in play, and the opponents' cards seen so far (their rules
+        read from my list when I play the same card; otherwise the visible body only). Rebuilt
+        when a new card shows."""
         seen: dict[str, Mapping[str, Any]] = {}
+        mine: dict[str, Mapping[str, Any]] = {}
         for player in decision.game.raw.get("players") or []:
-            if not isinstance(player, Mapping) or str(player.get("id")) == decision.player_id:
+            if not isinstance(player, Mapping):
+                continue
+            if str(player.get("id")) == decision.player_id:
+                for card in player.get("battlefield") or []:
+                    definition = card.get("definition") if isinstance(card, Mapping) else None
+                    if isinstance(definition, Mapping) and definition.get("name") and \
+                            (definition.get("isToken") or card.get("isToken")):
+                        mine.setdefault(str(definition["name"]), {**definition, "isToken": True})
                 continue
             for zone in ("battlefield", "graveyard", "exile"):
                 for card in player.get(zone) or []:
@@ -181,9 +190,9 @@ class NetPlannerAgent(Agent):
                     if isinstance(definition, Mapping) and definition.get("name"):
                         name = _fold(str(definition["name"]))
                         seen.setdefault(name, self._rules.get(name, definition))
-        key = frozenset(seen)
+        key = frozenset(seen) | frozenset(f"token:{name}" for name in mine)
         if key not in self._nets:
-            net = build_petri_net(self._deck, list(seen.values()))
+            net = build_petri_net([*self._deck, *mine.values()], list(seen.values()))
             self._nets[key] = (net, NetSearch(net, "me"))
         return self._nets[key]
 
