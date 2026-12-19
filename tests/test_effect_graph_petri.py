@@ -1202,3 +1202,28 @@ def test_a_mana_ability_that_also_deals_damage_to_its_controller_costs_life() ->
     marking.update({"bf:me:Gloomland": 2, "lands:me": 2, "perms:me": 2})
     marking = net.settle(net.fire(net.settle(net.fire(marking, "mana:me:Gloomland:0")), "mana:me:Gloomland:1:B"))
     assert marking["lifeLost:me"] == 1 and marking["mana:me:B"] == 1  # the colourless one cost nothing
+
+
+def test_a_modal_spell_has_the_targets_of_each_mode() -> None:
+    def mode(name: str, where: dict) -> tuple[dict, dict]:
+        chosen = {"kind": "selectionContains", "selection": {"decisionId": "chosenModes", "kind": "decisionResult"},
+                  "value": name}
+        target = {"id": f"{name}:targetPermanent", "kind": "chooseTargets", "minimum": 1, "maximum": 1,
+                  "candidates": {"kind": "permanents", "where": where}, "condition": chosen}
+        return target, {"kind": "conditional", "condition": chosen, "then": [
+            {"kind": "destroyPermanent", "permanent": {"id": f"{name}:targetPermanent", "kind": "chosenTarget"}}]}
+    beasts, beast = mode("mode1", {"kind": "subtypeContains", "value": "Bear"})
+    charms, charm = mode("mode2", {"kind": "cardTypeContains", "value": "Enchantment"})
+    verdict = {"name": "Twin Verdict", "typeLine": "Sorcery", "manaCost": "{W}", "rules": [{  # choose one
+        "kind": "spellAbility", "source": {"kind": "self"}, "effects": [beast, charm],
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"id": "chosenModes", "kind": "chooseModes", "minimum": 1, "maximum": {"kind": "integer", "value": 1},
+             "options": ["mode1", "mode2"], "allowRepeated": False}, beasts, charms]}}]}
+    sigil = {"name": "Pale Sigil", "typeLine": "Enchantment", "manaCost": "{1}{W}", "rules": []}
+    net = build_petri_net([verdict] * 20, [BEAR] * 10 + [sigil] * 10)
+    assert "cast:me:Twin Verdict@Bear" in net.transitions  # the first mode
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me:Twin Verdict": 1, "hand:me": 1, "mana:me": 1, "mana:me:W": 1,
+                    "bf:opponent:Pale Sigil": 1, "perms:opponent": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Twin Verdict@Pale Sigil"))  # the second
+    assert marking["gy:opponent:Pale Sigil"] == 1 and not marking.get("bf:opponent:Pale Sigil")

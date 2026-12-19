@@ -1742,10 +1742,34 @@ class NetBuilder:
         grants = [p for p in picks if p[1] == "grant"]
         out = self._expand_picked(base, [p for p in picks if p[1] not in {"target", "grant"}])
         if targets:
-            out = [variant for t in out for variant in self.expand_targets(t, targets[0][0])]
+            edges = self._modal_target_edges(base, [p[0] for p in targets])
+            variants = [variant for t in out for edge in edges for variant in self.expand_targets(t, edge)]
+            out = list({t.id: t for t in variants}.values())  # each mode's variants; the base once
         for effect, _, keyword in grants[:2]:
             out = [variant for t in out for variant in self.expand_grant(t, effect, keyword)]
         return out
+
+    def _modal_target_edges(self, base: Transition, edges: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        """The target edges whose variants are expanded: the first one; or, for a spell whose
+        caster chooses one mode (a `chooseModes` of at most 1) with a target in each mode's
+        effect, the first edge of each mode, as one mode or the other happens (CR 700.2)."""
+        source = self.definitions.get(str(base.side), {}).get(str(base.card)) or {}
+        modes: dict[str, Mapping[str, Any]] = {}
+        for edge in edges:
+            path = str(edge.get("provenance", {}).get("path", ""))
+            head = re.match(r"(rules\[\d+\])\.effects\[\d+\]", path)
+            effect = _node_at(source.get("rules"), head.group(0)) if head else None
+            condition = (effect or {}).get("condition") or {} if isinstance(effect, Mapping) else {}
+            rule = _node_at(source.get("rules"), head.group(1)) if head else None
+            chosen = (condition.get("selection") or {}).get("decisionId")
+            decisions = ((rule or {}).get("declaration") or {}).get("decisions") or [] if isinstance(rule, Mapping) else []
+            choose = next((d for d in decisions if isinstance(d, Mapping) and d.get("id") == chosen
+                           and d.get("kind") == "chooseModes"), None)
+            if (effect or {}).get("kind") != "conditional" or condition.get("kind") != "selectionContains" or \
+                    choose is None or _number((choose.get("maximum") or {}).get("value")) != 1:
+                return edges[:1]
+            modes.setdefault(str(condition.get("value")), edge)
+        return list(modes.values())
 
     def expand_grant(self, base: Transition, effect: Mapping[str, Any], keyword: str) -> list[Transition]:
         """A keyword until end of turn: one variant per creature kind that may get it (the
