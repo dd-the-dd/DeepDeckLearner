@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Job, PositionFolder, PositionSummary, ProgrammaticAgent } from './api';
-import { loadPositions, setPositionsFolder, startPosition } from './api';
+import { browsePositionFolders, loadPositions, setPositionsFolder, startPosition } from './api';
 import AgentPicker from './AgentPicker';
 import { defaultAgentChoice } from './agent-choices';
 import AsyncActionButton from './AsyncActionButton';
 import EmptyState from './EmptyState';
+import FolderPicker from './FolderPicker';
 import Notice from './Notice';
 import { ParticipantKindPicker } from './ParticipantPicker';
 
@@ -34,8 +35,6 @@ export default function PositionLoader({ agents, engineUrl, ready, onStarted, on
   onBack: () => void;
 }) {
   const [folder, setFolder] = useState<PositionFolder | null>(null);
-  const [path, setPath] = useState('');
-  const [editing, setEditing] = useState(false);
   const [chosen, setChosen] = useState('');
   const fallbackAgent = defaultAgentChoice(agents)?.agent.id ?? agents[0]?.id ?? '';
   const [seats, setSeats] = useState<PositionSeat[]>([{ kind: 'human', agentId: '' }, { kind: 'agent', agentId: fallbackAgent }]);
@@ -46,7 +45,6 @@ export default function PositionLoader({ agents, engineUrl, ready, onStarted, on
     try {
       const next = await loadPositions();
       setFolder(next);
-      setPath(next.folder ?? '');
       setError('');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The positions could not be listed.');
@@ -58,18 +56,11 @@ export default function PositionLoader({ agents, engineUrl, ready, onStarted, on
     setSeats(current => current.map(seat => seat.kind === 'agent' && !seat.agentId ? { ...seat, agentId: fallbackAgent } : seat));
   }, [fallbackAgent]);
 
-  async function saveFolder() {
-    setBusy(true);
+  /** The picker's choice; the server checks it again and lists only files directly inside. */
+  async function saveFolder(path: string) {
+    setFolder(await setPositionsFolder(path));
+    setChosen('');
     setError('');
-    try {
-      setFolder(await setPositionsFolder(path.trim()));
-      setEditing(false);
-      setChosen('');
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'This folder could not be used.');
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function start() {
@@ -87,17 +78,16 @@ export default function PositionLoader({ agents, engineUrl, ready, onStarted, on
 
   const positions = folder?.positions ?? [];
   const selected = positions.find(item => item.file === chosen && !item.error);
-  const showForm = folder !== null && (editing || !folder.folder);
   return <div className="play-hub position-loader">
     <section className="setup-card competition-mode-bar"><div className="competition-actions"><button type="button" onClick={onBack}>← Play a game</button><strong>Load a position</strong></div></section>
     <section className="setup-card">
       <header className="feature-heading"><div><span className="section-kicker">Positions folder</span><h2>Start from a set position</h2><p>A position file sets the cards in each zone, life, the turn and the step (see the Learner's docs/game-positions.md). DeepDeck lists the .json files of a folder on this computer.</p></div></header>
       {folder === null && !error && <p role="status">Reading the positions folder…</p>}
-      {showForm ? <form className="position-folder" onSubmit={event => { event.preventDefault(); void saveFolder(); }}>
-        <label>Folder path<input value={path} placeholder="D:\My positions" onChange={event => setPath(event.target.value)} /></label>
-        <AsyncActionButton type="submit" loading={busy} loadingLabel="Checking…" disabled={!path.trim()}>Use this folder</AsyncActionButton>
-        {folder?.folder && <button type="button" onClick={() => { setEditing(false); setPath(folder.folder ?? ''); }}>Cancel</button>}
-      </form> : folder?.folder && <p className="position-folder">Folder: <code>{folder.folder}</code> <button type="button" onClick={() => setEditing(true)}>Change folder</button> <button type="button" onClick={() => void refresh()}>Refresh</button></p>}
+      {folder !== null && <div className="position-folder">
+        <FolderPicker label="Folder" value={folder.folder} title="Choose the positions folder" browse={browsePositionFolders}
+          countLabel={count => count === 1 ? '1 position file' : `${count} position files`} onChoose={saveFolder} />
+        {folder.folder && <button type="button" onClick={() => void refresh()}>Refresh</button>}
+      </div>}
       {folder?.error && <Notice tone="warn">{folder.error}</Notice>}
     </section>
     {folder?.folder && !folder.error && <section className="seat-section">

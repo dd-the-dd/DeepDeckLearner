@@ -9,8 +9,9 @@ like any table, but it does not count in the statistics.
 The Learner ships with no position. You keep your position files in a folder
 of your own and point the Learner at it:
 
-1. Play tab → **Load a position** → enter the folder's absolute path → **Use
-   this folder**.
+1. Play tab → **Load a position** → **Browse…**, open the folder, then **Use
+   this folder**. The browser shows how many position files each folder
+   holds. In the packaged Player app, Browse opens the system's folder dialog.
 2. The Learner lists the `.json` files directly inside the folder (not in its
    subfolders). A file that is not a valid position is listed with its error.
 3. Choose a position, then who plays each seat (you or any agent), and start.

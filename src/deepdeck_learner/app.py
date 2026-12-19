@@ -1785,6 +1785,18 @@ def create_app(root: Path | None = None) -> FastAPI:
     def positions() -> dict[str, Any]:
         return game_positions.list_positions(resolved_root)
 
+    @app.get("/api/v1/positions/browse")
+    def browse_position_folders(
+        path: str | None = None, x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        """The positions folder picker: one level of folders (token required, as it reveals
+        folder names)."""
+        authorize(x_deepdeck_token)
+        try:
+            return game_positions.browse_folders(path)
+        except game_positions.PositionError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
     @app.put("/api/v1/positions/folder")
     def set_positions_folder(
         payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)

@@ -243,3 +243,50 @@ def test_start_refuses_a_path_out_of_the_folder(tmp_path: Path, client: TestClie
     assert response.status_code == 422
     assert "positions folder" in response.json()["detail"]
     assert not (tmp_path / ".deepdeck" / "batches").exists()
+
+
+def test_browse_lists_subfolders_with_their_position_counts(tmp_path: Path) -> None:
+    base = tmp_path / "library"
+    (base / "studies").mkdir(parents=True)
+    (base / "studies" / "one.json").write_text(json.dumps(LETHAL), encoding="utf-8")
+    (base / "studies" / "two.json").write_text("{}", encoding="utf-8")
+    (base / "studies" / "notes.txt").write_text("x", encoding="utf-8")
+    (base / "studies" / "deeper").mkdir()
+    (base / "empty").mkdir()
+    (base / ".hidden").mkdir()
+    (base / "top.json").write_text("{}", encoding="utf-8")
+    listing = game_positions.browse_folders(str(base))
+    assert listing["path"] == str(base.resolve())
+    assert listing["parent"] == str(base.resolve().parent)
+    assert listing["positions"] == 1
+    # Only folders, never files; hidden ones are left out; each with its .json count.
+    assert [(item["name"], item["positions"]) for item in listing["folders"]] == [
+        ("empty", 0),
+        ("studies", 2),
+    ]
+    assert game_positions.browse_folders(listing["folders"][1]["path"])["folders"][0]["name"] == "deeper"
+
+
+def test_browse_starts_at_the_drives_or_home_and_refuses_bad_paths(tmp_path: Path) -> None:
+    start = game_positions.browse_folders(None)
+    assert start["path"] is None and start["folders"]
+    assert all(Path(item["path"]).is_absolute() for item in start["folders"])
+    for bad in ("relative/folder", str(tmp_path / "missing"), str(tmp_path / "file.json"), 3):
+        if bad == str(tmp_path / "file.json"):
+            (tmp_path / "file.json").write_text("{}", encoding="utf-8")
+        with pytest.raises(PositionError):
+            game_positions.browse_folders(bad)
+
+
+def test_browse_route_needs_the_local_token(tmp_path: Path, client: TestClient) -> None:
+    (tmp_path / "picked" / "inner").mkdir(parents=True)
+    assert client.get("/api/v1/positions/browse", params={"path": str(tmp_path / "picked")}).status_code == 403
+    response = client.get(
+        "/api/v1/positions/browse", params={"path": str(tmp_path / "picked")}, headers=headers(client)
+    )
+    assert response.status_code == 200
+    assert [item["name"] for item in response.json()["folders"]] == ["inner"]
+    missing = client.get(
+        "/api/v1/positions/browse", params={"path": str(tmp_path / "nope")}, headers=headers(client)
+    )
+    assert missing.status_code == 422
