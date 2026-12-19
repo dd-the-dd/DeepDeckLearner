@@ -225,3 +225,28 @@ def test_a_cast_needs_its_pips_and_its_generic_mana() -> None:
     assert not net.enabled(one, cast)  # the R pip leaves nothing for {1}
     two = main_phase(net, **{"hand:me:Rage": 1, "hand:me": 1, "mana:me:R": 2, "mana:me": 2})
     assert net.enabled(two, cast) and net.fire(two, cast).get("mana:me", 0) == 0
+
+
+def test_a_discard_fires_a_discard_trigger_that_shrinks_each_opposing_creature() -> None:
+    opponents = {"kind": "opponentsOf", "player": CONTROLLER}
+    fiend = creature("Fiend", 5, 4, {
+        "kind": "triggeredAbility", "source": SELF,
+        "event": {"kind": "playerDiscardedCard", "excludeSource": True, "player": CONTROLLER},
+        "effects": [{"kind": "putCounters", "counter": "-1/-1", "count": number(1),
+                     "permanent": {"kind": "eachPermanent", "player": opponents, "where": CREATURE}}]})
+    wolf = creature("Wolf", 3, 3)
+    pitch = {"kind": "discardCard", "card": {"kind": "chosenObject", "id": "pitch"}}
+    brew = {"name": "Brew", "typeLine": "Enchantment", "manaCost": "{B}", "rules": [activated(
+        [{"kind": "payMana", "manaCost": "{B}"}, pitch, {"kind": "sacrificePermanent", "permanent": SELF}],
+        [{"kind": "gainLife", "amount": number(1), "player": CONTROLLER}],
+        choose("pitch", {"kind": "cards", "zone": {"kind": "hand", "player": CONTROLLER}}))]}
+    net = build_petri_net([fiend, brew, MOUNTAIN], [BEAR, wolf])
+    marking = main_phase(net, **{"bf:me:Fiend": 1, "bf:me:Brew": 1, "creatures:me": 1, "perms:me": 2,
+                                 "hand:me": 1, "hand:me:Mountain": 1, "mana:me": 1, "mana:me:B": 1,
+                                 "bf:opponent:Bear": 2, "creatures:opponent": 2, "perms:opponent": 2})
+    after = net.fire(marking, "act:me:Brew:0-Mountain")
+    assert after["discarded:me"] == 1 and after["trig:me:Fiend:0"] == 1  # one card discarded, one Fiend
+    after = net.fire(after, "trigger:me:Fiend:0")
+    assert after.get("counters:me", 0) == marking.get("counters:me", 0)  # the counters are not the player's
+    assert after["boost:opponent:Bear"] == -1 and after["tough:opponent:Bear"] == -1  # both Bears
+    assert after.get("boost:opponent:Wolf", 0) == 0  # no Wolf on the battlefield: none to shrink
