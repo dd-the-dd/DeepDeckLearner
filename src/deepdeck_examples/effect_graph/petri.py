@@ -2276,7 +2276,10 @@ class NetBuilder:
             # on the other side's creature (kept only to follow the Engine) the keywords are left
             # out: a derived kind there would add its whole combat to the net; unless the Aura
             # restricts its blocks, which is why it goes there
-            extra = sorted(attached["keywords"] - set(info["keywords"])) \
+            # haste is left out too: the Aura goes on a ready creature (`bf`), for which haste
+            # changes nothing (it only lifts summoning sickness), and a derived kind per Aura with
+            # haste doubled the combat of the kinds it may enchant
+            extra = sorted(attached["keywords"] - set(info["keywords"]) - {"haste"}) \
                 if q == owners[0] or BLOCKS_ONLY_FLYERS in attached["keywords"] else []
             self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)  # the reader fills it
             if extra:
