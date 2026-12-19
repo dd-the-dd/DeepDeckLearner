@@ -915,3 +915,29 @@ def test_a_trigger_that_puts_a_counter_on_itself_grows_its_kind() -> None:
     net = build_petri_net([hatchling] * 5 + [FOREST] * 10, [BEAR] * 20)
     outputs = {p: w.value({}) for p, w in net.transitions["trigger:me:Hatchling:0"].outputs}
     assert outputs == {"boost:me:Hatchling": 1, "tough:me:Hatchling": 1}
+
+
+RETAINER: dict[str, Any] = {  # sacrifice it: return target legendary creature card from your graveyard to the battlefield
+    "name": "Retainer", "typeLine": "Creature — Human", "manaCost": "{2}{W}", "power": "1", "toughness": "1",
+    "rules": [{"kind": "activatedAbility", "source": {"kind": "self"},
+               "costs": [{"kind": "sacrificePermanent", "permanent": {"kind": "self"}}],
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"id": "target", "kind": "chooseTargets", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "cards", "where": {"kind": "and", "operands": [
+                        {"kind": "isLegendary"}, {"kind": "cardTypeContains", "value": "Creature"}]},
+                        "zone": {"kind": "graveyard", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}}}]},
+               "effects": [{"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "target"},
+                            "to": {"kind": "battlefield", "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+                                   "tapped": False}}]}],
+}
+HEIR: dict[str, Any] = {"name": "Heir", "typeLine": "Legendary Creature — Human", "manaCost": "{3}{B}",
+                        "power": "3", "toughness": "3", "rules": []}
+
+
+def test_a_creature_sacrificed_for_its_own_cost_may_have_just_arrived() -> None:
+    net = build_petri_net([RETAINER] * 5 + [HEIR] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"new:me:Retainer": 1, "creatures:me": 1, "perms:me": 1, "gy:me": 1, "gy:me:Heir": 1})
+    marking = net.settle(net.fire(marking, "act:me:Retainer:0:Heir@new"))
+    assert marking["creatures:me"] == 1 and marking["gy:me:Retainer"] == 1 and marking.get("gy:me:Heir", 0) == 0
+    assert marking.get("new:me:Retainer", 0) == 0 and marking["new:me:Heir"] == 1

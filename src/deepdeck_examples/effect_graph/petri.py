@@ -2103,7 +2103,8 @@ class NetBuilder:
                          (f"mana:{side}", const(sum(added.values())))],
                 provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
             )
-            self.net.add(t)
+            for anywhere in self.sacrificed_itself(t, side, name, rule):
+                self.net.add(anywhere)
 
     def basic_mana(self, side: str, name: str, definition: Mapping[str, Any], rules: list[Mapping[str, Any]]) -> None:
         from .cast_profile import LAND_COLORS, subtypes
@@ -2140,7 +2141,31 @@ class NetBuilder:
                 for discarded in self.discard_variants(paid, side, rule):
                     for countered in self.counter_variants(discarded, side, rule):
                         for variant in (self.untap_variants(countered, side, rule) if untaps else [countered]):
-                            self.net.add(variant)
+                            for anywhere in self.sacrificed_itself(variant, side, name, rule):
+                                self.net.add(anywhere)
+
+    def sacrificed_itself(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """A cost that sacrifices the source itself without tapping it: the source may be tapped
+        or have just arrived (only a {T} cost needs it ready, CR 302.6), one variant per zone; a
+        creature leaves the creature count too."""
+        costs = [c for c in rule.get("costs") or [] if isinstance(c, Mapping)]
+        if not any(c.get("kind") == "sacrificePermanent" and (c.get("permanent") or {}).get("kind") == "self"
+                   for c in costs) or any(c.get("kind") == "tap" for c in costs):
+            return [t]
+        ready = next((arc for arc in t.inputs if arc[0] == f"bf:{side}:{name}"), None)
+        if ready is None:
+            return [t]
+        creature = (side, name) in self.net.kinds
+        if creature and not any(arc[0] == f"creatures:{side}" for arc in t.inputs):
+            t.inputs.append((f"creatures:{side}", const(1)))
+        out = [t]
+        for zone in ("tapped", "new") if creature else ("tapped",):
+            out.append(Transition(
+                f"{t.id}@{zone}", t.kind, t.side, t.card, f"{t.label} ({zone})",
+                inputs=[(f"{zone}:{side}:{name}", const(1)) if arc is ready else arc for arc in t.inputs],
+                reads=list(t.reads), guards=list(t.guards), outputs=list(t.outputs), resets=list(t.resets),
+                generic=t.generic, max_fires=t.max_fires, provenance={**t.provenance, "from": zone}))
+        return out
 
     def counter_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
         """+1/+1 or -1/-1 counters put on a target creature: one variant per creature kind the
