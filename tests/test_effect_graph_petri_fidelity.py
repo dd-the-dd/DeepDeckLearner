@@ -194,6 +194,20 @@ def test_counters_on_a_target_change_that_creatures_power_and_toughness() -> Non
     assert not any(t.endswith("#me:Scorpion") for t in net.transitions)
 
 
+def test_an_ability_with_x_in_its_cost_has_one_activation_per_x_paid_in_its_colour() -> None:
+    x = {"kind": "decisionResult", "decisionId": "xValue"}
+    rule = {**activated([{"kind": "payMana", "manaCost": "{X}"}],
+                        [{"kind": "dealDamage", "amount": x, "recipient": {"kind": "eachPlayer"}, "source": SELF}],
+                        {"kind": "chooseNumber", "id": "xValue", "minimum": 0}),
+            "xManaRestriction": {"amount": x, "mana": "B"}}
+    net = build_petri_net([creature("Vermin", 1, 1, rule), MOUNTAIN], [BEAR])
+    assert {"act:me:Vermin:0:n0", "act:me:Vermin:0:n3"} <= set(net.transitions)
+    marking = main_phase(net, **{"bf:me:Vermin": 1, "creatures:me": 1, "perms:me": 1})
+    assert not net.enabled({**marking, "mana:me": 2, "mana:me:R": 2}, net.transitions["act:me:Vermin:0:n2"])
+    after = net.fire({**marking, "mana:me": 2, "mana:me:B": 2}, "act:me:Vermin:0:n2")  # black only
+    assert after["lifeLost:opponent"] == 2 and after["lifeLost:me"] == 2 and after.get("mana:me", 0) == 0
+
+
 def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_takes_the_pump_along() -> None:
     discard_for_power = {"kind": "optionalPayCostPerformEffects", "player": CONTROLLER, "declineEffects": [],
                          "cost": {"kind": "discardCard", "where": None},

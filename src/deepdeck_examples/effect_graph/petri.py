@@ -621,13 +621,15 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
     return kind
 
 
+X_DECISION = "xValue"
+"""The id of the decision that announces X as a spell is cast or an ability activated."""
 IDLE_ZONES = ("bf", "tapped", "new")
 MAX_CHOSEN = 10
+"""The largest number a variant chooses when only its controller's counters bound it."""
 MAX_X_PICKS = 6
 """The most cards a spell that moves X chosen cards is read moving (`_x_picks`)."""
 MAX_X_VARIANTS = 128
 """The most casts read for a spell that moves X chosen cards (`_x_picks`)."""
-"""The largest number a variant chooses when only its controller's counters bound it."""
 SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
 """Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
 (before or after its combat damage; it then deals none). A blocked or blocking creature is held by
@@ -1537,6 +1539,8 @@ class NetBuilder:
             kind = quantity.get("kind")
             if kind == "boundValue" and str(quantity.get("id")) in self._chosen:
                 return const(self._chosen[str(quantity.get("id"))])
+            if kind == "decisionResult" and str(quantity.get("decisionId")) in self._chosen:
+                return const(self._chosen[str(quantity.get("decisionId"))])
             bound = self._bound_quantity(quantity, side)
             if bound is not None:
                 return bound
@@ -1593,6 +1597,9 @@ class NetBuilder:
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "sacrificed":
             stat = str(quantity.get("stat") or ("power" if kind == "powerOf" else "toughness"))
             return tokens(f"bound:{stat}")
+        if kind == "decisionResult" and str(quantity.get("decisionId")) == X_DECISION and \
+                _paid_x(self.definitions.get(self._scope[0], {}).get(self._scope[1]) or {}):
+            return tokens(f"bound:chosen:{X_DECISION}")  # one value per variant (`chosen_variants`)
         if kind == "decisionResult" and str(quantity.get("decisionId")) in EVENT_AMOUNTS.values():
             return tokens(f"bound:event:{quantity.get('decisionId')}")  # the trigger's event (`trigger`)
         if kind == "decisionResult" and str(quantity.get("decisionId")) in bindings["stats"]:
@@ -2756,8 +2763,8 @@ class NetBuilder:
                                     self.net.add(countered)
             self._chosen = {}
 
-    def chosen_variants(self, base: Transition, side: str,
-                        rules: Sequence[Mapping[str, Any]]) -> list[tuple[Transition, dict[str, float]]]:
+    def chosen_variants(self, base: Transition, side: str, rules: Sequence[Mapping[str, Any]],
+                        paid_x: bool = False) -> list[tuple[Transition, dict[str, float]]]:
         """A number its controller chooses as the ability resolves (`chooseNumber`, "pay any
         amount of energy, deal that much"): one variant per number from the minimum to the maximum,
         each with the number in place of `bound:chosen:<binding>` (and in the damage its targets
@@ -2767,8 +2774,19 @@ class NetBuilder:
         given first (CR 107.14: energy is paid as the effect says). An unread maximum keeps the
         number at 1."""
         choices: list[tuple[str, int, int, tuple[str, float] | None]] = []
+        x_cost: tuple[int, str | None] | None = None
         for rule in rules:
             effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+            per_x = _x_in_costs(rule) if paid_x else 0
+            declared = [d for d in (rule.get("declaration") or {}).get("decisions") or [] if isinstance(d, Mapping)
+                        and d.get("kind") == "chooseNumber" and d.get("id") == X_DECISION]
+            if per_x and declared:
+                # an X announced as the ability is activated and paid in its cost (CR 107.3, 602.2b),
+                # with mana of one colour only when the ability says so
+                low = declared[0].get("minimum")
+                least = int(_number(low.get("value") if isinstance(low, Mapping) else low))
+                choices.append((X_DECISION, least, MAX_CHOSEN, None))
+                x_cost = (per_x, (rule.get("xManaRestriction") or {}).get("mana"))
             for at, effect in enumerate(effects):
                 if effect.get("kind") != "chooseNumber" or not effect.get("bind"):
                     continue
@@ -2809,11 +2827,20 @@ class NetBuilder:
                         ([(place, const(-left))] if left < 0 else [])
                     outputs = [arc for i, arc in enumerate(outputs) if i != gained[0]] + \
                         ([(place, const(left))] if left > 0 else [])
+            generic = base.generic
+            if binding == X_DECISION and x_cost is not None and n:
+                x_paid = float(x_cost[0] * n)
+                if x_cost[1]:
+                    inputs = [*inputs, (f"mana:{side}:{x_cost[1]}", const(x_paid)), (f"mana:{side}", const(x_paid))]
+                elif generic is None:
+                    generic = (side, const(x_paid))
+                elif isinstance(generic[1], Lin):
+                    generic = (generic[0], Lin(generic[1].const + x_paid, generic[1].terms, generic[1].floor))
             out.append((Transition(
                 f"{base.id}:n{n}", base.kind, base.side, base.card, f"{base.label} (chooses {n})",
                 inputs=inputs, reads=_bind_arcs(base.reads, stats),
                 guards=[Guard(g.place, g.op, _bind_expr(g.rhs, stats), g.family) for g in base.guards],
-                outputs=outputs, generic=base.generic, max_fires=base.max_fires,
+                outputs=outputs, generic=generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "chosen": n},
             ), {binding: float(n)}))
         return out
@@ -3154,7 +3181,7 @@ class NetBuilder:
         untaps = any(isinstance(e, Mapping) and e.get("kind") == "untapPermanent" for e in rule.get("effects") or [])
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
-        for chosen, numbers in self.chosen_variants(t, side, [rule]):
+        for chosen, numbers in self.chosen_variants(t, side, [rule], paid_x=True):
             self._chosen = numbers  # the targets' damage reads the chosen number too
             for transition in (aimed for picked in self.expand_picks(chosen, picks)
                                for aimed in self.player_variants(picked, side, name)):
@@ -5659,6 +5686,18 @@ def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
         elif isinstance(node, list):
             stack.extend(node)
     return out
+
+
+def _x_in_costs(rule: Mapping[str, Any]) -> int:
+    """How many {X} an activated ability's mana costs hold."""
+    return sum(str(c.get("manaCost") or "").count("{X}") for c in rule.get("costs") or []
+               if isinstance(c, Mapping) and c.get("kind") == "payMana")
+
+
+def _paid_x(definition: Mapping[str, Any]) -> bool:
+    """A card with an activated ability that announces X and pays it in its costs."""
+    return any(isinstance(rule, Mapping) and rule.get("kind") == "activatedAbility" and _x_in_costs(rule)
+               for rule in definition.get("rules") or [])
 
 
 def _sacrificed_creature(definition: Mapping[str, Any]) -> tuple[Any, bool] | None:
