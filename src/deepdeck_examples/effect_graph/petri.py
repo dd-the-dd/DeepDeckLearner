@@ -3403,20 +3403,23 @@ class NetBuilder:
                 continue
             target = effect.get("permanent") or {}
             count = (effect.get("count") or {})
+            sign = 1 if effect.get("counter") == "+1/+1" else -1
             if target.get("kind") == "eachPermanent" and count.get("kind") == "integer":
-                amount = _number(count.get("value")) * (1 if effect.get("counter") == "+1/+1" else -1)
-                out = [self._each_counters(t, side, target, amount) for t in out]
+                n = _number(count.get("value"))
+                out = [replace(each, id=f"{each.id}{suffix}", guards=[*each.guards, *guards])
+                       for t in out for suffix, extra, guards in self._plus_cases([side, other(side)])
+                       for each in [self._each_counters(t, side, target, sign * n, {q: sign * k for q, k in extra.items()})]]
                 continue
             decision = decisions.get(str(target.get("id"))) if target.get("kind") == "chosenTarget" else \
                 chosen.get(str(target.get("decisionId"))) if target.get("kind") == "decisionResult" else None
             if decision is None or count.get("kind") != "integer":
                 continue
-            amount = _number(count.get("value")) * (1 if effect.get("counter") == "+1/+1" else -1)
+            amount = _number(count.get("value")) * sign
             candidates = decision.get("candidates") or {}
             where = candidates.get("where")
             sides = [side] if candidates.get("controller") else [side, other(side)]
             variants = []
-            for t in out:
+            for t, (suffix, extra, plus) in ((t, case) for t in out for case in self._plus_cases(sides)):
                 counted = [arc for arc in t.outputs if arc[0].startswith("counters:")]
                 kept = [arc for arc in t.outputs if arc not in counted[:1]]
                 for (q, kind), info in sorted(self.net.kinds.items()):
@@ -3428,22 +3431,27 @@ class NetBuilder:
                     if candidates.get("excludeSource") and info.get("card") == t.card:
                         continue
                     extreme = self._extremum_guards(q, kind, candidates)
+                    if any(extra.get(s) for s in extra if s != q):
+                        continue  # a bonus case of the other side: the same as its own case 0
+                    placed = amount + (1 if amount > 0 else -1) * extra.get(q, 0.0)
                     for zone in IDLE_ZONES:
                         variants.append(Transition(
-                            f"{t.id}#{q}:{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
+                            f"{t.id}#{q}:{kind}{'' if zone == 'bf' else '@' + zone}{suffix}", t.kind, t.side, t.card,
                             f"{t.label}, counters on {kind}",
                             inputs=list(t.inputs), reads=[*t.reads, (f"{zone}:{q}:{kind}", const(1))],
-                            guards=[*t.guards, *extreme], generic=t.generic, max_fires=t.max_fires,
-                            outputs=[*kept, (f"boost:{q}:{kind}", carried_const(amount)),
-                                     (f"tough:{q}:{kind}", carried_const(amount)),
-                                     *([(self.net.place(f"ctr:{q}:{kind}", "rule", q), const(amount))]
-                                       if amount > 0 else [])],
+                            guards=[*t.guards, *extreme, *[g for g in plus if g.place == f"ctrPlus:{q}"]],
+                            generic=t.generic, max_fires=t.max_fires,
+                            outputs=[*kept, (f"boost:{q}:{kind}", carried_const(placed)),
+                                     (f"tough:{q}:{kind}", carried_const(placed)),
+                                     *([(self.net.place(f"ctr:{q}:{kind}", "rule", q), const(placed))]
+                                       if placed > 0 else [])],
                             provenance={**t.provenance, "counters": kind},
                         ))
             out = variants or out
         return out
 
-    def _each_counters(self, t: Transition, side: str, target: Mapping[str, Any], amount: float) -> Transition:
+    def _each_counters(self, t: Transition, side: str, target: Mapping[str, Any], amount: float,
+                       extra: Mapping[str, float] | None = None) -> Transition:
         """Counters put on each creature a filter accepts (CR 122.1): each creature kind of the
         players named gets them on its lasting `boost` and `tough`, as the creatures there now
         are the ones affected (none for a kind with no creature on the battlefield), in place of
@@ -3462,8 +3470,9 @@ class NetBuilder:
                 continue
             # amount while the kind is on the battlefield, else 0: max(amount, amount * creatures)
             # for a malus, min(amount, amount * creatures) for a bonus
-            terms = tuple((amount, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES)
-            there: Expr = Lin(0.0, terms, amount) if amount < 0 else Least(const(amount), Lin(0.0, terms))
+            placed = amount + (extra or {}).get(q, 0.0)  # a replacement's "plus N" (`_plus_cases`)
+            terms = tuple((placed, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES)
+            there: Expr = Lin(0.0, terms, placed) if placed < 0 else Least(const(placed), Lin(0.0, terms))
             outputs += [(f"boost:{q}:{kind}", there), (f"tough:{q}:{kind}", there)]
         return replace(t, inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards), outputs=outputs)
 
@@ -3795,6 +3804,9 @@ class NetBuilder:
         self.attached: dict[str, dict[str, Any]] = {}
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
         self.gy_exile: set[str] = set()
+        self.counter_plus: dict[str, float] = {}
+        """Per player, how many more counters each placement on their permanents gets per copy of
+        a replacement static ("that many plus one"); `ctrPlus:<player>` counts it in play."""
         """The sides whose cards go to exile instead of their graveyard while a source stays."""
         for at, (side, name, rule) in enumerate(self.statics):
             gate = self._life_gate(side, rule.get("condition"))
@@ -3894,6 +3906,8 @@ class NetBuilder:
                             attached["keywords"].add(keyword)
                 elif kind == "replaceDamage" and self._damage_shield(side, name, modifier, presence):
                     self.net.families["replaceDamage:prevent"] += 1
+                elif kind == "replaceEventQuantity" and self._counter_plus(side, modifier, presence):
+                    self.net.families["replace:counterPlacement"] += 1
                 elif kind == "replaceGraveyardDestination" and (modifier.get("to") or {}).get("kind") == "exile":
                     # a card that would go to these graveyards goes to exile instead, while the
                     # source stays (CR 614.1a): an urgent move from the graveyard to exile
@@ -4003,6 +4017,42 @@ class NetBuilder:
                 self.net.shields[(q, s)].append((place, event.get("damage") == "combat"))
                 presence.append((place, const(_number(amount.get("value")))))
         return True
+
+    def _counter_plus(self, side: str, modifier: Mapping[str, Any], presence: list[Any]) -> bool:
+        """"If one or more counters would be put on a creature you control, that many plus N are
+        put on it instead" (`replaceEventQuantity` of a `counterPlacement` on permanents, adding a
+        constant): while its source is there, `ctrPlus:<player>` holds N (`counter_variants`).
+        False when unread (on players, or another quantity)."""
+        from .graph import other
+
+        event = modifier.get("event") or {}
+        quantity = modifier.get("quantity") or {}
+        right = quantity.get("right") or {}
+        player = (event.get("player") or {}).get("kind")
+        if event.get("kind") != "counterPlacement" or event.get("recipientKind") != "permanent" or \
+                quantity.get("kind") != "add" or (quantity.get("left") or {}).get("kind") != "eventQuantity" or \
+                right.get("kind") != "integer" or player not in {"controllerOf", "opponentsOf"}:
+            return False
+        q = side if player == "controllerOf" else other(side)
+        extra = _number(right.get("value"))
+        presence.append((self.net.place(f"ctrPlus:{q}", "rule", q, conserved=False), const(extra)))
+        self.counter_plus[q] = extra
+        return True
+
+    def _plus_cases(self, sides: Sequence[str]) -> list[tuple[str, dict[str, float], list[Guard]]]:
+        """The counter bonuses a placement on these sides' permanents may get (`counter_plus`):
+        one case per number of replacement copies in play (0 to 2) on each side that has one, as
+        (id suffix, extra counters per side, guards on `ctrPlus`)."""
+        cases: list[tuple[str, dict[str, float], list[Guard]]] = [("", {}, [])]
+        for q in sides:
+            step = self.counter_plus.get(q)
+            if not step:
+                continue
+            cases = [(f"{suffix}{'' if not k else f'+ctr{q}{k}'}", {**extra, q: step * k},
+                      [*guards, Guard(f"ctrPlus:{q}", ">=", const(step * k)),
+                       Guard(f"ctrPlus:{q}", "<=", const(step * k))])
+                     for suffix, extra, guards in cases for k in range(3)]
+        return cases
 
     def _filtered_anthem(self, side: str, name: str, modifier: Mapping[str, Any]) -> list[tuple[str, Expr]] | None:
         """+X/+Y to the creatures of its controller that a filter accepts ("other Vampires you
