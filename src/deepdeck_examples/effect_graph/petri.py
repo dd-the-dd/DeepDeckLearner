@@ -1428,6 +1428,8 @@ class NetBuilder:
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         self.per_kind: set[str] = set()
+        self.event_amounts: dict[str, str] = {}
+        """Trigger place -> the place its event fills with its value (`_event_amount`)."""
         """Trigger places split per creature kind that enters (`trig:...@kind`): an Equipment's
         "whenever a creature enters, you may attach this to it" knows which creature."""
         self.watchers: list[dict[str, Any]] = []
@@ -1506,6 +1508,8 @@ class NetBuilder:
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "sacrificed":
             stat = str(quantity.get("stat") or ("power" if kind == "powerOf" else "toughness"))
             return tokens(f"bound:{stat}")
+        if kind == "decisionResult" and str(quantity.get("decisionId")) in EVENT_AMOUNTS.values():
+            return tokens(f"bound:event:{quantity.get('decisionId')}")  # the trigger's event (`trigger`)
         if kind == "decisionResult" and str(quantity.get("decisionId")) in bindings["stats"]:
             return tokens(f"bound:{bindings['stats'][str(quantity.get('decisionId'))]}")
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "singleBoundObject" \
@@ -2384,7 +2388,13 @@ class NetBuilder:
         """The trigger places an event feeds, one token per source on the battlefield; a trigger
         split per kind (`per_kind`) is fed on the place of the kind that `entering` is."""
         return [(f"{place}@{entering}" if place in self.per_kind and f"{place}@{entering}" in self.net.places else place,
-                 tokens(f"bf:{s}:{card}")) for place, s, card in self.listeners.get(event, [])]
+                 self.on_battlefield(s, card)) for place, s, card in self.listeners.get(event, [])]
+
+    def on_battlefield(self, side: str, card: str) -> Lin:
+        """The copies of `card` its side has on the battlefield, ready, tapped, just arrived or
+        in combat: a permanent's triggers fire whatever its state (CR 603.2)."""
+        zones = [z for z in BATTLEFIELD_ZONES if z == "bf" or f"{z}:{side}:{card}" in self.net.places]
+        return Lin(0.0, tuple((1.0, f"{z}:{side}:{card}", False) for z in zones))
 
     # -- casts and land plays (after the statics, which change their weights)
 
@@ -3764,11 +3774,12 @@ class NetBuilder:
                 outputs=[*t.outputs, *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
                          (f"mana:{side}", const(sum(units.values())))],
                 provenance=dict(t.provenance)) for choice, units in added]
+            amount = EVENT_AMOUNTS.get(str(kind))
             for one in colored:
                 for transition in self.expand_picks(one, picks):
                     for aimed in self.player_variants(transition, side, name):
                         for countered in self.counter_variants(aimed, side, rule):
-                            self.net.add(countered)
+                            self.net.add(self._event_amount(countered, place, amount))
 
     # -- statics: four families
 
@@ -4176,6 +4187,20 @@ class NetBuilder:
             if len(ts) == 1 and ts[0].kind == "trigger" and ts[0].id.startswith("trigger:"):
                 ts[0].urgent = True
 
+    def _event_amount(self, t: Transition, place: str, amount: str | None) -> Transition:
+        """A trigger that reads its event's value ("whenever you gain life, ... that much") takes
+        it from a place the event fills with that value beside the trigger's token (`player_signals`):
+        the trigger spends what is there. Two copies of the listener: the first takes all of it."""
+        placeholder = f"bound:event:{amount}"
+        if amount is None or not any(placeholder in w.places() for _, w in [*t.inputs, *t.outputs]):
+            return t
+        pooled = self.net.place(f"{place}:amount", "event", t.side)
+        self.event_amounts[place] = pooled
+        stats = {placeholder: tokens(pooled)}
+        t.inputs = [*_bind_arcs(t.inputs, stats), (pooled, tokens(pooled))]
+        t.outputs = _bind_arcs(t.outputs, stats)
+        return t
+
     def player_signals(self) -> None:
         """A player's draw (each card drawn, CR 121.2), life gain (each event, CR 119.9) and
         discard (each card discarded, CR 701.9a) fire the triggers that listen to that player:
@@ -4184,8 +4209,13 @@ class NetBuilder:
             for side in self.net.players:
                 if t.kind == "draw" and t.side == side:
                     t.outputs += self.signal(f"cardDrawn:{side}")
-                if any(p == f"lifeGained:{side}" and w.constant() != 0 for p, w in list(t.outputs)):
+                gained = [w for p, w in t.outputs if p == f"lifeGained:{side}" and w.constant() != 0]
+                if gained:
                     t.outputs += self.signal(f"lifeGained:{side}")
+                    # the value, while a listener is there to take it (its trigger token's place)
+                    t.outputs += [(self.event_amounts[place], Least(w, Lin(0.0, tuple((1e6, p, h) for _, p, h in self.on_battlefield(s, card).terms))))
+                                  for place, s, card in self.listeners.get(f"lifeGained:{side}", [])
+                                  if place in self.event_amounts for w in gained]
                 for p, w in list(t.outputs):
                     if p != f"discarded:{side}":
                         continue
@@ -4716,6 +4746,8 @@ def _node_at(root: Any, path: str) -> Any:
 
 PLAYER_EVENTS = {"cardDrawn": "a card drawn", "lifeGained": "life gained", "playerDiscardedCard": "a card discarded"}
 """Player events the net signals (`player_signals`), with their trigger label."""
+EVENT_AMOUNTS = {"lifeGained": "lifeGainedAmount"}
+"""The value a player event gives its triggers ("that much"), by the decision id they read it from."""
 
 OWN_REMOVALS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "modifyPowerToughness"})
 
@@ -4839,6 +4871,8 @@ def _targets_a_player(definition: Mapping[str, Any], path: str) -> bool:
     candidates = decision.get("candidates") or {}
     kinds = {candidates.get("kind")} | {part.get("kind") for part in candidates.get("sets") or []
                                         if isinstance(part, Mapping)}
+    if (candidates.get("where") or {}).get("kind") == "isOpponentOf" and candidates.get("kind") == "players":
+        return False  # "target opponent": players filtered to the opponents
     return bool(kinds & {"players", "anyTarget"})
 
 
