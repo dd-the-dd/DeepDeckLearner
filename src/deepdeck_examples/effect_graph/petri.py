@@ -1005,7 +1005,7 @@ PROHIBITIONS = {
     "prohibitEnterBattlefieldFromZones": "enter", "prohibitUncastBattlefieldEntry": "enter",
     "prohibitActivation": "activate", "prohibitPlayerAction": "action", "prohibitDraw": "draw",
     "drawLimitPerTurn": "draw", "cantAttackSourceController": "attack", "doesNotUntap": "untap",
-    "suppressTriggerCreation": "trigger", "replaceDraw": "draw", "replaceGraveyardDestination": "graveyard",
+    "suppressTriggerCreation": "trigger", "replaceDraw": "draw",
 }
 COSTS = {"reduceCastingCost": "reducer", "reduceOwnGenericCastingCost": "reducer",
          "increaseOwnCastingCost": "tax", "minimumCastingMana": "tax", "additionalCastingCost": "tax",
@@ -2148,6 +2148,39 @@ class NetBuilder:
                             for anywhere in self.sacrificed_itself(variant, side, name, rule):
                                 self.net.add(anywhere)
 
+    def exile_instead(self) -> None:
+        """A card that reaches a graveyard while that graveyard is replaced by exile (`gyExile`)
+        goes on to exile at once, before anything else fires."""
+        for q in sorted(self.gy_exile):
+            for card in sorted(self.definitions[q]):
+                if f"gy:{q}:{card}" not in self.net.places:
+                    continue
+                self.net.add(Transition(
+                    f"exileInstead:{q}:{card}", "replacement", q, card, f"{card} is exiled instead",
+                    inputs=[(f"gy:{q}:{card}", const(1)), (f"gy:{q}", const(1))],
+                    guards=[Guard(f"gyExile:{q}", ">=", const(1))], outputs=[(f"exile:{q}", const(1))],
+                    urgent=True, provenance={"card": card, "path": "replaceGraveyardDestination"}))
+
+    def equip(self, side: str, name: str, index: int, ability: Mapping[str, Any]) -> None:
+        """Equip (CR 702.6a): at sorcery speed, pay its costs to attach the Equipment to a creature
+        of its controller's. The bonus is given when the Equipment arrives (`attach_variants`, as
+        for an Aura); an equip after that only pays its costs: moving the bonus from one creature to
+        another is not read (equipping the creature it is on does nothing, CR 701.3b)."""
+        costs = [c for c in [ability.get("cost"), *(ability.get("costs") or [])] if isinstance(c, Mapping)]
+        inputs, outputs, reads, generic, _ = self.costs(side, name, {"costs": costs})
+        t = Transition(
+            f"equip:{side}:{name}", "activate", side, name, f"{side} equips {name}",
+            inputs=inputs, outputs=outputs,
+            reads=[*reads, (sorcery_window(side), const(1)), (f"creatures:{side}", const(1))],
+            generic=generic, provenance={"card": name, "ability": index, "path": f"rules[{index}].ability"},
+        )
+        out = [t]
+        for cost in costs:
+            if cost.get("kind") == "sacrificePermanent" and "where" in cost:
+                out = [v for one in out for v in self.own_sacrifices(one, side, name, cost.get("where"), False)]
+        for variant in out:
+            self.net.add(variant)
+
     def sacrificed_itself(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
         """A cost that sacrifices the source itself without tapping it: the source may be tapped
         or have just arrived (only a {T} cost needs it ready, CR 302.6), one variant per zone; a
@@ -2506,6 +2539,8 @@ class NetBuilder:
         self.permissions: dict[str, str] = {}
         self.attached: dict[str, dict[str, Any]] = {}
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
+        self.gy_exile: set[str] = set()
+        """The sides whose cards go to exile instead of their graveyard while a source stays."""
         for side, name, rule in self.statics:
             presence = self.net.cards[f"{side}:{name}"]["presence"]
             here = f"bf:{side}:{name}"
@@ -2587,6 +2622,15 @@ class NetBuilder:
                         keyword = GRANTED.get(str(modifier.get("keyword")), str(modifier.get("keyword")))
                         if keyword in COMBAT_KEYWORDS:
                             attached["keywords"].add(keyword)
+                elif kind == "replaceGraveyardDestination" and (modifier.get("to") or {}).get("kind") == "exile":
+                    # a card that would go to these graveyards goes to exile instead, while the
+                    # source stays (CR 614.1a): an urgent move from the graveyard to exile
+                    owners = (modifier.get("graveyardOwners") or {}).get("kind")
+                    for q in [other(side)] if owners in {"opponent", "opponentsOf"} else \
+                            [side] if owners in {"you", "controllerOf"} else [side, other(side)]:
+                        place = self.net.place(f"gyExile:{q}", "rule", q, conserved=False)
+                        presence.append((place, const(1)))
+                        self.gy_exile.add(q)
                 elif kind in CONTINUOUS:
                     power = modifier.get("power")
                     if isinstance(power, Mapping) and power.get("kind") == "integer":
@@ -2647,9 +2691,12 @@ class NetBuilder:
                         self.mana_ability(side, name, index, rule, definition)
                     elif kind == "activatedAbility":
                         self.activated(side, name, index, rule)
+                    elif kind == "keywordAbility" and (rule.get("ability") or {}).get("kind") == "equip":
+                        self.equip(side, name, index, rule["ability"])
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.exile_instead()
         self.add_land_untaps()
         add_control_net(self.net)
         self.zone_change_signals()
