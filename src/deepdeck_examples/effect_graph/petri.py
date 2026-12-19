@@ -4866,7 +4866,8 @@ class NetBuilder:
                                   toughness=_toughness(definition), keywords=_keywords(definition))
                     if definition.get("transformedFrom"):
                         self.net.kinds[(side, name)]["card"] = str(definition["transformedFrom"])  # dies as its card
-                    elif name in self.pieces[side]:
+                    elif name in self.pieces[side] or definition.get("isToken") or \
+                            "Token" in str(definition.get("typeLine") or "").split():
                         # a token: no card goes to a zone, and it ceases to exist there (CR 111.7)
                         self.net.kinds[(side, name)].update(cardCopy=False, token=True)
                     elif name in self.faces[side]:
