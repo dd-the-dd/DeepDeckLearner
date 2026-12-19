@@ -4469,14 +4469,19 @@ class NetBuilder:
         if any(not isinstance(v, Mapping) or v.get("kind") != "integer" for v in values):
             return None
         power, toughness = (_number(v.get("value")) for v in values)
-        arcs: list[tuple[str, Expr]] = []
+        accepted: dict[str, Mapping[str, Any]] = {}
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
             if q != side or kind == UNKNOWN_KIND or definition is None or another and info.get("card") == name or \
                     where and not self.kind_accepts(definition, info, where):
                 continue
+            accepted[kind] = info
+        arcs: list[tuple[str, Expr]] = []
+        for kind, kept in accepted.items():
+            if any(parent in accepted for parent in lineage(kind, kept)[1:]):
+                continue  # a derived kind reads its parents' lasting bonus (`power_of`): not twice
             arcs += [(place, carried_const(amount)) for place, amount in
-                     ((f"boost:{q}:{kind}", power), (f"tough:{q}:{kind}", toughness)) if amount]
+                     ((f"boost:{side}:{kind}", power), (f"tough:{side}:{kind}", toughness)) if amount]
         return arcs
 
     def _matches(self, definition: Mapping[str, Any], where: Any) -> bool:
