@@ -1158,10 +1158,10 @@ class NetBuilder:
         # tokens given in play: a kind of their own, unless a card makes a token of that name (its
         # kind, which the reader reads them in)
         for side in self.decks:
-            for token_definition in tokens[side]:
-                name = str(token_definition.get("name", ""))
+            for in_play in tokens[side]:
+                name = str(in_play.get("name", ""))
                 if name and name not in self.definitions[side]:
-                    self.definitions[side][name] = token_definition
+                    self.definitions[side][name] = in_play
                     self.pieces[side].add(name)
         # an adventurer's Adventure (CR 715): a spell of its own, walked like a card, cast from
         # the hand with the card, which goes to exile "on an adventure" and may then be cast from there
