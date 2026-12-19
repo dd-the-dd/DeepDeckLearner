@@ -1093,6 +1093,8 @@ def initial_marking(net: PetriNet, *, active: str | None = None, step: str = "ma
     for player in net.players:
         marking.update({f"Alive:{player}": 1, f"startLife:{player}": life, f"libSize:{player}": library,
                         f"lib:{player}": library, f"handLimit:{player}": hand_limit})
+        if f"startTotal:{player}" in net.places:
+            marking[f"startTotal:{player}"] = life
     _set_phase(marking, net.players, active, step)
     marking[f"landDrops:{active}"] = 1
     return marking
@@ -3783,8 +3785,9 @@ class NetBuilder:
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
         self.gy_exile: set[str] = set()
         """The sides whose cards go to exile instead of their graveyard while a source stays."""
-        for side, name, rule in self.statics:
-            presence = self.net.cards[f"{side}:{name}"]["presence"]
+        for at, (side, name, rule) in enumerate(self.statics):
+            gate = self._life_gate(side, rule.get("condition"))
+            presence = [] if gate else self.net.cards[f"{side}:{name}"]["presence"]
             here = f"bf:{side}:{name}"
             for modifier in rule.get("modifiers") or []:
                 if not isinstance(modifier, Mapping):
@@ -3899,6 +3902,64 @@ class NetBuilder:
                                 [(f"anthem:{side}", const(float(power.get("value") or 0)))]
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
+            if gate:
+                self._gated_static(side, name, at, gate, presence)
+
+    def _life_gate(self, side: str, condition: Any) -> tuple[Guard, Guard] | None:
+        """A static's own condition on a player's life ("as long as you have at least N life",
+        "N more life than you started with", CR 611.3a: it applies only while that holds), as the
+        guards that hold while it does and while it does not. None without a condition, or one
+        the net does not read (the static then always applies)."""
+        from .graph import other
+
+        if not isinstance(condition, Mapping) or condition.get("kind") != "compare":
+            return None
+        left, right, op = condition.get("left") or {}, condition.get("right") or {}, condition.get("operator")
+        if right.get("kind") != "integer" or op not in {">=", ">", "<=", "<"}:
+            return None
+        start = left.get("kind") == "subtract" and (left.get("right") or {}).get("kind") == "startingLifeTotal"
+        life = left.get("left") or {} if start else left
+        if life.get("kind") != "lifeTotal" or start and (left.get("right") or {}).get("player") != life.get("player"):
+            return None
+        player = (life.get("player") or {}).get("kind")
+        if player not in {"controllerOf", "opponentsOf"}:
+            return None
+        q = side if player == "controllerOf" else other(side)
+        # life = startLife + lifeGained - lifeLost: the condition is a bound on what was gained
+        terms = ((-1.0, f"startLife:{q}", False), (1.0, f"lifeLost:{q}", False),
+                 *(((1.0, self.net.place(f"startTotal:{q}", "rule", q, conserved=False), False),) if start else ()))
+        n = _number(right.get("value")) + (1 if op == ">" else -1 if op == "<" else 0)
+        gained = f"lifeGained:{q}"
+        if op in {">=", ">"}:
+            return (Guard(gained, ">=", Lin(n, terms, floor=-1e9)), Guard(gained, "<=", Lin(n - 1, terms, floor=-1e9)))
+        return (Guard(gained, "<=", Lin(n, terms, floor=-1e9)), Guard(gained, ">=", Lin(n + 1, terms, floor=-1e9)))
+
+    def _gated_static(self, side: str, name: str, at: int, gate: tuple[Guard, Guard],
+                      arcs: list[tuple[str, Expr]]) -> None:
+        """What a static with a life condition adds (`arcs`) comes and goes with the condition:
+        its source's presence counts the copies there (`static:`), an urgent move adds the arcs
+        to a copy while the condition holds (`on:` counts those), and another takes them back
+        once it fails. Arcs that read the marking stay with the presence (always on)."""
+        card = self.net.cards[f"{side}:{name}"]
+        if not arcs:
+            return
+        if any(weight.constant() is None for _, weight in arcs):
+            self.net.unclassified["staticCondition:weightNotConstant"] += 1
+            card["presence"] += arcs
+            return
+        here = self.net.place(f"static:{side}:{name}:{at}", "rule", side, conserved=False)
+        on = self.net.place(f"on:{side}:{name}:{at}", "rule", side, conserved=False)
+        holds, fails = gate
+        card["presence"].append((here, const(1)))
+        card.setdefault("gated", []).append((on, holds, arcs))
+        self.net.add(Transition(
+            f"{on}:holds", "static", side, name, f"{name}'s condition holds", urgent=True,
+            guards=[holds, Guard(on, "<=", Lin(-1.0, ((1.0, here, False),), floor=-1e9))],
+            outputs=[(on, const(1)), *arcs], provenance={"card": name, "path": "staticAbility.condition"}))
+        self.net.add(Transition(
+            f"{on}:fails", "static", side, name, f"{name}'s condition no longer holds", urgent=True,
+            guards=[fails], inputs=[(on, const(1)), *arcs],
+            provenance={"card": name, "path": "staticAbility.condition"}))
 
     def _damage_shield(self, side: str, name: str, modifier: Mapping[str, Any], presence: list[Any]) -> bool:
         """"If a source an opponent controls would deal damage to you, prevent N of that damage"
@@ -4334,6 +4395,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     "Aura" in str(_definition(card).get("typeLine") or ""):
                 auras_on[str(card["attachedTo"])].append((side, faces.get(_card_name(card), _card_name(card))))
     derived_by = _aura_kinds(net) if auras_on else {}
+    for side in net.players:  # every life first: a static's condition may read another player's
+        player = sides.get(side, {})
+        marking[f"startLife:{side}"] = _number(player.get("life", 20))
+        if f"startTotal:{side}" in net.places:
+            marking[f"startTotal:{side}"] = _number(player.get("startingLife", player.get("startingLifeTotal", 20)))
     for side in net.players:
         player = sides.get(side, {})
         if attackers_this_turn.get(str(player.get("id"))):
@@ -4342,7 +4408,6 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"Lost:{side}"] = 1
         else:
             marking[f"Alive:{side}"] = 1 + len(lost)
-        marking[f"startLife:{side}"] = _number(player.get("life", 20))
         library = player.get("library")
         size = float(len(library)) if isinstance(library, list) else \
             _number(player.get("libraryCount") or player.get("librarySize"))
@@ -4457,6 +4522,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if target.startswith("landDrops:"):
                     continue  # the land drops left are read from the observation
                 marking[target] += weight.value(marking)
+            for on, holds, arcs in net.cards.get(f"{side}:{name}", {}).get("gated", []):
+                if holds.holds(marking):  # a static whose condition holds now adds its arcs
+                    marking[on] += 1
+                    for target, weight in arcs:
+                        marking[target] += weight.value(marking)
         for kind, values in boosts.items():
             # one kind, one power: the creatures' live power differs from the kind's by its average;
             # the side's anthem, which the net adds itself, is out of a live power
