@@ -13,7 +13,7 @@ Two questions, on the same view of a position:
 The view (`view`, `observed_view`) is what both sides can say about a position: per side, life,
 poison, the counts per zone (hand, graveyard, exile, library, permanents, creatures, lands,
 artifacts), each card in hand and graveyard, each permanent kind on the battlefield with how many
-are tapped, attacking and blocking, the tapped lands, the damage marked, the creatures' total
+are tapped, attacking and blocking, the keywords a creature has gained (its derived kind), the tapped lands, the damage marked, the creatures' total
 power and toughness, the mana left (pool and untapped lands), the triggers waiting to resolve,
 and the step. Quantities the
 Engine reads from its own model (live power and toughness, triggers on the stack) are compared as
@@ -31,7 +31,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .petri import STEPS, PetriNet, Transition, marking_from_decision, power_of, toughness_of
+from .petri import (
+    SHOWN_KEYWORDS,
+    STEPS,
+    PetriNet,
+    Transition,
+    marking_from_decision,
+    power_of,
+    toughness_of,
+)
 
 ON_BATTLEFIELD = ("bf", "tapped", "new", "atk", "struck", "done", "blocking")
 """The places of a permanent on the battlefield: ready, tapped, summoning-sick, attacking (before,
@@ -79,6 +87,16 @@ class Reach:
 
 
 # -- the view ---------------------------------------------------------------------------------------
+
+
+def _gained(net: PetriNet, side: str, kind: str) -> frozenset[str]:
+    """The keywords a derived kind (a keyword grant, an Aura) has that its card's own kind lacks,
+    of those the Engine shows (`SHOWN_KEYWORDS`)."""
+    base = kind.split("+", 1)[0]
+    if base == kind or (side, kind) not in net.kinds:
+        return frozenset()
+    own = (net.kinds.get((side, base)) or {}).get("keywords", frozenset())
+    return frozenset((net.kinds[(side, kind)]["keywords"] - own) & SHOWN_KEYWORDS)
 
 
 def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
@@ -140,6 +158,8 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         if count:
             out[f"power:{side}"] += count * power_of(side, kind, info).value(marking)
             out[f"toughness:{side}"] += count * toughness_of(side, kind, info).value(marking)
+            for keyword in _gained(net, side, kind):
+                out[f"keyword:{side}:{kind.split('+', 1)[0]}:{keyword}"] += count
     for side in net.players:
         out[f"power:{side}"] += get(f"powerEot:{side}", 0.0)
     return {k: v for k, v in out.items() if abs(v) > EPSILON}
@@ -386,7 +406,7 @@ def _keys_of_place(net: PetriNet, place: str) -> set[str]:
     if zone in ON_BATTLEFIELD:
         keys = {f"bf:{side}:{base}", f"power:{side}", f"toughness:{side}", f"tapped:{side}:{base}",
                 f"manaLeft:{side}", f"attacking:{side}:{base}", f"blocking:{side}:{base}"}
-        return keys
+        return keys | {f"keyword:{side}:{base}:{keyword}" for keyword in _gained(net, side, name)}
     if zone == "boost":
         return {f"power:{side}"}
     if zone in {"tough", "toughEot"}:

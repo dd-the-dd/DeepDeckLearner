@@ -1319,3 +1319,28 @@ def test_an_anthem_for_other_creatures_of_a_type_leaves_the_others_out() -> None
                        "activePlayerId": "p1", "step": "precombatMain"}
         read = marking_from_decision(net, {"playerId": "p1", "observation": observation})
         assert power_of("me", "Vemkin", net.kinds[("me", "Vemkin")]).value(read) == 2 + modifier
+
+
+def test_a_keyword_the_engine_shows_puts_the_creature_in_its_derived_kind() -> None:
+    leaper = {"name": "Leaper", "typeLine": "Creature — Cat", "manaCost": "{1}{R}", "power": "2", "toughness": "2",
+              "rules": [{"kind": "activatedAbility", "source": {"kind": "self"},  # it gains flying this turn
+                         "effects": [{"kind": "grantKeyword", "keyword": "flying", "object": {"kind": "self"},
+                                      "duration": {"kind": "untilEndOfCurrentTurn"}}]}]}
+    net = build_petri_net([leaper] * 20, [BEAR] * 20)
+
+    def read(keywords: list[str]) -> dict[str, float]:
+        me = {"id": "p1", "life": 20, "library": [{}] * 30, "hand": [], "graveyard": [], "exile": [],
+              "battlefield": [{"definition": leaper, "instanceId": "leaper", "tapped": False}]}
+        them = {"id": "p2", "life": 20, "library": [{}] * 30, "hand": [{}] * 7, "battlefield": [], "graveyard": []}
+        observation = {"players": [me, them], "activePlayer": 0, "step": "precombatMain", "turnNumber": 3,
+                       "calculatedStats": {"leaper": {"currentPower": 3, "currentToughness": 2, "keywords": keywords}}}
+        marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+        assert C.observed_view(net, observation, "p1", marking=marking)["bf:me:Leaper"] == 1
+        return marking
+
+    flying, grounded = read(["flying", "haste"]), read([])  # haste makes no kind of its own
+    assert flying["bf:me:Leaper+flying"] == 1 and not flying.get("bf:me:Leaper")
+    assert grounded["bf:me:Leaper"] == 1 and not grounded.get("bf:me:Leaper+flying")
+    assert C.view(net, flying)["keyword:me:Leaper:flying"] == 1
+    assert not C.view(net, grounded).get("keyword:me:Leaper:flying")  # the two views differ
+    assert C.view(net, flying)["power:me"] == C.view(net, grounded)["power:me"] == 3  # the live power, once
