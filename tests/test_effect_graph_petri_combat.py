@@ -141,3 +141,31 @@ def test_h_ignores_the_opponents_potential_blockers() -> None:
         a = Relaxation(alone, "me", budgets=budgets).evaluate(open_board)
         b = Relaxation(walled, "me", budgets=budgets).evaluate(guarded)
         assert (a.h, a.hmax) == (b.h, b.hmax)
+
+
+def _with_trigger(card: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    rule = {"kind": "triggeredAbility", "source": {"kind": "self"}, "event": event,
+            "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 1},
+                         "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}
+    return {**card, "rules": [*card["rules"], rule]}
+
+
+def test_a_creatures_own_attack_trigger_fires_when_it_attacks() -> None:
+    raider = _with_trigger(creature("Raider", 2, 2), {"kind": "declaredAttacker", "object": {"kind": "self"}})
+    net, marking = setup({"Raider": (raider, 1), "Bear": (creature("Bear", 2, 2), 1)}, {})
+    assert net.fire(marking, "attack:me:Bear").get("trig:me:Raider:0", 0) == 0  # another attacker: no trigger
+    assert net.fire(marking, "attack:me:Raider")["trig:me:Raider:0"] == 1
+
+
+def test_combat_damage_to_a_player_triggers_once_per_hit() -> None:
+    event = {"kind": "combatDamageToPlayer", "source": {"kind": "self"}}
+    thief = _with_trigger(creature("Thief", 2, 2), event)
+    net, marking = setup({"Thief": (thief, 1)}, {"Wall": (creature("Wall", 0, 4), 1)})
+    assert fight(net, marking, "Thief", None)["trig:me:Thief:0"] == 1
+    assert fight(net, marking, "Thief", "Wall").get("trig:me:Thief:0", 0) == 0  # blocked: no damage to the player
+    striker = _with_trigger(creature("Striker", 2, 2, "doubleStrike"), event)
+    net, marking = setup({"Striker": (striker, 1)}, {})
+    assert fight(net, marking, "Striker", None)["trig:me:Striker:1"] == 2  # one per combat damage step
+    trampler = _with_trigger(creature("Trampler", 6, 6, "trample"), event)
+    net, marking = setup({"Trampler": (trampler, 1)}, {"Wall": (creature("Wall", 0, 4), 1)})
+    assert fight(net, marking, "Trampler", "Wall")["trig:me:Trampler:1"] == 1

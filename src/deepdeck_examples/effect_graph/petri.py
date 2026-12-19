@@ -1100,6 +1100,8 @@ class NetBuilder:
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         self.watchers: list[dict[str, Any]] = []
+        self.combat_triggers: list[tuple[str, str, str, str]] = []
+        """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
         permanents (its controller's, the opponents', anyone's; a filter; "another")."""
         """Event (`spellCast:me`, `landEnters:opponent`, ...) to (trigger place, side, card)."""
@@ -2217,11 +2219,24 @@ class NetBuilder:
                 label = None
             elif kind in LEAVE_EVENTS and not item.get("damagedBySourceThisTurn"):
                 label = "dies" if kind == "permanentDied" else "leaves the battlefield"
+            elif kind in PLAYER_EVENTS:
+                label = PLAYER_EVENTS[kind]
+                if item.get("opponentOfSourceController"):
+                    sides = [other(side)]
+            elif kind == "declaredAttacker" and obj == "self":
+                label = "attacks"
+            elif kind == "combatDamageToPlayer" and (item.get("source") or {}).get("kind") == "self":
+                label = "deals combat damage to a player"
             else:
                 self.net.unclassified[f"trigger:{kind}"] += 1
                 continue
             place = self.net.place(f"trig:{side}:{name}:{index}", "event", side, label or str(kind))
-            if kind == "spellCast":
+            if kind in {"declaredAttacker", "combatDamageToPlayer"}:
+                self.combat_triggers.append((place, side, name, str(kind)))
+            elif kind in PLAYER_EVENTS:
+                for s in sides:
+                    self.listeners[f"{kind}:{s}"].append((place, side, name))
+            elif kind == "spellCast":
                 for s in sides:
                     self.listeners[f"spellCast:{s}"].append((place, side, name))
             elif kind in {"landPlayed", "permanentEntered"}:
@@ -2410,7 +2425,38 @@ class NetBuilder:
         self.add_land_untaps()
         add_control_net(self.net)
         self.zone_change_signals()
+        self.combat_signals()
+        self.player_signals()
         return self.net
+
+    def player_signals(self) -> None:
+        """A player's draw (each card drawn, CR 121.2) and life gain (each event, CR 119.9)
+        fire the triggers that listen to that player: one token per copy of the listening
+        card on the battlefield."""
+        for t in self.net.transitions.values():
+            for side in self.net.players:
+                if t.kind == "draw" and t.side == side:
+                    t.outputs += self.signal(f"cardDrawn:{side}")
+                if any(p == f"lifeGained:{side}" and w.constant() != 0 for p, w in list(t.outputs)):
+                    t.outputs += self.signal(f"lifeGained:{side}")
+
+    def combat_signals(self) -> None:
+        """A creature's own combat triggers (CR 508.1m: when it attacks; CR 510.3a: when it deals
+        combat damage to a player) get a token from its attack, from each of its unblocked
+        hits (one per combat damage step) and from a strike that tramples over its blockers
+        (when the excess is not 0)."""
+        for place, side, name, event in self.combat_triggers:
+            for t in self.net.transitions.values():
+                if t.side != side or t.card != name:
+                    continue
+                if event == "declaredAttacker" and t.kind == "attack" or \
+                        event == "combatDamageToPlayer" and t.kind == "hit" and t.id.startswith(f"hit:{side}:"):
+                    t.outputs.append((place, const(1)))
+                elif event == "combatDamageToPlayer" and t.kind == "strike":
+                    # a blocked trampler's excess, or what it tramples over several blockers
+                    excess = [w for p, w in t.outputs if p.startswith("lifeLost:") and p != f"lifeLost:{side}"]
+                    if excess:
+                        t.outputs.append((place, Least(const(1), excess[0])))
 
     def zone_change_signals(self) -> None:
         """A permanent leaving the battlefield fires the dies / leaves triggers that watch it.
@@ -2714,6 +2760,9 @@ def _node_at(root: Any, path: str) -> Any:
             return None
     return node
 
+
+PLAYER_EVENTS = {"cardDrawn": "a card drawn", "lifeGained": "life gained"}
+"""Player events the net signals (`player_signals`), with their trigger label."""
 
 OWN_REMOVALS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand"})
 
