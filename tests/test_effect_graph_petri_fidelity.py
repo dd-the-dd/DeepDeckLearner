@@ -333,3 +333,24 @@ def test_a_regenerated_creature_is_tapped_and_leaves_combat_instead_of_dying() -
         assert after.get(owed, 0) == 0  # out of combat: it deals and takes no combat damage
     assert after.get("blocking:opponent:Bear", 0) == 0 and after["bf:opponent:Bear"] == 1  # its blocker stays, unblocking
     assert after.get("gy:me:Wurm", 0) == 0
+
+
+def test_a_destroy_aimed_at_an_artifact_takes_an_artifact_creature_and_no_other() -> None:
+    artifact = {"kind": "cardTypeContains", "value": "Artifact"}
+    smasher = creature("Smasher", 2, 1, activated(
+        [{"kind": "payMana", "manaCost": "{R}"}, {"kind": "sacrificePermanent", "permanent": SELF}],
+        [{"kind": "destroyPermanent", "permanent": {"kind": "chosenTarget", "id": "targetPermanent"}}],
+        {**choose("targetPermanent", {"kind": "permanents", "where": artifact}, kind="chooseTargets")}))
+    golem = {**creature("Golem", 4, 4), "typeLine": "Artifact Creature — Golem"}
+    net = build_petri_net([smasher, MOUNTAIN], [golem, BEAR])
+    aimed = {str(t.provenance.get("target")) for t in net.transitions.values() if t.card == "Smasher"}
+    assert "Golem" in aimed and "Bear" not in aimed
+    move = next(t for t in net.transitions.values()
+                if t.card == "Smasher" and t.provenance.get("target") == "Golem" and "~" not in t.id
+                and any(p == "bf:opponent:Golem" for p, _ in t.inputs) and any(p == "bf:me:Smasher" for p, _ in t.inputs))
+    marking = main_phase(net, **{"bf:me:Smasher": 1, "creatures:me": 1, "perms:me": 1, "mana:me": 1, "mana:me:R": 1,
+                                 "bf:opponent:Golem": 1, "creatures:opponent": 1, "artifacts:opponent": 1,
+                                 "perms:opponent": 1})
+    after = net.fire(marking, move.id)
+    assert after["gy:opponent:Golem"] == 1 and after.get("artifacts:opponent", 0) == 0
+    assert after["gy:me:Smasher"] == 1

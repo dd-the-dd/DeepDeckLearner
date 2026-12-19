@@ -1813,10 +1813,10 @@ class NetBuilder:
                     if not any(self.each_destroys.get(p) == each for p, _ in outputs):
                         self.each_destroys[place] = each
                         outputs.append((place, const(1)))
-                elif resource in {"creatures", "permanents"} and owner != side and \
+                elif resource in {"creatures", "permanents", "artifacts"} and owner != side and \
                         edge.get("effect") in TARGET_EFFECTS and not self.own_choice(side, name, index):
                     picks.append((edge, "target", resource))
-                elif resource in {"creatures", "permanents"} and edge.get("effect") in OWN_REMOVALS:
+                elif resource in {"creatures", "permanents", "artifacts"} and edge.get("effect") in OWN_REMOVALS:
                     # a removal of its controller's own creature: the opponent's edge of the same
                     # effect has its variants on my creatures too (`expand_targets`); alone, it is
                     # "target creature you control"
@@ -2350,7 +2350,7 @@ class NetBuilder:
                     provenance={**base.provenance, "target": kind, "effect": effect},
                 ))
         self._follow_target(out[1:], decision, effect, sides, side)
-        if resource == "permanents" and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
+        if resource in {"permanents", "artifacts"} and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
             out += self._noncreature_targets(base, edge, effect, sides, side, another)
         rule = _node_at(source.get("rules"), path.split(".", 1)[0])
         if base.kind == "cast" and isinstance(rule, Mapping) and rule.get("kind") == "triggeredAbility" and \
