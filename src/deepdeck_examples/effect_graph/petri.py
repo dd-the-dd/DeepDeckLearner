@@ -520,7 +520,7 @@ def add_control_net(net: PetriNet) -> None:
             # damage wears off, like the mana pool
             t.resets += [f"dmg:{side}:{kind}" for side, kind in net.kinds]
             t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
-            t.resets += [place for place in net.places if place.startswith(("untapLands:", "granted:"))]
+            t.resets += [place for place in net.places if place.startswith(("untapLands:", "granted:", "equipped:"))]
             # a keyword granted until end of turn ends: the creature is its base kind again
             for (side, kind), info in net.kinds.items():
                 if info.get("base"):
@@ -2908,6 +2908,31 @@ class NetBuilder:
                 self.net.add(Transition(f"{t.id}@{kind}:declined", t.kind, side, name, f"{t.label} declined",
                                         inputs=[(here, const(1))], provenance={**t.provenance, "declined": True}))
 
+    def _not_moved_this_turn(self, side: str, name: str) -> list[Guard]:
+        """My Equipment moves to a creature once a turn (`equipped:side:E`, cleared at cleanup): a
+        second move this turn only puts its bonus on another of my creatures, which the first move
+        could have done, unless my cards reward the move itself (`_attach_payoff`). A pruning of
+        my own moves only: every proof found still holds."""
+        if side != "me" or (side, name) not in self.net.equipment or self._attach_payoff(side):
+            return []
+        return [Guard(self.net.place(f"equipped:{side}:{name}", "rule", side, conserved=False), "<=", const(0))]
+
+    def _attach_payoff(self, side: str) -> bool:
+        """Do the side's cards reward attaching or targeting (a trigger on becoming the target of a
+        spell or ability, own or granted; an event of attaching or equipping)?"""
+        cache: dict[str, bool] = self.__dict__.setdefault("_payoff", {})
+        if side not in cache:
+            def rewards(node: Any) -> bool:
+                if isinstance(node, Mapping):
+                    kind = str(node.get("kind") or "")
+                    if kind == "becameTarget" or re.search(r"(?i)(attached|equipped)$", kind) \
+                            or isinstance(node.get("event"), str) and re.search(r"(?i)attach|equip", node["event"]):
+                        return True
+                    return any(rewards(v) for v in node.values())
+                return isinstance(node, list) and any(rewards(v) for v in node)
+            cache[side] = any(rewards(definition.get("rules")) for definition in self.definitions.get(side, {}).values())
+        return cache[side]
+
     def _attach_request(self, side: str, name: str) -> list[tuple[str, Expr]]:
         if (side, name) not in self.net.equipment:
             return []
@@ -2929,6 +2954,8 @@ class NetBuilder:
             kinds = [k for (q, k), info in sorted(self.net.kinds.items())
                      if q == side and k != UNKNOWN_KIND and not info.get("parents") and not k.startswith("stolen:")]
             requests = [(request, None), *((f"{request}>{k}", k) for k in kinds if f"{request}>{k}" in self.net.places)]
+            once = self._not_moved_this_turn(side, name)
+            moved = [(guard.place, const(1)) for guard in once]  # it has moved this turn
             for targeted, only in requests[1:]:
                 # asked to attach to one kind: it moves there, or stays on the creature it is on
                 self.net.add(Transition(f"attach:{side}:{name}:stays>{only}", "attach", side, name, f"{name} stays",
@@ -2948,7 +2975,8 @@ class NetBuilder:
                             f"{'' if only is None else ':entered'}",
                             "attach", side, name, f"{name} moves to {kind}",
                             inputs=[(ask, const(1)), (held, const(1))], reads=[(f"{zone}:{side}:{kind}", const(1))],
-                            outputs=[(carry, const(1)), *off, (f"boost:{side}:{kind}", carried_const(bonus["power"])),
+                            guards=list(once),
+                            outputs=[(carry, const(1)), *off, *moved, (f"boost:{side}:{kind}", carried_const(bonus["power"])),
                                      (f"tough:{side}:{kind}", carried_const(bonus["toughness"]))],
                             provenance={"card": name, "attach": kind}))
 
@@ -2975,6 +3003,7 @@ class NetBuilder:
             f"equip:{side}:{name}", "activate", side, name, f"{side} equips {name}",
             inputs=inputs, outputs=[*outputs, *self._attach_request(side, name)],
             reads=[*reads, (sorcery_window(side), const(1)), (f"creatures:{side}", const(1))],
+            guards=self._not_moved_this_turn(side, name),
             generic=generic, provenance={"card": name, "ability": index, "path": f"rules[{index}].ability"},
         )
         out = [t]
