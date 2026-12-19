@@ -1227,3 +1227,23 @@ def test_a_modal_spell_has_the_targets_of_each_mode() -> None:
                     "bf:opponent:Pale Sigil": 1, "perms:opponent": 1})
     marking = net.settle(net.fire(marking, "cast:me:Twin Verdict@Pale Sigil"))  # the second
     assert marking["gy:opponent:Pale Sigil"] == 1 and not marking.get("bf:opponent:Pale Sigil")
+
+
+def test_a_creature_entering_with_x_counters_pays_x_and_dies_with_none() -> None:
+    golem = {"name": "Coil Golem", "typeLine": "Artifact Creature — Golem", "manaCost": "{X}{X}",
+             "power": "0", "toughness": "0", "rules": [{  # enters with X +1/+1 counters
+                 "kind": "replacementEffect", "source": {"kind": "self"},
+                 "event": {"kind": "wouldEnterBattlefield", "object": {"kind": "self"}},
+                 "replacement": [{"kind": "putEnteringCounters", "counter": "+1/+1",
+                                  "count": {"kind": "decisionResult", "decisionId": "xValue"}}]}]}
+    net = build_petri_net([golem] * 20, [BEAR] * 20)
+    assert net.kinds[("me", "Coil Golem")]["power"] == 0  # not its best X
+    assert "cast:me:Coil Golem" not in net.transitions
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me:Coil Golem": 2, "hand:me": 2, "mana:me": 4, "mana:me:C": 4})
+    assert net.transitions["cast:me:Coil Golem:x2"].generic[1].value(marking) == 4  # X=2, paid twice
+    dead = net.settle(net.fire(marking, "cast:me:Coil Golem:x0"))  # 0/0: put into the graveyard
+    assert dead["gy:me:Coil Golem"] == 1 and not dead.get("new:me:Coil Golem") and not dead.get("creatures:me")
+    big = net.settle(net.fire(marking, "cast:me:Coil Golem:x2"))
+    assert big["new:me:Coil Golem"] == 1 and big["boost:me:Coil Golem"] == 2
+    assert net.kinds[("me", "Coil Golem")]["toughness"] + big["tough:me:Coil Golem"] == 2  # a 2/2

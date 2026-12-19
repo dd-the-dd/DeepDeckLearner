@@ -2263,13 +2263,58 @@ class NetBuilder:
             t.outputs += [(f"gy:{side}:{card or name}", const(1)), (f"gy:{side}", const(1))]
         t.outputs += self.signal(f"spellCast:{side}")
         sacrificed = _sacrificed_creature(definition)
-        for case, case_picks in self.conditioned(t, side, name, picks, permanent):
+        cases = [c for x_case in self.x_variants(t, side, name, definition)
+                 for c in self.conditioned(x_case, side, name, picks, permanent)]
+        for case, case_picks in cases:
             for transition in self.expand_picks(case, case_picks):
                 for variant in self.attach_variants(transition, side, name):
                     for aimed in self.player_variants(variant, side, name):
                         for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
                             for countered in self._spell_counters(paid, side, definition):
                                 self.net.add(countered)
+
+    def x_variants(self, base: Transition, side: str, name: str, definition: Mapping[str, Any]) -> list[Transition]:
+        """A creature that enters with counters for the X paid (CR 107.3): one cast per useful X
+        (`entering_options`), each paying X for every {X} of its cost, its counters added to its
+        kind's lasting bonus. With no toughness left (CR 704.5f) it is put into its owner's
+        graveyard as it enters: no creature of it stays, its enter signals still go."""
+        options = _x_entering(definition)
+        if not options:
+            return [base]
+        info = self.net.kinds.get((side, name))
+        if info is None:
+            return [base]
+        per_x = str(definition.get("manaCost") or "").count("{X}")
+        printed = _toughness_printed(definition)
+        stays = {f"{zone}:{side}:{name}" for zone in IDLE_ZONES} | \
+            {f"{count}:{side}" for count in ("perms", "creatures", "artifacts", "lands")} | \
+            {place for place, _ in self.net.cards.get(f"{side}:{name}", {}).get("presence", [])}
+        out = []
+        for option in options:
+            x = int(option["x"])
+            counters = option.get("counters") or {}
+            grow = float(counters.get("+1/+1", 0) - counters.get("-1/-1", 0))
+            paid = float(per_x * x)
+            generic = base.generic
+            if paid and generic is None:
+                generic = (side, const(paid))
+            elif paid and generic is not None and isinstance(generic[1], Lin):
+                generic = (generic[0], Lin(generic[1].const + paid, generic[1].terms, generic[1].floor))
+            if printed + grow <= 0:
+                outputs = [arc for arc in base.outputs if arc[0] not in stays] + \
+                    [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
+            else:
+                outputs = [*base.outputs,
+                           *([(f"boost:{side}:{name}", const(grow))] if grow else []),
+                           *([(f"tough:{side}:{name}", const(printed + grow - info["toughness"]))]
+                             if printed + grow != info["toughness"] else [])]
+            out.append(Transition(
+                f"{base.id}:x{x}", base.kind, base.side, base.card, f"{base.label} (X={x})",
+                inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards),
+                outputs=outputs, generic=generic, max_fires=base.max_fires,
+                provenance={**base.provenance, "x": x},
+            ))
+        return out
 
     def _spell_counters(self, t: Transition, side: str, definition: Mapping[str, Any]) -> list[Transition]:
         out = [t]
@@ -3435,7 +3480,8 @@ class NetBuilder:
                                                               if isinstance(r, Mapping)]}
                 if _is_type(definition, "Creature") and not _split_faces(definition) and \
                         name not in self.borrowed[side]:  # its faces are the kinds; a borrowed card has none
-                    register_kind(self.net, side, name, power=_entering_power(definition),
+                    register_kind(self.net, side, name, power=_power(definition) if _x_entering(definition)
+                                  else _entering_power(definition),
                                   toughness=_toughness(definition), keywords=_keywords(definition))
                     if definition.get("transformedFrom"):
                         self.net.kinds[(side, name)]["card"] = str(definition["transformedFrom"])  # dies as its card
@@ -4256,6 +4302,22 @@ def _with_copies(weight: Expr, side: str) -> Expr:
     if value is None:
         return weight
     return Lin(value, ((value, f"storm:{side}", False),))
+
+
+def _x_entering(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The entering options of a creature whose counters count the X paid (`entering_options`
+    with more than one X), else none."""
+    from .cast_profile import entering_options
+
+    if not _is_type(definition, "Creature") or "{X}" not in str(definition.get("manaCost") or ""):
+        return []
+    options = entering_options(definition)
+    return options if len({o["x"] for o in options}) > 1 else []
+
+
+def _toughness_printed(definition: Mapping[str, Any]) -> float:
+    toughness = str(definition.get("toughness", ""))
+    return float(toughness) if toughness.lstrip("-").isdigit() else _toughness(definition)
 
 
 def _entering_power(definition: Mapping[str, Any]) -> float:
