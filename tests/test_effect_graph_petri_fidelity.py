@@ -128,10 +128,15 @@ def test_a_mill_cost_mills_the_top_card_and_needs_a_library() -> None:
     net = build_petri_net([brew, MOUNTAIN], [BEAR])
     ready = {"bf:me:Brew": 1, "perms:me": 1, "mana:me": 1, "mana:me:B": 1,
              "bf:opponent:Bear": 1, "creatures:opponent": 1, "perms:opponent": 1}
-    marking = main_phase(net, **ready, **{"lib:me": 3})
+    marking = main_phase(net, **ready, **{"lib:me": 3, "lib:me:Mountain": 3})
     after = net.fire(marking, "act:me:Brew:0@Bear")
     assert after["lib:me"] == 2 and after["libOut:me"] == marking.get("libOut:me", 0) + 1
     assert after["gy:me"] == marking.get("gy:me", 0) + 2  # the milled card and the sacrificed source
+    # a library of Mountains only: the milled card is a Mountain
+    assert after["lib:me:Mountain"] == 2 and after["gy:me:Mountain"] == 1
+    mixed = net.fire(main_phase(net, **ready, **{"lib:me": 3, "lib:me:Mountain": 2, "lib:me:Brew": 1}),
+                     "act:me:Brew:0@Bear")
+    assert mixed["lib:me:Mountain"] == 2 and mixed.get("gy:me:Mountain", 0) == 0  # which card: not known
     empty = main_phase(net, **ready, **{"lib:me": 0})
     assert not net.enabled(empty, net.transitions["act:me:Brew:0@Bear"])  # no card to mill
 
