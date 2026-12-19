@@ -8,6 +8,7 @@ from typing import Any
 from deepdeck_examples.effect_graph import comparator as C
 from deepdeck_examples.effect_graph.adversarial import Mover
 from deepdeck_examples.effect_graph.petri import (
+    PetriNet,
     Transition,
     add_control_net,
     build_petri_net,
@@ -289,6 +290,22 @@ def test_budgets_make_turns_cost_passes() -> None:
     assert budgeted.plan["mill"] == 3 and budgeted.plan["draw:p2"] == 5
     assert budgeted.passes > plain.passes and budgeted.hmax > plain.hmax
     assert plain.plan["mill"] == 4
+
+
+def test_a_need_met_layers_later_is_tested_again_when_its_place_grows() -> None:
+    """`evaluate` tests a transition only when a place that blocked it grows: here `build` needs
+    2 tokens of `a` (its anchor, empty at first) that `tick` adds one a layer, and `win` spends
+    what `build` makes. The relaxed planning graph is the one that tests everything every layer."""
+    net = PetriNet(("p1", "p2"))
+    net.add(Transition("tick", "activate", "p1", outputs=[("a", const(1))]))
+    net.add(Transition("build", "activate", "p1", reads=[("a", const(2))], outputs=[("b", const(1))]))
+    net.add(Transition("win", "activate", "p1", inputs=[("b", const(1))], outputs=[("Victory:p1", const(1))]))
+    net.add(Transition("idle", "activate", "p1", reads=[("c", const(1))], outputs=[("b", const(1))]))
+    for budgets in (True, False):
+        result = Relaxation(net, "p1", budgets=budgets).evaluate({})
+        assert (result.h, result.hmax) == (4, 4)
+        assert result.plan == {"win": 1, "build": 1, "tick": 2}  # `idle` never fires: `c` stays empty
+        assert Relaxation(net, "p1", budgets=budgets).evaluate({"a": 2.0}).h == 2
 
 
 GIANT: dict[str, Any] = {"name": "Giant", "typeLine": "Creature — Giant", "manaCost": "{4}{R}", "power": "4",
