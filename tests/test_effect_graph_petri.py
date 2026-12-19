@@ -14,6 +14,7 @@ from deepdeck_examples.effect_graph.petri import (
     build_petri_net,
     const,
     initial_marking,
+    instant_answers,
     marking_from_decision,
     rules_net,
 )
@@ -1465,3 +1466,25 @@ def test_my_equipment_moves_once_a_turn_unless_a_move_pays() -> None:
                          "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
     net = build_petri_net([RIG] * 5 + [BEAR] * 10 + [GOAT] * 4 + [wary], [BEAR] * 20)
     assert not net.transitions["equip:me:Rig"].guards and net.enabled(ready(net), net.transitions["equip:me:Rig"])
+
+
+def test_the_opponent_s_instant_answers_are_the_moves_that_can_change_my_turn() -> None:
+    def creature(name: str, cost: list[dict[str, Any]], effects: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"name": name, "typeLine": "Creature — Merfolk", "manaCost": "{1}{U}", "power": "2", "toughness": "2",
+                "rules": [{"kind": "activatedAbility", "source": {"kind": "self"}, "costs": cost, "effects": effects}]}
+    another = {"kind": "chosenObject", "id": "costPermanent"}
+    tapper = creature("Tide Chief", [{"kind": "tapPermanent", "permanent": another}],  # tap another: unblockable
+                      [{"kind": "grantKeyword", "keyword": "unblockable", "object": {"kind": "self"},
+                        "duration": {"kind": "untilEndOfCurrentTurn"}}])
+    tapper["rules"][0]["declaration"] = {"kind": "castingDeclaration", "decisions": [
+        {"kind": "chooseObjects", "id": "costPermanent", "candidates": {"kind": "permanents", "where": {
+            "kind": "cardTypeContains", "value": "Creature"}}}]}
+    eater = creature("Grave Chief", [{"kind": "sacrificePermanent", "permanent": another}],  # sac another: draw
+                     [{"kind": "drawCards", "count": {"kind": "integer", "value": 1},
+                       "player": {"kind": "controllerOf", "object": {"kind": "self"}}}])
+    eater["rules"][0]["declaration"] = tapper["rules"][0]["declaration"]
+    net = build_petri_net([BEAR] * 20, [tapper] * 5 + [eater] * 5 + [BEAR] * 10)
+    answers = {t.card for t in instant_answers(net, "opponent")}
+    assert "Grave Chief" in answers  # a creature I would target or fight may be gone
+    assert "Tide Chief" not in answers  # it only taps its own blockers
+    assert not instant_answers(net, "me")  # nothing of mine at instant speed
