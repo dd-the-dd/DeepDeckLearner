@@ -3346,6 +3346,12 @@ class NetBuilder:
             owner = next((p.split(":")[1] for p, _ in t.outputs
                           if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [name]), None)
             entries = self.etb.get(f"{owner}:{name}") if owner else None
+            stolen = next((p.split(":")[1] for p, _ in t.outputs
+                           if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [f"stolen:{name}"]), None)
+            if stolen and not entries:
+                # another player's card entering under my control: its enter triggers are mine, so
+                # what they do to "you" and "an opponent" is seen from my side (CR 603.3a)
+                entries = [_mirrored_arcs(entry) for entry in self.etb.get(f"{_other(stolen)}:{name}") or []]
             if not entries:
                 continue
             del self.net.transitions[t.id]
@@ -5478,6 +5484,25 @@ def _controller_of_self(player: Any) -> bool:
     """`player` is the controller of the ability's own source."""
     return isinstance(player, Mapping) and player.get("kind") == "controllerOf" and \
         (player.get("object") or {}).get("kind") == "self"
+
+
+def _other(side: str) -> str:
+    return "opponent" if side == "me" else "me"
+
+
+def _mirrored_place(place: str) -> str:
+    """A place seen from the other player's side (`res:me:...` <-> `res:opponent:...`)."""
+    parts = place.split(":")
+    return ":".join(_other(part) if part in {"me", "opponent"} else part for part in parts)
+
+
+def _mirrored_arcs(entry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+    """An ability's arcs and target picks as its controller's opponent would have them: an
+    ability of a card that changed sides (`picked_enters`)."""
+    inputs, outputs, picks = entry
+    return [(_mirrored_place(p), w) for p, w in inputs], [(_mirrored_place(p), w) for p, w in outputs], [({**edge, "from": _mirrored_place(str(edge.get("from"))),
+                                           "to": _mirrored_place(str(edge.get("to")))}, how, what)
+                                          for edge, how, what in picks]
 
 
 def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
