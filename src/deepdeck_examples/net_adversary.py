@@ -99,12 +99,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The view quantities on which the Engine left the proven lines, blamed on a transition
         and its IR primitive (the most recent `MAX_DIVERGENCES`)."""
         self._distrust: dict[str, Any] | None = None
-        self._aimed: tuple[frozenset[str], str, bool] | None = None
-        """The last planned step's (source cards, target card, the target is the opponent's): a
-        target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
+        self._aimed: tuple[frozenset[str], str, bool] | None = None
+        """The last planned step's (source cards, target card, the target is the opponent's): a
+        target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
+        self._number: tuple[frozenset[str], int] | None = None
+        """The last planned step's (source cards, number it chooses as it resolves): the number a
+        `numberSelection` of those cards is answered with."""
         self.expectimax_ms = expectimax_ms
         self.depth = depth
         self.margin = margin
@@ -554,6 +557,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return _mana_actions(decision, net, t)
         actions = super()._matching(decision, net, step)
         self._aimed = None
+        self._number = None
         costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
@@ -587,6 +591,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # the X the plan pays
             paid = [a for a in actions if (a.raw.get("decisions") or {}).get("xValue") == x]
             actions = paid or actions
+        chosen = t.provenance.get("chosen")
+        if actions and isinstance(chosen, int) and not isinstance(chosen, bool):
+            # the number the plan chooses: an X announced with the move (`xValue`), or one the
+            # effect asks for as it resolves (answered then, `_planned_number`)
+            announced = [a for a in actions if "xValue" in (a.raw.get("decisions") or {})]
+            if announced:
+                actions = [a for a in announced if (a.raw.get("decisions") or {}).get("xValue") == chosen] or actions
+            else:
+                self._number = (frozenset({_fold(str(_acting_card(net, t)))}), chosen)
         others = _named(net, t)
         if actions and others:
             # the other cards the move names: the creatures that fight, the card discarded, the
@@ -645,7 +658,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
-        planned = super()._planned_sacrifice(decision)
+        planned = super()._planned_sacrifice(decision) or self._planned_number(decision)
         if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
@@ -671,6 +684,26 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                       f"{on_side[0].label or on_side[0].id}: {card}, the plan's target, is gone; "
                                       f"a target on the same side instead.")
         return None
+
+    def _planned_number(self, decision: Decision) -> DecisionResponse | None:
+        """A number chosen as an effect resolves (`numberSelection`) by the card of the plan's
+        last step: the number the step chose, within the range the Engine offers."""
+        choice = decision.choice or {}
+        if self._number is None or decision.kind != "resolutionChoice" or choice.get("kind") != "numberSelection":
+            return None
+        sources, n = self._number
+        source = decision.raw.get("sourceCardInstanceId")
+        card = decision.game.card(source) if isinstance(source, str) else \
+            next((decision.card_for(a) for a in decision.actions), None)
+        if not sources & _names(getattr(card, "name", None)):
+            return None
+        low, high = int(choice.get("minimum") or 0), int(choice.get("maximum") or 0)
+        value = min(max(n, low), high)
+        self._number = None
+        self.counters["planned.number"] += 1
+        self._explanation = {"kind": decision.kind, "choice": str(value),
+                             "reason": f"{value}: the number the plan's step chooses.", "netPlan": {"model": MODEL}}
+        return decision.choose_number(value)
 
     def _aimed_choice(self, decision: Decision, action: Action, counter: str, reason: str) -> DecisionResponse:
         self._aimed = None

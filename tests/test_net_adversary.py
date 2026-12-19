@@ -809,6 +809,34 @@ def _priority(hand: list[dict[str, Any]], battlefield: list[dict[str, Any]], gra
     return Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
 
 
+def test_the_number_the_plan_chooses_is_announced_or_answered_as_it_resolves() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    spark = {**creature("Spark", 0, 0), "typeLine": "Instant"}
+    net, _ = position([])
+    for n in (1, 2):
+        _with(net, Transition(f"cast:me:Spark:n{n}", "cast", "me", "Spark", f"Spark ({n})",
+                              inputs=[("hand:me:Spark", const(1))], outputs=[("sparked", const(n))],
+                              provenance={"card": "Spark", "chosen": n}))
+    hand = [{"instanceId": "s1", "definition": spark}]
+    # an X announced as the move is made: the option with the plan's X
+    announced = [{"id": f"cast-x{n}", "kind": "castSpell", "cardInstanceId": "s1", "label": "Cast Spark",
+                  "decisions": {"castSourceZone": "hand", "xValue": n}} for n in (1, 2, 3)]
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(_priority(hand, [], [], announced), net, Step("cast:me:Spark:n2"))] == ["cast-x2"]
+    assert agent._number is None
+    # a number the effect asks for as it resolves: answered with the plan's number, in range
+    plain = [{"id": "cast", "kind": "castSpell", "cardInstanceId": "s1", "label": "Cast Spark",
+              "decisions": {"castSourceZone": "hand"}}]
+    agent._matching(_priority(hand, [], [], plain), net, Step("cast:me:Spark:n2"))
+    raw = _priority(hand, [], [], plain).game.raw
+    ask = {"id": "r", "kind": "resolutionChoice", "playerId": ME, "sourceCardInstanceId": "s1",
+           "choice": {"kind": "numberSelection", "minimum": 0, "maximum": 3, "decisionId": "effect0:chosenNumber"},
+           "options": [{"id": "choose-number", "kind": "chooseResolution", "cardInstanceId": "s1", "label": "Choose"}]}
+    response = asyncio.run(agent.make_decision(Decision("r", ME, ask, Game(raw, ME))))
+    assert response.number_value == 2 and agent.counters["planned.number"] == 1 and agent._number is None
+
+
 def test_the_engine_option_takes_the_card_the_plan_picks() -> None:
     from deepdeck_examples.effect_graph.search import Step
 
