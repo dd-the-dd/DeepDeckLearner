@@ -643,3 +643,19 @@ def test_a_target_creature_you_control_is_never_the_opponents() -> None:
     theirs = {**_CREATURES, "controller": {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}}
     net = build_petri_net([_removal("Smite", "destroyPermanent", theirs)] * 5 + [OGRE] * 5, [BEAR] * 20)
     assert "cast:me:Smite@Bear" in net.transitions and not any(t.endswith(":mine") for t in net.transitions)
+
+
+def test_a_trigger_returning_a_creature_you_control_takes_one_of_mine() -> None:
+    yours = {**_CREATURES, "controller": {"kind": "controllerOf", "object": {"kind": "self"}}, "excludeSource": True}
+    wall: dict[str, Any] = {
+        "name": "Gatekeeper", "typeLine": "Creature — Wall", "manaCost": "{W}", "power": "0", "toughness": "3",
+        "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"},
+                   "event": {"kind": "enterBattlefield", "object": {"kind": "self"}},
+                   "declaration": {"kind": "castingDeclaration", "decisions": [
+                       {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1, "candidates": yours}]},
+                   "effects": [{"kind": "returnToOwnersHand", "object": {"id": "target", "kind": "chosenTarget"}}]}]}
+    net = build_petri_net([wall] * 5 + [OGRE] * 5, [BEAR] * 20)
+    assert "cast:me:Gatekeeper@Ogre:mine" in net.transitions
+    assert "cast:me:Gatekeeper@Gatekeeper:mine" not in net.transitions  # another target creature
+    assert not any("Bear" in t for t in net.transitions if t.startswith("cast:me:Gatekeeper"))
+    assert net.unclassified.get("edge:targets:creatures", 0) == 0

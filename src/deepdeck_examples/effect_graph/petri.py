@@ -1223,6 +1223,7 @@ class NetBuilder:
         picks: list[tuple[Mapping[str, Any], str, str]] = []
         ability = f"ability:{side}:{name}:{index}"
         edges = self.edges.get(ability, [])
+        other_side = "opponent" if side == "me" else "me"
         draw_paths = {(e["from"], e["provenance"].get("path")) for e in edges
                       if e["type"] == "consumes" and str(e["from"]).endswith(":library")}
         for edge in edges:
@@ -1284,6 +1285,14 @@ class NetBuilder:
                 elif resource in {"creatures", "permanents"} and owner != side and \
                         edge.get("effect") in TARGET_EFFECTS and not self.own_choice(side, name, index):
                     picks.append((edge, "target", resource))
+                elif resource in {"creatures", "permanents"} and edge.get("effect") in OWN_REMOVALS:
+                    # a removal of its controller's own creature: the opponent's edge of the same
+                    # effect has its variants on my creatures too (`expand_targets`); alone, it is
+                    # "target creature you control"
+                    path = edge.get("provenance", {}).get("path")
+                    if not any(e["type"] == "targets" and e.get("provenance", {}).get("path") == path
+                               and str(e["to"]).startswith(f"res:{other_side}:") for e in edges):
+                        picks.append((edge, "target", resource))
                 elif resource == "hand" and (f"res:{owner}:library", edge["provenance"].get("path")) in draw_paths:
                     outputs.append((f"drawReq:{owner}", amount))
                 elif resource == "counters":
@@ -1489,14 +1498,17 @@ class NetBuilder:
         out = [base]
         # whose creatures the target may be (CR 115.1: any the candidates accept); a removal
         # aimed at its controller's own creature is a variant too
-        controllers = _target_controllers(self.definitions.get(side, {}).get(str(base.card)) or {},
-                                          str(edge.get("provenance", {}).get("path", "")))
+        source = self.definitions.get(side, {}).get(str(base.card)) or {}
+        path = str(edge.get("provenance", {}).get("path", ""))
+        controllers = _target_controllers(source, path)
+        decision = _target_decision(source, path, "permanent", "object", "recipient") or {}
+        another = bool((decision.get("candidates") or {}).get("excludeSource"))
         sides = {s for s, allowed in ((owner, "foe" in controllers),
                                       (side, "own" in controllers and effect in OWN_REMOVALS)) if allowed}
         if not sides:
             return [base]
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if q not in sides or kind == UNKNOWN_KIND:
+            if q not in sides or kind == UNKNOWN_KIND or another and q == side and info.get("card") == base.card:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if edge.get("filter") and (definition is None or not self._matches(definition, edge["filter"])):
