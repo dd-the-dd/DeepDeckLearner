@@ -856,3 +856,41 @@ def test_a_modal_spell_is_cast_with_one_mode_at_its_base_cost() -> None:
     decision_ = _priority([{"instanceId": "c1", "definition": charm}], [], [], options)
     agent = AdversarialPlannerAgent(Stub())
     assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Charm"))] == ["cast-mode2"]
+
+
+# -- the opponent's activated abilities in my turn ------------------------------------------------------
+
+
+def _with_their_ability(outputs: list[tuple[str, Any]]) -> tuple[Any, dict[str, float]]:
+    """Wurm and Ox against a Bear at 5 life, and an ability of the opponent's they may activate
+    whenever they have priority, once (a charge it uses up)."""
+    from deepdeck_examples.effect_graph.petri import instant_window
+
+    net, marking = position(["Wurm", "Ox"])
+    net.place("charge:opponent", "test", "opponent")
+    net.add(Transition("act:opponent:Bear:0", "activate", "opponent", "Bear", "Bear's ability",
+                       inputs=[("charge:opponent", const(1))], outputs=outputs,
+                       reads=[(instant_window("opponent"), const(1))], provenance={"card": "Bear", "ability": 0}))
+    return net, {**marking, "charge:opponent": 1.0}
+
+
+def test_an_ability_the_opponent_activates_in_my_turn_is_an_answer() -> None:
+    # a second blocker made at instant speed: both attackers blocked, no win this turn
+    net, marking = _with_their_ability([("bf:opponent:Bear", const(1)), ("creatures:opponent", const(1)),
+                                        ("perms:opponent", const(1))])
+    search = AndOrSearch(net, "me")
+    assert search.prove(marking, max_nodes=5000, max_seconds=20).status == "disproven"
+    answered = [steps for node in search._table.values() if not node.mine and node.children
+                for steps, _ in node.children if steps]
+    assert any(s.transition == "act:opponent:Bear:0" for steps in answered for s in steps)
+
+
+def test_an_ability_off_every_landmark_is_still_an_answer_and_the_proof_holds() -> None:
+    # it moves a counter no plan reads: searched all the same (only the search shows it changes nothing)
+    net, marking = _with_their_ability([("counter:opponent", const(1))])
+    net.place("counter:opponent", "test", "opponent")
+    search = AndOrSearch(net, "me")
+    assert search.prove(marking, max_nodes=5000, max_seconds=20).status == "proven"
+    answered = [steps for node in search._table.values() if not node.mine and node.children
+                for steps, _ in node.children if steps]
+    assert any(s.transition == "act:opponent:Bear:0" for steps in answered for s in steps)
