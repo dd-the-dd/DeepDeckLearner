@@ -154,6 +154,26 @@ def test_the_folder_lists_positions_and_their_errors(tmp_path: Path) -> None:
     assert "valid JSON" in broken["error"]
     assert lethal["name"] == "Lethal on board" and lethal["goal"] == "Win this turn."
     assert lethal["turnLimit"] == 1
+    assert [player["life"] for player in lethal["players"]] == [
+        player["life"] for player in LETHAL["players"]
+    ]
+    assert "solved" not in lethal
+
+
+def test_wins_of_seat_one_are_counted_by_file_and_solver(tmp_path: Path) -> None:
+    folder = tmp_path / "positions"
+    configure(tmp_path, folder, {"lethal.json": LETHAL})
+    assert game_positions.position_results(tmp_path) == {}
+    game_positions.record_solved(tmp_path, "lethal.json", "player")
+    game_positions.record_solved(tmp_path, "lethal.json", "player")
+    assert game_positions.record_solved(tmp_path, "lethal.json", "agent") == {"player": 2, "agent": 1}
+    assert (tmp_path / ".deepdeck" / "position-results.json").is_file()
+    listed = game_positions.list_positions(tmp_path)["positions"][0]
+    assert listed["solved"] == {"player": 2, "agent": 1}
+    with pytest.raises(ValueError):
+        game_positions.record_solved(tmp_path, "lethal.json", "someone")
+    (tmp_path / ".deepdeck" / "position-results.json").write_text("{", encoding="utf-8")
+    assert game_positions.position_results(tmp_path) == {}
 
 
 @pytest.mark.parametrize(
@@ -228,6 +248,10 @@ def test_routes_set_the_folder_list_it_and_start_a_table(tmp_path: Path, client:
     assert spec["position"]["players"][1]["playerId"] == "batch-seat-2"
     assert [seat["kind"] for seat in spec["seats"]] == ["human", "agent"]
     assert spec["seats"][1]["agentId"] == agent_id
+    assert job["details"]["positionSeats"] == [
+        {"kind": "human", "playerId": "local-human"},
+        {"kind": "agent", "agent_id": agent_id, "playerId": "batch-seat-2"},
+    ]
 
 
 @pytest.mark.parametrize("name", ["../outside.json", "..\\outside.json", "nested/x.json", "C:\\x.json"])

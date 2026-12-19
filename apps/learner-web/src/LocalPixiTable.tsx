@@ -15,7 +15,7 @@ import { submitActionSequence } from "./actionSequence";
 import { useConfirm } from "./ConfirmPanel";
 import { viewForLocalSeat } from './local-seat-privacy';
 import { PositionBanner } from './PositionLoader';
-import type { PositionSummary } from './api';
+import type { Job, PositionSeat, PositionSummary } from './api';
 import './local-seat-privacy.css';
 
 type EngineAction = {
@@ -175,10 +175,14 @@ function LoadingTable({ label }: { label: string }) {
   );
 }
 
-export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0, position }: {
+export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, engineUrl, sessionId, matchup, onClose, leaveRequest = 0, position, positionSeats, onPositionStarted }: {
   deckVersionIds?: string[];
   /** A table started from a position file: its goal and turn limit stay shown above the board. */
   position?: PositionSummary;
+  /** Who sat where at that position table: Replay and Next start the same seats again. */
+  positionSeats?: PositionSeat[];
+  /** A Replay or Next table started from the banner; `finished` as for onClose. */
+  onPositionStarted?: (job: Job, finished: boolean) => void | Promise<void>;
   humanPlayerIds?: string[];
   engineUrl: string;
   sessionId: string;
@@ -359,7 +363,7 @@ export default function LocalPixiTable({ deckVersionIds = [], humanPlayerIds, en
       {confirmConcede.panel && <div className="local-table-concede-confirm">{confirmConcede.panel}</div>}
       {closing && currentView && !handover && <p className="local-table-closing" role="status">Saving replay & closing…</p>}
       <main className="local-game-stage">
-        {position && <PositionBanner position={position} />}
+        {position && <PositionBanner position={position} seats={positionSeats} engineUrl={engineUrl} finished={matchFinished(currentView)} winner={currentView?.matchState?.winnerPlayerId ?? currentView?.state?.outcome?.winner ?? null} onStarted={onPositionStarted && (job => onPositionStarted(job, matchFinished(currentView)))} />}
         {(closeError || error) && <p className="form-error" role="alert">{closeError || (hotSeat ? 'The local table could not refresh or accept the action. Private hands are hidden while reconnecting; no action is automatically retried.' : error)}</p>}
         {!currentView ? (
           <LoadingTable label="The Rust engine is preparing your game…" />
