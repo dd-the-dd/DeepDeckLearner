@@ -2396,6 +2396,82 @@ class NetBuilder:
                                 resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
                                 provenance={**t.provenance, "grantedTo": kind}))
 
+    def fights(self) -> None:
+        """A spell that has a creature of its caster's fight a creature of another player's
+        (`fightPermanents` of two chosen targets, CR 701.12): one variant per pair of kinds and
+        outcome. Each deals damage equal to its power to the other (a pump on the first target
+        in the same spell counts, on its kind's end-of-turn bonus). A creature whose marked
+        damage reaches its toughness dies (one variant per place it leaves from); otherwise the
+        damage is marked. Deathtouch is not read. Run once every kind is registered."""
+        for side in ("me", "opponent"):
+            foe = "opponent" if side == "me" else "me"
+            for name, definition in sorted(self.definitions[side].items()):
+                fight = _fight(definition)
+                if fight is None:
+                    continue
+                pump = fight["pump"]
+                mine = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == side and k != UNKNOWN_KIND]
+                theirs = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == foe and k != UNKNOWN_KIND]
+                for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == side
+                          and t.card == name]:
+                    if not mine or not theirs:
+                        break
+                    del self.net.transitions[t.id]
+                    outputs = list(t.outputs)
+                    if pump[0] and (f"powerEot:{side}", const(pump[0])) in outputs:
+                        outputs.remove((f"powerEot:{side}", const(pump[0])))  # on the fighter's kind instead
+                    for (a, a_info), (b, b_info) in ((x, y) for x in mine for y in theirs):
+                        for variant in self._fight_variants(t, outputs, side, a, a_info, foe, b, b_info, pump):
+                            self.net.add(variant)
+
+    def _fight_variants(self, t: Transition, outputs: list[tuple[str, Expr]], side: str, a: str,
+                        a_info: Mapping[str, Any], foe: str, b: str, b_info: Mapping[str, Any],
+                        pump: tuple[float, float]) -> list[Transition]:
+        def minus(x: Lin, y: Lin, more: float = 0.0) -> Lin:
+            return Lin(x.const - y.const + more, (*x.terms, *((-c, p, h) for c, p, h in y.terms)), floor=-1e9)
+
+        def present(q: str, kind: str) -> Guard:
+            return Guard(f"bf:{q}:{kind}", ">=", Lin(1.0, tuple((-1.0, f"{z}:{q}:{kind}", False)
+                                                              for z in BATTLEFIELD_ZONES if z != "bf"), floor=-1e9))
+
+        hit_b = Lin(a_info["power"] + pump[0], power_of(side, a, a_info).terms)  # what A deals B
+        hit_a = power_of(foe, b, b_info)  # what B deals A
+        # B dies: its marked damage plus A's hit reaches its toughness; A likewise, its pump counted
+        b_dies = minus(toughness_of(foe, b, b_info), hit_b)
+        a_dies = minus(toughness_of(side, a, a_info), hit_a, more=pump[1])
+        fates: list[tuple[str, list[Guard], list[tuple[str, Expr]], list[tuple[str, Expr]], list[str], list[str]]] = []
+        for a_fate in ("lives", "dies"):
+            for b_fate in ("lives", "dies"):
+                guards = [Guard(f"dmg:{foe}:{b}", ">=" if b_fate == "dies" else "<=",
+                                b_dies if b_fate == "dies" else Lin(b_dies.const - 1, b_dies.terms, floor=-1e9)),
+                          Guard(f"dmg:{side}:{a}", ">=" if a_fate == "dies" else "<=",
+                                a_dies if a_fate == "dies" else Lin(a_dies.const - 1, a_dies.terms, floor=-1e9))]
+                ins: list[tuple[str, Expr]] = []
+                outs: list[tuple[str, Expr]] = [(f"boostEot:{side}:{a}", carried_const(pump[0])),
+                                                (f"toughEot:{side}:{a}", carried_const(pump[1]))]
+                for q, kind, info, fate, hit in ((side, a, a_info, a_fate, hit_a), (foe, b, b_info, b_fate, hit_b)):
+                    if fate == "lives":
+                        guards.append(present(q, kind))
+                        outs.append((f"dmg:{q}:{kind}", hit))
+                    else:
+                        ins += [(f"creatures:{q}", const(1)), (f"perms:{q}", const(1)),
+                                (f"dmg:{q}:{kind}", tokens(f"dmg:{q}:{kind}"))]
+                        if not info.get("token"):
+                            outs += [(f"gy:{q}", const(1))] + \
+                                ([(f"gy:{q}:{info['card']}", const(1))] if info.get("cardCopy") else [])
+                a_zones = list(IDLE_ZONES) if a_fate == "dies" else [""]
+                b_zones = list(IDLE_ZONES) if b_fate == "dies" else [""]
+                fates += [(f"{a_fate}{'@' + za if za else ''}:{b_fate}{'@' + zb if zb else ''}", guards,
+                           [*ins, *([(f"{za}:{side}:{a}", const(1))] if za else []),
+                            *([(f"{zb}:{foe}:{b}", const(1))] if zb else [])], outs, [za], [zb])
+                          for za in a_zones for zb in b_zones]
+        return [Transition(
+            f"{t.id}@fight:{a}:{b}:{fate}", t.kind, t.side, t.card, f"{t.label}: {a} fights {b} ({fate})",
+            inputs=[*t.inputs, *ins], reads=list(t.reads), guards=[*t.guards, *guards],
+            outputs=[*outputs, *outs], resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
+            provenance={**t.provenance, "fight": [a, b], "fate": fate})
+            for fate, guards, ins, outs, _, _ in fates]
+
     def picked_enters(self) -> None:
         """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
         a library) has its enter triggers there, as when it is cast (`self.etb`): its arcs, and a
@@ -3123,6 +3199,7 @@ class NetBuilder:
         self.casts()
         self.picked_enters()
         self.granted_abilities()
+        self.fights()
         self.prowess()
         self.equipment_moves()
         self.exile_instead()
@@ -3569,6 +3646,27 @@ def _shrink(definition: Mapping[str, Any], path: str) -> float | None:
     toughness = effect.get("toughness") or {}
     value = toughness.get("value") if isinstance(toughness, Mapping) and toughness.get("kind") == "integer" else None
     return float(-value) if isinstance(value, int) and value < 0 else None
+
+
+def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
+    """A spell's fight between a chosen creature of its caster's and a chosen creature of
+    another player's, and the fixed +X/+Y the spell gives the first (0, 0 if none)."""
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+        fight = next((e for e in effects if e.get("kind") == "fightPermanents"), None)
+        first, second = ((fight or {}).get(k) or {} for k in ("first", "second"))
+        if fight is None or first.get("kind") != "chosenTarget" or second.get("kind") != "chosenTarget":
+            continue
+        pump = (0.0, 0.0)
+        for e in effects:
+            values = [e.get(k) or {} for k in ("power", "toughness")]
+            if e.get("kind") == "modifyPowerToughness" and (e.get("object") or {}).get("id") == first.get("id") and \
+                    all(v.get("kind") == "integer" for v in values):
+                pump = (_number(values[0].get("value")), _number(values[1].get("value")))
+        return {"pump": pump}
+    return None
 
 
 def _target_pump(definition: Mapping[str, Any], path: str) -> tuple[float, float] | None:
