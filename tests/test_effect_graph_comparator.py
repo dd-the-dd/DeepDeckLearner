@@ -96,7 +96,7 @@ def test_a_step_through_a_hidden_card_and_a_dies_trigger_is_reached() -> None:
     assert start["hand:opponent:Zap"] == 1  # revealed by the step: it was the hidden card
     found = C.reach(net, start, target, baseline=baseline)
     assert found.found
-    assert found.path == ["mana:opponent:Mountain:type:R", "cast:opponent:Zap@Martyr", "trigger:me:Martyr:0"]
+    assert found.path == ["mana:opponent:Mountain:type:R", "cast:opponent:Zap@Martyr"]  # the trigger resolves on its own
 
 
 def test_a_missing_trigger_makes_the_step_unreachable() -> None:

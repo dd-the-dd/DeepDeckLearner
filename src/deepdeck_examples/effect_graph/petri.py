@@ -3439,19 +3439,18 @@ class NetBuilder:
         return self.net
 
     def forced_triggers(self) -> None:
-        """An opponent's triggered ability with nothing to choose (one way to resolve it: no
-        target, no "you may", no mode) resolves without waiting for the opponent's move: its
-        transition is urgent, so my search cannot leave it pending (an opponent's "when this dies,
-        each player loses 4 life" hits me in the middle of my turn). My own triggers stay my
-        moves. Run last, once every transition exists."""
+        """A triggered ability with nothing to choose (one way to resolve it: no target, no
+        "you may", no mode) resolves without its controller's say: its transition is urgent, so
+        no search can leave it pending (an opponent's "when this dies, each player loses 4 life"
+        hits me in the middle of my turn; my own "when this dies, I lose 2" costs me even when a
+        plan would rather skip it). Run last, once every transition exists."""
         consumers: dict[str, list[Transition]] = defaultdict(list)
         for t in self.net.transitions.values():
             for place, _ in t.inputs:
                 if place.startswith("trig:"):
                     consumers[place].append(t)
         for ts in consumers.values():
-            if len(ts) == 1 and ts[0].kind == "trigger" and ts[0].side == "opponent" and \
-                    ts[0].id.startswith("trigger:"):
+            if len(ts) == 1 and ts[0].kind == "trigger" and ts[0].id.startswith("trigger:"):
                 ts[0].urgent = True
 
     def player_signals(self) -> None:

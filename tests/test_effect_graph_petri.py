@@ -900,8 +900,9 @@ def test_a_landfall_trigger_adds_mana_and_pumps_its_own_creature() -> None:
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me": 1, "hand:me:Forest": 1, "bf:me:Snake": 1, "bf:me:Behemoth": 1, "creatures:me": 2})
     marking = net.settle(net.fire(marking, "play:me:Forest"))
-    assert marking["trig:me:Snake:0"] == 1 and marking["trig:me:Behemoth:0"] == 1
-    marking = net.settle(net.fire(net.fire(marking, "trigger:me:Snake:0:G"), "trigger:me:Behemoth:0"))
+    assert marking["trig:me:Snake:0"] == 1  # a colour to choose: it waits for its controller
+    assert not marking.get("trig:me:Behemoth:0")  # nothing to choose: it resolved on its own
+    marking = net.settle(net.fire(marking, "trigger:me:Snake:0:G"))
     assert marking["mana:me:G"] == 1 and marking["mana:me"] == 1
     assert marking["boostEot:me:Behemoth"] == 2 and marking["toughEot:me:Behemoth"] == 2
     assert marking.get("powerEot:me", 0) == 0
@@ -1026,8 +1027,7 @@ def test_an_equipment_moves_its_bonus_from_the_creature_it_was_on() -> None:
     marking.update({"bf:me:Rig": 1, "carry:me:Rig:Bear": 1, "boost:me:Bear": 1, "tough:me:Bear": 1,
                     "bf:me:Bear": 1, "creatures:me": 1, "perms:me": 2, "hand:me": 1, "hand:me:Goat": 1,
                     "mana:me": 1, "mana:me:W": 1})
-    marking = net.settle(net.fire(marking, "cast:me:Goat"))
-    marking = net.fire(marking, "trigger:me:Rig:1")
+    marking = net.settle(net.fire(marking, "cast:me:Goat"))  # its enter trigger resolves on its own
     assert marking["equipReq:me:Rig"] == 1
     marking = net.fire(marking, "attach:me:Rig:Bear>Goat@new")
     assert marking.get("boost:me:Bear", 0) == 0 and marking.get("tough:me:Bear", 0) == 0

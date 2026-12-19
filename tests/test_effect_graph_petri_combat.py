@@ -161,11 +161,11 @@ def test_combat_damage_to_a_player_triggers_once_per_hit() -> None:
     event = {"kind": "combatDamageToPlayer", "source": {"kind": "self"}}
     thief = _with_trigger(creature("Thief", 2, 2), event)
     net, marking = setup({"Thief": (thief, 1)}, {"Wall": (creature("Wall", 0, 4), 1)})
-    assert fight(net, marking, "Thief", None)["trig:me:Thief:0"] == 1
-    assert fight(net, marking, "Thief", "Wall").get("trig:me:Thief:0", 0) == 0  # blocked: no damage to the player
+    assert fight(net, marking, "Thief", None)["lifeGained:me"] == 1  # the trigger resolved on its own
+    assert fight(net, marking, "Thief", "Wall").get("lifeGained:me", 0) == 0  # blocked: no damage to the player
     striker = _with_trigger(creature("Striker", 2, 2, "doubleStrike"), event)
     net, marking = setup({"Striker": (striker, 1)}, {})
-    assert fight(net, marking, "Striker", None)["trig:me:Striker:1"] == 2  # one per combat damage step
+    assert fight(net, marking, "Striker", None)["lifeGained:me"] == 2  # one per combat damage step
     trampler = _with_trigger(creature("Trampler", 6, 6, "trample"), event)
     net, marking = setup({"Trampler": (trampler, 1)}, {"Wall": (creature("Wall", 0, 4), 1)})
-    assert fight(net, marking, "Trampler", "Wall")["trig:me:Trampler:1"] == 1
+    assert fight(net, marking, "Trampler", "Wall")["lifeGained:me"] == 1
