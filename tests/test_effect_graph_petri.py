@@ -1090,3 +1090,32 @@ def test_damage_to_each_permanent_of_a_filter_is_not_damage_to_a_player() -> Non
     net = build_petri_net([spreader] * 20, [BEAR] * 20)
     abilities = [t for t in net.transitions.values() if t.id.startswith("act:me:Spreader")]
     assert abilities and not any(place.startswith("lifeLost:") for t in abilities for place, _ in t.outputs)
+
+
+BOLSTER: dict[str, Any] = {  # bolster 3: three +1/+1 counters on a creature of yours with the least toughness
+    "name": "Rally", "typeLine": "Instant", "manaCost": "{G}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+        {"kind": "conditional", "condition": {"kind": "controlsPermanent", "where": {"kind": "cardTypeContains", "value": "Creature"}},
+         "else": [], "then": [
+             {"kind": "choosePermanents", "id": "bolstered", "minimum": {"kind": "integer", "value": 1},
+              "maximum": {"kind": "integer", "value": 1}, "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+              "candidates": {"kind": "permanents", "controller": {"kind": "controllerOf", "object": {"kind": "self"}},
+                             "where": {"kind": "cardTypeContains", "value": "Creature"},
+                             "extremum": {"direction": "least", "property": "toughness"}}},
+             {"kind": "putCounters", "counter": "+1/+1", "count": {"kind": "integer", "value": 3},
+              "permanent": {"kind": "decisionResult", "decisionId": "bolstered"}}]}]}],
+}
+
+
+def test_bolster_puts_its_counters_on_the_creature_with_the_least_toughness() -> None:
+    net = build_petri_net([BOLSTER] * 10 + [BEAR] * 5 + [WALL] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Bear": 1, "tapped:me:Wall": 1, "creatures:me": 2, "perms:me": 2, "hand:me": 1,
+                    "hand:me:Rally": 1, "mana:me": 1, "mana:me:G": 1})
+    on_wall = net.transitions["cast:me:Rally#me:Wall@tapped"]
+    assert not net.enabled(marking, on_wall)  # the Bear has less toughness
+    marking = net.settle(net.fire(marking, "cast:me:Rally#me:Bear"))
+    assert marking["boost:me:Bear"] == 3 and marking["tough:me:Bear"] == 3 and not marking.get("counters:me")
+    # once the Bear is bigger (5 toughness), the Wall (4) is the least
+    marking.update({"hand:me": 1, "hand:me:Rally": 1, "mana:me": 1, "mana:me:G": 1})
+    assert net.enabled(marking, on_wall) and not net.enabled(marking, net.transitions["cast:me:Rally#me:Bear"])

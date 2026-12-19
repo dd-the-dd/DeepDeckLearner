@@ -1944,7 +1944,15 @@ class NetBuilder:
                 for variant in self.attach_variants(transition, side, name):
                     for aimed in self.player_variants(variant, side, name):
                         for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
-                            self.net.add(paid)
+                            for countered in self._spell_counters(paid, side, definition):
+                                self.net.add(countered)
+
+    def _spell_counters(self, t: Transition, side: str, definition: Mapping[str, Any]) -> list[Transition]:
+        out = [t]
+        for rule in definition.get("rules") or []:
+            if isinstance(rule, Mapping) and rule.get("kind") == "spellAbility":
+                out = [variant for one in out for variant in self.counter_variants(one, side, rule)]
+        return out
 
     def conditioned(self, t: Transition, side: str, name: str,
                     picks: list[tuple[Mapping[str, Any], str, str]], permanent: bool = True) -> list[
@@ -2264,20 +2272,25 @@ class NetBuilder:
         return out
 
     def counter_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
-        """+1/+1 or -1/-1 counters put on a target creature: one variant per creature kind the
-        target's filter accepts (either side unless the filter names a controller), whose lasting
-        `boost` and `tough` change by the count, in place of the side's counter count."""
+        """+1/+1 or -1/-1 counters put on a target creature, or on a creature chosen as the
+        effect resolves (`choosePermanents`, at any depth of the effects): one variant per creature
+        kind the filter accepts (either side unless the filter names a controller), whose lasting
+        `boost` and `tough` change by the count, in place of the side's counter count. A choice
+        of the creature with the least (or most) toughness or power (bolster) is guarded: no
+        creature of another kind beats the chosen one on the battlefield."""
+        from .cast_profile import _walk
         from .graph import other
 
         decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
                      if isinstance(d, Mapping)}
+        chosen = {str(e.get("id")): e for e in _walk(rule.get("effects")) if e.get("kind") == "choosePermanents"}
         out = [base]
-        for effect in rule.get("effects") or []:
-            if not isinstance(effect, Mapping) or effect.get("kind") != "putCounters" or \
-                    effect.get("counter") not in {"+1/+1", "-1/-1"}:
+        for effect in _walk(rule.get("effects")):
+            if effect.get("kind") != "putCounters" or effect.get("counter") not in {"+1/+1", "-1/-1"}:
                 continue
             target = effect.get("permanent") or {}
-            decision = decisions.get(str(target.get("id"))) if target.get("kind") == "chosenTarget" else None
+            decision = decisions.get(str(target.get("id"))) if target.get("kind") == "chosenTarget" else \
+                chosen.get(str(target.get("decisionId"))) if target.get("kind") == "decisionResult" else None
             count = (effect.get("count") or {})
             if decision is None or count.get("kind") != "integer":
                 continue
@@ -2297,18 +2310,46 @@ class NetBuilder:
                         continue
                     if candidates.get("excludeSource") and info.get("card") == t.card:
                         continue
+                    extreme = self._extremum_guards(q, kind, candidates)
                     for zone in IDLE_ZONES:
                         variants.append(Transition(
                             f"{t.id}#{q}:{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
                             f"{t.label}, counters on {kind}",
                             inputs=list(t.inputs), reads=[*t.reads, (f"{zone}:{q}:{kind}", const(1))],
-                            guards=list(t.guards), generic=t.generic, max_fires=t.max_fires,
+                            guards=[*t.guards, *extreme], generic=t.generic, max_fires=t.max_fires,
                             outputs=[*kept, (f"boost:{q}:{kind}", carried_const(amount)),
                                      (f"tough:{q}:{kind}", carried_const(amount))],
                             provenance={**t.provenance, "counters": kind},
                         ))
             out = variants or out
         return out
+
+    def _extremum_guards(self, side: str, kind: str, candidates: Mapping[str, Any]) -> list[Guard]:
+        """For a choice of the creature with the least (or most) toughness or power: no creature
+        of another kind on the battlefield beats `kind` (a tie leaves the choice open). Each guard
+        bounds a place of the other kind by BIG when it does not beat `kind`, by 0 when it does."""
+        extremum = candidates.get("extremum") or {}
+        measure = {"toughness": toughness_of, "power": power_of}.get(str(extremum.get("property")))
+        if not extremum:
+            return []
+        if measure is None or extremum.get("direction") not in {"least", "most"}:
+            self.net.unclassified[f"extremum:{extremum.get('property')}"] += 1
+            return []
+        big = 1e6
+        mine = measure(side, kind, self.net.kinds[(side, kind)])
+        guards = []
+        for (q, other_kind), info in sorted(self.net.kinds.items()):
+            if q != side or other_kind == kind:
+                continue
+            theirs = measure(side, other_kind, info)
+            # least: theirs - mine + 1 > 0 when it does not beat mine; most: mine - theirs + 1
+            high, low = (theirs, mine) if extremum["direction"] == "least" else (mine, theirs)
+            margin = Lin(big * (high.const - low.const + 1),
+                         (*((big * c, p, h) for c, p, h in high.terms), *((-big * c, p, h) for c, p, h in low.terms)),
+                         floor=0.0)
+            guards += [Guard(f"{zone}:{side}:{other_kind}", "<=", Least(const(big), margin))
+                       for zone in BATTLEFIELD_ZONES]
+        return guards
 
     def self_pumps(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> None:
         """A pump on the ability's own creature until end of turn (`+N/+M`, a minus included):
@@ -2588,7 +2629,8 @@ class NetBuilder:
             for one in colored:
                 for transition in self.expand_picks(one, picks):
                     for aimed in self.player_variants(transition, side, name):
-                        self.net.add(aimed)
+                        for countered in self.counter_variants(aimed, side, rule):
+                            self.net.add(countered)
 
     # -- statics: four families
 
