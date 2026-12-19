@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any
 
 SCHEMA = "deepdeck-effect-graph/v2"
@@ -2498,11 +2498,12 @@ class NetBuilder:
 
     def fights(self) -> None:
         """A spell that has a creature of its caster's fight a creature of another player's
-        (`fightPermanents` of two chosen targets, CR 701.12): one variant per pair of kinds and
-        outcome. Each deals damage equal to its power to the other (a pump on the first target
-        in the same spell counts, on its kind's end-of-turn bonus). A creature whose marked
-        damage reaches its toughness dies (one variant per place it leaves from); otherwise the
-        damage is marked. Deathtouch is not read. Run once every kind is registered."""
+        (`fightPermanents` of two chosen targets, CR 701.12): one variant per pair of kinds, both
+        there. Each deals damage equal to its power to the other (a pump on the first target in
+        the same spell counts, on its kind's end-of-turn bonus); the damage is marked on both
+        kinds with a `fought` token, and `fought_deaths` then kills a creature whose marked damage
+        reaches its toughness. Deathtouch is not read. Run once every kind is registered."""
+        fought: set[tuple[str, str]] = set()
         for side in ("me", "opponent"):
             foe = "opponent" if side == "me" else "me"
             for name, definition in sorted(self.definitions[side].items()):
@@ -2521,105 +2522,82 @@ class NetBuilder:
                     if pump[0] and (f"powerEot:{side}", const(pump[0])) in outputs:
                         outputs.remove((f"powerEot:{side}", const(pump[0])))  # on the fighter's kind instead
                     for (a, a_info), (b, b_info) in ((x, y) for x in mine for y in theirs):
-                        for variant in self._fight_variants(t, outputs, side, a, a_info, foe, b, b_info, pump):
-                            self.net.add(variant)
+                        hit_b = Lin(a_info["power"] + pump[0], power_of(side, a, a_info).terms)  # with its pump
+                        self.net.add(Transition(
+                            f"{t.id}@fight:{a}:{b}", t.kind, t.side, t.card, f"{t.label}: {a} fights {b}",
+                            inputs=list(t.inputs), reads=list(t.reads),
+                            guards=[*t.guards, _present(side, a), _present(foe, b)],
+                            outputs=[*outputs, (f"boostEot:{side}:{a}", carried_const(pump[0])),
+                                     (f"toughEot:{side}:{a}", carried_const(pump[1])),
+                                     (f"dmg:{side}:{a}", power_of(foe, b, b_info)), (f"dmg:{foe}:{b}", hit_b),
+                                     (self.net.place(f"fought:{side}:{a}", "rule", side), const(1)),
+                                     (self.net.place(f"fought:{foe}:{b}", "rule", foe), const(1))],
+                            resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
+                            provenance={**t.provenance, "fight": [a, b]}))
+                        fought |= {(side, a), (foe, b)}
+        for q, kind in sorted(fought):
+            # the fight's damage is marked: lethal, the creature dies from the place it is in
+            info = self.net.kinds[(q, kind)]
+            mark, marked, toughness = f"fought:{q}:{kind}", f"dmg:{q}:{kind}", toughness_of(q, kind, info)
+            for zone in BATTLEFIELD_ZONES:
+                self.net.add(Transition(
+                    f"fought:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
+                    f"{kind} dies of the fight", urgent=True,
+                    guards=[Guard(mark, ">=", const(1)), Guard(marked, ">=", toughness)],
+                    inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q), (marked, tokens(marked)), (mark, tokens(mark))],
+                    outputs=_to_graveyard(q, info)))
+            self.net.add(Transition(
+                f"fought:{q}:{kind}:lives", "sweep", q, info.get("card"), f"{kind} survives the fight", urgent=True,
+                guards=[Guard(mark, ">=", const(1)), Guard(marked, "<=", Lin(toughness.const - 1, toughness.terms,
+                                                                              floor=-1e9))],
+                inputs=[(mark, tokens(mark))]))
 
-    def _fight_variants(self, t: Transition, outputs: list[tuple[str, Expr]], side: str, a: str,
-                        a_info: Mapping[str, Any], foe: str, b: str, b_info: Mapping[str, Any],
-                        pump: tuple[float, float]) -> list[Transition]:
-        def minus(x: Lin, y: Lin, more: float = 0.0) -> Lin:
-            return Lin(x.const - y.const + more, (*x.terms, *((-c, p, h) for c, p, h in y.terms)), floor=-1e9)
-
-        def present(q: str, kind: str) -> Guard:
-            return Guard(f"bf:{q}:{kind}", ">=", Lin(1.0, tuple((-1.0, f"{z}:{q}:{kind}", False)
-                                                              for z in BATTLEFIELD_ZONES if z != "bf"), floor=-1e9))
-
-        hit_b = Lin(a_info["power"] + pump[0], power_of(side, a, a_info).terms)  # what A deals B
-        hit_a = power_of(foe, b, b_info)  # what B deals A
-        # B dies: its marked damage plus A's hit reaches its toughness; A likewise, its pump counted
-        b_dies = minus(toughness_of(foe, b, b_info), hit_b)
-        a_dies = minus(toughness_of(side, a, a_info), hit_a, more=pump[1])
-        fates: list[tuple[str, list[Guard], list[tuple[str, Expr]], list[tuple[str, Expr]], list[str], list[str]]] = []
-        for a_fate in ("lives", "dies"):
-            for b_fate in ("lives", "dies"):
-                guards = [Guard(f"dmg:{foe}:{b}", ">=" if b_fate == "dies" else "<=",
-                                b_dies if b_fate == "dies" else Lin(b_dies.const - 1, b_dies.terms, floor=-1e9)),
-                          Guard(f"dmg:{side}:{a}", ">=" if a_fate == "dies" else "<=",
-                                a_dies if a_fate == "dies" else Lin(a_dies.const - 1, a_dies.terms, floor=-1e9))]
-                ins: list[tuple[str, Expr]] = []
-                outs: list[tuple[str, Expr]] = [(f"boostEot:{side}:{a}", carried_const(pump[0])),
-                                                (f"toughEot:{side}:{a}", carried_const(pump[1]))]
-                for q, kind, info, fate, hit in ((side, a, a_info, a_fate, hit_a), (foe, b, b_info, b_fate, hit_b)):
-                    if fate == "lives":
-                        guards.append(present(q, kind))
-                        outs.append((f"dmg:{q}:{kind}", hit))
-                    else:
-                        ins += [(f"creatures:{q}", const(1)), (f"perms:{q}", const(1)),
-                                (f"dmg:{q}:{kind}", tokens(f"dmg:{q}:{kind}"))]
-                        if not info.get("token"):
-                            outs += [(f"gy:{q}", const(1))] + \
-                                ([(f"gy:{q}:{info['card']}", const(1))] if info.get("cardCopy") else [])
-                a_zones = list(IDLE_ZONES) if a_fate == "dies" else [""]
-                b_zones = list(IDLE_ZONES) if b_fate == "dies" else [""]
-                fates += [(f"{a_fate}{'@' + za if za else ''}:{b_fate}{'@' + zb if zb else ''}", guards,
-                           [*ins, *([(f"{za}:{side}:{a}", const(1))] if za else []),
-                            *([(f"{zb}:{foe}:{b}", const(1))] if zb else [])], outs, [za], [zb])
-                          for za in a_zones for zb in b_zones]
-        return [Transition(
-            f"{t.id}@fight:{a}:{b}:{fate}", t.kind, t.side, t.card, f"{t.label}: {a} fights {b} ({fate})",
-            inputs=[*t.inputs, *ins], reads=list(t.reads), guards=[*t.guards, *guards],
-            outputs=[*outputs, *outs], resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
-            provenance={**t.provenance, "fight": [a, b], "fate": fate})
-            for fate, guards, ins, outs, _, _ in fates]
     def auras_fall(self) -> None:
         """An Aura attached to a creature that leaves the battlefield goes to its owner's graveyard
-        (CR 704.5m). `enchants:side:Aura:q:kind` counts the Auras of that name on creatures of the
-        kind (its casts, the reader). A move that takes a creature of the kind off the battlefield
-        (it uses up one of its side's creatures and puts no creature back there) splits in two:
-        the creature with an Aura (the Aura goes too, if still there) and one without, which needs
-        a creature of the kind with no such Aura. Run after the combat net, before the signals."""
-        links: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
-        for place in self.net.places:
-            if place.startswith("enchants:"):
-                _, side, aura, q, kind = place.split(":", 4)
-                links[(q, kind)].append((place, side, aura))
+        (CR 704.5m), as a state-based check. `enchants:side:Aura:q:kind` counts the Auras of that
+        name on creatures of the kind (its casts, the reader). A move that turns a creature of the
+        kind into one of another kind (a derived kind, a change of control) takes one of its Auras
+        along. While more Auras of a name are on a kind than creatures of the kind are left, one
+        goes to the graveyard. Which creature of a kind leaves is not told apart: an Aura falls only
+        once no creature of the kind is left to wear it. Run after the combat net."""
+        links: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+        for place in [p for p in self.net.places if p.startswith("enchants:")]:
+            _, side, aura, q, kind = place.split(":", 4)
+            links[(q, kind)].append((side, aura))
         if not links:
             return
-        held = {*BATTLEFIELD_ZONES, "struck", "done", "dmg"}
+        held = (*BATTLEFIELD_ZONES, "struck", "done")
+        for t in list(self.net.transitions.values()):
+            taken = [(p.split(":", 2)[1], p.split(":", 2)[2]) for p, _ in t.inputs
+                     if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.count(":") >= 2]
+            put = [(p.split(":", 2)[1], p.split(":", 2)[2]) for p, _ in t.outputs
+                   if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.count(":") >= 2]
+            for source in [k for k in taken if k in links]:
+                card = (self.net.kinds.get(source) or {}).get("card")
+                target = next((k for k in put if k not in taken and (self.net.kinds.get(k) or {}).get("card") == card),
+                              None)  # the same card as another kind: not a creature entering alongside
+                if target is None:
+                    continue
+                for side, aura in links[source]:
+                    old = f"enchants:{side}:{aura}:{source[0]}:{source[1]}"
+                    new = self.net.place(f"enchants:{side}:{aura}:{target[0]}:{target[1]}", "rule", side)
+                    t.inputs.append((old, Least(const(1), tokens(old))))
+                    t.outputs.append((new, Least(const(1), tokens(old))))
         pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
         for place, owner in self.net.pairs.items():
             pairs[owner].append(place)
-        for t in list(self.net.transitions.values()):
-            if any(p.split(":", 1)[0] in BATTLEFIELD_ZONES for p, _ in t.outputs):
-                continue  # a creature put back (a move between places, a change of control)
-            taken = {(p.split(":", 2)[1], p.split(":", 2)[2]) for p, _ in t.inputs
-                     if p.split(":", 1)[0] in held and p.count(":") >= 2} | \
-                {self.net.pairs[p] for p, _ in t.inputs if p in self.net.pairs}
-            gone = sorted((q, kind) for q, kind in taken if (q, kind) in links
-                          and any(p == f"creatures:{q}" for p, _ in t.inputs))
-            if not gone:
-                continue
-            variants = [t]
-            for q, kind in gone:
-                present = Lin(-1.0, tuple((1.0, place, False) for place in (
-                    *(f"{zone}:{q}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")),
-                    *pairs.get((q, kind), []))), floor=-1e9)
-                for place, side, aura in links[(q, kind)]:
-                    there = Least(const(1), tokens(f"bf:{side}:{aura}"))
-                    split: list[Transition] = []
-                    for v in variants:
-                        split.append(replace(v, guards=[*v.guards, Guard(place, "<=", present)]))
-                        split.append(replace(
-                            v, id=f"{v.id}+{aura}", label=f"{v.label}, with {aura}",
-                            inputs=[*v.inputs, (place, const(1)), (f"bf:{side}:{aura}", there),
-                                    (f"perms:{side}", there)],
-                            outputs=[*v.outputs, (f"gy:{side}", there),
-                                     *([(f"gy:{side}:{aura}", there)] if f"gy:{side}:{aura}" in self.net.places else [])],
-                            provenance={**v.provenance, "aura": aura}))
-                    variants = split
-            del self.net.transitions[t.id]
-            for v in variants:
-                self.net.add(v)
+        for place in sorted(p for p in self.net.places if p.startswith("enchants:")):
+            _, side, aura, q, kind = place.split(":", 4)
+            left = Lin(1.0, tuple((1.0, p, False) for p in (*(f"{zone}:{q}:{kind}" for zone in held),
+                                                          *pairs.get((q, kind), []))), floor=-1e9)
+            there = Least(const(1), tokens(f"bf:{side}:{aura}"))
+            self.net.add(Transition(
+                f"falls:{side}:{aura}:{q}:{kind}", "fall", side, aura, f"{aura} falls off {kind}", urgent=True,
+                guards=[Guard(place, ">=", left)],
+                inputs=[(place, const(1)), (f"bf:{side}:{aura}", there), (f"perms:{side}", there)],
+                outputs=[(f"gy:{side}", there),
+                         *([(f"gy:{side}:{aura}", there)] if f"gy:{side}:{aura}" in self.net.places else [])]))
+
     def sweeps(self) -> None:
         """Damage to each creature a filter accepts (CR 120.3): the pending amount of a move
         (`swept:side:card:n`) goes to each creature kind of that side that the filter accepts
@@ -3907,6 +3885,12 @@ def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
                 pump = (_number(values[0].get("value")), _number(values[1].get("value")))
         return {"pump": pump}
     return None
+def _present(side: str, kind: str) -> Guard:
+    """A creature of the kind is on the battlefield, in any of its places there."""
+    return Guard(f"bf:{side}:{kind}", ">=", Lin(1.0, tuple((-1.0, f"{z}:{side}:{kind}", False)
+                                                        for z in BATTLEFIELD_ZONES if z != "bf"), floor=-1e9))
+
+
 def _kind_matches(definition: Mapping[str, Any], keywords: Iterable[str], where: Any,
                   matches: Callable[[Mapping[str, Any], Any], bool]) -> bool:
     """A filter on a creature kind: its `hasKeyword` tests read on the kind's keywords (granted
