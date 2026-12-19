@@ -27,11 +27,15 @@ PACKAGE = SRC / "deepdeck_examples" / "effect_graph"
 # and its marking core, the relaxed heuristic, move generation and the AND-OR search.
 MODULES = ["relaxed.py", "search.py", "adversarial.py"]
 GROUP = "deepdeck_effect_graph"
+# compiled in a first trial build: a leftover one is removed too
+EARLIER = ["petri.py"]
 
 
 def _extensions() -> list[Path]:
-    # every extension in the package, also one left by an older module list
-    found = [p for p in PACKAGE.iterdir() if p.suffix in (".pyd", ".so")]
+    # only mypyc's own extensions (also one left by an older module list): another extension in
+    # the package, such as the Cython net kernel, is not ours to remove
+    ours = {Path(name).stem for name in [*MODULES, *EARLIER]}
+    found = [p for p in PACKAGE.iterdir() if p.suffix in (".pyd", ".so") and p.name.split(".")[0] in ours]
     found += [p for p in SRC.iterdir() if p.name.startswith(GROUP + "__mypyc") and p.suffix in (".pyd", ".so")]
     return found
 
