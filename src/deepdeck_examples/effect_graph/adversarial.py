@@ -29,8 +29,11 @@ made in the same move (`mana_macro`: the mana abilities that pay for it, greedil
 branches on its own. The opponent answers after each move of mine except an attack declaration
 (declarations are one batch, answered after the pass); it may answer with several responses in a
 row (in one canonical order, so a set of blocks is one branch), then passes. Blocks are answered
-only right after the pass into the declare-blockers step. In the proof search draws stay as in
-`search.py` (the best draw) and the opponent's hand is what the net knows of it: puzzles are full
+only right after the pass into the declare-blockers step. In the proof search a draw is mine to
+choose (the best draw) only when there is no choice to make (one card name left to draw) or when
+the net says I have seen and ordered the whole library left (`libSeen:{player}` at least
+`lib:{player}`): otherwise the draw is a chance node, proven only when every card I may draw wins
+(an AND node over the outcomes). The opponent's hand is what the net knows of it: puzzles are full
 information, where everything is 0 or 1. Next: determinization (sample whole hidden hands and
 vote) instead of independent per-card probabilities.
 """
@@ -301,6 +304,9 @@ class Node:
     h_me: float | None = None
     terminal: str | None = None
     """"win", "loss" or "horizon" (the turn ended without a win)."""
+    outcomes: list[tuple[tuple[Step, ...], Node]] | None = None
+    """A chance node (a draw I do not choose): its children, one per card that may be drawn; an
+    AND node over them (`mine` is False), set when it is made."""
 
     @property
     def proven(self) -> bool:
@@ -597,11 +603,34 @@ class AndOrSearch:
 
     @staticmethod
     def _key(node: Node) -> Any:
-        return (marking_key(node.marking), node.mine, node.blocks_ok, node.after)
+        return (marking_key(node.marking), node.mine, node.blocks_ok, node.after, node.outcomes is not None)
+
+    def chosen_draw(self, marking: Mapping[str, float]) -> bool:
+        """Is my next draw mine to choose? Only when I have seen and ordered the whole library
+        left (the net's `libSeen:{player}` at least `lib:{player}`)."""
+        left = marking.get(f"lib:{self.player}", 0.0)
+        return left > 0 and marking.get(f"libSeen:{self.player}", 0.0) >= left
+
+    def _chance(self, node: Node,
+                children: list[tuple[tuple[Step, ...], Node]]) -> list[tuple[tuple[Step, ...], Node]]:
+        """My draws, when they may give different cards and the draw is not mine to choose: one
+        chance node in their place, its outcomes the draws (each the node it would have been).
+        A Step of the first draw leads to it: a draw is no Engine action (the plan skips it)."""
+        draws = [(steps, child) for steps, child in children
+                 if self.net.transitions[steps[-1].transition].kind == "draw"]
+        names = {self.net.transitions[steps[-1].transition].card for steps, _ in draws}
+        if len(names) < 2 or self.chosen_draw(node.marking):
+            return children
+        chance = Node(dict(node.marking), mine=False, outcomes=draws)
+        rest = [(steps, child) for steps, child in children
+                if self.net.transitions[steps[-1].transition].kind != "draw"]
+        return [*rest, (draws[0][0], chance)]
 
     def _expand(self, node: Node, their_plan: frozenset[str], horizon: bool) -> None:
-        if node.mine:
-            children = self.my_children(node)
+        if node.outcomes is not None:
+            children = node.outcomes
+        elif node.mine:
+            children = self._chance(node, self.my_children(node))
         else:
             children = self.their_children(node, self.landmarks_at(node.marking), their_plan)
         node.children = []
@@ -654,11 +683,16 @@ class AndOrSearch:
                     break
                 line.append((pick[0], "me"))
                 node = pick[1]
+            elif node.outcomes is not None:
+                steps, node = (node.children or [])[0]  # one card the draw may give (each is proven)
+                line.append((steps, "chance"))
             else:
                 steps, node = (node.children or [])[0]  # the pass
                 line.append((steps, "them"))
         responses: list[dict[str, Any]] = []
         for and_node in self.proof_nodes(root, mine=False):
+            if and_node.outcomes is not None:
+                continue  # a draw's outcomes are not the opponent's responses
             for steps, child in (and_node.children or [])[1:]:
                 answer = self._next_answer(child)
                 responses.append({"response": self._label(steps), "answer": answer or "the line goes on"})

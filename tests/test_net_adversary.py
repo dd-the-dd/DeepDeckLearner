@@ -19,7 +19,7 @@ from deepdeck_examples.effect_graph.adversarial import (
 )
 from deepdeck_examples.effect_graph.petri import Transition, build_petri_net, const, initial_marking
 from deepdeck_examples.effect_graph.search import NetSearch
-from deepdeck_examples.net_adversary import AdversarialPlannerAgent
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent, _drawn_as_shown
 from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffix
 
 ME, THEM = "seat-1", "seat-2"
@@ -205,6 +205,47 @@ def test_a_draw_is_a_chance_node_weighted_by_the_library() -> None:
     ex._value = lambda node, depth, plan, state: (seen.append(node.marking.get("hand:me:Wurm", 0.0)) or  # type: ignore[method-assign]
                                                   (node.marking.get("hand:me:Wurm", 0.0), None))
     assert abs(ex._chance(draws, 1, frozenset(), {}) - 0.25) < 1e-9
+
+
+def drawing(library: dict[str, int], *, seen: int = 0) -> tuple[Any, dict[str, float]]:
+    """No creature, one Mountain, the opponent at 3, a draw pending from `library`: only Bolt wins."""
+    net, marking = position([], their_life=3, lands=1, deck=(WURM, BOLT))
+    marking.update({"drawReq:me": 1, "lib:me": sum(library.values()), "libSeen:me": seen,
+                    **{f"lib:me:{name}": n for name, n in library.items()}})
+    return net, marking
+
+
+def test_a_draw_i_do_not_choose_is_proven_only_when_every_card_wins() -> None:
+    net, marking = drawing({"Bolt": 1, "Mountain": 3})
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
+    assert result.status == "disproven"  # a Mountain may come: no win this turn
+    net, marking = drawing({"Bolt": 1, "Mountain": 3}, seen=4)  # the whole library seen and ordered
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
+    assert result.status == "proven"
+    assert "draw:me:Bolt" in [s.transition for steps, side in result.line if side == "me" for s in steps]
+    net, marking = drawing({"Bolt": 2})  # one card name left: no choice to make
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+
+
+def test_a_draw_chance_node_holds_every_card_as_an_outcome() -> None:
+    net, marking = drawing({"Bolt": 1, "Mountain": 3})
+    search = AndOrSearch(net, "me")
+    root = Node(net.settle(marking), mine=True)
+    chance = [c for _, c in search._chance(root, search.my_children(root)) if c.outcomes is not None]
+    assert len(chance) == 1 and not chance[0].mine
+    assert {net.transitions[s[-1].transition].card for s, _ in chance[0].outcomes or []} == {"Bolt", "Mountain"}
+
+
+def test_a_pending_draw_takes_the_cards_the_engine_shows_and_only_those() -> None:
+    net, marking = drawing({"Bolt": 1, "Mountain": 3})
+    drawn = _drawn_as_shown(net, "me", marking, {"hand:me:Bolt": 1.0})
+    assert drawn is not None and drawn["hand:me:Bolt"] == 1 and drawn.get("drawReq:me", 0) == 0
+    assert drawn.get("lib:me:Bolt", 0) == 0 and drawn["lib:me:Mountain"] == 3
+    assert _drawn_as_shown(net, "me", marking, {"hand:me:Bolt": 0.0}) is None  # nothing more shown
+    assert _drawn_as_shown(net, "me", marking, {"hand:me:Wurm": 1.0}) is None  # not in the library
+    twice = _drawn_as_shown(net, "me", marking, {"hand:me:Mountain": 2.0})  # one draw pending: one card
+    assert twice is not None and twice["hand:me:Mountain"] == 1
+    assert _drawn_as_shown(net, "me", {**marking, "drawReq:me": 0}, {"hand:me:Bolt": 1.0}) is None
 
 
 # -- landmarks ------------------------------------------------------------------------------------

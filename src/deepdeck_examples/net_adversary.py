@@ -270,7 +270,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         the line was at, whose whole view (`comparator.view`) agrees with the Engine's position.
         None, with the divergences of the closest node blamed on the line's transitions, when no
         node agrees: the net predicted something the Engine did not do. A node whose only
-        divergences favour me (`comparator.favourable`) agrees."""
+        divergences favour me (`comparator.favourable`) agrees. A node with a draw pending (the
+        net draws when the line says, the Engine as the effect resolves) is compared once it has
+        drawn the cards the Engine shows in my hand that it lacks (`_drawn_as_shown`)."""
         net = andor.net
         observed = self._observed(net, decision, marking)
         # a line may resolve its own triggers later in the step than the Engine does (their
@@ -283,6 +285,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if not candidate.mine:
                 continue
             divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
+            if divergences:
+                drawn = _drawn_as_shown(net, andor.player, candidate.marking, observed)
+                if drawn is not None:
+                    early = compare(view(net, drawn), observed, baseline=line["baseline"], skip=skip)
+                    if len(early) < len(divergences):
+                        if not early:
+                            self.counters["line.drawnEarly"] += 1
+                        divergences = early
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
             if divergences and all(favourable(d) for d in divergences):
@@ -572,6 +582,28 @@ def _step(marking: Mapping[str, float]) -> str | None:
         if place.startswith("phase:") and value >= 1:
             return place
     return None
+
+
+def _drawn_as_shown(net: PetriNet, player: str, marking: Mapping[str, float],
+                    observed: Mapping[str, float]) -> dict[str, float] | None:
+    """`marking` once it has drawn, while a draw is pending, the cards the Engine shows in my hand
+    and the marking lacks (only those: one named draw per card missing); None when it draws none."""
+    request = f"drawReq:{player}"
+    current = dict(marking)
+    seen = view(net, current)
+    drew = False
+    for place, shown in sorted(observed.items()):
+        zone, _, rest = place.partition(":")
+        side, _, name = rest.partition(":")
+        if zone != "hand" or side != player or not name:
+            continue
+        t = net.transitions.get(f"draw:{player}:{name}")
+        for _ in range(int(shown - seen.get(place, 0.0))):
+            if t is None or current.get(request, 0.0) < 1 or not net.enabled(current, t):
+                break
+            current = net.fire(current, t)
+            drew = True
+    return net.settle(current) if drew else None
 
 
 def _proof_paths(andor: AndOrSearch, root: Node, limit: int = 400) -> list[tuple[Node, list[str]]]:
