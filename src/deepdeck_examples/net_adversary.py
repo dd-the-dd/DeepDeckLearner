@@ -432,7 +432,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             at_player = [a for a in actions
                          if any((player == decision.player_id) == mine for player in _target_players(a.raw.get("decisions")))]
             actions = at_player or actions
-        kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind")
+        kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
+            t.provenance.get("granted")  # the creature a spell grants an ability to
         if not actions or not isinstance(kind, str):
             return actions
         sides = ("opponent", "me") if t.provenance.get("target") or t.provenance.get("grant") == "cantBlock" \
@@ -441,9 +442,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         card = info.get("card") if info else None
         if not card:
             return actions
-        narrowed = [a for a in actions
-                    if any(_fold(str(card)) in _names(getattr(decision.game.card(i), "name", None))
-                           for i in _target_ids(a.raw.get("decisions")))]
+        mine_only = bool(t.provenance.get("granted"))  # granted to a creature of mine, not the opponent's
+
+        def aimed_at(i: str) -> bool:
+            target = decision.game.card(i)
+            return _fold(str(card)) in _names(getattr(target, "name", None)) and \
+                (not mine_only or getattr(target, "controller", None) == decision.player_id)
+
+        narrowed = [a for a in actions if any(aimed_at(i) for i in _target_ids(a.raw.get("decisions")))]
         return narrowed or actions
 
     # -- explanations

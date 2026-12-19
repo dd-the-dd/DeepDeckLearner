@@ -343,3 +343,23 @@ def test_the_player_an_action_targets_is_read_from_its_decisions() -> None:
     decisions = {"manaPayment": [{"sourceId": "p1:swamp"}], "targetDamageable": [{"player": {"playerId": "p1"}}]}
     assert _target_players(decisions) == {"p1"}
     assert _target_players({"targetPermanent": {"permanent": {"instanceId": "p2:bear"}}}) == set()
+
+
+def test_a_spell_granting_an_ability_targets_the_creature_of_mine_the_plan_chose() -> None:
+    from test_effect_graph_petri_granted import BEAR, LESSON, WOLF
+
+    from deepdeck_examples.effect_graph.search import Step
+
+    net = build_petri_net([LESSON] * 10 + [BEAR] * 10, [WOLF] * 10 + [BEAR] * 10)
+    mine = {"instanceId": "b1", "controller": ME, "owner": ME, "definition": BEAR}
+    theirs = {"instanceId": "b2", "controller": THEM, "owner": THEM, "definition": BEAR}
+    raw = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0,
+           "players": [{"id": ME, "life": 20, "library": [], "hand": [{"instanceId": "l1", "definition": LESSON}],
+                        "battlefield": [mine], "graveyard": [], "landPlaysRemaining": 0},
+                       {"id": THEM, "life": 20, "libraryCount": 40, "handCount": 3, "battlefield": [theirs],
+                        "graveyard": []}]}
+    options = [{"id": f"cast-{i}", "kind": "castSpell", "cardInstanceId": "l1", "label": "Cast Lesson from hand",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("b2", "b1")]
+    decision_ = Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Lesson@granted:Bear"))] == ["cast-b1"]
