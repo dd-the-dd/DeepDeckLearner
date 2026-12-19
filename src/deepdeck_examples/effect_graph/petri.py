@@ -266,6 +266,8 @@ class PetriNet:
         self.cards: dict[str, dict[str, Any]] = {}
         """Per side and card name: what being on the battlefield adds (`presence`), the power."""
         self.kinds: dict[tuple[str, str], dict[str, Any]] = {}
+        self.builder_base_kinds: frozenset[tuple[str, str]] = frozenset()
+        """The kinds of the cards themselves (`build_petri_net`: the others are derived)."""
         """Creature kinds per side: identical creatures are interchangeable tokens of one kind,
         with its power, toughness and combat keywords (`register_kind`)."""
         self.pairs: dict[str, tuple[str, str]] = {}
@@ -598,6 +600,44 @@ its block pair, which the net does not undo."""
 BONUS_ZONES = ("boost", "tough", "boostEot", "toughEot")
 """A kind's power and toughness bonuses: lasting (`boost`, `tough`: an Aura, counters, the live
 difference the Engine shows) and until end of turn (`boostEot`, `toughEot`: a pump on itself)."""
+
+
+def same_kind(net: PetriNet, side: str, card: Any, *, token: bool, stolen: bool, keywords: Iterable[str],
+              power: float, toughness: float) -> str | None:
+    """A kind of `side` that is this node of the kind lattice: the same card, token or not,
+    stolen or not, the same keywords, power and toughness (reached another way)."""
+    key = (card, token, stolen, frozenset(keywords), float(power), float(max(1.0, toughness)))
+    for (q, other), info in net.kinds.items():
+        if q == side and (info.get("card"), bool(info.get("token")), other.startswith("stolen:"),
+                          info["keywords"], info["power"], info["toughness"]) == key:
+            return other
+    return None
+
+
+def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, power: float, toughness: float) -> str:
+    """The kind a creature of `kind` becomes with the keywords `added` (a grant, an Aura) and the
+    body `power`/`toughness`: a node of the kind lattice, named `kind+added`. One body, one root
+    card and one set of keywords make one kind, whatever order the keywords came in (an Aura on a
+    creature that gained a keyword, a keyword gained by an enchanted one): an equal kind already
+    made is that kind, its parents joined (`lineage`)."""
+    info = net.kinds[(side, kind)]
+    keywords = frozenset({*info["keywords"], *(k for k in added if k in COMBAT_KEYWORDS)})
+    parents = lineage(kind, info)
+    root = parents[-1]
+    other = same_kind(net, side, info.get("card"), token=bool(info.get("token")), stolen=kind.startswith("stolen:"),
+                      keywords=keywords, power=power, toughness=toughness)
+    if other is not None and other != kind:
+        other_info = net.kinds[(side, other)]
+        if other_info.get("parents"):
+            # its parents, then this way's, the root last
+            joined = (*other_info["parents"][:-1], *(k for k in parents if k not in other_info["parents"]))
+            other_info["parents"] = (*joined, root) if joined[-1:] != (root,) else joined
+        return other
+    derived = register_kind(net, side, f"{kind}+{'+'.join(dict.fromkeys(added))}", power=power,
+                            toughness=toughness, keywords=keywords, card=info.get("card"))
+    net.kinds[(side, derived)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
+                                      parents=parents)
+    return derived
 
 
 def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> str:
@@ -1229,7 +1269,11 @@ class NetBuilder:
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def __init__(self, deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
-                 *, zero_test_library: bool = False) -> None:
+                 *, zero_test_library: bool = False,
+                 seed_kinds: Mapping[tuple[str, str], Mapping[str, Any]] | None = None) -> None:
+        self.seed_kinds = dict(seed_kinds or {})
+        """Creature kinds a previous build derived (`build_petri_net`): registered before any move
+        is expanded, so a move that enumerates kinds sees every one, whatever order made them."""
         from .cast_profile import _walk
         from .game_pieces import game_piece, inline_tokens, named_tokens
         from .graph import build_effect_graph
@@ -1847,6 +1891,10 @@ class NetBuilder:
         out of the blocks, as tapped; any other keyword moves one creature to a derived kind
         `kind+keyword` (the same body with the keyword), which is its base kind again in the
         cleanup step. A chosen target keeps the base move too (no target, or another use)."""
+        target = effect.get("object") or {}
+        if target.get("kind") == "chosenTarget" and target.get("id") and \
+                base.provenance.get("targetId") == str(target.get("id")):
+            return self._grant_on_target(base, keyword)
         side = base.side or str(effect["from"]).split(":")[1]
         if effect.get("object", {}).get("kind") == "eachPermanent":
             return [self._grant_each(base, side, effect, keyword)]
@@ -1907,14 +1955,10 @@ class NetBuilder:
         return out or [base]
 
     def _keyword_derived(self, q: str, kind: str, info: Mapping[str, Any], keyword: str) -> str:
-        """The kind `kind+keyword`: the same body with the keyword, its base kind again in cleanup."""
-        derived = register_kind(self.net, q, f"{kind}+{keyword}", power=info["power"],
-                                toughness=info["toughness"], keywords={*info["keywords"], keyword},
-                                card=info.get("card"))
-        self.net.kinds[(q, derived)]["base"] = info.get("base") or kind
-        self.net.kinds[(q, derived)]["parents"] = lineage(kind, info)
-        self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
-        self.net.kinds[(q, derived)]["token"] = info.get("token", False)
+        """The kind `kind+keyword`: the same body with the keyword (a node of the kind lattice,
+        `derive_kind`), its base kind again in cleanup."""
+        derived = derive_kind(self.net, q, kind, [keyword], power=info["power"], toughness=info["toughness"])
+        self.net.kinds[(q, derived)].setdefault("base", info.get("base") or kind)
         return derived
 
     def _grant_each(self, base: Transition, side: str, effect: Mapping[str, Any], keyword: str) -> Transition:
@@ -1933,7 +1977,7 @@ class NetBuilder:
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
             if q not in sides or kind == UNKNOWN_KIND or keyword in info["keywords"] or \
-                    (target.get("where") and definition is not None and not self._matches(definition, target["where"])):
+                    (target.get("where") and definition is not None and not self.kind_accepts(definition, info, target["where"])):
                 continue
             if keyword == "haste":
                 transfers.append((f"new:{q}:{kind}", f"bf:{q}:{kind}"))
@@ -1946,6 +1990,50 @@ class NetBuilder:
         outputs = [(moves.get(p, p) if p.startswith(("boostEot:", "toughEot:")) else p, w) for p, w in base.outputs]
         return replace(base, inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards),
                        outputs=outputs, transfers=transfers, provenance={**base.provenance, "grant": keyword})
+
+    def _grant_on_target(self, base: Transition, keyword: str) -> list[Transition]:
+        """A keyword granted to the creature the move already targets (`_follow_target`): it goes
+        to the kind that creature is in after the move, and to no other. A creature the move
+        brings in (a stolen one, ready) gets it on arrival; one that stays gets it where it is.
+        Haste on a creature that arrives ready changes nothing; on one that left, nothing."""
+        where = base.provenance.get("targetKind")
+        if not where:
+            return [base]
+        q, kind = str(where[0]), str(where[1])
+        info = self.net.kinds.get((q, kind))
+        if info is None or keyword in info["keywords"]:
+            return [base]
+
+        def mine(place: str) -> bool:
+            return place.split(":", 2)[1:] == [q, kind]
+
+        made = next((p for p, _ in base.outputs if mine(p)), None)
+        held = next((p for p, _ in (*base.reads, *base.inputs) if mine(p)), None)
+        zone = (made or held or f"bf:{q}:{kind}").split(":", 1)[0]
+        if keyword == "haste":
+            if zone != "new":
+                return [base]  # ready already: haste lifts summoning sickness only
+            destination = f"bf:{q}:{kind}"
+        elif keyword == "cantBlock":
+            if zone not in IDLE_ZONES:
+                return [base]
+            destination = f"tapped:{q}:{kind}"  # out of the blocks, as tapped
+        else:
+            derived = derive_kind(self.net, q, kind, [keyword], power=info["power"], toughness=info["toughness"])
+            self.net.kinds[(q, derived)].setdefault("base", info.get("base") or kind)
+            destination = f"{zone}:{q}:{derived}"
+        source = f"{zone}:{q}:{kind}"
+        if made is not None:
+            outputs = [(destination if p == made else p, w) for p, w in base.outputs]
+            inputs = list(base.inputs)
+        else:
+            inputs, outputs = [*base.inputs, (source, const(1))], [*base.outputs, (destination, const(1))]
+        return [Transition(
+            f"{base.id}+{keyword}", base.kind, base.side, base.card, f"{base.label}: it gets {keyword}",
+            inputs=inputs, reads=list(base.reads), guards=list(base.guards), outputs=outputs,
+            generic=base.generic, max_fires=base.max_fires,
+            provenance={**base.provenance, "grant": keyword, "kind": kind},
+        )]
 
     def expand_targets(self, base: Transition, edge: Mapping[str, Any]) -> list[Transition]:
         """The base move (no creature targeted: its other effects, or its damage to the player),
@@ -1999,7 +2087,7 @@ class NetBuilder:
             if q not in sides or kind == UNKNOWN_KIND or another and q == side and info.get("card") == base.card:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
-            if edge.get("filter") and (definition is None or not self._matches(definition, edge["filter"])):
+            if edge.get("filter") and not self.kind_accepts(definition, info, edge["filter"]):
                 continue
             if effect == "damageByPower":
                 # the creature stays; its controller loses life equal to its power
@@ -2059,8 +2147,7 @@ class NetBuilder:
             if effect == "tapPermanent":
                 inputs, outputs = [(ready, const(1))], [(f"tapped:{q}:{kind}", const(1))]
             elif effect == "gainControlPermanent":
-                stolen = register_kind(self.net, side, f"stolen:{kind}", power=info["power"],
-                                       toughness=info["toughness"], keywords=info["keywords"], card=info.get("card"))
+                stolen = self.stolen_kind(side, q, kind)
                 inputs = leave
                 # the creature comes over with what modifies it (counters, Auras, effects): the
                 # kind's live bonus or malus goes with it
@@ -2092,10 +2179,56 @@ class NetBuilder:
                     outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
                     provenance={**base.provenance, "target": kind, "effect": effect},
                 ))
+        self._follow_target(out[1:], decision, effect, sides, side)
         if resource == "permanents" and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
             out += self._noncreature_targets(base, edge, effect, sides, side, another)
         # a pump's base is its target among its controller's creatures (the side-wide bonus): kept
         return out[1:] if mandatory and pump is None and len(out) > 1 else out
+
+    def stolen_kind(self, side: str, owner: str, kind: str) -> str:
+        """The kind on `side` of a creature of `owner`'s `kind` that `side` gains control of: an
+        equal stolen kind already made (the same card, keywords and body), else `stolen:{kind}`."""
+        info = self.net.kinds[(owner, kind)]
+        equal = same_kind(self.net, side, info.get("card"), token=bool(info.get("token")), stolen=True,
+                          keywords=info["keywords"], power=info["power"], toughness=info["toughness"])
+        if equal is not None:
+            return equal
+        # its lineage is its kind's, stolen: a stolen derived creature is read as derived from the
+        # stolen card (`_keyword_kind`), its parents' lasting bonuses come along
+        parents = tuple(self.stolen_kind(side, owner, parent) for parent in info.get("parents", ()))
+        name = register_kind(self.net, side, f"stolen:{kind}", power=info["power"], toughness=info["toughness"],
+                             keywords=info["keywords"], card=info.get("card"))
+        self.net.kinds[(side, name)].update(token=bool(info.get("token")), cardCopy=info.get("cardCopy", False))
+        if parents:
+            self.net.kinds[(side, name)]["parents"] = parents
+        return name
+
+    def _follow_target(self, variants: list[Transition], decision: Mapping[str, Any], effect: str,
+                       sides: set[str], side: str) -> None:
+        """Lineage of a target: each variant aimed at a creature kind records the target's id (its
+        decision) and the kind that creature is in once the move is made (`targetKind`: a stolen
+        kind on my side, its kind where it stays; none when it left the battlefield). The move's
+        other effects on that same target follow it there (`expand_grant`), not every kind."""
+        target_id = decision.get("id")
+        if not target_id:
+            return
+        for t in variants:
+            kind = t.provenance.get("target")
+            if kind is None or "targetId" in t.provenance:
+                continue
+            q = next((s for s in sorted(sides) for p, _ in (*t.inputs, *t.reads)
+                      if p.split(":", 2)[1:] == [s, kind]), None)
+            if q is None:
+                continue
+            if effect == "gainControlPermanent":
+                where: tuple[str, str] | None = next(
+                    ((side, p.split(":", 2)[2]) for p, _ in t.outputs if p.startswith(f"bf:{side}:stolen:")), None)
+            elif any(p.split(":", 2)[1:] == [q, kind] for p, _ in t.outputs) or \
+                    not any(p.split(":", 2)[1:] == [q, kind] for p, _ in t.inputs):
+                where = (q, kind)  # tapped, damaged, pumped: it stays
+            else:
+                where = None  # destroyed, exiled, bounced
+            t.provenance = {**t.provenance, "targetId": str(target_id), "targetKind": where}
 
     def _noncreature_targets(self, base: Transition, edge: Mapping[str, Any], effect: str, sides: set[str],
                              side: str, another: bool) -> list[Transition]:
@@ -2567,12 +2700,8 @@ class NetBuilder:
                 if q == owners[0] or BLOCKS_ONLY_FLYERS in attached["keywords"] else []
             self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)  # the reader fills it
             if extra:
-                derived = register_kind(self.net, q, f"{kind}+{'+'.join(extra)}",
-                                        power=info["power"] + power, toughness=info["toughness"] + toughness,
-                                        keywords={*info["keywords"], *extra}, card=info.get("card"))
-                self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
-                self.net.kinds[(q, derived)]["token"] = info.get("token", False)
-                self.net.kinds[(q, derived)]["parents"] = lineage(kind, info)
+                derived = derive_kind(self.net, q, kind, extra, power=info["power"] + power,
+                                      toughness=info["toughness"] + toughness)
                 inputs = [(f"bf:{q}:{kind}", const(1))]
                 outputs = [(f"bf:{q}:{derived}", const(1))]
             else:
@@ -3261,7 +3390,7 @@ class NetBuilder:
                     if q not in sides or kind == UNKNOWN_KIND:
                         continue
                     definition = self.definitions.get(q, {}).get(str(info.get("card")))
-                    if where and definition is not None and not self._matches(definition, where):
+                    if where and definition is not None and not self.kind_accepts(definition, info, where):
                         continue
                     if candidates.get("excludeSource") and info.get("card") == t.card:
                         continue
@@ -3439,7 +3568,7 @@ class NetBuilder:
             if exclude_source and info.get("card") == name:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
-            if where and definition is not None and not self._matches(definition, where):
+            if where and definition is not None and not self.kind_accepts(definition, info, where):
                 continue
             stats = {"bound:power": power_of(q, kind, info), "bound:toughness": toughness_of(q, kind, info)}
             for zone in SACRIFICE_ZONES:
@@ -3767,7 +3896,7 @@ class NetBuilder:
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
             if q != side or kind == UNKNOWN_KIND or definition is None or another and info.get("card") == name or \
-                    where and not self._matches(definition, where):
+                    where and not self.kind_accepts(definition, info, where):
                 continue
             arcs += [(place, carried_const(amount)) for place, amount in
                      ((f"boost:{q}:{kind}", power), (f"tough:{q}:{kind}", toughness)) if amount]
@@ -3779,6 +3908,12 @@ class NetBuilder:
         if isinstance(where, Mapping) and where.get("kind") == "self":
             return str(definition.get("name", "")) == where.get("name")
         return matches(definition, where if isinstance(where, Mapping) else None)
+
+    def kind_accepts(self, definition: Mapping[str, Any] | None, info: Mapping[str, Any], where: Any) -> bool:
+        """A filter on a creature kind of the lattice: its card's tests read on the card, its
+        keyword tests on the kind's own keywords (a derived kind has those it gained). Every kind
+        that satisfies the filter is accepted, the base kind and each kind derived from it."""
+        return definition is not None and _kind_matches(definition, info["keywords"], where, self._matches)
 
     def build(self) -> PetriNet:
         """Order: card places, statics (they change casts), triggers and abilities, casts, control."""
@@ -3804,6 +3939,12 @@ class NetBuilder:
                     elif name in self.faces[side]:
                         self.net.kinds[(side, name)]["card"] = self.faces[side][name]  # a face dies as its card
             register_kind(self.net, side, UNKNOWN_KIND, power=0.0, toughness=1.0)
+        self.base_kinds = frozenset(self.net.kinds)
+        for (side, kind), info in self.seed_kinds.items():
+            if (side, kind) not in self.net.kinds:
+                register_kind(self.net, side, kind, power=info["power"], toughness=info["toughness"],
+                              keywords=info["keywords"], card=info.get("card"))
+                self.net.kinds[(side, kind)].update(info)
         self.etb: dict[str, list[Any]] = defaultdict(list)
         self.etb_if: dict[str, list[Any]] = defaultdict(list)
         self.untapped_lands: set[str] = set()
@@ -3856,6 +3997,7 @@ class NetBuilder:
         self.library_seen_leaves()
         self.milled_names()
         self.forced_triggers()
+        self.net.builder_base_kinds = self.base_kinds
         return self.net
 
     def library_seen_leaves(self) -> None:
@@ -4045,8 +4187,28 @@ class NetBuilder:
 def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
                     *, zero_test_library: bool = False) -> PetriNet:
     """Pure function: two compiled decklists (with Engine `rules`) to an executable Petri net.
-    `deck_a` is side "me", `deck_b` side "opponent"."""
-    return NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library).build()
+    `deck_a` is side "me", `deck_b` side "opponent".
+
+    The creature kinds form a lattice: a card's kind, and the kinds derived from it (a keyword
+    granted, an Aura's keywords, a stolen creature), each knowing its parents (`lineage`). A move
+    that enumerates kinds (a target, a grant, a sweep) must see every kind of the lattice, but a
+    derived kind is made while some move is expanded, possibly after a move that enumerated the
+    kinds. So the net is built again with the kinds the last build made, until no build makes a
+    new one (at most `KIND_PASSES` builds)."""
+    seed: dict[tuple[str, str], Mapping[str, Any]] | None = None
+    net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library).build()
+    for _ in range(KIND_PASSES - 1):
+        known = set(seed) if seed is not None else set(net.builder_base_kinds)
+        if set(net.kinds) <= known:
+            break
+        seed = {key: dict(info) for key, info in net.kinds.items()}
+        net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed).build()
+    return net
+
+
+KIND_PASSES = 3
+"""Builds of a net at most (`build_petri_net`): the first makes the derived kinds, the next see
+them all; a third covers a kind derived from one only the second made."""
 
 
 # -- a marking from a live Engine decision -------------------------------------------------------
