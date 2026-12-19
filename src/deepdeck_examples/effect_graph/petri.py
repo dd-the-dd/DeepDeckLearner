@@ -3536,6 +3536,7 @@ class NetBuilder:
         add_control_net(self.net)
         self.damage_leaves()
         self.auras_fall()
+        self.artifacts_leave()
         self.zone_change_signals()
         self.combat_signals()
         self.player_signals()
@@ -3619,6 +3620,19 @@ class NetBuilder:
                                    floor=0.0)
                     t.outputs.append((w["place"], presence))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), w["place"]]}
+
+    def artifacts_leave(self) -> None:
+        """An artifact creature that leaves the battlefield (it dies in combat, it is destroyed,
+        sacrificed, exiled or bounced) leaves its controller's artifact count too, as it entered
+        it (`enter_arcs`). Run once every move that takes a creature away is built."""
+        for t in self.net.transitions.values():
+            for side, kind, _ in self._leaving(t):
+                info = self.net.kinds.get((side, kind))
+                definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
+                count = f"artifacts:{side}"
+                if info is None or not _is_type(definition, "Artifact") or any(p == count for p, _ in t.inputs):
+                    continue
+                t.inputs.append((count, Least(const(1), tokens(count))))
 
     def _leaving(self, t: Transition) -> list[tuple[str, str, str]]:
         """(side, kind or card, destination zone) of each permanent `t` takes off the battlefield."""
