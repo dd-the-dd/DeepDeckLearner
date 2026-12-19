@@ -1247,3 +1247,16 @@ def test_a_creature_entering_with_x_counters_pays_x_and_dies_with_none() -> None
     big = net.settle(net.fire(marking, "cast:me:Coil Golem:x2"))
     assert big["new:me:Coil Golem"] == 1 and big["boost:me:Coil Golem"] == 2
     assert net.kinds[("me", "Coil Golem")]["toughness"] + big["tough:me:Coil Golem"] == 2  # a 2/2
+
+
+def test_an_artifact_creature_that_leaves_leaves_the_artifact_count() -> None:
+    gearling = {"name": "Gearling", "typeLine": "Artifact Creature — Construct", "manaCost": "{2}",
+                "power": "2", "toughness": "2", "rules": []}
+    net = build_petri_net([_removal("Doom", "destroyPermanent", _CREATURES)] * 20, [gearling] * 10 + [BEAR] * 10)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:opponent:Gearling": 1, "bf:opponent:Bear": 1, "creatures:opponent": 2, "perms:opponent": 2,
+                    "artifacts:opponent": 1, "hand:me": 2, "hand:me:Doom": 2, "mana:me": 2, "mana:me:B": 2})
+    bear_gone = net.settle(net.fire(marking, "cast:me:Doom@Bear"))
+    assert bear_gone["artifacts:opponent"] == 1  # a creature that is no artifact: the count stays
+    gone = net.settle(net.fire(marking, "cast:me:Doom@Gearling"))
+    assert not gone.get("artifacts:opponent") and gone["gy:opponent:Gearling"] == 1
