@@ -1,0 +1,194 @@
+"""The proof search on several processes: a root split or a portfolio, the first proof wins.
+
+`ParallelProver(workers, mode).prove(search, marking, ...)` runs `AndOrSearch.prove` in `workers`
+processes at once, each on its own copy of the net (sent once per net, kept by the worker) and
+with the search's settings (banned moves, holdings, the value of a card):
+
+- `split`: worker k keeps the root's children k, k + n, k + 2n, ... (`AndOrSearch.root_part`). A
+  proof of a share is a proof of the root (one move of mine that wins against every answer); the
+  root is disproven only when every share is.
+- `portfolio`: every worker searches the whole tree, worker 0 in the usual order, the others with
+  each node's children shuffled by their own seed (`AndOrSearch.shuffle`). Any proof or disproof
+  is the root's.
+
+The first proof stops the others (a shared event, asked every `STOP_EVERY` nodes). The result
+holds the winner's proof tree (my proven move at each of my nodes, every answer at the
+opponent's), copied out of the worker, so a line can be followed in the parent.
+
+Each worker imports the package as the parent does: the mypyc modules when built, and the net
+kernel when `netkernel.ENABLED` (the parent's flag is passed on; `netkernel.available()` is reported
+per worker in `kernels`). The processes are started on the first search and kept until `close`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import multiprocessing
+import pickle
+import time
+from collections.abc import Mapping
+from multiprocessing.connection import Connection, wait
+from typing import Any
+
+from .adversarial import AdversarialResult, AndOrSearch, Node
+from .petri import PetriNet
+
+MODES = ("split", "portfolio")
+GRACE = 30.0
+"""Seconds a worker gets beyond the budget to answer (it checks the clock every node)."""
+
+
+def proof_tree(root: Node) -> Node:
+    """A copy of the proof below a proven `root`: my proven move at each of my nodes, every
+    answer at the opponent's (and every outcome of a chance node). Its nodes have no parents."""
+    memo: dict[int, Node] = {}
+
+    def copied(node: Node) -> Node:
+        done = memo.get(id(node))
+        if done is not None:
+            return done
+        out = Node(dict(node.marking), node.mine, blocks_ok=node.blocks_ok, after=node.after, pn=node.pn,
+                   dn=node.dn, evaluated=node.evaluated, h_me=node.h_me, terminal=node.terminal)
+        memo[id(node)] = out
+        if node.children is not None and node.terminal is None:
+            if node.mine:
+                pick = AndOrSearch.proven_move(node)
+                kept = [pick] if pick is not None else []
+            else:
+                kept = list(node.children)
+            out.children = [(steps, copied(child)) for steps, child in kept]
+            if node.outcomes is not None:
+                out.outcomes = out.children
+        return out
+
+    return copied(root)
+
+
+def _worker(conn: Connection, stop: Any, kernel: bool) -> None:
+    """A worker's loop: ("net", blob, player) loads a net; ("prove", job) searches; None ends."""
+    from . import netkernel
+
+    netkernel.ENABLED = kernel
+    search: AndOrSearch | None = None
+    conn.send(("ready", netkernel.available()))
+    while True:
+        message = conn.recv()
+        if message is None:
+            return
+        if message[0] == "net":
+            search = AndOrSearch(pickle.loads(message[1]), message[2])
+            continue
+        job = message[1]
+        assert search is not None
+        search.my_moves.banned = set(job["banned"])
+        search.all_my_moves.banned = set(job["banned"])
+        search.holdings = job["holdings"]
+        search.card_value = job["card_value"]
+        search.root_part = job["part"]
+        search.shuffle = job["shuffle"]
+        search.stop = stop.is_set
+        result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
+                              horizon=job["horizon"])
+        root = result.root
+        tree = proof_tree(root) if root is not None and root.proven else None
+        if tree is not None:
+            stop.set()
+        conn.send(("done", {"status": result.status, "nodes": result.nodes, "evaluations": result.evaluations,
+                            "seconds": result.seconds, "tree": tree}))
+
+
+class ParallelProver:
+    """`AndOrSearch.prove` on `workers` processes (see the module docstring)."""
+
+    def __init__(self, workers: int = 2, mode: str = "split") -> None:
+        if workers < 2:
+            raise ValueError("a parallel search needs at least 2 workers")
+        if mode not in MODES:
+            raise ValueError(f"mode {mode!r}: one of {MODES}")
+        self.workers = workers
+        self.mode = mode
+        self._context = multiprocessing.get_context("spawn")
+        self._stop = self._context.Event()
+        self._processes: list[Any] = []
+        self._conns: list[Any] = []
+        self._net: PetriNet | None = None
+        self.kernels: list[bool] = []
+        """Per worker: whether the compiled net kernel could be loaded there."""
+        self.last: list[dict[str, Any]] = []
+        """Per worker: the last search's status, nodes, evaluations and seconds."""
+
+    def _start(self) -> None:
+        from . import netkernel
+
+        for _ in range(self.workers):
+            mine, theirs = self._context.Pipe()
+            process = self._context.Process(target=_worker, args=(theirs, self._stop, netkernel.ENABLED),
+                                            daemon=True)
+            process.start()
+            self._processes.append(process)
+            self._conns.append(mine)
+        self.kernels = [bool(conn.recv()[1]) for conn in self._conns]
+
+    def _send_net(self, net: PetriNet, player: str) -> None:
+        clone = copy.copy(net)
+        clone.kernel = None  # each worker builds its own
+        blob = pickle.dumps(clone, protocol=pickle.HIGHEST_PROTOCOL)
+        for conn in self._conns:
+            conn.send(("net", blob, player))
+        self._net = net
+
+    def prove(self, search: AndOrSearch, marking: Mapping[str, float], *, max_nodes: int = 300,
+              max_seconds: float = 0.5, horizon: bool = True) -> AdversarialResult:
+        started = time.perf_counter()
+        if not self._processes:
+            self._start()
+        if self._net is not search.net:
+            self._send_net(search.net, search.player)
+        self._stop.clear()
+        settled = search.net.settle(marking)
+        for k, conn in enumerate(self._conns):
+            job = {"banned": sorted(search.my_moves.banned), "holdings": search.holdings,
+                   "card_value": search.card_value, "marking": dict(marking), "max_nodes": max_nodes,
+                   "max_seconds": max_seconds, "horizon": horizon,
+                   "part": (k, self.workers) if self.mode == "split" else None,
+                   "shuffle": k if self.mode == "portfolio" and k > 0 else None}
+            conn.send(("prove", job))
+        replies: dict[int, dict[str, Any]] = {}
+        deadline = started + max_seconds + GRACE
+        while len(replies) < len(self._conns):
+            left = deadline - time.perf_counter()
+            ready = wait([c for i, c in enumerate(self._conns) if i not in replies], timeout=max(0.0, left))
+            if not ready:
+                break
+            for ready_conn in ready:
+                i = self._conns.index(ready_conn)
+                replies[i] = self._conns[i].recv()[1]
+        if len(replies) < len(self._conns):  # a worker that does not answer: start over next time
+            self.close()
+        self.last = [replies.get(i, {"status": "lost"}) for i in range(self.workers)]
+        statuses = [r.get("status") for r in self.last]
+        tree = next((r["tree"] for r in self.last if r.get("tree") is not None), None)
+        if tree is not None:
+            status = "proven"
+        elif all(s == "disproven" for s in statuses) or (self.mode == "portfolio" and "disproven" in statuses):
+            status = "disproven"
+        else:
+            status = "budget"
+        result = AdversarialResult("pns", status, root=tree, nodes=sum(int(r.get("nodes", 0)) for r in self.last),
+                                   evaluations=sum(int(r.get("evaluations", 0)) for r in self.last),
+                                   seconds=time.perf_counter() - started)
+        if tree is not None:
+            result.line, result.responses = search.proof_line(tree)
+            result.landmarks = sorted(search.landmarks_at(settled).places)
+        return result
+
+    def close(self) -> None:
+        for conn in self._conns:
+            with contextlib.suppress(OSError, ValueError):
+                conn.send(None)
+        for process in self._processes:
+            process.join(timeout=2)
+            if process.is_alive():
+                process.terminate()
+        self._processes, self._conns, self._net = [], [], None
