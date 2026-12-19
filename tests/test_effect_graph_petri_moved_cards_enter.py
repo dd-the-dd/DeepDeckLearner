@@ -40,10 +40,21 @@ RANKS: dict[str, Any] = {  # return X target creature cards from your graveyard 
 def test_each_returned_creature_has_its_enter_trigger_on_a_creature_it_targets() -> None:
     net = build_petri_net([RANKS] * 6 + [CHEER] * 7 + [BEAR] * 7, [BEAR] * 20)
     moves = {t.id: t for t in net.transitions.values() if t.card == "Ranks" and t.kind == "cast"}
-    pairs = [m for m in moves.values() if m.provenance.get("picks") == "Bear+Cheer"]
-    assert pairs and all(m.provenance.get("entered") for m in pairs)
-    on_bear = next(m for m in pairs if m.id.endswith("@Bear:mine"))
-    outputs = {p: w.value({}) for p, w in on_bear.outputs}
-    assert outputs["boostEot:me:Bear"] == 1 and outputs["toughEot:me:Bear"] == 1 and "powerEot:me" not in outputs
+    # one card: its trigger in the move, a variant per target, read on its own rules
     alone = [m for m in moves.values() if m.provenance.get("picks") == "Cheer"]
     assert alone and all("powerEot:me" not in {p for p, _ in m.outputs} for m in alone)
+    on_bear = {p: w.value({}) for p, w in next(m for m in alone if m.id.endswith("@Bear:mine")).outputs}
+    assert on_bear["boostEot:me:Bear"] == 1 and on_bear["toughEot:me:Bear"] == 1
+    # several cards with triggers: each targeted one waits on the stack as its own move
+    pairs = [m for m in moves.values() if m.provenance.get("picks") == "2xCheer"]
+    assert len(pairs) == 1
+    assert [w.value({}) for p, w in pairs[0].outputs if p == "trig:me:Cheer:enter0"] == [1.0, 1.0]
+    trigger = net.transitions["trigger:me:Cheer:enter0@Bear:mine"]
+    outputs = {p: w.value({}) for p, w in trigger.outputs}
+    assert outputs["boostEot:me:Bear"] == 1 and "powerEot:me" not in outputs
+
+
+def test_the_moves_stay_few_when_many_returned_cards_have_targeted_triggers() -> None:
+    net = build_petri_net([RANKS] * 6 + [CHEER] * 7 + [BEAR] * 7, [BEAR] * 20)
+    moves = [t for t in net.transitions.values() if t.card == "Ranks" and t.kind == "cast"]
+    assert all(t.id.count("@") <= 2 for t in moves)  # at most one target (and its zone) per move
