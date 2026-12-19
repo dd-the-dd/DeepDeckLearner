@@ -46,7 +46,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .petri import STEPS, Expr, PetriNet, Transition
+from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless
 
 INF = math.inf
 CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack", "block", "assign"})
@@ -91,6 +91,27 @@ class _Compiled:
     stuck: list[tuple[str, float]]
     """Needs on places nothing in the relaxation fills (only the opponent's choices, such as a
     block): met by the initial marking or never."""
+    consumed_c: tuple[tuple[str, Expr, bool, float | None, tuple[str, ...]], ...] = ()
+    reads_c: tuple[tuple[str, Expr, float | None, tuple[str, ...]], ...] = ()
+    ge_c: tuple[tuple[str, Expr, float | None, tuple[str, ...]], ...] = ()
+    outputs_c: tuple[tuple[str, Expr, float | None], ...] = ()
+    """The same arcs with each weight's value when it reads no place (`Expr.constant`), so the
+    planning graph skips `Expr.bound` for them (None when it reads the marking), and for a need
+    the places whose growth can meet it once it is unmet: the place and the places that lower the
+    weight (`_lowering`). Nothing else changes an unmet need: `hi` and the spent tokens
+    only grow during an evaluation, and `lo` is the marking."""
+
+
+def _lowering(weight: Expr) -> set[str]:
+    """Places whose growth can lower `weight.bound(hi, lo, False)`: the negative terms
+    (`Expr.helpful(False)`) and an `Unless` place (its weight drops to 0 once the place holds a
+    token)."""
+    out = set(weight.helpful(False))
+    if isinstance(weight, Unless):
+        out |= {weight.place} | _lowering(weight.inner)
+    elif isinstance(weight, Least):
+        out |= _lowering(weight.a) | _lowering(weight.b)
+    return out
 
 
 class Relaxation:
@@ -103,6 +124,43 @@ class Relaxation:
         self.budgets = budgets
         self.period = len(STEPS) * len(net.players)
         self.compiled = self._compile()
+        # aliveness: each distinct condition (a structural guard, a stuck need) is tested at most
+        # once per marking, when a transition carrying it is first looked at (most transitions
+        # share a few, such as "I have not lost")
+        conditions: dict[tuple[Any, ...], int] = {}
+        self._conditions: list[tuple[str, str, Any]] = []
+        self._condition_ids: dict[str, tuple[int, ...]] = {}
+        for c in self.compiled.values():
+            ids = []
+            for key in [("le", p, rhs) for p, rhs in c.le] + [("stuck", p, w) for p, w in c.stuck]:
+                if key not in conditions:
+                    conditions[key] = len(self._conditions)
+                    self._conditions.append(key)
+                ids.append(conditions[key])
+            self._condition_ids[c.t.id] = tuple(ids)
+        # the first layer looks only at transitions whose anchor (one place they need a constant
+        # number of tokens from: the one fewest transitions need, most often empty) holds enough
+        # now; the others need that place to grow first, and are released when it does
+        self._anchored: dict[str, list[tuple[str, float]]] = defaultdict(list)
+        self._unanchored: list[str] = []
+        constant_needs: dict[str, list[tuple[str, float]]] = {}
+        sharing: dict[str, int] = defaultdict(int)
+        for c in self.compiled.values():
+            needs = [(p, v) for p, _, v, _ in c.reads_c if v is not None and v > 0]
+            needs += [(p, v) for p, _, v, _ in c.ge_c if v is not None and v > 0]
+            needs += [(p, v) for p, _, _, v, _ in c.consumed_c if v is not None and v > 0]
+            constant_needs[c.t.id] = needs
+            for place in {p for p, _ in needs}:
+                sharing[place] += 1
+        for tid, needs in constant_needs.items():
+            if needs:
+                place, value = min(needs, key=lambda pv: (sharing[pv[0]], -pv[1], pv[0]))
+                self._anchored[place].append((tid, value))
+            else:
+                self._unanchored.append(tid)
+        for items in self._anchored.values():
+            items.sort(key=lambda tv: tv[1])  # released in order of need as the place grows
+        self._all = list(self.compiled.values())
 
     def _compile(self) -> dict[str, _Compiled]:
         net = self.net
@@ -159,49 +217,90 @@ class Relaxation:
             watch |= {a for a, _ in transfers}
             stuck = [(p, w.constant() or 0.0) for p, w, _ in consumed if p not in producers]
             stuck += [(p, w.constant() or 0.0) for p, w in t.reads if p not in producers]
-            compiled[t.id] = _Compiled(t, consumed, list(t.reads), ge, le, outputs, transfers, watch,
-                                       [(p, w) for p, w in stuck if w > 0])
+            compiled[t.id] = _Compiled(
+                t, consumed, list(t.reads), ge, le, outputs, transfers, watch, [(p, w) for p, w in stuck if w > 0],
+                consumed_c=tuple((p, w, conserved, w.constant(), (p, *sorted(_lowering(w))))
+                                 for p, w, conserved in consumed),
+                reads_c=tuple((p, w, w.constant(), (p, *sorted(_lowering(w)))) for p, w in t.reads),
+                ge_c=tuple((p, w, w.constant(), (p, *sorted(_lowering(w)))) for p, w in ge),
+                outputs_c=tuple((p, w, w.constant()) for p, w in outputs))
         return compiled
 
     # -- the relaxed planning graph
 
     def _fires_allowed(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
                        fired: int, used: Mapping[str, float]) -> int:
+        return self._try(c, hi, lo, fired, used)[0]
+
+    def _try(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
+             fired: int, used: Mapping[str, float]) -> tuple[int, tuple[str, ...]]:
+        """How often `c` fires in this layer, and when it cannot, the places whose growth may let
+        it (none: never again in this evaluation)."""
         allowed = INF
         if c.t.max_fires is not None:
             allowed = c.t.max_fires - fired
             if allowed <= 0:
-                return 0
-        for place, weight in c.reads:
-            if hi.get(place, 0.0) < weight.bound(hi, lo, False):
-                return 0
-        for place, rhs in c.ge:
-            if hi.get(place, 0.0) < rhs.bound(hi, lo, False):
-                return 0
-        for place, weight, conserved in c.consumed:
-            w = weight.bound(hi, lo, False)
+                return 0, ()
+        for place, weight, value, blockers in c.reads_c:
+            if hi.get(place, 0.0) < (weight.bound(hi, lo, False) if value is None else value):
+                return 0, blockers
+        for place, rhs, value, blockers in c.ge_c:
+            if hi.get(place, 0.0) < (rhs.bound(hi, lo, False) if value is None else value):
+                return 0, blockers
+        for place, weight, conserved, value, blockers in c.consumed_c:
+            w = weight.bound(hi, lo, False) if value is None else value
             have = hi.get(place, 0.0)
             if have < w:
-                return 0
+                return 0, blockers
             if self.budgets and conserved and w > 0:
                 allowed = min(allowed, math.floor((have - used.get(place, 0.0)) / w + 1e-9))
                 if allowed <= 0:
-                    return 0
+                    return 0, blockers
         if allowed == INF or not self.budgets:
-            return 1
-        return int(allowed)
+            return 1, ()
+        return int(allowed), ()
 
     def evaluate(self, marking: Mapping[str, float]) -> HResult:
         started = time.perf_counter()
         lo = dict(marking)
         hi = dict(marking)
-        alive = [c for c in self.compiled.values()
-                 if all(lo.get(p, 0.0) <= rhs.bound(hi, lo, True) for p, rhs in c.le)
-                 and all(lo.get(p, 0.0) >= w for p, w in c.stuck)]
-        watchers: dict[str, list[_Compiled]] = defaultdict(list)
-        for c in alive:
-            for p in c.watch:
-                watchers[p].append(c)
+        held: dict[int, bool] = {}
+        verdicts: dict[str, bool] = {}
+
+        def is_alive(tid: str) -> bool:
+            verdict = verdicts.get(tid)
+            if verdict is None:
+                verdict = True
+                for i in self._condition_ids[tid]:
+                    ok = held.get(i)
+                    if ok is None:
+                        kind, place, rhs = self._conditions[i]
+                        ok = held[i] = (lo.get(place, 0.0) <= rhs.bound(hi, lo, True) if kind == "le"
+                                        else lo.get(place, 0.0) >= rhs)
+                    if not ok:
+                        verdict = False
+                        break
+                verdicts[tid] = verdict
+            return verdict
+
+        alive_list: list[_Compiled] | None = None
+
+        def alive() -> list[_Compiled]:
+            nonlocal alive_list
+            if alive_list is None:
+                alive_list = [c for c in self._all if is_alive(c.t.id)]
+            return alive_list
+
+        # a transition is tested again only when a place that blocked its last test grows (or
+        # after firing): the test it failed cannot pass before, so the layers are those of testing
+        # every watcher of every grown place, with the same transitions firing the same amounts
+        blocked: dict[str, list[str]] = defaultdict(list)
+        released: dict[str, int] = {}
+        """How many of a place's anchored transitions (sorted by need) its tokens already reached."""
+        anchored = self._anchored
+        compiled = self.compiled
+        attempt = self._try
+        budgets = self.budgets
         fires: dict[str, int] = defaultdict(int)
         peak: dict[str, int] = defaultdict(int)
         moved: dict[str, float] = defaultdict(float)
@@ -210,7 +309,22 @@ class Relaxation:
         free (all outcomes of a draw at once), and the layer spends the largest claim."""
         first: dict[str, int] = {}
         produced: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-        agenda: set[str] = {c.t.id for c in alive}
+        agenda: set[str] = set(self._unanchored)
+
+        def release(place: str, amount: float, into: set[str]) -> None:
+            items = anchored.get(place)
+            if not items:
+                return
+            i = start = released.get(place, 0)
+            while i < len(items) and items[i][1] <= amount:
+                i += 1
+            if i > start:
+                into.update(tid for tid, _ in items[start:i])
+                released[place] = i
+
+        for place, amount in marking.items():
+            if amount > 0:
+                release(place, amount, agenda)
         history: deque[Any] = deque(maxlen=self.period)
         quiet = 0
         layer = 0
@@ -223,10 +337,16 @@ class Relaxation:
             computed += 1
             batch: list[tuple[_Compiled, int]] = []
             for tid in agenda:
-                c = self.compiled[tid]
-                k = self._fires_allowed(c, hi, lo, fires[tid], used)
+                verdict = verdicts.get(tid)
+                if not (is_alive(tid) if verdict is None else verdict):
+                    continue
+                c = compiled[tid]
+                k, blockers = attempt(c, hi, lo, fires[tid], used)
                 if k > 0:
                     batch.append((c, k))
+                else:
+                    for place in blockers:
+                        blocked[place].append(tid)
             if not batch:
                 return self._result(INF, INF, {}, computed, jumps, started)
             delta: dict[str, float] = defaultdict(float)
@@ -236,26 +356,32 @@ class Relaxation:
             claims: dict[str, float] = {}
             for c, k in batch:
                 tid = c.t.id
-                if self.budgets:
-                    for place, weight, conserved in c.consumed:
+                if budgets:
+                    for place, weight, conserved, value, _ in c.consumed_c:
                         if conserved:
-                            claim = weight.bound(hi, lo, False) * k
+                            claim = (weight.bound(hi, lo, False) if value is None else value) * k
                             if claim > claims.get(place, 0.0):
                                 claims[place] = claim
-                for place, weight in c.outputs:
-                    amount = weight.bound(hi, lo, True) * k
+                made = produced[tid]
+                mine: dict[str, float] | None = None
+                for place, weight, value in c.outputs_c:
+                    amount = (weight.bound(hi, lo, True) if value is None else value) * k
                     if amount > 0:
                         delta[place] += amount
-                        produced[tid][place] += amount
-                        out_now.setdefault(tid, {})[place] = amount
+                        made[place] += amount
+                        if mine is None:
+                            mine = out_now[tid] = {}
+                        mine[place] = amount
                 for source, place in c.transfers:
                     # a transfer moves what entered its source and was not moved yet
                     amount = hi.get(source, 0.0) - moved[source]
                     if amount > 0:
                         moved[source] += amount
                         delta[place] += amount
-                        produced[tid][place] += amount
-                        out_now.setdefault(tid, {})[place] = out_now.get(tid, {}).get(place, 0.0) + amount
+                        made[place] += amount
+                        if mine is None:
+                            mine = out_now[tid] = {}
+                        mine[place] = mine.get(place, 0.0) + amount
                 fires[tid] += k
                 fired_now[tid] = k
                 if k > peak[tid]:
@@ -268,13 +394,15 @@ class Relaxation:
             next_agenda = {c.t.id for c, _ in batch}
             for place, amount in delta.items():
                 hi[place] = hi.get(place, 0.0) + amount
-                for c in watchers.get(place, ()):
-                    next_agenda.add(c.t.id)
+                waiting = blocked.pop(place, None)
+                if waiting:
+                    next_agenda.update(waiting)
+                release(place, hi[place], next_agenda)
             agenda = next_agenda
             history.append((dict(delta), fired_now, out_now, claims))
             quiet = 0 if new else quiet + 1
             if quiet >= self.period and hi.get(self.goal, 0.0) < 1:
-                periods = self._periods_to_next(alive, fires, hi, lo, history)
+                periods = self._periods_to_next(alive(), fires, hi, lo, history)
                 if periods == INF:
                     return self._result(INF, INF, {}, computed, jumps, started)
                 if periods > 1:
@@ -291,7 +419,8 @@ class Relaxation:
                                 produced[tid][place] += amount * skip
                     layer += skip * self.period
                     jumps += 1
-                    agenda = {c.t.id for c in alive}
+                    agenda = {c.t.id for c in alive()}
+                    blocked.clear()
                 history.clear()
                 quiet = 0
         plan = self._extract(marking, hi, lo, fires, first, produced)

@@ -78,10 +78,18 @@ class Landmarks:
     """The relaxed plan's transitions."""
 
     def touched_by(self, t: Transition) -> bool:
-        taken = {p for p, w in t.inputs if (w.constant() or 1.0) > 0} | set(t.resets) | {a for a, _ in t.transfers}
-        if taken & self.places:
-            return True
-        return bool({p for p, _ in t.outputs} & self.harmful)
+        return self.touches(*arcs_of(t))
+
+    def touches(self, taken: frozenset[str], grown: frozenset[str]) -> bool:
+        """`touched_by` from a transition's `arcs_of` (computed once per search)."""
+        return not taken.isdisjoint(self.places) or not grown.isdisjoint(self.harmful)
+
+
+def arcs_of(t: Transition) -> tuple[frozenset[str], frozenset[str]]:
+    """The places `t` takes tokens from (inputs, resets, transfers out) and the places it grows."""
+    taken = frozenset({p for p, w in t.inputs if (w.constant() or 1.0) > 0} | set(t.resets)
+                      | {a for a, _ in t.transfers})
+    return taken, frozenset(p for p, _ in t.outputs)
 
 
 def plan_landmarks(relaxation: Relaxation, result: HResult) -> Landmarks:
@@ -358,6 +366,8 @@ class AndOrSearch:
         """Every choice of mine, relevant to my goal or not: the expectimax's root (so a move of
         Playbook v2's that does not lead to my goal is valued too)."""
         self.their_moves = Mover(net, self.opponent, relevant=None, own_turn_moves=False, likely_only=True)
+        self.their_arcs = {t.id: arcs_of(t) for t in self.their_moves.choices}
+        """Each response's taken and grown places, for `Landmarks.touches` at every AND node."""
         self._h: dict[tuple[str, tuple[tuple[str, float], ...]], HResult] = {}
         self.h_me_ms: list[float] = []
         self.h_opp_ms: list[float] = []
@@ -447,7 +457,7 @@ class AndOrSearch:
                 continue
             if t.kind == "attack":
                 continue
-            if landmarks.touched_by(t) or t.id in their_plan:
+            if t.id in their_plan or landmarks.touches(*self.their_arcs[t.id]):
                 out.append(t)
         return out
 
@@ -884,7 +894,7 @@ class Expectimax:
             if not any(p == place for p, _ in t.inputs):
                 continue
             p_holds = holdings.p_holds(t.card)
-            if p_holds <= 0 or not (landmarks.touched_by(t) or t.id in their_plan):
+            if p_holds <= 0 or not (t.id in their_plan or landmarks.touches(*s.their_arcs[t.id])):
                 continue
             marking = dict(node.marking)
             marking[place] = marking.get(place, 0.0) + 1  # one of its hidden cards
