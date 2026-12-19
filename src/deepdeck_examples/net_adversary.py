@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from deepdeck_agent import Agent, Decision, DecisionResponse
@@ -211,7 +211,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _first_action(self, net: PetriNet, plan: Sequence[Step]) -> Step | None:  # type: ignore[override]
         if self._paying is not None and plan and net.transitions[plan[0].transition].kind == "mana":
             return plan[0]  # a tap of the move being paid for
-        return NetPlannerAgent._first_action(net, plan)
+        step = NetPlannerAgent._first_action(net, plan)
+        if step is not None and self._line is not None:
+            # the moves the follower played: what they change, the Engine has done
+            self._line.setdefault("played", set()).add(step.transition)
+        return step
 
     def _search_plan(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         started = time.perf_counter()
@@ -389,12 +393,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
             if divergences and all(favourable(d) for d in divergences) and \
-                    not _unseen_changes(net, _after(chain, current)):
+                    not _unexplained(net, _unseen_changes(net, _after(chain, current)), line.get("played", ())):
                 # the Engine is ahead of the proof (a creature stronger than the net reads): the
                 # proof still holds; the divergence is kept for the audit. Not when the moves the
                 # node assumes since the line's node changed what the view cannot tell apart (a
                 # keyword gained, as a derived kind the view folds into its base kind): the node
-                # may assume a move the Engine has not made, so only an exact match counts
+                # may assume a move the Engine has not made, so only an exact match counts; unless
+                # a move the follower played writes those places (the Engine made that move)
                 self.counters["line.favourable"] += 1
                 self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
                                                           **d.to_dict()} for d in divergences)][-MAX_DIVERGENCES:]
@@ -979,6 +984,13 @@ def _blind(net: PetriNet, chain: Sequence[Node]) -> bool:
         if moved and view(net, before.marking) == view(net, after.marking):
             return True
     return False
+
+
+def _unexplained(net: PetriNet, places: Sequence[str], played: Iterable[str]) -> list[str]:
+    """The places none of the moves the follower played writes."""
+    written = {place for t_id in played if t_id in net.transitions
+               for place, _ in (*net.transitions[t_id].inputs, *net.transitions[t_id].outputs)}
+    return [p for p in places if p not in written]
 
 
 def _proof_paths(andor: AndOrSearch, root: Node,

@@ -1046,3 +1046,14 @@ def test_a_move_the_view_cannot_see_is_blind() -> None:
     # attacking before and after first-strike damage: the same view, another place
     assert _blind(net, [node(marking={"atk:me:Wurm": 1.0}), node(marking={"struck:me:Wurm": 1.0})])
     assert not _blind(net, [node(marking={"bf:me:Wurm": 1.0}), node(marking={"atk:me:Wurm": 1.0})])
+
+
+def test_a_change_the_view_cannot_see_is_explained_by_a_move_the_follower_played() -> None:
+    from deepdeck_examples.net_adversary import _unexplained
+
+    net, _ = position(["Wurm"])
+    _with(net, Transition("act:me:Key:0+unblockable@Wurm", "activate", "me", "Key", "Key: Wurm unblockable",
+                          inputs=[("bf:me:Wurm", const(1))], outputs=[("bf:me:Wurm+unblockable", const(1))]))
+    unseen = ["bf:me:Wurm+unblockable"]
+    assert _unexplained(net, unseen, ()) == unseen  # not played: the node may assume it
+    assert _unexplained(net, unseen, {"act:me:Key:0+unblockable@Wurm"}) == []
