@@ -3416,22 +3416,36 @@ class NetBuilder:
             name = t.provenance.get("picks")
             if not name or t.provenance.get("entered"):
                 continue
-            owner = next((p.split(":")[1] for p, _ in t.outputs
-                          if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [name]), None)
-            entries = self.etb.get(f"{owner}:{name}") if owner else None
-            stolen = next((p.split(":")[1] for p, _ in t.outputs
-                           if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [f"stolen:{name}"]), None)
-            if stolen and not entries:
-                # another player's card entering under my control: its enter triggers are mine, so
-                # what they do to "you" and "an opponent" is seen from my side (CR 603.3a)
-                entries = [_mirrored_arcs(entry) for entry in self.etb.get(f"{_other(stolen)}:{name}") or []]
-            if not entries:
+            # the cards it puts there: one, or each of the X it picks (`name+name`)
+            entering: list[tuple[str, list[Any]]] = []
+            for card in str(name).split("+"):
+                owner = next((p.split(":")[1] for p, _ in t.outputs
+                              if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [card]), None)
+                entries = self.etb.get(f"{owner}:{card}") if owner else None
+                stolen = next((p.split(":")[1] for p, _ in t.outputs
+                               if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [f"stolen:{card}"]), None)
+                if stolen and not entries:
+                    # another player's card entering under my control: its enter triggers are mine,
+                    # so what they do to "you" and "an opponent" is seen from my side (CR 603.3a)
+                    entries = [_mirrored_arcs(entry) for entry in self.etb.get(f"{_other(stolen)}:{card}") or []]
+                if entries:
+                    entering.append((card, entries))
+            if not entering:
                 continue
             del self.net.transitions[t.id]
-            t.inputs += [arc for ins, _, _ in entries for arc in ins]
-            t.outputs += [arc for _, outs, _ in entries for arc in outs]
+            t.inputs += [arc for _, entries in entering for ins, _, _ in entries for arc in ins]
+            t.outputs += [arc for _, entries in entering for _, outs, _ in entries for arc in outs]
             t.provenance = {**t.provenance, "entered": name}
-            for variant in self.expand_picks(t, [pick for _, _, more in entries for pick in more]):
+            variants = [t]
+            for card, entries in entering:
+                picks = [pick for _, _, more in entries for pick in more]
+                if not picks:
+                    continue
+                # a target its trigger chooses is read on that card's own rules, not the spell's
+                reader = card if card in self.definitions.get(str(t.side), {}) else t.card
+                variants = [replace(variant, card=t.card) for v in variants
+                            for variant in self.expand_picks(replace(v, card=reader), picks)]
+            for variant in variants:
                 self.net.add(variant)
 
     def prowess(self) -> None:
