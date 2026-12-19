@@ -77,13 +77,19 @@ def _keyword_aura(name: str, keyword: str) -> dict[str, Any]:  # enchant creatur
 
 
 def test_an_aura_follows_its_creature_into_a_derived_kind() -> None:
-    swift, wing = _keyword_aura("Swift", "haste"), _keyword_aura("Wing", "flying")
+    swift, wing = _keyword_aura("Swift", "trample"), _keyword_aura("Wing", "flying")
     net = build_petri_net([swift] * 7 + [wing] * 7 + [WOLF] * 6, [WOLF] * 20)
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me": 2, "hand:me:Swift": 1, "hand:me:Wing": 1, "mana:me": 2, "mana:me:R": 2,
                     "bf:me:Wolf": 1, "creatures:me": 1, "perms:me": 1})
     marking = net.settle(net.fire(marking, "cast:me:Swift@Wolf"))
-    assert marking["bf:me:Wolf+haste"] == 1 and marking["enchants:me:Swift:me:Wolf+haste"] == 1
-    marking = net.settle(net.fire(marking, "cast:me:Wing@Wolf+haste"))
+    assert marking["bf:me:Wolf+trample"] == 1 and marking["enchants:me:Swift:me:Wolf+trample"] == 1
+    marking = net.settle(net.fire(marking, "cast:me:Wing@Wolf+trample"))
     assert marking["bf:me:Swift"] == 1 and marking["bf:me:Wing"] == 1  # neither falls
-    assert marking["enchants:me:Swift:me:Wolf+haste+flying"] == 1
+    assert marking["enchants:me:Swift:me:Wolf+trample+flying"] == 1
+
+
+def test_an_aura_with_haste_makes_no_derived_kind() -> None:
+    swift = _keyword_aura("Swift", "haste")  # on a ready creature, haste changes nothing
+    net = build_petri_net([swift] * 10 + [WOLF] * 10, [WOLF] * 20)
+    assert ("me", "Wolf+haste") not in net.kinds and "cast:me:Swift@Wolf" in net.transitions
