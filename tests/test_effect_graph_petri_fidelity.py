@@ -269,3 +269,28 @@ def test_a_discard_fires_a_discard_trigger_that_shrinks_each_opposing_creature()
     assert after.get("counters:me", 0) == marking.get("counters:me", 0)  # the counters are not the player's
     assert after["boost:opponent:Bear"] == -1 and after["tough:opponent:Bear"] == -1  # both Bears
     assert after.get("boost:opponent:Wolf", 0) == 0  # no Wolf on the battlefield: none to shrink
+
+
+def test_a_regenerated_creature_is_tapped_and_leaves_combat_instead_of_dying() -> None:
+    def instant(name: str, effect: dict[str, Any]) -> dict[str, Any]:
+        return {"name": name, "typeLine": "Instant", "manaCost": "{B}", "rules": [{
+            "kind": "spellAbility", "source": SELF, "effects": [effect], "declaration": {
+                "kind": "castingDeclaration", "decisions": [choose("target", {"kind": "permanents", "where": CREATURE},
+                                                                 kind="chooseTargets")]}}]}
+    mend = instant("Mend", {"kind": "installRegenerationShield", "object": TARGET, "duration": UNTIL_EOT})
+    blade = instant("Blade", {"kind": "destroyPermanent", "permanent": TARGET})
+    net = build_petri_net([mend, blade, creature("Wurm", 6, 6), MOUNTAIN], [BEAR])
+    fight = {"atk:me:Wurm": 1, "blocking:opponent:Bear": 1, "pair:me:Wurm:opponent:Bear": 1, "blockedKind:me:Wurm": 1,
+             "owedA:me:Wurm:opponent:Bear": 1, "owedB:me:Wurm:opponent:Bear:Bear": 1, "dmg:me:Wurm": 2,
+             "creatures:me": 1, "perms:me": 1, "creatures:opponent": 1, "perms:opponent": 1}
+    marking = main_phase(net, **fight, **{"hand:me": 2, "hand:me:Mend": 1, "hand:me:Blade": 1,
+                                          "mana:me": 2, "mana:me:B": 2})
+    shielded = net.fire(marking, "cast:me:Mend#shield:me:Wurm@atk")
+    assert shielded["shield:me:Wurm"] == 1
+    assert not net.enabled(shielded, net.transitions["cast:me:Blade@Wurm:mine"])  # the shield is used first
+    after = net.fire(shielded, "cast:me:Blade@Wurm:regenerated@atk")
+    assert after["tapped:me:Wurm"] == 1 and after.get("atk:me:Wurm", 0) == 0 and after["creatures:me"] == 1
+    assert after.get("shield:me:Wurm", 0) == 0 and after.get("dmg:me:Wurm", 0) == 0
+    for owed in ("pair:me:Wurm:opponent:Bear", "owedA:me:Wurm:opponent:Bear", "owedB:me:Wurm:opponent:Bear:Bear"):
+        assert after.get(owed, 0) == 0  # out of combat: it deals and takes no combat damage
+    assert after["blocking:opponent:Bear"] == 1 and after.get("gy:me:Wurm", 0) == 0

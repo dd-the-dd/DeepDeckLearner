@@ -565,6 +565,7 @@ def add_control_net(net: PetriNet) -> None:
             # damage wears off, like the mana pool
             t.resets += [f"dmg:{side}:{kind}" for side, kind in net.kinds]
             t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
+            t.resets += [place for place in net.places if place.startswith("shield:")]  # regeneration shields
             t.resets += [place for place in net.places if place.startswith(("untapLands:", "granted:", "equipped:"))]
             # a keyword granted until end of turn ends: the creature is its base kind again
             for (side, kind), info in net.kinds.items():
@@ -3625,7 +3626,92 @@ class NetBuilder:
                             provenance={**t.provenance, "counters": kind},
                         ))
             out = variants or out
+        # a regeneration shield on the same move's target (they share the target's variants)
+        return [variant for t in out for variant in self.shield_variants(t, side, rule)]
+
+    def shield_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """A regeneration shield on a target creature (`installRegenerationShield`, CR 701.15):
+        one variant per creature kind the filter accepts, in any battlefield zone, that adds a
+        shield to the kind (`shield:{side}:{kind}`, gone at cleanup). The next destruction of a
+        creature of that kind uses it up instead (`regenerations`)."""
+        from .cast_profile import _walk
+        from .graph import other
+
+        decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
+                     if isinstance(d, Mapping)}
+        out = [base]
+        for effect in _walk(rule.get("effects")):
+            if effect.get("kind") != "installRegenerationShield":
+                continue
+            target = effect.get("object") or {}
+            decision = decisions.get(str(target.get("id"))) if target.get("kind") == "chosenTarget" else None
+            if decision is None:
+                self.net.unclassified[f"regeneration:{target.get('kind')}"] += 1
+                continue
+            candidates = decision.get("candidates") or {}
+            where = candidates.get("where")
+            sides = [side] if candidates.get("controller") else [side, other(side)]
+            variants = []
+            for t in out:
+                for (q, kind), info in sorted(self.net.kinds.items()):
+                    definition = self.definitions.get(q, {}).get(str(info.get("card")))
+                    if q not in sides or kind == UNKNOWN_KIND or \
+                            (where and definition is not None and not self.kind_accepts(definition, info, where)):
+                        continue
+                    shield = self.net.place(f"shield:{q}:{kind}", "rule", q, conserved=False)
+                    for zone in BATTLEFIELD_ZONES:
+                        variants.append(replace(
+                            t, id=f"{t.id}#shield:{q}:{kind}{'' if zone == 'bf' else '@' + zone}",
+                            label=f"{t.label}, regenerating {kind}", inputs=list(t.inputs),
+                            reads=[*t.reads, (f"{zone}:{q}:{kind}", const(1))], guards=list(t.guards),
+                            outputs=[*t.outputs, (shield, const(1))],
+                            provenance={**t.provenance, "shield": kind}))
+            out = variants or out
         return out
+
+    def regenerations(self) -> None:
+        """Destruction of a creature whose kind has a regeneration shield (CR 701.15b): the
+        shield is used up and the creature stays, tapped, its damage removed and out of combat
+        (its block pairs and the strikes owed to or by it are dropped); from any battlefield
+        zone, my own attacking or blocking creature included. A plain destruction of that kind
+        waits for no shield. Read on targeted destroy moves; run once combat exists."""
+        shielded = {tuple(place.split(":", 2)[1:]) for place in self.net.places if place.startswith("shield:")}
+        if not shielded:
+            return
+        scratch = (*COMBAT_SCRATCH, "pair")
+
+        def involved(place: str, q: str, kind: str) -> bool:
+            parts = place.split(":")
+            return parts[0] in scratch and any(parts[i:i + 2] == [q, kind] for i in range(1, len(parts) - 1))
+
+        done: set[tuple[str, str, str]] = set()
+        for t in list(self.net.transitions.values()):
+            kind = t.provenance.get("target")
+            base = self.target_bases.get(t.id)
+            if t.provenance.get("effect") != "destroyPermanent" or kind is None or base is None:
+                continue
+            q = next((p.split(":")[1] for p, _ in t.inputs
+                      if p.split(":")[0] in BATTLEFIELD_ZONES and p.split(":", 2)[2:] == [kind]), None)
+            if q is None or (q, kind) not in shielded:
+                continue
+            shield = f"shield:{q}:{kind}"
+            t.guards.append(Guard(shield, "<=", const(0)))
+            if (base.id, q, kind) in done:
+                continue
+            done.add((base.id, q, kind))
+            out = [place for place in self.net.places if involved(place, q, kind)]
+            for zone in BATTLEFIELD_ZONES:
+                regenerated = Transition(
+                    f"{base.id}@{kind}:regenerated{'' if zone == 'bf' else '@' + zone}", base.kind, base.side,
+                    base.card, f"{base.label} -> {kind} (regenerates)",
+                    inputs=[*base.inputs, (shield, const(1)), (f"{zone}:{q}:{kind}", const(1))],
+                    reads=list(base.reads), guards=list(base.guards),
+                    outputs=[*base.outputs, (f"tapped:{q}:{kind}", const(1))],
+                    resets=[*base.resets, f"dmg:{q}:{kind}", *(out if zone in {"atk", "blocking"} else [])],
+                    generic=base.generic, max_fires=base.max_fires,
+                    provenance={**t.provenance, "regenerated": True})
+                self.net.add(regenerated)
+                self.target_bases[regenerated.id] = base
 
     def _each_counters(self, t: Transition, side: str, target: Mapping[str, Any], amount: float,
                        extra: Mapping[str, float] | None = None) -> Transition:
@@ -4428,6 +4514,7 @@ class NetBuilder:
         self.sweeps()
         self.add_land_untaps()
         add_control_net(self.net)
+        self.regenerations()
         self.zero_toughness_dies()
         self.damage_leaves()
         self.aura_links()
