@@ -540,6 +540,54 @@ def test_a_spell_granting_an_ability_targets_the_creature_of_mine_the_plan_chose
     assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Lesson@granted:Bear"))] == ["cast-b1"]
 
 
+def _fling() -> dict[str, Any]:
+    """Zap with a sacrifice as an additional cost (a creature of mine, chosen on casting)."""
+    rule = ZAP["rules"][0]
+    sacrifice = {"id": "additionalCostPermanent", "kind": "chooseObjects",
+                 "candidates": {"kind": "permanents", "controller": {"kind": "controllerOf", "object": {"kind": "self"}},
+                                "where": {"kind": "cardTypeContains", "value": "Creature"}},
+                 "quantity": {"kind": "exactly", "value": {"kind": "integer", "value": 1}}}
+    declaration = {**rule["declaration"], "decisions": [*rule["declaration"]["decisions"], sacrifice],
+                   "additionalCosts": [{"kind": "sacrificePermanent",
+                                        "permanent": {"id": "additionalCostPermanent", "kind": "chosenObject"}}]}
+    return {**ZAP, "name": "Fling", "rules": [{**rule, "declaration": declaration}]}
+
+
+def _fling_decision(fling: dict[str, Any], pairs: list[tuple[str, str]]) -> Decision:
+    """Fling in hand, Wurm and Ox on my battlefield, their Bear: one cast option per (target, sacrificed)."""
+    cards = {"w1": ("Wurm", WURM, ME), "o1": ("Ox", OX, ME), "b2": ("Bear", BEAR, THEM)}
+
+    def card(i: str) -> dict[str, Any]:
+        return {"instanceId": i, "controller": cards[i][2], "owner": cards[i][2], "definition": cards[i][1]}
+
+    raw = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0,
+           "players": [{"id": ME, "life": 20, "library": [], "hand": [{"instanceId": "f1", "definition": fling}],
+                        "battlefield": [card("w1"), card("o1")], "graveyard": [], "landPlaysRemaining": 0},
+                       {"id": THEM, "life": 20, "libraryCount": 40, "handCount": 3, "battlefield": [card("b2")],
+                        "graveyard": []}]}
+    options = [{"id": f"cast-{target}-{sacrificed}", "kind": "castSpell", "cardInstanceId": "f1",
+                "label": "Cast Fling from hand",
+                "decisions": {"additionalCostPermanent": [{"permanent": {"instanceId": sacrificed}}],
+                              "targetPermanent": [{"permanent": {"instanceId": target}}]}}
+               for target, sacrificed in pairs]
+    return Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+
+
+def test_the_engine_option_sacrifices_the_permanent_the_plan_sacrifices() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    fling = _fling()
+    net = build_petri_net([fling, WURM, OX, MOUNTAIN], [BEAR])
+    agent = AdversarialPlannerAgent(Stub())
+    step = Step("cast:me:Fling@Bear~Wurm")
+    decision_ = _fling_decision(fling, [("b2", "o1"), ("b2", "w1"), ("o1", "w1")])
+    assert [a.id for a in agent._matching(decision_, net, step)] == ["cast-b2-w1"]
+    # no option sacrifices the Wurm: a mismatch, not another sacrifice
+    decision_ = _fling_decision(fling, [("b2", "o1")])
+    assert agent._matching(decision_, net, step) == []
+    assert agent.counters["line.sacrificeMismatch"] == 1
+
+
 def _line_to(net: Any, changes: dict[str, float]) -> tuple[Node, Node, dict[str, Any]]:
     """A proven line: the root, my move, the opponent's pass, a node with `changes` applied."""
     from deepdeck_examples.effect_graph.search import Step
