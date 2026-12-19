@@ -27,7 +27,7 @@ import heapq
 import itertools
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -465,31 +465,45 @@ def reach(net: PetriNet, start: Mapping[str, float], target: Mapping[str, float]
             continue
         last = net.transitions.get(path[-1]) if path else None
         last_block = _block_order(last) if last is not None and last.kind in BLOCK_KINDS else None
-        for mover in movers:
-            for steps_taken, after in mover.moves(marking):
-                move = net.transitions[steps_taken[-1].transition]
-                if last_block is not None and move.kind in BLOCK_KINDS and _block_order(move) < last_block:
-                    continue  # the same blocks in another order: blocks and assignments in a row commute
-                nodes += 1
-                key = _key(after)
-                if key in seen:
+        for steps_taken, after in _successors(net, movers, marking):
+            move = net.transitions[steps_taken[-1].transition]
+            if last_block is not None and move.kind in BLOCK_KINDS and _block_order(move) < last_block:
+                continue  # the same blocks in another order: blocks and assignments in a row commute
+            nodes += 1
+            key = _key(after)
+            if key in seen:
+                continue
+            seen.add(key)
+            if goal is not None:
+                # a pass moves the phase one step, nothing else does: a marking further from
+                # the target's step than the moves left cannot reach it
+                at = _phase_position(net, after)
+                if at is not None and (goal - at) % (len(net.players) * len(STEPS)) > max_depth - depth - 1:
                     continue
-                seen.add(key)
-                if goal is not None:
-                    # a pass moves the phase one step, nothing else does: a marking further from
-                    # the target's step than the moves left cannot reach it
-                    at = _phase_position(net, after)
-                    if at is not None and (goal - at) % (len(net.players) * len(STEPS)) > max_depth - depth - 1:
-                        continue
-                d, divs = distance(after)
-                steps = [*path, *(s.transition for s in steps_taken for _ in range(s.times))]
-                if d == 0:
-                    return Reach(True, nodes, steps)
-                if d < best[0] or (d == best[0] and len(steps) < len(best[1])):
-                    best = (d, steps, divs)
-                heapq.heappush(frontier, (d, depth + 1, next(counter), after, steps))
+            d, divs = distance(after)
+            steps = [*path, *(s.transition for s in steps_taken for _ in range(s.times))]
+            if d == 0:
+                return Reach(True, nodes, steps)
+            if d < best[0] or (d == best[0] and len(steps) < len(best[1])):
+                best = (d, steps, divs)
+            heapq.heappush(frontier, (d, depth + 1, next(counter), after, steps))
     cut = any(depth < max_depth for _, depth, _, _, _ in frontier)
     return Reach(False, nodes, best[1], blame(net, best[1], best[2]), cut=cut)
+
+
+def _successors(net: PetriNet, movers: Iterable[Any],
+                marking: Mapping[str, float]) -> Iterator[tuple[tuple[Any, ...], dict[str, float]]]:
+    """Every player's moves, and the resolution of the move of mine waiting on the stack, the
+    last one first (`PetriNet.resolve_held`): the movers leave `resolve` steps out (the search
+    resolves them as the opponent passes), and no step ends before they resolve."""
+    from .search import Step
+
+    for mover in movers:
+        yield from mover.moves(marking)
+    waiting = sorted((p for p, v in marking.items() if v > 0 and p.startswith("held:")), reverse=True)
+    for t in net.resolvers.get(waiting[0], ()) if waiting else ():
+        if net.enabled(marking, t):
+            yield (Step(t.id),), net.settle(net.fire(marking, t))
 
 
 def _phase_position(net: PetriNet, values: Mapping[str, float]) -> int | None:
