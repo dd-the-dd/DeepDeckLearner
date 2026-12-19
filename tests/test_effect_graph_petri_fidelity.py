@@ -296,3 +296,25 @@ def test_a_regenerated_creature_is_tapped_and_leaves_combat_instead_of_dying() -
         assert after.get(owed, 0) == 0  # out of combat: it deals and takes no combat damage
     assert after.get("blocking:opponent:Bear", 0) == 0 and after["bf:opponent:Bear"] == 1  # its blocker stays, unblocking
     assert after.get("gy:me:Wurm", 0) == 0
+
+
+def test_a_spell_that_returns_x_chosen_cards_pays_x_and_returns_them_all() -> None:
+    x = {"kind": "decisionResult", "decisionId": "xValue"}
+    recall = {"name": "Recall", "typeLine": "Sorcery", "manaCost": "{X}{W}{W}", "rules": [{
+        "kind": "spellAbility", "source": SELF,
+        "declaration": {"kind": "castingDeclaration", "decisions": [{
+            "kind": "chooseTargets", "id": "picked", "minimum": x, "maximum": x,
+            "candidates": {"kind": "cards", "where": CREATURE,
+                           "zone": {"kind": "graveyard", "player": CONTROLLER}}}]},
+        "effects": [{"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "picked"},
+                     "to": {"kind": "battlefield", "player": CONTROLLER, "tapped": False}}]}]}
+    net = build_petri_net([recall, creature("Elk", 2, 2), creature("Owl", 1, 1), creature("Owl", 1, 1)], [BEAR])
+    casts = {t.id for t in net.transitions.values() if t.card == "Recall"}
+    assert {"cast:me:Recall:x1:Elk", "cast:me:Recall:x2:Elk+Owl", "cast:me:Recall:x3:Elk+2xOwl"} <= casts
+    assert not any(":x2:2xElk" in t or ":x3:3xOwl" in t for t in casts)  # no more of a card than the deck has
+    marking = main_phase(net, **{"hand:me:Recall": 1, "hand:me": 1, "gy:me:Elk": 1, "gy:me:Owl": 1, "gy:me": 2,
+                                 "mana:me": 4, "mana:me:W": 4})
+    assert not net.enabled({**marking, "mana:me": 3, "mana:me:W": 3}, net.transitions["cast:me:Recall:x2:Elk+Owl"])
+    after = net.fire(marking, "cast:me:Recall:x2:Elk+Owl")
+    assert after["new:me:Elk"] == 1 and after["new:me:Owl"] == 1 and after.get("mana:me", 0) == 0
+    assert after.get("gy:me:Elk", 0) == 0 and after.get("gy:me:Owl", 0) == 0 and after["gy:me"] == 1  # the spell
