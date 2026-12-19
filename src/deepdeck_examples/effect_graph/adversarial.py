@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -60,6 +60,8 @@ HYPOTHESES = 3
 LOSS_PLACES = ("lifeLost", "poison", "libOut")
 H_CACHE = 20000
 """Relaxed evaluations kept per search (a full cache is cleared)."""
+SETTLE_CACHE = 50000
+"""Settled markings kept per move generator (a full cache is cleared)."""
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -187,6 +189,43 @@ class Mover:
                                       if (w.constant() or 0.0) > 0 and not p.startswith("mana:"))
                       for t in [*self.choices, *self.forced]}
         """Places (other than mana) each move needs a token from: a quick test before its arcs."""
+        # each move under one place it needs (the one fewest moves need): a marking only looks at
+        # the moves whose anchor holds tokens, in the pool's order (choices, then forced moves)
+        pool = [*self.choices, *self.forced]
+        sharing = Counter(p for t in pool for p in self.needs[t.id])
+        self._anchors: dict[str, list[tuple[int, Transition]]] = defaultdict(list)
+        self._free: list[tuple[int, Transition]] = []
+        """Moves that need no token (other than mana): looked at in every marking."""
+        for order, t in enumerate(pool):
+            needs = self.needs[t.id]
+            if needs:
+                self._anchors[min(needs, key=lambda p: (sharing[p], p))].append((order, t))
+            else:
+                self._free.append((order, t))
+        self._first_forced = len(self.choices)
+        self._settled: dict[Any, dict[str, float]] = {}
+        """`net.settle` by marking: the same marking settles the same way, and moves in another
+        order (or another move with the same effect) reach it again."""
+
+    def settle(self, marking: Mapping[str, float]) -> dict[str, float]:
+        """`net.settle(marking)`, cached (a copy: callers may change it)."""
+        key = marking_key(marking)
+        done = self._settled.get(key)
+        if done is None:
+            if len(self._settled) >= SETTLE_CACHE:
+                self._settled.clear()
+            done = self._settled[key] = self.net.settle(marking)
+        return dict(done)
+
+    def candidates(self, marking: Mapping[str, float], *, forced: bool = True) -> list[Transition]:
+        """The pool's moves whose anchor holds tokens (every other move lacks a token it needs),
+        in the pool's order."""
+        found = [*self._free]
+        for place, amount in marking.items():
+            if amount > 0:
+                found += self._anchors.get(place, ())
+        found.sort(key=lambda item: item[0])
+        return [t for order, t in found if forced or order < self._first_forced]
 
     def with_mana(self, marking: Mapping[str, float], t: Transition) -> list[Step] | None:
         """`t` with the mana it needs made first: [] when enabled as is, None when no mana makes
@@ -230,7 +269,8 @@ class Mover:
         transition gives one move per number of repeats. `after`: only choices whose id sorts
         after it (a canonical order for several responses in a row)."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
-        pool = list(self.choices if choices is None else choices) + (self.forced if forced else [])
+        pool = self.candidates(marking, forced=forced) if choices is None \
+            else list(choices) + (self.forced if forced else [])
         held = {p for p, v in marking.items() if v > 0}
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held:
@@ -246,13 +286,13 @@ class Mover:
             for s in mana:
                 current = self.net.fire(current, s.transition)
             current = self.net.fire(current, t)
-            out.append(((*mana, Step(t.id)), self.net.settle(current)))
+            out.append(((*mana, Step(t.id)), self.settle(current)))
             if t.batch and not mana:
                 for times in range(2, MAX_BATCH + 1):
                     if not self.net.enabled(current, t):
                         break
                     current = self.net.fire(current, t)
-                    out.append(((Step(t.id, times),), self.net.settle(current)))
+                    out.append(((Step(t.id, times),), self.settle(current)))
         return out
 
 
@@ -368,6 +408,15 @@ class AndOrSearch:
         self.their_moves = Mover(net, self.opponent, relevant=None, own_turn_moves=False, likely_only=True)
         self.their_arcs = {t.id: arcs_of(t) for t in self.their_moves.choices}
         """Each response's taken and grown places, for `Landmarks.touches` at every AND node."""
+        self._taking: dict[str, list[int]] = defaultdict(list)
+        self._growing: dict[str, list[int]] = defaultdict(list)
+        self._their_order = {t.id: i for i, t in enumerate(self.their_moves.choices)}
+        for i, t in enumerate(self.their_moves.choices):
+            taken, grown = self.their_arcs[t.id]
+            for place in taken:
+                self._taking[place].append(i)
+            for place in grown:
+                self._growing[place].append(i)
         self._h: dict[tuple[str, tuple[tuple[str, float], ...]], HResult] = {}
         self.h_me_ms: list[float] = []
         self.h_opp_ms: list[float] = []
@@ -451,14 +500,23 @@ class AndOrSearch:
 
     def responses(self, node: Node, landmarks: Landmarks, their_plan: frozenset[str]) -> list[Transition]:
         """The opponent's responses worth searching at an AND node (see the module docstring)."""
+        # the responses that take a landmark or grow a harmful place, or are steps of its plan:
+        # read from the indexes of what each response takes and grows, in the choices' order
+        touched: set[int] = set()
+        for place in landmarks.places:
+            touched.update(self._taking.get(place, ()))
+        for place in landmarks.harmful:
+            touched.update(self._growing.get(place, ()))
+        touched.update(self._their_order[tid] for tid in their_plan if tid in self._their_order)
+        choices = self.their_moves.choices
         out = []
-        for t in self.their_moves.choices:
+        for i in sorted(touched):
+            t = choices[i]
             if t.kind == "block" and not node.blocks_ok:
                 continue
             if t.kind == "attack":
                 continue
-            if t.id in their_plan or landmarks.touches(*self.their_arcs[t.id]):
-                out.append(t)
+            out.append(t)
         return out
 
     def their_children(self, node: Node, landmarks: Landmarks,
@@ -501,13 +559,13 @@ class AndOrSearch:
                 current = self.net.fire(current, t)
                 steps.append(Step(t.id))
             if steps:
-                out.append((tuple(steps), self.net.settle(current)))
+                out.append((tuple(steps), self.their_moves.settle(current)))
         attackers = {t.id.split(":")[2] for t in blocks if f"atk:{self.player}:{t.id.split(':')[2]}" in landmarks.places}
         for a in sorted(attackers):
             options = [t for t in blocks if t.id.split(":")[2] == a and self.net.enabled(marking, t)]
             if options:
                 t = max(options, key=lambda t: (self._block_trade(t), t.id))
-                out.append(((Step(t.id),), self.net.settle(self.net.fire(marking, t))))
+                out.append(((Step(t.id),), self.their_moves.settle(self.net.fire(marking, t))))
         return out
 
     def _attacker_power(self, marking: Mapping[str, float], t: Transition) -> float:

@@ -97,6 +97,31 @@ def test_damage_to_any_target_hits_the_player_or_a_creature_not_both() -> None:
     assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
 
 
+def test_indexed_moves_and_responses_are_the_full_scans() -> None:
+    net, marking = position(["Wurm", "Ox"], hand=("Zap", "Bolt"), lands=2, deck=(WURM, OX, ZAP, BOLT))
+    search = AndOrSearch(net, "me")
+    for mover in (search.my_moves, search.all_my_moves, search.their_moves):
+        for forced in (True, False):
+            indexed = mover.moves(marking, forced=forced)
+            scanned = mover.moves(marking, choices=mover.choices, forced=forced)  # every choice, in order
+            assert [steps for steps, _ in indexed] == [steps for steps, _ in scanned]
+    node = Node(net.settle(marking), mine=False, blocks_ok=True)
+    landmarks = search.landmarks_at(node.marking)
+    plan = frozenset(search.h(node.marking, theirs=True).plan)
+    full = [t for t in search.their_moves.choices
+            if not (t.kind == "block" and not node.blocks_ok) and t.kind != "attack"
+            and (t.id in plan or landmarks.touched_by(t))]
+    assert full and search.responses(node, landmarks, plan) == full
+
+
+def test_a_settled_marking_is_cached_and_handed_out_as_a_copy() -> None:
+    net, marking = position(["Wurm"])
+    mover = AndOrSearch(net, "me").my_moves
+    first = mover.settle(marking)
+    first["lifeLost:opponent"] = 99.0
+    assert mover.settle(marking) == net.settle(marking)
+
+
 def test_a_full_evaluation_cache_starts_over_without_losing_the_new_entry(monkeypatch: Any) -> None:
     monkeypatch.setattr("deepdeck_examples.effect_graph.adversarial.H_CACHE", 2)
     net, marking = position(["Wurm"])
