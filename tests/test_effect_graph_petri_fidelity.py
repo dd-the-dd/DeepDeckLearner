@@ -36,6 +36,30 @@ def main_phase(net: Any, **tokens: float) -> dict[str, float]:
     return marking
 
 
+def test_damage_and_life_where_x_counts_a_land_type_read_that_count_as_it_resolves() -> None:
+    x = {"kind": "boundValue", "id": "whereX"}
+    drain = {"name": "Drain", "typeLine": "Instant", "manaCost": "{B}", "rules": [{
+        "kind": "spellAbility", "source": SELF,
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            choose("target", {"kind": "permanents", "where": CREATURE}, kind="chooseTargets")]},
+        "effects": [{"kind": "bind", "id": "whereX", "value": {"kind": "countPermanents", "player": CONTROLLER,
+                                                                "where": {"kind": "subtypeContains", "value": "Swamp"}}},
+                    {"kind": "dealDamage", "amount": x, "recipient": TARGET, "source": SELF},
+                    {"kind": "gainLife", "amount": x, "player": CONTROLLER}]}]}
+    swamp = {"name": "Swamp", "typeLine": "Basic Land — Swamp", "manaCost": "", "rules": []}
+    island = {"name": "Island", "typeLine": "Basic Land — Island", "manaCost": "", "rules": []}
+    net = build_petri_net([drain, swamp, swamp, swamp, island], [creature("Ox", 3, 3)])
+    marking = main_phase(net, **{"hand:me:Drain": 1, "hand:me": 1, "mana:me": 1, "mana:me:B": 1,
+                                 "tapped:me:Swamp": 1, "bf:me:Swamp": 1, "bf:me:Island": 1, "lands:me": 3,
+                                 "bf:opponent:Ox": 1, "creatures:opponent": 1, "perms:opponent": 1})
+    lethal, marked = net.transitions["cast:me:Drain@Ox"], net.transitions["cast:me:Drain@Ox:marked"]
+    assert not net.enabled(marking, lethal)  # two Swamps: 2 of the Ox's 3
+    after = net.fire(marking, marked.id)
+    assert after["dmg:opponent:Ox"] == 2 and after["lifeGained:me"] == 2  # the Island is not counted
+    three = {**marking, "bf:me:Swamp": 2, "lands:me": 4}
+    assert not net.enabled(three, marked) and net.fire(three, lethal.id)["gy:opponent:Ox"] == 1
+
+
 def test_a_stolen_creature_keeps_its_live_bonus_and_malus() -> None:
     steal = spell("Borrow", {"kind": "gainControlPermanent", "permanent": TARGET, "duration": UNTIL_EOT})
     net = build_petri_net([steal, MOUNTAIN], [BEAR])

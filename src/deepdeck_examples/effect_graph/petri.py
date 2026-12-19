@@ -626,6 +626,11 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
 X_DECISION = "xValue"
 """The id of the decision that announces X as a spell is cast or an ability activated."""
 IDLE_ZONES = ("bf", "tapped", "new")
+BOUND_COUNTS = frozenset({"countPermanents", "countCards", "countPlayerCounters", "countOpponentCounters",
+                          "integer", "add", "multiply", "subtract"})
+"""The kinds of a `bind` value read as a number (`_bindings`), not as objects."""
+BIG_GUARD = 1e6
+"""A bound no count reaches, for a guard's right side that may go below zero."""
 MAX_CHOSEN = 10
 """The largest number a variant chooses when only its controller's counters bound it."""
 MAX_X_PICKS = 6
@@ -1560,6 +1565,9 @@ class NetBuilder:
                     if isinstance(objects.get("zone") or quantity.get("zone"), Mapping) else None
                 where = objects.get("where") or quantity.get("where")
                 if kind == "countPermanents" or zone == "battlefield":
+                    named = self._named_count(where, quantity.get("player") or objects.get("controller"), side)
+                    if named is not None:
+                        return named
                     name = {"lands": "lands", "creatures": "creatures", "artifacts": "artifacts"}.get(
                         battlefield_resource(where), "perms")
                     return tokens(f"{name}:{side}")
@@ -1584,6 +1592,29 @@ class NetBuilder:
                 return const(round(value, 3))
             self.net.unclassified[f"quantity:{kind}"] += 1
         return const(1)
+
+    def _named_count(self, where: Any, player: Any, side: str) -> Expr | None:
+        """The permanents a filter finer than a card type accepts ("the number of Swamps you
+        control"), counted on the battlefield places of the cards and creature kinds it accepts,
+        of the player it names (its controller's unless an opponent's). None for a bare card type
+        or no filter, which the side's counts read; a filter no card meets counts 0."""
+        from .graph import other
+
+        if not isinstance(where, Mapping) or where.get("kind") in {None, "cardTypeContains"}:
+            return None
+        who = (player or {}).get("kind") if isinstance(player, Mapping) else None
+        q = other(side) if who in {"opponentsOf", "opponent"} else side
+        terms = []
+        for place in sorted(self.net.places):
+            zone, _, rest = place.partition(":")
+            owner, _, name = rest.partition(":")
+            if zone not in BATTLEFIELD_ZONES or owner != q or not name:
+                continue
+            card = str((self.net.kinds.get((q, name)) or {}).get("card") or name)
+            definition = self.definitions.get(q, {}).get(card)
+            if definition is not None and self._matches(definition, where):
+                terms.append((1.0, place, False))
+        return Lin(0.0, tuple(terms), floor=0.0)
 
     def _bound_quantity(self, quantity: Mapping[str, Any], side: str) -> Expr | None:
         """A quantity read on the creature the ability sacrifices (its power or toughness: an
@@ -1615,6 +1646,9 @@ class NetBuilder:
             return tokens(f"bound:chosen:{quantity.get('id')}")  # one value per variant (`chosen_variants`)
         if kind == "boundValue" and str(quantity.get("id")) in bindings["dealt"]:
             return self.quantity(bindings["dealt"][str(quantity.get("id"))], side)
+        if kind == "boundValue" and str(quantity.get("id")) in bindings["values"]:
+            # "where X is ...": X counted as the effect resolves (CR 107.3, 608.2h)
+            return self.quantity(bindings["values"][str(quantity.get("id"))], side)
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "self":
             # the source's own power or toughness: its creature kind's when the net tracks one,
             # else the printed value
@@ -2210,9 +2244,17 @@ class NetBuilder:
         side = base.side or ability.split(":")[1]
         face = self._face.get((ability, str(edge.get("provenance", {}).get("path"))))
         damage: float | None = None
+        variable: Lin | None = None
         if effect == "dealDamage":
-            damage = self.quantity(edge.get("quantity"), side).constant() if edge.get("quantity") is not None else 1.0
-            if damage is None:
+            self._scope = (side, str(base.card))
+            try:
+                amount = self.quantity(edge.get("quantity"), side) if edge.get("quantity") is not None else const(1)
+            finally:
+                self._scope = None
+            damage = amount.constant()
+            if damage is None and isinstance(amount, Lin):
+                variable = amount  # counted as it resolves: lethal or marked, by guards
+            elif damage is None:
                 self.net.unclassified["target:damageNotConstant"] += 1
                 return [base]
         out = [base]
@@ -2297,7 +2339,25 @@ class NetBuilder:
                         provenance={**base.provenance, "target": kind, "effect": effect}))
                 continue
             finish: list[Guard] = []
-            if damage is not None and damage < info["toughness"]:
+            if variable is not None:
+                if effect != "dealDamage":
+                    continue
+                # damage of an amount counted as it resolves (CR 608.2h): marked while it stays
+                # below what its toughness has left, lethal from there (CR 704.5g)
+                left = Lin(info["toughness"] - variable.const, tuple((-c, p, h) for c, p, h in variable.terms),
+                           floor=-BIG_GUARD)
+                kept = [arc for arc in base.outputs if face is None or arc is not face]
+                below = Lin(left.const - 1.0, left.terms, floor=-BIG_GUARD)
+                for zone in (*IDLE_ZONES, "atk", "blocking"):
+                    out.append(Transition(
+                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}:marked{':mine' if q == side else ''}",
+                        base.kind, base.side, base.card, f"{base.label} -> {kind} (damage marked)",
+                        inputs=list(base.inputs), reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
+                        guards=[*base.guards, Guard(f"dmg:{q}:{kind}", "<=", below)], generic=base.generic,
+                        max_fires=base.max_fires, outputs=[*kept, (f"dmg:{q}:{kind}", variable)],
+                        provenance={**base.provenance, "target": kind, "effect": effect}))
+                finish = [Guard(f"dmg:{q}:{kind}", ">=", left)]
+            elif damage is not None and damage < info["toughness"]:
                 if effect != "dealDamage":
                     continue
                 # damage it survives is marked on its kind until the cleanup step (CR 120.3e, 514.2);
@@ -5846,8 +5906,9 @@ def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
     """A card's bound values: `stats`, the decision ids an additional sacrifice binds to the
     sacrificed creature's power or toughness; `sacrificed`, the bindings of the objects its
     effects sacrifice; `dealt`, the bindings of the damage its effects deal, to their amount;
-    `chosen`, the bindings of the numbers its effects choose as they resolve."""
-    out: dict[str, Any] = {"stats": {}, "sacrificed": set(), "dealt": {}, "chosen": set()}
+    `chosen`, the bindings of the numbers its effects choose as they resolve; `values`, the
+    numbers a `bind` names ("where X is the number of ..."), to their quantity."""
+    out: dict[str, Any] = {"stats": {}, "sacrificed": set(), "dealt": {}, "chosen": set(), "values": {}}
     stack: list[Any] = [definition.get("rules")]
     while stack:
         node = stack.pop()
@@ -5862,6 +5923,9 @@ def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
                 out["chosen"].add(str(node["bind"]))
             if node.get("kind") == "dealDamage" and node.get("bindDealtAs") and node.get("amount") is not None:
                 out["dealt"][str(node["bindDealtAs"])] = node["amount"]
+            if node.get("kind") == "bind" and node.get("id") and isinstance(node.get("value"), Mapping) and \
+                    str(node["value"].get("kind")) in BOUND_COUNTS:
+                out["values"][str(node["id"])] = node["value"]
             stack.extend(node.values())
         elif isinstance(node, list):
             stack.extend(node)
