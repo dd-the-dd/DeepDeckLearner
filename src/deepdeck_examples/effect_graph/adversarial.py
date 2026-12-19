@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -165,6 +166,8 @@ class Mover:
             if own_turn_moves else []
         self.mana = sorted((t for t in net.transitions.values()
                             if not t.urgent and t.kind == "mana" and t.side == player), key=lambda t: t.id)
+        self.flexibility = Counter(p for m in self.mana for p, _ in m.inputs if not p.startswith("mana:"))
+        """How many mana abilities each permanent has (a land making one colour, or one of several)."""
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
                             or p.startswith(f"mana:{player}:") and len(p.split(":")) == 3]
         self.banned: set[str] = set()
@@ -187,16 +190,28 @@ class Mover:
             rich[place] = PLENTY
         if not self.net.enabled(rich, t):
             return None
-        wanted = {p for p, _ in t.inputs if p.startswith(f"mana:{self.player}")}
-        order = sorted(self.mana, key=lambda m: (not any(p in wanted for p, _ in m.outputs), len(m.inputs), m.id))
         current = dict(marking)
         steps: list[Step] = []
-        for m in order:
-            while self.net.enabled(current, m) and len(steps) < 40:
-                current = self.net.fire(current, m)
-                steps.append(Step(m.id))
-                if self.net.enabled(current, t):
-                    return steps
+        colours = [(p, w) for p, w in t.inputs if p.startswith(f"mana:{self.player}:")]
+        while len(steps) < 40:
+            # first the abilities making a colour `t` still lacks (not the mana count every
+            # ability adds to), those paid by no mana before the filters; the other abilities of a
+            # permanent that could make it last (a land making {C}, or any colour for {1}, is
+            # kept for the colour); the sources with the fewest choices first; then by id
+            missing = {p for p, w in colours if current.get(p, 0.0) < w.value(current)}
+            makers = [m for m in self.mana if any(p in missing for p, _ in m.outputs)]
+            kept = {p for m in makers for p, _ in m.inputs if not p.startswith("mana:")}
+            ready = [m for m in self.mana if self.net.enabled(current, m)]
+            if not ready:
+                return None
+            m = min(ready, key=lambda m: (m not in makers, any(p.startswith("mana:") for p, _ in m.inputs),
+                                          any(p in kept for p, _ in m.inputs),
+                                          max((self.flexibility[p] for p, _ in m.inputs), default=0),
+                                          len(m.inputs), m.id))
+            current = self.net.fire(current, m)
+            steps.append(Step(m.id))
+            if self.net.enabled(current, t):
+                return steps
         return None
 
     def moves(self, marking: Mapping[str, float], *, choices: Sequence[Transition] | None = None,

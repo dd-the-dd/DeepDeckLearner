@@ -1729,7 +1729,13 @@ class NetBuilder:
         units: list[str] = []
         for node in _walk(rule.get("effects")):
             if node.get("kind") == "addMana":
-                units += _mana_units(node.get("mana")) or ["C"]
+                mana = node.get("mana")
+                picks = [_mana_units(o) for o in mana.get("options") or []] \
+                    if isinstance(mana, Mapping) and mana.get("kind") == "chooseOne" else []
+                if picks and all(len(p) == 1 and len(p[0]) == 1 for p in picks):
+                    units.append("".join(dict.fromkeys(p[0] for p in picks)))  # one of these colours
+                else:
+                    units += _mana_units(mana) or ["C"]
         if not units:
             self.net.unclassified["manaAbility:noAddMana"] += 1
             return
@@ -2366,7 +2372,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             kind = f"stolen:{name}" if stolen else \
                 name if (side, name) in net.kinds or not creature else UNKNOWN_KIND
             tapped = bool(card.get("tapped"))
-            sick = bool(card.get("summoningSick") or card.get("summoningSickness"))
+            # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
+            # 702.10): a land or an artifact that entered this turn taps at once
+            sick = bool(card.get("summoningSick") or card.get("summoningSickness")) and creature \
+                and "haste" not in (net.kinds.get((side, kind)) or {}).get("keywords", ())
             zone = "tapped" if tapped else "new" if sick else "bf"
             instance = str(card.get("instanceId") or "")
             if creature and instance in attacking:
