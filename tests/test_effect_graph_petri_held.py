@@ -53,6 +53,16 @@ def test_a_target_the_opponent_can_sacrifice_waits_on_the_stack() -> None:
     assert not any(p.startswith(("held:", "stack:")) for p, v in fizzled.items() if v)
 
 
+def test_no_step_ends_while_my_move_waits_on_the_stack() -> None:
+    net = build_petri_net([EXILE] * 20, [MARTYR] * 20)
+    held = net.settle(net.fire(_start(net), "cast:me:Banish@Martyr~cast"))
+    enabled = {t.id for t in net.enabled_transitions(held)}
+    assert not any(net.transitions[tid].kind == "pass" for tid in enabled)  # it resolves first
+    assert "cast:me:Banish@Martyr~resolve" in enabled
+    resolved = net.settle(net.fire(held, "cast:me:Banish@Martyr~resolve"))
+    assert any(net.transitions[t.id].kind == "pass" for t in net.enabled_transitions(resolved))
+
+
 def test_a_target_nobody_can_answer_for_stays_atomic() -> None:
     net = build_petri_net([EXILE] * 20, [BEAR] * 20)
     assert "cast:me:Banish@Bear" in net.transitions
@@ -105,3 +115,13 @@ def test_an_enter_trigger_whose_target_left_takes_another() -> None:
     retarget = next(t for t in enabled if t.endswith("@Bear~retarget"))
     after = net.settle(net.fire(answered, retarget))
     assert not after.get("bf:opponent:Bear") and after.get("exile:opponent") == 1
+
+
+def test_a_walk_resolves_the_move_waiting_on_the_stack() -> None:
+    from deepdeck_examples.effect_graph.comparator import reach, view
+
+    net = build_petri_net([EXILE] * 20, [MARTYR] * 20)
+    start = _start(net)
+    target = view(net, net.resolve_held(net.settle(net.fire(start, "cast:me:Banish@Martyr~cast"))))
+    found = reach(net, start, target)
+    assert found.found and found.path[-1] == "cast:me:Banish@Martyr~resolve"

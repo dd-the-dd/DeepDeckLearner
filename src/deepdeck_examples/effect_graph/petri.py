@@ -5206,6 +5206,12 @@ class NetBuilder:
             for step in steps:
                 self.net.add(step)
             self.net.resolvers[mark] = steps
+        # a step does not end while a move waits on the stack (CR 117.4, 500.2): it resolves or
+        # fizzles first (`resolve_held`, or its `~resolve` and `~fizzle` moves)
+        for lock in sorted({f"stack:{first.side}" for (_, _, _), (first, *_) in held.items()}):
+            for t in self.net.transitions.values():
+                if t.kind == "pass":
+                    t.guards.append(Guard(lock, "<=", const(0)))
         self._retargets(retarget, originals)
 
     def _retargets(self, retarget: Mapping[str, tuple[Transition, str]], originals: Mapping[str, Transition]) -> None:
