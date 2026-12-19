@@ -623,11 +623,11 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
 
 IDLE_ZONES = ("bf", "tapped", "new")
 MAX_CHOSEN = 10
+"""The largest number a variant chooses when only its controller's counters bound it."""
 MAX_X_PICKS = 6
 """The most cards a spell that moves X chosen cards is read moving (`_x_picks`)."""
 MAX_X_VARIANTS = 128
 """The most casts read for a spell that moves X chosen cards (`_x_picks`)."""
-"""The largest number a variant chooses when only its controller's counters bound it."""
 SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
 """Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
 (before or after its combat damage; it then deals none). A blocked or blocking creature is held by
@@ -5728,6 +5728,17 @@ def _with_copies(weight: Expr, side: str) -> Expr:
     return Lin(value, ((value, f"storm:{side}", False),))
 
 
+def _x_entering(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The entering options of a creature whose counters count the X paid (`entering_options`
+    with more than one X), else none."""
+    from .cast_profile import entering_options
+
+    if not _is_type(definition, "Creature") or "{X}" not in str(definition.get("manaCost") or ""):
+        return []
+    options = entering_options(definition)
+    return options if len({o["x"] for o in options}) > 1 else []
+
+
 def _mentions_x(value: Any) -> bool:
     """A quantity that is (or holds) the X chosen as the spell is cast: a `decisionResult` of
     the `xValue` decision."""
@@ -5738,17 +5749,6 @@ def _mentions_x(value: Any) -> bool:
     if isinstance(value, (list, tuple)):
         return any(_mentions_x(v) for v in value)
     return False
-
-
-def _x_entering(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The entering options of a creature whose counters count the X paid (`entering_options`
-    with more than one X), else none."""
-    from .cast_profile import entering_options
-
-    if not _is_type(definition, "Creature") or "{X}" not in str(definition.get("manaCost") or ""):
-        return []
-    options = entering_options(definition)
-    return options if len({o["x"] for o in options}) > 1 else []
 
 
 def _entry_copy(definition: Mapping[str, Any]) -> Any:
