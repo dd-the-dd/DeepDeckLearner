@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 SCHEMA = "deepdeck-effect-graph/v2"
@@ -2270,6 +2270,7 @@ class NetBuilder:
             # restricts its blocks, which is why it goes there
             extra = sorted(attached["keywords"] - set(info["keywords"])) \
                 if q == owners[0] or BLOCKS_ONLY_FLYERS in attached["keywords"] else []
+            self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)  # the reader fills it
             if extra:
                 derived = register_kind(self.net, q, f"{kind}+{'+'.join(extra)}",
                                         power=info["power"] + power, toughness=info["toughness"] + toughness,
@@ -2282,6 +2283,8 @@ class NetBuilder:
             else:
                 inputs, outputs = [], [(f"boost:{q}:{kind}", carried_const(power)),
                                        (f"tough:{q}:{kind}", carried_const(toughness))]
+            holder = derived if extra else kind
+            outputs.append((self.net.place(f"enchants:{side}:{name}:{q}:{holder}", "rule", side), const(1)))
             out.append(Transition(
                 f"{base.id}@{kind}", base.kind, base.side, base.card, f"{base.label} on {kind}",
                 inputs=[*base.inputs, *inputs],
@@ -2560,6 +2563,55 @@ class NetBuilder:
             outputs=[*outputs, *outs], resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
             provenance={**t.provenance, "fight": [a, b], "fate": fate})
             for fate, guards, ins, outs, _, _ in fates]
+    def auras_fall(self) -> None:
+        """An Aura attached to a creature that leaves the battlefield goes to its owner's graveyard
+        (CR 704.5m). `enchants:side:Aura:q:kind` counts the Auras of that name on creatures of the
+        kind (its casts, the reader). A move that takes a creature of the kind off the battlefield
+        (it uses up one of its side's creatures and puts no creature back there) splits in two:
+        the creature with an Aura (the Aura goes too, if still there) and one without, which needs
+        a creature of the kind with no such Aura. Run after the combat net, before the signals."""
+        links: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
+        for place in self.net.places:
+            if place.startswith("enchants:"):
+                _, side, aura, q, kind = place.split(":", 4)
+                links[(q, kind)].append((place, side, aura))
+        if not links:
+            return
+        held = {*BATTLEFIELD_ZONES, "struck", "done", "dmg"}
+        pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for place, owner in self.net.pairs.items():
+            pairs[owner].append(place)
+        for t in list(self.net.transitions.values()):
+            if any(p.split(":", 1)[0] in BATTLEFIELD_ZONES for p, _ in t.outputs):
+                continue  # a creature put back (a move between places, a change of control)
+            taken = {(p.split(":", 2)[1], p.split(":", 2)[2]) for p, _ in t.inputs
+                     if p.split(":", 1)[0] in held and p.count(":") >= 2} | \
+                {self.net.pairs[p] for p, _ in t.inputs if p in self.net.pairs}
+            gone = sorted((q, kind) for q, kind in taken if (q, kind) in links
+                          and any(p == f"creatures:{q}" for p, _ in t.inputs))
+            if not gone:
+                continue
+            variants = [t]
+            for q, kind in gone:
+                present = Lin(-1.0, tuple((1.0, place, False) for place in (
+                    *(f"{zone}:{q}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")),
+                    *pairs.get((q, kind), []))), floor=-1e9)
+                for place, side, aura in links[(q, kind)]:
+                    there = Least(const(1), tokens(f"bf:{side}:{aura}"))
+                    split: list[Transition] = []
+                    for v in variants:
+                        split.append(replace(v, guards=[*v.guards, Guard(place, "<=", present)]))
+                        split.append(replace(
+                            v, id=f"{v.id}+{aura}", label=f"{v.label}, with {aura}",
+                            inputs=[*v.inputs, (place, const(1)), (f"bf:{side}:{aura}", there),
+                                    (f"perms:{side}", there)],
+                            outputs=[*v.outputs, (f"gy:{side}", there),
+                                     *([(f"gy:{side}:{aura}", there)] if f"gy:{side}:{aura}" in self.net.places else [])],
+                            provenance={**v.provenance, "aura": aura}))
+                    variants = split
+            del self.net.transitions[t.id]
+            for v in variants:
+                self.net.add(v)
 
     def picked_enters(self) -> None:
         """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
@@ -3312,6 +3364,7 @@ class NetBuilder:
         self.exile_instead()
         self.add_land_untaps()
         add_control_net(self.net)
+        self.auras_fall()
         self.zone_change_signals()
         self.combat_signals()
         self.player_signals()
@@ -3458,6 +3511,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     blocking = {str(b.get("blockerId")) for b in combat.get("blockers") or [] if isinstance(b, Mapping)}
     placed: dict[str, tuple[str, str]] = {}
     attachments: list[tuple[str, str, str]] = []
+    auras: list[tuple[str, str, str]] = []
     turn = observation.get("turnNumber")
     attackers_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                                   if isinstance(e, Mapping) and e.get("kind") == "attackerDeclared"
@@ -3543,6 +3597,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     marking[f"ctr:{side}:{kind}"] += plus
             if (side, name) in net.equipment:
                 attachments.append((side, name, str(card.get("attachedTo") or "")))
+            elif "Aura" in str(definition.get("typeLine") or "") and card.get("attachedTo"):
+                auras.append((side, name, str(card.get("attachedTo"))))
             if creature and _number(card.get("damageMarked")) > 0:
                 marking[f"dmg:{side}:{kind}"] += _number(card.get("damageMarked"))
             if creature and (side, kind) in net.kinds:
@@ -3599,6 +3655,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         # an Equipment is attached to a creature of a kind, or to nothing
         carrier = placed.get(holder)
         place = f"carry:{side}:{name}:{carrier[1]}" if carrier and carrier[0] == side else f"loose:{side}:{name}"
+        if place in net.places:
+            marking[place] += 1
+    for side, name, holder in auras:
+        # an Aura on a creature of a kind (`auras_fall` sends it to the graveyard with it)
+        carrier = placed.get(holder)
+        place = f"enchants:{side}:{name}:{carrier[0]}:{carrier[1]}" if carrier else ""
         if place in net.places:
             marking[place] += 1
     _granted(net, marking, observation, placed)
