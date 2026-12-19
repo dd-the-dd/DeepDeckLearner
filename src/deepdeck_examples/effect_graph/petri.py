@@ -543,7 +543,7 @@ LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
 """Trigger events read from a permanent leaving the battlefield (`zone_change_signals`)."""
 BATTLEFIELD_ZONES = ("bf", "tapped", "new", "atk", "blocking")
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
-                            "tapPermanent", "gainControlPermanent"})
+                            "tapPermanent", "gainControlPermanent", "damageByPower"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
 UNKNOWN_KIND = "unlisted"
 """The kind of a creature on the battlefield that no list names (a token, a stolen card): power 0,
@@ -1674,6 +1674,17 @@ class NetBuilder:
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if edge.get("filter") and (definition is None or not self._matches(definition, edge["filter"])):
                 continue
+            if effect == "damageByPower":
+                # the creature stays; its controller loses life equal to its power
+                for zone in BATTLEFIELD_ZONES:
+                    out.append(Transition(
+                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}", base.kind, base.side, base.card,
+                        f"{base.label} -> {kind} (its power to its controller)",
+                        inputs=list(base.inputs), reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
+                        guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
+                        outputs=[*base.outputs, (f"lifeLost:{q}", power_of(q, kind, info))],
+                        provenance={**base.provenance, "target": kind, "effect": effect}))
+                continue
             if pump is not None:
                 # +X/+Y on an opponent's creature until end of turn: its kind's end-of-turn bonus
                 own = next((arc for arc in base.outputs if arc[0] == f"powerEot:{side}"), None)
@@ -2211,6 +2222,26 @@ class NetBuilder:
                         for variant in (self.untap_variants(countered, side, rule) if untaps else [countered]):
                             for anywhere in self.sacrificed_itself(variant, side, name, rule):
                                 self.net.add(anywhere)
+
+    def picked_enters(self) -> None:
+        """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
+        a library) has its enter triggers there, as when it is cast (`self.etb`): its arcs, and a
+        variant per target they choose. Run once every card's triggers are read."""
+        for t in list(self.net.transitions.values()):
+            name = t.provenance.get("picks")
+            if not name or t.provenance.get("entered"):
+                continue
+            owner = next((p.split(":")[1] for p, _ in t.outputs
+                          if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [name]), None)
+            entries = self.etb.get(f"{owner}:{name}") if owner else None
+            if not entries:
+                continue
+            del self.net.transitions[t.id]
+            t.inputs += [arc for ins, _, _ in entries for arc in ins]
+            t.outputs += [arc for _, outs, _ in entries for arc in outs]
+            t.provenance = {**t.provenance, "entered": name}
+            for variant in self.expand_picks(t, [pick for _, _, more in entries for pick in more]):
+                self.net.add(variant)
 
     def _attach_request(self, side: str, name: str) -> list[tuple[str, Expr]]:
         if (side, name) not in self.net.equipment:
@@ -2841,6 +2872,7 @@ class NetBuilder:
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.picked_enters()
         self.equipment_moves()
         self.exile_instead()
         self.add_land_untaps()
