@@ -1045,8 +1045,8 @@ def test_an_equipment_moves_its_bonus_from_the_creature_it_was_on() -> None:
                     "bf:me:Bear": 1, "creatures:me": 1, "perms:me": 2, "hand:me": 1, "hand:me:Goat": 1,
                     "mana:me": 1, "mana:me:W": 1})
     marking = net.settle(net.fire(marking, "cast:me:Goat"))  # its enter trigger resolves on its own
-    assert marking["equipReq:me:Rig"] == 1
-    marking = net.fire(marking, "attach:me:Rig:Bear>Goat@new")
+    assert marking["equipReq:me:Rig>Goat"] == 1  # to the creature that entered
+    marking = net.fire(marking, "attach:me:Rig:Bear>Goat@new:entered")
     assert marking.get("boost:me:Bear", 0) == 0 and marking.get("tough:me:Bear", 0) == 0
     assert marking["boost:me:Goat"] == 1 and marking["tough:me:Goat"] == 1 and marking["carry:me:Rig:Goat"] == 1
     assert "attach:me:Rig:stays" in net.transitions and "equip:me:Rig" in net.transitions
@@ -1355,3 +1355,20 @@ def test_the_cards_shown_on_top_of_a_library_are_seen() -> None:
         observation["observation"]["players"][0]["library"] = library  # its top last
         marking = marking_from_decision(net, observation)
         assert marking.get("lib:me", 0) == len(library) and marking.get("libSeen:me", 0) == seen
+
+
+def test_an_equipment_that_attaches_to_the_creature_that_entered_offers_only_that_one() -> None:
+    net = build_petri_net([RIG] * 5 + [BEAR] * 10 + [GOAT] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Rig": 1, "carry:me:Rig:Bear": 1, "boost:me:Bear": 1, "tough:me:Bear": 1,
+                    "bf:me:Bear": 1, "creatures:me": 1, "perms:me": 2, "hand:me": 1, "hand:me:Goat": 1,
+                    "mana:me": 1, "mana:me:W": 1})
+    marking = net.fire(marking, "cast:me:Goat")
+    assert marking.get("trig:me:Rig:1@Goat") == 1 and not marking.get("trig:me:Rig:1")
+    moves = [t for t in net.enabled_transitions(net.fire(marking, "trigger:me:Rig:1@Goat"))
+             if t.kind == "attach"]
+    assert sorted(t.id for t in moves) == ["attach:me:Rig:Bear>Goat@new:entered", "attach:me:Rig:stays>Goat"]
+    declined = net.settle(net.fire(net.fire(marking, "trigger:me:Rig:1@Goat"), "attach:me:Rig:stays>Goat"))
+    assert declined["carry:me:Rig:Bear"] == 1 and not declined.get("equipReq:me:Rig>Goat")
+    moved = net.settle(net.fire(net.fire(marking, "trigger:me:Rig:1@Goat"), "attach:me:Rig:Bear>Goat@new:entered"))
+    assert moved["carry:me:Rig:Goat"] == 1 and moved["boost:me:Goat"] == 1 and not moved.get("boost:me:Bear")
