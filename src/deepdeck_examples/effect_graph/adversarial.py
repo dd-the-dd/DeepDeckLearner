@@ -856,14 +856,11 @@ class AndOrSearch:
         self.blocks_complete = True
         if not blocks:
             return []
-        natural = self._natural_block_sets(marking, landmarks, [t for t in blocks if "#help" not in t.id])
         every = self._every_block_set(marking, blocks)
-        if every is None:
-            self.blocks_complete = False
-            return natural
-        # the natural answers first: the likeliest refutations, tried first when the numbers tie
-        first = {marking_key(child): i for i, (_, child) in enumerate(natural)}
-        return sorted(every, key=lambda e: first.get(marking_key(e[1]), len(first)))
+        if every is not None:
+            return every
+        self.blocks_complete = False
+        return self._natural_block_sets(marking, landmarks, [t for t in blocks if "#help" not in t.id])
 
     def _every_block_set(self, marking: Mapping[str, float],
                          blocks: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
