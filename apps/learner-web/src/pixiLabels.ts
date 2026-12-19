@@ -165,6 +165,7 @@ export const PIXI_LABELS = {
   spectatorHands: "Visible hands",
   stack: "Stack",
   stackControlledBy: "Controlled by {name}",
+  summoningSick: "Summoning sick: can't attack or tap this turn",
   stackEmpty: "The stack is empty.",
   stackKinds: {
     activatedAbility: "Activated ability",
