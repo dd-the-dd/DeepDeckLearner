@@ -688,3 +688,78 @@ def test_gaining_life_fires_the_controllers_life_gain_trigger() -> None:
     assert [w.value({"bf:me:Chalice": 1}) for p, w in cast.outputs if p == "trig:me:Chalice:0"] == [1]
     assert not any(p == "trig:me:Chalice:0" for t in net.transitions.values() if t.side == "opponent"
                    for p, _ in t.outputs)
+
+
+SPORES: dict[str, Any] = {  # makes a 1/1 Saproling; sacrifice a Saproling: you gain 1 life
+    "name": "Spores", "typeLine": "Creature — Fungus", "manaCost": "{G}", "power": "1", "toughness": "1",
+    "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"},
+               "event": {"kind": "stepBegan", "step": "upkeep", "player": {"kind": "controllerOf", "object": {"kind": "self"}}},
+               "effects": [{"kind": "createTokens", "quantity": {"kind": "integer", "value": 1},
+                            "controller": {"kind": "controllerOf", "object": {"kind": "self"}},
+                            "token": {"types": ["Creature"], "subtypes": ["Saproling"], "colors": ["Green"],
+                                      "power": {"kind": "integer", "value": 1},
+                                      "toughness": {"kind": "integer", "value": 1}, "abilities": []}}]},
+              {"kind": "activatedAbility", "source": {"kind": "self"},
+               "costs": [{"kind": "sacrificePermanent", "permanent": {"id": "cost", "kind": "chosenObject"}}],
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"kind": "chooseObjects", "id": "cost", "quantity": {"kind": "exactly", "value": {"kind": "integer", "value": 1}},
+                    "candidates": {"kind": "permanents", "where": {"kind": "subtypeContains", "value": "Saproling"},
+                                   "controller": {"kind": "controllerOf", "object": {"kind": "self"}}}}]},
+               "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 1},
+                            "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}],
+}
+
+
+def test_a_token_the_ir_describes_is_a_kind_named_as_the_engine_names_it() -> None:
+    net = build_petri_net([SPORES] * 5, [BEAR] * 20)
+    assert net.kinds[("me", "Saproling")]["power"] == 1 and not net.kinds[("me", "Saproling")]["cardCopy"]
+    assert ("new:me:Saproling", 1.0) in [(p, w.value({})) for p, w in net.transitions["trigger:me:Spores:0"].outputs]
+    assert not any(t.startswith("cast:me:Saproling") for t in net.transitions)  # a token is never cast
+    # a Saproling sacrificed by its subtype, never the Fungus
+    assert "act:me:Spores:1~Saproling" in net.transitions and "act:me:Spores:1~Spores" not in net.transitions
+    assert net.unclassified.get("cost:sacrificeAnother:notCreature", 0) == 0
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Spores": 1, "bf:me:Saproling": 1, "creatures:me": 2, "perms:me": 2})
+    marking = net.settle(net.fire(marking, "act:me:Spores:1~Saproling"))
+    assert marking.get("bf:me:Saproling", 0) == 0 and marking["lifeGained:me"] == 1
+    assert marking.get("gy:me:Saproling", 0) == 0 and marking.get("gy:me", 0) == 0  # it ceases to exist
+
+
+def test_the_reader_names_a_token_as_its_kind() -> None:
+    net = build_petri_net([SPORES] * 5, [BEAR] * 20)
+    token = {"instanceId": "t1", "controller": "p1", "owner": "p1",
+             "definition": {"name": "Saproling Token", "typeLine": "Creature - Saproling", "isToken": True,
+                            "power": "1", "toughness": "1", "rules": []}}
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [token]},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain"}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking.get("bf:me:Saproling") == 1 and not marking.get("bf:me:unlisted")
+
+
+WITHER: dict[str, Any] = {  # target creature gets -1/-1 until end of turn
+    "name": "Wither", "typeLine": "Instant", "manaCost": "{B}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1, "candidates": _CREATURES}]},
+               "effects": [{"kind": "modifyPowerToughness", "duration": {"kind": "untilEndOfCurrentTurn"},
+                            "object": {"kind": "chosenTarget", "id": "target"},
+                            "power": {"kind": "integer", "value": -1}, "toughness": {"kind": "integer", "value": -1}}]}],
+}
+
+
+def test_a_minus_one_on_a_target_kills_a_one_toughness_creature() -> None:
+    elf = {**BEAR, "name": "Elf", "power": "1", "toughness": "1"}
+    net = build_petri_net([WITHER] * 5 + [elf] * 5, [BEAR] * 10 + [elf] * 10)
+    wither = {t for t in net.transitions if t.startswith("cast:me:Wither")}
+    assert "cast:me:Wither@Elf" in wither and "cast:me:Wither@Elf:mine" in wither  # either side's X/1
+    shrunk = net.transitions["cast:me:Wither@Bear"]  # a 2/2 survives -1/-1, smaller until end of turn
+    assert ("bf:opponent:Bear", 1.0) in [(p, w.value({})) for p, w in shrunk.reads]
+    assert {p: w.value({}) for p, w in shrunk.outputs if "Eot:" in p} == {"boostEot:opponent:Bear": -1.0,
+                                                                         "toughEot:opponent:Bear": -1.0}
+    assert not any(p.startswith("powerEot:") for p, _ in net.transitions["cast:me:Wither"].outputs)  # no pump
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:opponent:Elf": 1, "creatures:opponent": 1, "perms:opponent": 1, "hand:me": 1,
+                    "hand:me:Wither": 1, "mana:me": 1, "mana:me:B": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Wither@Elf"))
+    assert marking.get("bf:opponent:Elf", 0) == 0 and marking["gy:opponent"] == 1
