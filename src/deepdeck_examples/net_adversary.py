@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from deepdeck_agent import Agent, Decision, DecisionResponse
@@ -99,8 +99,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The view quantities on which the Engine left the proven lines, blamed on a transition
         and its IR primitive (the most recent `MAX_DIVERGENCES`)."""
         self._distrust: dict[str, Any] | None = None
-        self._aimed: tuple[str, str, bool] | None = None
-        """The last planned step's (source card, target card, the target is the opponent's): a
+        self._aimed: tuple[frozenset[str], str, bool] | None = None
+        """The last planned step's (source cards, target card, the target is the opponent's): a
         target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
@@ -211,7 +211,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _first_action(self, net: PetriNet, plan: Sequence[Step]) -> Step | None:  # type: ignore[override]
         if self._paying is not None and plan and net.transitions[plan[0].transition].kind == "mana":
             return plan[0]  # a tap of the move being paid for
-        return NetPlannerAgent._first_action(net, plan)
+        step = NetPlannerAgent._first_action(net, plan)
+        if step is not None and self._line is not None:
+            # the moves the follower played: what they change, the Engine has done
+            self._line.setdefault("played", set()).add(step.transition)
+        return step
 
     def _search_plan(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         started = time.perf_counter()
@@ -389,16 +393,23 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
             if divergences and all(favourable(d) for d in divergences) and \
-                    not _unseen_changes(net, _after(chain, current)):
+                    not _unexplained(net, _unseen_changes(net, _after(chain, current)), line.get("played", ())):
                 # the Engine is ahead of the proof (a creature stronger than the net reads): the
                 # proof still holds; the divergence is kept for the audit. Not when the moves the
                 # node assumes since the line's node changed what the view cannot tell apart (a
                 # keyword gained, as a derived kind the view folds into its base kind): the node
-                # may assume a move the Engine has not made, so only an exact match counts
+                # may assume a move the Engine has not made, so only an exact match counts; unless
+                # a move the follower played writes those places (the Engine made that move)
                 self.counters["line.favourable"] += 1
                 self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
                                                           **d.to_dict()} for d in divergences)][-MAX_DIVERGENCES:]
                 divergences = []
+            if not divergences and candidate is not current and _blind(net, _after(chain, current)):
+                # a move since the line's node changed a card's place but not the view: the
+                # Engine's position cannot show it was made, so the node may assume a step the
+                # follower has not played yet (the node before it still matches)
+                self.counters["line.blindStep"] += 1
+                continue
             if not divergences:
                 found = candidate
             elif closest is None or len(divergences) < closest[0]:
@@ -563,6 +574,17 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # a spree) are another move
             fewest = min(len(_modes(a)) for a in actions)
             actions = [a for a in actions if len(_modes(a)) == fewest]
+        x = t.provenance.get("x")
+        if actions and isinstance(x, int | float):
+            # the X the plan pays
+            paid = [a for a in actions if (a.raw.get("decisions") or {}).get("xValue") == x]
+            actions = paid or actions
+        others = _named(net, t)
+        if actions and others:
+            # the other cards the move names: the creatures that fight, the card discarded, the
+            # permanents untapped, tapped for a cost or attached to
+            covering = [a for a in actions if _covers(decision, others, _target_ids(a.raw.get("decisions")))]
+            actions = covering or actions
         aimed = t.provenance.get("targetPlayer")
         if actions and aimed in {"me", "opponent"}:
             # the player the plan's effect is aimed at: its controller, or an opponent
@@ -578,6 +600,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             t.provenance.get("grant") == "cantBlock" else ("me", "opponent")
         # counters go on the kind of the side the variant names (`...#<side>:<kind>`)
         holder = _counters_side(t) if kind == t.provenance.get("counters") else None
+        if kind == t.provenance.get("target"):
+            holder = _target_side(net, t, kind)  # the side whose permanent the move reads or takes
         if holder is not None:
             sides = (holder,)
         found = next((side for side in sides if (side, kind) in net.kinds), None)
@@ -586,7 +610,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if not card:
             return actions
         if t.provenance.get("target"):
-            self._aimed = (str(_acting_card(net, t)), str(card), found == "opponent")
+            # the trigger that chooses it may be the move's own, or that of the card it puts
+            # onto the battlefield (`entered`, `picks`)
+            sources = {str(_acting_card(net, t)), *(str(t.provenance[k]) for k in ("entered", "picks")
+                                                     if isinstance(t.provenance.get(k), str))}
+            self._aimed = (frozenset(_fold(n) for n in sources), str(card), found == "opponent")
         mine_only = bool(t.provenance.get("granted")) or holder == "me"  # a creature of mine, not the opponent's
         theirs_only = holder == "opponent"
 
@@ -606,20 +634,34 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
         # the one the plan's step aimed at, on the side it aimed at
-        source, card, theirs = self._aimed
+        sources, card, theirs = self._aimed
+        on_side: list[Action] = []
         for action in decision.actions:
-            if _fold(source) not in _names(getattr(decision.card_for(action), "name", None)):
+            if not sources & _names(getattr(decision.card_for(action), "name", None)):
                 continue
             targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
-            if targets and all(target is not None and _fold(card) in _names(target.name)
-                               and (target.controller != decision.player_id) == theirs for target in targets):
-                self._aimed = None
-                self.counters["planned.target"] += 1
-                self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
-                                     "reason": f"{action.label or action.id}: the plan's step aimed at {card}.",
-                                     "netPlan": {"model": MODEL}}
-                return decision.choose(action)
+            if not targets or not all(target is not None and (target.controller != decision.player_id) == theirs
+                                      for target in targets):
+                continue
+            on_side.append(action)
+            if all(target is not None and _fold(card) in _names(target.name) for target in targets):
+                return self._aimed_choice(decision, action, "planned.target",
+                                          f"{action.label or action.id}: the plan's step aimed at {card}.")
+        if on_side:
+            # the planned target left before the trigger resolved (sacrificed in response): the
+            # line no longer holds (the next decision re-proves), but the target stays on the side
+            # the plan aimed at, never a permanent of the other side
+            return self._aimed_choice(decision, on_side[0], "planned.targetGone",
+                                      f"{on_side[0].label or on_side[0].id}: {card}, the plan's target, is gone; "
+                                      f"a target on the same side instead.")
         return None
+
+    def _aimed_choice(self, decision: Decision, action: Action, counter: str, reason: str) -> DecisionResponse:
+        self._aimed = None
+        self.counters[counter] += 1
+        self._explanation = {"kind": decision.kind, "choice": action.label or action.id, "reason": reason,
+                             "netPlan": {"model": MODEL}}
+        return decision.choose(action)
 
     # -- explanations
 
@@ -783,6 +825,59 @@ def _counters_side(t: Transition) -> str | None:
     return side if side in {"me", "opponent"} else None
 
 
+def _target_side(net: PetriNet, t: Transition, kind: str) -> str | None:
+    """The side of the move's target: the one side whose battlefield place of the target kind
+    (`<zone>:<side>:<kind>`) the move reads or takes; None when it names none, or both."""
+    sides = {place.split(":", 2)[1] for place, _ in (*t.inputs, *t.reads)
+             if place.count(":") >= 2 and place.split(":", 2)[2] == kind
+             and place.split(":", 1)[0] in BATTLEFIELD_PLACES}
+    return next(iter(sides)) if len(sides) == 1 and sides <= set(net.players) else None
+
+
+def _named(net: PetriNet, t: Transition) -> list[tuple[str, str]]:
+    """(card, side) of each card the move names besides its target: the two creatures that fight
+    (mine, then the opponent's), the card it discards, the permanent it untaps or attaches to, the
+    permanents it taps for its cost."""
+    side = t.side or "me"
+    foe = next((q for q in net.players if q != side), "opponent")
+
+    def card(q: str, kind: object) -> tuple[str, str]:
+        return str((net.kinds.get((q, str(kind))) or {}).get("card") or kind), q
+
+    p = t.provenance
+    out: list[tuple[str, str]] = []
+    fight = p.get("fight")
+    if isinstance(fight, list | tuple) and len(fight) == 2:
+        out += [card(side, fight[0]), card(foe, fight[1])]
+    out += [card(side, p[key]) for key in ("untaps", "attachTo") if isinstance(p.get(key), str)]
+    if isinstance(p.get("discards"), str):
+        out.append((str(p["discards"]), side))
+    tapped = p.get("tapped")
+    if isinstance(tapped, list | tuple):
+        out += [card(side, k) for k in tapped]
+    return out
+
+
+def _covers(decision: Decision, named: Sequence[tuple[str, str]], ids: set[str]) -> bool:
+    """Each named card is a distinct one of these instances, on its side (a card whose controller
+    and owner are unknown fits either)."""
+    left = set(ids)
+    for name, q in named:
+        hit = None
+        for i in sorted(left):
+            target = decision.game.card(i)
+            if target is None or _fold(name) not in _names(target.name):
+                continue
+            holder = target.controller or target.owner
+            if not holder or (holder == decision.player_id) == (q == "me"):
+                hit = i
+                break
+        if hit is None:
+            return False
+        left.discard(hit)
+    return True
+
+
 def _card_name(decision: Decision, instance_id: str) -> str | None:
     card = decision.game.card(instance_id)
     return card.name if card is not None else None
@@ -874,6 +969,32 @@ def _unseen_changes(net: PetriNet, chain: Sequence[Node]) -> list[str]:
             if before.marking.get(place, 0.0) != after.marking.get(place, 0.0) and _unseen(net, place):
                 out.add(place)
     return sorted(out)
+
+
+BATTLEFIELD_PLACES = frozenset({"bf", "tapped", "new", "atk", "struck", "done", "blocking"})
+"""The zones of a permanent's place on the battlefield (`<zone>:<side>:<kind>`)."""
+
+CARD_ZONES = BATTLEFIELD_PLACES | {"hand", "gy"}
+"""The zones of a card's place (`<zone>:<side>:<kind>`) a move that moves a card writes."""
+
+
+def _blind(net: PetriNet, chain: Sequence[Node]) -> bool:
+    """A move between consecutive nodes of `chain` moved a card (a card's place changed) and the
+    view stayed the same: the comparator cannot tell the two nodes apart."""
+    for before, after in zip(chain, chain[1:], strict=False):
+        moved = any(before.marking.get(place, 0.0) != after.marking.get(place, 0.0)
+                    and place.split(":", 1)[0] in CARD_ZONES and place.count(":") >= 2
+                    for place in set(before.marking) | set(after.marking))
+        if moved and view(net, before.marking) == view(net, after.marking):
+            return True
+    return False
+
+
+def _unexplained(net: PetriNet, places: Sequence[str], played: Iterable[str]) -> list[str]:
+    """The places none of the moves the follower played writes."""
+    written = {place for t_id in played if t_id in net.transitions
+               for place, _ in (*net.transitions[t_id].inputs, *net.transitions[t_id].outputs)}
+    return [p for p in places if p not in written]
 
 
 def _proof_paths(andor: AndOrSearch, root: Node,

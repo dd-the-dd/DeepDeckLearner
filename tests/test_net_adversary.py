@@ -969,3 +969,111 @@ def test_a_target_chosen_as_the_trigger_resolves_is_the_one_the_plan_aimed_at() 
     game["players"][1]["battlefield"] = [card("b2", BEAR, THEM)]
     response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
     assert response.action_id == "target-b2" and agent.counters["planned.target"] == 1
+    # the planned Bear left in response: another of their permanents, never my own Wurm
+    assert [a.id for a in agent._matching(_priority([zap], [], [], cast), net, Step("cast:me:Zap@Bear"))] == ["cast-zap"]
+    options = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "z1", "label": "Choose targets",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("w1", "o2")]
+    game["players"][1]["battlefield"] = [card("o2", OX, THEM)]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-o2" and agent.counters["planned.targetGone"] == 1
+
+
+def _zap_cast(*targets: tuple[str, ...], x: int | None = None) -> list[dict[str, Any]]:
+    out = []
+    for ids in targets:
+        decisions: dict[str, Any] = {"castSourceZone": "hand", **({"xValue": x} if x is not None else {})}
+        for n, i in enumerate(ids, 1):
+            decisions[f"targetPermanent{n}"] = [{"permanent": {"instanceId": i}}]
+        out.append({"id": "cast-" + "-".join(ids), "kind": "castSpell", "cardInstanceId": "z1", "label": "Cast Zap",
+                    "decisions": decisions})
+    return out
+
+
+ZAP_IN_HAND = {"instanceId": "z1", "controller": ME, "owner": ME, "definition": ZAP}
+
+
+def _zap_decision(options: list[dict[str, Any]], mine: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> Decision:
+    decision_ = _priority([ZAP_IN_HAND], mine, [], options)
+    decision_.game.raw["players"][1]["battlefield"] = theirs
+    return decision_
+
+
+def test_a_fight_takes_my_creature_and_the_opponents_creature_the_plan_names() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm"], hand=("Zap",))
+    _with(net, Transition("cast:me:Zap@fight:Wurm:Bear", "cast", "me", "Zap", "Zap: Wurm fights Bear",
+                          provenance={"card": "Zap", "fight": ["Wurm", "Bear"]}))
+    decision_ = _zap_decision(_zap_cast(("w1", "o1"), ("w1", "b2")), [card("w1", WURM, ME), card("o1", OX, ME)],
+                              [card("b2", BEAR, THEM)])
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Zap@fight:Wurm:Bear"))] == ["cast-w1-b2"]
+
+
+def test_a_target_is_on_the_side_whose_permanent_the_move_takes() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position([], hand=("Zap",), deck=(WURM, BEAR))
+    for t_id, side in (("cast:me:Zap@Bear:mine", "me"), ("cast:me:Zap@Bear", "opponent")):
+        _with(net, Transition(t_id, "cast", "me", "Zap", "Zap", inputs=[(f"bf:{side}:Bear", const(1))],
+                              provenance={"card": "Zap", "target": "Bear"}))
+    decision_ = _zap_decision(_zap_cast(("b1",), ("b2",)), [card("b1", BEAR, ME)], [card("b2", BEAR, THEM)])
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Zap@Bear:mine"))] == ["cast-b1"]
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Zap@Bear"))] == ["cast-b2"]
+
+
+def test_the_x_the_plan_pays() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position([], hand=("Zap",))
+    _with(net, Transition("cast:me:Zap:x2", "cast", "me", "Zap", "Zap (X=2)", provenance={"card": "Zap", "x": 2}))
+    options = [*_zap_cast(("b2",), x=1), *_zap_cast(("b2",), x=2)]
+    options[1]["id"] = "cast-x2"
+    agent = AdversarialPlannerAgent(Stub())
+    found = agent._matching(_zap_decision(options, [], [card("b2", BEAR, THEM)]), net, Step("cast:me:Zap:x2"))
+    assert [a.id for a in found] == ["cast-x2"]
+
+
+def test_a_move_the_view_cannot_see_is_blind() -> None:
+    from types import SimpleNamespace
+
+    from deepdeck_examples.net_adversary import _blind
+
+    net, _ = position(["Wurm"])
+    node = SimpleNamespace
+    # attacking before and after first-strike damage: the same view, another place
+    assert _blind(net, [node(marking={"atk:me:Wurm": 1.0}), node(marking={"struck:me:Wurm": 1.0})])
+    assert not _blind(net, [node(marking={"bf:me:Wurm": 1.0}), node(marking={"atk:me:Wurm": 1.0})])
+
+
+def test_a_change_the_view_cannot_see_is_explained_by_a_move_the_follower_played() -> None:
+    from deepdeck_examples.net_adversary import _unexplained
+
+    net, _ = position(["Wurm"])
+    _with(net, Transition("act:me:Key:0+unblockable@Wurm", "activate", "me", "Key", "Key: Wurm unblockable",
+                          inputs=[("bf:me:Wurm", const(1))], outputs=[("bf:me:Wurm+unblockable", const(1))]))
+    unseen = ["bf:me:Wurm+unblockable"]
+    assert _unexplained(net, unseen, ()) == unseen  # not played: the node may assume it
+    assert _unexplained(net, unseen, {"act:me:Key:0+unblockable@Wurm"}) == []
+
+
+def test_the_target_of_the_trigger_of_the_card_a_move_puts_onto_the_battlefield() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm"])
+    t_id = "act:me:Wurm:0:Ox@Bear"  # the Wurm returns an Ox; the Ox's enter trigger targets their Bear
+    _with(net, Transition(t_id, "activate", "me", "Wurm", "Wurm: Ox -> Bear", inputs=[("bf:opponent:Bear", const(1))],
+                          provenance={"card": "Wurm", "ability": 0, "picks": "Ox", "entered": "Ox", "target": "Bear"}))
+    activate = [{"id": "act-w", "kind": "activateAbility", "cardInstanceId": "w1", "label": "Activate Wurm",
+                 "decisions": {"abilityRuleIndex": 0}}]
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(_priority([], [card("w1", WURM, ME)], [], activate), net, Step(t_id))] == ["act-w"]
+    options = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "o1", "label": "Choose targets",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("x3", "b2")]
+    game = _priority([], [card("w1", WURM, ME), card("o1", OX, ME)], [], []).game.raw
+    game["players"][1]["battlefield"] = [card("x3", OX, THEM), card("b2", BEAR, THEM)]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-b2" and agent.counters["planned.target"] == 1
