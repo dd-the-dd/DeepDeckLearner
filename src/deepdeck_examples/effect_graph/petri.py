@@ -1193,7 +1193,25 @@ def _keywords(definition: Mapping[str, Any]) -> set[str]:
                 any(_blocks_only_flyers(m) and (m.get("blockers") or {}).get("kind") == "self"
                     for m in rule.get("modifiers") or [] if isinstance(m, Mapping)):
             found.add(BLOCKS_ONLY_FLYERS)
+    if "trample" not in found and any(_destroys_damaged(rule) for rule in definition.get("rules") or []):
+        found.add("deathtouch")  # without trample, the same in combat (`_destroys_damaged`)
     return found
+
+
+def _destroys_damaged(rule: Any) -> bool:
+    """"Whenever this deals combat damage to a creature, destroy that creature": in combat, the
+    creature it damages dies as with deathtouch (CR 702.2b), the trigger only later on the stack."""
+    if not isinstance(rule, Mapping) or rule.get("kind") != "triggeredAbility":
+        return False
+    event = rule.get("event") or {}
+    recipient = event.get("recipient") or {}
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    return event.get("kind") == "damageDealtBySource" and bool(event.get("combatOnly")) and \
+        (event.get("source") or {}).get("kind") == "self" and recipient.get("kind") == "permanent" and \
+        (recipient.get("where") or {}).get("kind") == "cardTypeContains" and \
+        (recipient.get("where") or {}).get("value") == "Creature" and not rule.get("condition") and \
+        len(effects) == 1 and effects[0].get("kind") == "destroyPermanent" and \
+        (effects[0].get("permanent") or {}).get("kind") == "triggeringPermanent"
 
 
 def _blocks_only_flyers(modifier: Mapping[str, Any]) -> bool:
@@ -3526,6 +3544,9 @@ class NetBuilder:
         for item in events or []:
             kind = item.get("kind")
             obj = (item.get("object") or {}).get("kind")
+            if _destroys_damaged(rule) and "deathtouch" in _keywords(self.definitions[side].get(name) or {}):
+                self.net.families["trigger:destroysDamaged"] += 1  # read as deathtouch (`_keywords`)
+                continue
             if kind == "enterBattlefield" and obj == "self":
                 condition = rule.get("condition")
                 if condition is None:
