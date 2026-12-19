@@ -399,6 +399,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
                                                           **d.to_dict()} for d in divergences)][-MAX_DIVERGENCES:]
                 divergences = []
+            if not divergences and candidate is not current and _blind(net, _after(chain, current)):
+                # a move since the line's node changed a card's place but not the view: the
+                # Engine's position cannot show it was made, so the node may assume a step the
+                # follower has not played yet (the node before it still matches)
+                self.counters["line.blindStep"] += 1
+                continue
             if not divergences:
                 found = candidate
             elif closest is None or len(divergences) < closest[0]:
@@ -563,6 +569,17 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # a spree) are another move
             fewest = min(len(_modes(a)) for a in actions)
             actions = [a for a in actions if len(_modes(a)) == fewest]
+        x = t.provenance.get("x")
+        if actions and isinstance(x, int | float):
+            # the X the plan pays
+            paid = [a for a in actions if (a.raw.get("decisions") or {}).get("xValue") == x]
+            actions = paid or actions
+        others = _named(net, t)
+        if actions and others:
+            # the other cards the move names: the creatures that fight, the card discarded, the
+            # permanents untapped, tapped for a cost or attached to
+            covering = [a for a in actions if _covers(decision, others, _target_ids(a.raw.get("decisions")))]
+            actions = covering or actions
         aimed = t.provenance.get("targetPlayer")
         if actions and aimed in {"me", "opponent"}:
             # the player the plan's effect is aimed at: its controller, or an opponent
@@ -578,6 +595,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             t.provenance.get("grant") == "cantBlock" else ("me", "opponent")
         # counters go on the kind of the side the variant names (`...#<side>:<kind>`)
         holder = _counters_side(t) if kind == t.provenance.get("counters") else None
+        if kind == t.provenance.get("target"):
+            holder = _target_side(net, t, kind)  # the side whose permanent the move reads or takes
         if holder is not None:
             sides = (holder,)
         found = next((side for side in sides if (side, kind) in net.kinds), None)
@@ -783,6 +802,59 @@ def _counters_side(t: Transition) -> str | None:
     return side if side in {"me", "opponent"} else None
 
 
+def _target_side(net: PetriNet, t: Transition, kind: str) -> str | None:
+    """The side of the move's target: the one side whose battlefield place of the target kind
+    (`<zone>:<side>:<kind>`) the move reads or takes; None when it names none, or both."""
+    sides = {place.split(":", 2)[1] for place, _ in (*t.inputs, *t.reads)
+             if place.count(":") >= 2 and place.split(":", 2)[2] == kind
+             and place.split(":", 1)[0] in BATTLEFIELD_PLACES}
+    return next(iter(sides)) if len(sides) == 1 and sides <= set(net.players) else None
+
+
+def _named(net: PetriNet, t: Transition) -> list[tuple[str, str]]:
+    """(card, side) of each card the move names besides its target: the two creatures that fight
+    (mine, then the opponent's), the card it discards, the permanent it untaps or attaches to, the
+    permanents it taps for its cost."""
+    side = t.side or "me"
+    foe = next((q for q in net.players if q != side), "opponent")
+
+    def card(q: str, kind: object) -> tuple[str, str]:
+        return str((net.kinds.get((q, str(kind))) or {}).get("card") or kind), q
+
+    p = t.provenance
+    out: list[tuple[str, str]] = []
+    fight = p.get("fight")
+    if isinstance(fight, list | tuple) and len(fight) == 2:
+        out += [card(side, fight[0]), card(foe, fight[1])]
+    out += [card(side, p[key]) for key in ("untaps", "attachTo") if isinstance(p.get(key), str)]
+    if isinstance(p.get("discards"), str):
+        out.append((str(p["discards"]), side))
+    tapped = p.get("tapped")
+    if isinstance(tapped, list | tuple):
+        out += [card(side, k) for k in tapped]
+    return out
+
+
+def _covers(decision: Decision, named: Sequence[tuple[str, str]], ids: set[str]) -> bool:
+    """Each named card is a distinct one of these instances, on its side (a card whose controller
+    and owner are unknown fits either)."""
+    left = set(ids)
+    for name, q in named:
+        hit = None
+        for i in sorted(left):
+            target = decision.game.card(i)
+            if target is None or _fold(name) not in _names(target.name):
+                continue
+            holder = target.controller or target.owner
+            if not holder or (holder == decision.player_id) == (q == "me"):
+                hit = i
+                break
+        if hit is None:
+            return False
+        left.discard(hit)
+    return True
+
+
 def _card_name(decision: Decision, instance_id: str) -> str | None:
     card = decision.game.card(instance_id)
     return card.name if card is not None else None
@@ -874,6 +946,25 @@ def _unseen_changes(net: PetriNet, chain: Sequence[Node]) -> list[str]:
             if before.marking.get(place, 0.0) != after.marking.get(place, 0.0) and _unseen(net, place):
                 out.add(place)
     return sorted(out)
+
+
+BATTLEFIELD_PLACES = frozenset({"bf", "tapped", "new", "atk", "struck", "done", "blocking"})
+"""The zones of a permanent's place on the battlefield (`<zone>:<side>:<kind>`)."""
+
+CARD_ZONES = BATTLEFIELD_PLACES | {"hand", "gy"}
+"""The zones of a card's place (`<zone>:<side>:<kind>`) a move that moves a card writes."""
+
+
+def _blind(net: PetriNet, chain: Sequence[Node]) -> bool:
+    """A move between consecutive nodes of `chain` moved a card (a card's place changed) and the
+    view stayed the same: the comparator cannot tell the two nodes apart."""
+    for before, after in zip(chain, chain[1:], strict=False):
+        moved = any(before.marking.get(place, 0.0) != after.marking.get(place, 0.0)
+                    and place.split(":", 1)[0] in CARD_ZONES and place.count(":") >= 2
+                    for place in set(before.marking) | set(after.marking))
+        if moved and view(net, before.marking) == view(net, after.marking):
+            return True
+    return False
 
 
 def _proof_paths(andor: AndOrSearch, root: Node,
