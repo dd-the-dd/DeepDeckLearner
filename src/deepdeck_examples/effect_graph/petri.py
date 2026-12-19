@@ -3843,6 +3843,16 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             _number(player.get("libraryCount") or player.get("librarySize"))
         marking[f"libSize:{side}"] = size
         marking[f"lib:{side}"] = size
+        if isinstance(library, list) and f"libSeen:{side}" in net.places:
+            # the Engine lists a library in order, its top last, each card the player does not know
+            # hidden in its place: the cards known from the top down are seen
+            top = 0
+            for card in reversed(library):
+                if not isinstance(card, Mapping) or _hidden_card(card):
+                    break
+                top += 1
+            if top:
+                marking[f"libSeen:{side}"] = float(top)
         limit = player.get("maxHandSize", 7)
         if limit is None:
             marking[f"noMaxHand:{side}"] = max(marking[f"noMaxHand:{side}"], 1)
@@ -4436,6 +4446,11 @@ def _entering_power(definition: Mapping[str, Any]) -> float:
     printed = _power(definition)
     options = entering_options(definition)
     return max(0.0, printed + max(float(o["power"]) for o in options)) if options else printed
+
+
+def _hidden_card(card: Mapping[str, Any]) -> bool:
+    """A card the Engine shows face down to the viewer: hidden in its zone, or with no name."""
+    return str(card.get("instanceId", "")).startswith("hidden:") or _card_name(card) in {"", "Hidden card"}
 
 
 def _card_name(card: Mapping[str, Any]) -> str:

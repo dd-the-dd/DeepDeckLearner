@@ -1344,3 +1344,14 @@ def test_a_keyword_the_engine_shows_puts_the_creature_in_its_derived_kind() -> N
     assert C.view(net, flying)["keyword:me:Leaper:flying"] == 1
     assert not C.view(net, grounded).get("keyword:me:Leaper:flying")  # the two views differ
     assert C.view(net, flying)["power:me"] == C.view(net, grounded)["power:me"] == 3  # the live power, once
+
+
+def test_the_cards_shown_on_top_of_a_library_are_seen() -> None:
+    net = build_petri_net([FOREST] * 10 + [BEAR] * 10, [BEAR] * 20)
+    hidden = {"instanceId": "hidden:library:p1:0", "definition": {"name": "Hidden card", "rules": []}}
+    forest, bear = {"instanceId": "f1", "definition": FOREST}, {"instanceId": "b1", "definition": BEAR}
+    for library, seen in (([hidden, forest, bear], 2), ([forest, bear], 2), ([forest, hidden], 0), ([], 0)):
+        observation = _observation([], 0)
+        observation["observation"]["players"][0]["library"] = library  # its top last
+        marking = marking_from_decision(net, observation)
+        assert marking.get("lib:me", 0) == len(library) and marking.get("libSeen:me", 0) == seen
