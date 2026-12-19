@@ -280,16 +280,17 @@ def test_a_regenerated_creature_is_tapped_and_leaves_combat_instead_of_dying() -
     mend = instant("Mend", {"kind": "installRegenerationShield", "object": TARGET, "duration": UNTIL_EOT})
     blade = instant("Blade", {"kind": "destroyPermanent", "permanent": TARGET})
     net = build_petri_net([mend, blade, creature("Wurm", 6, 6), MOUNTAIN], [BEAR])
-    fight = {"atk:me:Wurm": 1, "blocking:opponent:Bear": 1, "pair:me:Wurm:opponent:Bear": 1, "blockedKind:me:Wurm": 1,
+    # a blocked attacker sits in its pair place (`marking_from_decision`)
+    fight = {"blocking:opponent:Bear": 1, "pair:me:Wurm:opponent:Bear": 1, "blockedKind:me:Wurm": 1,
              "owedA:me:Wurm:opponent:Bear": 1, "owedB:me:Wurm:opponent:Bear:Bear": 1, "dmg:me:Wurm": 2,
              "creatures:me": 1, "perms:me": 1, "creatures:opponent": 1, "perms:opponent": 1}
     marking = main_phase(net, **fight, **{"hand:me": 2, "hand:me:Mend": 1, "hand:me:Blade": 1,
                                           "mana:me": 2, "mana:me:B": 2})
-    shielded = net.fire(marking, "cast:me:Mend#shield:me:Wurm@atk")
+    shielded = net.fire(marking, "cast:me:Mend#shield:me:Wurm@opponent@Bear")  # on the blocked attacker
     assert shielded["shield:me:Wurm"] == 1
-    assert not net.enabled(shielded, net.transitions["cast:me:Blade@Wurm:mine"])  # the shield is used first
-    after = net.fire(shielded, "cast:me:Blade@Wurm:regenerated@atk")
-    assert after["tapped:me:Wurm"] == 1 and after.get("atk:me:Wurm", 0) == 0 and after["creatures:me"] == 1
+    assert not net.enabled({**shielded, "bf:me:Wurm": 1}, net.transitions["cast:me:Blade@Wurm:mine"])  # shield first
+    after = net.fire(shielded, "cast:me:Blade@Wurm:regenerated@opponent@Bear")
+    assert after["tapped:me:Wurm"] == 1 and after["creatures:me"] == 1
     assert after.get("shield:me:Wurm", 0) == 0 and after.get("dmg:me:Wurm", 0) == 0
     for owed in ("pair:me:Wurm:opponent:Bear", "owedA:me:Wurm:opponent:Bear", "owedB:me:Wurm:opponent:Bear:Bear"):
         assert after.get(owed, 0) == 0  # out of combat: it deals and takes no combat damage

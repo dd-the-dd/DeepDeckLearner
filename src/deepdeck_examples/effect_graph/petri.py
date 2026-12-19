@@ -3684,6 +3684,18 @@ class NetBuilder:
             parts = place.split(":")
             return parts[0] in scratch and any(parts[i:i + 2] == [q, kind] for i in range(1, len(parts) - 1))
 
+        # a blocked attacker sits in its pair place: a shield may go on it there too
+        for t in list(self.net.transitions.values()):
+            shielded_kind = t.provenance.get("shield")
+            attacking = [p for p, _ in t.reads if p.startswith("atk:") and p.split(":", 2)[2] == shielded_kind]
+            if shielded_kind is None or not attacking or not t.id.endswith("@atk"):
+                continue
+            owner = attacking[0].split(":")[1]
+            for place in [p for p in self.net.places if p.startswith(f"pair:{owner}:{shielded_kind}:")]:
+                self.net.add(replace(
+                    t, id=f"{t.id[:-len('@atk')]}@{place.split(':', 3)[3].replace(':', '@')}",
+                    inputs=list(t.inputs), outputs=list(t.outputs), guards=list(t.guards),
+                    reads=[(place if p == attacking[0] else p, w) for p, w in t.reads]))
         done: set[tuple[str, str, str]] = set()
         for t in list(self.net.transitions.values()):
             kind = t.provenance.get("target")
@@ -3700,14 +3712,18 @@ class NetBuilder:
                 continue
             done.add((base.id, q, kind))
             out = [place for place in self.net.places if involved(place, q, kind)]
-            for zone in BATTLEFIELD_ZONES:
+            # where the creature is: a battlefield zone, or a blocked attacker's pair place
+            pairs = [place for place in out if place.startswith(f"pair:{q}:{kind}:")]
+            wheres = [(zone, f"{zone}:{q}:{kind}") for zone in BATTLEFIELD_ZONES] + \
+                [(place.split(":", 3)[3].replace(":", "@"), place) for place in pairs]
+            for zone, place in wheres:
                 regenerated = Transition(
                     f"{base.id}@{kind}:regenerated{'' if zone == 'bf' else '@' + zone}", base.kind, base.side,
                     base.card, f"{base.label} -> {kind} (regenerates)",
-                    inputs=[*base.inputs, (shield, const(1)), (f"{zone}:{q}:{kind}", const(1))],
+                    inputs=[*base.inputs, (shield, const(1)), (place, const(1))],
                     reads=list(base.reads), guards=list(base.guards),
                     outputs=[*base.outputs, (f"tapped:{q}:{kind}", const(1))],
-                    resets=[*base.resets, f"dmg:{q}:{kind}", *(out if zone in {"atk", "blocking"} else [])],
+                    resets=[*base.resets, f"dmg:{q}:{kind}", *(out if zone not in IDLE_ZONES else [])],
                     generic=base.generic, max_fires=base.max_fires,
                     provenance={**t.provenance, "regenerated": True})
                 self.net.add(regenerated)
@@ -5125,6 +5141,13 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     step = ENGINE_STEPS.get(str(observation.get("step") or "main1"), "main1")
     _set_phase(marking, net.players, active, step)
     _combat_progress(net, marking, combat, placed, step)
+    # a regeneration shield on a creature (CR 701.15a): on its kind, when the net reads shields
+    for modifier in observation.get("ruleModifiers") or []:
+        if isinstance(modifier, Mapping) and modifier.get("kind") == "regenerationShield" and \
+                str(modifier.get("cardInstanceId")) in placed:
+            side, kind = placed[str(modifier.get("cardInstanceId"))]
+            if f"shield:{side}:{kind}" in net.places:
+                marking[f"shield:{side}:{kind}"] += 1
     for side, name, holder in attachments:
         # an Equipment is attached to a creature of a kind, or to nothing
         carrier = placed.get(holder)
