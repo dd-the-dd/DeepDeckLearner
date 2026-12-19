@@ -1498,3 +1498,30 @@ def test_a_number_chosen_at_resolution_is_one_variant_per_number() -> None:
     assert spent["counters:me"] == 1 and spent.get("bf:opponent:Bear", 0) == 0  # pays 2: kills the bear
     assert not net.enabled(marking, net.transitions["cast:me:Surge:n4@Bear"])  # more than it has
     assert net.enabled({**marking, "counters:me": 1}, net.transitions["cast:me:Surge:n4@Bear"])
+
+
+def test_a_search_of_an_unknown_or_empty_library_still_pays_its_costs() -> None:
+    seeker = {"name": "Grave Seeker", "typeLine": "Creature — Demon", "manaCost": "{3}{B}", "power": "3",
+              "toughness": "3", "rules": [{
+                  "kind": "activatedAbility", "source": {"kind": "self"},
+                  "costs": [{"kind": "payLife", "amount": {"kind": "integer", "value": 2},
+                             "player": {"kind": "controllerOf", "object": {"kind": "self"}}}],
+                  "effects": [{"kind": "chooseCards", "id": "searchedCards", "minimum": 1, "maximum": 1,
+                               "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+                               "candidates": {"kind": "cards", "where": None, "zone": {
+                                   "kind": "library", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}}},
+                              {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "searchedCards"},
+                               "to": {"kind": "hand", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}}]}]}
+    net = build_petri_net([BEAR] * 20, [seeker] * 10 + [BEAR] * 10)
+    marking = initial_marking(net, active="opponent", step="main1")
+    marking.update({"bf:opponent:Grave Seeker": 1, "creatures:opponent": 1, "perms:opponent": 1})
+    for place in [p for p in marking if p.startswith("lib:opponent")]:
+        marking[place] = 0
+    empty = [t for t in net.transitions.values() if t.card == "Grave Seeker" and t.kind == "activate"
+             and net.enabled(marking, t)]
+    assert [t.id for t in empty] == ["act:opponent:Grave Seeker:0:nothing"]
+    assert net.fire(marking, empty[0])["lifeLost:opponent"] == 2  # its cost paid, no card found
+    marking["lib:opponent"] = 5  # five cards, none known by name
+    found = [t.id for t in net.transitions.values() if t.card == "Grave Seeker" and net.enabled(marking, t)]
+    assert found == ["act:opponent:Grave Seeker:0:unknown"]
+    assert net.fire(marking, found[0])["hand:opponent"] == marking.get("hand:opponent", 0) + 1
