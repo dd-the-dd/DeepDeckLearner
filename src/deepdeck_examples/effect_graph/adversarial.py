@@ -195,6 +195,15 @@ class Mover:
         waiting on the stack (kind `resolve`): it resolves once the opponent passes (`resolve_held`)."""
         self.mana = sorted((t for t in net.transitions.values()
                             if not t.urgent and t.kind == "mana" and t.side == player), key=lambda t: t.id)
+        self.pending: dict[str, list[Transition]] = defaultdict(list)
+        """Each place of a trigger of this player's that waits to go on the stack (`trig:`), and
+        the trigger moves that take it. CR 603.3: they go on the stack before the player gets
+        priority, so while one can, the player's only moves are those (their order a choice)."""
+        for t in net.transitions.values():
+            if not t.urgent and t.kind == "trigger" and t.side == player:
+                for place, _ in t.inputs:
+                    if place.startswith(f"trig:{player}:"):
+                        self.pending[place].append(t)
         self.flexibility = Counter(p for m in self.mana for p, _ in m.inputs if not p.startswith("mana:"))
         """How many mana abilities each permanent has (a land making one colour, or one of several)."""
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
@@ -262,6 +271,15 @@ class Mover:
                 found += self._anchors.get(place, ())
         found.sort(key=lambda item: item[0])
         return [t for order, t in found if forced or order < self._first_forced]
+
+    def triggers_first(self, marking: Mapping[str, float], held: set[str]) -> list[Transition]:
+        """The player's triggers waiting to go on the stack that can (CR 603.3), in id order;
+        [] when none waits, or none of those waiting can (no legal target, say)."""
+        if not self.pending:
+            return []
+        out = {t.id: t for place in held if place in self.pending for t in self.pending[place]
+               if t.id not in self.banned and self.with_mana(marking, t) is not None}
+        return [out[k] for k in sorted(out)]
 
     def with_mana(self, marking: Mapping[str, float], t: Transition) -> list[Step] | None:
         """`t` with the mana it needs made first: [] when enabled as is, None when no mana makes
@@ -394,6 +412,9 @@ class Mover:
         pool = self.candidates(marking, forced=forced) if choices is None \
             else list(choices) + (self.forced if forced else [])
         held = {p for p, v in marking.items() if v > 0}
+        triggers = self.triggers_first(marking, held) if choices is None else []
+        if triggers:
+            pool = triggers
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held:
                 continue
