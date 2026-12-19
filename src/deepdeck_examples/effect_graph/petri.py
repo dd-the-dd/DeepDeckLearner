@@ -1103,6 +1103,8 @@ class NetBuilder:
         permanents (its controller's, the opponents', anyone's; a filter; "another")."""
         """Event (`spellCast:me`, `landEnters:opponent`, ...) to (trigger place, side, card)."""
         self.statics: list[tuple[str, str, Mapping[str, Any]]] = []
+        self._scope: tuple[str, str] | None = None
+        """The card whose ability `effect_arcs` reads: its bound values (`_bindings`)."""
 
     # -- helpers
 
@@ -1118,6 +1120,9 @@ class NetBuilder:
 
         if isinstance(quantity, Mapping):
             kind = quantity.get("kind")
+            bound = self._bound_quantity(quantity, side)
+            if bound is not None:
+                return bound
             if kind == "integer":
                 value = quantity.get("value")
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -1144,6 +1149,44 @@ class NetBuilder:
             self.net.unclassified[f"quantity:{kind}"] += 1
         return const(1)
 
+    def _bound_quantity(self, quantity: Mapping[str, Any], side: str) -> Expr | None:
+        """A quantity read on the creature the ability sacrifices (its power or toughness: an
+        additional cost's bound value, the power of an effect's sacrificed object) is a
+        placeholder, `bound:power` or `bound:toughness`, that the sacrifice variants replace
+        with the power or toughness of the kind they sacrifice; the damage an effect dealt
+        (`boundValue` of its `bindDealtAs`) is that effect's amount; the source's own power or
+        toughness is its kind's."""
+        if self._scope is None:
+            return None
+        bindings = _bindings(self.definitions.get(self._scope[0], {}).get(self._scope[1]) or {})
+        kind = quantity.get("kind")
+        named = quantity.get("object")
+        obj: Mapping[str, Any] = named if isinstance(named, Mapping) else {}
+        if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "sacrificed":
+            stat = str(quantity.get("stat") or ("power" if kind == "powerOf" else "toughness"))
+            return tokens(f"bound:{stat}")
+        if kind == "decisionResult" and str(quantity.get("decisionId")) in bindings["stats"]:
+            return tokens(f"bound:{bindings['stats'][str(quantity.get('decisionId'))]}")
+        if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "singleBoundObject" \
+                and str(obj.get("binding")) in bindings["sacrificed"]:
+            return tokens(f"bound:{'power' if kind == 'powerOf' else 'toughness'}")
+        if kind == "boundValue" and str(quantity.get("id")) in bindings["dealt"]:
+            return self.quantity(bindings["dealt"][str(quantity.get("id"))], side)
+        if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "self":
+            # the source's own power or toughness: its creature kind's when the net tracks one,
+            # else the printed value
+            owner, name = self._scope
+            stat = "power" if kind == "powerOf" else "toughness"
+            own = [(k, info) for (q, k), info in self.net.kinds.items() if q == owner and info.get("card") == name]
+            if len(own) == 1:
+                return (power_of if stat == "power" else toughness_of)(owner, *own[0])
+            printed = (self.definitions.get(owner, {}).get(name) or {}).get(stat)
+            try:
+                return const(float(str(printed)))
+            except ValueError:  # none printed, or a star
+                return None
+        return None
+
     def mana_cost_arcs(self, side: str, mana_cost: Any, reducers: Iterable[tuple[float, str, bool]] = ()) -> tuple[
             list[tuple[str, Expr]], tuple[str, Expr] | None]:
         from .cast_profile import parse_cost
@@ -1163,6 +1206,14 @@ class NetBuilder:
             list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[Mapping[str, Any], str, str]]]:
         """Inputs and outputs from the v1 edges of one ability; the moves that pick a card by name
         (a tutor, a fetch, a reanimation) are returned apart, to expand by card."""
+        self._scope = (side, name)
+        try:
+            return self._effect_arcs(side, name, index)
+        finally:
+            self._scope = None
+
+    def _effect_arcs(self, side: str, name: str, index: int) -> tuple[
+            list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[Mapping[str, Any], str, str]]]:
         inputs: list[tuple[str, Expr]] = []
         outputs: list[tuple[str, Expr]] = []
         picks: list[tuple[Mapping[str, Any], str, str]] = []
@@ -1606,10 +1657,12 @@ class NetBuilder:
         else:
             t.outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
         t.outputs += self.signal(f"spellCast:{side}")
+        sacrificed = _sacrificed_creature(definition)
         for case, case_picks in self.conditioned(t, side, name, picks, permanent):
             for transition in self.expand_picks(case, case_picks):
                 for variant in self.attach_variants(transition, side, name):
-                    self.net.add(variant)
+                    for paid in (self.own_sacrifices(variant, side, name, *sacrificed) if sacrificed else [variant]):
+                        self.net.add(paid)
 
     def conditioned(self, t: Transition, side: str, name: str,
                     picks: list[tuple[Mapping[str, Any], str, str]], permanent: bool = True) -> list[
@@ -1964,30 +2017,38 @@ class NetBuilder:
             if "Creature" not in _types_in(where):
                 self.net.unclassified["cost:sacrificeAnother:notCreature"] += 1
                 continue
-            variants = []
-            for t in out:
-                # the cost's own count arc (the walker's `consumes`) is the sacrificed creature's
-                counted = next((arc for arc in t.inputs if arc[0] in {f"creatures:{side}", f"perms:{side}"}), None)
-                base_inputs = [arc for arc in t.inputs if arc is not counted]
-                for (q, kind), info in sorted(self.net.kinds.items()):
-                    if q != side or kind == UNKNOWN_KIND:
-                        continue
-                    if candidates.get("excludeSource") and info.get("card") == name:
-                        continue
-                    definition = self.definitions.get(q, {}).get(str(info.get("card")))
-                    if where and definition is not None and not self._matches(definition, where):
-                        continue
-                    for zone in IDLE_ZONES:  # ready, tapped or just arrived: any of them may be sacrificed
-                        variants.append(Transition(
-                            f"{t.id}~{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
-                            f"{t.label}, sacrificing {kind}",
-                            inputs=[*base_inputs, (f"{zone}:{q}:{kind}", const(1)), *_dies(q)], reads=list(t.reads),
-                            guards=list(t.guards), outputs=[*t.outputs, *_to_graveyard(q, info)],
-                            generic=t.generic, max_fires=t.max_fires,
-                            provenance={**t.provenance, "sacrifices": kind},
-                        ))
-            out = variants
+            out = [v for t in out for v in self.own_sacrifices(t, side, name, where, bool(candidates.get("excludeSource")))]
         return out
+
+    def own_sacrifices(self, t: Transition, side: str, name: str, where: Any, exclude_source: bool) -> list[Transition]:
+        """`t` sacrificing one creature of its controller's: one variant per creature kind of
+        theirs the filter accepts, in any idle zone (it leaves the battlefield and dies). A
+        quantity read on the sacrificed creature (`bound:power`, `bound:toughness`) becomes the
+        power or toughness of the kind."""
+        # the sacrifice's own count arc (the walker's `consumes`) is the sacrificed creature's
+        counted = next((arc for arc in t.inputs if arc[0] in {f"creatures:{side}", f"perms:{side}"}), None)
+        base_inputs = [arc for arc in t.inputs if arc is not counted]
+        variants = []
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            if q != side or kind == UNKNOWN_KIND:
+                continue
+            if exclude_source and info.get("card") == name:
+                continue
+            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            if where and definition is not None and not self._matches(definition, where):
+                continue
+            stats = {"bound:power": power_of(q, kind, info), "bound:toughness": toughness_of(q, kind, info)}
+            for zone in IDLE_ZONES:  # ready, tapped or just arrived: any of them may be sacrificed
+                variants.append(Transition(
+                    f"{t.id}~{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
+                    f"{t.label}, sacrificing {kind}",
+                    inputs=[*_bind_arcs(base_inputs, stats), (f"{zone}:{q}:{kind}", const(1)), *_dies(q)],
+                    reads=list(t.reads), guards=list(t.guards),
+                    outputs=[*_bind_arcs(t.outputs, stats), *_to_graveyard(q, info)],
+                    generic=t.generic, max_fires=t.max_fires,
+                    provenance={**t.provenance, "sacrifices": kind},
+                ))
+        return variants
 
     def land_untaps(self, side: str, rule: Mapping[str, Any]) -> list[tuple[str, Expr]]:
         """A spell that untaps up to N lands its controller chooses: N tokens of `untapLands`, each
@@ -2565,6 +2626,79 @@ def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[s
             marking[f"help:{p}:{a}:{q}:{b}"] += 1
             marking[f"helped:{p}:{a}"] += 1
             marking[f"owedH:{p}:{a}:{q}:{b}"] += len(owed)
+
+
+def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
+    """A card's bound values: `stats`, the decision ids an additional sacrifice binds to the
+    sacrificed creature's power or toughness; `sacrificed`, the bindings of the objects its
+    effects sacrifice; `dealt`, the bindings of the damage its effects deal, to their amount."""
+    out: dict[str, Any] = {"stats": {}, "sacrificed": set(), "dealt": {}}
+    stack: list[Any] = [definition.get("rules")]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Mapping):
+            if node.get("kind") == "sacrificePermanent":
+                for key, stat in (("bindPowerAs", "power"), ("bindToughnessAs", "toughness")):
+                    if node.get(key):
+                        out["stats"][str(node[key])] = stat
+            if node.get("kind") == "sacrificePermanents" and node.get("bind"):
+                out["sacrificed"].add(str(node["bind"]))
+            if node.get("kind") == "dealDamage" and node.get("bindDealtAs") and node.get("amount") is not None:
+                out["dealt"][str(node["bindDealtAs"])] = node["amount"]
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return out
+
+
+def _sacrificed_creature(definition: Mapping[str, Any]) -> tuple[Any, bool] | None:
+    """A spell that sacrifices one of its controller's creatures, as an additional cost or as an
+    effect: (the filter, whether the source is excluded), or None."""
+    from .walker import _types_in
+
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        declaration = rule.get("declaration") or {}
+        decisions = {str(d.get("id")): d for d in declaration.get("decisions") or [] if isinstance(d, Mapping)}
+        for cost in declaration.get("additionalCosts") or []:
+            chosen = cost.get("permanent") or {} if isinstance(cost, Mapping) else {}
+            if isinstance(cost, Mapping) and cost.get("kind") == "sacrificePermanent" and chosen.get("kind") == "chosenObject":
+                candidates = (decisions.get(str(chosen.get("id"))) or {}).get("candidates") or {}
+                if "Creature" in _types_in(candidates.get("where")):
+                    return candidates.get("where"), bool(candidates.get("excludeSource"))
+        for effect in rule.get("effects") or []:
+            player = (effect.get("player") or {}) if isinstance(effect, Mapping) else {}
+            if isinstance(effect, Mapping) and effect.get("kind") == "sacrificePermanents" \
+                    and player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") == "self" \
+                    and "Creature" in _types_in(effect.get("where")) \
+                    and (effect.get("count") or {}).get("value", 1) == 1:
+                return effect.get("where"), False
+    return None
+
+
+def _bind_expr(expr: Expr, stats: Mapping[str, Lin]) -> Expr:
+    """`expr` with the placeholder places of `stats` replaced by their expressions."""
+    if isinstance(expr, Lin):
+        if not any(place in stats for _, place, _ in expr.terms):
+            return expr
+        total, terms = expr.const, []
+        for coef, place, harmful in expr.terms:
+            if place in stats:
+                total += coef * stats[place].const
+                terms += [(coef * c, p, h) for c, p, h in stats[place].terms]
+            else:
+                terms.append((coef, place, harmful))
+        return Lin(total, tuple(terms), expr.floor)
+    if isinstance(expr, Least):
+        return Least(_bind_expr(expr.a, stats), _bind_expr(expr.b, stats))
+    if isinstance(expr, Unless):
+        return Unless(expr.place, _bind_expr(expr.inner, stats))
+    return expr
+
+
+def _bind_arcs(arcs: Iterable[tuple[str, Expr]], stats: Mapping[str, Lin]) -> list[tuple[str, Expr]]:
+    return [(place, _bind_expr(weight, stats)) for place, weight in arcs]
 
 
 def _live_power(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float:
