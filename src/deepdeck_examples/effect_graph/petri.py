@@ -599,6 +599,8 @@ LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
 BATTLEFIELD_ZONES = ("bf", "tapped", "new", "atk", "blocking")
 MADE_TOKEN: Mapping[str, Any] = {"name": "", "typeLine": "Token Creature", "types": ["Creature"], "rules": []}
 """What the net knows of a creature token a card makes with no kind of its own (`token:card:i`)."""
+UNTARGETABLE = frozenset({"hexproof", "shroud"})
+"""Keywords that keep another player's spells and abilities from targeting a permanent."""
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
                             "tapPermanent", "gainControlPermanent", "damageByPower"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
@@ -1460,6 +1462,8 @@ class NetBuilder:
         self.sweep_filters: dict[str, Any] = {}
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
         """Per pending `eachDestroy:` place: the sides, the filter, and the mode it belongs to."""
+        self.untargetable: list[tuple[str, str, Any, str | None]] = []
+        """(side, presence place, filter, source left out) of each "...you control have hexproof"."""
         """A pending damage to each creature place -> the IR filter of the creatures it hits."""
         self.lent: dict[str, dict[str, list[str]]] = {side: defaultdict(list) for side in self.decks}
         """Per side, a card's name to its granted abilities' pieces."""
@@ -3602,6 +3606,39 @@ class NetBuilder:
                     outputs=[(f"boost:{q}:{holder}", carried_const(-power)),
                              (f"tough:{q}:{holder}", carried_const(-toughness))]))
 
+    def untargetable_targets(self) -> None:
+        """Hexproof and shroud (CR 702.11b, 702.18a): a move that targets another player's creature
+        of a kind with either keyword (printed or granted to the kind) is not made; one on a
+        creature a static grants it to ("other creatures you control have hexproof") waits until
+        the static's source leaves (`untargetable:` empty). Run once the targets and fights are
+        expanded."""
+        from .graph import other
+
+        for t in list(self.net.transitions.values()):
+            side = str(t.side)
+            aimed: list[tuple[str, str]] = []
+            target, fight = t.provenance.get("target"), t.provenance.get("fight")
+            if isinstance(fight, list) and len(fight) == 2:
+                aimed.append((other(side), str(fight[1])))
+            elif isinstance(target, str):
+                aimed += [(parts[1], target) for parts in (p.split(":", 2) for p, _ in (*t.inputs, *t.reads))
+                          if len(parts) == 3 and parts[0] in BATTLEFIELD_ZONES and parts[2] == target
+                          and parts[1] != side]
+            for q, kind in aimed[:1]:
+                info = self.net.kinds.get((q, kind))
+                if info is None:
+                    continue
+                definition = self.definitions.get(q, {}).get(str(info.get("card"))) or \
+                    self.definitions.get(other(q), {}).get(str(info.get("card")))
+                printed = {str(a.get("kind")) for a in _keyword_abilities(definition or {})}
+                if UNTARGETABLE & ({*info["keywords"]} | printed):
+                    del self.net.transitions[t.id]
+                    break
+                for owner, place, where, left_out in self.untargetable:
+                    if owner == q and info.get("card") != left_out and \
+                            (not where or self.kind_accepts(definition, info, where)):
+                        t.guards.append(Guard(place, "<=", const(0), "prohibition"))
+
     def sweeps(self) -> None:
         """Damage to each creature a filter accepts (CR 120.3): the pending amount of a move
         (`swept:side:card:n`) goes to each creature kind of that side that the filter accepts
@@ -4587,6 +4624,22 @@ class NetBuilder:
                     # combat, from its kind's counters (`ctr`) while the source is there
                     self.net.families["grant:withCounter"] += 1
                     self.net.counter_grants[side].append((str(modifier.get("keyword")), name))
+                elif kind == "grantKeyword" and str(modifier.get("keyword")) in UNTARGETABLE and \
+                        (modifier.get("objects") or {}).get("kind") in {"permanents", "union"}:
+                    # "other creatures you control have hexproof": a target move on one of them waits
+                    # until the source leaves (`untargetable_targets`)
+                    self.net.families["grant:untargetable"] += 1
+                    place = self.net.place(f"untargetable:{side}:{name}:{at}", "prohibition", side, conserved=False)
+                    presence.append((place, const(1)))
+                    objects = modifier["objects"]
+                    for selector in objects.get("selectors") or [] if objects.get("kind") == "union" else [objects]:
+                        if not isinstance(selector, Mapping) or selector.get("kind") != "permanents":
+                            continue
+                        controller = (selector.get("controller") or {}).get("kind")
+                        for q in [side] if controller in {"controllerOf", "you"} else \
+                                [other(side)] if controller in {"opponentsOf", "opponent"} else [side, other(side)]:
+                            self.untargetable.append((q, place, selector.get("where"),
+                                                      name if selector.get("excludeSource") else None))
                 elif (modifier.get("objects") or {}).get("kind") == "attachedPermanent" and \
                         kind in {*CONTINUOUS, "grantKeyword"}:
                     # an Aura's bonus goes to the creature it enchants (`attach_variants`), not to all
@@ -4944,6 +4997,7 @@ class NetBuilder:
         self.picked_enters()
         self.granted_abilities()
         self.fights()
+        self.untargetable_targets()
         self.prowess()
         self.equipment_moves()
         self.exile_instead()
