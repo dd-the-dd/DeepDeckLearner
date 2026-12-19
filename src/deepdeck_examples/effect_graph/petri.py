@@ -2756,8 +2756,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     attackers_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                                   if isinstance(e, Mapping) and e.get("kind") == "attackerDeclared"
                                   and e.get("turnNumber") == turn)
-    # a card with two faces on the battlefield shows the face it was put there with (a modal
-    # double-faced land: "Sejiri Glacier"); the net names its card ("Sejiri Shelter // Sejiri Glacier")
+    # a card with two faces on the battlefield shows the face it was put there with; the net names
+    # its card ("Front // Back") unless that face is a kind of its own
     faces = {face: name for name in (key.split(":", 1)[1] for key in net.cards) if " // " in name
              for face in name.split(" // ") if not any(f"bf:{s}:{face}" in net.places for s in net.players)}
     for side in net.players:
