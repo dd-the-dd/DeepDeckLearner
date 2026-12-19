@@ -1054,3 +1054,39 @@ def test_the_reader_keeps_the_colour_of_floating_mana() -> None:
                    "activePlayerId": "p1", "step": "precombatMain"}
     marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
     assert marking["mana:me:W"] == 2 and marking["mana:me:G"] == 1 and not marking.get("mana:me:C")
+
+
+PINGER: dict[str, Any] = {  # {T}: this deals 1 damage to target creature
+    "name": "Pinger", "typeLine": "Creature — Wizard", "manaCost": "{1}{R}", "power": "1", "toughness": "1",
+    "rules": [{"kind": "activatedAbility", "source": {"kind": "self"}, "costs": [{"kind": "tap", "object": {"kind": "self"}}],
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"id": "targetPermanent", "kind": "chooseTargets", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+               "effects": [{"kind": "dealDamage", "amount": {"kind": "integer", "value": 1},
+                            "recipient": {"kind": "chosenTarget", "id": "targetPermanent"}, "source": {"kind": "self"}}]}],
+}
+
+
+def test_damage_a_creature_survives_is_marked_and_a_second_hit_kills_it() -> None:
+    net = build_petri_net([PINGER] * 20, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Pinger": 2, "creatures:me": 2, "bf:opponent:Bear": 1, "creatures:opponent": 1,
+                    "perms:opponent": 1})
+    marking = net.settle(net.fire(marking, "act:me:Pinger:0@Bear:marked"))
+    assert marking["dmg:opponent:Bear"] == 1 and marking["bf:opponent:Bear"] == 1
+    marking = net.settle(net.fire(marking, "act:me:Pinger:0@Bear"))
+    assert marking.get("bf:opponent:Bear", 0) == 0 and marking["gy:opponent:Bear"] == 1
+    assert marking.get("dmg:opponent:Bear", 0) == 0
+
+
+def test_damage_to_each_permanent_of_a_filter_is_not_damage_to_a_player() -> None:
+    spreader = {**PINGER, "name": "Spreader", "rules": [{**PINGER["rules"][0], "effects": [
+        *PINGER["rules"][0]["effects"],
+        {"kind": "dealDamage", "amount": {"kind": "integer", "value": 1}, "source": {"kind": "self"},
+         "recipient": {"kind": "eachPermanent", "where": {"kind": "and", "operands": [
+             {"kind": "cardTypeContains", "value": "Creature"},
+             {"kind": "sharesCharacteristic", "characteristic": "name",
+              "object": {"kind": "chosenTarget", "id": "targetPermanent"}}]}}}]}]}
+    net = build_petri_net([spreader] * 20, [BEAR] * 20)
+    abilities = [t for t in net.transitions.values() if t.id.startswith("act:me:Spreader")]
+    assert abilities and not any(place.startswith("lifeLost:") for t in abilities for place, _ in t.outputs)

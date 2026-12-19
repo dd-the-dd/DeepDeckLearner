@@ -1046,6 +1046,11 @@ class CardWalker:
                     self.emit("targets", self.ability, self.b.resource(s, "life"), path, quantity=quantity,
                               effect="dealDamage", powerOf=power_of)
             return
+        if recipient.get("kind") == "eachPermanent":
+            # damage to each permanent of a filter (a sweep, "each other creature with that name"):
+            # permanents, never a player's life
+            self.missing("dealDamage:eachPermanent", path)
+            return
         target = self.bindings.get(str(recipient.get("id", "")), {})
         candidates = target.get("targets")
         foe = other(self.side)

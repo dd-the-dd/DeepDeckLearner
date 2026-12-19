@@ -1666,8 +1666,22 @@ class NetBuilder:
                                  (f"toughEot:{q}:{kind}", carried_const(-damage))],
                         provenance={**base.provenance, "target": kind, "effect": effect}))
                 continue
+            finish: list[Guard] = []
             if damage is not None and damage < info["toughness"]:
-                continue
+                if effect != "dealDamage":
+                    continue
+                # damage it survives is marked on its kind until the cleanup step (CR 120.3e, 514.2);
+                # with damage already marked, it may be lethal (CR 704.5g)
+                kept = [arc for arc in base.outputs if face is None or arc is not face]
+                for zone in (*IDLE_ZONES, "atk", "blocking"):
+                    out.append(Transition(
+                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}:marked{':mine' if q == side else ''}",
+                        base.kind, base.side, base.card, f"{base.label} -> {kind} (damage marked)",
+                        inputs=list(base.inputs), reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
+                        guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
+                        outputs=[*kept, (f"dmg:{q}:{kind}", const(damage))],
+                        provenance={**base.provenance, "target": kind, "effect": effect}))
+                finish = [Guard(f"dmg:{q}:{kind}", ">=", const(info["toughness"] - damage))]
             ready = f"bf:{q}:{kind}"
             leave = [(ready, const(1)), (f"creatures:{q}", const(1)), (f"perms:{q}", const(1))]
             if effect == "tapPermanent":
@@ -1688,6 +1702,8 @@ class NetBuilder:
                 if info.get("cardCopy") and zone != "exile":
                     outputs.append((f"{zone}:{q}:{info['card']}", const(1)))
             arcs = [arc for arc in base.outputs if face is None or arc is not face]
+            if finish:
+                inputs = [*inputs, (f"dmg:{q}:{kind}", tokens(f"dmg:{q}:{kind}"))]  # its damage leaves with it
             variants = [("", inputs)]
             if inputs is leave and q != side:
                 # an attacking creature removed deals no combat damage: the instant-speed answer
@@ -1700,7 +1716,7 @@ class NetBuilder:
                 out.append(Transition(
                     f"{base.id}@{kind}{suffix}", base.kind, base.side, base.card,
                     f"{base.label} -> {kind}{' (attacking)' if suffix else ''}",
-                    inputs=[*base.inputs, *taken], reads=list(base.reads), guards=list(base.guards),
+                    inputs=[*base.inputs, *taken], reads=list(base.reads), guards=[*base.guards, *finish],
                     outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
                     provenance={**base.provenance, "target": kind, "effect": effect},
                 ))
