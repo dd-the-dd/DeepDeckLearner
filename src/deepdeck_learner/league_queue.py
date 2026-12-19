@@ -206,7 +206,9 @@ class LeagueQueueService:
             or not set(decks).issubset(policy.get("deckVersionIds", []))
         ):
             raise ValueError("Choose available decks mastered by each queued agent.")
-        for deck in policy.get("deckVersionIds", []):
+        # Only the decks this entry plays must be published; the agent's other decks are not
+        # sent, so an unpublished one never blocks it (nor names itself in the error).
+        for deck in decks:
             published_deck_version(self.root, deck)
         # The pilot's Playbook variant, as in Play and Competitions: True ("v1") or "v2".
         variant = playbook_variant(item.get("playbook"))

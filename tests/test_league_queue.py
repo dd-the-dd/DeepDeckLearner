@@ -755,6 +755,49 @@ def test_concurrent_append_requests_have_one_revision_winner_and_no_overwritten_
     )
 
 
+def test_an_entry_checks_only_its_selected_deck_not_every_deck_its_agent_masters(
+    tmp_path, monkeypatch
+):
+    """Regression: the pool checked every mastered deck and refused a send with an
+    error about another, unpublished deck the player had not selected."""
+    import deepdeck_learner.agent_studio as studio
+    import deepdeck_learner.deck_sync as decks
+
+    names = {"chosen": "Final land decks", "other": "Mono blue mill"}
+    checked = []
+
+    def published(root, key):
+        checked.append(key)
+        if key == "other":
+            raise ValueError(
+                f"Publish the current version of {names[key]} before sending its agent to the League."
+            )
+        return key
+
+    monkeypatch.setattr(
+        studio,
+        "find_agent",
+        lambda root, key: (
+            root,
+            {"name": key, "format": "legacy", "deckVersionIds": ["other", "chosen"]},
+        ),
+    )
+    monkeypatch.setattr(decks, "published_deck_version", published)
+    monkeypatch.setattr(LeagueQueueService, "_start", lambda self: None)
+    service = LeagueQueueService(
+        tmp_path, Manager(tmp_path), capacity_reader=lambda: dict(CAPACITY)
+    )
+    saved = service.append(
+        {"revision": 0, "entry": {**new_entry("pilot"), "deckVersionIds": ["chosen"]}}
+    )
+    assert checked == ["chosen"]
+    assert saved["entries"][0]["deckVersionIds"] == ["chosen"]
+    with pytest.raises(ValueError, match="Mono blue mill"):
+        service.append(
+            {"revision": 1, "entry": {**new_entry("second"), "deckVersionIds": ["other"]}}
+        )
+
+
 def test_live_entry_routes_are_authorized_atomic_and_never_fall_through_to_control(
     tmp_path, monkeypatch
 ):
