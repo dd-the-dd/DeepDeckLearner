@@ -1077,3 +1077,16 @@ def test_the_target_of_the_trigger_of_the_card_a_move_puts_onto_the_battlefield(
     raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
     response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
     assert response.action_id == "target-b2" and agent.counters["planned.target"] == 1
+def test_the_search_stops_before_the_engines_deadline() -> None:
+    import time as clock
+
+    agent = AdversarialPlannerAgent(Stub(), pns_nodes=10**9, first_pns_ms=600_000, pns_ms=600_000, carry_tree=True,
+                                   play_most_proving=True)
+    agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    asked = decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)
+    asked.raw["deadlineUnixMs"] = 1000 * clock.time() + 3000  # 3 s: the search gets at most 3 - 2 - 0.3 s
+    started = clock.perf_counter()
+    response = asyncio.run(agent.make_decision(asked))
+    assert clock.perf_counter() - started < 3.0
+    assert agent.counters["pns.deadlineCapped"] == 1 and response.action_id in {"attack:w1", "attack:o1", "finish"}

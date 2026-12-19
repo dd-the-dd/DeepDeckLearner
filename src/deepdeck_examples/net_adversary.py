@@ -269,6 +269,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return net, SearchResult("notMyTurn", seconds=time.perf_counter() - started)
         budget = self.max_ms if self._proved_turn == decision.game.turn else self.first_pns_ms
         self._proved_turn = decision.game.turn
+        left = _time_left_ms(decision)
+        if left is not None:
+            # the answer must reach the Engine before its deadline, or it plays its default: the
+            # search stops a margin before it, leaving the expectimax's veto its time
+            cap = max(1.0, left - max(DEADLINE_MARGIN_MS, DEADLINE_MARGIN * left) - self.expectimax_ms)
+            if cap < budget:
+                budget = cap
+                self.counters["pns.deadlineCapped"] += 1
         if self.workers > 1:
             if self._prover is None:
                 from .effect_graph.parallel import ParallelProver
@@ -876,6 +884,20 @@ def _covers(decision: Decision, named: Sequence[tuple[str, str]], ids: set[str])
             return False
         left.discard(hit)
     return True
+
+
+DEADLINE_MARGIN_MS = 2000.0
+DEADLINE_MARGIN = 0.05
+"""The search stops this long before the Engine's deadline: the larger of 2 s and 5% of the time left."""
+
+
+def _time_left_ms(decision: Decision) -> float | None:
+    """The milliseconds until the Engine stops waiting for this answer (`deadlineUnixMs`, which
+    the agent SDK passes on); None when the decision has none."""
+    deadline = decision.raw.get("deadlineUnixMs")
+    if isinstance(deadline, bool) or not isinstance(deadline, int | float):
+        return None
+    return float(deadline) - 1000 * time.time()
 
 
 def _card_name(decision: Decision, instance_id: str) -> str | None:
