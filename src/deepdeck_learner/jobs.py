@@ -2296,6 +2296,15 @@ class JobManager:
             "total": 1,
             "playSettings": play_settings,
             "position": summary,
+            # Replay and Next start the same seats again (PositionBanner).
+            "positionSeats": [
+                {
+                    "kind": seat["kind"],
+                    "playerId": player_id,
+                    **({"agent_id": seat["agentId"]} if seat["kind"] == "agent" else {}),
+                }
+                for seat, player_id in zip(prepared_seats, player_ids, strict=True)
+            ],
             "seats": [
                 {"agentId": seat["agentId"], "name": seat["name"], "deckIds": []}
                 for seat in prepared_seats

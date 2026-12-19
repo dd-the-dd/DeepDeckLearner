@@ -27,7 +27,7 @@ from deepdeck_agent import (
 )
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
-from deepdeck_learner import card_images, deck_legality
+from deepdeck_learner import card_images, deck_legality, game_positions
 from deepdeck_learner.decision_audit import summarize_decisions
 from deepdeck_learner.experience import ReplayStorageError, write_replay
 from deepdeck_learner.local_seats import local_player_ids
@@ -1125,6 +1125,13 @@ async def _one_game(
             )
         if position is None:  # A set position is a study, not a match for the statistics.
             _append_results(root, result_rows)
+        elif winner == player_ids[0]:
+            # Seat 1 won within the turn limit: the position is solved (its star in the list).
+            game_positions.record_solved(
+                root,
+                str(spec["positionSummary"]["file"]),
+                "player" if spec["seats"][0].get("kind") == "human" else "agent",
+            )
         return {
             "sessionId": session_id,
             "replayId": available_replay_id,

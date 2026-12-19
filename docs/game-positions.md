@@ -15,7 +15,14 @@ of your own and point the Learner at it:
 2. The Learner lists the `.json` files directly inside the folder (not in its
    subfolders). A file that is not a valid position is listed with its error.
 3. Choose a position, then who plays each seat (you or any agent), and start.
-   The table shows the position's goal and turn limit.
+   The table shows the position's goal and turn limit, with **Replay** (the
+   same position and seats again) and **Next** (the folder's next valid
+   position, in list order). Both stay there when the game ends.
+4. When seat 1 wins (within the turn limit, since the game stops there), the
+   position counts as solved and gets a star in the list. The wins are counted
+   by position file name, separately for you and for agents, in
+   `.deepdeck/position-results.json` under the Learner's data folder: they
+   never leave this computer.
 
 The Learner only reads files directly inside that folder: a name containing a
 path separator or `..`, or any other way out of the folder, is refused.
