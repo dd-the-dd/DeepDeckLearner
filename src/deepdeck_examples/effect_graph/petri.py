@@ -1077,6 +1077,20 @@ def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return []
 
 
+def _back_face(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The back face of a transforming card, as a definition: its name, type line and body from
+    the `transformFaces` marker, its rules those the IR marks active on face 1."""
+    for rule in definition.get("rules") or []:
+        faces = rule.get("transformFaces") if isinstance(rule, Mapping) and rule.get("kind") == "rulesMarker" else None
+        if not isinstance(faces, list) or len(faces) < 2 or not isinstance(faces[1], Mapping) or not faces[1].get("name"):
+            continue
+        rules = [{key: value for key, value in r.items() if key != "activeFaceIndex"}
+                 for r in definition.get("rules") or [] if isinstance(r, Mapping) and r.get("activeFaceIndex") == 1]
+        return {**{key: faces[1].get(key) for key in ("name", "typeLine", "power", "toughness")},
+                "manaCost": "", "rules": rules, "transformedFrom": definition.get("name")}
+    return None
+
+
 def _is_type(definition: Mapping[str, Any], card_type: str) -> bool:
     return card_type in str(definition.get("typeLine", ""))
 
@@ -1195,6 +1209,14 @@ class NetBuilder:
                     self.definitions[side][str(definition.get("name"))] = {
                         **definition, "typeLine": str(definition.get("typeLine") or "").split(" // ")[0],
                         "manaCost": str(definition.get("manaCost") or "").split(" // ")[0]}
+        # a transforming card's back face (CR 712): a kind of its own with that face's rules, which a
+        # transformed permanent is read in; in no list, cast from no hand
+        for side, deck in self.decks.items():
+            for definition in deck:
+                back = _back_face(definition)
+                if back is not None and str(back["name"]) not in self.definitions[side]:
+                    self.definitions[side][str(back["name"])] = back
+                    self.pieces[side].add(str(back["name"]))
         self.graph = build_effect_graph(
             [*deck_a, *(self.definitions["me"][t] for t in sorted({*self.pieces["me"], *self.faces["me"]}))],
             [*deck_b, *(self.definitions["opponent"][t]
@@ -2261,7 +2283,8 @@ class NetBuilder:
                 provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
             )
             for anywhere in self.sacrificed_itself(t, side, name, rule):
-                self.net.add(anywhere)
+                for source in self.untapped_source(anywhere, side, name):
+                    self.net.add(source)
 
     def basic_mana(self, side: str, name: str, definition: Mapping[str, Any], rules: list[Mapping[str, Any]]) -> None:
         from .cast_profile import LAND_COLORS, subtypes
@@ -2299,7 +2322,8 @@ class NetBuilder:
                     for countered in self.counter_variants(discarded, side, rule):
                         for variant in (self.untap_variants(countered, side, rule) if untaps else [countered]):
                             for anywhere in self.sacrificed_itself(variant, side, name, rule):
-                                self.net.add(anywhere)
+                                for source in self.untapped_source(anywhere, side, name):
+                                    self.net.add(source)
 
     def picked_enters(self) -> None:
         """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
@@ -2320,6 +2344,26 @@ class NetBuilder:
             t.provenance = {**t.provenance, "entered": name}
             for variant in self.expand_picks(t, [pick for _, _, more in entries for pick in more]):
                 self.net.add(variant)
+
+    def prowess(self) -> None:
+        """Prowess (CR 702.108): each noncreature spell its controller casts gives each creature
+        with it +1/+1 until end of turn, on its kind's `boostEot` and `toughEot` while one is on the
+        battlefield. Run once every kind is registered (the derived ones included)."""
+        kinds: dict[str, list[str]] = defaultdict(list)
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("base") or kind)) or \
+                self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            if definition is not None and any(a.get("kind") == "prowess" for a in _keyword_abilities(definition)):
+                kinds[q].append(kind)
+        for t in self.net.transitions.values():
+            side = str(t.side)
+            definition = self.definitions.get(side, {}).get(str(t.card)) if t.kind == "cast" else None
+            if definition is None or _is_type(definition, "Creature"):
+                continue
+            for kind in kinds.get(side, []):
+                there = Lin(0.0, tuple((1.0, f"{zone}:{side}:{kind}", False) for zone in BATTLEFIELD_ZONES))
+                t.outputs += [(f"boostEot:{side}:{kind}", Least(const(1.0), there)),
+                              (f"toughEot:{side}:{kind}", Least(const(1.0), there))]
 
     def _attach_request(self, side: str, name: str) -> list[tuple[str, Expr]]:
         if (side, name) not in self.net.equipment:
@@ -2390,6 +2434,21 @@ class NetBuilder:
                 out = [v for one in out for v in self.own_sacrifices(one, side, name, cost.get("where"), False)]
         for variant in out:
             self.net.add(variant)
+
+    def untapped_source(self, t: Transition, side: str, name: str) -> list[Transition]:
+        """An ability with no {T} in its cost, whose source only has to be on the battlefield:
+        the source may as well be tapped, have just arrived (CR 302.6 binds {T} only), attack or
+        block, one variant per place it may be in."""
+        ready = next((arc for arc in t.reads if arc[0] == f"bf:{side}:{name}"), None)
+        if ready is None:
+            return [t]
+        zones = [z for z in (*SACRIFICE_ZONES, "blocking") if z != "bf"] if (side, name) in self.net.kinds \
+            else ["tapped"]
+        return [t, *(Transition(
+            f"{t.id}@source:{zone}", t.kind, t.side, t.card, f"{t.label} ({zone})",
+            inputs=list(t.inputs), reads=[(f"{zone}:{side}:{name}", const(1)) if arc is ready else arc for arc in t.reads],
+            guards=list(t.guards), outputs=list(t.outputs), resets=list(t.resets), generic=t.generic,
+            max_fires=t.max_fires, provenance={**t.provenance, "source": zone}) for zone in zones)]
 
     def sacrificed_itself(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
         """A cost that sacrifices the source itself without tapping it: the source may be tapped
@@ -2910,7 +2969,9 @@ class NetBuilder:
                 if _is_type(definition, "Creature") and not _split_faces(definition):  # its faces are the kinds
                     register_kind(self.net, side, name, power=_entering_power(definition),
                                   toughness=_toughness(definition), keywords=_keywords(definition))
-                    if name in self.pieces[side]:
+                    if definition.get("transformedFrom"):
+                        self.net.kinds[(side, name)]["card"] = str(definition["transformedFrom"])  # dies as its card
+                    elif name in self.pieces[side]:
                         # a token: no card goes to a zone, and it ceases to exist there (CR 111.7)
                         self.net.kinds[(side, name)].update(cardCopy=False, token=True)
                     elif name in self.faces[side]:
@@ -2951,6 +3012,7 @@ class NetBuilder:
                     self.basic_mana(side, name, definition, rules)
         self.casts()
         self.picked_enters()
+        self.prowess()
         self.equipment_moves()
         self.exile_instead()
         self.add_land_untaps()
