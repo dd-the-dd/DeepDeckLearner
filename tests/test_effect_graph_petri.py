@@ -1455,7 +1455,7 @@ def test_my_equipment_moves_once_a_turn_unless_a_move_pays() -> None:
     assert moved["carry:me:Rig:Bear"] == 1 and moved["equipped:me:Rig"] == 1
     assert not net.enabled(moved, net.transitions["equip:me:Rig"])  # a second move this turn: only its bonus moves
     theirs = build_petri_net([BEAR] * 20, [RIG] * 5 + [BEAR] * 15)
-    assert not theirs.transitions["equip:opponent:Rig"].guards  # the opponent's moves are never pruned
+    assert not [g for g in theirs.transitions["equip:opponent:Rig"].guards if g.place.startswith("equipped:")]  # never theirs
     turn = fire_passes_until(net, moved, "me", "end", settle=True)
     assert not fire_passes_until(net, turn, "opponent", "upkeep", settle=True).get("equipped:me:Rig")  # a new turn
     # a creature of mine that rewards being targeted: moving it again may pay
@@ -1464,7 +1464,8 @@ def test_my_equipment_moves_once_a_turn_unless_a_move_pays() -> None:
             "effects": [{"kind": "drawCards", "count": {"kind": "integer", "value": 1},
                          "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
     net = build_petri_net([RIG] * 5 + [BEAR] * 10 + [GOAT] * 4 + [wary], [BEAR] * 20)
-    assert not net.transitions["equip:me:Rig"].guards and net.enabled(ready(net), net.transitions["equip:me:Rig"])
+    assert not [g for g in net.transitions["equip:me:Rig"].guards if g.place.startswith("equipped:")] and \
+        net.enabled(ready(net), net.transitions["equip:me:Rig"])
 
 
 SURGE: dict[str, Any] = {  # you get 3 energy, then pay any amount of energy: that much damage to a creature
@@ -1631,3 +1632,15 @@ def test_that_creature_s_controller_is_whose_creature_the_event_names() -> None:
                                     "player": {"kind": "controllerOf", "object": {"kind": "triggeringPermanent"}}}]}]}
     net = build_petri_net([BEAR] * 20, [wyrm] * 10 + [BEAR] * 10)
     assert [p for p, _ in net.transitions["trigger:opponent:Dirge Wyrm:0"].outputs] == ["lifeLost:me"]
+
+
+def test_an_equipment_s_carrier_is_chosen_as_the_equip_resolves() -> None:
+    net = build_petri_net([RIG] * 5 + [BEAR] * 10 + [GOAT] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Rig": 1, "loose:me:Rig": 1, "bf:me:Bear": 1, "bf:me:Goat": 1, "creatures:me": 2,
+                    "perms:me": 3, "mana:me": 4, "mana:me:C": 4})
+    assert net.enabled(marking, net.transitions["pass:me:main1"])
+    asked = net.settle(net.fire(marking, "equip:me:Rig"))
+    moves = {t.id for t in net.enabled_transitions(asked)}
+    assert "pass:me:main1" not in moves and "attach:me:Rig:loose>Bear" in moves  # the carrier first
+    assert net.enabled(net.settle(net.fire(asked, "attach:me:Rig:loose>Bear")), net.transitions["pass:me:main1"])
