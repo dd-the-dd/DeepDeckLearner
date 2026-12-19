@@ -1419,3 +1419,16 @@ def test_an_ability_that_must_target_a_creature_has_no_move_without_one() -> Non
     marking.update({"bf:me:Gearling": 1, "bf:me:Bear": 1, "creatures:me": 2, "perms:me": 2})
     marking = net.fire(marking, "act:me:Gearling:0@Bear:marked:mine")
     assert marking["dmg:me:Bear"] == 1 and marking["tapped:me:Gearling"] == 1  # the damage is on my Bear
+    # a target whose effect holds on a condition (its mana value): the spell may do nothing to it
+    target = {"kind": "chooseTargets", "id": "targetPermanent", "minimum": 1, "maximum": 1,
+              "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}
+    snuff = {"name": "Snuff", "typeLine": "Instant", "manaCost": "{B}", "rules": [
+        {"kind": "spellAbility", "source": {"kind": "self"},
+         "declaration": {"kind": "castingDeclaration", "decisions": [target]},
+         "effects": [{"kind": "conditionalEffect", "else": [], "condition": {
+             "kind": "objectMatchesFilter", "object": {"id": "targetPermanent", "kind": "chosenTarget"},
+             "where": {"kind": "compare", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}},
+                       "operator": "<=", "right": {"kind": "integer", "value": 2}}},
+             "then": [{"kind": "destroyPermanent", "permanent": {"id": "targetPermanent", "kind": "chosenTarget"}}]}]}]}
+    net = build_petri_net([snuff] * 10 + [BEAR] * 10, [BEAR] * 20)
+    assert "cast:me:Snuff" in net.transitions and "cast:me:Snuff@Bear" in net.transitions

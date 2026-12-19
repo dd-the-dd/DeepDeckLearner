@@ -1918,9 +1918,11 @@ class NetBuilder:
         decision = _target_decision(source, path, "permanent", "object", "recipient") or {}
         another = bool((decision.get("candidates") or {}).get("excludeSource"))
         # a target it must have (a creature or other permanent, chosen as it is cast, in no mode of
-        # its own): no move without one, its damage on its own controller's creatures too
+        # its own), and an effect on it that always happens: no move without one, its damage on its
+        # own controller's creatures too
         mandatory = decision.get("kind") == "chooseTargets" and _number(decision.get("minimum", 1)) >= 1 and \
-            (decision.get("candidates") or {}).get("kind") == "permanents" and not decision.get("condition")
+            (decision.get("candidates") or {}).get("kind") == "permanents" and not decision.get("condition") and \
+            not _conditional_at(source, path)
         foe = "opponent" if side == "me" else "me"
         sides = {s for s, allowed in ((foe, "foe" in controllers),
                                       (side, "own" in controllers and (effect in OWN_REMOVALS
@@ -4149,6 +4151,18 @@ def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[s
             marking[f"help:{p}:{a}:{q}:{b}"] += 1
             marking[f"helped:{p}:{a}"] += 1
             marking[f"owedH:{p}:{a}:{q}:{b}"] += len(owed)
+
+
+def _conditional_at(definition: Mapping[str, Any], path: str) -> bool:
+    """Is the effect at `path` done only on a condition or a choice: under a conditional, an
+    optional effect, or with a condition of its own (it may do nothing to its target)?"""
+    parts = path.split(".")
+    for depth in range(1, len(parts) + 1):
+        node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
+        if isinstance(node, Mapping) and (node.get("condition") or node.get("kind") in
+                                          {"conditional", "conditionalEffect", "optionalEffects", *OPTIONAL_EFFECTS}):
+            return True
+    return False
 
 
 def _node_at(root: Any, path: str) -> Any:
