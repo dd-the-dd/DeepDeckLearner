@@ -2552,6 +2552,26 @@ class NetBuilder:
                                                                               floor=-1e9))],
                 inputs=[(mark, tokens(mark))]))
 
+    def damage_leaves(self) -> None:
+        """Damage marked on a creature leaves with it (CR 120.6: a permanent that leaves the
+        battlefield is a new object): once no creature of a kind is left on the battlefield, the
+        kind's marked damage is spent, whatever took the last one away (a return to hand, an
+        exile, a change of kind). Run after the combat net."""
+        pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for place, owner in self.net.pairs.items():
+            pairs[owner].append(place)
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            marked = f"dmg:{q}:{kind}"
+            if kind == UNKNOWN_KIND or marked not in self.net.places:
+                continue
+            others = tuple((-1.0, p, False) for p in (*(f"{zone}:{q}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
+                                                         if zone != "bf"), *pairs.get((q, kind), [])))
+            self.net.add(Transition(
+                f"dmg:{q}:{kind}:leaves", "clear", q, info.get("card"), f"the damage on {kind} leaves with it",
+                urgent=True, guards=[Guard(marked, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others,
+                                                                                                         floor=-1e9))],
+                inputs=[(marked, tokens(marked))]))
+
     def auras_fall(self) -> None:
         """An Aura attached to a creature that leaves the battlefield goes to its owner's graveyard
         (CR 704.5m), as a state-based check. `enchants:side:Aura:q:kind` counts the Auras of that
@@ -3410,6 +3430,7 @@ class NetBuilder:
         self.sweeps()
         self.add_land_untaps()
         add_control_net(self.net)
+        self.damage_leaves()
         self.auras_fall()
         self.zone_change_signals()
         self.combat_signals()
