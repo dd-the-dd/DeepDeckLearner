@@ -153,6 +153,18 @@ describe("Pixi local-seat projection", () => {
     ]);
   });
 
+  test("a battlefield creature carries the engine's summoning sickness and keywords to the table", () => {
+    const creature = (id: string, summoningSick: boolean, keywords: string[]) => ({
+      id, keywords, name: id, state: { summoningSick, tapped: false }, typeLine: "Creature — Goblin",
+    });
+    const players = [{ key: "a", role: "human", zones: { battlefield: { creatures: [
+      creature("Fresh", true, []), creature("Hasty", true, ["haste"]), creature("Veteran", false, []),
+    ] } } }];
+    const cards = pixiScene({ players } as never).players[0].battlefield;
+    expect(cards.map((card: { raw: { state: { summoningSick: boolean }; keywords: string[] } }) =>
+      [card.raw.state.summoningSick, card.raw.keywords])).toEqual([[true, []], [true, ["haste"]], [false, []]]);
+  });
+
   test("each stack object keeps the engine's controller, matched to a seat, also while it is played back", () => {
     const players = [{ key: "a", name: "Ada", role: "human", zones: {} }, { key: "b", name: "Bo", role: "ai", zones: {} }];
     const stack = [
