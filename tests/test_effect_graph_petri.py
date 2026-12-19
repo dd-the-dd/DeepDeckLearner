@@ -774,7 +774,8 @@ def test_a_minus_one_on_a_target_kills_a_one_toughness_creature() -> None:
     assert ("bf:opponent:Bear", 1.0) in [(p, w.value({})) for p, w in shrunk.reads]
     assert {p: w.value({}) for p, w in shrunk.outputs if "Eot:" in p} == {"boostEot:opponent:Bear": -1.0,
                                                                          "toughEot:opponent:Bear": -1.0}
-    assert not any(p.startswith("powerEot:") for p, _ in net.transitions["cast:me:Wither"].outputs)  # no pump
+    assert "cast:me:Wither" not in net.transitions  # it must have a target: no move without one
+    assert not any(p.startswith("powerEot:") for p, _ in shrunk.outputs)  # no pump
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"bf:opponent:Elf": 1, "creatures:opponent": 1, "perms:opponent": 1, "hand:me": 1,
                     "hand:me:Wither": 1, "mana:me": 1, "mana:me:B": 1})
@@ -1399,3 +1400,35 @@ def test_a_keyword_shown_on_an_enchanted_creature_finds_its_kind_through_the_aur
     seen = C.view(net, marking)
     assert seen["keyword:me:Leaper:flying"] == 1 and seen["keyword:me:Leaper:trample"] == 1
     assert seen["power:me"] == 3  # the live power, once
+
+
+def test_an_ability_that_must_target_a_creature_has_no_move_without_one() -> None:
+    pinger = {"name": "Gearling", "typeLine": "Creature — Construct", "manaCost": "{1}{R}", "power": "1",
+              "toughness": "3", "rules": [{"kind": "activatedAbility", "source": {"kind": "self"},  # {T}: 1 damage
+        "costs": [{"kind": "tap", "object": {"kind": "self"}}],
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "targetPermanent", "minimum": 1, "maximum": 1,
+             "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+        "effects": [{"kind": "dealDamage", "amount": {"kind": "integer", "value": 1}, "source": {"kind": "self"},
+                     "recipient": {"id": "targetPermanent", "kind": "chosenTarget"}}]}]}
+    net = build_petri_net([pinger] * 10 + [BEAR] * 10, [BEAR] * 20)
+    pings = {t for t in net.transitions if t.startswith("act:me:Gearling:0")}
+    assert "act:me:Gearling:0" not in pings  # it must have a target
+    assert "act:me:Gearling:0@Bear:marked" in pings and "act:me:Gearling:0@Bear:marked:mine" in pings  # either side's
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Gearling": 1, "bf:me:Bear": 1, "creatures:me": 2, "perms:me": 2})
+    marking = net.fire(marking, "act:me:Gearling:0@Bear:marked:mine")
+    assert marking["dmg:me:Bear"] == 1 and marking["tapped:me:Gearling"] == 1  # the damage is on my Bear
+    # a target whose effect holds on a condition (its mana value): the spell may do nothing to it
+    target = {"kind": "chooseTargets", "id": "targetPermanent", "minimum": 1, "maximum": 1,
+              "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}
+    snuff = {"name": "Snuff", "typeLine": "Instant", "manaCost": "{B}", "rules": [
+        {"kind": "spellAbility", "source": {"kind": "self"},
+         "declaration": {"kind": "castingDeclaration", "decisions": [target]},
+         "effects": [{"kind": "conditionalEffect", "else": [], "condition": {
+             "kind": "objectMatchesFilter", "object": {"id": "targetPermanent", "kind": "chosenTarget"},
+             "where": {"kind": "compare", "left": {"kind": "manaValueOf", "object": {"kind": "candidate"}},
+                       "operator": "<=", "right": {"kind": "integer", "value": 2}}},
+             "then": [{"kind": "destroyPermanent", "permanent": {"id": "targetPermanent", "kind": "chosenTarget"}}]}]}]}
+    net = build_petri_net([snuff] * 10 + [BEAR] * 10, [BEAR] * 20)
+    assert "cast:me:Snuff" in net.transitions and "cast:me:Snuff@Bear" in net.transitions
