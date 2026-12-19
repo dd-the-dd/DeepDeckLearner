@@ -1619,3 +1619,15 @@ def test_a_creature_that_may_enter_as_a_copy_enters_as_one_of_mine_or_dies() -> 
     assert nothing["gy:me:Glass Twin"] == 1 and nothing["creatures:me"] == 1 and not nothing.get("new:me:Glass Twin")
     boosted = net.settle(net.fire({**marking, "tough:me:Glass Twin": 1}, "cast:me:Glass Twin"))
     assert boosted["new:me:Glass Twin"] == 1  # with toughness, it stays
+
+
+def test_that_creature_s_controller_is_whose_creature_the_event_names() -> None:
+    self_ = {"kind": "self"}
+    wyrm = {"name": "Dirge Wyrm", "typeLine": "Creature — Wurm", "manaCost": "{6}", "power": "6", "toughness": "5",
+            "rules": [{"kind": "triggeredAbility", "source": self_,  # an opponent's creature dies: its controller loses 2
+                       "event": {"kind": "permanentDied", "where": {"kind": "cardTypeContains", "value": "Creature"},
+                                 "player": {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": self_}}},
+                       "effects": [{"kind": "loseLife", "amount": {"kind": "integer", "value": 2},
+                                    "player": {"kind": "controllerOf", "object": {"kind": "triggeringPermanent"}}}]}]}
+    net = build_petri_net([BEAR] * 20, [wyrm] * 10 + [BEAR] * 10)
+    assert [p for p, _ in net.transitions["trigger:opponent:Dirge Wyrm:0"].outputs] == ["lifeLost:me"]
