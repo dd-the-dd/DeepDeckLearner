@@ -205,6 +205,16 @@ class Mover:
         """One move per distinct payment (`payments`); off: the greedy payment only."""
         self.held_back = False
         """Whether the last `moves(greedy_only=True)` left out a payment."""
+        self.pips: dict[str, dict[str, float]] = {}
+        """Each card's coloured mana per colour place (the most any of its casts needs)."""
+        for t in net.transitions.values():
+            if t.side == player and t.kind == "cast" and t.card:
+                need = self.pips.setdefault(str(t.card), {})
+                for p, w in t.inputs:
+                    if p.startswith(f"mana:{player}:"):
+                        need[p] = max(need.get(p, 0.0), w.constant() or 0.0)
+        self.makes = {m.id: [p for p, _ in m.outputs if p.startswith(f"mana:{player}:")] for m in self.mana}
+        """Each mana ability's colour places."""
         self.banned: set[str] = set()
         """Transitions the Engine refused (no legal action for them where the net had them
         enabled): left out of the search."""
@@ -325,6 +335,36 @@ class Mover:
         walk(dict(marking), 0, [])
         return out
 
+    def scarce_first(self, marking: Mapping[str, float], payments: list[list[Step]], t: Transition) -> list[Step]:
+        """The payment searched first: the one that leaves the most of the scarcest colour, as
+        untapped sources making it less the pips the cards in my hand and those known in my
+        library need of it, the card `t` casts left out (the greedy one, first, on a tie)."""
+        p = self.player
+        demand: dict[str, float] = defaultdict(float)
+        for card, need in self.pips.items():
+            copies = marking.get(f"hand:{p}:{card}", 0.0) + marking.get(f"lib:{p}:{card}", 0.0)
+            if t.kind == "cast" and card == t.card:
+                copies = max(0.0, copies - 1.0)
+            for colour, n in need.items():
+                demand[colour] += copies * n
+        if not demand:
+            return payments[0]
+
+        def slack(steps: list[Step]) -> tuple[float, ...]:
+            current: Mapping[str, float] = marking
+            for step in steps:
+                current = self.net.fire(current, step.transition)
+            supply: dict[str, float] = defaultdict(float)
+            for m in self.mana:
+                if self.makes[m.id] and self.net.enabled(current, m):
+                    source = m.inputs[0][0] if m.inputs else None
+                    count = current.get(source, 1.0) if source else 1.0
+                    for colour in self.makes[m.id]:
+                        supply[colour] += count
+            return tuple(sorted(supply[c] - n for c, n in demand.items()))
+
+        return max(payments, key=slack)  # max keeps the first of equal ones
+
     def _payment_key(self, steps: Sequence[Step]) -> tuple[int, ...]:
         return tuple(sorted(self.mana_group[s.transition] for s in steps))
 
@@ -361,7 +401,7 @@ class Mover:
             if self.all_payments:
                 payments = self.payments(marking, t)
                 if greedy_only and len(payments) > 1:
-                    payments = payments[:1]
+                    payments = [self.scarce_first(marking, payments, t)]
                     self.held_back = True
             else:
                 greedy = self.with_mana(marking, t)

@@ -913,6 +913,8 @@ def test_payments_other_than_the_greedy_one_are_searched_once_it_loses() -> None
     assert greedy is not None and any("Island" in s.transition for s in greedy)  # the greedy payment loses
     moves = search.my_moves.moves(settled, choices=[big], forced=False, greedy_only=True)
     assert len(moves) == 1 and search.my_moves.held_back
+    # the payment searched first keeps the Island: the blue Bolt in hand still needs blue
+    assert [s.transition for s in moves[0][0]].count("mana:me:Mountain:type:R") == 2
     result = search.prove(marking, max_nodes=5000, max_seconds=20)
     assert result.status == "proven"
     paid = [s.transition for steps, side in result.line if side == "me" and any(x.transition == big.id for x in steps)
