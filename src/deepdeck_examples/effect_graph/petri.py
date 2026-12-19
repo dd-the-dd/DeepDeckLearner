@@ -533,8 +533,10 @@ def add_control_net(net: PetriNet) -> None:
         net.add(t)
 
 
+BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
+"""The kind's keyword for "can block only creatures with flying" (a `blockRestriction`)."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
-                             "doubleStrike", "vigilance", "haste", "unblockable"})
+                             "doubleStrike", "vigilance", "haste", "unblockable", BLOCKS_ONLY_FLYERS})
 GRANTED = {"cantBeBlocked": "unblockable"}
 """IR keywords a grant gives, under the kind's keyword name."""
 
@@ -629,6 +631,8 @@ def _strike_steps(keywords: frozenset[str]) -> tuple[str, ...]:
 
 def _can_block(attacker: Mapping[str, Any], blocker: Mapping[str, Any]) -> bool:
     if "unblockable" in attacker["keywords"]:
+        return False
+    if BLOCKS_ONLY_FLYERS in blocker["keywords"] and "flying" not in attacker["keywords"]:
         return False
     if "flying" in attacker["keywords"]:
         return bool({"flying", "reach"} & blocker["keywords"])
@@ -1125,7 +1129,24 @@ def _keyword_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]
 
 
 def _keywords(definition: Mapping[str, Any]) -> set[str]:
-    return {str(a.get("kind")) for a in _keyword_abilities(definition)}
+    found = {str(a.get("kind")) for a in _keyword_abilities(definition)}
+    for rule in definition.get("rules") or []:
+        if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility" and \
+                rule.get("activeFaceIndex", 0) in (0, None) and not rule.get("condition") and \
+                any(_blocks_only_flyers(m) and (m.get("blockers") or {}).get("kind") == "self"
+                    for m in rule.get("modifiers") or [] if isinstance(m, Mapping)):
+            found.add(BLOCKS_ONLY_FLYERS)
+    return found
+
+
+def _blocks_only_flyers(modifier: Mapping[str, Any]) -> bool:
+    """A `blockRestriction` that forbids blocking creatures without flying."""
+    from .cast_profile import _walk
+
+    attackers = (modifier.get("attackers") or {}).get("where")
+    return modifier.get("kind") == "blockRestriction" and any(
+        node.get("kind") == "not" and (node.get("operand") or {}).get("kind") == "hasKeyword"
+        and (node.get("operand") or {}).get("value") == "flying" for node in _walk(attackers))
 
 
 def _toughness(definition: Mapping[str, Any]) -> float:
@@ -2179,8 +2200,10 @@ class NetBuilder:
             more_power, more_toughness = _per_attachment(definition)
             power, toughness = attached["power"] + more_power, attached["toughness"] + more_toughness
             # on the other side's creature (kept only to follow the Engine) the keywords are left
-            # out: a derived kind there would add its whole combat to the net
-            extra = sorted(attached["keywords"] - set(info["keywords"])) if q == owners[0] else []
+            # out: a derived kind there would add its whole combat to the net; unless the Aura
+            # restricts its blocks, which is why it goes there
+            extra = sorted(attached["keywords"] - set(info["keywords"])) \
+                if q == owners[0] or BLOCKS_ONLY_FLYERS in attached["keywords"] else []
             if extra:
                 derived = register_kind(self.net, q, f"{kind}+{'+'.join(extra)}",
                                         power=info["power"] + power, toughness=info["toughness"] + toughness,
@@ -3025,6 +3048,14 @@ class NetBuilder:
                                                    conserved=False)
                             self.prohibited[f"instant:{s}"].append(place)
                             presence.append((place, const(1)))
+                elif _blocks_only_flyers(modifier) and (modifier.get("blockers") or {}).get("kind") in \
+                        {"self", "attachedPermanent"}:
+                    # "can block only creatures with flying": a keyword of the kind (`_keywords`),
+                    # or of the creature an Aura enchants
+                    self.net.families["block:onlyFlyers"] += 1
+                    if (modifier.get("blockers") or {}).get("kind") == "attachedPermanent":
+                        self.attached.setdefault(f"{side}:{name}", {"power": 0.0, "toughness": 0.0, "keywords": set()})[
+                            "keywords"].add(BLOCKS_ONLY_FLYERS)
                 elif (modifier.get("objects") or {}).get("kind") == "attachedPermanent" and \
                         kind in {*CONTINUOUS, "grantKeyword"}:
                     # an Aura's bonus goes to the creature it enchants (`attach_variants`), not to all
