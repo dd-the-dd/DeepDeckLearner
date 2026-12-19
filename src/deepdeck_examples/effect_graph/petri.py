@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 SCHEMA = "deepdeck-effect-graph/v2"
@@ -460,6 +460,7 @@ def add_player_places(net: PetriNet, player: str) -> None:
         f"startLife:{player}": ("rule", False),
         f"poison:{player}": ("counter", False),
         f"libOut:{player}": ("counter", False),
+        f"discarded:{player}": ("counter", False),
         f"libSeen:{player}": ("rule", False),
         f"libSize:{player}": ("rule", False),
         f"wins:{player}": ("counter", False),
@@ -1641,7 +1642,7 @@ class NetBuilder:
                     # another player discards: as many as the hand holds, up to the count
                     taken = Least(amount, tokens(f"hand:{owner}"))
                     inputs.append((f"hand:{owner}", taken))
-                    outputs.append((f"gy:{owner}", taken))
+                    outputs += [(f"gy:{owner}", taken), (f"discarded:{owner}", taken)]
                 elif resource == "counters":
                     outputs.append((f"poison:{owner}" if str(edge.get("counter")) == "poison"
                                     else f"counters:{owner}", amount))
@@ -1682,7 +1683,7 @@ class NetBuilder:
                     # a discard: as many as the hand holds, up to the count (none from an empty hand)
                     taken = Least(amount, tokens(f"hand:{owner}"))
                     inputs.append((f"hand:{owner}", taken))
-                    outputs.append((f"gy:{owner}", taken))
+                    outputs += [(f"gy:{owner}", taken), (f"discarded:{owner}", taken)]
                 elif target == "exile":
                     zone = {"graveyard": "gy", "hand": "hand", "library": "lib"}.get(source)
                     if zone:
@@ -2512,7 +2513,7 @@ class NetBuilder:
         generic = None
         zone = str(rule.get("activationZone") or "battlefield")
         here = {"hand": "hand", "graveyard": "gy"}.get(zone, "bf")
-        tapped = sacrificed = False
+        tapped = sacrificed = discarded = False
         for cost in rule.get("costs") or []:
             if not isinstance(cost, Mapping):
                 continue
@@ -2529,7 +2530,7 @@ class NetBuilder:
                 outputs.append((f"lifeLost:{side}", self.quantity(cost.get("amount"), side)))
             elif kind == "discardCard":
                 if here == "hand":
-                    sacrificed = True
+                    sacrificed = discarded = True
                 # else: the walker's hand -> graveyard move of the cost counts the card (`effect_arcs`)
             elif kind == "payLoyalty":
                 once = self.net.place(f"once:{side}:{name}", "rule", side)
@@ -2565,6 +2566,8 @@ class NetBuilder:
                 inputs += [(f"{here}:{side}:{name}", const(1)), (f"{here}:{side}", const(1))]
                 outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))] if here == "hand" else \
                     [(f"exile:{side}", const(1))]
+                if discarded:
+                    outputs.append((f"discarded:{side}", const(1)))  # cycling discards the card itself
             else:
                 reads.append((f"{here}:{side}:{name}", const(1)))
         return inputs, outputs, reads, generic, here
@@ -3118,9 +3121,13 @@ class NetBuilder:
             if effect.get("kind") != "putCounters" or effect.get("counter") not in {"+1/+1", "-1/-1"}:
                 continue
             target = effect.get("permanent") or {}
+            count = (effect.get("count") or {})
+            if target.get("kind") == "eachPermanent" and count.get("kind") == "integer":
+                amount = _number(count.get("value")) * (1 if effect.get("counter") == "+1/+1" else -1)
+                out = [self._each_counters(t, side, target, amount) for t in out]
+                continue
             decision = decisions.get(str(target.get("id"))) if target.get("kind") == "chosenTarget" else \
                 chosen.get(str(target.get("decisionId"))) if target.get("kind") == "decisionResult" else None
-            count = (effect.get("count") or {})
             if decision is None or count.get("kind") != "integer":
                 continue
             amount = _number(count.get("value")) * (1 if effect.get("counter") == "+1/+1" else -1)
@@ -3154,6 +3161,30 @@ class NetBuilder:
                         ))
             out = variants or out
         return out
+
+    def _each_counters(self, t: Transition, side: str, target: Mapping[str, Any], amount: float) -> Transition:
+        """Counters put on each creature a filter accepts (CR 122.1): each creature kind of the
+        players named gets them on its lasting `boost` and `tough`, as the creatures there now
+        are the ones affected (none for a kind with no creature on the battlefield), in place of
+        the side's counter count."""
+        from .graph import other
+
+        player = (target.get("player") or {}).get("kind")
+        sides = [side] if player in {"controllerOf", "you"} else [other(side)] if player in {"opponentsOf", "opponent"} \
+            else [side, other(side)]
+        counted = [arc for arc in t.outputs if arc[0].startswith("counters:")]
+        outputs = [arc for arc in t.outputs if arc not in counted[:1]]
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            if q not in sides or kind == UNKNOWN_KIND or (target.get("where") and definition is not None
+                                                           and not self._matches(definition, target["where"])):
+                continue
+            # amount while the kind is on the battlefield, else 0: max(amount, amount * creatures)
+            # for a malus, min(amount, amount * creatures) for a bonus
+            terms = tuple((amount, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES)
+            there: Expr = Lin(0.0, terms, amount) if amount < 0 else Least(const(amount), Lin(0.0, terms))
+            outputs += [(f"boost:{q}:{kind}", there), (f"tough:{q}:{kind}", there)]
+        return replace(t, inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards), outputs=outputs)
 
     def _extremum_guards(self, side: str, kind: str, candidates: Mapping[str, Any]) -> list[Guard]:
         """For a choice of the creature with the least (or most) toughness or power: no creature
@@ -3735,15 +3766,24 @@ class NetBuilder:
                 ts[0].urgent = True
 
     def player_signals(self) -> None:
-        """A player's draw (each card drawn, CR 121.2) and life gain (each event, CR 119.9)
-        fire the triggers that listen to that player: one token per copy of the listening
-        card on the battlefield."""
+        """A player's draw (each card drawn, CR 121.2), life gain (each event, CR 119.9) and
+        discard (each card discarded, CR 701.9a) fire the triggers that listen to that player:
+        one token per copy of the listening card on the battlefield, per card discarded."""
         for t in self.net.transitions.values():
             for side in self.net.players:
                 if t.kind == "draw" and t.side == side:
                     t.outputs += self.signal(f"cardDrawn:{side}")
                 if any(p == f"lifeGained:{side}" and w.constant() != 0 for p, w in list(t.outputs)):
                     t.outputs += self.signal(f"lifeGained:{side}")
+                for p, w in list(t.outputs):
+                    if p != f"discarded:{side}":
+                        continue
+                    cards = w.constant() if w.constant() is not None else \
+                        w.a.constant() if isinstance(w, Least) else None
+                    if cards != 0:
+                        t.outputs += [(place, Lin(0.0, tuple((c * (cards or 1.0), q, h) for c, q, h in weight.terms)))
+                                      if isinstance(weight, Lin) else (place, weight)
+                                      for place, weight in self.signal(f"playerDiscardedCard:{side}")]
 
     def combat_signals(self) -> None:
         """A creature's own combat triggers (CR 508.1m: when it attacks; CR 510.3a: when it deals
@@ -4224,7 +4264,7 @@ def _node_at(root: Any, path: str) -> Any:
     return node
 
 
-PLAYER_EVENTS = {"cardDrawn": "a card drawn", "lifeGained": "life gained"}
+PLAYER_EVENTS = {"cardDrawn": "a card drawn", "lifeGained": "life gained", "playerDiscardedCard": "a card discarded"}
 """Player events the net signals (`player_signals`), with their trigger label."""
 
 OWN_REMOVALS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "modifyPowerToughness"})
