@@ -135,6 +135,8 @@ class CardWalker:
         # Values a cost binds for the whole card (a sacrificed creature's power), across its rules.
         self.card_values: dict[str, Any] = {}
         self.players: dict[str, Any] = {}
+        self.event: Mapping[str, Any] = {}
+        """The event of the trigger being walked: whose permanent it is, for "that creature's controller"."""
         self.ability = ""
         self.index: int | None = None
 
@@ -164,6 +166,11 @@ class CardWalker:
         if kind == "eachPlayer":
             return [self.side, other(self.side)]
         target = player.get("object") or {}
+        if kind in {"ownerOf", "controllerOf"} and target.get("kind") in {"triggeringPermanent", "triggeringObject"} and \
+                isinstance(self.event.get("player"), Mapping):
+            # the controller of the permanent the event names ("whenever a creature an opponent
+            # controls dies, that creature's controller loses 2 life"): whose the event says
+            return self.sides(self.event["player"])
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in {"chosenTarget", "target"}:
             # The chosen card may belong to either player unless its candidates say otherwise.
             zone = (self.bindings.get(str(target.get("id", ""))) or {}).get("zone") or {}
@@ -269,6 +276,7 @@ class CardWalker:
             self.missing(f"rule:{kind}", path)
             return
         self.bindings = {}
+        self.event = (rule.get("event") or {}) if kind == "triggeredAbility" else {}
         # "When it enters untapped" (Mystic Sanctuary): the trigger needs the card to enter untapped.
         entry = ((rule.get("event") or {}).get("entryState") or {}) if kind == "triggeredAbility" else {}
         self.ability_node(i, kind, kind, **({"entersUntapped": True} if entry.get("tapped") is False else {}))
