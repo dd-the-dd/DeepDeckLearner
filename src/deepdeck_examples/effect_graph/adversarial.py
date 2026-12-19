@@ -198,6 +198,8 @@ class Mover:
         abilities in order: a payment taps one ability per class and count, not per source."""
         self.truncated = 0
         """Moves whose payments were cut at `PAYMENTS`."""
+        self.all_payments = True
+        """One move per distinct payment (`payments`); off: the greedy payment only."""
         self.banned: set[str] = set()
         """Transitions the Engine refused (no legal action for them where the net had them
         enabled): left out of the search."""
@@ -348,7 +350,11 @@ class Mover:
                 continue
             if after is not None and t.kind in CHOICES and t.id <= after:
                 continue
-            payments = self.payments(marking, t)
+            if self.all_payments:
+                payments = self.payments(marking, t)
+            else:
+                greedy = self.with_mana(marking, t)
+                payments = [] if greedy is None else [greedy]
             reached: set[Any] = set()
             for mana in payments:
                 current = dict(marking)

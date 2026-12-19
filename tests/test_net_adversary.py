@@ -648,6 +648,8 @@ def test_two_lands_making_one_colour_are_one_class_and_payments_differ_by_colour
     assert len(payments) == 2 and paid[1] == ("Mountain", "Mountain")
     moves = [steps for steps, _ in mover.moves(marking, choices=[bolt], forced=False)]
     assert len(moves) == 2
+    mover.all_payments = False  # the greedy payment only
+    assert len(mover.moves(marking, choices=[bolt], forced=False)) == 1
 
 
 def test_a_land_with_another_use_is_its_own_class() -> None:
