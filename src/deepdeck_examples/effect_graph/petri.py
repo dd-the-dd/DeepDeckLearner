@@ -2312,7 +2312,8 @@ class NetBuilder:
             )
             for anywhere in self.sacrificed_itself(t, side, name, rule):
                 for source in self.untapped_source(anywhere, side, name):
-                    self.net.add(source)
+                    for paid in self.tap_chosen_variants(source, side, name, rule):
+                        self.net.add(paid)
 
     def basic_mana(self, side: str, name: str, definition: Mapping[str, Any], rules: list[Mapping[str, Any]]) -> None:
         from .cast_profile import LAND_COLORS, subtypes
@@ -2351,7 +2352,8 @@ class NetBuilder:
                         for variant in (self.untap_variants(countered, side, rule) if untaps else [countered]):
                             for anywhere in self.sacrificed_itself(variant, side, name, rule):
                                 for source in self.untapped_source(anywhere, side, name):
-                                    self.net.add(source)
+                                    for tapped in self.tap_chosen_variants(source, side, name, rule):
+                                        self.net.add(tapped)
 
     def granted_abilities(self) -> None:
         """An activated ability a spell grants a target creature of its caster's until end of
@@ -2503,6 +2505,45 @@ class NetBuilder:
                 out = [v for one in out for v in self.own_sacrifices(one, side, name, cost.get("where"), False)]
         for variant in out:
             self.net.add(variant)
+
+    def tap_chosen_variants(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """A cost that taps untapped permanents its controller chooses ("tap two untapped
+        artifacts you control"): `tap` costs on the chosen objects of a `chooseObjects`. One
+        variant per choice of that many ready permanents (the same card may be chosen more than
+        once) that the choice's filter accepts, each tapped. No permanent to choose: no activation."""
+        from itertools import combinations_with_replacement
+
+        decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
+                     if isinstance(d, Mapping) and d.get("kind") == "chooseObjects"}
+        counts: Counter[str] = Counter()
+        for cost in rule.get("costs") or []:
+            obj = (cost.get("object") or {}) if isinstance(cost, Mapping) and cost.get("kind") == "tap" else {}
+            chosen = str(obj.get("id", "")).rsplit(":", 1)[0] if obj.get("kind") == "chosenTarget" else ""
+            if chosen in decisions:
+                counts[chosen] += 1
+        if not counts:
+            return [t]
+        out = [t]
+        for chosen, count in counts.items():
+            candidates = decisions[chosen].get("candidates") or {}
+            names = [n for n, d in sorted(self.definitions.get(side, {}).items())
+                     if not (n in self.pieces[side] and _is_type(d, "Ability"))
+                     and (not candidates.get("where") or self._matches(d, candidates["where"]))
+                     and not (candidates.get("excludeSource") and n == name)]
+            variants: list[Transition] = []
+            for base in out:
+                for pick in combinations_with_replacement(names, count):
+                    taken = Counter(pick)
+                    variants.append(Transition(
+                        f"{base.id}@tap:{'+'.join(pick)}", base.kind, base.side, base.card,
+                        f"{base.label} tapping {', '.join(pick)}",
+                        inputs=[*base.inputs, *((f"bf:{side}:{n}", const(k)) for n, k in taken.items())],
+                        outputs=[*base.outputs, *((f"tapped:{side}:{n}", const(k)) for n, k in taken.items())],
+                        reads=list(base.reads), guards=list(base.guards), resets=list(base.resets),
+                        generic=base.generic, max_fires=base.max_fires,
+                        provenance={**base.provenance, "tapped": list(pick)}))
+            out = variants
+        return out
 
     def untapped_source(self, t: Transition, side: str, name: str) -> list[Transition]:
         """An ability with no {T} in its cost, whose source only has to be on the battlefield:
