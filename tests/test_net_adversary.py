@@ -131,6 +131,9 @@ def test_a_search_resumed_on_a_position_of_its_tree_goes_on_from_that_node() -> 
     assert move is not None
     steps, child = move
     assert child.pn == min(c.pn for _, c in first.root.children if not c.disproven)
+    tied = [c for _, c in first.root.children if not c.disproven and c.pn == child.pn]
+    distance = [float("inf") if c.h_me is None else c.h_me for c in (child, *tied)]
+    assert distance[0] == min(distance)
     table = search._table
     second = search.prove(marking, max_nodes=3, max_seconds=10, resume=True)  # the same position
     assert search.resumed and search._table is table and second.root is first.root
@@ -148,7 +151,8 @@ def test_a_search_resumed_on_a_position_of_its_tree_goes_on_from_that_node() -> 
 
 def test_carry_tree_plays_the_most_proving_move_when_the_budget_runs_out() -> None:
     stub = Stub()
-    agent = AdversarialPlannerAgent(stub, pns_nodes=1, first_pns_ms=10000, pns_ms=10000, carry_tree=True)
+    agent = AdversarialPlannerAgent(stub, pns_nodes=1, first_pns_ms=10000, pns_ms=10000, carry_tree=True,
+                                   play_most_proving=True)
     agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
     mine = [card("w1", WURM, ME), card("o1", OX, ME)]
     response = asyncio.run(agent.make_decision(
@@ -161,13 +165,17 @@ def test_carry_tree_plays_the_most_proving_move_when_the_budget_runs_out() -> No
     assert explanation["netPlan"]["proof"] == "mostProving"  # type: ignore[index]
 
 
-def test_without_carry_tree_a_budget_falls_back() -> None:
-    agent = AdversarialPlannerAgent(Stub(), pns_nodes=1, first_pns_ms=10000, pns_ms=10000, expectimax_ms=500)
+def test_carry_tree_alone_falls_back_on_a_budget_and_resumes_the_next_search() -> None:
+    stub = Stub()
+    agent = AdversarialPlannerAgent(stub, pns_nodes=1, first_pns_ms=10000, pns_ms=10000, expectimax_ms=500,
+                                    carry_tree=True)
     agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
     mine = [card("w1", WURM, ME), card("o1", OX, ME)]
-    asyncio.run(agent.make_decision(
-        decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)))
-    assert agent.counters["pns.budget"] == 1 and agent.counters["pns.carried"] == 0
+    options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    for _ in range(2):  # the same position again: a node of the kept tree (its root)
+        asyncio.run(agent.make_decision(decision("priority", "precombatMain", options, mine)))
+    assert agent.counters["pns.budget"] == 2 and agent.counters["pns.carried"] == 0
+    assert agent.counters["pns.resumed"] == 1 and stub.calls >= 2
 
 
 def test_a_full_evaluation_cache_starts_over_without_losing_the_new_entry(monkeypatch: Any) -> None:

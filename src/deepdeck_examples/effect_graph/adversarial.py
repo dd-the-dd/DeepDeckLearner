@@ -752,12 +752,13 @@ class AndOrSearch:
     @staticmethod
     def most_proving_move(node: Node) -> tuple[tuple[Step, ...], Node] | None:
         """At one of my nodes the search has not settled: my move whose subtree is closest to a
-        proof (the smallest proof number; the first such move, as the search picks it), None when
-        every move is disproven or the node was never expanded."""
+        proof (the smallest proof number; among equals, the smallest relaxed distance to the win,
+        a child never evaluated last), None when every move is disproven or the node was never
+        expanded."""
         if not node.mine or not node.children:
             return None
         open_ = [(s, c) for s, c in node.children if not c.disproven]
-        return min(open_, key=lambda sc: sc[1].pn) if open_ else None
+        return min(open_, key=lambda sc: (sc[1].pn, INF if sc[1].h_me is None else sc[1].h_me), default=None)
 
     @staticmethod
     def proven_move(node: Node) -> tuple[tuple[Step, ...], Node] | None:

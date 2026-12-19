@@ -66,14 +66,18 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def __init__(self, fallback: Agent, *, pns_nodes: int = 3000, pns_ms: float = 400.0,
                  first_pns_ms: float = 1500.0, expectimax_ms: float = 300.0, depth: int = 2,
-                 margin: float = 0.05, carry_tree: bool = False) -> None:
+                 margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
         self.first_pns_ms = first_pns_ms
         self.carry_tree = carry_tree
-        """Off by default. When a proof search runs out of budget with the opponent's hand known
-        (full information, as in a puzzle), play my move closest to a proof (the most-proving
-        child) instead of Playbook v2's, and keep the tree: the next decision's search goes on
-        from the position that move reaches, so the budgets along a line add up."""
+        """Off by default. Keep the proof tree from one decision to the next: when the new
+        position is a node of it (whoever chose the move that reached it), the search goes on
+        from that node, so the budgets along a line add up (`AndOrSearch.prove(resume=True)`)."""
+        self.play_most_proving = play_most_proving
+        """Off by default (with `carry_tree`). When a proof search runs out of budget with the
+        opponent's hand known (full information, as in a puzzle), play my move closest to a proof
+        (the most-proving child) instead of Playbook v2's. A short search can rank a move first
+        on numbers no evaluation backs yet (a child never evaluated counts 1)."""
         """The first proof search of each of my turns gets this budget; the others `pns_ms`."""
         self._proved_turn: Any = None
         self.divergences: list[dict[str, Any]] = []
@@ -205,7 +209,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.counters[f"pns.{result.status}"] += 1
         if self.carry_tree and andor.resumed:
             self.counters["pns.resumed"] += 1
-        if result.status == "budget" and self.carry_tree and andor.holdings is None and result.root is not None:
+        if result.status == "budget" and self.carry_tree and self.play_most_proving and andor.holdings is None \
+                and result.root is not None:
             move = andor.most_proving_move(result.root)
             if move is not None:
                 steps, child = move
