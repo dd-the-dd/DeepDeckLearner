@@ -1575,6 +1575,12 @@ def test_an_aura_gives_its_creature_a_bonus_for_each_enchantment_its_controller_
     assert marking["boost:me:Bear"] == 2 and marking["tough:me:Bear"] == 2  # itself; not the opponent's
     cast = next(t for t in net.transitions if t.startswith("cast:me:Veil Ward"))
     assert net.settle(net.fire(marking, cast))["boost:me:Bear"] == 4
+    # an Equipment with the same bonus enters attached to nothing
+    band = {**crest, "name": "Lattice Band", "typeLine": "Artifact — Equipment", "rules": [
+        crest["rules"][1], {"kind": "keywordAbility", "source": {"kind": "self"},
+                            "ability": {"kind": "equip", "costs": [{"kind": "payMana", "manaCost": "{1}"}]}}]}
+    net = build_petri_net([band] * 5 + [VEIL] * 5 + [BEAR] * 10, [BEAR] * 20)
+    assert [t for t in net.transitions if t.startswith("cast:me:Lattice Band")] == ["cast:me:Lattice Band"]
 
 
 def test_the_reader_gives_a_count_bonus_to_a_creature_not_out_yet() -> None:

@@ -2730,8 +2730,9 @@ class NetBuilder:
         attached = getattr(self, "attached", {}).get(f"{side}:{name}")
         if not attached or (not attached["power"] and not attached["toughness"] and not attached["keywords"]
                             and not attached.get("counted")) or \
-                (side, name) in self.net.equipment:  # an Equipment enters attached to nothing (`equipment_moves`)
-            return [base]
+                (side, name) in self.net.equipment or \
+                _is_type(self.definitions.get(side, {}).get(name) or {}, "Equipment"):
+            return [base]  # an Equipment enters attached to nothing (`equipment_moves`)
         from .graph import other
 
         malus = attached["power"] < 0 or attached["toughness"] < 0
