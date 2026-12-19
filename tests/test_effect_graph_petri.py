@@ -1260,3 +1260,27 @@ def test_an_artifact_creature_that_leaves_leaves_the_artifact_count() -> None:
     assert bear_gone["artifacts:opponent"] == 1  # a creature that is no artifact: the count stays
     gone = net.settle(net.fire(marking, "cast:me:Doom@Gearling"))
     assert not gone.get("artifacts:opponent") and gone["gy:opponent:Gearling"] == 1
+
+
+def test_looking_at_the_top_cards_and_ordering_them_marks_them_seen() -> None:
+    def glimpse(name: str, ordered: bool) -> dict:
+        mine = {"kind": "controllerOf", "object": {"kind": "self"}}
+        look = [{"kind": "lookAtTopCards", "bind": "looked", "count": {"kind": "integer", "value": 3},
+                 "zone": {"kind": "library", "player": mine}}]
+        order = [{"kind": "chooseOrder", "id": "order", "player": mine,
+                  "objects": {"kind": "boundObjects", "binding": "looked"}}] if ordered else []
+        return {"name": name, "typeLine": "Sorcery", "manaCost": "{U}", "rules": [  # then draw a card
+            {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [*look, *order]},
+            {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+                {"kind": "drawCards", "count": {"kind": "integer", "value": 1}, "player": mine}]}]}
+    net = build_petri_net([glimpse("Glimpse", True)] * 10 + [glimpse("Peek", False)] * 10, [BEAR] * 20)
+    for library, seen in ((5, 3), (2, 2)):  # no more than the library holds
+        marking = initial_marking(net, active="me", step="main1")
+        marking.update({"hand:me": 2, "hand:me:Glimpse": 1, "hand:me:Peek": 1, "mana:me": 1, "mana:me:U": 1,
+                        "lib:me": library, "lib:me:Glimpse": library})
+        looked = net.settle(net.fire(marking, "cast:me:Glimpse"))
+        assert looked["libSeen:me"] == seen
+        drawn = net.settle(net.fire(looked, "draw:me:Glimpse"))
+        assert drawn["libSeen:me"] == seen - 1 and drawn["lib:me"] == library - 1  # the top card left
+    peeked = net.settle(net.fire(marking, "cast:me:Peek"))  # looked at, not ordered: nothing seen
+    assert not peeked.get("libSeen:me")

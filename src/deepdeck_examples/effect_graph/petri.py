@@ -450,6 +450,7 @@ def add_player_places(net: PetriNet, player: str) -> None:
         f"startLife:{player}": ("rule", False),
         f"poison:{player}": ("counter", False),
         f"libOut:{player}": ("counter", False),
+        f"libSeen:{player}": ("rule", False),
         f"libSize:{player}": ("rule", False),
         f"wins:{player}": ("counter", False),
         f"Alive:{player}": ("victory", True),
@@ -1657,7 +1658,30 @@ class NetBuilder:
                 else:
                     self.net.unclassified[f"edge:moves:{source}->{target}"] += 1
         picks += self.grants(side, name, index)
+        outputs += self._library_seen(side, name, index)
         return inputs, outputs, picks
+
+    def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
+        """An ability that looks at the top cards of its controller's library and puts them back
+        in the order its controller chooses (`lookAtTopCards` then a `chooseOrder` over the cards
+        it looked at): that many cards on top are seen and ordered (`libSeen`), no more than the
+        library holds. The proof search then chooses the next draws (CR 401.2: the order is known)."""
+        rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
+        rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
+        effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+        out: list[tuple[str, Expr]] = []
+        for look in effects:
+            count, zone = look.get("count") or {}, look.get("zone") or {}
+            player = (zone.get("player") or {}).get("kind")
+            ordered = any(e.get("kind") == "chooseOrder" and
+                          ((e.get("objects") or {}).get("binding") == look.get("bind")) for e in effects)
+            if look.get("kind") != "lookAtTopCards" or count.get("kind") != "integer" or not ordered or \
+                    zone.get("kind") != "library" or player not in {"controllerOf", "you"}:
+                continue
+            seen = f"libSeen:{side}"
+            room = Lin(0.0, ((1.0, f"lib:{side}", False), (-1.0, seen, False)))
+            out.append((seen, Least(const(_number(count.get("value"))), room)))
+        return out
 
     def _note_player_arc(self, ability: str, side: str, name: str, edge: Mapping[str, Any], owner: str,
                          arc: tuple[str, Expr]) -> None:
@@ -3540,8 +3564,21 @@ class NetBuilder:
         self.zone_change_signals()
         self.combat_signals()
         self.player_signals()
+        self.library_seen_leaves()
         self.forced_triggers()
         return self.net
+
+    def library_seen_leaves(self) -> None:
+        """The cards a player has looked at and ordered on top of their library (`libSeen`) are
+        the first to leave it: a move that takes cards from the library (a draw, a mill) takes
+        as many from the seen ones, down to none. Run once every transition exists."""
+        for t in self.net.transitions.values():
+            for side in self.net.players:
+                library, seen = f"lib:{side}", f"libSeen:{side}"
+                taken = [w for p, w in t.inputs if p == library]
+                if not taken or any(p == library for p, _ in t.outputs) or any(p == seen for p, _ in t.inputs):
+                    continue
+                t.inputs.append((seen, Least(taken[0], tokens(seen))))
 
     def forced_triggers(self) -> None:
         """A triggered ability with nothing to choose (one way to resolve it: no target, no
