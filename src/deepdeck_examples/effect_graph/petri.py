@@ -1116,13 +1116,16 @@ class NetBuilder:
         from .game_pieces import game_piece, inline_tokens, named_tokens
         from .graph import build_effect_graph
 
-        self.decks = {"me": _main(deck_a), "opponent": _main(deck_b)}
+        given = {"me": _main(deck_a), "opponent": _main(deck_b)}
+        # a token given with the lists (one in play): a kind of its own, in no library
+        tokens = {side: [d for d in deck if d.get("isToken")] for side, deck in given.items()}
+        self.decks = {side: [d for d in deck if not d.get("isToken")] for side, deck in given.items()}
         self.definitions: dict[str, dict[str, Mapping[str, Any]]] = {
-            side: {str(d.get("name", "")): d for d in deck} for side, deck in self.decks.items()
+            side: {str(d.get("name", "")): d for d in (*deck, *tokens[side])} for side, deck in self.decks.items()
         }
         # the predefined tokens the cards make (a Clue, a Treasure): their abilities are walked
         # like a card's; they are in no list, cast from no hand, and go to no graveyard
-        self.pieces: dict[str, set[str]] = {side: set() for side in self.decks}
+        self.pieces: dict[str, set[str]] = {side: {str(d.get("name", "")) for d in tokens[side]} for side in self.decks}
         for side, deck in self.decks.items():
             for definition in deck:
                 for token, controller in named_tokens(definition.get("rules")):
