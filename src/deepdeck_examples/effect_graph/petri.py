@@ -1346,6 +1346,9 @@ class NetBuilder:
                     self.edges[end].append(edge)
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        self.per_kind: set[str] = set()
+        """Trigger places split per creature kind that enters (`trig:...@kind`): an Equipment's
+        "whenever a creature enters, you may attach this to it" knows which creature."""
         self.watchers: list[dict[str, Any]] = []
         self.combat_triggers: list[tuple[str, str, str, str]] = []
         """A creature's own combat triggers: (trigger place, side, card, event)."""
@@ -2148,11 +2151,14 @@ class NetBuilder:
             arcs.append((self.net.place(f"loose:{side}:{name}", "rule", side, conserved=False), const(1)))
         event = "landEnters" if _is_type(definition, "Land") else "creatureEnters" if creature else None
         if event:
-            arcs += self.signal(f"{event}:{side}")
+            arcs += self.signal(f"{event}:{side}", name)
         return arcs
 
-    def signal(self, event: str) -> list[tuple[str, Expr]]:
-        return [(place, tokens(f"bf:{s}:{card}")) for place, s, card in self.listeners.get(event, [])]
+    def signal(self, event: str, entering: str | None = None) -> list[tuple[str, Expr]]:
+        """The trigger places an event feeds, one token per source on the battlefield; a trigger
+        split per kind (`per_kind`) is fed on the place of the kind that `entering` is."""
+        return [(f"{place}@{entering}" if place in self.per_kind and f"{place}@{entering}" in self.net.places else place,
+                 tokens(f"bf:{s}:{card}")) for place, s, card in self.listeners.get(event, [])]
 
     # -- casts and land plays (after the statics, which change their weights)
 
@@ -2862,6 +2868,29 @@ class NetBuilder:
                 t.outputs += [(f"boostEot:{side}:{kind}", Least(const(1.0), there)),
                               (f"toughEot:{side}:{kind}", Least(const(1.0), there))]
 
+    def attach_to_entered(self, t: Transition, place: str, side: str, name: str, index: int, where: Any,
+                          optional: bool) -> None:
+        """An Equipment's "whenever a creature you control enters, (you may) attach this to it": a
+        trigger per creature kind that may enter, which asks to attach the Equipment to that kind
+        only (`equipReq:side:E>kind`), or does nothing when declined. The trigger shared by every
+        kind asks for any creature (`equipReq`), a choice the Engine does not offer."""
+        self.per_kind.add(place)
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            if q != side or kind == UNKNOWN_KIND or info.get("parents") or kind.startswith("stolen:") or \
+                    definition is None or (where and not self._matches(definition, where)):
+                continue
+            here = self.net.place(f"{place}@{kind}", "event", side, f"{kind} enters")
+            request = self.net.place(f"equipReq:{side}:{name}>{kind}", "rule", side, conserved=False)
+            self.net.add(Transition(
+                f"{t.id}@{kind}", t.kind, side, name, f"{t.label}: attach to {kind}",
+                inputs=[(here, const(1)), *t.inputs[1:]], reads=list(t.reads), guards=list(t.guards),
+                outputs=[*(arc for arc in t.outputs if not arc[0].startswith("equipReq:")), (request, const(1))],
+                provenance={**t.provenance, "attachTo": kind}))
+            if optional:
+                self.net.add(Transition(f"{t.id}@{kind}:declined", t.kind, side, name, f"{t.label} declined",
+                                        inputs=[(here, const(1))], provenance={**t.provenance, "declined": True}))
+
     def _attach_request(self, side: str, name: str) -> list[tuple[str, Expr]]:
         if (side, name) not in self.net.equipment:
             return []
@@ -2882,20 +2911,26 @@ class NetBuilder:
                                     inputs=[(request, const(1))], provenance={"card": name, "attach": "stays"}))
             kinds = [k for (q, k), info in sorted(self.net.kinds.items())
                      if q == side and k != UNKNOWN_KIND and not info.get("parents") and not k.startswith("stolen:")]
+            requests = [(request, None), *((f"{request}>{k}", k) for k in kinds if f"{request}>{k}" in self.net.places)]
+            for targeted, only in requests[1:]:
+                # asked to attach to one kind: it moves there, or stays on the creature it is on
+                self.net.add(Transition(f"attach:{side}:{name}:stays>{only}", "attach", side, name, f"{name} stays",
+                                        inputs=[(targeted, const(1))], provenance={"card": name, "attach": "stays"}))
             for source in [None, *kinds]:
                 held = f"loose:{side}:{name}" if source is None else \
                     self.net.place(f"carry:{side}:{name}:{source}", "rule", side, conserved=False)
                 off = [] if source is None else [(f"boost:{side}:{source}", carried_const(-bonus["power"])),
                                                  (f"tough:{side}:{source}", carried_const(-bonus["toughness"]))]
-                for kind in kinds:
-                    if kind == source:
+                for (ask, only), kind in ((r, k) for r in requests for k in kinds):
+                    if kind == source or only not in {None, kind}:
                         continue
                     carry = self.net.place(f"carry:{side}:{name}:{kind}", "rule", side, conserved=False)
                     for zone in IDLE_ZONES:
                         self.net.add(Transition(
-                            f"attach:{side}:{name}:{source or 'loose'}>{kind}{'' if zone == 'bf' else '@' + zone}",
+                            f"attach:{side}:{name}:{source or 'loose'}>{kind}{'' if zone == 'bf' else '@' + zone}"
+                            f"{'' if only is None else ':entered'}",
                             "attach", side, name, f"{name} moves to {kind}",
-                            inputs=[(request, const(1)), (held, const(1))], reads=[(f"{zone}:{side}:{kind}", const(1))],
+                            inputs=[(ask, const(1)), (held, const(1))], reads=[(f"{zone}:{side}:{kind}", const(1))],
                             outputs=[(carry, const(1)), *off, (f"boost:{side}:{kind}", carried_const(bonus["power"])),
                                      (f"tough:{side}:{kind}", carried_const(bonus["toughness"]))],
                             provenance={"card": name, "attach": kind}))
@@ -3349,9 +3384,13 @@ class NetBuilder:
             self.self_pumps(t, side, name, rule)  # "this creature gets +N/+N": on its own kind
             from .cast_profile import _walk
 
-            if any(node.get("kind") == "attachPermanent" and (node.get("attachment") or {}).get("kind") == "self"
-                   for node in _walk(rule.get("effects"))):
+            attach = [node for node in _walk(rule.get("effects")) if node.get("kind") == "attachPermanent"
+                      and (node.get("attachment") or {}).get("kind") == "self"]
+            if attach:
                 t.outputs += self._attach_request(side, name)  # an Equipment's "attach this to it"
+            if attach and kind == "permanentEntered" and (side, name) in self.net.equipment and \
+                    all((node.get("to") or {}).get("kind") == "observedEventObject" for node in attach):
+                self.attach_to_entered(t, place, side, name, index, item.get("where"), _optional(rule))
             if _optional(rule):
                 # "you may (pay to) ...": the trigger resolves doing nothing when its controller declines
                 self.net.add(Transition(
