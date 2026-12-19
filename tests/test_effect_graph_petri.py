@@ -886,8 +886,9 @@ BOOST: dict[str, Any] = {  # target creature gets +2/+1 until end of turn; any c
 
 def test_a_pump_on_any_target_creature_may_go_on_an_opponents_creature() -> None:
     net = build_petri_net([BOOST] * 10 + [BEAR] * 10, [BEAR] * 20)
-    mine = net.transitions["cast:me:Boost"]
-    assert ("powerEot:me", 2.0) in [(p, w.value({})) for p, w in mine.outputs]
+    assert "cast:me:Boost" not in net.transitions  # it must have a target: no untargeted move
+    mine = {p: w.value({}) for p, w in net.transitions["cast:me:Boost@Bear:mine"].outputs}
+    assert mine["boostEot:me:Bear"] == 2 and mine["toughEot:me:Bear"] == 1 and "powerEot:me" not in mine
     theirs = net.transitions["cast:me:Boost@Bear"]
     outputs = {p: w.value({}) for p, w in theirs.outputs}
     assert outputs["boostEot:opponent:Bear"] == 2 and outputs["toughEot:opponent:Bear"] == 1
