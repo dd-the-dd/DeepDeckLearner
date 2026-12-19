@@ -298,7 +298,7 @@ class NetPlannerAgent(Agent):
             elif t.kind == "block" and t.side == "me":
                 _, p, a, _, label = t.id.split(":", 4)
                 attacker = self._kind_card(net, p, a)
-                for b in label.split("+"):
+                for b in label.split("#")[0].split("+"):  # a helper's label: "<kind>#help..."
                     todo += [(attacker, self._kind_card(net, "me", b))] * step.times
         listed = {_fold(str(info["card"])) for info in net.kinds.values() if info.get("cardCopy")}
         return {"net": net, "result": result, "todo": todo, "listed": listed}
