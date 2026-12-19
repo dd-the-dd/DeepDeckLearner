@@ -659,3 +659,32 @@ def test_a_trigger_returning_a_creature_you_control_takes_one_of_mine() -> None:
     assert "cast:me:Gatekeeper@Gatekeeper:mine" not in net.transitions  # another target creature
     assert not any("Bear" in t for t in net.transitions if t.startswith("cast:me:Gatekeeper"))
     assert net.unclassified.get("edge:targets:creatures", 0) == 0
+
+
+def _listener(name: str, event: dict[str, Any]) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Enchantment", "manaCost": "{B}",
+            "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"}, "event": event,
+                       "effects": [{"kind": "loseLife", "amount": {"kind": "integer", "value": 1},
+                                    "player": {"kind": "opponentsOf", "player": {"kind": "controllerOf",
+                                                                                 "object": {"kind": "self"}}}}]}]}
+
+
+def test_an_opponents_draw_fires_a_trigger_per_card_drawn() -> None:
+    dreams = _listener("Dreams", {"kind": "cardDrawn", "opponentOfSourceController": True})
+    net = build_petri_net([dreams] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="opponent", step="main1")
+    marking.update({"bf:me:Dreams": 2, "drawReq:opponent": 1, "lib:opponent": 1, "lib:opponent:Bear": 1})
+    drawn = net.fire(marking, "draw:opponent:Bear")
+    assert drawn["trig:me:Dreams:0"] == 2  # one per copy on the battlefield
+    marking.update({"drawReq:me": 1, "drawReq:opponent": 0, "lib:me": 1, "lib:me:Dreams": 1})
+    mine = net.fire(marking, "draw:me:Dreams")
+    assert mine.get("trig:me:Dreams:0", 0) == 0  # its controller's draw: no trigger
+
+
+def test_gaining_life_fires_the_controllers_life_gain_trigger() -> None:
+    chalice = _listener("Chalice", {"kind": "lifeGained", "player": {"kind": "controllerOf", "object": {"kind": "self"}}})
+    net = build_petri_net([chalice] * 5 + [OFFERING] * 5 + [OGRE] * 5, [BEAR] * 20)
+    cast = net.transitions["cast:me:Offering~Ogre"]
+    assert [w.value({"bf:me:Chalice": 1}) for p, w in cast.outputs if p == "trig:me:Chalice:0"] == [1]
+    assert not any(p == "trig:me:Chalice:0" for t in net.transitions.values() if t.side == "opponent"
+                   for p, _ in t.outputs)
