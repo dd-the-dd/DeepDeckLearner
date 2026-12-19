@@ -27,3 +27,21 @@ def test_a_token_in_play_is_a_kind_of_its_own_and_in_no_library() -> None:
                    "activePlayerId": "p1", "step": "precombatMain"}
     marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
     assert marking.get("bf:me:Wisp") == 1 and not marking.get("bf:me:unlisted")
+
+
+SUMMONER: dict[str, Any] = {  # create a 1/1 Wisp creature token
+    "name": "Summoner", "typeLine": "Sorcery", "manaCost": "{W}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+        {"kind": "createTokens", "quantity": {"kind": "integer", "value": 1},
+         "controller": {"kind": "controllerOf", "object": {"kind": "self"}},
+         "token": {"types": ["Creature"], "subtypes": ["Wisp"], "colors": [],
+                   "power": {"kind": "integer", "value": 1}, "toughness": {"kind": "integer", "value": 1}}}]}],
+}
+
+
+def test_a_token_in_play_that_a_card_also_makes_is_one_kind() -> None:
+    net = build_petri_net([SUMMONER] * 20 + [WISP], [BEAR] * 20)
+    mine = sorted(kind for side, kind in net.kinds if side == "me")
+    assert "Wisp" in mine and not any(kind.startswith("token:") for kind in mine)
+    made = next(t for t in net.transitions.values() if t.id.startswith("cast:me:Summoner"))
+    assert any(place == "new:me:Wisp" or place == "bf:me:Wisp" for place, _ in made.outputs)

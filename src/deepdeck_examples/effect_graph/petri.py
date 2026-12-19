@@ -1121,11 +1121,11 @@ class NetBuilder:
         tokens = {side: [d for d in deck if d.get("isToken")] for side, deck in given.items()}
         self.decks = {side: [d for d in deck if not d.get("isToken")] for side, deck in given.items()}
         self.definitions: dict[str, dict[str, Mapping[str, Any]]] = {
-            side: {str(d.get("name", "")): d for d in (*deck, *tokens[side])} for side, deck in self.decks.items()
+            side: {str(d.get("name", "")): d for d in deck} for side, deck in self.decks.items()
         }
         # the predefined tokens the cards make (a Clue, a Treasure): their abilities are walked
         # like a card's; they are in no list, cast from no hand, and go to no graveyard
-        self.pieces: dict[str, set[str]] = {side: {str(d.get("name", "")) for d in tokens[side]} for side in self.decks}
+        self.pieces: dict[str, set[str]] = {side: set() for side in self.decks}
         for side, deck in self.decks.items():
             for definition in deck:
                 for token, controller in named_tokens(definition.get("rules")):
@@ -1155,6 +1155,14 @@ class NetBuilder:
                         elif known != token_definition:
                             continue
                         self.token_kinds[(owner, _token_key(spec))] = name
+        # tokens given in play: a kind of their own, unless a card makes a token of that name (its
+        # kind, which the reader reads them in)
+        for side in self.decks:
+            for token_definition in tokens[side]:
+                name = str(token_definition.get("name", ""))
+                if name and name not in self.definitions[side]:
+                    self.definitions[side][name] = token_definition
+                    self.pieces[side].add(name)
         # an adventurer's Adventure (CR 715): a spell of its own, walked like a card, cast from
         # the hand with the card, which goes to exile "on an adventure" and may then be cast from there
         self.adventures: dict[str, dict[str, str]] = {side: {} for side in self.decks}
