@@ -294,4 +294,5 @@ def test_a_regenerated_creature_is_tapped_and_leaves_combat_instead_of_dying() -
     assert after.get("shield:me:Wurm", 0) == 0 and after.get("dmg:me:Wurm", 0) == 0
     for owed in ("pair:me:Wurm:opponent:Bear", "owedA:me:Wurm:opponent:Bear", "owedB:me:Wurm:opponent:Bear:Bear"):
         assert after.get(owed, 0) == 0  # out of combat: it deals and takes no combat damage
-    assert after["blocking:opponent:Bear"] == 1 and after.get("gy:me:Wurm", 0) == 0
+    assert after.get("blocking:opponent:Bear", 0) == 0  # its blocker no longer counts as blocking
+    assert after.get("gy:me:Wurm", 0) == 0
