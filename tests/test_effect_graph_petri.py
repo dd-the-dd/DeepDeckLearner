@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from deepdeck_examples.effect_graph import comparator as C
 from deepdeck_examples.effect_graph.petri import (
     Transition,
     add_control_net,
@@ -180,6 +181,28 @@ def test_an_observed_double_block_is_read_as_a_pair_and_a_helper() -> None:
     assert marking.get("lifeLost:opponent", 0) == 0 and marking.get("dmg:opponent:Bear", 0) == 0
     assert marking["gy:opponent"] == 1 and marking["blocking:opponent:Bear"] == 1  # the Wall died, not the Bear
     assert marking["dmg:me:Ogre"] == 2
+
+
+def test_the_comparator_reaches_a_double_block() -> None:
+    net = build_petri_net([OGRE] * 20, [BEAR] * 10 + [WALL] * 10)
+    start = net.settle(marking_from_decision(net, _ogre_attacks([])))
+    end = start
+    for t in ("block:me:Ogre:opponent:Bear", "block:me:Ogre:opponent:Wall#help", "assign:me:Ogre:opponent:Wall:rest",
+              "pass:me:declareBlockers", "pass:me:firstStrikeDamage"):
+        end = net.settle(net.fire(end, t))
+    assert end["gy:opponent"] == 1 and end["blocking:opponent:Bear"] == 1 and end["dmg:me:Ogre"] == 2
+    found = C.reach(net, start, C.view(net, end))  # the blocks in their one canonical order
+    assert found.found and any(t.endswith("#help") for t in found.path)
+
+
+def test_a_step_whose_phase_is_out_of_reach_is_decided_at_once() -> None:
+    net = build_petri_net([FOREST] * 20)
+    start = initial_marking(net, active="me", step="main1")
+    start["bf:me:Forest"] = 1
+    target = {k: v for k, v in C.view(net, start).items() if not k.startswith("phase:")}
+    target["phase:opponent:main2"] = 1  # 19 passes away
+    found = C.reach(net, start, target, max_depth=10)
+    assert not found.found and not found.cut and found.nodes < 5  # every pass leads further away
 
 
 def _burn_net(players: tuple[str, ...]) -> Any:

@@ -31,7 +31,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .petri import PetriNet, Transition, marking_from_decision, power_of, toughness_of
+from .petri import STEPS, PetriNet, Transition, marking_from_decision, power_of, toughness_of
 
 ON_BATTLEFIELD = ("bf", "tapped", "new", "atk", "struck", "done", "blocking")
 """The places of a permanent on the battlefield: ready, tapped, summoning-sick, attacking (before,
@@ -427,19 +427,31 @@ def reach(net: PetriNet, start: Mapping[str, float], target: Mapping[str, float]
 
     # every player's choices, mana made as each move needs it; the moves nobody chooses once
     movers = [Mover(net, side, relevant=None, own_turn_moves=index == 0) for index, side in enumerate(net.players)]
+    goal = None if any(k.startswith("phase:") for k in skipped) else _phase_position(net, target)
     while frontier and nodes < max_nodes:
         if time.perf_counter() - started > max_seconds:
             break
         _, depth, _, marking, path = heapq.heappop(frontier)
         if depth >= max_depth:
             continue
+        last = net.transitions.get(path[-1]) if path else None
+        last_block = _block_order(last) if last is not None and last.kind in BLOCK_KINDS else None
         for mover in movers:
             for steps_taken, after in mover.moves(marking):
+                move = net.transitions[steps_taken[-1].transition]
+                if last_block is not None and move.kind in BLOCK_KINDS and _block_order(move) < last_block:
+                    continue  # the same blocks in another order: blocks and assignments in a row commute
                 nodes += 1
                 key = _key(after)
                 if key in seen:
                     continue
                 seen.add(key)
+                if goal is not None:
+                    # a pass moves the phase one step, nothing else does: a marking further from
+                    # the target's step than the moves left cannot reach it
+                    at = _phase_position(net, after)
+                    if at is not None and (goal - at) % (len(net.players) * len(STEPS)) > max_depth - depth - 1:
+                        continue
                 d, divs = distance(after)
                 steps = [*path, *(s.transition for s in steps_taken for _ in range(s.times))]
                 if d == 0:
@@ -449,6 +461,25 @@ def reach(net: PetriNet, start: Mapping[str, float], target: Mapping[str, float]
                 heapq.heappush(frontier, (d, depth + 1, next(counter), after, steps))
     cut = any(depth < max_depth for _, depth, _, _, _ in frontier)
     return Reach(False, nodes, best[1], blame(net, best[1], best[2]), cut=cut)
+
+
+def _phase_position(net: PetriNet, values: Mapping[str, float]) -> int | None:
+    """Where the phase token stands in the round of every player's steps."""
+    for i, side in enumerate(net.players):
+        for j, step in enumerate(STEPS):
+            if values.get(f"phase:{side}:{step}", 0.0) >= 1:
+                return i * len(STEPS) + j
+    return None
+
+
+BLOCK_KINDS = frozenset({"block", "assign"})
+
+
+def _block_order(t: Transition) -> tuple[int, str]:
+    """A canonical order for blocks and damage assignments made in a row: the first blocks, the
+    helpers joining them (a helper needs its block made first), then the assignments (they need a
+    helper), each by id."""
+    return (2 if t.kind == "assign" else 1 if "#help" in t.id else 0), t.id
 
 
 def complete_hidden(net: PetriNet, start: Mapping[str, float], target: Mapping[str, float],
