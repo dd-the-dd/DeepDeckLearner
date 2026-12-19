@@ -701,3 +701,73 @@ def test_a_planned_payment_taps_its_sources_then_casts() -> None:
     _, result = agent._search(decision_)
     assert result.plan == plan[2:] and agent._first_action(net, result.plan) == plan[2]
     assert agent._paying is None and agent.counters["pay.step"] == 2
+
+
+# -- partial-order reduction --------------------------------------------------------------------------
+
+
+def _independent_moves() -> tuple[Any, AndOrSearch, dict[str, float]]:
+    """Three free abilities of mine: A and B touch their own places; C reads what A makes."""
+    net, marking = position(["Wurm"])
+    for name, taken, made, read in (("A", "tokA", "madeA", None), ("B", "tokB", "madeB", None),
+                                    ("C", "tokC", "madeC", "madeA")):
+        for place in (taken, made):
+            net.place(place, "test", "me")
+        net.add(Transition(f"act:me:{name}", "activate", "me", name, inputs=[(taken, const(1))],
+                           outputs=[(made, const(1))], reads=[(read, const(0))] if read else []))
+    search = AndOrSearch(net, "me")
+    marking = net.settle({**marking, "tokA": 1.0, "tokB": 1.0, "tokC": 1.0})
+    return net, search, marking
+
+
+def _move(net: Any, marking: dict[str, float], name: str) -> tuple[tuple[Any, ...], Node]:
+    from deepdeck_examples.effect_graph.search import Step
+
+    return (Step(f"act:me:{name}"),), Node(net.fire(marking, net.transitions[f"act:me:{name}"]), mine=False)
+
+
+def test_a_later_move_sleeps_on_the_earlier_independent_ones() -> None:
+    net, search, marking = _independent_moves()
+    node = Node(marking, mine=True)
+    kept = search._asleep(node, [_move(net, marking, x) for x in "ABC"])
+    sleep = {steps[0].transition: child.sleep for steps, child in kept}
+    assert sleep["act:me:A"] == frozenset()
+    assert sleep["act:me:B"] == {"act:me:A"}  # B then A reaches what A then B reached
+    assert sleep["act:me:C"] == {"act:me:B"}  # C reads what A makes: A after C is another line
+
+
+def test_a_sleeping_move_is_not_searched_and_an_answer_wakes_everything() -> None:
+    net, search, marking = _independent_moves()
+    node = Node(marking, mine=True, sleep=frozenset({"act:me:A"}))
+    kept = search._asleep(node, [_move(net, marking, x) for x in "ABC"])
+    assert [steps[0].transition for steps, _ in kept] == ["act:me:B", "act:me:C"]
+    assert search.slept == 1
+    # the opponent's node passes the sleep set to its pass only
+    answer = Node(marking, mine=False, sleep=frozenset({"act:me:A"}))
+    search._table = {}
+    search._root = None
+    search._expand(answer, frozenset(), True)
+    passed = [child for steps, child in answer.children or [] if not steps]
+    assert passed and passed[0].sleep == {"act:me:A"}
+    assert all(not child.sleep for steps, child in answer.children or [] if steps)
+
+
+def test_moves_paying_mana_are_not_independent() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, search, _ = _independent_moves()
+    paid = (Step("mana:me:Mountain:type:R"), Step("act:me:A"))
+    other = (Step("mana:me:Mountain:type:R"), Step("act:me:B"))
+    assert search._independent((Step("act:me:A"),), (Step("act:me:B"),))
+    assert not search._independent(paid, other)
+
+
+def test_the_reduced_search_still_proves_and_reports_no_disproof() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    search = AndOrSearch(net, "me")
+    search.reduce = True
+    assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+    net, marking = position(["Bear"], their_life=20)
+    search = AndOrSearch(net, "me")
+    search.reduce = True
+    assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "budget"
