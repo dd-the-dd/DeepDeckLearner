@@ -118,6 +118,17 @@ def test_an_opponent_who_lost_is_a_win_without_the_claim_move() -> None:
     assert "cast:me:Bolt" in [s.transition for steps, side in result.line if side == "me" for s in steps]
 
 
+def test_an_opponent_node_starts_at_my_distance_to_the_win_like_mine() -> None:
+    net, marking = position(["Wurm"], their_life=20)
+    search = AndOrSearch(net, "me")
+    h = search.h(net.settle(marking)).h
+    assert h > 1
+    for mine in (True, False):
+        node = Node(net.settle(marking), mine=mine)
+        search._init(node, True)
+        assert (node.pn, node.dn) == (h, 1.0)
+
+
 def test_a_move_that_ends_the_game_is_known_when_its_parent_is_expanded() -> None:
     net, marking = position([], their_life=3, hand=("Bolt",), lands=1, deck=(BOLT,))
     result = AndOrSearch(net, "me").prove(marking, max_nodes=1, max_seconds=10)
