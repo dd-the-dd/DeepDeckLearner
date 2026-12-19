@@ -1947,7 +1947,16 @@ class NetBuilder:
                     (target == "eachPermanent" and keyword == "cantBlock"):
                 self.net.unclassified[f"grant:{keyword}:{target}"] += 1
                 continue
-            out.append(({**effect, "from": f"ability:{side}:{name}:{index}", "source": name}, "grant", keyword))
+            same = [e for e in rules[index].get("effects") or [] if isinstance(e, Mapping) and
+                    e.get("kind") == "modifyPowerToughness" and target == "chosenTarget" and
+                    (e.get("object") or {}).get("id") == (effect.get("object") or {}).get("id") and
+                    (e.get("duration") or {}).get("kind") == "untilEndOfCurrentTurn"]
+            values = [(same[0].get(key) or {}) for key in ("power", "toughness")] if len(same) == 1 else []
+            pump = tuple(_number(v.get("value")) for v in values) \
+                if values and all(v.get("kind") == "integer" for v in values) and _number(values[1].get("value")) >= 0 \
+                else None  # +X/+Y on the same chosen creature
+            out.append(({**effect, "from": f"ability:{side}:{name}:{index}", "source": name,
+                         **({"pump": pump} if pump else {})}, "grant", keyword))
         return out
 
     def expand_picks(self, base: Transition, picks: list[tuple[Mapping[str, Any], str, str]]) -> list[Transition]:
@@ -2004,6 +2013,7 @@ class NetBuilder:
         own = effect.get("object", {}).get("kind") == "self"
         other = defender_of(self.net, side)
         out = [] if own else [base]
+        pump = effect.get("pump")
         for (q, kind), info in sorted(self.net.kinds.items()):
             if kind == UNKNOWN_KIND:
                 continue
@@ -2026,6 +2036,14 @@ class NetBuilder:
                 # h then overrates every grant
                 pumped = {f"{zone}:{q}:{kind}": f"{zone}:{q}:{derived}" for zone in ("boostEot", "toughEot")}
                 moved = [(pumped.get(place, place), weight) for place, weight in moved] if own else moved
+                if pump and keyword != "cantBlock":
+                    # the same chosen creature gets the pump: on its kind, in place of the side-wide
+                    # power the base gives my creatures, toughness included
+                    wide = next((arc for arc in moved if arc[0] == f"powerEot:{side}"
+                                 and arc[1].constant() == pump[0]), None)
+                    moved = [arc for arc in moved if arc is not wide] + \
+                        [(f"boostEot:{q}:{derived}", carried_const(pump[0])),
+                         (f"toughEot:{q}:{derived}", carried_const(pump[1]))]
             out.append(Transition(
                 f"{base.id}+{keyword}@{kind}", base.kind, base.side, base.card, f"{base.label}: {kind} gets {keyword}",
                 inputs=[*base.inputs, *inputs], reads=list(base.reads), guards=list(base.guards),

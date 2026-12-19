@@ -1644,3 +1644,24 @@ def test_an_equipment_s_carrier_is_chosen_as_the_equip_resolves() -> None:
     moves = {t.id for t in net.enabled_transitions(asked)}
     assert "pass:me:main1" not in moves and "attach:me:Rig:loose>Bear" in moves  # the carrier first
     assert net.enabled(net.settle(net.fire(asked, "attach:me:Rig:loose>Bear")), net.transitions["pass:me:main1"])
+
+
+def test_a_pump_with_a_keyword_on_my_creature_gives_it_both_toughness_included() -> None:
+    target = {"kind": "chosenTarget", "id": "targetPermanent"}
+    lift = {"name": "Fae Lift", "typeLine": "Instant", "manaCost": "{1}{G}", "rules": [{  # +2/+1 and flying
+        "kind": "spellAbility", "source": {"kind": "self"},
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "targetPermanent", "minimum": 1, "maximum": 1,
+             "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+        "effects": [{"kind": "modifyPowerToughness", "object": target, "duration": {"kind": "untilEndOfCurrentTurn"},
+                     "power": {"kind": "integer", "value": 2}, "toughness": {"kind": "integer", "value": 1}},
+                    {"kind": "grantKeyword", "keyword": "flying", "object": target,
+                     "duration": {"kind": "untilEndOfCurrentTurn"}}]}]}
+    net = build_petri_net([lift] * 10 + [BEAR] * 10, [BEAR] * 20)
+    mine = net.transitions["cast:me:Fae Lift+flying@Bear"]
+    outputs = {p: w.value({}) for p, w in mine.outputs}
+    assert outputs["boostEot:me:Bear+flying"] == 2 and outputs["toughEot:me:Bear+flying"] == 1
+    assert "powerEot:me" not in outputs  # on that creature, not on all of mine
+    # the pump on the opponent's creature: the keyword goes with it, not to one of mine
+    theirs = [t for t in net.transitions.values() if t.id.startswith("cast:me:Fae Lift@Bear") and "+flying" in t.id]
+    assert theirs and not [p for t in theirs for p, _ in t.outputs if p.startswith("bf:me:")]
