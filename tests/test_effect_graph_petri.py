@@ -1465,3 +1465,36 @@ def test_my_equipment_moves_once_a_turn_unless_a_move_pays() -> None:
                          "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
     net = build_petri_net([RIG] * 5 + [BEAR] * 10 + [GOAT] * 4 + [wary], [BEAR] * 20)
     assert not net.transitions["equip:me:Rig"].guards and net.enabled(ready(net), net.transitions["equip:me:Rig"])
+
+
+SURGE: dict[str, Any] = {  # you get 3 energy, then pay any amount of energy: that much damage to a creature
+    "name": "Surge", "typeLine": "Instant", "manaCost": "{R}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+               "effects": [
+                   {"kind": "addPlayerCounters", "counter": "energy", "count": {"kind": "integer", "value": 3},
+                    "player": CONTROLLER},
+                   {"kind": "chooseNumber", "id": "n", "bind": "n:paid", "player": CONTROLLER,
+                    "minimum": {"kind": "integer", "value": 0},
+                    "maximum": {"kind": "countPlayerCounters", "counter": "energy", "player": CONTROLLER}},
+                   {"kind": "payCost", "player": CONTROLLER, "cost": {
+                       "kind": "payPlayerCounters", "counter": "energy", "count": {"kind": "boundValue", "id": "n:paid"}}},
+                   {"kind": "dealDamage", "amount": {"kind": "boundValue", "id": "n:paid"}, "source": {"kind": "self"},
+                    "recipient": {"kind": "chosenTarget", "id": "target"}}]}],
+}
+
+
+def test_a_number_chosen_at_resolution_is_one_variant_per_number() -> None:
+    net = build_petri_net([SURGE] * 5, [BEAR] * 20)
+    assert not net.unclassified
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:opponent:Bear": 1, "creatures:opponent": 1, "perms:opponent": 1,
+                    "hand:me": 1, "hand:me:Surge": 1, "mana:me": 1, "mana:me:R": 1})
+    kept = net.settle(net.fire(dict(marking), "cast:me:Surge:n0@Bear:marked"))  # no energy needed first
+    assert kept["counters:me"] == 3 and kept["bf:opponent:Bear"] == 1  # chooses 0: banks the energy
+    spent = net.settle(net.fire(dict(marking), "cast:me:Surge:n2@Bear"))
+    assert spent["counters:me"] == 1 and spent.get("bf:opponent:Bear", 0) == 0  # pays 2: kills the bear
+    assert not net.enabled(marking, net.transitions["cast:me:Surge:n4@Bear"])  # more than it has
+    assert net.enabled({**marking, "counters:me": 1}, net.transitions["cast:me:Surge:n4@Bear"])
