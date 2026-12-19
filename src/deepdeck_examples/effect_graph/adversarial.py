@@ -697,6 +697,10 @@ class AndOrSearch:
         """Whether the last `block_sets` gave every block the net allows."""
         self.max_block_sets = MAX_BLOCK_SETS
         """Past this many distinct block declarations at one node, only the natural ones."""
+        self._blocks: list[Transition] = [t for t in self.their_moves.choices if t.kind == "block"]
+        """The defender's block transitions."""
+        self._block_needs: dict[str, frozenset[str]] | None = None
+        """Each block's places that it needs a token from and that no block writes (computed once)."""
         self.defer_payments = True
         """A node of mine is expanded first with each move's greedy payment; the others are added
         only if every child is disproven (a proof stands as it is; a disproof has tried every
@@ -848,15 +852,18 @@ class AndOrSearch:
         every assignment of the net's blocks (`_every_block_set`), unless there are more than
         `max_block_sets`; then the natural answers to a lethal attack (`_natural_block_sets`), and
         `blocks_complete` is False: a proof through this node does not cover every block."""
-        blocks = [t for t in self.their_moves.choices if t.kind == "block"]
+        blocks = self._blocks
         self.blocks_complete = True
         if not blocks:
             return []
+        natural = self._natural_block_sets(marking, landmarks, [t for t in blocks if "#help" not in t.id])
         every = self._every_block_set(marking, blocks)
-        if every is not None:
-            return every
-        self.blocks_complete = False
-        return self._natural_block_sets(marking, landmarks, [t for t in blocks if "#help" not in t.id])
+        if every is None:
+            self.blocks_complete = False
+            return natural
+        # the natural answers first: the likeliest refutations, tried first when the numbers tie
+        first = {marking_key(child): i for i, (_, child) in enumerate(natural)}
+        return sorted(every, key=lambda e: first.get(marking_key(e[1]), len(first)))
 
     def _every_block_set(self, marking: Mapping[str, float],
                          blocks: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
@@ -866,7 +873,16 @@ class AndOrSearch:
         attacker kind are one transition fired twice, never two orders of two creatures
         (symmetry). Sets that leave the same position are one answer. None past
         `max_block_sets` positions."""
-        order = sorted(blocks, key=lambda t: ("#help" in t.id, t.id))
+        # a block takes or reads places the position holds, or that another block writes (the
+        # attacker a helper joins); blocks only use up the rest, so no other block becomes enabled
+        needs = self._block_needs
+        if needs is None:
+            made = {p for t in blocks for p, _ in t.outputs}
+            needs = self._block_needs = {
+                t.id: frozenset(p for p, w in (*t.inputs, *t.reads) if (w.constant() or 0.0) > 0 and p not in made)
+                for t in blocks}
+        held = {p for p, v in marking.items() if v > 0}
+        order = sorted((t for t in blocks if needs[t.id] <= held), key=lambda t: ("#help" in t.id, t.id))
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         seen: set[Any] = set()
         stack: list[tuple[dict[str, float], int, tuple[Step, ...]]] = [(dict(marking), 0, ())]
