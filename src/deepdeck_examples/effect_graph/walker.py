@@ -1098,7 +1098,9 @@ class CardWalker:
             if not creatures or recipient.get("controller") or recipient.get("excludeSource"):
                 self.missing("dealDamage:eachPermanent", path)
                 return
-            for s in (self.side, other(self.side)):
+            # a player named ("each creature target opponent controls"): that player's only
+            player = recipient.get("player")
+            for s in self.sides(player) if isinstance(player, Mapping) else (self.side, other(self.side)):
                 self.emit("targets", self.ability, self.b.resource(s, "creatures"), path, quantity=quantity,
                           effect="dealDamageEach", filter=where)
             return
