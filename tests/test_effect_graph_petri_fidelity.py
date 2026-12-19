@@ -208,6 +208,24 @@ def test_an_ability_with_x_in_its_cost_has_one_activation_per_x_paid_in_its_colo
     assert after["lifeLost:opponent"] == 2 and after["lifeLost:me"] == 2 and after.get("mana:me", 0) == 0
 
 
+def test_a_trigger_that_gives_its_creature_two_keywords_moves_it_once_from_where_it_is() -> None:
+    died = {"kind": "permanentDied", "player": {"kind": "opponentsOf", "player": CONTROLLER}, "where": CREATURE}
+    hound = creature("Hound", 2, 1, {"kind": "triggeredAbility", "source": SELF, "event": died, "effects": [
+        {"kind": "modifyPowerToughness", "object": SELF, "power": number(2), "toughness": number(0),
+         "duration": UNTIL_EOT},
+        {"kind": "grantKeyword", "keyword": "firstStrike", "object": SELF, "duration": UNTIL_EOT},
+        {"kind": "grantKeyword", "keyword": "haste", "object": SELF, "duration": UNTIL_EOT}]})
+    net = build_petri_net([hound, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"trig:me:Hound:0": 1, "creatures:me": 1, "perms:me": 1})
+    # just arrived: first strike, then haste readies the same creature
+    after = net.fire({**marking, "new:me:Hound": 1}, "trigger:me:Hound:0+firstStrike@Hound@new+haste")
+    assert after["bf:me:Hound+firstStrike"] == 1 and after.get("new:me:Hound", 0) == 0
+    assert after["boostEot:me:Hound+firstStrike"] == 2
+    # tapped: it gets first strike and stays tapped; haste changes nothing
+    after = net.fire({**marking, "tapped:me:Hound": 1}, "trigger:me:Hound:0+firstStrike@Hound@tapped+haste")
+    assert after["tapped:me:Hound+firstStrike"] == 1 and after.get("bf:me:Hound+firstStrike", 0) == 0
+
+
 def test_an_optional_trigger_may_be_declined_and_a_granted_keyword_takes_the_pump_along() -> None:
     discard_for_power = {"kind": "optionalPayCostPerformEffects", "player": CONTROLLER, "declineEffects": [],
                          "cost": {"kind": "discardCard", "where": None},

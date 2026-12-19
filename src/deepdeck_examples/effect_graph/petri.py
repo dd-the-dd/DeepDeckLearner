@@ -2052,6 +2052,9 @@ class NetBuilder:
         if effect.get("object", {}).get("kind") == "eachPermanent":
             return [self._grant_each(base, side, effect, keyword)]
         own = effect.get("object", {}).get("kind") == "self"
+        granted = base.provenance.get("granted")
+        if own and isinstance(granted, str) and granted in {p for p, _ in base.outputs}:
+            return [self._grant_again(base, granted, keyword)]
         other = defender_of(self.net, side)
         out = [] if own else [base]
         pump = effect.get("pump")
@@ -2060,12 +2063,16 @@ class NetBuilder:
                 continue
             if keyword in info["keywords"]:
                 continue
+            if q == side and own and keyword != "cantBlock" and (info.get("base") or kind) == effect.get("source"):
+                # the source itself, ready, tapped or just arrived: it keeps its place
+                out += self._grant_self(base, q, kind, info, keyword, pump)
+                continue
             moved = list(base.outputs)
             if keyword == "cantBlock":
                 if q != other:
                     continue
                 inputs, outputs = [(f"bf:{q}:{kind}", const(1))], [(f"tapped:{q}:{kind}", const(1))]
-            elif q != side or (own and (info.get("base") or kind) != effect.get("source")):
+            elif q != side or own:
                 continue
             elif keyword == "haste":
                 inputs, outputs = [(f"new:{q}:{kind}", const(1))], [(f"bf:{q}:{kind}", const(1))]
@@ -2115,6 +2122,60 @@ class NetBuilder:
                     provenance={**base.provenance, "grant": keyword, "kind": kind, "again": True},
                 ))
         return out or [base]
+
+    def _grant_self(self, base: Transition, q: str, kind: str, info: Mapping[str, Any], keyword: str,
+                    pump: Any = None) -> list[Transition]:
+        """A keyword the source gives itself until end of turn, from wherever it is out of combat
+        (ready, tapped, or just arrived, as a trigger may find it): haste readies it when it just
+        arrived and leaves it where it is otherwise; another keyword moves it to its derived kind
+        in the same zone, the ability's pump on it following. The place it ends in is recorded
+        (`granted`), so a second keyword from the same ability acts on it (`_grant_again`)."""
+        out = []
+        for zone in IDLE_ZONES:
+            place = f"{zone}:{q}:{kind}"
+            moved = list(base.outputs)
+            if keyword == "haste":
+                ending = f"bf:{q}:{kind}" if zone == "new" else place
+            else:
+                derived = self._keyword_derived(q, kind, info, keyword)
+                ending = f"{zone}:{q}:{derived}"
+                pumped = {f"{eot}:{q}:{kind}": f"{eot}:{q}:{derived}" for eot in ("boostEot", "toughEot")}
+                moved = [(pumped.get(p, p), w) for p, w in moved]
+                if pump:
+                    # the ability's pump lands on it, toughness included, in place of the side-wide power
+                    wide = next((arc for arc in moved if arc[0] == f"powerEot:{q}" and arc[1].constant() == pump[0]),
+                                None)
+                    moved = [arc for arc in moved if arc is not wide] + \
+                        [(f"boostEot:{q}:{derived}", carried_const(pump[0])),
+                         (f"toughEot:{q}:{derived}", carried_const(pump[1]))]
+            out.append(Transition(
+                f"{base.id}+{keyword}@{kind}{'' if zone == 'bf' else '@' + zone}", base.kind, base.side, base.card,
+                f"{base.label}: {kind} gets {keyword}",
+                inputs=[*base.inputs, (place, const(1))], reads=list(base.reads), guards=list(base.guards),
+                outputs=[*moved, (ending, const(1))], generic=base.generic, max_fires=base.max_fires,
+                provenance={**base.provenance, "grant": keyword, "kind": kind, "granted": ending}))
+        return out
+
+    def _grant_again(self, base: Transition, granted: str, keyword: str) -> Transition:
+        """A second keyword the same ability gives its source: it acts on the creature the first
+        one moved (`granted`), in place of another creature of the kind."""
+        zone, q, kind = granted.split(":", 2)
+        info = self.net.kinds.get((q, kind)) or {"power": 0.0, "toughness": 0.0, "keywords": set()}
+        ending = granted
+        moved = list(base.outputs)
+        if keyword == "haste":
+            ending = f"bf:{q}:{kind}" if zone == "new" else granted
+        elif keyword not in info.get("keywords", ()):
+            derived = self._keyword_derived(q, kind, info, keyword)
+            ending = f"{zone}:{q}:{derived}"
+            pumped = {f"{eot}:{q}:{kind}": f"{eot}:{q}:{derived}" for eot in ("boostEot", "toughEot")}
+            moved = [(pumped.get(p, p), w) for p, w in moved]
+        moved = [(ending if p == granted else p, w) for p, w in moved]
+        return Transition(
+            f"{base.id}+{keyword}", base.kind, base.side, base.card, f"{base.label}: it gets {keyword}",
+            inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards), outputs=moved,
+            generic=base.generic, max_fires=base.max_fires,
+            provenance={**base.provenance, "grant": keyword, "kind": ending.split(":", 2)[2], "granted": ending})
 
     def _keyword_derived(self, q: str, kind: str, info: Mapping[str, Any], keyword: str) -> str:
         """The kind `kind+keyword`: the same body with the keyword (a node of the kind lattice,
