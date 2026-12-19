@@ -270,6 +270,9 @@ class PetriNet:
         with its power, toughness and combat keywords (`register_kind`)."""
         self.pairs: dict[str, tuple[str, str]] = {}
         """BlockedBy pair place -> (attacking side, attacker kind)."""
+        self.counter_grants: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        """Per side, (keyword, source card): a keyword the source gives each creature of its
+        controller's with a +1/+1 counter (`ctr:side:kind` counts a kind's counters)."""
         self.equipment: dict[tuple[str, str], dict[str, float]] = {}
         """Per side and Equipment: the power and toughness it gives the creature it is attached to.
         Where it is: `loose:side:E` (attached to nothing) or `carry:side:E:kind`."""
@@ -536,7 +539,7 @@ def add_control_net(net: PetriNet) -> None:
 BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
 """The kind's keyword for "can block only creatures with flying" (a `blockRestriction`)."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
-                             "doubleStrike", "vigilance", "haste", "unblockable", BLOCKS_ONLY_FLYERS})
+                             "doubleStrike", "vigilance", "haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker"})
 GRANTED = {"cantBeBlocked": "unblockable"}
 """IR keywords a grant gives, under the kind's keyword name."""
 
@@ -674,7 +677,16 @@ def add_combat(net: PetriNet) -> None:
             ))
         blockers = [(b, binfo) for (side, b), binfo in kinds.items() if side == q and _can_block(info, binfo)]
         groups: list[tuple[tuple[str, ...], list[Mapping[str, Any]]]] = []
-        if "menace" in info["keywords"]:
+        alone = "maxOneBlocker" in info["keywords"]  # it can't be blocked by more than one creature
+        # the same, given while the kind has a +1/+1 counter and the source is there: more than
+        # one blocker only while the source is gone or the kind has no counter
+        big = 1e6
+        one_if = [Guard(net.place(f"ctr:{p}:{a}", "rule", p), "<=", Lin(big, tuple((-big, f"{z}:{p}:{source}", False)
+                                                        for z in BATTLEFIELD_ZONES), floor=-1e9))
+                  for keyword, source in net.counter_grants.get(p, []) if keyword == "maxOneBlocker"]
+        if "menace" in info["keywords"] and alone:
+            pass  # two blockers needed, one allowed: it can't be blocked
+        elif "menace" in info["keywords"]:
             for x, (b1, i1) in enumerate(blockers):
                 for b2, i2 in blockers[x:]:
                     groups.append(((b1, b2), [i1, i2]))
@@ -682,8 +694,8 @@ def add_combat(net: PetriNet) -> None:
             groups = [((b,), [binfo]) for b, binfo in blockers]
         for names, infos in groups:
             _add_blocked_pair(net, p, a, info, q, names, infos, power, steps)
-        for b, binfo in blockers:
-            _add_helper(net, p, a, info, q, b, binfo, steps)
+        for b, binfo in blockers if not alone else []:
+            _add_helper(net, p, a, info, q, b, binfo, steps, one_if)
         for suffix, guards, damage in _deaths(p, a, info, f"blocking:{p}:{a}"):
             net.add(Transition(
                 f"die:{p}:{a}:blocking{suffix}", "die", p, card, f"{a} dies blocking", urgent=True, guards=guards,
@@ -813,7 +825,7 @@ COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "assigned", "take
 
 
 def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, b: str,
-                binfo: Mapping[str, Any], steps: tuple[str, ...]) -> None:
+                binfo: Mapping[str, Any], steps: tuple[str, ...], guards: Sequence[Guard] = ()) -> None:
     """A creature joining a block already made (CR 509.1a: any number of creatures may block one
     attacker), and the division of the attacker's damage among its blockers (CR 510.1c).
 
@@ -834,7 +846,7 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
     assigned = net.place(f"assigned:{p}:{a}:{q}:{b}", "combat", p)
     net.add(Transition(
         f"block:{p}:{a}:{q}:{b}#help", "block", q, binfo["card"], f"{q} also blocks {a} with {b}",
-        inputs=[(f"bf:{q}:{b}", const(1))],
+        inputs=[(f"bf:{q}:{b}", const(1))], guards=list(guards),
         reads=[(phase_place(p, "declareBlockers"), const(1)), (f"blockedKind:{p}:{a}", const(1))],
         outputs=[(f"blocking:{q}:{b}", const(1)), (help_place, const(1)),
                  (net.place(f"helped:{p}:{a}", "combat", p), const(1)),
@@ -1129,8 +1141,17 @@ def _keyword_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]
 
 
 def _keywords(definition: Mapping[str, Any]) -> set[str]:
+    """Its keyword abilities, and the combat keywords a static of its own gives itself."""
     found = {str(a.get("kind")) for a in _keyword_abilities(definition)}
     for rule in definition.get("rules") or []:
+        if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility" and not rule.get("condition") and \
+                rule.get("activeFaceIndex", 0) in (0, None) and \
+                (rule.get("activeWhile") or {}).get("kind", "inZone") == "inZone" and \
+                ((rule.get("activeWhile") or {}).get("zone") or {}).get("kind", "battlefield") == "battlefield":
+            found |= {GRANTED.get(str(m.get("keyword")), str(m.get("keyword"))) for m in rule.get("modifiers") or []
+                      if isinstance(m, Mapping) and m.get("kind") == "grantKeyword"
+                      and (m.get("objects") or {}).get("kind") == "self"
+                      and GRANTED.get(str(m.get("keyword")), str(m.get("keyword"))) in COMBAT_KEYWORDS}
         if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility" and \
                 rule.get("activeFaceIndex", 0) in (0, None) and not rule.get("condition") and \
                 any(_blocks_only_flyers(m) and (m.get("blockers") or {}).get("kind") == "self"
@@ -1147,6 +1168,15 @@ def _blocks_only_flyers(modifier: Mapping[str, Any]) -> bool:
     return modifier.get("kind") == "blockRestriction" and any(
         node.get("kind") == "not" and (node.get("operand") or {}).get("kind") == "hasKeyword"
         and (node.get("operand") or {}).get("value") == "flying" for node in _walk(attackers))
+
+
+def _counter_grant(modifier: Mapping[str, Any]) -> bool:
+    """A grant to its controller's creatures with a +1/+1 counter on them."""
+    from .cast_profile import _walk
+
+    objects = modifier.get("objects") or {}
+    return objects.get("kind") == "permanents" and (objects.get("controller") or {}).get("kind") == "controllerOf" and \
+        any(node.get("kind") == "hasCounter" and node.get("counter") == "+1/+1" for node in _walk(objects.get("where")))
 
 
 def _toughness(definition: Mapping[str, Any]) -> float:
@@ -2765,7 +2795,9 @@ class NetBuilder:
                             inputs=list(t.inputs), reads=[*t.reads, (f"{zone}:{q}:{kind}", const(1))],
                             guards=[*t.guards, *extreme], generic=t.generic, max_fires=t.max_fires,
                             outputs=[*kept, (f"boost:{q}:{kind}", carried_const(amount)),
-                                     (f"tough:{q}:{kind}", carried_const(amount))],
+                                     (f"tough:{q}:{kind}", carried_const(amount)),
+                                     *([(self.net.place(f"ctr:{q}:{kind}", "rule", q), const(amount))]
+                                       if amount > 0 else [])],
                             provenance={**t.provenance, "counters": kind},
                         ))
             out = variants or out
@@ -2816,7 +2848,8 @@ class NetBuilder:
                 if counted is not None:
                     t.outputs.remove(counted)
                 t.outputs += [(f"boost:{side}:{name}", carried_const(amount)),
-                              (f"tough:{side}:{name}", carried_const(amount))]
+                              (f"tough:{side}:{name}", carried_const(amount)),
+                              *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(amount))] if amount > 0 else [])]
                 continue
             if not isinstance(effect, Mapping) or effect.get("kind") != "modifyPowerToughness" or \
                     (effect.get("object") or {}).get("kind") != "self" or not effect.get("duration"):
@@ -3168,6 +3201,12 @@ class NetBuilder:
                     if (modifier.get("blockers") or {}).get("kind") == "attachedPermanent":
                         self.attached.setdefault(f"{side}:{name}", {"power": 0.0, "toughness": 0.0, "keywords": set()})[
                             "keywords"].add(BLOCKS_ONLY_FLYERS)
+                elif kind == "grantKeyword" and _counter_grant(modifier) and \
+                        str(modifier.get("keyword")) in COMBAT_KEYWORDS:
+                    # "each creature you control with a +1/+1 counter on it has ...": read in
+                    # combat, from its kind's counters (`ctr`) while the source is there
+                    self.net.families["grant:withCounter"] += 1
+                    self.net.counter_grants[side].append((str(modifier.get("keyword")), name))
                 elif (modifier.get("objects") or {}).get("kind") == "attachedPermanent" and \
                         kind in {*CONTINUOUS, "grantKeyword"}:
                     # an Aura's bonus goes to the creature it enchants (`attach_variants`), not to all
@@ -3499,6 +3538,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 zone = "blocking"
             if creature and (side, kind) in net.kinds:
                 placed[instance] = (side, kind)
+                plus = _number((card.get("counters") or {}).get("+1/+1")) if isinstance(card.get("counters"), Mapping) else 0.0
+                if plus and f"ctr:{side}:{kind}" in net.places:
+                    marking[f"ctr:{side}:{kind}"] += plus
             if (side, name) in net.equipment:
                 attachments.append((side, name, str(card.get("attachedTo") or "")))
             if creature and _number(card.get("damageMarked")) > 0:
