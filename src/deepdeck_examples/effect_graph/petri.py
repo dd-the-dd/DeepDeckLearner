@@ -2531,6 +2531,11 @@ class NetBuilder:
                 if here == "hand":
                     sacrificed = True
                 # else: the walker's hand -> graveyard move of the cost counts the card (`effect_arcs`)
+            elif kind == "millCards":
+                # a cost is paid in full (CR 118.3): the library must hold the cards to mill; the
+                # walker's library -> graveyard move mills them (`effect_arcs`)
+                count = self.quantity(cost.get("count"), side) if cost.get("count") is not None else const(1)
+                reads.append((f"lib:{side}", count))
             elif kind == "payLoyalty":
                 once = self.net.place(f"once:{side}:{name}", "rule", side)
                 inputs.append((once, const(1)))
@@ -3704,6 +3709,7 @@ class NetBuilder:
         self.combat_signals()
         self.player_signals()
         self.library_seen_leaves()
+        self.milled_names()
         self.forced_triggers()
         return self.net
 
@@ -3718,6 +3724,31 @@ class NetBuilder:
                 if not taken or any(p == library for p, _ in t.outputs) or any(p == seen for p, _ in t.inputs):
                     continue
                 t.inputs.append((seen, Least(taken[0], tokens(seen))))
+
+    def milled_names(self) -> None:
+        """A mill (cards from a library to its owner's graveyard) also moves the named card when
+        the library left holds that name only: the milled cards are then known (the draws keep
+        every outcome; a mill is no choice, so a library of several names moves none by name).
+        Run once every transition exists."""
+        big = 1e6
+        for t in self.net.transitions.values():
+            if t.kind == "draw":
+                continue
+            for side in self.net.players:
+                library, yard = f"lib:{side}", f"gy:{side}"
+                taken = [w for p, w in t.inputs if p == library]
+                # a mill: what leaves the library (the same weight) reaches the graveyard
+                if not taken or not any(p == yard and w is taken[0] for p, w in t.outputs):
+                    continue
+                names = [p.split(":", 2)[2] for p in self.net.places if p.startswith(f"{library}:")]
+                if any(p.startswith(f"{library}:") for p, _ in t.inputs):
+                    continue  # a move that names its card already
+                for name in names:
+                    # big while the library holds `name` only, else 0
+                    only = Lin(big, ((big, f"{library}:{name}", False), (-big, library, False)))
+                    moved = Least(taken[0], only)
+                    t.inputs.append((f"{library}:{name}", moved))
+                    t.outputs.append((self.net.place(f"{yard}:{name}", "card", side), moved))
 
     def forced_triggers(self) -> None:
         """A triggered ability with nothing to choose (one way to resolve it: no target, no
