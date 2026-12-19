@@ -10,6 +10,7 @@ from deepdeck_agent import Agent, Decision, Game
 
 from deepdeck_examples.effect_graph import adversarial
 from deepdeck_examples.effect_graph.adversarial import (
+    INF,
     PROPAGATE_CAP,
     AndOrSearch,
     Expectimax,
@@ -894,3 +895,39 @@ def test_an_ability_off_every_landmark_is_still_an_answer_and_the_proof_holds() 
     answered = [steps for node in search._table.values() if not node.mine and node.children
                 for steps, _ in node.children if steps]
     assert any(s.transition == "act:opponent:Bear:0" for steps in answered for s in steps)
+
+
+def test_payments_other_than_the_greedy_one_are_searched_once_it_loses() -> None:
+    # Big Bolt ({1}{R}) and a blue Bolt ({U}) at their 6 life with an Island and two Mountains:
+    # Big Bolt's generic mana must come from a Mountain, or the blue Bolt has no blue left
+    blue = {**BOLT, "name": "Blue Bolt", "manaCost": "{U}"}
+    net = build_petri_net([BIG_BOLT, blue, ISLAND, MOUNTAIN], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"bf:me:Island": 1, "bf:me:Mountain": 2, "lands:me": 3, "hand:me:Big Bolt": 1,
+                    "hand:me:Blue Bolt": 1, "hand:me": 2, "bf:opponent:Bear": 1, "creatures:opponent": 1,
+                    "perms:opponent": 1, "startLife:opponent": 6})
+    search = AndOrSearch(net, "me")
+    big = next(t for t in net.transitions.values() if t.kind == "cast" and t.card == "Big Bolt" and "@" not in t.id)
+    settled = search.my_moves.settle(marking)
+    greedy = search.my_moves.with_mana(settled, big)
+    assert greedy is not None and any("Island" in s.transition for s in greedy)  # the greedy payment loses
+    moves = search.my_moves.moves(settled, choices=[big], forced=False, greedy_only=True)
+    assert len(moves) == 1 and search.my_moves.held_back
+    result = search.prove(marking, max_nodes=5000, max_seconds=20)
+    assert result.status == "proven"
+    paid = [s.transition for steps, side in result.line if side == "me" and any(x.transition == big.id for x in steps)
+            for s in steps]
+    assert paid.count("mana:me:Mountain:type:R") == 2
+    # the root first holds each move's greedy payment; once they all lose, every payment
+    search._table = {}
+    search._root = None
+    root = Node(settled, mine=True, evaluated=True, h_me=2.0)
+    search._expand(root, frozenset(), True)
+    first = len(root.children or [])
+    assert root.held
+    for _, child in root.children or []:
+        child.pn, child.dn = INF, 0.0
+    search._update(root)
+    assert root.children is None and root.pn < INF
+    search._expand(root, frozenset(), True)
+    assert not root.held and len(root.children or []) > first
