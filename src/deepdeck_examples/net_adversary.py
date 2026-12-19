@@ -51,7 +51,7 @@ from .effect_graph.comparator import (
     observed_view,
     view,
 )
-from .effect_graph.petri import PetriNet, marking_from_decision
+from .effect_graph.petri import PetriNet, Transition, marking_from_decision
 from .effect_graph.search import SearchResult, Step
 from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
 
@@ -67,8 +67,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def __init__(self, fallback: Agent, *, pns_nodes: int = 3000, pns_ms: float = 400.0,
                  first_pns_ms: float = 1500.0, expectimax_ms: float = 300.0, depth: int = 2,
-                 margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False) -> None:
+                 margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False,
+                 pay_as_planned: bool = True) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
+        self.pay_as_planned = pay_as_planned
+        """A planned move with mana steps taps those sources in the Engine first, one mana ability
+        per decision, then casts with that mana: the Engine's own payment would pick its sources."""
+        self._paying: dict[str, Any] | None = None
+        """The move being paid for: its turn, net and the steps left (mana, then the action)."""
         self.first_pns_ms = first_pns_ms
         self.carry_tree = carry_tree
         """Off by default. Keep the proof tree from one decision to the next: when the new
@@ -164,6 +170,39 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return self._card_value[1]
 
     def _search(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
+        """A move being paid for goes on (its next tap, or its action once the mana is made);
+        otherwise the line or the search's plan, whose first move's taps are then played first."""
+        paying, self._paying = self._paying, None
+        if paying is not None and paying["turn"] == decision.game.turn and not decision.game.raw.get("stack"):
+            started = time.perf_counter()
+            net, steps = paying["net"], list(paying["steps"])
+            self.counters["pay.step"] += 1
+            self._pay(decision, net, steps)
+            return net, SearchResult("found", steps, seconds=time.perf_counter() - started)
+        net, result = self._search_plan(decision)
+        if result.status == "found":
+            self._pay(decision, net, result.plan)
+        return net, result
+
+    def _pay(self, decision: Decision, net: PetriNet, plan: Sequence[Step]) -> None:
+        """When the plan's first move starts with taps the Engine offers as mana abilities: tap
+        the first now (`_first_action`) and keep the rest of the move for the next decisions."""
+        if not self.pay_as_planned or not plan or net.transitions[plan[0].transition].kind != "mana":
+            return
+        end = next((i for i, s in enumerate(plan) if net.transitions[s.transition].kind not in NOT_ACTIONS), None)
+        if end is None or any(net.transitions[s.transition].kind != "mana" for s in plan[:end]):
+            return
+        if not self._matching(decision, net, plan[0]):
+            self.counters["pay.engine"] += 1  # the Engine shows no such mana ability: it pays
+            return
+        self._paying = {"turn": decision.game.turn, "net": net, "steps": list(plan[1:end + 1])}
+
+    def _first_action(self, net: PetriNet, plan: Sequence[Step]) -> Step | None:  # type: ignore[override]
+        if self._paying is not None and plan and net.transitions[plan[0].transition].kind == "mana":
+            return plan[0]  # a tap of the move being paid for
+        return NetPlannerAgent._first_action(net, plan)
+
+    def _search_plan(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         started = time.perf_counter()
         net, andor = self._searcher(decision)
         marking = self._marking(net, decision)
@@ -460,8 +499,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _matching(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
         """Playbook v3's legal actions for the card, narrowed to the target the plan chose (the
         creature kind a removal, a keyword or an Aura goes to), when the Engine's options show it."""
-        actions = super()._matching(decision, net, step)
         t = net.transitions[step.transition]
+        if t.kind == "mana":
+            return _mana_actions(decision, net, t)
+        actions = super()._matching(decision, net, step)
         costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
@@ -528,6 +569,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._line = None
         self._distrust = None
+        self._paying = None
         await super().on_game_start(game, known_deck)
 
     # -- report
@@ -592,6 +634,22 @@ def _target_players(value: Any) -> set[str]:
     elif isinstance(value, list):
         for item in value:
             out |= _target_players(item)
+    return out
+
+
+def _mana_actions(decision: Decision, net: PetriNet, t: Transition) -> list[Action]:
+    """The Engine's mana abilities that are the net's tap `t`: of a permanent of its card, making
+    each colour it makes."""
+    source = t.card or next((p.split(":", 2)[-1] for p, _ in t.inputs if not p.startswith("mana:")), None)
+    colours = {p.rsplit(":", 1)[-1] for p, _ in t.outputs if p.startswith(f"mana:{t.side}:")}
+    out = []
+    for action in decision.actions_of("activateAbility"):
+        chosen = action.raw.get("decisions") or {}
+        if not chosen.get("manaAbility"):
+            continue
+        made = {str(c) for c in chosen.get("manaProduced") or []}
+        if colours <= made and _fold(source) in _names(getattr(decision.card_for(action), "name", None)):
+            out.append(action)
     return out
 
 

@@ -617,3 +617,82 @@ def test_a_favourable_match_is_refused_when_the_node_assumes_a_keyword_the_view_
     assert view(net, later.marking)["bf:me:Wurm"] == 1  # the view folds the derived kind away
     node, _ = agent._follow(search, line, engine, root.marking)
     assert node is root  # the Engine has not made the move: only the exact match counts
+
+
+# -- mana payments ----------------------------------------------------------------------------------
+
+ISLAND = {"name": "Island", "typeLine": "Basic Land — Island", "manaCost": "", "rules": []}
+COAST = {"name": "Coast", "typeLine": "Land — Island", "manaCost": "", "rules": []}
+BIG_BOLT = {**BOLT, "name": "Big Bolt", "manaCost": "{1}{R}"}
+
+
+def _lands() -> tuple[Any, dict[str, float], Transition]:
+    """Big Bolt ({1}{R}) in hand; an Island, a Coast (another land making {U}) and two Mountains."""
+    net = build_petri_net([BIG_BOLT, ISLAND, COAST, MOUNTAIN], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"bf:me:Island": 1, "bf:me:Coast": 1, "bf:me:Mountain": 2, "lands:me": 4,
+                    "hand:me:Big Bolt": 1, "hand:me": 1})
+    bolt = next(t for t in net.transitions.values() if t.kind == "cast" and t.card == "Big Bolt")
+    return net, marking, bolt
+
+
+def test_two_lands_making_one_colour_are_one_class_and_payments_differ_by_colour() -> None:
+    net, marking, bolt = _lands()
+    mover = AndOrSearch(net, "me").my_moves
+    assert mover.mana_group["mana:me:Island:type:U"] == mover.mana_group["mana:me:Coast:type:U"]
+    assert mover.mana_group["mana:me:Mountain:type:R"] != mover.mana_group["mana:me:Island:type:U"]
+    payments = mover.payments(marking, bolt)
+    assert payments[0] == mover.with_mana(marking, bolt)  # the greedy payment first
+    paid = sorted(tuple(sorted(s.transition.split(":")[2] for s in p)) for p in payments)
+    # the generic mana from a blue land (Island or Coast: one payment) or from the second Mountain
+    assert len(payments) == 2 and paid[1] == ("Mountain", "Mountain")
+    moves = [steps for steps, _ in mover.moves(marking, choices=[bolt], forced=False)]
+    assert len(moves) == 2
+
+
+def test_a_land_with_another_use_is_its_own_class() -> None:
+    net, _, _ = _lands()
+    net.transitions["act:me:Coast:0"] = Transition("act:me:Coast:0", "activate", "me", "Coast",
+                                                   inputs=[("bf:me:Coast", const(1))],
+                                                   outputs=[("tapped:me:Coast", const(1)), ("drawReq:me", const(1))])
+    group = AndOrSearch(net, "me").my_moves.mana_group
+    assert group["mana:me:Island:type:U"] != group["mana:me:Coast:type:U"]
+
+
+def test_an_untap_effect_makes_a_land_its_own_class() -> None:
+    net, _, _ = _lands()
+    net.transitions["untap:me:Coast"] = Transition("untap:me:Coast", "trigger", "me", "Coast",
+                                                   inputs=[("tapped:me:Coast", const(1))],
+                                                   outputs=[("bf:me:Coast", const(1))])
+    group = AndOrSearch(net, "me").my_moves.mana_group
+    assert group["mana:me:Island:type:U"] != group["mana:me:Coast:type:U"]
+
+
+def test_a_planned_payment_taps_its_sources_then_casts() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _, bolt = _lands()
+    lands = [("i1", ISLAND, "U"), ("m1", MOUNTAIN, "R"), ("m2", MOUNTAIN, "R")]
+    raw = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0,
+           "players": [{"id": ME, "life": 20, "library": [], "hand": [{"instanceId": "b1", "definition": BIG_BOLT}],
+                        "battlefield": [{"instanceId": i, "controller": ME, "owner": ME, "definition": d}
+                                        for i, d, _ in lands],
+                        "graveyard": [], "landPlaysRemaining": 0},
+                       {"id": THEM, "life": 20, "libraryCount": 40, "handCount": 3, "battlefield": [],
+                        "graveyard": []}]}
+    options = [{"id": f"mana-{i}", "kind": "activateAbility", "cardInstanceId": i, "label": f"Tap {d['name']}",
+                "decisions": {"manaAbility": True, "manaProduced": [c]}} for i, d, c in lands]
+    options += [{"id": "cast-b1", "kind": "castSpell", "cardInstanceId": "b1", "label": "Cast Big Bolt",
+                 "decisions": {}}]
+    decision_ = Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+    agent = AdversarialPlannerAgent(Stub())
+    plan = [Step("mana:me:Mountain:type:R"), Step("mana:me:Mountain:type:R"), Step(bolt.id)]
+    agent._pay(decision_, net, plan)
+    # both Mountains, not the Island the Engine's own payment might take: one tap per decision
+    assert agent._first_action(net, plan) == plan[0]
+    assert {a.id for a in agent._matching(decision_, net, plan[0])} == {"mana-m1", "mana-m2"}
+    _, result = agent._search(decision_)
+    assert result.plan == plan[1:] and agent._first_action(net, result.plan) == plan[1]
+    _, result = agent._search(decision_)
+    assert result.plan == plan[2:] and agent._first_action(net, result.plan) == plan[2]
+    assert agent._paying is None and agent.counters["pay.step"] == 2
