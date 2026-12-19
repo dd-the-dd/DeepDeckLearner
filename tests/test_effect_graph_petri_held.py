@@ -57,3 +57,24 @@ def test_a_target_nobody_can_answer_for_stays_atomic() -> None:
     net = build_petri_net([EXILE] * 20, [BEAR] * 20)
     assert "cast:me:Banish@Bear" in net.transitions
     assert not net.resolvers
+
+
+def test_the_search_answers_a_waiting_move_then_resolves_it_when_they_pass() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, Node
+
+    net = build_petri_net([EXILE] * 20, [MARTYR] * 20)
+    search = AndOrSearch(net, "me")
+    assert not any(t.kind == "resolve" for t in search.my_moves.forced)  # never a move of mine
+    sacrifice = next(i for i, t in enumerate(search.their_moves.choices) if t.id == "act:opponent:Martyr:0")
+    assert sacrifice in search._against_held  # it takes the waiting spell's target
+
+    held = net.settle(net.fire(_start(net), "cast:me:Banish@Martyr~cast"))
+    node = Node(held, mine=False, blocks_ok=True)
+    children = search.their_children(node, Landmarks(), frozenset())
+    (_, passed), *answers = children
+    assert passed.mine and passed.marking.get("exile:opponent") == 1  # they pass: it resolves
+    assert not any(v and p.startswith("held:") for p, v in passed.marking.items())
+    answered = next(child for steps, child in answers if steps[-1].transition == "act:opponent:Martyr:0")
+    assert not answered.mine and any(v and p.startswith("held:") for p, v in answered.marking.items())
+    (_, fizzled), *_ = search.their_children(answered, Landmarks(), frozenset())
+    assert fizzled.marking.get("gy:opponent:Martyr") == 1 and not fizzled.marking.get("exile:opponent")
