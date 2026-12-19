@@ -914,7 +914,7 @@ def test_a_trigger_that_puts_a_counter_on_itself_grows_its_kind() -> None:
                      "permanent": {"kind": "self"}}]}]}
     net = build_petri_net([hatchling] * 5 + [FOREST] * 10, [BEAR] * 20)
     outputs = {p: w.value({}) for p, w in net.transitions["trigger:me:Hatchling:0"].outputs}
-    assert outputs == {"boost:me:Hatchling": 1, "tough:me:Hatchling": 1}
+    assert outputs == {"boost:me:Hatchling": 1, "tough:me:Hatchling": 1, "ctr:me:Hatchling": 1}
 
 
 RETAINER: dict[str, Any] = {  # sacrifice it: return target legendary creature card from your graveyard to the battlefield
