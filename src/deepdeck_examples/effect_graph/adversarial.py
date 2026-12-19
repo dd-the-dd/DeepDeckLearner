@@ -504,6 +504,10 @@ class Node:
     outcomes: list[tuple[tuple[Step, ...], Node]] | None = None
     """A chance node (a draw I do not choose): its children, one per card that may be drawn; an
     AND node over them (`mine` is False), set when it is made."""
+    sleep: frozenset[str] = frozenset()
+    """Partial-order reduction (`AndOrSearch.reduce`): my moves (their action's transition) not
+    played here because they commute with the moves that led here and were tried before them.
+    An opponent's node passes it to its pass child."""
     parents: list[Node] = field(default_factory=list, repr=False, compare=False)
     """The nodes that have this one as a child: one position reached by several move orders is
     one node with several parents, and a change of its numbers is passed to each of them."""
@@ -602,6 +606,16 @@ class AndOrSearch:
         self.stop: Callable[[], bool] | None = None
         """Asked every `STOP_EVERY` nodes: True ends the search (another worker proved it)."""
         self._root: Node | None = None
+        self.reduce = False
+        """Partial-order reduction of my moves (off by default): two moves of mine that are
+        independent (neither changes a place the other reads or changes, mana and step places
+        included) and reach the same position in either order are searched in one order only (a
+        sleep set, kept through the opponent's pass). Only my moves are left out, so a proof is a
+        proof; a disproof may not be (the opponent may answer between the two moves, in a window
+        only the other order has), and is reported as "budget"."""
+        self.slept = 0
+        """Moves of mine left out by the reduction in the last `prove`."""
+        self._places: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
 
     # -- evaluations, cached per marking
 
@@ -778,6 +792,7 @@ class AndOrSearch:
         the budgets of successive decisions on a line add up. Otherwise it starts a new tree."""
         started = time.perf_counter()
         self.evaluations = 0
+        self.slept = 0
         self.propagated = 0
         """Node updates passed up after the expansions of the last `prove`."""
         self.h_me_ms, self.h_opp_ms = [], []
@@ -820,7 +835,7 @@ class AndOrSearch:
                 nodes += 1
                 self._expand(current, their_plan, horizon)
             self._propagate(current)
-        status = "proven" if root.proven else "disproven" if root.disproven else "budget"
+        status = "proven" if root.proven else "disproven" if root.disproven and not self.reduce else "budget"
         result = AdversarialResult("pns", status, root=root, nodes=nodes, evaluations=self.evaluations,
                                    seconds=time.perf_counter() - started, h_me_ms=list(self.h_me_ms),
                                    h_opp_ms=list(self.h_opp_ms))
@@ -877,8 +892,12 @@ class AndOrSearch:
             children = node.outcomes
         elif node.mine:
             children = self._chance(node, self.my_children(node))
+            if self.reduce:
+                children = self._asleep(node, children)
         else:
             children = self.their_children(node, self.landmarks_at(node.marking), their_plan)
+            if node.sleep and children and not children[0][0]:
+                children[0][1].sleep = node.sleep  # the pass: my moves before it still commute
         if node is self._root and self.root_part is not None:
             k, n = self.root_part
             children = children[k::n]
@@ -888,6 +907,9 @@ class AndOrSearch:
         node.children = []
         for steps, child in children:
             # transpositions: one node per position (moves in another order reach the same one)
+            known = self._table.get(self._key(child))
+            if known is not None and known is not child and known.children is None:
+                known.sleep &= child.sleep  # reached again: only what sleeps on both ways
             child = self._table.setdefault(self._key(child), child)
             child.parents.append(node)
             if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
@@ -895,6 +917,75 @@ class AndOrSearch:
             node.children.append((steps, child))
         if not node.children:
             node.pn, node.dn = (INF, 0.0) if node.mine else (0.0, INF)
+
+    def _action(self, steps: Sequence[Step]) -> str | None:
+        """A move's action: its first step that is no mana ability (a draw has none)."""
+        return next((s.transition for s in steps if self.net.transitions[s.transition].kind != "mana"), None)
+
+    def _arcs(self, steps: Sequence[Step]) -> tuple[frozenset[str], frozenset[str]]:
+        """The places a move changes and the places it reads (guards and weights too), over its
+        steps (mana included: a generic cost changes every mana place of its side)."""
+        changed: set[str] = set()
+        read: set[str] = set()
+        for step in steps:
+            done = self._places.get(step.transition)
+            if done is None:
+                t = self.net.transitions[step.transition]
+                w = {p for p, _ in [*t.inputs, *t.outputs]} | set(t.resets) | {p for pair in t.transfers for p in pair}
+                r = {p for p, _ in t.reads} | {g.place for g in t.guards}
+                for _, weight in [*t.inputs, *t.reads, *t.outputs]:
+                    r |= weight.places()
+                for g in t.guards:
+                    r |= g.rhs.places()
+                if t.generic is not None:
+                    side = t.generic[0]
+                    w |= {p for p in self.net.places if p == f"mana:{side}" or p.startswith(f"mana:{side}:")}
+                    r |= t.generic[1].places()
+                done = self._places[step.transition] = (frozenset(w), frozenset(r))
+            changed |= done[0]
+            read |= done[1]
+        return frozenset(changed), frozenset(read)
+
+    def _independent(self, a: Sequence[Step], b: Sequence[Step]) -> bool:
+        wa, ra = self._arcs(a)
+        wb, rb = self._arcs(b)
+        return not (wa & (wb | rb)) and not (wb & ra)
+
+    def _commute(self, marking: Mapping[str, float], a: Sequence[Step], b: Sequence[Step]) -> bool:
+        """Independent, and either order is legal here and reaches the same settled position."""
+        if not self._independent(a, b):
+            return False
+
+        def play(start: Mapping[str, float], *moves: Sequence[Step]) -> dict[str, float] | None:
+            current = dict(start)
+            for move in moves:
+                for step in move:
+                    for _ in range(step.times):
+                        t = self.net.transitions[step.transition]
+                        if not self.net.enabled(current, t):
+                            return None
+                        current = self.net.fire(current, t)
+                current = self.my_moves.settle(current)
+            return current
+
+        ab, ba = play(marking, a, b), play(marking, b, a)
+        return ab is not None and ba is not None and marking_key(ab) == marking_key(ba)
+
+    def _asleep(self, node: Node,
+                children: list[tuple[tuple[Step, ...], Node]]) -> list[tuple[tuple[Step, ...], Node]]:
+        """My moves at `node` without its sleeping ones; each kept move's child sleeps on the
+        moves tried before it here, and the ones sleeping here, that commute with it."""
+        moves = {self._action(steps): steps for steps, _ in children}
+        kept = [(steps, child) for steps, child in children if self._action(steps) not in node.sleep]
+        self.slept += len(children) - len(kept)
+        earlier: list[tuple[str, tuple[Step, ...]]] = [(a, moves[a]) for a in sorted(node.sleep) if a in moves]
+        for steps, child in kept:
+            action = self._action(steps)
+            if action is None or child.outcomes is not None:
+                continue
+            child.sleep = frozenset(a for a, other in earlier if self._commute(node.marking, other, steps))
+            earlier.append((action, steps))
+        return kept
 
     @staticmethod
     def _most_proving(node: Node, on_path: set[int]) -> Node | None:
