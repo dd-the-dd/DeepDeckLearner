@@ -516,7 +516,7 @@ def add_control_net(net: PetriNet) -> None:
             # damage wears off, like the mana pool
             t.resets += [f"dmg:{side}:{kind}" for side, kind in net.kinds]
             t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
-            t.resets += [place for place in net.places if place.startswith("untapLands:")]
+            t.resets += [place for place in net.places if place.startswith(("untapLands:", "granted:"))]
             # a keyword granted until end of turn ends: the creature is its base kind again
             for (side, kind), info in net.kinds.items():
                 if info.get("base"):
@@ -1077,6 +1077,22 @@ def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return []
 
 
+def _granted_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The activated abilities a card's spell grants a chosen target until end of turn."""
+    from .cast_profile import _walk
+
+    found: list[Mapping[str, Any]] = []
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        for effect in _walk(rule.get("effects")):
+            ability = effect.get("ability") if effect.get("kind") == "grantAbility" else None
+            if isinstance(ability, Mapping) and ability.get("kind") == "activatedAbility" and \
+                    (effect.get("object") or {}).get("kind") == "chosenTarget" and effect.get("duration"):
+                found.append(ability)
+    return found
+
+
 def _back_face(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The back face of a transforming card, as a definition: its name, type line and body from
     the `transformFaces` marker, its rules those the IR marks active on face 1."""
@@ -1209,6 +1225,18 @@ class NetBuilder:
                     self.definitions[side][str(definition.get("name"))] = {
                         **definition, "typeLine": str(definition.get("typeLine") or "").split(" // ")[0],
                         "manaCost": str(definition.get("manaCost") or "").split(" // ")[0]}
+        # an activated ability a spell grants a creature until end of turn: walked as a piece of its
+        # own (`Card:granted:n`), whose activation `granted_abilities` moves onto the creature
+        self.lent: dict[str, dict[str, list[str]]] = {side: defaultdict(list) for side in self.decks}
+        """Per side, a card's name to its granted abilities' pieces."""
+        for side, deck in self.decks.items():
+            for definition in deck:
+                for ability in _granted_abilities(definition):
+                    lent = f"{definition.get('name')}:granted:{len(self.lent[side][str(definition.get('name'))])}"
+                    self.lent[side][str(definition.get("name"))].append(lent)
+                    self.definitions[side][lent] = {"name": lent, "typeLine": "Ability", "manaCost": "",
+                                                    "rules": [ability]}
+                    self.pieces[side].add(lent)
         # a transforming card's back face (CR 712): a kind of its own with that face's rules, which a
         # transformed permanent is read in; in no list, cast from no hand
         for side, deck in self.decks.items():
@@ -2325,6 +2353,47 @@ class NetBuilder:
                                 for source in self.untapped_source(anywhere, side, name):
                                     self.net.add(source)
 
+    def granted_abilities(self) -> None:
+        """An activated ability a spell grants a target creature of its caster's until end of
+        turn (CR 613.1f): the cast has a variant per creature kind of that side, which leaves a
+        `granted` token on the kind; the ability, walked as a piece, is activated by a creature of
+        that kind (its {T} taps it) and uses the token up. The tokens go at the cleanup step."""
+        for side, granted in self.lent.items():
+            kinds = [kind for (q, kind) in sorted(self.net.kinds) if q == side and kind != UNKNOWN_KIND]
+            for card, pieces in granted.items():
+                for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == side
+                          and t.card == card]:
+                    if not kinds:
+                        break
+                    del self.net.transitions[t.id]
+                    for kind in kinds:
+                        for piece in pieces:
+                            self.net.place(f"granted:{side}:{piece}:{kind}", "rule", side)
+                        for zone in BATTLEFIELD_ZONES:
+                            self.net.add(Transition(
+                                f"{t.id}@granted:{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
+                                f"{t.label} -> {kind}", inputs=list(t.inputs),
+                                reads=[*t.reads, (f"{zone}:{side}:{kind}", const(1))], guards=list(t.guards),
+                                outputs=[*t.outputs, *((f"granted:{side}:{piece}:{kind}", const(1)) for piece in pieces)],
+                                resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
+                                provenance={**t.provenance, "granted": kind}))
+                for piece in pieces:
+                    for t in [t for t in self.net.transitions.values() if t.card == piece and t.side == side]:
+                        del self.net.transitions[t.id]
+                        for kind in kinds:
+                            mine = {f"{zone}:{side}:{piece}": f"{zone}:{side}:{kind}" for zone in BATTLEFIELD_ZONES}
+
+                            def moved(arcs: list[tuple[str, Expr]], to: dict[str, str] = mine) -> list[tuple[str, Expr]]:
+                                return [(to.get(p, p), w) for p, w in arcs]
+
+                            self.net.place(f"granted:{side}:{piece}:{kind}", "rule", side)
+                            self.net.add(Transition(
+                                f"{t.id}@by:{kind}", t.kind, t.side, t.card, f"{t.label} by {kind}",
+                                inputs=[*moved(t.inputs), (f"granted:{side}:{piece}:{kind}", const(1))],
+                                reads=moved(t.reads), guards=list(t.guards), outputs=moved(t.outputs),
+                                resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
+                                provenance={**t.provenance, "grantedTo": kind}))
+
     def picked_enters(self) -> None:
         """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
         a library) has its enter triggers there, as when it is cast (`self.etb`): its arcs, and a
@@ -3012,6 +3081,7 @@ class NetBuilder:
                     self.basic_mana(side, name, definition, rules)
         self.casts()
         self.picked_enters()
+        self.granted_abilities()
         self.prowess()
         self.equipment_moves()
         self.exile_instead()
@@ -3303,6 +3373,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         place = f"carry:{side}:{name}:{carrier[1]}" if carrier and carrier[0] == side else f"loose:{side}:{name}"
         if place in net.places:
             marking[place] += 1
+    _granted(net, marking, observation, placed)
     remaining = sides.get(active, {}).get("landPlaysRemaining")
     marking[f"landDrops:{active}"] = float(remaining) if isinstance(remaining, (int, float)) else \
         1 + marking[f"extraLand:{active}"]
@@ -3316,6 +3387,34 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         if place.startswith(f"once:{active}:"):
             marking[place] = 1
     return {k: v for k, v in marking.items() if v}
+
+
+def _granted(net: PetriNet, marking: dict[str, float], observation: Mapping[str, Any],
+             placed: Mapping[str, tuple[str, str]]) -> None:
+    """An activated ability granted this turn (an `abilityGranted` event) to a creature on the
+    battlefield: a `granted` token on its kind, for the piece whose rule is that ability; one the
+    creature has activated since is used up (only for a creature with no activated ability of its
+    own, whose activations can be told apart)."""
+    turn = observation.get("turnNumber")
+    events = [e for e in observation.get("events") or [] if isinstance(e, Mapping) and e.get("turnNumber") == turn]
+    for event in events:
+        ability = (event.get("detail") or {}).get("ability") if event.get("kind") == "abilityGranted" else None
+        holder = placed.get(str(event.get("cardInstanceId") or ""))
+        if not isinstance(ability, Mapping) or holder is None:
+            continue
+        side, kind = holder
+        rule = {key: value for key, value in ability.items() if key != "temporaryUntilTurn"}
+        piece = next((key.split(":", 1)[1] for key, card in net.cards.items() if key.startswith(f"{side}:")
+                      and ":granted:" in key and (card.get("rules") or [None])[0] == rule), None)
+        place = f"granted:{side}:{piece}:{kind}"
+        if piece is None or place not in net.places:
+            continue
+        own = (net.cards.get(f"{side}:{kind}") or {}).get("rules") or []
+        used = not any(r.get("kind") == "activatedAbility" for r in own) and any(
+            e.get("kind") == "activatedAbilityPutOnStack" and e.get("cardInstanceId") == event.get("cardInstanceId")
+            and _number(e.get("sequence")) > _number(event.get("sequence")) for e in events)
+        if not used:
+            marking[place] += 1
 
 
 def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[str, Any],
