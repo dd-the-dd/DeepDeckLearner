@@ -31,8 +31,9 @@ from collections.abc import Mapping
 from multiprocessing.connection import Connection, wait
 from typing import Any
 
-from .adversarial import AdversarialResult, AndOrSearch, Node
+from .adversarial import AdversarialResult, AndOrSearch, Holdings, Node
 from .petri import PetriNet
+from .search import Step
 
 MODES = ("split", "portfolio")
 GRACE = 30.0
@@ -42,27 +43,48 @@ GRACE = 30.0
 def proof_tree(root: Node) -> Node:
     """A copy of the proof below a proven `root`: my proven move at each of my nodes, every
     answer at the opponent's (and every outcome of a chance node). Its nodes have no parents."""
-    memo: dict[int, Node] = {}
+    return _decoded(_encoded(root))
 
-    def copied(node: Node) -> Node:
-        done = memo.get(id(node))
-        if done is not None:
-            return done
-        out = Node(dict(node.marking), node.mine, blocks_ok=node.blocks_ok, after=node.after, pn=node.pn,
-                   dn=node.dn, evaluated=node.evaluated, h_me=node.h_me, terminal=node.terminal)
-        memo[id(node)] = out
+
+def _encoded(root: Node) -> list[tuple[Any, ...]]:
+    """The proof below `root` in plain values (a compiled class may not unpickle): one row per
+    node, the root first, each child as (its steps as (transition, times) pairs, its row)."""
+    rows: list[tuple[Any, ...]] = []
+    index: dict[int, int] = {}
+    order = [root]
+    index[id(root)] = 0
+    while len(rows) < len(order):
+        node = order[len(rows)]
+        kept: list[tuple[tuple[Step, ...], Node]] = []
         if node.children is not None and node.terminal is None:
             if node.mine:
                 pick = AndOrSearch.proven_move(node)
                 kept = [pick] if pick is not None else []
             else:
                 kept = list(node.children)
-            out.children = [(steps, copied(child)) for steps, child in kept]
-            if node.outcomes is not None:
-                out.outcomes = out.children
-        return out
+        children = []
+        for steps, child in kept:
+            if id(child) not in index:
+                index[id(child)] = len(order)
+                order.append(child)
+            children.append((tuple((s.transition, s.times) for s in steps), index[id(child)]))
+        rows.append((dict(node.marking), node.mine, node.blocks_ok, node.after, node.pn, node.dn, node.evaluated,
+                     node.h_me, node.terminal, node.outcomes is not None,
+                     children if node.children is not None and node.terminal is None else None))
+    return rows
 
-    return copied(root)
+
+def _decoded(rows: list[tuple[Any, ...]]) -> Node:
+    nodes = [Node(marking, mine, blocks_ok=blocks_ok, after=after, pn=pn, dn=dn, evaluated=evaluated, h_me=h_me,
+                  terminal=terminal)
+             for marking, mine, blocks_ok, after, pn, dn, evaluated, h_me, terminal, _, _ in rows]
+    for node, row in zip(nodes, rows, strict=True):
+        children = row[10]
+        if children is not None:
+            node.children = [(tuple(Step(t, n) for t, n in steps), nodes[i]) for steps, i in children]
+            if row[9]:
+                node.outcomes = node.children
+    return nodes[0]
 
 
 def _worker(conn: Connection, stop: Any, kernel: bool) -> None:
@@ -83,7 +105,7 @@ def _worker(conn: Connection, stop: Any, kernel: bool) -> None:
         assert search is not None
         search.my_moves.banned = set(job["banned"])
         search.all_my_moves.banned = set(job["banned"])
-        search.holdings = job["holdings"]
+        search.holdings = None if job["holdings"] is None else Holdings(*job["holdings"])
         search.card_value = job["card_value"]
         search.root_part = job["part"]
         search.shuffle = job["shuffle"]
@@ -91,7 +113,7 @@ def _worker(conn: Connection, stop: Any, kernel: bool) -> None:
         result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
                               horizon=job["horizon"])
         root = result.root
-        tree = proof_tree(root) if root is not None and root.proven else None
+        tree = _encoded(root) if root is not None and root.proven else None
         if tree is not None:
             stop.set()
         conn.send(("done", {"status": result.status, "nodes": result.nodes, "evaluations": result.evaluations,
@@ -148,7 +170,9 @@ class ParallelProver:
         self._stop.clear()
         settled = search.net.settle(marking)
         for k, conn in enumerate(self._conns):
-            job = {"banned": sorted(search.my_moves.banned), "holdings": search.holdings,
+            holdings = search.holdings
+            job = {"banned": sorted(search.my_moves.banned),
+                   "holdings": None if holdings is None else (dict(holdings.copies), holdings.unseen, holdings.hand),
                    "card_value": search.card_value, "marking": dict(marking), "max_nodes": max_nodes,
                    "max_seconds": max_seconds, "horizon": horizon,
                    "part": (k, self.workers) if self.mode == "split" else None,
@@ -168,7 +192,8 @@ class ParallelProver:
             self.close()
         self.last = [replies.get(i, {"status": "lost"}) for i in range(self.workers)]
         statuses = [r.get("status") for r in self.last]
-        tree = next((r["tree"] for r in self.last if r.get("tree") is not None), None)
+        rows = next((r["tree"] for r in self.last if r.get("tree") is not None), None)
+        tree = None if rows is None else _decoded(rows)
         if tree is not None:
             status = "proven"
         elif all(s == "disproven" for s in statuses) or (self.mode == "portfolio" and "disproven" in statuses):
