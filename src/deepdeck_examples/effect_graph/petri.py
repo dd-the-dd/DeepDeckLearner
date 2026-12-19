@@ -584,6 +584,20 @@ BONUS_ZONES = ("boost", "tough", "boostEot", "toughEot")
 difference the Engine shows) and until end of turn (`boostEot`, `toughEot`: a pump on itself)."""
 
 
+def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> str:
+    """The kind a creature of `kind` is in when the Engine shows it with the keywords `shown`: the
+    kind derived from it (a keyword grant, an Aura) whose combat keywords are the most of its own
+    and the shown ones, without one it is not shown with; `kind` itself when none adds any."""
+    own = net.kinds[(side, kind)]["keywords"]
+    want = own | {k for k in shown if k in COMBAT_KEYWORDS}
+    best, most = kind, own
+    for (q, other), info in net.kinds.items():
+        if q == side and other.startswith(f"{kind}+") and own < info["keywords"] <= want and \
+                (len(info["keywords"]) > len(most) or (len(info["keywords"]) == len(most) and len(other) < len(best))):
+            best, most = other, info["keywords"]
+    return best
+
+
 def lineage(kind: str, info: Mapping[str, Any]) -> tuple[str, ...]:
     """A kind and the kinds it was derived from (a keyword grant, an Aura with keywords): a
     derived creature keeps the lasting bonuses of the kinds it came from, read in place."""
@@ -3871,6 +3885,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 name if (side, name) in net.kinds or not creature else UNKNOWN_KIND
             for aura_side, aura in auras_on.get(str(card.get("instanceId") or ""), []):
                 kind = derived_by.get((aura_side, aura, side, kind), kind)
+            engine_stats = stats.get(str(card.get("instanceId") or ""))
+            if creature and isinstance(engine_stats, Mapping) and (side, kind) in net.kinds:
+                # a keyword the Engine shows on it (granted this turn): the kind derived for it
+                kind = _keyword_kind(net, side, kind, engine_stats.get("keywords") or ())
             tapped = bool(card.get("tapped"))
             # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
             # 702.10): a land or an artifact that entered this turn taps at once
@@ -3927,6 +3945,14 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         for kind, values in toughs.items():
             if any(values) or marking.get(f"tough:{side}:{kind}"):
                 marking[f"tough:{side}:{kind}"] = sum(values) / len(values)
+        for kind in {*boosts, *toughs}:
+            # a derived kind's power also reads its parents' lasting bonuses (`lineage`): its own
+            # place holds what the live value adds to them
+            for zone in ("boost", "tough"):
+                place = f"{zone}:{side}:{kind}"
+                parents = sum(marking.get(f"{zone}:{side}:{k}", 0.0) for k in lineage(kind, net.kinds[(side, kind)])[1:])
+                if parents and place in marking:
+                    marking[place] -= parents
         if side == "me" and decks and decks.get("me"):
             known = Counter(str(_definition(c).get("name", "")) for c in _main(decks["me"]))
             for name, copies in known.items():
