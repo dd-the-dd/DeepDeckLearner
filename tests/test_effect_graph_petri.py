@@ -499,3 +499,70 @@ def test_a_life_cost_is_paid_once_with_its_amount() -> None:
     marking = net.settle(net.fire(marking, "act:me:Leech:0"))
     assert marking["lifeLost:me"] == 2 and marking.get("Alive:me", 0) == 1
     assert marking["boostEot:me:Leech"] == 2
+
+
+_MY_CREATURE = {"controller": {"kind": "controllerOf", "object": {"kind": "self"}}, "kind": "permanents",
+                "where": {"kind": "cardTypeContains", "value": "Creature"}}
+OFFERING: dict[str, Any] = {  # additional cost: sacrifice a creature; damage equal to its power, gain that much
+    "name": "Offering", "typeLine": "Sorcery", "manaCost": "{B}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"}, "effects": [],
+               "declaration": {"kind": "castingDeclaration",
+                               "additionalCosts": [{"kind": "sacrificePermanent", "bindPowerAs": "sacrificedPower",
+                                                    "permanent": {"kind": "chosenObject", "id": "cost"}}],
+                               "decisions": [{"kind": "chooseObjects", "id": "cost", "candidates": _MY_CREATURE,
+                                              "quantity": {"kind": "exactly", "value": {"kind": "integer", "value": 1}}}]}},
+              {"kind": "spellAbility", "source": {"kind": "self"},
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "players"}}]},
+               "effects": [{"kind": "dealDamage", "amount": {"kind": "decisionResult", "decisionId": "sacrificedPower"},
+                            "bindDealtAs": "dealt", "recipient": {"kind": "chosenTarget", "id": "target"},
+                            "source": {"kind": "self"}},
+                           {"kind": "gainLife", "amount": {"kind": "boundValue", "id": "dealt"},
+                            "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}],
+}
+BLAST: dict[str, Any] = {  # effect: sacrifice a creature, damage equal to its power to each player
+    "name": "Blast", "typeLine": "Sorcery", "manaCost": "{R}",
+    "rules": [{"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
+        {"kind": "sacrificePermanents", "bind": "sacrificed", "count": {"kind": "integer", "value": 1},
+         "player": {"kind": "controllerOf", "object": {"kind": "self"}},
+         "where": {"kind": "cardTypeContains", "value": "Creature"}},
+        {"kind": "dealDamage", "recipient": {"kind": "eachPlayer"}, "source": {"kind": "self"},
+         "amount": {"kind": "powerOf", "object": {"kind": "singleBoundObject", "binding": "sacrificed"}}}]}],
+}
+
+
+def test_a_spell_reads_the_power_of_the_creature_it_sacrifices() -> None:
+    net = build_petri_net([OFFERING] * 5 + [OGRE] * 5 + [BEAR] * 5, [BEAR] * 20)
+    assert "cast:me:Offering" not in net.transitions  # no cast without a creature to sacrifice
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Ogre": 1, "bf:me:Bear": 1, "creatures:me": 2, "perms:me": 2, "hand:me": 1,
+                    "hand:me:Offering": 1, "mana:me": 1, "mana:me:B": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Offering~Ogre"))
+    assert marking.get("bf:me:Ogre", 0) == 0 and marking["gy:me:Ogre"] == 1 and marking["creatures:me"] == 1
+    assert marking["lifeLost:opponent"] == 5 and marking["lifeGained:me"] == 5  # its power, and that much life
+
+
+def test_an_effect_that_sacrifices_reads_the_sacrificed_power() -> None:
+    net = build_petri_net([BLAST] * 5 + [OGRE] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Ogre": 1, "creatures:me": 1, "perms:me": 1, "hand:me": 1, "hand:me:Blast": 1,
+                    "mana:me": 1, "mana:me:R": 1})
+    marking = net.settle(net.fire(marking, "cast:me:Blast~Ogre"))
+    assert marking["gy:me:Ogre"] == 1 and marking["lifeLost:opponent"] == 5 and marking["lifeLost:me"] == 5
+
+
+HULK: dict[str, Any] = {  # enters: gain life equal to its own toughness
+    "name": "Hulk", "typeLine": "Artifact Creature — Construct", "manaCost": "{B}", "power": "5", "toughness": "4",
+    "rules": [{"kind": "triggeredAbility", "source": {"kind": "self"},
+               "event": {"kind": "enterBattlefield", "object": {"kind": "self"}},
+               "effects": [{"kind": "gainLife", "amount": {"kind": "toughnessOf", "object": {"kind": "self"}},
+                            "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}],
+}
+
+
+def test_a_quantity_read_on_the_source_is_its_own_toughness() -> None:
+    net = build_petri_net([HULK] * 5, [BEAR] * 20)
+    gain = [w for place, w in net.transitions["cast:me:Hulk"].outputs if place == "lifeGained:me"]  # enters with it
+    assert gain and gain[0].value({}) == 4
+    assert gain[0].value({"toughEot:me:Hulk": 2}) == 6  # its live toughness
