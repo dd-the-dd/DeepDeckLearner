@@ -105,3 +105,36 @@ def test_an_enter_trigger_whose_target_left_takes_another() -> None:
     retarget = next(t for t in enabled if t.endswith("@Bear~retarget"))
     after = net.settle(net.fire(answered, retarget))
     assert not after.get("bf:opponent:Bear") and after.get("exile:opponent") == 1
+
+
+HEALER: dict[str, Any] = {  # tap it: its controller gains 1 life (instant speed)
+    "name": "Healer", "typeLine": "Creature — Cleric", "manaCost": "{W}", "power": "0", "toughness": "1",
+    "rules": [{"kind": "activatedAbility", "source": SELF, "costs": [{"kind": "tap", "permanent": SELF}],
+               "declaration": {"kind": "castingDeclaration", "decisions": []},
+               "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 1},
+                            "player": {"kind": "controllerOf", "object": SELF}}]}]}
+
+
+def test_an_answer_that_cannot_meet_the_waiting_move_comes_after_it_resolves() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, Node
+
+    net = build_petri_net([EXILE] * 20, [MARTYR] * 10 + [HEALER] * 10)
+    search = AndOrSearch(net, "me")
+    on_martyr = "held:me:cast:me:Banish@opponent:Martyr"
+    # tapping the other creature for life commutes with the exile and with the sacrifice
+    assert search._deferred.get(on_martyr) == frozenset({"act:opponent:Healer:0"})
+    # not past a spell aimed at the creature it taps
+    assert "act:opponent:Healer:0" not in search._deferred.get("held:me:cast:me:Banish@opponent:Healer", frozenset())
+
+    start = _start(net)
+    start.update({"bf:opponent:Healer": 1, "creatures:opponent": 2, "perms:opponent": 2})
+    held = net.settle(net.fire(net.settle(start), "cast:me:Banish@Martyr~cast"))
+    (_, after), *answers = search.their_children(Node(held, mine=False), Landmarks(), frozenset())
+    played = {steps[-1].transition for steps, _ in answers}
+    assert "act:opponent:Martyr:0" in played and "act:opponent:Healer:0" not in played
+    # they pass: the exile resolves, then they may still tap it before I act
+    assert not after.mine and after.resolved == (on_martyr,) and after.marking.get("exile:opponent") == 1
+    (_, mine), *later = search.their_children(after, Landmarks(), frozenset())
+    assert mine.mine and mine.marking.get("exile:opponent") == 1
+    tapped = next(child for steps, child in later if steps[-1].transition == "act:opponent:Healer:0")
+    assert tapped.marking.get("tapped:opponent:Healer") == 1 and tapped.marking.get("exile:opponent") == 1

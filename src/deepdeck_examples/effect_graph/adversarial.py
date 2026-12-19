@@ -49,7 +49,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
-from .petri import STEPS, PetriNet, Transition, instant_window, phase_place
+from .petri import (
+    STEPS,
+    Expr,
+    Least,
+    Lin,
+    PetriNet,
+    Transition,
+    Unless,
+    instant_window,
+    phase_place,
+)
 from .relaxed import CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 
@@ -566,6 +576,10 @@ class Node:
     """AND node right after the pass into the declare-blockers step: blocks may be declared."""
     after: str | None = None
     """AND node: the last response fired in this window (the next ones sort after it)."""
+    resolved: tuple[str, ...] = ()
+    """AND node right after the moves waiting on the stack (their `held:` places) resolved, their
+    window having left out the answers that cannot meet them (`AndOrSearch._deferrable`): those
+    are answers here."""
     pn: float = 1.0
     dn: float = 1.0
     evaluated: bool = False
@@ -672,6 +686,11 @@ class AndOrSearch:
         self._against_held: list[int] = sorted({i for place in held_targets for i in self._taking.get(place, ())})
         """The opponent's moves that take a place a move waiting on the stack resolves on (its
         target): answers at an AND node while one waits, whatever my plan needs."""
+        self._places: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+        """Each transition's changed and read places (`_arcs`), cached."""
+        self._deferred: dict[str, frozenset[str]] = self._deferrable()
+        """Per `held:` place, the opponent's answers that cannot meet the move waiting there
+        (`_deferrable`): while it waits they are not answers; they come right after it resolves."""
         self._h: dict[tuple[str, tuple[tuple[str, float], ...]], HResult] = {}
         self.h_me_ms: list[float] = []
         self.h_opp_ms: list[float] = []
@@ -706,7 +725,6 @@ class AndOrSearch:
         only the other order has), and is reported as "budget"."""
         self.slept = 0
         """Moves of mine left out by the reduction in the last `prove`."""
-        self._places: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
 
     # -- evaluations, cached per marking
 
@@ -795,6 +813,8 @@ class AndOrSearch:
         touched.update(self._their_instant)
         if self._against_held and _waiting(node.marking):
             touched.update(self._against_held)
+        if node.resolved:
+            touched.update(self._their_order[tid] for tid in self._held_deferred(node.resolved))
         choices = self.their_moves.choices
         out = []
         for i in sorted(touched):
@@ -811,8 +831,18 @@ class AndOrSearch:
         waiting = _waiting(node.marking)
         # they pass: a move of mine waiting on the stack resolves (or fizzles), then it is my turn
         passed = self.net.resolve_held(node.marking) if waiting else dict(node.marking)
-        out: list[tuple[tuple[Step, ...], Node]] = [((), Node(passed, mine=True))]
         relevant = [t for t in self.responses(node, landmarks, their_plan) if t.kind != "block"]
+        later: tuple[str, ...] = ()
+        if waiting and self._deferred:
+            # an answer that cannot meet the waiting moves comes right after they resolve, at an
+            # AND node of its own (`_deferrable`)
+            marks = tuple(sorted(p for p, v in node.marking.items() if v > 0 and p.startswith("held:")))
+            deferred = self._held_deferred(marks)
+            kept = [t for t in relevant if t.id not in deferred]
+            if len(kept) < len(relevant):
+                later = marks
+            relevant = kept
+        out: list[tuple[tuple[Step, ...], Node]] = [((), Node(passed, mine=not later, resolved=later))]
         if node.blocks_ok and not waiting:  # no blocks while a move waits on the stack
             seen = {marking_key(node.marking)}
             for steps, child in self.block_sets(node.marking, landmarks):
@@ -1058,6 +1088,80 @@ class AndOrSearch:
             changed |= done[0]
             read |= done[1]
         return frozenset(changed), frozenset(read)
+
+    def _deferrable(self) -> dict[str, frozenset[str]]:
+        """Per `held:` place, the opponent's instant-speed answers that cannot meet the move
+        waiting there (CR 601.2, 608.2b). Each move counts with its consequences: the urgent transitions it can
+        enable (it grows a place they need, or takes from one they cap), and theirs in turn. An
+        answer is deferrable when its consequences change nothing the resolutions' consequences
+        (its `PetriNet.resolvers`) change, take or read, and the other way round, and likewise against every
+        instant-speed answer that is not deferrable. Played right after the resolution instead of
+        in the window, it then leaves the same position whatever was played around it, so the
+        window leaves it out and an AND node after the resolution offers it (`their_children`)."""
+        if not self.net.resolvers:
+            return {}
+        window = instant_window(self.opponent)
+        answers = [t for t in self.their_moves.choices if any(p == window for p, _ in t.reads)]
+        urgent = [t for t in self.net.transitions.values() if t.urgent and t.kind != "resolve"]
+        needing: dict[str, list[Transition]] = defaultdict(list)  # place -> urgent ones it gates
+        for u in urgent:
+            for place in _gates(u):
+                needing[place].append(u)
+
+        def footprint(t: Transition) -> _Print:
+            changed: set[str] = set()
+            gated: set[str] = set()
+            drained: set[str] = set()
+            overwritten: set[str] = set()
+            seen = {t.id}
+            todo = [t]
+            while todo:
+                x = todo.pop()
+                shift = _shift(x)
+                c, _ = self._arcs((Step(x.id),))
+                changed |= c
+                gated |= _reads(x)
+                drains = {p for p, w in x.inputs if _within(w, p) and w.constant() is None}
+                drained |= drains
+                overwritten |= {p for p, d in shift.items() if d is None} - drains
+                if x.generic is not None:
+                    overwritten |= {p for p in c if p.startswith(f"mana:{x.generic[0]}")}
+                for u in {v.id: v for p in shift for v in needing.get(p, ())}.values():
+                    if u.id not in seen and _may_enable(shift, u):
+                        seen.add(u.id)
+                        todo.append(u)
+            return frozenset(changed), frozenset(gated), frozenset(drained), frozenset(overwritten)
+
+        def clash(a: _Print, b: _Print) -> bool:
+            """Constant additions to one place commute, and so do drains of one place (each
+            takes up to its amount, down to 0); a drain and an addition do not, nor does a change
+            with anything that gates on the place or sets it."""
+            return bool(a[0] & (b[1] | b[3]) or b[0] & (a[1] | a[3])
+                        or a[2] & (b[0] - b[2]) or b[2] & (a[0] - a[2]))
+
+        prints = {t.id: footprint(t) for t in answers}
+        out: dict[str, frozenset[str]] = {}
+        for mark, steps in self.net.resolvers.items():
+            held = [footprint(t) for t in steps]
+            left = {tid for tid, f in prints.items() if not any(clash(f, h) for h in held)}
+            grew = True
+            while grew:
+                grew = False
+                for tid in sorted(left):
+                    if any(clash(prints[tid], prints[o]) for o in prints if o not in left):
+                        left.discard(tid)
+                        grew = True
+            if left:
+                out[mark] = frozenset(left)
+        return out
+
+    def _held_deferred(self, marks: tuple[str, ...]) -> frozenset[str]:
+        """The answers deferrable past every move waiting in `marks` (`_deferrable`)."""
+        out: frozenset[str] | None = None
+        for mark in marks:
+            one = self._deferred.get(mark, frozenset())
+            out = one if out is None else out & one
+        return out or frozenset()
 
     def _independent(self, a: Sequence[Step], b: Sequence[Step]) -> bool:
         wa, ra = self._arcs(a)
@@ -1435,6 +1539,112 @@ class Expectimax:
                 out.append((-(H_CAP if h == INF else h), p_holds, steps, Node(child, mine=False, after=t.id)))
         out.sort(key=lambda e: e[0])
         return [(p, steps, child) for _, p, steps, child in out[:HYPOTHESES]]
+
+
+_Print = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str]]
+"""A move and its consequences (`AndOrSearch._deferrable`): the places they change, the places
+their enabling or their weights depend on, the places they drain (take min(n, all) from), the
+places they change otherwise by a non-constant amount."""
+
+
+def _expr_places(e: Expr) -> set[str]:
+    """Every place a weight reads, the `Unless` place included."""
+    if isinstance(e, Unless):
+        return {e.place} | _expr_places(e.inner)
+    if isinstance(e, Least):
+        return _expr_places(e.a) | _expr_places(e.b)
+    return e.places()
+
+
+def _gates(t: Transition) -> set[str]:
+    """The places `t`'s enabling depends on: its inputs, reads and guards, with their weights (an
+    arc that never weighs more than its place has (`_within`) gates nothing)."""
+    out: set[str] = set()
+    for place, w in [*t.inputs, *t.reads]:
+        if _within(w, place):
+            continue
+        out.add(place)
+        out |= _expr_places(w)
+    for g in t.guards:
+        out.add(g.place)
+        out |= _expr_places(g.rhs)
+    return out
+
+
+def _within(w: Expr, place: str) -> bool:
+    """Whether weight `w` never exceeds the tokens on `place` (all of them, or min(n, all)): an
+    arc that weighs that much is always enabled, so it gates nothing."""
+    if isinstance(w, Least):
+        return _within(w.a, place) or _within(w.b, place)
+    if isinstance(w, Unless):
+        return _within(w.inner, place)
+    return isinstance(w, Lin) and w.const <= 0 and w.floor <= 0 and bool(w.terms) \
+        and all(q == place and 0 < coef <= 1 for coef, q, _ in w.terms)
+
+
+def _reads(t: Transition) -> set[str]:
+    """The places `t` depends on: what gates it (`_gates`) and what its other weights read."""
+    out = _gates(t)
+    for _, w in t.outputs:
+        out |= _expr_places(w)
+    if t.generic is not None:
+        out |= _expr_places(t.generic[1])
+    return out
+
+
+def _shift(t: Transition) -> dict[str, float | None]:
+    """How firing `t` moves each place it changes: a constant change, or None (it depends on the
+    marking: a weight that reads it, a reset, a transfer, a generic cost)."""
+    out: dict[str, float | None] = {}
+
+    def add(place: str, by: float | None) -> None:
+        if place in out and out[place] is None:
+            return
+        out[place] = None if by is None else (out.get(place) or 0.0) + by
+
+    for place, w in t.inputs:
+        c = w.constant()
+        add(place, None if c is None else -c)
+    for place, w in t.outputs:
+        add(place, w.constant())
+    for place in t.resets:
+        add(place, None)
+    for a, b in t.transfers:
+        add(a, None)
+        add(b, None)
+    if t.generic is not None:
+        add(f"mana:{t.generic[0]}", None)
+    return {p: v for p, v in out.items() if v != 0.0}
+
+
+def _may_enable(shift: Mapping[str, float | None], u: Transition) -> bool:
+    """Whether a move that shifts places by `shift` (`_shift`) can turn `u` from disabled to
+    enabled: it moves at least one of `u`'s conditions its way. Every condition is monotone in each
+    place, so one that none of them moves its way stays as it was."""
+    def towards(place: str, rhs: Expr | None, up: bool) -> bool:
+        """`place - rhs` moves up (`up`) or down, or may."""
+        d = shift.get(place, 0.0)
+        if d is None:
+            return True
+        if rhs is not None:
+            if not isinstance(rhs, Lin):
+                if _expr_places(rhs) & shift.keys():
+                    return True
+            else:
+                for coef, q, _ in rhs.terms:
+                    dq = shift.get(q, 0.0)
+                    if dq is None:
+                        return True
+                    d -= coef * dq
+        return d > 0 if up else d < 0
+
+    for place, w in [*u.inputs, *u.reads]:
+        c = w.constant()
+        if c is not None and c <= 0 or _within(w, place):
+            continue
+        if towards(place, None if c is not None else w, True):
+            return True
+    return any(towards(g.place, g.rhs, g.op == ">=") for g in u.guards)
 
 
 def _waiting(marking: Mapping[str, float]) -> bool:
