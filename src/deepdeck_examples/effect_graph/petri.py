@@ -623,6 +623,10 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
 
 IDLE_ZONES = ("bf", "tapped", "new")
 MAX_CHOSEN = 10
+MAX_X_PICKS = 6
+"""The most cards a spell that moves X chosen cards is read moving (`_x_picks`)."""
+MAX_X_VARIANTS = 128
+"""The most casts read for a spell that moves X chosen cards (`_x_picks`)."""
 """The largest number a variant chooses when only its controller's counters bound it."""
 SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
 """Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
@@ -2462,6 +2466,8 @@ class NetBuilder:
         if not out:
             self.net.unclassified[f"pick:{source}->{target}:noMatch"] += 1
             return [base]
+        if zone != "lib" and _mentions_x(edge.get("quantity")):
+            return self._x_picks(base, out, owner)
         if zone == "lib":
             # a library whose cards are not all known (the opponent's): a search may find one of the
             # unknown ones (to the hand: a card, no name); an empty library: it finds nothing, and
@@ -2480,6 +2486,47 @@ class NetBuilder:
                 inputs=list(base.inputs), reads=list(base.reads), guards=[*base.guards, Guard(f"lib:{owner}", "<=", const(0))],
                 outputs=list(base.outputs), generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "picks": None}))
+        return out
+
+    def _x_picks(self, base: Transition, singles: list[Transition], owner: str) -> list[Transition]:
+        """A spell that moves X chosen cards, X paid in its cost (CR 107.3, 601.2b): one cast
+        per value of X and per multiset of X cards of the names its filter accepts (no more of a
+        name than the deck has), each paying X for every {X} of its cost, its cards moved
+        together. Bounded by `MAX_X_PICKS` cards and `MAX_X_VARIANTS` casts, the smaller X first."""
+        from itertools import combinations_with_replacement
+
+        side = str(base.side)
+        definition = self.definitions.get(side, {}).get(str(base.card)) or {}
+        per_x = str(definition.get("manaCost") or "").count("{X}")
+        if not per_x:
+            return singles
+        owner_deck = Counter(str(card.get("name")) for card in self.decks.get(owner, []))
+        out: list[Transition] = []
+        for x in range(1, MAX_X_PICKS + 1):
+            for chosen in combinations_with_replacement(singles, x):
+                names = Counter(str(t.provenance["picks"]) for t in chosen)
+                if any(count > max(1, owner_deck.get(name, 1)) for name, count in names.items()):
+                    continue
+                if len(out) >= MAX_X_VARIANTS:
+                    return out
+                taken: dict[str, float] = defaultdict(float)
+                outputs = list(base.outputs)
+                for t in chosen:
+                    for place, weight in t.inputs[len(base.inputs):]:
+                        taken[place] += weight.constant() or 1.0  # one card of a name, one of the zone's count
+                    outputs += t.outputs[len(base.outputs):]
+                generic = base.generic
+                paid = float(per_x * x)
+                if generic is None:
+                    generic = (side, const(paid))
+                elif isinstance(generic[1], Lin):
+                    generic = (generic[0], Lin(generic[1].const + paid, generic[1].terms, generic[1].floor))
+                label = "+".join(f"{name}" if count == 1 else f"{count}x{name}" for name, count in sorted(names.items()))
+                out.append(Transition(
+                    f"{base.id}:x{x}:{label}", base.kind, base.side, base.card, f"{base.label} (X={x}) -> {label}",
+                    inputs=[*base.inputs, *((place, const(amount)) for place, amount in taken.items())],
+                    reads=list(base.reads), guards=list(base.guards), outputs=outputs, generic=generic,
+                    max_fires=base.max_fires, provenance={**base.provenance, "x": x, "picks": label}))
         return out
 
     def _moved_with_haste(self, base: Transition, edge: Mapping[str, Any]) -> bool:
@@ -5699,6 +5746,18 @@ def _with_copies(weight: Expr, side: str) -> Expr:
     if value is None:
         return weight
     return Lin(value, ((value, f"storm:{side}", False),))
+
+
+def _mentions_x(value: Any) -> bool:
+    """A quantity that is (or holds) the X chosen as the spell is cast: a `decisionResult` of
+    the `xValue` decision."""
+    if isinstance(value, Mapping):
+        if value.get("kind") == "decisionResult" and value.get("decisionId") == "xValue":
+            return True
+        return any(_mentions_x(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_mentions_x(v) for v in value)
+    return False
 
 
 def _x_entering(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
