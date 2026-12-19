@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -67,6 +67,8 @@ SETTLE_CACHE = 50000
 """Settled markings kept per move generator (a full cache is cleared)."""
 TREE_CAP = 200000
 """Nodes a kept proof tree may hold before a search starts a new one."""
+PROPAGATE_CAP = 5000
+"""Node updates one expansion may pass up through the parents of shared positions."""
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -349,6 +351,9 @@ class Node:
     outcomes: list[tuple[tuple[Step, ...], Node]] | None = None
     """A chance node (a draw I do not choose): its children, one per card that may be drawn; an
     AND node over them (`mine` is False), set when it is made."""
+    parents: list[Node] = field(default_factory=list, repr=False, compare=False)
+    """The nodes that have this one as a child: one position reached by several move orders is
+    one node with several parents, and a change of its numbers is passed to each of them."""
 
     @property
     def proven(self) -> bool:
@@ -611,6 +616,8 @@ class AndOrSearch:
         the budgets of successive decisions on a line add up. Otherwise it starts a new tree."""
         started = time.perf_counter()
         self.evaluations = 0
+        self.propagated = 0
+        """Node updates passed up after the expansions of the last `prove`."""
         self.h_me_ms, self.h_opp_ms = [], []
         root_marking = self.net.settle(marking)
         their_plan = frozenset(self.h(root_marking, theirs=True).plan)
@@ -647,8 +654,7 @@ class AndOrSearch:
             elif current.children is None:
                 nodes += 1
                 self._expand(current, their_plan, horizon)
-            for n in reversed(path):
-                self._update(n)
+            self._propagate(current)
         status = "proven" if root.proven else "disproven" if root.disproven else "budget"
         result = AdversarialResult("pns", status, root=root, nodes=nodes, evaluations=self.evaluations,
                                    seconds=time.perf_counter() - started, h_me_ms=list(self.h_me_ms),
@@ -712,6 +718,7 @@ class AndOrSearch:
         for steps, child in children:
             # transpositions: one node per position (moves in another order reach the same one)
             child = self._table.setdefault(self._key(child), child)
+            child.parents.append(node)
             if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
                 self._init(child, horizon)  # a finished game needs no h: its numbers are known now
             node.children.append((steps, child))
@@ -728,6 +735,30 @@ class AndOrSearch:
             return min(open_, key=lambda c: c.pn) if open_ else None
         open_ = [c for c in children if not c.proven]
         return min(open_, key=lambda c: c.dn) if open_ else None
+
+    def _propagate(self, start: Node) -> None:
+        """Pass a node's new numbers up to every ancestor whose numbers they change, through
+        every parent, not only along the path the search came down: a position reached by
+        several move orders is one node, and an ancestor left with its old numbers would steer
+        the next descent by numbers that no longer hold. A cycle could make numbers grow
+        without end, so the updates are capped (`PROPAGATE_CAP`); a parent the cap leaves out is
+        brought up to date the next time the search comes down through it."""
+        queue = deque([start])
+        queued = {id(start)}
+        updates = 0
+        while queue and updates < PROPAGATE_CAP:
+            node = queue.popleft()
+            queued.discard(id(node))
+            before = (node.pn, node.dn)
+            self._update(node)
+            updates += 1
+            if node is not start and (node.pn, node.dn) == before:
+                continue
+            for parent in node.parents:
+                if id(parent) not in queued:
+                    queued.add(id(parent))
+                    queue.append(parent)
+        self.propagated += updates
 
     @staticmethod
     def _update(node: Node) -> None:
