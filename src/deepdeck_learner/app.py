@@ -54,6 +54,7 @@ from .catalogs import (
     platform_decks,
     scryfall_card_artwork,
     scryfall_card_names,
+    scryfall_cards_artwork,
     scryfall_image,
 )
 from .deck_edits import DeckRevisionConflict
@@ -1615,6 +1616,20 @@ def create_app(root: Path | None = None) -> FastAPI:
             return Response(status_code=304, headers=headers)
         return Response(content=content, media_type=content_type, headers=headers)
 
+    @app.get("/api/scryfall-backs/{back_path:path}", include_in_schema=False)
+    def card_back(back_path: str, request: Request) -> Response:
+        """Card backs for face-down cards, so the table never loads the 1.1 MB `back.png`."""
+        if not back_path.endswith(".jpg"):
+            raise HTTPException(status_code=404, detail="Unknown card back.")
+        try:
+            content, content_type = card_images.back_cache(resolved_root).get(back_path)
+        except card_images.CardImageError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        headers = {"Cache-Control": "public, max-age=604800, immutable", "ETag": etag(content)}
+        if request.headers.get("if-none-match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+        return Response(content=content, media_type=content_type, headers=headers)
+
     @app.get("/api/scryfall-symbols/{symbol_path:path}", include_in_schema=False)
     def mana_symbol(symbol_path: str, request: Request) -> Response:
         """Mana symbol SVGs for the table, so the browser never calls svgs.scryfall.io itself."""
@@ -1641,6 +1656,21 @@ def create_app(root: Path | None = None) -> FastAPI:
             return {"data": scryfall_card_names(query)}
         except CatalogError as error:
             raise HTTPException(status_code=502, detail=str(error)) from error
+
+    @app.post("/api/v1/catalog/cards/artwork")
+    def missing_cards_artwork(payload: dict[str, Any]) -> dict[str, Any]:
+        """Artwork for many visible cards in one call: `{cards: [{name, token, power,
+        toughness}]}` answers `{artwork: [...]}` in the same order (`null`: not found)."""
+        cards = payload.get("cards")
+        if not isinstance(cards, list):
+            raise HTTPException(status_code=422, detail="Expected a list of cards.")
+        try:
+            artwork = scryfall_cards_artwork(cards, resolved_root)
+        except CatalogError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        # The table asks for these images next: start fetching them now, in parallel.
+        prefetch_in_background(resolved_root, [entry for entry in artwork if entry])
+        return {"artwork": artwork}
 
     @app.get("/api/v1/catalog/cards/artwork")
     def missing_card_artwork(

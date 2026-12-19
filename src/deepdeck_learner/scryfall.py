@@ -15,11 +15,16 @@ import httpx
 
 COLLECTION_URL = "https://api.scryfall.com/cards/collection"
 MIN_INTERVAL_SECONDS = 0.1
+CDN_MIN_INTERVAL_SECONDS = 0.02
+"""Image files on ``cards.scryfall.io`` are a CDN, not the API: they get their own, lighter
+spacing, so a table's images never wait behind (or delay) card-data lookups."""
 MAX_ATTEMPTS = 4
 MAX_RETRY_DELAY_SECONDS = 30.0
 
 _lock = threading.Lock()
 _last_request_at = 0.0
+_cdn_lock = threading.Lock()
+_cdn_last_request_at = 0.0
 
 
 def _wait_for_turn() -> None:
@@ -31,6 +36,15 @@ def _wait_for_turn() -> None:
         _last_request_at = time.monotonic()
 
 
+def _wait_for_cdn_turn() -> None:
+    global _cdn_last_request_at
+    with _cdn_lock:
+        delay = _cdn_last_request_at + min(CDN_MIN_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS) - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        _cdn_last_request_at = time.monotonic()
+
+
 def _retry_delay(response: httpx.Response, attempt: int) -> float:
     header = response.headers.get("Retry-After", "")
     try:
@@ -40,10 +54,18 @@ def _retry_delay(response: httpx.Response, attempt: int) -> float:
     return min(max(delay, MIN_INTERVAL_SECONDS), MAX_RETRY_DELAY_SECONDS)
 
 
-def get_paced(url: str, *, headers: dict[str, str], timeout: float) -> httpx.Response:
-    """GET one Scryfall resource with the shared pacing and 429 ``Retry-After`` handling."""
+def get_paced(
+    url: str, *, headers: dict[str, str], timeout: float, cdn: bool = False
+) -> httpx.Response:
+    """GET one Scryfall resource with the shared pacing and 429 ``Retry-After`` handling.
+
+    ``cdn``: an image file, spaced by the CDN pacer instead of the API one.
+    """
     for attempt in range(MAX_ATTEMPTS):
-        _wait_for_turn()
+        if cdn:
+            _wait_for_cdn_turn()
+        else:
+            _wait_for_turn()
         response = httpx.get(url, headers=headers, follow_redirects=True, timeout=timeout)
         if response.status_code == 429 and attempt + 1 < MAX_ATTEMPTS:
             time.sleep(_retry_delay(response, attempt))

@@ -2295,6 +2295,24 @@ input:focus {
   object-fit: cover;
 }
 
+/* A card whose image is not there yet (or failed twice): its name on a card-shaped tile. */
+.pixi-table-card-fallback {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  padding: .4rem;
+  border: 1px solid #4b5563;
+  border-radius: .35rem;
+  background: linear-gradient(160deg, #1e242d 30%, #2b3440 100%);
+  color: #edeae3;
+  font-size: .7rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 .pixi-card-choice-grid span {
   overflow: hidden;
   font-size: .65rem;
