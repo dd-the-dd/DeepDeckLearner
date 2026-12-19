@@ -1185,3 +1185,20 @@ def test_an_ability_granting_a_keyword_the_creature_has_may_be_activated_again()
     marking.update({"bf:me:Leaper": 1, "creatures:me": 1, "perms:me": 1})
     marking = net.settle(net.fire(net.settle(net.fire(marking, first)), again))  # activated twice
     assert marking["bf:me:Leaper+flying"] == 1 and not marking.get("bf:me:Leaper")  # one creature, flying
+
+
+def test_a_mana_ability_that_also_deals_damage_to_its_controller_costs_life() -> None:
+    def adds(mana: object) -> dict:
+        return {"kind": "addMana", "mana": mana, "player": {"kind": "controllerOf", "object": {"kind": "self"}}}
+    tap = [{"kind": "tap", "object": {"kind": "self"}}]
+    land = {"name": "Gloomland", "typeLine": "Land", "rules": [
+        {"kind": "manaAbility", "source": {"kind": "self"}, "costs": tap, "effects": [adds("{C}")]},
+        {"kind": "manaAbility", "source": {"kind": "self"}, "costs": tap, "effects": [  # {B}, and 1 damage to you
+            adds({"kind": "chooseOne", "options": ["{W}", "{B}"]}),
+            {"kind": "dealDamage", "amount": {"kind": "integer", "value": 1},
+             "recipient": {"kind": "controllerOf", "object": {"kind": "self"}}, "source": {"kind": "self"}}]}]}
+    net = build_petri_net([land] * 20, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Gloomland": 2, "lands:me": 2, "perms:me": 2})
+    marking = net.settle(net.fire(net.settle(net.fire(marking, "mana:me:Gloomland:0")), "mana:me:Gloomland:1:B"))
+    assert marking["lifeLost:me"] == 1 and marking["mana:me:B"] == 1  # the colourless one cost nothing
