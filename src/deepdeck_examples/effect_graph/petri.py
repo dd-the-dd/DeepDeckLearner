@@ -276,6 +276,10 @@ class PetriNet:
         """Per side, (keyword, source card): a keyword the source gives each creature of its
         controller's with a +1/+1 counter (`ctr:side:kind` counts a kind's counters)."""
         self.equipment: dict[tuple[str, str], dict[str, float]] = {}
+        self.shields: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
+        """Per (protected player, source side): the places holding how much of each damage a
+        source of that side deals to the player is prevented, and whether only combat damage
+        (`replaceDamage` statics, while their source is there; `shielded`)."""
         """Per side and Equipment: the power and toughness it gives the creature it is attached to.
         Where it is: `loose:side:E` (attached to nothing) or `carry:side:E:kind`."""
         self._urgent: tuple[int, list[Transition]] = (-1, [])
@@ -718,6 +722,18 @@ def _can_block(attacker: Mapping[str, Any], blocker: Mapping[str, Any]) -> bool:
     return True
 
 
+def shielded(net: PetriNet, amount: Expr, recipient: str, source: str, combat: bool) -> Expr:
+    """Damage a source of `source`'s deals to player `recipient`, less what the recipient's
+    prevention statics take off each damage (CR 615.7: "prevent N of that damage"), at least 0."""
+    places = [place for place, combat_only in net.shields.get((recipient, source), []) if combat or not combat_only]
+    if not places:
+        return amount
+    if not isinstance(amount, Lin):
+        net.unclassified["replaceDamage:amountNotLinear"] += 1
+        return amount
+    return Lin(amount.const, (*amount.terms, *((-1.0, place, False) for place in places)), floor=max(0.0, amount.floor))
+
+
 def add_combat(net: PetriNet) -> None:
     """Combat as tokens of creature kinds. For each kind: `attack` (Untapped -> Attacking,
     spending one of the attacks left, in the declare-attackers step); `hit` per damage step of the
@@ -748,7 +764,8 @@ def add_combat(net: PetriNet) -> None:
                 f"hit:{p}:{a}:{step}", "hit", p, card, f"{a} hits {q} ({step})", batch=True,
                 urgent=True, priority=1,
                 inputs=[(source, const(1))], reads=[(phase_place(p, step), const(1))],
-                outputs=[(target, const(1)), (f"lifeLost:{q}", power), (f"unblockedHits:{p}", const(1)),
+                outputs=[(target, const(1)), (f"lifeLost:{q}", shielded(net, power, q, p, True)),
+                         (f"unblockedHits:{p}", const(1)),
                          *([(f"lifeGained:{p}", power)] if lifelink else [])],
             ))
         blockers = [(b, binfo) for (side, b), binfo in kinds.items() if side == q and _can_block(info, binfo)]
@@ -855,7 +872,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     if "trample" in keywords:
         excess = Lin(power.const - lethal.const, (*power.terms, *((-c, place, h) for c, place, h in lethal.terms)),
                      floor=0.0)
-        strike_out.append((f"lifeLost:{q}", excess))
+        strike_out.append((f"lifeLost:{q}", shielded(net, excess, q, p, True)))
     if "lifelink" in keywords:
         strike_out.append((f"lifeGained:{p}", power))
     # once its controller has assigned the damage among several blockers (CR 510.1c): all of
@@ -963,7 +980,7 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
         net.add(Transition(
             trample, "strike", p, info["card"], f"{a} tramples over its blockers", urgent=True, priority=0,
             inputs=[(pool, pooled)], guards=[Guard(pool, ">=", const(1))],
-            outputs=[(f"lifeLost:{q}", pooled)],
+            outputs=[(f"lifeLost:{q}", shielded(net, pooled, q, p, True))],
         ))
 
 
@@ -1667,6 +1684,8 @@ class NetBuilder:
                 if resource == "life" and edge.get("effect") in (None, "dealDamage"):
                     # damage to a player is life lost; "any target" also has a creature edge,
                     # whose variants drop this arc (`expand_targets`)
+                    if edge.get("effect") == "dealDamage":
+                        amount = shielded(self.net, amount, owner, side, False)
                     arc = (f"lifeLost:{owner}", self._unless_controls(amount, owner, edge.get("playerWhere")))
                     outputs.append(arc)
                     self._face[(ability, str(edge.get("provenance", {}).get("path")))] = arc
@@ -3859,6 +3878,8 @@ class NetBuilder:
                         keyword = GRANTED.get(str(modifier.get("keyword")), str(modifier.get("keyword")))
                         if keyword in COMBAT_KEYWORDS:
                             attached["keywords"].add(keyword)
+                elif kind == "replaceDamage" and self._damage_shield(side, name, modifier, presence):
+                    self.net.families["replaceDamage:prevent"] += 1
                 elif kind == "replaceGraveyardDestination" and (modifier.get("to") or {}).get("kind") == "exile":
                     # a card that would go to these graveyards goes to exile instead, while the
                     # source stays (CR 614.1a): an urgent move from the graveyard to exile
@@ -3878,6 +3899,38 @@ class NetBuilder:
                                 [(f"anthem:{side}", const(float(power.get("value") or 0)))]
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
+
+    def _damage_shield(self, side: str, name: str, modifier: Mapping[str, Any], presence: list[Any]) -> bool:
+        """"If a source an opponent controls would deal damage to you, prevent N of that damage"
+        (`replaceDamage` with a `prevent` replacement of a constant amount, to players): a place
+        its source's presence fills with N per protected player, which every damage arc from the
+        sources it names to that player subtracts (`shielded`). False when unread."""
+        from .graph import other
+
+        event = modifier.get("event") or {}
+        replacement = modifier.get("replacement") or {}
+        amount = replacement.get("amount") or {}
+        recipients = event.get("recipients") or []
+        if replacement.get("kind") != "prevent" or amount.get("kind") != "integer" or \
+                event.get("damage") not in {"any", "combat"} or not recipients:
+            return False
+        protected: list[str] = []
+        for recipient in recipients:
+            player = recipient.get("player") or {} if isinstance(recipient, Mapping) else {}
+            if not isinstance(recipient, Mapping) or recipient.get("kind") != "player" or \
+                    player.get("kind") not in {"controllerOf", "opponentsOf"}:
+                return False
+            protected.append(side if player.get("kind") == "controllerOf" else other(side))
+        source = event.get("source") or {}
+        controller = (source.get("controller") or {}).get("kind")
+        if source and (source.get("kind") != "objects" or controller not in {None, "opponentsOf"}):
+            return False
+        for q in protected:
+            for s in [other(q)] if controller == "opponentsOf" else [q, other(q)]:
+                place = self.net.place(f"prevent:{q}:{s}:{name}", "rule", q, conserved=False)
+                self.net.shields[(q, s)].append((place, event.get("damage") == "combat"))
+                presence.append((place, const(_number(amount.get("value")))))
+        return True
 
     def _filtered_anthem(self, side: str, name: str, modifier: Mapping[str, Any]) -> list[tuple[str, Expr]] | None:
         """+X/+Y to the creatures of its controller that a filter accepts ("other Vampires you
