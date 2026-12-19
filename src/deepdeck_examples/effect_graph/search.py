@@ -29,6 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import netkernel
 from .petri import PetriNet, Transition
 from .relaxed import CHOICES, INF, Relaxation
 
@@ -68,6 +69,8 @@ class SearchResult:
 
 def marking_key(marking: Mapping[str, float]) -> tuple[tuple[str, float], ...]:
     """A hashable marking: the places with tokens, rounded (arc weights may be fractional)."""
+    if netkernel.KEY is not None:
+        return netkernel.KEY(marking)  # type: ignore[no-any-return]
     return tuple(sorted((place, round(value, 6)) for place, value in marking.items() if abs(value) > 1e-9))
 
 
