@@ -52,7 +52,7 @@ from .effect_graph.comparator import (
 )
 from .effect_graph.petri import PetriNet, marking_from_decision
 from .effect_graph.search import SearchResult, Step
-from .net_planner import NOT_ACTIONS, NetPlannerAgent, _fold, _names
+from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
 
 MODEL = "net-andor/v2"
 PLAYSET = 4
@@ -409,7 +409,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return t.kind == "pass"
         kind = {"castSpell": "cast", "playLand": "land", "activateAbility": "activate"}.get(action.kind)
         return kind == t.kind and t.side in (None, "me") and \
-            _fold(t.card) in _names(getattr(decision.card_for(action), "name", None))
+            _fold(_acting_card(net, t)) in _names(getattr(decision.card_for(action), "name", None))
 
     def _action_for(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
         step = self._action_step(net, steps)
@@ -432,7 +432,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             at_player = [a for a in actions
                          if any((player == decision.player_id) == mine for player in _target_players(a.raw.get("decisions")))]
             actions = at_player or actions
-        kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind")
+        kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
+            t.provenance.get("granted")  # the creature a spell grants an ability to
         if not actions or not isinstance(kind, str):
             return actions
         sides = ("opponent", "me") if t.provenance.get("target") or t.provenance.get("grant") == "cantBlock" \
@@ -441,9 +442,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         card = info.get("card") if info else None
         if not card:
             return actions
-        narrowed = [a for a in actions
-                    if any(_fold(str(card)) in _names(getattr(decision.game.card(i), "name", None))
-                           for i in _target_ids(a.raw.get("decisions")))]
+        mine_only = bool(t.provenance.get("granted"))  # granted to a creature of mine, not the opponent's
+
+        def aimed_at(i: str) -> bool:
+            target = decision.game.card(i)
+            return _fold(str(card)) in _names(getattr(target, "name", None)) and \
+                (not mine_only or getattr(target, "controller", None) == decision.player_id)
+
+        narrowed = [a for a in actions if any(aimed_at(i) for i in _target_ids(a.raw.get("decisions")))]
         return narrowed or actions
 
     # -- explanations

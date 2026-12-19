@@ -28,7 +28,7 @@ from deepdeck_agent import Agent, Decision, DecisionResponse, Game
 from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
-from .effect_graph.petri import PetriNet, build_petri_net, marking_from_decision
+from .effect_graph.petri import PetriNet, Transition, build_petri_net, marking_from_decision
 from .effect_graph.search import NetSearch, SearchResult, Step
 
 PLANNED = frozenset({"priority", "attackers", "blockers"})
@@ -40,6 +40,16 @@ MODEL = "net-astar/v1"
 
 def _fold(name: str | None) -> str:
     return (name or "").casefold()
+
+
+def _acting_card(net: PetriNet, t: Transition) -> str | None:
+    """The card whose Engine action fires a transition: an ability granted to a creature (the
+    net's piece moved onto the creature's kind, `grantedTo`) is activated from that creature."""
+    holder = t.provenance.get("grantedTo")
+    if t.kind == "activate" and isinstance(holder, str):
+        info = net.kinds.get((t.side or "me", holder))
+        return str((info or {}).get("card") or holder)
+    return t.card
 
 
 def _names(name: str | None) -> set[str]:
@@ -250,7 +260,7 @@ class NetPlannerAgent(Agent):
         kind = {"cast": "castSpell", "land": "playLand", "activate": "activateAbility"}.get(t.kind)
         if kind is None or t.side not in (None, "me"):
             return []
-        wanted = _fold(t.card)
+        wanted = _fold(_acting_card(net, t))
         actions = [a for a in decision.actions_of(kind)
                    if wanted in _names(getattr(decision.card_for(a), "name", None))]
         if t.kind == "cast":
@@ -262,7 +272,7 @@ class NetPlannerAgent(Agent):
             zone = "graveyard" if t.id.endswith("@gy") else "hand"
             actions = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone", "hand") == zone] \
                 or actions
-        if t.kind == "activate":
+        if t.kind == "activate" and not t.provenance.get("grantedTo"):  # a granted one: not the card's own index
             index = t.provenance.get("ability")
             exact = [a for a in actions if (a.raw.get("decisions") or {}).get("abilityRuleIndex") == index]
             actions = exact or actions
