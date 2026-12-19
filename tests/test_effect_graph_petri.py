@@ -373,3 +373,12 @@ def test_a_predefined_token_is_made_with_the_engines_rules_and_used() -> None:
     assert marking["drawReq:me"] == 1
     marking = net.fire(marking, "draw:me:Forest")
     assert marking["hand:me"] == 1  # Study left the hand, the Clue drew a card
+
+
+def test_a_finished_game_shows_no_combat_to_compare() -> None:
+    observation = _ogre_attacks(["bear"])["observation"]
+    assert not {"attacking:", "blocking:"} & C.hidden_keys(observation, "p1")
+    over = {**observation, "combat": {}, "outcome": {"winner": "p1", "losers": ["p2"], "reason": "lifeTotal"}}
+    assert {"attacking:", "blocking:"} <= C.hidden_keys(over, "p1")
+    assert {"power:", "toughness:"} <= C.hidden_keys(over, "p1")  # no live stats in a final state
+    assert not {"power:", "toughness:"} & C.hidden_keys({**observation, "calculatedStats": {"ogre": {}}}, "p1")
