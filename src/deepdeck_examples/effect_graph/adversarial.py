@@ -188,8 +188,11 @@ class Mover:
                         and not (likely_only and t.provenance.get("unlikely"))]
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
         bonus on the other side's creature): a search for a line does without them."""
-        self.forced = [t for t in net.transitions.values() if not t.urgent and t.kind not in CHOICES] \
+        self.forced = [t for t in net.transitions.values()
+                       if not t.urgent and t.kind not in CHOICES and t.kind != "resolve"] \
             if own_turn_moves else []
+        """The moves no player chooses that a turn makes (passes, draws). Not a resolution of a move
+        waiting on the stack (kind `resolve`): it resolves once the opponent passes (`resolve_held`)."""
         self.mana = sorted((t for t in net.transitions.values()
                             if not t.urgent and t.kind == "mana" and t.side == player), key=lambda t: t.id)
         self.flexibility = Counter(p for m in self.mana for p, _ in m.inputs if not p.startswith("mana:"))
@@ -643,6 +646,11 @@ class AndOrSearch:
                 self._taking[place].append(i)
             for place in grown:
                 self._growing[place].append(i)
+        held_targets = {place for steps in net.resolvers.values() for t in steps if t.kind == "resolve"
+                        for place, _ in (*t.inputs, *t.reads) if not place.startswith(("held:", "stack:"))}
+        self._against_held: list[int] = sorted({i for place in held_targets for i in self._taking.get(place, ())})
+        """The opponent's moves that take a place a move waiting on the stack resolves on (its
+        target): answers at an AND node while one waits, whatever my plan needs."""
         self._h: dict[tuple[str, tuple[tuple[str, float], ...]], HResult] = {}
         self.h_me_ms: list[float] = []
         self.h_opp_ms: list[float] = []
@@ -764,6 +772,8 @@ class AndOrSearch:
             touched.update(self._growing.get(place, ()))
         touched.update(self._their_order[tid] for tid in their_plan if tid in self._their_order)
         touched.update(self._their_instant)
+        if self._against_held and _waiting(node.marking):
+            touched.update(self._against_held)
         choices = self.their_moves.choices
         out = []
         for i in sorted(touched):
@@ -777,9 +787,12 @@ class AndOrSearch:
 
     def their_children(self, node: Node, landmarks: Landmarks,
                        their_plan: frozenset[str]) -> list[tuple[tuple[Step, ...], Node]]:
-        out: list[tuple[tuple[Step, ...], Node]] = [((), Node(dict(node.marking), mine=True))]  # pass
+        waiting = _waiting(node.marking)
+        # they pass: a move of mine waiting on the stack resolves (or fizzles), then it is my turn
+        passed = self.net.resolve_held(node.marking) if waiting else dict(node.marking)
+        out: list[tuple[tuple[Step, ...], Node]] = [((), Node(passed, mine=True))]
         relevant = [t for t in self.responses(node, landmarks, their_plan) if t.kind != "block"]
-        if node.blocks_ok:
+        if node.blocks_ok and not waiting:  # no blocks while a move waits on the stack
             seen = {marking_key(node.marking)}
             for steps, child in self.block_sets(node.marking, landmarks):
                 key = marking_key(child)
@@ -1401,3 +1414,8 @@ class Expectimax:
                 out.append((-(H_CAP if h == INF else h), p_holds, steps, Node(child, mine=False, after=t.id)))
         out.sort(key=lambda e: e[0])
         return [(p, steps, child) for _, p, steps, child in out[:HYPOTHESES]]
+
+
+def _waiting(marking: Mapping[str, float]) -> bool:
+    """A move waits on the stack (a `held:` place is marked: `PetriNet.resolve_held`)."""
+    return any(v > 0 and place.startswith("held:") for place, v in marking.items())

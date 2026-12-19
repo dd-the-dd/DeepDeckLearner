@@ -293,6 +293,8 @@ class PetriNet:
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
+        # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
+        self.resolvers: dict[str, list[Transition]] = {}
 
     # building
 
@@ -373,6 +375,21 @@ class PetriNet:
         if t.max_fires is not None:
             after[f"fired:{t.id}"] = after.get(f"fired:{t.id}", 0.0) + 1
         return {k: v for k, v in after.items() if v != 0.0}
+
+    def resolve_held(self, marking: Mapping[str, float]) -> dict[str, float]:
+        """The marking once every move waiting on the stack (`held:` places, `held_targets`) has
+        resolved, the last one first: each resolves when its target is still there, else fizzles
+        (CR 608.2b), then the urgent transitions settle. Deterministic: no choice is made here."""
+        current = self.settle(marking)
+        for _ in range(64):
+            waiting = sorted((p for p, v in current.items() if v > 0 and p.startswith("held:")), reverse=True)
+            if not waiting:
+                break
+            step = next((t for t in self.resolvers.get(waiting[0], ()) if self.enabled(current, t)), None)
+            if step is None:
+                break
+            current = self.settle(self.fire(current, step))
+        return current
 
     def settle(self, marking: Mapping[str, float]) -> dict[str, float]:
         """Fire urgent transitions (combat damage, then deaths, losses and the cascade) until none
@@ -1291,6 +1308,41 @@ GRAVEYARD_CASTS = {"flashback": "exile", "escape": "exile", "jumpStart": "exile"
 """Keywords that cast a card from its owner's graveyard, and where the spell goes after."""
 
 
+def _arc_difference(arcs: Sequence[tuple[str, Expr]], base: Sequence[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
+    """The arcs of a variant that its base move does not have (one for one, by place)."""
+    left = [p for p, _ in base]
+    out = []
+    for place, weight in arcs:
+        if place in left:
+            left.remove(place)
+        else:
+            out.append((place, weight))
+    return out
+
+
+def _guard_difference(guards: Sequence[Guard], base: Sequence[Guard]) -> list[Guard]:
+    left = list(base)
+    out = []
+    for g in guards:
+        if g in left:
+            left.remove(g)
+        else:
+            out.append(g)
+    return out
+
+
+def _own_place(place: str, side: str, card: str) -> bool:
+    """A place of the move's own card (its zone, its counts, storm): what still happens when the
+    move fizzles (CR 608.2b): a permanent enters, an instant goes to the graveyard."""
+    zone, _, rest = place.partition(":")
+    q, _, name = rest.partition(":")
+    if zone == "storm":
+        return True
+    if q != side:
+        return False
+    return name in {"", card} or bool(card) and name.startswith(card + "+")
+
+
 class NetBuilder:
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
@@ -1298,6 +1350,8 @@ class NetBuilder:
                  *, zero_test_library: bool = False,
                  seed_kinds: Mapping[tuple[str, str], Mapping[str, Any]] | None = None) -> None:
         self.seed_kinds = dict(seed_kinds or {})
+        self.target_bases: dict[str, Transition] = {}
+        self.enter_targets: set[str] = set()
         """Creature kinds a previous build derived (`build_petri_net`): registered before any move
         is expanded, so a move that enumerates kinds sees every one, whatever order made them."""
         from .cast_profile import _walk
@@ -2216,6 +2270,15 @@ class NetBuilder:
         self._follow_target(out[1:], decision, effect, sides, side)
         if resource == "permanents" and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
             out += self._noncreature_targets(base, edge, effect, sides, side, another)
+        rule = _node_at(source.get("rules"), path.split(".", 1)[0])
+        if base.kind == "cast" and isinstance(rule, Mapping) and rule.get("kind") == "triggeredAbility" and \
+                (rule.get("event") or {}).get("kind") == "enterBattlefield":
+            # a permanent spell whose target is its enter trigger's: chosen once it is on the
+            # battlefield (CR 603.3d), another one when the first is gone
+            self.enter_targets.add(base.id)
+        for t in out[1:]:
+            # the untargeted move it was made from: its costs, and what happens if it fizzles
+            self.target_bases[t.id] = base
         # a pump's base is its target among its controller's creatures (the side-wide bonus): kept
         return out[1:] if mandatory and pump is None and len(out) > 1 else out
 
@@ -4286,6 +4349,7 @@ class NetBuilder:
         self.auras_fall()
         self.count_bonuses()
         self.artifacts_leave()
+        self.held_targets()
         self.zone_change_signals()
         self.combat_signals()
         self.player_signals()
@@ -4294,6 +4358,127 @@ class NetBuilder:
         self.forced_triggers()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def held_targets(self) -> None:
+        """A targeted move whose target the other player can take at instant speed waits on the
+        stack (CR 601.2, 608.2b): the answer comes between the cast and the resolution. Each such
+        variant becomes three transitions, read from the untargeted move it was made from:
+        `~cast` pays its costs while the target is there and marks `held:{side}:{move}@{target}`;
+        `~resolve` (kind `resolve`) takes the held mark and does the rest, the target included;
+        `~fizzle` (kind `resolve`) takes it once no resolution can reach its target, and
+        only the move's own card moves (a permanent still enters; an instant goes to the graveyard;
+        nothing of its effects). One move waits at a time, and only mine. `PetriNet.resolve_held` fires them;
+        the search answers at the AND node after `~cast`. A target nobody can take stays atomic."""
+        from .graph import other
+
+        takers: set[tuple[str, str]] = set()  # (side, kind) an instant-speed move of the other player takes
+        for u in self.net.transitions.values():
+            if u.side is None or u.kind == "resolve" or \
+                    not any(p == f"window:instant:{u.side}" for p, _ in (*u.reads, *u.inputs)):
+                continue
+            for place, _ in u.inputs:
+                zone, _, rest = place.partition(":")
+                q, _, kind = rest.partition(":")
+                if zone in BATTLEFIELD_ZONES and kind and q in self.net.players:
+                    takers.add((f"{u.side}>{q}", kind))
+        held: dict[tuple[str, str, str], list[Transition]] = defaultdict(list)
+        # every targeted variant as built, the held ones included: an enter trigger's new target
+        originals = {tid: t for tid, t in self.net.transitions.items() if tid in self.target_bases}
+        retarget: dict[str, tuple[Transition, str]] = {}
+        for tid, t in list(self.net.transitions.items()):
+            base = self.target_bases.get(tid)
+            aimed = t.provenance.get("target")
+            # mine only: the search answers for the opponent between my move and its resolution;
+            # it has no point where I answer theirs
+            if base is None or aimed is None or t.side != "me" or t.kind not in {"cast", "activate", "trigger"}:
+                continue
+            extra_in = _arc_difference(t.inputs, base.inputs)
+            extra_reads = _arc_difference(t.reads, base.reads)
+            target = next((p for p, _ in (*extra_in, *extra_reads)
+                           if p.split(":", 2)[2:] == [str(aimed)] and p.split(":", 1)[0] in BATTLEFIELD_ZONES), None)
+            if target is None:
+                continue
+            q = target.split(":", 2)[1]
+            if (f"{other(t.side)}>{q}", str(aimed)) not in takers:
+                continue
+            held[(f"held:{t.side}:{base.id}@{q}:{aimed}", q, str(aimed))].append(t)
+        for (mark, q, kind), variants in held.items():
+            first = variants[0]
+            base = self.target_bases[first.id]
+            side = str(first.side)
+            lock = f"stack:{side}"
+            present = [f"{zone}:{q}:{kind}" for zone in BATTLEFIELD_ZONES]
+            for t in variants:
+                del self.net.transitions[t.id]
+            # the cast: the costs, the target there now (any zone a variant reads it in)
+            zones = sorted({p for t in variants for p, _ in (*_arc_difference(t.inputs, base.inputs),
+                                                             *_arc_difference(t.reads, base.reads))
+                            if p in present})
+            for place in zones:
+                self.net.add(Transition(
+                    f"{first.id.split('@', 1)[0]}@{kind}~cast{'' if place.startswith('bf:') else '@' + place.split(':', 1)[0]}",
+                    first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
+                    inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
+                    guards=[*base.guards, Guard(lock, "<=", const(0))],
+                    outputs=[(mark, const(1)), (lock, const(1))], generic=base.generic, max_fires=base.max_fires,
+                    urgent=first.urgent, priority=first.priority,
+                    provenance={**first.provenance, "held": mark}))
+            steps: list[Transition] = []
+            for t in variants:
+                steps.append(Transition(
+                    f"{t.id}~resolve", "resolve", t.side, t.card, f"{t.label} (resolves)",
+                    inputs=[(mark, const(1)), (lock, const(1)), *_arc_difference(t.inputs, base.inputs)],
+                    reads=_arc_difference(t.reads, base.reads), guards=_guard_difference(t.guards, base.guards),
+                    outputs=list(t.outputs), transfers=list(t.transfers), resets=list(t.resets),
+                    provenance={**t.provenance, "held": mark}))
+            card = str(first.card or "")
+            own = [(p, w) for p, w in base.outputs if _own_place(p, side, card)]
+            # once no resolution can take its target: gone, or somewhere the move cannot reach it
+            # (its worst case for me, so a proof that holds with it holds)
+            gone = [Guard(place, "<=", const(0)) for place in zones]
+            if base.id in self.enter_targets:
+                again = f"retarget:{side}:{base.id}"
+                steps.append(Transition(
+                    f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card,
+                    f"{base.label}: it enters, its trigger needs another target",
+                    inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=[*own, (again, const(1))],
+                    provenance={**first.provenance, "held": mark, "fizzle": True}))
+                retarget.setdefault(again, (base, side))
+            else:
+                steps.append(Transition(
+                    f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
+                    inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=own,
+                    provenance={**first.provenance, "held": mark, "fizzle": True}))
+            for step in steps:
+                self.net.add(step)
+            self.net.resolvers[mark] = steps
+        self._retargets(retarget, originals)
+
+    def _retargets(self, retarget: Mapping[str, tuple[Transition, str]], originals: Mapping[str, Transition]) -> None:
+        """An enter trigger whose first target left before it was put on the stack takes another
+        (CR 603.3d): one choice of mine per target its card's variants name, the permanent already
+        there. It is not optional while one is left (my passes wait for it); with none left, it
+        is removed from the stack."""
+        for again, (base, side) in retarget.items():
+            variants = [t for tid, t in originals.items() if self.target_bases.get(tid) is base]
+            places: list[str] = []
+            for t in variants:
+                taken = _arc_difference(t.inputs, base.inputs)
+                read = _arc_difference(t.reads, base.reads)
+                places += [p for p, _ in (*taken, *read) if p.split(":", 1)[0] in BATTLEFIELD_ZONES
+                           and p.split(":", 2)[2:] == [str(t.provenance.get("target"))]]
+                self.net.add(Transition(
+                    f"{t.id}~retarget", "trigger", t.side, t.card, f"{t.label} (its trigger's new target)",
+                    inputs=[(again, const(1)), *taken], reads=read, guards=_guard_difference(t.guards, base.guards),
+                    outputs=_arc_difference(t.outputs, base.outputs), transfers=list(t.transfers),
+                    resets=list(t.resets), provenance={**t.provenance, "retarget": again}))
+            self.net.add(Transition(
+                f"{base.id}~notarget", "trigger", side, base.card, f"{base.label}: its trigger has no target",
+                inputs=[(again, const(1))], guards=[Guard(p, "<=", const(0)) for p in sorted(set(places))],
+                provenance={"retarget": again}))
+            for t in self.net.transitions.values():
+                if t.kind == "pass" and t.side == side:
+                    t.guards.append(Guard(again, "<=", const(0)))
 
     def library_seen_leaves(self) -> None:
         """The cards a player has looked at and ordered on top of their library (`libSeen`) are

@@ -48,8 +48,13 @@ ZOMBIE_LORD = creature("Lord", 1, 1, on({"kind": "permanentDied", "player": CONT
 BEAR = creature("Bear", 2, 2)
 
 
+def move(net: Any, transition: str) -> Any:
+    # a move the other player can answer waits on the stack: its effects are its resolution's
+    return net.transitions.get(transition) or net.transitions[f"{transition}~resolve"]
+
+
 def fires(net: Any, transition: str) -> set[str]:
-    return {p for p, _ in net.transitions[transition].outputs if p.startswith("trig:")}
+    return {p for p, _ in move(net, transition).outputs if p.startswith("trig:")}
 
 
 def test_its_own_dies_trigger_fires_on_removal_and_in_combat() -> None:
@@ -77,9 +82,9 @@ def test_a_watcher_reads_controller_filter_and_another() -> None:
     assert "trig:me:Mourner:0" in fires(net, "cast:opponent:Zap@Bear")  # my Bear dies
     assert "trig:me:Mourner:0" not in fires(net, "cast:me:Zap@Bear")  # their Bear dies
     marking = {"bf:me:Mourner": 1, "bf:me:Bear": 1}
-    weight = dict(net.transitions["cast:opponent:Zap@Mourner"].outputs)["trig:me:Mourner:0"]
+    weight = dict(move(net, "cast:opponent:Zap@Mourner").outputs)["trig:me:Mourner:0"]
     assert weight.value(marking) == 0  # "another": its own death does not count
-    weight = dict(net.transitions["cast:opponent:Zap@Bear"].outputs)["trig:me:Mourner:0"]
+    weight = dict(move(net, "cast:opponent:Zap@Bear").outputs)["trig:me:Mourner:0"]
     assert weight.value(marking) == 1 and weight.value({"bf:me:Mourner": 2, "bf:me:Bear": 1}) == 2
 
 
