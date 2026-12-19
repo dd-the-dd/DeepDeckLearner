@@ -22,6 +22,63 @@ import {
 } from "./pixiInteraction";
 
 describe("visual Pixi targeting", () => {
+  test("Glaring Aegis: the Engine says the Aura enchants and the trigger taps an opponent's creature", () => {
+    const enchant = ["own-bear", "opposing-dragon"].map((id) => ({
+      id: `cast:aegis:${id}`,
+      kind: "castSpell",
+      label: "Cast Glaring Aegis from hand",
+      cardInstanceId: "aegis",
+      targetOrder: ["enchantTarget"],
+      targets: { enchantTarget: { permanent: { instanceId: id } } },
+    }));
+    const castPlan = targetPlanFromAction(
+      { ...enchant[0], engineTargetActions: enchant, engineTargetKeys: ["enchantTarget"] },
+      undefined,
+      Object.fromEntries(enchant.map((action) => [action.id, { enchantTarget: "Enchant: choose a creature" }])),
+    );
+    expect(castPlan!.prompt).toBe("Cast Glaring Aegis from hand · Enchant: choose a creature");
+    expect([...candidateTargetIds(castPlan)].sort()).toEqual(["opposing-dragon", "own-bear"]);
+
+    const tap = {
+      id: "triggerTargets:stack:5:0",
+      kind: "chooseResolution",
+      label: "Choose targets for Glaring Aegis",
+      cardInstanceId: "aegis",
+      targetOrder: ["targetPermanent"],
+      targets: { targetPermanent: { permanent: { instanceId: "opposing-dragon" } } },
+    };
+    const tapPlan = targetPlanFromAction(tap, undefined, {
+      [tap.id]: { targetPermanent: "Tap: choose a creature an opponent controls" },
+    });
+    expect(tapPlan!.prompt).toBe("Choose targets for Glaring Aegis · Tap: choose a creature an opponent controls");
+    expect([...candidateTargetIds(tapPlan)]).toEqual(["opposing-dragon"]);
+    // Without Engine prompts the table keeps its own wording.
+    expect(targetPlanFromAction(tap)!.prompt).toBe("Choose a highlighted permanent.");
+  });
+
+  test("a second target step reads the Engine prompt of its own key", () => {
+    const actions = [{
+      id: "cast:mutiny:a-b",
+      kind: "castSpell",
+      label: "Cast Mutiny from hand",
+      targetOrder: ["targetPermanent1", "targetPermanent2"],
+      targets: {
+        targetPermanent1: { permanent: { instanceId: "a" } },
+        targetPermanent2: { permanent: { instanceId: "b" } },
+      },
+    }];
+    const plan = targetPlanFromAction(
+      { ...actions[0], engineTargetActions: actions, engineTargetKeys: ["targetPermanent1", "targetPermanent2"] },
+      undefined,
+      { "cast:mutiny:a-b": {
+        targetPermanent1: "Deal damage: choose a creature an opponent controls",
+        targetPermanent2: "Target: choose a creature",
+      } },
+    );
+    expect(plan!.prompt).toBe("Cast Mutiny from hand · Deal damage: choose a creature an opponent controls");
+    expect(selectPlanTarget(plan!, ["a"])!.plan!.prompt).toBe("Cast Mutiny from hand · Target: choose a creature");
+  });
+
   test('a copied Bolt maps direct player/card clicks to the exact Engine retarget action', () => {
     const decisionId='chooseOption:stack:bolt-copy:0';
     const creature={instanceId:'p2:bear:9',owner:'p2',controller:'p2',definition:{id:'bear',name:'Bear',typeLine:'Creature',rules:[]}};

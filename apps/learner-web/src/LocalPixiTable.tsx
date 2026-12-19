@@ -14,6 +14,7 @@ import type { DeckPresentation } from "./api";
 import { submitActionSequence } from "./actionSequence";
 import { useConfirm } from "./ConfirmPanel";
 import { viewForLocalSeat } from './local-seat-privacy';
+import type { TargetPrompts } from './pixiInteraction';
 import { PositionBanner } from './PositionLoader';
 import type { PositionSummary } from './api';
 import './local-seat-privacy.css';
@@ -52,6 +53,8 @@ export type EngineView = {
   matchState?: { phase?: string; winnerPlayerId?: string | null } | null;
   /** Engine: total cost (taxes and reductions applied) of each offered cast, by action id. */
   castCosts?: Record<string, string>;
+  /** Engine: what each offered action's targets are chosen for, by action id then target key. */
+  targetPrompts?: TargetPrompts;
   decision?: {
     id: string;
     kind?: string;

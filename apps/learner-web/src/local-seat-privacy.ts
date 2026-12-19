@@ -30,8 +30,9 @@ export function viewForLocalSeat(view: EngineView, viewerId: string): EngineView
     if (visible.has(String(card.instanceId))) return value;
     return {instanceId: card.instanceId, definition: {name: 'Hidden card', typeLine: 'Card'}, flags: {knownToViewer: false}};
   };
-  // Cast costs describe the pending seat's hand: only that seat sees them.
-  return {...view, decision, castCosts: decision ? view.castCosts : undefined, state: {...view.state,
+  // Cast costs and target prompts describe the pending seat's options: only that seat sees them.
+  return {...view, decision, castCosts: decision ? view.castCosts : undefined,
+    targetPrompts: decision ? view.targetPrompts : undefined, state: {...view.state,
     ruleModifiers: modifiers.filter(modifier => !modifier.viewerId || modifier.viewerId === viewerId),
     players: view.state?.players?.map(player => ({...player,
       hand: player.id === viewerId || revealed.has(player.id) ? player.hand : player.hand?.map(conceal),

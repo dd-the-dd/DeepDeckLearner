@@ -61,3 +61,9 @@ test('the cast costs of a pending decision reach only the seat that decides',()=
   expect(viewForLocalSeat(raw,'a').castCosts).toEqual({'cast:a-hand':'{1}{R}'});
   expect(viewForLocalSeat(raw,'b').castCosts).toBeUndefined();
 });
+
+test('the target prompts of a pending decision reach only the seat that decides',()=>{
+  const raw={...fixture(),targetPrompts:{'cast:a-hand':{enchantTarget:'Enchant: choose a creature'}}};
+  expect(viewForLocalSeat(raw,'a').targetPrompts).toEqual({'cast:a-hand':{enchantTarget:'Enchant: choose a creature'}});
+  expect(viewForLocalSeat(raw,'b').targetPrompts).toBeUndefined();
+});

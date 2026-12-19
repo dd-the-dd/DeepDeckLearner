@@ -820,10 +820,12 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
         engineTargetActions: resolution.actions,
         engineTargetKeys: [resolution.targetKey],
         label: resolution.prompt,
-      }, resolution.prompt);
+      }, resolution.prompt, view.targetPrompts);
     }
-    return decisionPanels.automatic ? targetPlanFromAction(decisionPanels.automatic) : null;
-  }, [decisionPanels.automatic, projection.resolutionTargetChoice]);
+    return decisionPanels.automatic
+      ? targetPlanFromAction(decisionPanels.automatic, undefined, view.targetPrompts)
+      : null;
+  }, [decisionPanels.automatic, projection.resolutionTargetChoice, view.targetPrompts]);
   const activeTargetPlan = targetPlan ?? automaticTargetPlan;
   const seatPlayerId = controlledPlayerId
     ?? (projection.players ?? []).find((player: any) => player.role === "human")?.key;
@@ -1067,7 +1069,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
   }, [cardChoice, submit]);
 
   const beginAction = useCallback((action: any) => {
-    const plan = targetPlanFromAction(action);
+    const plan = targetPlanFromAction(action, undefined, view.targetPrompts);
     setSourceChoices([]);
     if (!plan) {
       if (action?.id) submit(action.id);
@@ -1083,7 +1085,7 @@ export default function LocalPixiRenderer({ deckSelections, cardCatalog: replayC
       return;
     }
     setTargetPlan(plan);
-  }, [submit]);
+  }, [submit, view.targetPrompts]);
 
   const chooseEntity = useCallback((ids: string[]) => {
     if (!activeTargetPlan) return;
