@@ -37,3 +37,60 @@ def named_tokens(rules: Any) -> list[tuple[str, Any]]:
         elif isinstance(node, list):
             stack.extend(node)
     return out
+
+
+RULE_KINDS = frozenset({"keywordAbility", "triggeredAbility", "activatedAbility", "staticAbility", "manaAbility"})
+
+
+def token_name(token: Any) -> str | None:
+    """The name of a token a `createTokens` describes inline: its own, else its subtypes (CR
+    111.4: "Saproling", "Elf Warrior"); None for a copy or a token with no subtype."""
+    if not isinstance(token, dict) or token.get("kind") == "namedToken" or "types" not in token:
+        return None
+    name = token.get("name") or " ".join(str(s) for s in token.get("subtypes") or [])
+    return str(name) or None
+
+
+def inline_token(token: Any) -> dict[str, Any] | None:
+    """A token the IR describes inline (types, subtypes, power, toughness, abilities) as a card
+    definition, with a fixed power and toughness; None otherwise."""
+    name = token_name(token)
+    if name is None:
+        return None
+    stats: list[str | None] = []
+    for key in ("power", "toughness"):
+        value = token.get(key)
+        if value is None and "Creature" not in (token.get("types") or []):
+            stats.append(None)
+            continue
+        if not isinstance(value, dict) or value.get("kind") != "integer" or not isinstance(value.get("value"), int):
+            return None  # an X/X token: its size is the effect's, not the token's
+        stats.append(str(value["value"]))
+    rules = [ability if ability.get("kind") in RULE_KINDS
+             else {"kind": "keywordAbility", "ability": ability, "source": {"kind": "self"}}
+             for ability in token.get("abilities") or [] if isinstance(ability, dict)]
+    types = " ".join(["Token", *(str(t) for t in token.get("types") or [])])
+    subtypes = " ".join(str(s) for s in token.get("subtypes") or [])
+    definition: dict[str, Any] = {"name": name, "typeLine": f"{types} — {subtypes}" if subtypes else types,
+                                  "manaCost": "", "rules": rules, "isToken": True}
+    if stats[0] is not None:
+        definition.update(power=stats[0], toughness=stats[1])
+    return definition
+
+
+def inline_tokens(rules: Any) -> list[tuple[dict[str, Any], Any, dict[str, Any]]]:
+    """The tokens some `createTokens` in `rules` describes inline: (their definition, their
+    controller, the IR token)."""
+    out: list[tuple[dict[str, Any], Any, dict[str, Any]]] = []
+    stack = [rules]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if node.get("kind") == "createTokens":
+                definition = inline_token(node.get("token"))
+                if definition is not None:
+                    out.append((definition, node.get("controller"), node["token"]))
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return out

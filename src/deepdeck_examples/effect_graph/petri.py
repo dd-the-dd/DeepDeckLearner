@@ -555,7 +555,8 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
     net.kinds[(side, kind)] = {"power": float(power), "toughness": float(max(1.0, toughness)),
                                "keywords": frozenset(k for k in keywords if k in COMBAT_KEYWORDS),
                                "card": card or (None if kind == UNKNOWN_KIND else kind),
-                               "cardCopy": not kind.startswith("token:") and kind != UNKNOWN_KIND}
+                               "cardCopy": not kind.startswith("token:") and kind != UNKNOWN_KIND,
+                               "token": kind.startswith("token:")}
     for zone in ("bf", "tapped", "new", "atk", "struck", "done", "blocking", "dmg", *BONUS_ZONES):
         net.place(f"{zone}:{side}:{kind}", "combat" if zone not in {"bf", "tapped", "new"} else "card", side,
                   conserved=zone not in BONUS_ZONES)
@@ -711,8 +712,10 @@ def _dies(side: str) -> list[tuple[str, Expr]]:
 
 
 def _to_graveyard(side: str, info: Mapping[str, Any]) -> list[tuple[str, Expr]]:
-    """A dying card adds to its owner's graveyard and to its card's copies there; a token or an
-    unlisted creature only to the count."""
+    """A dying card adds to its owner's graveyard and to its card's copies there; an unlisted
+    creature only to the count; a token to nothing (it ceases to exist, CR 111.7)."""
+    if info.get("token"):
+        return []
     out: list[tuple[str, Expr]] = [(f"gy:{side}", const(1))]
     if info["cardCopy"]:
         out.append((f"gy:{side}:{info['card']}", const(1)))
@@ -1064,7 +1067,7 @@ class NetBuilder:
 
     def __init__(self, deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
                  *, zero_test_library: bool = False) -> None:
-        from .game_pieces import game_piece, named_tokens
+        from .game_pieces import game_piece, inline_tokens, named_tokens
         from .graph import build_effect_graph
 
         self.decks = {"me": _main(deck_a), "opponent": _main(deck_b)}
@@ -1084,6 +1087,25 @@ class NetBuilder:
                         if piece is not None and token not in self.definitions[owner]:
                             self.definitions[owner][token] = piece
                             self.pieces[owner].add(token)
+        # the tokens a card describes inline (a 1/1 Saproling): a kind named as the Engine names
+        # it, the same for every card that makes that token; a token of the same name and other
+        # stats keeps a kind of its own maker's (`token:card:index`)
+        self.token_kinds: dict[tuple[str, str], str] = {}
+        """(owner, the IR token as JSON) to the name of its kind."""
+        for side, deck in self.decks.items():
+            for definition in deck:
+                for token_definition, controller, spec in inline_tokens(definition.get("rules")):
+                    mine = not isinstance(controller, Mapping) or controller.get("kind") == "controllerOf" \
+                        and (controller.get("object") or {}).get("kind") == "self"
+                    name = str(token_definition["name"])
+                    for owner in [side] if mine else [s for s in self.decks if s != side]:
+                        known = self.definitions[owner].get(name)
+                        if known is None:
+                            self.definitions[owner][name] = token_definition
+                            self.pieces[owner].add(name)
+                        elif known != token_definition:
+                            continue
+                        self.token_kinds[(owner, _token_key(spec))] = name
         self.graph = build_effect_graph(
             [*deck_a, *(self.definitions["me"][t] for t in sorted(self.pieces["me"]))],
             [*deck_b, *(self.definitions["opponent"][t] for t in sorted(self.pieces["opponent"]))])
@@ -1236,6 +1258,10 @@ class NetBuilder:
                 amount = self.quantity(q, owner) if q is not None else const(1)
                 if resource == "hand":
                     outputs.append((f"drawReq:{owner}", amount))
+                elif resource == "creatures" and edge.get("effect") == "modifyPowerToughness" and \
+                        _shrink(self.definitions.get(side, {}).get(name) or {},
+                                str(edge.get("provenance", {}).get("path", ""))) is not None:
+                    picks.append((edge, "target", resource))  # -X/-X on a target creature
                 elif resource == "creatures" and edge.get("effect") == "modifyPowerToughness":
                     # a pump: its power lands with my first unblocked hit (`self_pumps` puts a pump
                     # on the ability's own creature on that creature)
@@ -1248,9 +1274,14 @@ class NetBuilder:
                     elif str(edge.get("provenance", {}).get("path", "")).startswith("typeLine"):
                         continue  # the creature's own body: its cast adds it
                     else:
-                        token = f"token:{name}:{index}"
-                        value = power_expr.constant() or 0.0
-                        register_kind(self.net, owner, token, power=value, toughness=max(1.0, value), card=name)
+                        made = _node_at(self.definitions.get(side, {}).get(name, {}).get("rules"),
+                                        str(edge.get("provenance", {}).get("path", "")))
+                        token = self.token_kinds.get((owner, _token_key((made or {}).get("token")))) \
+                            if isinstance(made, Mapping) else None
+                        if token is None or (owner, token) not in self.net.kinds:
+                            token = f"token:{name}:{index}"
+                            value = power_expr.constant() or 0.0
+                            register_kind(self.net, owner, token, power=value, toughness=max(1.0, value), card=name)
                         outputs += [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
                                     (f"new:{owner}:{token}", amount)]
                 elif resource == "counters":
@@ -1465,6 +1496,7 @@ class NetBuilder:
                 self.net.kinds[(q, derived)]["base"] = base_kind
                 self.net.kinds[(q, derived)]["parents"] = lineage(kind, info)
                 self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
+                self.net.kinds[(q, derived)]["token"] = info.get("token", False)
                 inputs, outputs = [(f"bf:{q}:{kind}", const(1))], [(f"bf:{q}:{derived}", const(1))]
                 # the same ability's pump on it follows it; its lasting bonuses are read from its
                 # parent kinds (`lineage`), not copied: a copy adds up on each move, and the relaxed
@@ -1505,8 +1537,14 @@ class NetBuilder:
         controllers = _target_controllers(source, path)
         decision = _target_decision(source, path, "permanent", "object", "recipient") or {}
         another = bool((decision.get("candidates") or {}).get("excludeSource"))
-        sides = {s for s, allowed in ((owner, "foe" in controllers),
+        foe = "opponent" if side == "me" else "me"
+        sides = {s for s, allowed in ((foe, "foe" in controllers),
                                       (side, "own" in controllers and effect in OWN_REMOVALS)) if allowed}
+        if effect == "modifyPowerToughness":
+            # -X/-X until end of turn: the creature dies when X reaches its toughness (CR 704.5f)
+            damage = _shrink(source, path)
+            if damage is None:
+                return [base]
         if not sides:
             return [base]
         for (q, kind), info in sorted(self.net.kinds.items()):
@@ -1514,6 +1552,18 @@ class NetBuilder:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if edge.get("filter") and (definition is None or not self._matches(definition, edge["filter"])):
+                continue
+            if damage is not None and damage < info["toughness"] and effect == "modifyPowerToughness":
+                # it survives, smaller until end of turn: the kind's end-of-turn bonus, like a pump
+                for zone in (*IDLE_ZONES, "atk", "blocking"):
+                    out.append(Transition(
+                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}{':mine' if q == side else ''}",
+                        base.kind, base.side, base.card, f"{base.label} -> {kind}",
+                        inputs=list(base.inputs), reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
+                        guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
+                        outputs=[*base.outputs, (f"boostEot:{q}:{kind}", carried_const(-damage)),
+                                 (f"toughEot:{q}:{kind}", carried_const(-damage))],
+                        provenance={**base.provenance, "target": kind, "effect": effect}))
                 continue
             if damage is not None and damage < info["toughness"]:
                 continue
@@ -1533,7 +1583,7 @@ class NetBuilder:
             else:
                 inputs = leave
                 zone = {"exilePermanent": "exile", "returnToOwnersHand": "hand"}.get(effect, "gy")
-                outputs = [(f"{zone}:{q}", const(1))]
+                outputs = [] if info.get("token") else [(f"{zone}:{q}", const(1))]
                 if info.get("cardCopy") and zone != "exile":
                     outputs.append((f"{zone}:{q}:{info['card']}", const(1)))
             arcs = [arc for arc in base.outputs if face is None or arc is not face]
@@ -1797,6 +1847,7 @@ class NetBuilder:
                                         power=info["power"] + power, toughness=info["toughness"] + toughness,
                                         keywords={*info["keywords"], *extra}, card=info.get("card"))
                 self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
+                self.net.kinds[(q, derived)]["token"] = info.get("token", False)
                 self.net.kinds[(q, derived)]["parents"] = lineage(kind, info)
                 inputs = [(f"bf:{q}:{kind}", const(1))]
                 outputs = [(f"bf:{q}:{derived}", const(1))]
@@ -2090,7 +2141,10 @@ class NetBuilder:
             where = candidates.get("where")
             from .walker import _types_in
 
-            if "Creature" not in _types_in(where):
+            if "Creature" not in _types_in(where) and not any(
+                    q == side and self._matches(self.definitions.get(q, {}).get(str(info.get("card"))) or {}, where)
+                    for (q, _), info in self.net.kinds.items() if info.get("card")):
+                # no creature of mine fits (a subtype filter names creatures: "a Saproling")
                 self.net.unclassified["cost:sacrificeAnother:notCreature"] += 1
                 continue
             out = [v for t in out for v in self.own_sacrifices(t, side, name, where, bool(candidates.get("excludeSource")))]
@@ -2394,6 +2448,9 @@ class NetBuilder:
                 if _is_type(definition, "Creature"):
                     register_kind(self.net, side, name, power=_entering_power(definition),
                                   toughness=_toughness(definition), keywords=_keywords(definition))
+                    if name in self.pieces[side]:
+                        # a token: no card goes to a zone, and it ceases to exist there (CR 111.7)
+                        self.net.kinds[(side, name)].update(cardCopy=False, token=True)
             register_kind(self.net, side, UNKNOWN_KIND, power=0.0, toughness=1.0)
         self.etb: dict[str, list[Any]] = defaultdict(list)
         self.etb_if: dict[str, list[Any]] = defaultdict(list)
@@ -2764,7 +2821,7 @@ def _node_at(root: Any, path: str) -> Any:
 PLAYER_EVENTS = {"cardDrawn": "a card drawn", "lifeGained": "life gained"}
 """Player events the net signals (`player_signals`), with their trigger label."""
 
-OWN_REMOVALS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand"})
+OWN_REMOVALS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "modifyPowerToughness"})
 
 
 def _target_decision(definition: Mapping[str, Any], path: str, *keys: str) -> Mapping[str, Any] | None:
@@ -2785,6 +2842,17 @@ def _target_decision(definition: Mapping[str, Any], path: str, *keys: str) -> Ma
                 if isinstance(decision, Mapping) and decision.get("id") == aimed.get("id"):
                     return decision
     return None
+
+
+def _shrink(definition: Mapping[str, Any], path: str) -> float | None:
+    """X of a -X/-X (a fixed negative toughness change) on a chosen target creature at `path`."""
+    effect = _node_at(definition.get("rules"), path)
+    if not isinstance(effect, Mapping) or effect.get("kind") != "modifyPowerToughness" or \
+            (effect.get("object") or {}).get("kind") != "chosenTarget":
+        return None
+    toughness = effect.get("toughness") or {}
+    value = toughness.get("value") if isinstance(toughness, Mapping) and toughness.get("kind") == "integer" else None
+    return float(-value) if isinstance(value, int) and value < 0 else None
 
 
 def _target_controllers(definition: Mapping[str, Any], path: str) -> set[str]:
@@ -3009,7 +3077,16 @@ def _entering_power(definition: Mapping[str, Any]) -> float:
 
 
 def _card_name(card: Mapping[str, Any]) -> str:
-    return str(_definition(card).get("name") or card.get("name") or "")
+    name = str(_definition(card).get("name") or card.get("name") or "")
+    if _definition(card).get("isToken") and name.endswith(" Token"):
+        name = name[: -len(" Token")]  # a token set up by a position: "Saproling Token"
+    return name
+
+
+def _token_key(token: Any) -> str:
+    import json
+
+    return json.dumps(token, sort_keys=True, default=str)
 
 
 def net_summary(net: PetriNet) -> dict[str, Any]:
