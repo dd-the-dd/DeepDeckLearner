@@ -480,6 +480,7 @@ def add_player_places(net: PetriNet, player: str) -> None:
         f"creatures:{player}": ("zone", True),
         f"artifacts:{player}": ("zone", True),
         f"perms:{player}": ("zone", True),
+        f"leftThisTurn:{player}": ("counter", False),
         f"powerEot:{player}": ("clock", True),
         f"anthem:{player}": ("clock", False),
         f"unblockedHits:{player}": ("combat", True),
@@ -541,6 +542,7 @@ def add_control_net(net: PetriNet) -> None:
             p = nxt_player
             t.resets.append(f"landDrops:{p}")
             t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
+            t.resets += [f"leftThisTurn:{q}" for q in players]
             # the life each player has lost so far: "life lost this turn" counts from here
             # (`lifeLost` less this snapshot; outputs read the marking before the resets)
             t.resets += [f"lostAtTurn:{q}" for q in players]
@@ -4556,6 +4558,14 @@ class NetBuilder:
             kind = item.get("kind")
             obj = (item.get("object") or {}).get("kind")
             if kind == "enterBattlefield" and obj == "self":
+                added = _mana_added(rule)
+                if len(added) == 1:
+                    # mana it adds as it enters (CR 106.4: it stays in the pool until the step ends)
+                    units = added[0][1]
+                    arcs = (arcs[0], [*arcs[1], *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
+                                      (f"mana:{side}", const(sum(units.values())))], arcs[2])
+                elif added:
+                    self.net.unclassified["enters:addMana:choice"] += 1
                 condition = rule.get("condition")
                 if condition is None:
                     self.etb[f"{side}:{name}"].append(arcs)
@@ -5156,6 +5166,7 @@ class NetBuilder:
         self.auras_leave()
         self.count_bonuses()
         self.artifacts_leave()
+        self.left_this_turn()
         self.held_targets()
         self.zone_change_signals()
         self.combat_signals()
@@ -5492,6 +5503,19 @@ class NetBuilder:
                 if info is None or not _is_type(definition, "Artifact") or any(p == count for p, _ in t.inputs):
                     continue
                 t.inputs.append((count, Least(const(1), tokens(count))))
+
+    def left_this_turn(self) -> None:
+        """Every move that takes a permanent of a player's off the battlefield counts it in that
+        player's `leftThisTurn` (read by "if a permanent you controlled left the battlefield this
+        turn", reset at the turn's start). Run once every move that takes a permanent away is built."""
+        for t in self.net.transitions.values():
+            for side in {side for side, _, _ in self._leaving(t)}:
+                taken = [w for p, w in t.inputs if p == f"perms:{side}"]
+                given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
+                # one input of the count and none back: as many as it takes (a sweep's included)
+                gone = taken[0] if len(taken) == 1 and not given else \
+                    const(max(1.0, sum(w.constant() or 1.0 for w in taken) - given))
+                t.outputs.append((f"leftThisTurn:{side}", gone))
 
     def _leaving(self, t: Transition) -> list[tuple[str, str, str]]:
         """(side, kind or card, destination zone) of each permanent `t` takes off the battlefield."""
@@ -6302,12 +6326,15 @@ def _events_this_turn(condition: Mapping[str, Any], side: str) -> tuple[str, flo
     left, right = condition.get("left") or {}, condition.get("right") or {}
     if left.get("kind") != "countEventsThisTurn" or right.get("kind") != "integer":
         return None
-    if left.get("event") not in {"attackerDeclared", "attackDeclared"} or left.get("where"):
-        return None
-    if (left.get("player") or {}).get("kind") not in {"controllerOf", "you"}:
+    if left.get("where") or (left.get("player") or {}).get("kind") not in {"controllerOf", "you"}:
         return None
     least = _number(right.get("value")) + (1 if condition.get("operator") == ">" else 0)
-    return f"attacked:{side}", least
+    if left.get("event") in {"attackerDeclared", "attackDeclared"}:
+        return f"attacked:{side}", least
+    if left.get("event") == "permanentLeftBattlefield":
+        # revolt: a permanent of the controller's left the battlefield this turn (`leftThisTurn`)
+        return f"leftThisTurn:{side}", least
+    return None
 
 
 def _per_attachment(definition: Mapping[str, Any]) -> tuple[float, float]:
