@@ -1765,6 +1765,38 @@ class NetBuilder:
                     outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
                     provenance={**base.provenance, "target": kind, "effect": effect},
                 ))
+        if resource == "permanents" and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
+            out += self._noncreature_targets(base, edge, effect, sides, side, another)
+        return out
+
+    def _noncreature_targets(self, base: Transition, edge: Mapping[str, Any], effect: str, sides: set[str],
+                             side: str, another: bool) -> list[Transition]:
+        """A permanent that is no creature (a land, an artifact, an enchantment) as the target of
+        a destroy, exile or bounce: one variant per card the filter accepts and place it may be in
+        (ready or tapped), off its counts, to its owner's graveyard, exile or hand."""
+        out: list[Transition] = []
+        for q in sorted(sides):
+            for name, definition in sorted(self.definitions.get(q, {}).items()):
+                if _is_type(definition, "Creature") or name in self.pieces.get(q, set()) or \
+                        not any(_is_type(definition, t) for t in ("Land", "Artifact", "Enchantment", "Planeswalker")):
+                    continue
+                if another and q == side and name == base.card or \
+                        edge.get("filter") and not self._matches(definition, edge["filter"]):
+                    continue
+                counts = [(f"{place}:{q}", const(1)) for card_type, place in (("Land", "lands"), ("Artifact", "artifacts"))
+                          if _is_type(definition, card_type)]
+                zone = {"exilePermanent": "exile", "returnToOwnersHand": "hand"}.get(effect, "gy")
+                gone = [(f"{zone}:{q}", const(1)), *([] if zone == "exile" else [(f"{zone}:{q}:{name}", const(1))])]
+                for where in ("bf", "tapped"):
+                    if f"{where}:{q}:{name}" not in self.net.places:
+                        continue
+                    out.append(Transition(
+                        f"{base.id}@{name}{'' if where == 'bf' else '@' + where}{':mine' if q == side else ''}",
+                        base.kind, base.side, base.card, f"{base.label} -> {name}",
+                        inputs=[*base.inputs, (f"{where}:{q}:{name}", const(1)), (f"perms:{q}", const(1)), *counts],
+                        reads=list(base.reads), guards=list(base.guards), generic=base.generic,
+                        max_fires=base.max_fires, outputs=[*base.outputs, *gone],
+                        provenance={**base.provenance, "target": name, "effect": effect}))
         return out
 
     def _expand_picked(self, base: Transition, picks: list[tuple[Mapping[str, Any], str, str]]) -> list[Transition]:
@@ -3261,9 +3293,15 @@ def _target_decision(definition: Mapping[str, Any], path: str, *keys: str) -> Ma
     if not isinstance(effect, Mapping):
         return None
     aimed = next((effect.get(k) for k in keys if isinstance(effect.get(k), Mapping)), None) or {}
+    rule = _node_at(definition.get("rules"), path.split(".", 1)[0])
+    if aimed.get("kind") == "decisionResult" and isinstance(rule, Mapping):
+        # chosen as the effect resolves: the `choosePermanents` it names
+        from .cast_profile import _walk
+
+        return next((e for e in _walk(rule.get("effects")) if e.get("kind") == "choosePermanents"
+                     and e.get("id") == aimed.get("decisionId")), None)
     if aimed.get("kind") not in {"chosenTarget", "chosenTargets"}:
         return None
-    rule = _node_at(definition.get("rules"), path.split(".", 1)[0])
     for rules in ([rule], definition.get("rules") or []):
         for candidate_rule in rules:
             decisions = ((candidate_rule or {}).get("declaration") or {}).get("decisions") or [] \
