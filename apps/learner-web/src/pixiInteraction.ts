@@ -1,10 +1,16 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- Engine actions are versioned JSON protocol values. */
 
+/** Engine view `targetPrompts`: by action id, then target key, what the target is chosen for. */
+export type TargetPrompts = Record<string, Record<string, string>>;
+
 export type TargetPlan = {
   actions: any[];
   index: number;
   keys: string[];
   prompt: string;
+  /** The action's own label ("Cast Glaring Aegis from hand"), shown before each Engine prompt. */
+  label?: string;
+  targetPrompts?: TargetPrompts;
 };
 
 export function cardOrderLegend(choice: any): string {
@@ -348,17 +354,35 @@ function targetPrompt(key: string, fallback: string): string {
   return fallback;
 }
 
-export function targetPlanFromAction(action: any, prompt?: string): TargetPlan | null {
+/**
+ * What the Engine says the target `key` of these actions is chosen for
+ * ("Enchant: choose a creature", "Tap: choose a creature an opponent
+ * controls"), after the action's label; "" when the Engine sent none.
+ */
+function engineTargetPrompt(actions: any[], key: string, label: string | undefined, prompts?: TargetPrompts): string {
+  const prompt = actions
+    .map((action) => prompts?.[String(action?.id)]?.[key])
+    .find((text) => typeof text === "string" && text.length > 0);
+  if (!prompt) return "";
+  return label ? `${label} · ${prompt}` : prompt;
+}
+
+export function targetPlanFromAction(action: any, prompt?: string, targetPrompts?: TargetPrompts): TargetPlan | null {
   const actions = action?.engineTargetActions?.length
     ? action.engineTargetActions
     : [action];
   const keys = actionTargetKeys(action);
   if (!keys.length) return null;
+  const label = typeof action?.label === "string" ? action.label : undefined;
   return {
     actions,
     index: 0,
     keys,
-    prompt: prompt || targetPrompt(keys[0], action?.label || "Choose a highlighted target."),
+    label,
+    prompt: prompt
+      || engineTargetPrompt(actions, keys[0], label, targetPrompts)
+      || targetPrompt(keys[0], label || "Choose a highlighted target."),
+    targetPrompts,
   };
 }
 
@@ -392,7 +416,8 @@ export function selectPlanTarget(
       ...plan,
       actions: matching,
       index: plan.index + 1,
-      prompt: targetPrompt(plan.keys[plan.index + 1], plan.prompt),
+      prompt: engineTargetPrompt(matching, plan.keys[plan.index + 1], plan.label, plan.targetPrompts)
+        || targetPrompt(plan.keys[plan.index + 1], plan.prompt),
     },
   };
 }
