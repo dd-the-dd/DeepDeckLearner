@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from deepdeck_examples.effect_graph import comparator as C
+from deepdeck_examples.effect_graph.adversarial import Mover
 from deepdeck_examples.effect_graph.petri import (
     Transition,
     add_control_net,
@@ -288,3 +289,62 @@ def test_budgets_make_turns_cost_passes() -> None:
     assert budgeted.plan["mill"] == 3 and budgeted.plan["draw:p2"] == 5
     assert budgeted.passes > plain.passes and budgeted.hmax > plain.hmax
     assert plain.plan["mill"] == 4
+
+
+GIANT: dict[str, Any] = {"name": "Giant", "typeLine": "Creature — Giant", "manaCost": "{4}{R}", "power": "4",
+                         "toughness": "3", "rules": [{"kind": "keywordAbility", "ability": {"kind": "haste"},
+                                                      "source": {"kind": "self"}}]}
+SQUIRE: dict[str, Any] = {"name": "Squire", "typeLine": "Creature — Human", "manaCost": "{1}{W}", "power": "1",
+                          "toughness": "2", "rules": []}
+PLAINS: dict[str, Any] = {"name": "Plains", "typeLine": "Basic Land — Plains", "rules": []}
+FILTER_LAND: dict[str, Any] = {
+    "name": "Filter Land", "typeLine": "Land",
+    "rules": [
+        {"kind": "manaAbility", "source": {"kind": "self"}, "costs": [{"kind": "tap", "object": {"kind": "self"}}],
+         "effects": [{"kind": "addMana", "mana": "{C}", "player": CONTROLLER}]},
+        {"kind": "manaAbility", "source": {"kind": "self"},
+         "costs": [{"kind": "payMana", "manaCost": "{1}"}, {"kind": "tap", "object": {"kind": "self"}}],
+         "effects": [{"kind": "addMana", "mana": {"amount": 1, "kind": "chooseColor"}, "player": CONTROLLER}]},
+    ],
+}
+DRAKE: dict[str, Any] = {"name": "Drake", "typeLine": "Creature — Drake", "manaCost": "{1}{U}", "power": "2",
+                         "toughness": "2", "rules": []}
+
+
+def test_summoning_sickness_holds_back_creatures_without_haste_only() -> None:
+    net = build_petri_net([FOREST] * 10 + [GIANT] * 5 + [SQUIRE] * 5)
+    me = {"id": "p1", "life": 20, "library": [{}] * 20, "hand": [], "graveyard": [], "exile": [],
+          "battlefield": [{"definition": d, "tapped": False, "summoningSick": True} for d in (FOREST, GIANT, SQUIRE)]}
+    them = {"id": "p2", "life": 20, "library": [{}] * 40, "hand": [], "battlefield": [], "graveyard": []}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": {
+        "players": [me, them], "activePlayer": 0, "step": "precombatMain", "turnNumber": 3}})
+    assert marking["bf:me:Forest"] == 1  # a land taps the turn it enters (CR 302.6)
+    assert marking["bf:me:Giant"] == 1  # haste (CR 702.10)
+    assert marking["new:me:Squire"] == 1
+
+
+def test_mana_for_a_colour_keeps_the_land_that_can_make_it() -> None:
+    net = build_petri_net([FOREST] * 5 + [PLAINS] * 5 + [FILTER_LAND] * 5 + [DRAKE] * 5)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Forest": 1, "bf:me:Plains": 1, "bf:me:Filter Land": 1, "hand:me": 1, "hand:me:Drake": 1})
+    steps = Mover(net, "me", relevant=None, own_turn_moves=True).with_mana(marking, net.transitions["cast:me:Drake"])
+    # the filter land makes the blue, paid by another land, rather than its colourless
+    assert steps is not None and "mana:me:Filter Land:1:U" in [s.transition for s in steps]
+
+
+MONUMENT: dict[str, Any] = {
+    "name": "Monument", "typeLine": "Artifact", "manaCost": "{3}",
+    "rules": [{"kind": "manaAbility", "source": {"kind": "self"}, "costs": [{"kind": "tap", "object": {"kind": "self"}}],
+               "effects": [{"kind": "addMana", "mana": {"kind": "chooseOne", "options": ["{G}", "{W}"]},
+                            "player": CONTROLLER}]}],
+}
+
+
+def test_a_choice_of_colours_is_one_mana_ability_per_colour_and_paid_last() -> None:
+    net = build_petri_net([FOREST] * 5 + [MONUMENT] * 5 + [SQUIRE] * 5)
+    assert {"mana:me:Monument:0:G", "mana:me:Monument:0:W"} <= set(net.transitions)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Forest": 2, "bf:me:Monument": 1, "hand:me": 1, "hand:me:Squire": 1})
+    steps = Mover(net, "me", relevant=None, own_turn_moves=True).with_mana(marking, net.transitions["cast:me:Squire"])
+    # {1}{W}: the white from the Monument, the generic from a Forest
+    assert steps is not None and sorted(s.transition for s in steps) == ["mana:me:Forest:type:G", "mana:me:Monument:0:W"]
