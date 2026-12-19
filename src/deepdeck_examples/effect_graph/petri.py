@@ -1795,8 +1795,9 @@ class NetBuilder:
             keyword = GRANTED.get(str(effect.get("keyword")), str(effect.get("keyword")))
             target = str((effect.get("object") or {}).get("kind"))
             if (effect.get("duration") or {}).get("kind") != "untilEndOfCurrentTurn" or \
-                    target not in {"chosenTarget", "self"} or \
-                    (keyword not in COMBAT_KEYWORDS and keyword != "cantBlock"):
+                    target not in {"chosenTarget", "self", "eachPermanent"} or \
+                    (keyword not in COMBAT_KEYWORDS and keyword != "cantBlock") or \
+                    (target == "eachPermanent" and keyword == "cantBlock"):
                 self.net.unclassified[f"grant:{keyword}:{target}"] += 1
                 continue
             out.append(({**effect, "from": f"ability:{side}:{name}:{index}", "source": name}, "grant", keyword))
@@ -1847,6 +1848,8 @@ class NetBuilder:
         `kind+keyword` (the same body with the keyword), which is its base kind again in the
         cleanup step. A chosen target keeps the base move too (no target, or another use)."""
         side = base.side or str(effect["from"]).split(":")[1]
+        if effect.get("object", {}).get("kind") == "eachPermanent":
+            return [self._grant_each(base, side, effect, keyword)]
         own = effect.get("object", {}).get("kind") == "self"
         other = defender_of(self.net, side)
         out = [] if own else [base]
@@ -1865,14 +1868,7 @@ class NetBuilder:
             elif keyword == "haste":
                 inputs, outputs = [(f"new:{q}:{kind}", const(1))], [(f"bf:{q}:{kind}", const(1))]
             else:
-                base_kind = info.get("base") or kind
-                derived = register_kind(self.net, q, f"{kind}+{keyword}", power=info["power"],
-                                        toughness=info["toughness"], keywords={*info["keywords"], keyword},
-                                        card=info.get("card"))
-                self.net.kinds[(q, derived)]["base"] = base_kind
-                self.net.kinds[(q, derived)]["parents"] = lineage(kind, info)
-                self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
-                self.net.kinds[(q, derived)]["token"] = info.get("token", False)
+                derived = self._keyword_derived(q, kind, info, keyword)
                 inputs, outputs = [(f"bf:{q}:{kind}", const(1))], [(f"bf:{q}:{derived}", const(1))]
                 # the same ability's pump on it follows it; its lasting bonuses are read from its
                 # parent kinds (`lineage`), not copied: a copy adds up on each move, and the relaxed
@@ -1909,6 +1905,47 @@ class NetBuilder:
                     provenance={**base.provenance, "grant": keyword, "kind": kind, "again": True},
                 ))
         return out or [base]
+
+    def _keyword_derived(self, q: str, kind: str, info: Mapping[str, Any], keyword: str) -> str:
+        """The kind `kind+keyword`: the same body with the keyword, its base kind again in cleanup."""
+        derived = register_kind(self.net, q, f"{kind}+{keyword}", power=info["power"],
+                                toughness=info["toughness"], keywords={*info["keywords"], keyword},
+                                card=info.get("card"))
+        self.net.kinds[(q, derived)]["base"] = info.get("base") or kind
+        self.net.kinds[(q, derived)]["parents"] = lineage(kind, info)
+        self.net.kinds[(q, derived)]["cardCopy"] = info.get("cardCopy", False)
+        self.net.kinds[(q, derived)]["token"] = info.get("token", False)
+        return derived
+
+    def _grant_each(self, base: Transition, side: str, effect: Mapping[str, Any], keyword: str) -> Transition:
+        """A keyword until end of turn for each creature a filter accepts (CR 611.2c: the creatures
+        there now): every creature of each such kind out of combat moves to its derived kind
+        `kind+keyword` (haste readies the summoning-sick ones), with its damage and its bonuses
+        until end of turn, the same ability's pump included. A creature in combat keeps its kind."""
+        from .graph import other
+
+        target = effect.get("object") or {}
+        player = (target.get("player") or {}).get("kind")
+        sides = [side] if player in {"controllerOf", "you"} else [other(side)] if player in {"opponentsOf", "opponent"} \
+            else [side, other(side)]
+        transfers = list(base.transfers)
+        moves: dict[str, str] = {}
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
+            if q not in sides or kind == UNKNOWN_KIND or keyword in info["keywords"] or \
+                    (target.get("where") and definition is not None and not self._matches(definition, target["where"])):
+                continue
+            if keyword == "haste":
+                transfers.append((f"new:{q}:{kind}", f"bf:{q}:{kind}"))
+                continue
+            derived = self._keyword_derived(q, kind, info, keyword)
+            moves.update({f"{zone}:{q}:{kind}": f"{zone}:{q}:{derived}"
+                          for zone in (*IDLE_ZONES, "dmg", "boostEot", "toughEot")})
+        transfers += list(moves.items())
+        # outputs are added after the transfers: the pump lands where its creatures went
+        outputs = [(moves.get(p, p) if p.startswith(("boostEot:", "toughEot:")) else p, w) for p, w in base.outputs]
+        return replace(base, inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards),
+                       outputs=outputs, transfers=transfers, provenance={**base.provenance, "grant": keyword})
 
     def expand_targets(self, base: Transition, edge: Mapping[str, Any]) -> list[Transition]:
         """The base move (no creature targeted: its other effects, or its damage to the player),
