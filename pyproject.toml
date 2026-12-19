@@ -29,6 +29,8 @@ dependencies = [
 
 [project.optional-dependencies]
 desktop = ["pywebview>=6,<7", "tzdata>=2025.2"]
+# the optional net kernel (scripts/build_netkernel.py): one Cython for CI and local builds
+netkernel = ["cython==3.3.2"]
 desktop-build = ["pyinstaller>=6.16,<7"]
 deep-learning = [
   "numpy>=2,<3",

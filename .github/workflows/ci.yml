@@ -31,7 +31,7 @@ jobs:
       - run: ruff check .
       - run: mypy
       # the optional net kernel, so its tests compare it with the Python net (off by default)
-      - run: python -m pip install "cython>=3,<4" && python scripts/build_netkernel.py
+      - run: python -m pip install -e ".[netkernel]" && python scripts/build_netkernel.py
       - run: pytest
 
   frontend:

@@ -1,6 +1,6 @@
 """Build the optional net kernel (`deepdeck_examples/effect_graph/_netkernel.pyx`) in place.
 
-    python -m pip install cython
+    python -m pip install -e ".[netkernel]"   # the pinned Cython
     python scripts/build_netkernel.py [--build-temp DIR]
 
 Needs Cython and a C++ compiler (MSVC Build Tools on Windows). The package runs without it: the
@@ -14,14 +14,23 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CYTHON = "3.3.2"
+"""The Cython of the `netkernel` extra in pyproject.toml."""
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--build-temp", default=str(ROOT / "build" / "netkernel"),
                         help="where the compiler's intermediate files go")
+    parser.add_argument("--any-cython", action="store_true",
+                        help="build with another Cython than the pinned one (results not checked there)")
     args = parser.parse_args()
+    import Cython
     from Cython.Build import cythonize
+
+    if Cython.__version__ != CYTHON and not args.any_cython:
+        raise SystemExit(f"Cython {Cython.__version__}: the kernel is checked with Cython {CYTHON} "
+                         "(pip install -e \".[netkernel]\"), or pass --any-cython")
     from setuptools import Extension, setup
 
     msvc = sys.platform == "win32"
