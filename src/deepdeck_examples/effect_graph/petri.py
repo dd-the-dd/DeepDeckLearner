@@ -591,13 +591,18 @@ def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> 
     """The kind a creature of `kind` is in when the Engine shows it with the keywords `shown`: the
     kind derived from it (a keyword grant, an Aura) whose keywords are the most of its own and the
     shown ones (`SHOWN_KEYWORDS`), without one it is not shown with; `kind` itself when none adds any."""
-    own = net.kinds[(side, kind)]["keywords"]
+    info = net.kinds[(side, kind)]
+    own, root = info["keywords"], lineage(kind, info)[-1]
     want = own | {k for k in shown if k in SHOWN_KEYWORDS}
-    best, most = kind, own
-    for (q, other), info in net.kinds.items():
-        if q == side and other.startswith(f"{kind}+") and own < info["keywords"] <= want and \
-                (len(info["keywords"]) > len(most) or (len(info["keywords"]) == len(most) and len(other) < len(best))):
-            best, most = other, info["keywords"]
+    best, rank = kind, (True, len(own), -len(kind))
+    for (q, other), other_info in net.kinds.items():
+        # derived from the same card's kind, in either order (an Aura on a creature that gained a
+        # keyword, a keyword gained by an enchanted one): the one derived from `kind` first
+        if q != side or not own < other_info["keywords"] <= want or lineage(other, other_info)[-1] != root:
+            continue
+        candidate = (kind in lineage(other, other_info), len(other_info["keywords"]), -len(other))
+        if candidate > rank or best == kind:
+            best, rank = other, candidate
     return best
 
 
