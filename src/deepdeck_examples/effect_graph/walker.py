@@ -897,13 +897,16 @@ class CardWalker:
             self.emit("consumes", res(me, battlefield_resource(own.get("where"))), self.ability, path, effect=kind,
                       temporary=True if (effect.get("objects") or {}).get("kind") == "boundObjects" else None)
         elif kind in REMOVAL:
-            chosen_target = self.bindings.get(str((effect.get("permanent") or effect.get("object") or {}).get("id", "")), {})
+            aimed = effect.get("permanent") or effect.get("object") or {}
+            chosen_target = (self.bound(aimed) if aimed.get("kind") == "decisionResult" else None) or \
+                self.bindings.get(str(aimed.get("id", "")), {})
             name = battlefield_resource(chosen_target.get("where"))
             if effect.get("bind") and kind == "exilePermanent":
                 # The exiled permanent may come back (a blink: Eldrazi Confluence, Ephemerate).
                 self.bindings[str(effect["bind"])] = {"zone": {"kind": "exile"}, "where": chosen_target.get("where"),
                                                       "count": {"kind": "integer", "value": 1}}
-            for s in (other(me), me) if chosen_target else (other(me),):
+            owners = ((chosen_target.get("zone") or {}).get("player") if chosen_target.get("chosen") else None)
+            for s in self.sides(owners) if owners else (other(me), me) if chosen_target else (other(me),):
                 self.emit("targets", self.ability, res(s, name), path, effect=kind, filter=chosen_target.get("where"))
         elif kind in COUNTERS:
             self.emit("targets", self.ability, res(other(me), "stack"), path, effect=kind)
