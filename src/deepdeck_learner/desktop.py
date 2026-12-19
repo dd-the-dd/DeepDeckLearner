@@ -253,9 +253,28 @@ def _allow_window_close(window: Any, manager: Any, smoke: bool) -> bool:
     return bool(window.create_confirmation_dialog("Fermer DeepDeck ?", message + "Continuer ?"))
 
 
-def _window(app: Any, url: str, root: Path, smoke: bool) -> None:
-    import webview  # type: ignore[import-not-found]
+class NativeDialogs:
+    """Exposed to the page as `window.pywebview.api`: the system folder dialog, so a folder
+    setting is chosen, never typed (`FolderPicker.tsx`). The server still checks the folder."""
 
+    def __init__(self) -> None:
+        self.window: Any = None
+
+    def choose_folder(self) -> str | None:
+        import webview  # type: ignore[import-not-found]
+
+        if self.window is None:
+            return None
+        chosen = self.window.create_file_dialog(webview.FOLDER_DIALOG)
+        if isinstance(chosen, (list, tuple)):
+            chosen = chosen[0] if chosen else None
+        return str(chosen) if chosen else None
+
+
+def _window(app: Any, url: str, root: Path, smoke: bool) -> None:
+    import webview
+
+    dialogs = NativeDialogs()
     window = webview.create_window(
         "DeepDeck · Player Lab",
         url,
@@ -264,7 +283,9 @@ def _window(app: Any, url: str, root: Path, smoke: bool) -> None:
         min_size=(900, 650),
         background_color="#f5f0e8",
         hidden=smoke,
+        js_api=dialogs,
     )
+    dialogs.window = window
 
     def closing() -> bool:
         return _allow_window_close(window, app.state.manager, smoke)

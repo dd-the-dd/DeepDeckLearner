@@ -12,9 +12,12 @@ running Engine) and the Engine's `position` request, keyed by the table's player
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
+import string
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +119,82 @@ def save_positions_folder(root: Path, folder: Any) -> dict[str, Any]:
         encoding="utf-8",
     )
     return list_positions(root)
+
+
+# -- folder browser ----------------------------------------------------------------------------
+
+MAX_BROWSE_ENTRIES = 500
+
+
+def _roots() -> list[Path]:
+    """Where browsing starts: the drives on Windows, else the home folder and `/`."""
+    if os.name == "nt":
+        drives = [Path(f"{letter}:\\") for letter in string.ascii_uppercase]
+        return [drive for drive in drives if drive.exists()]
+    return [Path.home(), Path("/")]
+
+
+def _position_count(folder: Path) -> int | None:
+    """How many files the positions list would show in `folder` (None when unreadable)."""
+    try:
+        count = 0
+        for index, entry in enumerate(os.scandir(folder)):
+            if index >= MAX_FILES * 4:
+                break
+            if entry.name.casefold().endswith(".json") and FILE_NAME.fullmatch(entry.name):
+                with contextlib.suppress(OSError):
+                    if entry.is_file():
+                        count += 1
+        return count
+    except OSError:
+        return None
+
+
+def browse_folders(path: Any = None) -> dict[str, Any]:
+    """One level of the computer's folders, for the positions folder picker: the subfolders of
+    `path` (or the starting places when it is empty), each with its count of position files.
+    Only folder names and counts are returned, never file contents."""
+    if path is None or (isinstance(path, str) and not path.strip()):
+        return {
+            "path": None,
+            "parent": None,
+            "positions": None,
+            "folders": [
+                {"name": str(item), "path": str(item), "positions": _position_count(item)}
+                for item in _roots()
+            ],
+        }
+    if not isinstance(path, str) or len(path) > 1024 or not path.isprintable():
+        raise PositionError("Choose a folder path of at most 1024 characters.")
+    folder = Path(path.strip())
+    if not folder.is_absolute() or not folder.is_dir():
+        raise PositionError("This folder does not exist.")
+    folder = folder.resolve()
+    folders: list[dict[str, Any]] = []
+    try:
+        entries = sorted(os.scandir(folder), key=lambda item: item.name.casefold())
+    except OSError as error:
+        raise PositionError("This folder cannot be read.") from error
+    for entry in entries:
+        if entry.name.startswith((".", "$")):
+            continue
+        try:
+            if not entry.is_dir():
+                continue
+        except OSError:
+            continue
+        child = folder / entry.name
+        folders.append({"name": entry.name, "path": str(child), "positions": _position_count(child)})
+        if len(folders) >= MAX_BROWSE_ENTRIES:
+            break
+    parent = folder.parent
+    return {
+        "path": str(folder),
+        # At a drive or `/`, going up returns to the starting places.
+        "parent": str(parent) if parent != folder else "",
+        "positions": _position_count(folder),
+        "folders": folders,
+    }
 
 
 # -- files -------------------------------------------------------------------------------------

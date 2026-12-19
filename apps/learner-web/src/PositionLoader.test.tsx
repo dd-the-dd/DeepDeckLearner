@@ -4,6 +4,7 @@ import type { Job, PositionFolder, ProgrammaticAgent } from './api';
 
 const api = vi.hoisted(() => ({
   loadPositions: vi.fn(),
+  browsePositionFolders: vi.fn(),
   setPositionsFolder: vi.fn(),
   startPosition: vi.fn(),
 }));
@@ -30,12 +31,14 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-test('asks for a folder while none is set', async () => {
+test('chooses the folder with the folder picker while none is set', async () => {
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.open = true; } });
   api.loadPositions.mockResolvedValue({ folder: null, positions: [] });
+  api.browsePositionFolders.mockResolvedValue({ path: 'D:\\positions', parent: 'D:\\', positions: 3, folders: [] });
   api.setPositionsFolder.mockResolvedValue(folder);
   render(<PositionLoader agents={agents} engineUrl="http://127.0.0.1:8787" ready onStarted={vi.fn()} onBack={vi.fn()} />);
-  const input = await screen.findByLabelText('Folder path');
-  fireEvent.change(input, { target: { value: 'D:\\positions' } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Browse…' }));
+  expect(await screen.findByText('3 position files here')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
   await waitFor(() => expect(api.setPositionsFolder).toHaveBeenCalledWith('D:\\positions'));
   expect(await screen.findByText('Lethal on board')).toBeInTheDocument();

@@ -1126,3 +1126,21 @@ button { color: inherit; }
 .position-list label>span>small:last-child{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .position-banner{position:absolute;z-index:3;top:58px;left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;max-width:min(720px,90vw);padding:6px 12px;border:1px solid rgba(210,166,125,.7);border-radius:7px;background:rgba(24,26,30,.9);color:#f2e8d7;pointer-events:none}
 .position-banner small{color:#bdb7ad}
+
+/* FolderPicker.tsx: the one way to choose a folder */
+.folder-picker{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
+.folder-picker code{overflow-wrap:anywhere}
+.folder-picker-dialog{width:min(640px,94vw);max-height:84vh;padding:0;border:1px solid var(--line,#d8d2c8);border-radius:10px}
+.folder-picker-dialog[open]{display:grid;grid-template-rows:auto auto auto minmax(0,1fr) auto}
+.folder-picker-dialog::backdrop{background:rgba(20,18,16,.45)}
+.folder-picker-dialog>header,.folder-picker-dialog>footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px}
+.folder-picker-dialog>header h2{margin:0;font-size:1.1rem}
+.folder-picker-dialog>footer{justify-content:flex-end;border-top:1px solid var(--line,#d8d2c8)}
+.folder-crumbs{display:flex;flex-wrap:wrap;gap:4px;padding:0 16px 8px;font-size:.85rem}
+.folder-crumbs button{padding:2px 6px}
+.folder-crumbs button[aria-current]{font-weight:700}
+.folder-picker-toolbar{display:flex;align-items:center;gap:12px;padding:0 16px 8px}
+.folder-list{margin:0;padding:0 16px 12px;list-style:none;overflow:auto}
+.folder-list button{display:flex;width:100%;align-items:baseline;gap:8px;padding:6px 8px;border:0;border-bottom:1px solid var(--line,#ece6dc);background:none;text-align:left;cursor:pointer}
+.folder-list button:hover{background:rgba(0,0,0,.04)}
+.folder-list small{margin-left:auto;color:var(--muted,#7b746a)}

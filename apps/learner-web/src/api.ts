@@ -1201,6 +1201,17 @@ export async function loadPositions(): Promise<PositionFolder> {
   return json<PositionFolder>(await fetch('/api/v1/positions'));
 }
 
+/** One level of folders for a folder picker; `path` null lists the starting places (drives). */
+export type FolderListing = {
+  path: string | null; parent: string | null; positions: number | null;
+  folders: Array<{ name: string; path: string; positions: number | null }>;
+};
+
+export async function browsePositionFolders(path?: string | null): Promise<FolderListing> {
+  const query = path ? `?${new URLSearchParams({ path })}` : '';
+  return json<FolderListing>(await authorizedFetch(`/api/v1/positions/browse${query}`));
+}
+
 /** Point the Learner at a positions folder (an absolute path), or clear it with "". */
 export async function setPositionsFolder(folder: string): Promise<PositionFolder> {
   return json<PositionFolder>(await authorizedFetch('/api/v1/positions/folder', {
