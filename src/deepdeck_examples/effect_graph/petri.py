@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -1279,6 +1279,8 @@ class NetBuilder:
                         "manaCost": str(definition.get("manaCost") or "").split(" // ")[0]}
         # an activated ability a spell grants a creature until end of turn: walked as a piece of its
         # own (`Card:granted:n`), whose activation `granted_abilities` moves onto the creature
+        self.sweep_filters: dict[str, Any] = {}
+        """A pending damage to each creature place -> the IR filter of the creatures it hits."""
         self.lent: dict[str, dict[str, list[str]]] = {side: defaultdict(list) for side in self.decks}
         """Per side, a card's name to its granted abilities' pieces."""
         for side, deck in self.decks.items():
@@ -1580,6 +1582,12 @@ class NetBuilder:
                     outputs.append(arc)
                     self._face[(ability, str(edge.get("provenance", {}).get("path")))] = arc
                     self._note_player_arc(ability, side, name, edge, owner, arc)
+                elif resource == "creatures" and edge.get("effect") == "dealDamageEach":
+                    # damage to each creature of a filter: an amount pending on the side, which
+                    # `sweeps` spreads over the kinds the filter accepts once all are registered
+                    place = self.net.place(f"swept:{owner}:{name}:{index}", "rule", owner)
+                    self.sweep_filters[place] = edge.get("filter")
+                    outputs.append((place, amount))
                 elif resource in {"creatures", "permanents"} and owner != side and \
                         edge.get("effect") in TARGET_EFFECTS and not self.own_choice(side, name, index):
                     picks.append((edge, "target", resource))
@@ -2612,6 +2620,65 @@ class NetBuilder:
             del self.net.transitions[t.id]
             for v in variants:
                 self.net.add(v)
+    def sweeps(self) -> None:
+        """Damage to each creature a filter accepts (CR 120.3): the pending amount of a move
+        (`swept:side:card:n`) goes to each creature kind of that side that the filter accepts
+        (its keywords, as granted, read for `hasKeyword`), as `swept:side:kind`. Then, at once:
+        - the amount reaches the kind's toughness: each creature of the kind dies, one firing per
+          creature, from the place it is in;
+        - else it is marked on the kind's damage (the kind's damage is on one creature, as in
+          combat), and the creature dies if that reaches its toughness;
+        - no creature of the kind is left: the amount is spent.
+        Bounded approximation: one creature of a kind keeps the damage it survives."""
+        from .graph import other
+
+        spread: set[tuple[str, str]] = set()
+        for t in list(self.net.transitions.values()):
+            pending = [(p, w) for p, w in t.outputs if p in self.sweep_filters]
+            if not pending:
+                continue
+            kept = [arc for arc in t.outputs if arc[0] not in self.sweep_filters]
+            for place, weight in pending:
+                q, where = place.split(":")[1], self.sweep_filters[place]
+                for (side, kind), info in sorted(self.net.kinds.items()):
+                    card = str(info.get("card") or kind)
+                    definition = self.definitions[q].get(card) or self.definitions[other(q)].get(card)
+                    if side != q or kind == UNKNOWN_KIND or definition is None or \
+                            not _kind_matches(definition, info["keywords"], where, self._matches):
+                        continue
+                    kept.append((self.net.place(f"swept:{q}:{kind}", "rule", q), weight))
+                    spread.add((q, kind))
+            t.outputs = kept
+        for q, kind in sorted(spread):
+            info = self.net.kinds[(q, kind)]
+            swept, marked = f"swept:{q}:{kind}", f"dmg:{q}:{kind}"
+            toughness = toughness_of(q, kind, info)
+            under = Lin(toughness.const - 1, toughness.terms, floor=-1e9)  # the amount, not lethal alone
+            rest = Lin(toughness.const, (*toughness.terms, (-1.0, swept, False)), floor=-1e9)
+            for zone in BATTLEFIELD_ZONES:
+                place = f"{zone}:{q}:{kind}"
+                for fate, guards, spent in (
+                        ("dies", [Guard(swept, ">=", toughness), Guard(swept, ">=", const(1e-9))], []),
+                        ("finished", [Guard(swept, "<=", under), Guard(swept, ">=", const(1e-9)),
+                                      Guard(marked, ">=", rest)],
+                         [(swept, tokens(swept))])):
+                    self.net.add(Transition(
+                        f"swept:{q}:{kind}:{fate}{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
+                        f"{kind} dies of the damage to each creature", urgent=True, guards=guards,
+                        inputs=[(place, const(1)), *_dies(q), (marked, tokens(marked)), *spent],
+                        outputs=_to_graveyard(q, info)))
+            gone = Lin(0.0, tuple((-1.0, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES if zone != "bf"),
+                       floor=-1e9)
+            self.net.add(Transition(
+                f"swept:{q}:{kind}:marked", "sweep", q, info.get("card"), f"{kind} survives the damage", urgent=True,
+                guards=[Guard(swept, "<=", under), Guard(swept, ">=", const(1e-9)),
+                        Guard(marked, "<=", Lin(rest.const - 1, rest.terms, floor=-1e9)),
+                        Guard(f"bf:{q}:{kind}", ">=", Lin(1.0, gone.terms, floor=-1e9))],
+                inputs=[(swept, tokens(swept))], outputs=[(marked, tokens(swept))]))
+            self.net.add(Transition(
+                f"swept:{q}:{kind}:spent", "sweep", q, info.get("card"), f"no {kind} left to take the damage",
+                urgent=True, guards=[Guard(swept, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", gone)],
+                inputs=[(swept, tokens(swept))]))
 
     def picked_enters(self) -> None:
         """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
@@ -3362,6 +3429,7 @@ class NetBuilder:
         self.prowess()
         self.equipment_moves()
         self.exile_instead()
+        self.sweeps()
         self.add_land_untaps()
         add_control_net(self.net)
         self.auras_fall()
@@ -3839,6 +3907,21 @@ def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
                 pump = (_number(values[0].get("value")), _number(values[1].get("value")))
         return {"pump": pump}
     return None
+def _kind_matches(definition: Mapping[str, Any], keywords: Iterable[str], where: Any,
+                  matches: Callable[[Mapping[str, Any], Any], bool]) -> bool:
+    """A filter on a creature kind: its `hasKeyword` tests read on the kind's keywords (granted
+    ones included), the rest on its card."""
+    if not isinstance(where, Mapping):
+        return True
+    kind = where.get("kind")
+    if kind == "hasKeyword":
+        return str(where.get("value")) in set(keywords)
+    if kind == "not":
+        return not _kind_matches(definition, keywords, where.get("operand"), matches)
+    if kind in {"and", "or"}:
+        tests = (_kind_matches(definition, keywords, operand, matches) for operand in where.get("operands") or [])
+        return all(tests) if kind == "and" else any(tests)
+    return matches(definition, where)
 
 
 def _target_pump(definition: Mapping[str, Any], path: str) -> tuple[float, float] | None:
