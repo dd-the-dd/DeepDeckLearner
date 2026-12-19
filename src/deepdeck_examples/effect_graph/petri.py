@@ -587,6 +587,8 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
 
 
 IDLE_ZONES = ("bf", "tapped", "new")
+MAX_CHOSEN = 10
+"""The largest number a variant chooses when only its controller's counters bound it."""
 SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
 """Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
 (before or after its combat damage; it then deals none). A blocked or blocking creature is held by
@@ -1373,6 +1375,8 @@ class NetBuilder:
         """Event (`spellCast:me`, `landEnters:opponent`, ...) to (trigger place, side, card)."""
         self.statics: list[tuple[str, str, Mapping[str, Any]]] = []
         self._scope: tuple[str, str] | None = None
+        self._chosen: dict[str, float] = {}
+        """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
         self._player_arcs: dict[str, dict[str, dict[str, tuple[str, Expr]]]] = defaultdict(dict)
         """Per ability, per effect path: the life arc to each player an effect on a target player
         gives (one of them is chosen: `player_variants`)."""
@@ -1392,6 +1396,8 @@ class NetBuilder:
 
         if isinstance(quantity, Mapping):
             kind = quantity.get("kind")
+            if kind == "boundValue" and str(quantity.get("id")) in self._chosen:
+                return const(self._chosen[str(quantity.get("id"))])
             bound = self._bound_quantity(quantity, side)
             if bound is not None:
                 return bound
@@ -1442,6 +1448,8 @@ class NetBuilder:
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "singleBoundObject" \
                 and str(obj.get("binding")) in bindings["sacrificed"]:
             return tokens(f"bound:{'power' if kind == 'powerOf' else 'toughness'}")
+        if kind == "boundValue" and str(quantity.get("id")) in bindings["chosen"]:
+            return tokens(f"bound:chosen:{quantity.get('id')}")  # one value per variant (`chosen_variants`)
         if kind == "boundValue" and str(quantity.get("id")) in bindings["dealt"]:
             return self.quantity(bindings["dealt"][str(quantity.get("id"))], side)
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "self":
@@ -2335,15 +2343,81 @@ class NetBuilder:
             t.outputs += [(f"gy:{side}:{card or name}", const(1)), (f"gy:{side}", const(1))]
         t.outputs += self.signal(f"spellCast:{side}")
         sacrificed = _sacrificed_creature(definition)
-        cases = [c for x_case in self.x_variants(t, side, name, definition)
-                 for c in self.conditioned(x_case, side, name, picks, permanent)]
-        for case, case_picks in cases:
-            for transition in self.expand_picks(case, case_picks):
-                for variant in self.attach_variants(transition, side, name):
-                    for aimed in self.player_variants(variant, side, name):
-                        for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
-                            for countered in self._spell_counters(paid, side, definition):
-                                self.net.add(countered)
+        spell_rules = [r for r in rules if r.get("kind") == "spellAbility"]
+        for chosen, numbers in self.chosen_variants(t, side, spell_rules):
+            self._chosen = numbers  # the targets' damage reads the chosen number too
+            cases = [c for x_case in self.x_variants(chosen, side, name, definition)
+                     for c in self.conditioned(x_case, side, name, picks, permanent)]
+            for case, case_picks in cases:
+                for transition in self.expand_picks(case, case_picks):
+                    for variant in self.attach_variants(transition, side, name):
+                        for aimed in self.player_variants(variant, side, name):
+                            for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
+                                for countered in self._spell_counters(paid, side, definition):
+                                    self.net.add(countered)
+            self._chosen = {}
+
+    def chosen_variants(self, base: Transition, side: str,
+                        rules: Sequence[Mapping[str, Any]]) -> list[tuple[Transition, dict[str, float]]]:
+        """A number its controller chooses as the ability resolves (`chooseNumber`, "pay any
+        amount of energy, deal that much"): one variant per number from the minimum to the maximum,
+        each with the number in place of `bound:chosen:<binding>` (and in the damage its targets
+        take: the builder reads the number while their variants are made). A maximum that counts
+        its controller's counters is reached by what it holds then: the counters the ability gave
+        before the choice, then those it already had; paying for the number takes the counters
+        given first (CR 107.14: energy is paid as the effect says). An unread maximum keeps the
+        number at 1."""
+        choices: list[tuple[str, int, int, tuple[str, float] | None]] = []
+        for rule in rules:
+            effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+            for at, effect in enumerate(effects):
+                if effect.get("kind") != "chooseNumber" or not effect.get("bind"):
+                    continue
+                low = effect.get("minimum") or {}
+                high = effect.get("maximum") or {}
+                least = int(_number(low.get("value"))) if low.get("kind") == "integer" else 0
+                if high.get("kind") == "integer":
+                    choices.append((str(effect["bind"]), least, int(_number(high.get("value"))), None))
+                elif high.get("kind") == "countPlayerCounters" and _controller_of_self(high.get("player")):
+                    # counters the ability gave its controller before the choice offset the payment
+                    given = sum(_number((e.get("count") or {}).get("value"))
+                                for e in effects[:at] if e.get("kind") == "addPlayerCounters"
+                                and e.get("counter") == high.get("counter") and _controller_of_self(e.get("player"))
+                                and (e.get("count") or {}).get("kind") == "integer")
+                    choices.append((str(effect["bind"]), least, MAX_CHOSEN, (f"counters:{side}", given)))
+                else:
+                    self.net.unclassified[f"chooseNumber:maximum:{high.get('kind')}"] += 1
+                    choices.append((str(effect["bind"]), 1, 1, None))
+        if not choices:
+            return [(base, {})]
+        if len(choices) > 1:
+            self.net.unclassified["chooseNumber:several"] += 1
+            choices = choices[:1]
+        binding, least, most, offset = choices[0]
+        placeholder = f"bound:chosen:{binding}"
+        out = []
+        for n in range(least, most + 1):
+            stats = {placeholder: const(float(n))}
+            inputs = _bind_arcs(base.inputs, stats)
+            outputs = _bind_arcs(base.outputs, stats)
+            if offset is not None:
+                place, given = offset
+                paid = [i for i, (p, w) in enumerate(base.inputs) if p == place and placeholder in w.places()]
+                gained = [i for i, (p, w) in enumerate(base.outputs) if p == place and w.constant() == given]
+                if given and len(paid) == 1 and len(gained) == 1:
+                    left = given - n
+                    inputs = [arc for i, arc in enumerate(inputs) if i != paid[0]] + \
+                        ([(place, const(-left))] if left < 0 else [])
+                    outputs = [arc for i, arc in enumerate(outputs) if i != gained[0]] + \
+                        ([(place, const(left))] if left > 0 else [])
+            out.append((Transition(
+                f"{base.id}:n{n}", base.kind, base.side, base.card, f"{base.label} (chooses {n})",
+                inputs=inputs, reads=_bind_arcs(base.reads, stats),
+                guards=[Guard(g.place, g.op, _bind_expr(g.rhs, stats), g.family) for g in base.guards],
+                outputs=outputs, generic=base.generic, max_fires=base.max_fires,
+                provenance={**base.provenance, "chosen": n},
+            ), {binding: float(n)}))
+        return out
 
     def x_variants(self, base: Transition, side: str, name: str, definition: Mapping[str, Any]) -> list[Transition]:
         """A creature that enters with counters for the X paid (CR 107.3): one cast per useful X
@@ -2629,16 +2703,19 @@ class NetBuilder:
         untaps = any(isinstance(e, Mapping) and e.get("kind") == "untapPermanent" for e in rule.get("effects") or [])
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
-        for transition in (aimed for picked in self.expand_picks(t, picks)
-                           for aimed in self.player_variants(picked, side, name)):
-            for paid in self.sacrifice_variants(transition, side, name, rule):
-                for discarded in self.discard_variants(paid, side, rule):
-                    for countered in self.counter_variants(discarded, side, rule):
-                        for variant in (self.untap_variants(countered, side, rule) if untaps else [countered]):
-                            for anywhere in self.sacrificed_itself(variant, side, name, rule):
-                                for source in self.untapped_source(anywhere, side, name):
-                                    for tapped in self.tap_chosen_variants(source, side, name, rule):
-                                        self.net.add(tapped)
+        for chosen, numbers in self.chosen_variants(t, side, [rule]):
+            self._chosen = numbers  # the targets' damage reads the chosen number too
+            for transition in (aimed for picked in self.expand_picks(chosen, picks)
+                               for aimed in self.player_variants(picked, side, name)):
+                for paid in self.sacrifice_variants(transition, side, name, rule):
+                    for discarded in self.discard_variants(paid, side, rule):
+                        for countered in self.counter_variants(discarded, side, rule):
+                            for variant in (self.untap_variants(countered, side, rule) if untaps else [countered]):
+                                for anywhere in self.sacrificed_itself(variant, side, name, rule):
+                                    for source in self.untapped_source(anywhere, side, name):
+                                        for tapped in self.tap_chosen_variants(source, side, name, rule):
+                                            self.net.add(tapped)
+            self._chosen = {}
 
     def granted_abilities(self) -> None:
         """An activated ability a spell grants a target creature of its caster's until end of
@@ -4423,11 +4500,18 @@ def _targets_a_player(definition: Mapping[str, Any], path: str) -> bool:
     return bool(kinds & {"players", "anyTarget"})
 
 
+def _controller_of_self(player: Any) -> bool:
+    """`player` is the controller of the ability's own source."""
+    return isinstance(player, Mapping) and player.get("kind") == "controllerOf" and \
+        (player.get("object") or {}).get("kind") == "self"
+
+
 def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
     """A card's bound values: `stats`, the decision ids an additional sacrifice binds to the
     sacrificed creature's power or toughness; `sacrificed`, the bindings of the objects its
-    effects sacrifice; `dealt`, the bindings of the damage its effects deal, to their amount."""
-    out: dict[str, Any] = {"stats": {}, "sacrificed": set(), "dealt": {}}
+    effects sacrifice; `dealt`, the bindings of the damage its effects deal, to their amount;
+    `chosen`, the bindings of the numbers its effects choose as they resolve."""
+    out: dict[str, Any] = {"stats": {}, "sacrificed": set(), "dealt": {}, "chosen": set()}
     stack: list[Any] = [definition.get("rules")]
     while stack:
         node = stack.pop()
@@ -4438,6 +4522,8 @@ def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
                         out["stats"][str(node[key])] = stat
             if node.get("kind") == "sacrificePermanents" and node.get("bind"):
                 out["sacrificed"].add(str(node["bind"]))
+            if node.get("kind") == "chooseNumber" and node.get("bind"):
+                out["chosen"].add(str(node["bind"]))
             if node.get("kind") == "dealDamage" and node.get("bindDealtAs") and node.get("amount") is not None:
                 out["dealt"][str(node["bindDealtAs"])] = node["amount"]
             stack.extend(node.values())
