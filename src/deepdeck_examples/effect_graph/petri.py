@@ -1031,6 +1031,45 @@ def _power(definition: Mapping[str, Any]) -> float:
     return float(power) if power.lstrip("-").isdigit() else 0.0
 
 
+def _mana_added(rule: Mapping[str, Any]) -> list[tuple[str | None, Counter[str]]]:
+    """The mana an ability's effects add, one entry per colour choice of a single "any colour"
+    unit (with that colour), fixed units added up; none when it adds no mana."""
+    from .cast_profile import _mana_units, _walk
+
+    units: list[str] = []
+    for node in _walk(rule.get("effects")):
+        if node.get("kind") == "addMana":
+            mana = node.get("mana")
+            picks = [_mana_units(o) for o in mana.get("options") or []] \
+                if isinstance(mana, Mapping) and mana.get("kind") == "chooseOne" else []
+            if picks and all(len(p) == 1 and len(p[0]) == 1 for p in picks):
+                units.append("".join(dict.fromkeys(p[0] for p in picks)))  # one of these colours
+            else:
+                units += _mana_units(mana) or ["C"]
+    if not units:
+        return []
+    options = ["WUBRG" if u == "*" else u for u in units]
+    choices: list[str | None] = list(options[0]) if len(options) == 1 and len(options[0]) > 1 else [None]
+    out = []
+    for choice in choices:
+        added: Counter[str] = Counter()
+        for unit in options:
+            added[choice if choice else (unit if len(unit) == 1 else unit[0])] += 1
+        out.append((choice, added))
+    return out
+
+
+def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The faces of a split card or a modal double-faced card, as the IR gives them (each with
+    its name, type line, cost and rules); none for any other card."""
+    for rule in definition.get("rules") or []:
+        if isinstance(rule, Mapping) and rule.get("kind") == "rulesMarker":
+            faces = rule.get("splitFaces")
+            if isinstance(faces, list):
+                return [f for f in faces if isinstance(f, Mapping) and f.get("name")]
+    return []
+
+
 def _is_type(definition: Mapping[str, Any], card_type: str) -> bool:
     return card_type in str(definition.get("typeLine", ""))
 
@@ -1106,9 +1145,42 @@ class NetBuilder:
                         elif known != token_definition:
                             continue
                         self.token_kinds[(owner, _token_key(spec))] = name
+        # an adventurer's Adventure (CR 715): a spell of its own, walked like a card, cast from
+        # the hand with the card, which goes to exile "on an adventure" and may then be cast from there
+        self.adventures: dict[str, dict[str, str]] = {side: {} for side in self.decks}
+        """Per side, the Adventure's name to its card's name."""
+        # a split card or a modal double-faced card (CR 709, 712): each face its own spell or land,
+        # with its own rules, cast or played from the hand as the card
+        self.faces: dict[str, dict[str, str]] = {side: {} for side in self.decks}
+        """Per side, every face's name (an Adventure's included) to its card's name."""
+        for side, deck in self.decks.items():
+            for definition in deck:
+                for face in _split_faces(definition):
+                    face_name = str(face["name"])
+                    if face_name not in self.definitions[side]:
+                        self.definitions[side][face_name] = {
+                            **{key: face.get(key) for key in ("name", "typeLine", "manaCost", "power", "toughness")},
+                            "rules": list(face.get("rules") or [])}
+                        self.faces[side][face_name] = str(definition.get("name"))
+                for rule in definition.get("rules") or []:
+                    spell = rule.get("spell") if isinstance(rule, Mapping) and rule.get("kind") == "adventureSpell" else None
+                    if not isinstance(spell, Mapping) or not spell.get("name"):
+                        continue
+                    adventure = str(spell["name"])
+                    if adventure in self.definitions[side]:
+                        continue
+                    self.definitions[side][adventure] = {
+                        "name": adventure, "typeLine": spell.get("typeLine") or "Sorcery — Adventure",
+                        "manaCost": spell.get("manaCost") or "", "rules": list(spell.get("rules") or [])}
+                    self.adventures[side][adventure] = self.faces[side][adventure] = str(definition.get("name"))
+                    # the card itself is its front face (the creature): its type line and cost
+                    self.definitions[side][str(definition.get("name"))] = {
+                        **definition, "typeLine": str(definition.get("typeLine") or "").split(" // ")[0],
+                        "manaCost": str(definition.get("manaCost") or "").split(" // ")[0]}
         self.graph = build_effect_graph(
-            [*deck_a, *(self.definitions["me"][t] for t in sorted(self.pieces["me"]))],
-            [*deck_b, *(self.definitions["opponent"][t] for t in sorted(self.pieces["opponent"]))])
+            [*deck_a, *(self.definitions["me"][t] for t in sorted({*self.pieces["me"], *self.faces["me"]}))],
+            [*deck_b, *(self.definitions["opponent"][t]
+                        for t in sorted({*self.pieces["opponent"], *self.faces["opponent"]}))])
         self.counts = {side: Counter(str(d.get("name", "")) for d in deck) for side, deck in self.decks.items()}
         self._face: dict[tuple[str, str], tuple[str, Expr]] = {}
         """Damage to a player per (ability, target path): the arc a creature-target variant drops."""
@@ -1266,6 +1338,10 @@ class NetBuilder:
                     # a pump: its power lands with my first unblocked hit (`self_pumps` puts a pump
                     # on the ability's own creature on that creature)
                     outputs.append((f"powerEot:{owner}", amount))
+                    at = str(edge.get("provenance", {}).get("path", ""))
+                    card = self.definitions.get(side, {}).get(name) or {}
+                    if _target_pump(card, at) is not None and "foe" in _target_controllers(card, at):
+                        picks.append((edge, "target", resource))  # or on an opponent's creature
                 elif resource == "creatures":
                     power = edge.get("power")
                     power_expr = self.quantity(power, owner) if power is not None else const(0)
@@ -1540,11 +1616,15 @@ class NetBuilder:
         foe = "opponent" if side == "me" else "me"
         sides = {s for s, allowed in ((foe, "foe" in controllers),
                                       (side, "own" in controllers and effect in OWN_REMOVALS)) if allowed}
+        pump: tuple[float, float] | None = None
         if effect == "modifyPowerToughness":
             # -X/-X until end of turn: the creature dies when X reaches its toughness (CR 704.5f)
             damage = _shrink(source, path)
-            if damage is None:
+            pump = _target_pump(source, path) if damage is None else None
+            if damage is None and pump is None:
                 return [base]
+            if pump is not None:
+                sides = {foe} if "foe" in controllers else set()  # mine: the side-wide bonus of the base
         if not sides:
             return [base]
         for (q, kind), info in sorted(self.net.kinds.items()):
@@ -1552,6 +1632,20 @@ class NetBuilder:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if edge.get("filter") and (definition is None or not self._matches(definition, edge["filter"])):
+                continue
+            if pump is not None:
+                # +X/+Y on an opponent's creature until end of turn: its kind's end-of-turn bonus
+                own = next((arc for arc in base.outputs if arc[0] == f"powerEot:{side}"), None)
+                for zone in (*IDLE_ZONES, "atk", "blocking"):
+                    out.append(Transition(
+                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}", base.kind, base.side, base.card,
+                        f"{base.label} -> {kind}",
+                        inputs=list(base.inputs), reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
+                        guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
+                        outputs=[*(arc for arc in base.outputs if arc is not own),
+                                 (f"boostEot:{q}:{kind}", carried_const(pump[0])),
+                                 (f"toughEot:{q}:{kind}", carried_const(pump[1]))],
+                        provenance={**base.provenance, "target": kind, "effect": effect}))
                 continue
             if damage is not None and damage < info["toughness"] and effect == "modifyPowerToughness":
                 # it survives, smaller until end of turn: the kind's end-of-turn bonus, like a pump
@@ -1677,8 +1771,10 @@ class NetBuilder:
 
         for side in ("me", "opponent"):
             for name, definition in sorted(self.definitions[side].items()):
-                if name in self.pieces[side]:
-                    continue  # a predefined token is made, never cast
+                if name in self.pieces[side] or name in self.faces[side]:
+                    continue  # a predefined token is made, never cast; a face is cast as its card
+                if _split_faces(definition):
+                    continue  # played by its faces
                 if _is_type(definition, "Land"):
                     self.land_play(side, name, definition)
                     continue
@@ -1711,6 +1807,39 @@ class NetBuilder:
                     kind = str(ability.get("kind"))
                     if kind in GRAVEYARD_CASTS:
                         self.graveyard_cast(side, name, definition, kind, ability, window)
+            for adventure, card in sorted(self.adventures[side].items()):
+                self.adventure_casts(side, adventure, card)
+            for face, card in sorted(self.faces[side].items()):
+                if face not in self.adventures[side]:
+                    self.face_play(side, face, card)
+
+    def face_play(self, side: str, face: str, card: str) -> None:
+        """One face of a split or modal double-faced card in the hand: a land face is played as a
+        land, any other face cast for its own cost and timing, with its own rules (CR 709.3, 712.12)."""
+        from .cast_profile import cast_profile
+
+        definition = self.definitions[side][face]
+        if _is_type(definition, "Land"):
+            self.land_play(side, face, definition, card=card)
+            return
+        window = instant_window(side) if cast_profile(definition)["timing"] == "instant" else sorcery_window(side)
+        self.cast(side, face, definition, "", [(window, const(1))], [], definition.get("manaCost"), card=card)
+
+    def adventure_casts(self, side: str, adventure: str, card: str) -> None:
+        """An Adventure is cast from the hand with its card, for its own cost and timing; the card
+        then goes to exile on an adventure (`adventure:side:card`), from where its creature or
+        permanent may be cast for the card's own cost (CR 715.3, 715.4)."""
+        from .cast_profile import cast_profile
+
+        spell = self.definitions[side][adventure]
+        definition = self.definitions[side].get(card) or {}
+        window = instant_window(side) if cast_profile(spell)["timing"] == "instant" else sorcery_window(side)
+        self.cast(side, adventure, spell, "", [(window, const(1))], [], spell.get("manaCost"), card=card,
+                  after="adventure")
+        own = str(definition.get("manaCost") or "").split(" // ")[0]
+        timing = instant_window(side) if cast_profile(definition)["timing"] == "instant" else sorcery_window(side)
+        self.cast(side, card, definition, "@adventure", [(timing, const(1))], [(f"exile:{side}", const(1))], own,
+                  zone="adventure")
 
     def graveyard_cast(self, side: str, name: str, definition: Mapping[str, Any], kind: str,
                        ability: Mapping[str, Any], window: str) -> None:
@@ -1740,7 +1869,7 @@ class NetBuilder:
 
     def cast(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
              reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any, *,
-             zone: str = "hand", after: str = "graveyard") -> None:
+             zone: str = "hand", after: str = "graveyard", card: str | None = None) -> None:
         """One way to cast a card: from `zone` (hand or graveyard), then to `after` if it is no
         permanent. With storm, each effect of the spell repeats once per spell cast before it this
         turn (the copies), read on the storm count before this cast adds to it."""
@@ -1751,7 +1880,7 @@ class NetBuilder:
         extra = [a for a in extra if a[0] != "life"]
         t = Transition(
             f"cast:{side}:{name}{suffix}", "cast", side, name, f"{side} casts {name}{suffix}",
-            inputs=[(f"{zone}:{side}:{name}", const(1)), (f"{zone}:{side}", const(1)), *mana_arcs, *extra],
+            inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)), *mana_arcs, *extra],
             reads=reads, generic=generic,
             outputs=[(f"storm:{side}", const(1)), *[(f"lifeLost:{side}", w) for _, w in life]],
             provenance={"card": name, "path": "manaCost"},
@@ -1778,8 +1907,11 @@ class NetBuilder:
                 picks += more
         elif after == "exile":
             t.outputs.append((f"exile:{side}", const(1)))
+        elif after == "adventure":
+            t.outputs += [(f"exile:{side}", const(1)), (f"adventure:{side}:{card or name}", const(1)),
+                          (f"adventure:{side}", const(1))]
         else:
-            t.outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
+            t.outputs += [(f"gy:{side}:{card or name}", const(1)), (f"gy:{side}", const(1))]
         t.outputs += self.signal(f"spellCast:{side}")
         sacrificed = _sacrificed_creature(definition)
         for case, case_picks in self.conditioned(t, side, name, picks, permanent):
@@ -1865,14 +1997,14 @@ class NetBuilder:
             ))
         return out or [base]
 
-    def land_play(self, side: str, name: str, definition: Mapping[str, Any]) -> None:
+    def land_play(self, side: str, name: str, definition: Mapping[str, Any], *, card: str | None = None) -> None:
         sources: list[tuple[str, list[tuple[str, Expr]]]] = [("hand", [])]
         if self.permissions.get(f"landsFromGraveyard:{side}"):
             sources.append(("gy", [(self.permissions[f"landsFromGraveyard:{side}"], const(1))]))
         for zone, extra_reads in sources:
             t = Transition(
                 f"play:{side}:{name}{'' if zone == 'hand' else '@gy'}", "land", side, name, f"{side} plays {name}",
-                inputs=[(f"{zone}:{side}:{name}", const(1)), (f"{zone}:{side}", const(1)),
+                inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)),
                         (f"landDrops:{side}", const(1))],
                 reads=[(sorcery_window(side), const(1)), *extra_reads],
                 outputs=self.enter_arcs(side, name, definition),
@@ -1957,29 +2089,12 @@ class NetBuilder:
 
     def mana_ability(self, side: str, name: str, index: int, rule: Mapping[str, Any],
                      definition: Mapping[str, Any]) -> None:
-        from .cast_profile import _mana_units, _walk
-
         inputs, outputs, reads, generic, _ = self.costs(side, name, rule)
-        units: list[str] = []
-        for node in _walk(rule.get("effects")):
-            if node.get("kind") == "addMana":
-                mana = node.get("mana")
-                picks = [_mana_units(o) for o in mana.get("options") or []] \
-                    if isinstance(mana, Mapping) and mana.get("kind") == "chooseOne" else []
-                if picks and all(len(p) == 1 and len(p[0]) == 1 for p in picks):
-                    units.append("".join(dict.fromkeys(p[0] for p in picks)))  # one of these colours
-                else:
-                    units += _mana_units(mana) or ["C"]
-        if not units:
+        added_by_choice = _mana_added(rule)
+        if not added_by_choice:
             self.net.unclassified["manaAbility:noAddMana"] += 1
             return
-        options = ["WUBRG" if u == "*" else u for u in units]
-        # one transition per colour choice of a single "any colour" unit; fixed units add up
-        choices = list(options[0]) if len(options) == 1 and len(options[0]) > 1 else [None]
-        for choice in choices:
-            added: Counter[str] = Counter()
-            for unit in options:
-                added[choice if choice else (unit if len(unit) == 1 else unit[0])] += 1
+        for choice, added in added_by_choice:
             t = Transition(
                 f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}", "mana", side, name,
                 f"{name} adds {''.join(c * n for c, n in added.items())}",
@@ -2076,10 +2191,24 @@ class NetBuilder:
 
     def self_pumps(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> None:
         """A pump on the ability's own creature until end of turn (`+N/+M`, a minus included):
-        its kind's `boostEot` and `toughEot`, in place of the side-wide `powerEot` the edge gave."""
+        its kind's `boostEot` and `toughEot`, in place of the side-wide `powerEot` the edge gave;
+        counters it puts on itself: its kind's lasting `boost` and `tough`."""
         if (side, name) not in self.net.kinds:
             return
         for effect in rule.get("effects") or []:
+            count = (effect.get("count") or {}) if isinstance(effect, Mapping) else {}
+            if isinstance(effect, Mapping) and effect.get("kind") == "putCounters" and \
+                    (effect.get("permanent") or {}).get("kind") == "self" and \
+                    effect.get("counter") in {"+1/+1", "-1/-1"} and count.get("kind") == "integer":
+                # +1/+1 (or -1/-1) counters on itself: its kind's lasting bonus, in place of the
+                # side's counter count (a derived kind reads it through its lineage)
+                amount = _number(count.get("value")) * (1 if effect.get("counter") == "+1/+1" else -1)
+                counted = next((arc for arc in t.outputs if arc[0] == f"counters:{side}"), None)
+                if counted is not None:
+                    t.outputs.remove(counted)
+                t.outputs += [(f"boost:{side}:{name}", carried_const(amount)),
+                              (f"tough:{side}:{name}", carried_const(amount))]
+                continue
             if not isinstance(effect, Mapping) or effect.get("kind") != "modifyPowerToughness" or \
                     (effect.get("object") or {}).get("kind") != "self" or not effect.get("duration"):
                 continue
@@ -2313,6 +2442,7 @@ class NetBuilder:
                 inputs=[(place, const(1)), *inputs], outputs=list(outputs),
                 provenance={"card": name, "ability": index, "path": f"rules[{index}].event"},
             )
+            self.self_pumps(t, side, name, rule)  # "this creature gets +N/+N": on its own kind
             if _optional(rule):
                 # "you may (pay to) ...": the trigger resolves doing nothing when its controller declines
                 self.net.add(Transition(
@@ -2320,9 +2450,18 @@ class NetBuilder:
                     f"{name} trigger declined", inputs=[(place, const(1))],
                     provenance={"card": name, "ability": index, "path": f"rules[{index}].effects", "declined": True},
                 ))
-            for transition in self.expand_picks(t, picks):
-                for aimed in self.player_variants(transition, side, name):
-                    self.net.add(aimed)
+            # mana a trigger adds (CR 106.4: it stays in the pool until the step ends), one
+            # transition per colour of an "any colour" choice
+            colored = [t] if not (added := _mana_added(rule)) else [Transition(
+                f"{t.id}{'' if choice is None else ':' + choice}", t.kind, t.side, t.card, t.label,
+                inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards),
+                outputs=[*t.outputs, *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
+                         (f"mana:{side}", const(sum(units.values())))],
+                provenance=dict(t.provenance)) for choice, units in added]
+            for one in colored:
+                for transition in self.expand_picks(one, picks):
+                    for aimed in self.player_variants(transition, side, name):
+                        self.net.add(aimed)
 
     # -- statics: four families
 
@@ -2445,12 +2584,14 @@ class NetBuilder:
                                                     "land": _is_type(definition, "Land"),
                                                     "rules": [r for r in definition.get("rules") or []
                                                               if isinstance(r, Mapping)]}
-                if _is_type(definition, "Creature"):
+                if _is_type(definition, "Creature") and not _split_faces(definition):  # its faces are the kinds
                     register_kind(self.net, side, name, power=_entering_power(definition),
                                   toughness=_toughness(definition), keywords=_keywords(definition))
                     if name in self.pieces[side]:
                         # a token: no card goes to a zone, and it ceases to exist there (CR 111.7)
                         self.net.kinds[(side, name)].update(cardCopy=False, token=True)
+                    elif name in self.faces[side]:
+                        self.net.kinds[(side, name)]["card"] = self.faces[side][name]  # a face dies as its card
             register_kind(self.net, side, UNKNOWN_KIND, power=0.0, toughness=1.0)
         self.etb: dict[str, list[Any]] = defaultdict(list)
         self.etb_if: dict[str, list[Any]] = defaultdict(list)
@@ -2615,6 +2756,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     attackers_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                                   if isinstance(e, Mapping) and e.get("kind") == "attackerDeclared"
                                   and e.get("turnNumber") == turn)
+    # a card with two faces on the battlefield shows the face it was put there with; the net names
+    # its card ("Front // Back") unless that face is a kind of its own
+    faces = {face: name for name in (key.split(":", 1)[1] for key in net.cards) if " // " in name
+             for face in name.split(" // ") if not any(f"bf:{s}:{face}" in net.places for s in net.players)}
     for side in net.players:
         player = sides.get(side, {})
         if attackers_this_turn.get(str(player.get("id"))):
@@ -2642,7 +2787,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             _number(player.get("handCount") or player.get("handSize"))
         seen: Counter[str] = Counter()
         for card in hand_cards:
-            name = _card_name(card)
+            name = faces.get(_card_name(card), _card_name(card))
             if name and f"hand:{side}:{name}" in net.places:
                 marking[f"hand:{side}:{name}"] += 1
             seen[name] += 1
@@ -2650,17 +2795,21 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             cards = [c for c in player.get(zone) or [] if isinstance(c, Mapping)]
             marking[f"{short}:{side}"] = float(len(cards))
             for card in cards:
-                name = _card_name(card)
+                name = faces.get(_card_name(card), _card_name(card))
                 seen[name] += 1
                 if short == "gy" and f"gy:{side}:{name}" in net.places:
                     marking[f"gy:{side}:{name}"] += 1
+                if short == "exile" and f"adventure:{side}:{name}" in net.places:
+                    # an adventurer in exile is read as on an adventure (castable from there)
+                    marking[f"adventure:{side}:{name}"] += 1
+                    marking[f"adventure:{side}"] += 1
         boosts: dict[str, list[float]] = defaultdict(list)
         toughs: dict[str, list[float]] = defaultdict(list)
         live_kinds: set[str] = set()  # kinds read from the Engine's live stats, the anthem included
         for card in player.get("battlefield") or []:
             if not isinstance(card, Mapping):
                 continue
-            name = _card_name(card)
+            name = faces.get(_card_name(card), _card_name(card))
             seen[name] += 1
             definition = _definition(card)
             creature = "Creature" in str(definition.get("typeLine") or "")
@@ -2853,6 +3002,20 @@ def _shrink(definition: Mapping[str, Any], path: str) -> float | None:
     toughness = effect.get("toughness") or {}
     value = toughness.get("value") if isinstance(toughness, Mapping) and toughness.get("kind") == "integer" else None
     return float(-value) if isinstance(value, int) and value < 0 else None
+
+
+def _target_pump(definition: Mapping[str, Any], path: str) -> tuple[float, float] | None:
+    """+X/+Y (fixed, toughness not lowered) on a chosen target creature at `path`."""
+    effect = _node_at(definition.get("rules"), path)
+    if not isinstance(effect, Mapping) or effect.get("kind") != "modifyPowerToughness" or \
+            (effect.get("object") or {}).get("kind") != "chosenTarget":
+        return None
+    values = [effect.get(key) or {} for key in ("power", "toughness")]
+    if any(not isinstance(v, Mapping) or v.get("kind") != "integer" or not isinstance(v.get("value"), int)
+           for v in values):
+        return None
+    power, toughness = (float(v["value"]) for v in values)
+    return (power, toughness) if toughness >= 0 else None
 
 
 def _target_controllers(definition: Mapping[str, Any], path: str) -> set[str]:
