@@ -3656,6 +3656,7 @@ class NetBuilder:
             requests = [(request, None), *((f"{request}>{k}", k) for k in kinds if f"{request}>{k}" in self.net.places)]
             once = self._not_moved_this_turn(side, name)
             moved = [(guard.place, const(1)) for guard in once]  # it has moved this turn
+            sacrifices = _sacrifices_when_unattached(self.definitions.get(side, {}).get(name) or {})
             for targeted, only in requests[1:]:
                 # asked to attach to one kind: it moves there, or stays on the creature it is on
                 self.net.add(Transition(f"attach:{side}:{name}:stays>{only}", "attach", side, name, f"{name} stays",
@@ -3665,20 +3666,32 @@ class NetBuilder:
                     self.net.place(f"carry:{side}:{name}:{source}", "rule", side, conserved=False)
                 off = [] if source is None else [(f"boost:{side}:{source}", carried_const(-bonus["power"])),
                                                  (f"tough:{side}:{source}", carried_const(-bonus["toughness"]))]
+                # its own trigger on becoming unattached sacrifices the creature it leaves (CR 603.2)
+                left: list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]]]] = [("", [], [])]
+                if source is not None and sacrifices:
+                    info = self.net.kinds[(side, source)]
+                    card = str(info.get("card") or source)
+                    gone: list[tuple[str, Expr]] = \
+                        [] if info.get("token") else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))]
+                    left = [(f"{'' if where == 'bf' else '@' + where}:sacrificed",
+                             [(f"{where}:{side}:{source}", const(1)), (f"creatures:{side}", const(1)),
+                              (f"perms:{side}", const(1))], gone) for where in IDLE_ZONES]
                 for (ask, only), kind in ((r, k) for r in requests for k in kinds):
                     if kind == source or only not in {None, kind}:
                         continue
                     carry = self.net.place(f"carry:{side}:{name}:{kind}", "rule", side, conserved=False)
                     for zone in IDLE_ZONES:
-                        self.net.add(Transition(
-                            f"attach:{side}:{name}:{source or 'loose'}>{kind}{'' if zone == 'bf' else '@' + zone}"
-                            f"{'' if only is None else ':entered'}",
-                            "attach", side, name, f"{name} moves to {kind}",
-                            inputs=[(ask, const(1)), (held, const(1))], reads=[(f"{zone}:{side}:{kind}", const(1))],
-                            guards=list(once),
-                            outputs=[(carry, const(1)), *off, *moved, (f"boost:{side}:{kind}", carried_const(bonus["power"])),
-                                     (f"tough:{side}:{kind}", carried_const(bonus["toughness"]))],
-                            provenance={"card": name, "attach": kind}))
+                        for suffix, taken, dead in left:
+                            self.net.add(Transition(
+                                f"attach:{side}:{name}:{source or 'loose'}{suffix}>{kind}{'' if zone == 'bf' else '@' + zone}"
+                                f"{'' if only is None else ':entered'}",
+                                "attach", side, name, f"{name} moves to {kind}",
+                                inputs=[(ask, const(1)), (held, const(1)), *taken],
+                                reads=[(f"{zone}:{side}:{kind}", const(1))], guards=list(once),
+                                outputs=[(carry, const(1)), *off, *moved, *dead,
+                                         (f"boost:{side}:{kind}", carried_const(bonus["power"])),
+                                         (f"tough:{side}:{kind}", carried_const(bonus["toughness"]))],
+                                provenance={"card": name, "attach": kind}))
 
     def exile_instead(self) -> None:
         """A card that reaches a graveyard while that graveyard is replaced by exile (`gyExile`)
@@ -5768,6 +5781,20 @@ def _delayed(definition: Mapping[str, Any], path: str) -> bool:
         at += step
         node = _node_at(definition.get("rules"), at)
         if isinstance(node, Mapping) and node.get("kind") == "installDelayedStepTrigger":
+            return True
+    return False
+
+
+def _sacrifices_when_unattached(definition: Mapping[str, Any]) -> bool:
+    """An Equipment or Aura whose own trigger on becoming unattached sacrifices the permanent it
+    was attached to (`permanentUnattached` of itself, `sacrificePermanent` of the triggering one)."""
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "triggeredAbility":
+            continue
+        event = rule.get("event") or {}
+        if event.get("kind") == "permanentUnattached" and (event.get("object") or {}).get("kind") == "self" and \
+                any(isinstance(e, Mapping) and e.get("kind") == "sacrificePermanent"
+                    and (e.get("permanent") or {}).get("kind") == "triggeringPermanent" for e in rule.get("effects") or []):
             return True
     return False
 
