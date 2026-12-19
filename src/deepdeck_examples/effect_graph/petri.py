@@ -671,12 +671,12 @@ def add_combat(net: PetriNet) -> None:
             _add_blocked_pair(net, p, a, info, q, names, infos, power, steps)
         for b, binfo in blockers:
             _add_helper(net, p, a, info, q, b, binfo, steps)
-        net.add(Transition(
-            f"die:{p}:{a}:blocking", "die", p, card, f"{a} dies blocking", urgent=True,
-            guards=[Guard(f"dmg:{p}:{a}", ">=", toughness_of(p, a, info))],
-            inputs=[(f"dmg:{p}:{a}", toughness_of(p, a, info)), (f"blocking:{p}:{a}", const(1)),
-                    *_dies(p)], outputs=_to_graveyard(p, info),
-        ))
+        for suffix, guards, damage in _deaths(p, a, info, f"blocking:{p}:{a}"):
+            net.add(Transition(
+                f"die:{p}:{a}:blocking{suffix}", "die", p, card, f"{a} dies blocking", urgent=True, guards=guards,
+                inputs=[(f"dmg:{p}:{a}", damage), (f"blocking:{p}:{a}", const(1)), *_dies(p)],
+                outputs=_to_graveyard(p, info),
+            ))
     for p in net.players:
         q = defender_of(net, p)
         bonus = tokens(f"powerEot:{p}")
@@ -686,6 +686,22 @@ def add_combat(net: PetriNet) -> None:
                                                      (f"unblockedHits:{p}", const(1))],
             guards=[Guard(f"powerEot:{p}", ">=", const(1))], outputs=[(f"lifeLost:{q}", bonus)],
         ))
+
+
+def _deaths(p: str, a: str, info: Mapping[str, Any], fellows: str) -> list[tuple[str, list[Guard], Expr]]:
+    """The ways a creature of a kind dies of the damage marked on the kind: (id suffix, guards, the
+    damage it takes away). Damage beyond lethal leaves with the creature (CR 704.5g, 120.6). The
+    kind's damage is one place: the dying creature takes all of it, unless what is marked could
+    kill a second creature of the kind in its situation (`fellows` counts them: two blockers of
+    the kind, two blocked attackers), then it takes its toughness and leaves the rest."""
+    toughness = toughness_of(p, a, info)
+    marked = f"dmg:{p}:{a}"
+    twice_less = Lin(2 * toughness.const - 1e-6, tuple((2 * c, place, h) for c, place, h in toughness.terms),
+                     floor=-1e9)
+    twice = Lin(2 * toughness.const, tuple((2 * c, place, h) for c, place, h in toughness.terms), floor=0.0)
+    return [("", [Guard(marked, ">=", toughness), Guard(marked, "<=", twice_less)], tokens(marked)),
+            ("#alone", [Guard(marked, ">=", twice), Guard(fellows, "<=", const(1))], tokens(marked)),
+            ("#more", [Guard(marked, ">=", twice), Guard(fellows, ">=", const(2))], toughness)]
 
 
 def _dies(side: str) -> list[tuple[str, Expr]]:
@@ -768,12 +784,12 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
                 outputs=[(f"dmg:{p}:{a}", dealt),
                          *([(f"lifeGained:{q}", dealt)] if "lifelink" in binfo["keywords"] else [])],
             ))
-    net.add(Transition(
-        f"die:{p}:{a}:{q}:{label}", "die", p, info["card"], f"{a} dies blocked by {label}", urgent=True,
-        guards=[Guard(f"dmg:{p}:{a}", ">=", toughness_of(p, a, info))],
-        inputs=[(f"dmg:{p}:{a}", toughness_of(p, a, info)), (pair, const(1)), *_dies(p)],
-        outputs=_to_graveyard(p, info),
-    ))
+    for suffix, guards, damage in _deaths(p, a, info, f"blockedKind:{p}:{a}"):
+        net.add(Transition(
+            f"die:{p}:{a}:{q}:{label}{suffix}", "die", p, info["card"], f"{a} dies blocked by {label}",
+            urgent=True, guards=guards, inputs=[(f"dmg:{p}:{a}", damage), (pair, const(1)), *_dies(p)],
+            outputs=_to_graveyard(p, info),
+        ))
 
 
 COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "assigned", "takeLethal", "takeRest", "split",
@@ -791,9 +807,11 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
     attacker's controller divides the damage: once a helper joined, it may assign a blocker
     lethal damage or the rest (`assign`, once per blocker kind). An assignment makes the attacker's
     strike put all its damage in a pool, which the assigned blockers take, lethal first; damage
-    left in the pool is lost, as if assigned beyond lethal to a blocker.
+    left in the pool is lost, as if assigned beyond lethal to a blocker, or goes to the player
+    with trample.
     Bounded approximation: blocks, assignments and the pool are per kind, so with two attackers of
-    one kind blocked, an assignment may land on the other one; a blocker kind takes one share."""
+    one kind blocked, an assignment may land on the other one; a blocker kind takes as many shares
+    as creatures of the kind block (any attacker)."""
     help_place = net.place(f"help:{p}:{a}:{q}:{b}", "combat", q)
     owed = net.place(f"owedH:{p}:{a}:{q}:{b}", "combat", q)
     pool = net.place(f"pool:{p}:{a}", "combat", p)
@@ -825,7 +843,8 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             f"{a} assigns {mode} damage to {b}",
             reads=[(phase_place(p, "declareBlockers"), const(1)), (f"helped:{p}:{a}", const(1)),
                    (f"blocking:{q}:{b}", const(1))],
-            guards=[Guard(assigned, "<=", const(0))],
+            # one share per blocker of the kind (two of a kind blocking take two lethal shares)
+            guards=[Guard(assigned, "<=", Lin(-1.0, ((1.0, f"blocking:{q}:{b}", False),), floor=-1.0))],
             outputs=[(assigned, const(1)), (take, const(len(steps))), (split, const(len(steps)))],
         ))
         net.add(Transition(
@@ -833,6 +852,15 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             urgent=True, priority=priority, inputs=[(pool, taken), (take, const(1))],
             reads=[(f"blocking:{q}:{b}", const(1))], guards=[Guard(pool, ">=", const(1))],
             outputs=[(f"dmg:{q}:{b}", toughness_of(q, b, binfo) if deathtouch else taken)],
+        ))
+    trample = f"trample:{p}:{a}:{q}"
+    if "trample" in info["keywords"] and trample not in net.transitions:
+        # with trample, the damage left once the assigned blockers took theirs goes to the player
+        # (CR 702.19c): after every take, lethal and rest alike
+        net.add(Transition(
+            trample, "strike", p, info["card"], f"{a} tramples over its blockers", urgent=True, priority=0,
+            inputs=[(pool, pooled)], guards=[Guard(pool, ">=", const(1))],
+            outputs=[(f"lifeLost:{q}", pooled)],
         ))
 
 
@@ -1210,6 +1238,8 @@ class NetBuilder:
             elif kind == "consumes" and edge["to"] == ability:
                 _, owner, resource = str(edge["from"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
+                if resource == "life" and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
+                    continue  # a life cost: the rule's costs pay it, with its amount
                 if resource == "life":
                     outputs.append((f"lifeLost:{owner}", amount))
                 elif resource in {"library", "mana"}:
@@ -2337,6 +2367,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     marking: dict[str, float] = defaultdict(float)
     lost = [s for s, p in sides.items() if p.get("hasLost")]
     combat = observation.get("combat") or {}
+    stats = observation.get("calculatedStats") if isinstance(observation.get("calculatedStats"), Mapping) else {}
     attacking = {str(a.get("attackerId")) for a in combat.get("attackers") or [] if isinstance(a, Mapping)}
     blocking = {str(b.get("blockerId")) for b in combat.get("blockers") or [] if isinstance(b, Mapping)}
     placed: dict[str, tuple[str, str]] = {}
@@ -2385,6 +2416,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     marking[f"gy:{side}:{name}"] += 1
         boosts: dict[str, list[float]] = defaultdict(list)
         toughs: dict[str, list[float]] = defaultdict(list)
+        live_kinds: set[str] = set()  # kinds read from the Engine's live stats, the anthem included
         for card in player.get("battlefield") or []:
             if not isinstance(card, Mapping):
                 continue
@@ -2399,8 +2431,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             tapped = bool(card.get("tapped"))
             # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
             # 702.10): a land or an artifact that entered this turn taps at once
+            # the haste of its kind, or of the card as the Engine shows it (a haste granted this turn)
             sick = bool(card.get("summoningSick") or card.get("summoningSickness")) and creature \
-                and "haste" not in (net.kinds.get((side, kind)) or {}).get("keywords", ())
+                and "haste" not in (net.kinds.get((side, kind)) or {}).get("keywords", ()) \
+                and "haste" not in _keywords(definition)
             zone = "tapped" if tapped else "new" if sick else "bf"
             instance = str(card.get("instanceId") or "")
             if creature and instance in attacking:
@@ -2412,8 +2446,16 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             if creature and _number(card.get("damageMarked")) > 0:
                 marking[f"dmg:{side}:{kind}"] += _number(card.get("damageMarked"))
             if creature and (side, kind) in net.kinds:
-                boosts[kind].append(_live_power(card, definition) - net.kinds[(side, kind)]["power"])
-                toughs[kind].append(_live_toughness(card, definition) - net.kinds[(side, kind)]["toughness"])
+                # the live power and toughness the Engine computes (an Aura on it, a static, a
+                # pump) when it shows them; else the printed ones with modifiers and counters
+                live = stats.get(instance) if isinstance(stats.get(instance), Mapping) else {}
+                if "currentPower" in live and "currentToughness" in live:
+                    live_kinds.add(kind)
+                    power, toughness = _number(live["currentPower"]), _number(live["currentToughness"])
+                else:
+                    power, toughness = _live_power(card, definition), _live_toughness(card, definition)
+                boosts[kind].append(power - net.kinds[(side, kind)]["power"])
+                toughs[kind].append(toughness - net.kinds[(side, kind)]["toughness"])
             marking[net.place(f"{zone}:{side}:{kind}", "card", side)] += 1
             marking[f"perms:{side}"] += 1
             for card_type, count in (("Land", "lands"), ("Creature", "creatures"), ("Artifact", "artifacts")):
@@ -2424,9 +2466,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     continue  # the land drops left are read from the observation
                 marking[target] += weight.value(marking)
         for kind, values in boosts.items():
-            # one kind, one power: the creatures' live power differs from the kind's by its average
-            if any(values):
-                marking[f"boost:{side}:{kind}"] = sum(values) / len(values)
+            # one kind, one power: the creatures' live power differs from the kind's by its average;
+            # the side's anthem, which the net adds itself, is out of a live power
+            bonus = sum(values) / len(values) - (marking.get(f"anthem:{side}", 0.0) if kind in live_kinds else 0.0)
+            if bonus:
+                marking[f"boost:{side}:{kind}"] = bonus
         for kind, values in toughs.items():
             if any(values):
                 marking[f"tough:{side}:{kind}"] = sum(values) / len(values)

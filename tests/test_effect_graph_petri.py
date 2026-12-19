@@ -321,6 +321,15 @@ def test_summoning_sickness_holds_back_creatures_without_haste_only() -> None:
     assert marking["bf:me:Forest"] == 1  # a land taps the turn it enters (CR 302.6)
     assert marking["bf:me:Giant"] == 1  # haste (CR 702.10)
     assert marking["new:me:Squire"] == 1
+    # a creature no list names, taken this turn with haste granted: the haste the Engine shows on it
+    hasty = {"name": "Taken", "typeLine": "Token Creature — Dragon", "power": "5", "toughness": "5",
+             "rules": [{"kind": "keywordAbility", "ability": {"kind": "haste"}, "source": {"kind": "self"},
+                        "temporaryUntilTurn": 3}]}
+    me["battlefield"] = [{"definition": hasty, "tapped": False, "summoningSick": True},
+                         {"definition": {**hasty, "rules": []}, "tapped": False, "summoningSick": True}]
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": {
+        "players": [me, them], "activePlayer": 0, "step": "precombatMain", "turnNumber": 3}})
+    assert marking["bf:me:unlisted"] == 1 and marking["new:me:unlisted"] == 1
 
 
 def test_mana_for_a_colour_keeps_the_land_that_can_make_it() -> None:
@@ -382,3 +391,111 @@ def test_a_finished_game_shows_no_combat_to_compare() -> None:
     assert {"attacking:", "blocking:"} <= C.hidden_keys(over, "p1")
     assert {"power:", "toughness:"} <= C.hidden_keys(over, "p1")  # no live stats in a final state
     assert not {"power:", "toughness:"} & C.hidden_keys({**observation, "calculatedStats": {"ogre": {}}}, "p1")
+
+LORD: dict[str, Any] = {"name": "Lord", "typeLine": "Enchantment", "manaCost": "{2}{G}", "rules": [
+    {"kind": "staticAbility", "source": {"kind": "self"},
+     "modifiers": [{"kind": "modifyPowerToughness", "objects": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}},
+                    "power": {"kind": "integer", "value": 1}, "toughness": {"kind": "integer", "value": 1}}]}]}
+
+
+def test_a_creature_strikes_with_the_live_power_the_engine_shows() -> None:
+    net = build_petri_net([BEAR] * 20, [WALL] * 20)
+    observation = _combat_observation("declareBlockers", blocked=False)
+    # an Aura or an effect the net cannot see on the cards: the Engine's live stats show it
+    observation["observation"]["calculatedStats"] = {"bear1": {"currentPower": 3, "currentToughness": 3},
+                                                     "bear2": {"currentPower": 3, "currentToughness": 3}}
+    marking = net.settle(marking_from_decision(net, observation))
+    assert marking["boost:me:Bear"] == 1 and marking["tough:me:Bear"] == 1
+    marking = fire_passes_until(net, marking, "me", "endCombat", settle=True)
+    assert marking["lifeLost:opponent"] == 6
+
+
+def test_a_live_power_does_not_count_the_anthem_the_net_adds_itself() -> None:
+    net = build_petri_net([BEAR] * 10 + [LORD] * 10, [WALL] * 20)
+    assert net.transitions  # the anthem is read: `anthem:me` comes with the Lord on the battlefield
+    observation = _combat_observation("declareBlockers", blocked=False)
+    me = observation["observation"]["players"][0]
+    me["battlefield"].append({"definition": LORD, "instanceId": "lord", "tapped": False})
+    observation["observation"]["calculatedStats"] = {"bear1": {"currentPower": 3, "currentToughness": 3},
+                                                     "bear2": {"currentPower": 3, "currentToughness": 3}}
+    marking = net.settle(marking_from_decision(net, observation))
+    assert marking["anthem:me"] == 1 and marking.get("boost:me:Bear", 0) == 0
+    assert marking["tough:me:Bear"] == 1  # the net's anthem gives power only: the toughness is read
+    marking = fire_passes_until(net, marking, "me", "endCombat", settle=True)
+    assert marking["lifeLost:opponent"] == 6
+
+
+TRAMPLER: dict[str, Any] = {**OGRE, "name": "Trampler", "power": "7",
+                            "rules": [{"kind": "keywordAbility", "ability": {"kind": "trample"}, "source": {"kind": "self"}}]}
+
+
+def test_a_trampler_blocked_by_two_creatures_tramples_over_both() -> None:
+    net = build_petri_net([TRAMPLER] * 20, [BEAR] * 10 + [WALL] * 10)
+    observation = _ogre_attacks(["bear", "wall"])
+    observation["observation"]["players"][0]["battlefield"] = [{"definition": TRAMPLER, "instanceId": "ogre",
+                                                                "tapped": True}]
+    marking = net.settle(marking_from_decision(net, observation))
+    marking = net.fire(net.fire(marking, "assign:me:Trampler:opponent:Bear:lethal"),
+                       "assign:me:Trampler:opponent:Wall:lethal")
+    marking = fire_passes_until(net, marking, "me", "endCombat", settle=True)
+    # lethal damage to each blocker (2 to the Bear, 4 to the Wall), the excess to the player
+    assert marking["lifeLost:opponent"] == 1 and marking["gy:opponent"] == 2
+    # without trample, the excess assigned beyond lethal is lost
+    net = build_petri_net([{**TRAMPLER, "rules": []}] * 20, [BEAR] * 10 + [WALL] * 10)
+    marking = net.settle(marking_from_decision(net, observation))
+    marking = net.fire(net.fire(marking, "assign:me:Trampler:opponent:Bear:lethal"),
+                       "assign:me:Trampler:opponent:Wall:lethal")
+    marking = fire_passes_until(net, marking, "me", "endCombat", settle=True)
+    assert marking.get("lifeLost:opponent", 0) == 0 and marking["gy:opponent"] == 2
+
+
+def test_two_blockers_of_one_kind_take_a_share_each() -> None:
+    net = build_petri_net([TRAMPLER] * 20, [BEAR] * 20)
+    observation = _ogre_attacks(["bear", "bear2"])
+    them = observation["observation"]["players"][1]
+    them["battlefield"] = [{"definition": BEAR, "instanceId": "bear", "tapped": False},
+                           {"definition": BEAR, "instanceId": "bear2", "tapped": False}]
+    observation["observation"]["players"][0]["battlefield"] = [{"definition": TRAMPLER, "instanceId": "ogre",
+                                                                "tapped": True}]
+    marking = net.settle(marking_from_decision(net, observation))
+    assert marking["blocking:opponent:Bear"] == 2
+    marking = net.fire(marking, "assign:me:Trampler:opponent:Bear:lethal")
+    marking = net.fire(marking, "assign:me:Trampler:opponent:Bear:lethal")  # a second share, for the second Bear
+    assert not net.enabled(marking, net.transitions["assign:me:Trampler:opponent:Bear:lethal"])  # no third
+    marking = fire_passes_until(net, marking, "me", "endCombat", settle=True)
+    assert marking["gy:opponent"] == 2 and marking["lifeLost:opponent"] == 3  # 2 + 2 lethal, 3 trample over
+
+
+def test_damage_beyond_lethal_leaves_with_the_creature() -> None:
+    net = build_petri_net([BEAR] * 20, [OGRE] * 20)
+    # one Bear blocks the Ogre and takes 5: it dies, and no damage stays on the other Bear
+    marking = initial_marking(net, active="opponent", step="combatDamage")
+    marking.update({"bf:me:Bear": 1, "blocking:me:Bear": 1, "dmg:me:Bear": 5, "creatures:me": 2, "perms:me": 2})
+    marking = net.settle(marking)
+    assert marking["gy:me"] == 1 and marking.get("dmg:me:Bear", 0) == 0 and marking["bf:me:Bear"] == 1
+    # enough marked to kill two of the kind: both die, each with its toughness
+    marking = initial_marking(net, active="opponent", step="combatDamage")
+    marking.update({"blocking:me:Bear": 2, "dmg:me:Bear": 5, "creatures:me": 2, "perms:me": 2})
+    marking = net.settle(marking)
+    assert marking["gy:me"] == 2 and marking.get("dmg:me:Bear", 0) == 0
+
+
+LEECH: dict[str, Any] = {
+    "name": "Leech", "typeLine": "Creature — Zombie", "manaCost": "{B}{B}", "power": "2", "toughness": "2",
+    "rules": [{"kind": "activatedAbility", "source": {"kind": "self"},
+               "activationLimit": {"id": "once", "kind": "oncePerTurn"},
+               "costs": [{"kind": "payLife", "amount": {"kind": "integer", "value": 2},
+                          "player": {"kind": "controllerOf", "object": {"kind": "self"}}}],
+               "effects": [{"kind": "modifyPowerToughness", "object": {"kind": "self"},
+                            "duration": {"kind": "untilEndOfCurrentTurn"},
+                            "power": {"kind": "integer", "value": 2}, "toughness": {"kind": "integer", "value": 2}}]}],
+}
+
+
+def test_a_life_cost_is_paid_once_with_its_amount() -> None:
+    net = build_petri_net([LEECH] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Leech": 1, "startLife:me": 3, "once:me:Leech": 1})
+    marking = net.settle(net.fire(marking, "act:me:Leech:0"))
+    assert marking["lifeLost:me"] == 2 and marking.get("Alive:me", 0) == 1
+    assert marking["boostEot:me:Leech"] == 2

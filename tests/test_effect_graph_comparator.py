@@ -131,7 +131,7 @@ def test_live_power_is_compared_as_a_change() -> None:
                          calculatedStats={"a1": {"currentPower": 3, "currentToughness": 3}})  # an anthem
     marking = C.observed_marking(net, before, "p1")
     baseline = (C.view(net, marking), C.observed_view(net, before, "p1", marking=marking))
-    assert baseline[0]["power:me"] == 2 and baseline[1]["power:me"] == 3
+    assert baseline[0]["power:me"] == 3 and baseline[1]["power:me"] == 3  # the net reads the live power
     assert C.compare(C.view(net, marking), baseline[1], baseline=baseline) == []
     pumped = observation(player("p1", 20, battlefield=[martyr]), player("p2", 20),
                          calculatedStats={"a1": {"currentPower": 5, "currentToughness": 3}})
