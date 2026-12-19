@@ -82,6 +82,7 @@ export type Job = {
     matchup?: string;
     /** A table started from a position file: its goal and turn limit, shown at the table. */
     position?: PositionSummary;
+    positionSeats?: PositionSeat[];
     batchId?: string;
     replayId?: string | null;
     recordingStatus?: 'complete' | 'completed' | 'gameOver' | 'error' | 'timeout' | 'interrupted';
@@ -1194,7 +1195,13 @@ export async function loadLocalDecks(format: string, engineUrl: string): Promise
 export type PositionSummary = {
   file: string; name: string; description?: string; goal?: string; turnLimit?: number;
   turn?: number; step?: string; activePlayer?: number; error?: string;
+  /** Seat 1 then seat 2, as set in the file. */
+  players?: Array<{ name: string; life: number }>;
+  /** Wins by seat 1 on this computer: by the player, by an agent. */
+  solved?: { player: number; agent: number };
 };
+/** A seat of a position table, kept to start it again (Replay, Next). */
+export type PositionSeat = { kind: 'human' | 'agent'; agent_id?: string; playerId?: string };
 export type PositionFolder = { folder: string | null; error?: string; positions: PositionSummary[] };
 
 export async function loadPositions(): Promise<PositionFolder> {
@@ -1220,7 +1227,7 @@ export async function setPositionsFolder(folder: string): Promise<PositionFolder
 }
 
 /** A local table from a position file: seat 1 then seat 2, each the user or an agent. */
-export async function startPosition(file: string, seats: Array<{ kind: 'human' | 'agent'; agent_id?: string }>, engineUrl: string): Promise<Job> {
+export async function startPosition(file: string, seats: PositionSeat[], engineUrl: string): Promise<Job> {
   return json<Job>(await authorizedFetch('/api/v1/positions/start', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ file, seats, engine_url: engineUrl }),

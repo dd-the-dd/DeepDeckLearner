@@ -247,6 +247,10 @@ def list_positions(root: Path) -> dict[str, Any]:
             items.append({"file": path.name, **position_summary(position)})
         if len(items) >= MAX_FILES:
             break
+    solved = position_results(root)
+    for item in items:
+        if item["file"] in solved:
+            item["solved"] = solved[item["file"]]
     return {"folder": str(folder), "positions": items}
 
 
@@ -259,7 +263,55 @@ def position_summary(position: dict[str, Any]) -> dict[str, Any]:
         "turn": position["turn"],
         "step": position["step"],
         "activePlayer": position["activePlayer"],
+        "players": [
+            {"name": player["name"], "life": player["life"]} for player in position["players"]
+        ],
     }
+
+
+# -- results -----------------------------------------------------------------------------------
+# A position counts as solved when seat 1 wins it within its turn limit. The tally is kept on this
+# computer only (the data root's .deepdeck folder), by position file name.
+
+SOLVERS = ("player", "agent")
+
+
+def _results_path(root: Path) -> Path:
+    return root / ".deepdeck" / "position-results.json"
+
+
+def position_results(root: Path) -> dict[str, dict[str, int]]:
+    """Wins by seat 1, by file name: `{file: {"player": n, "agent": n}}`."""
+    try:
+        raw = json.loads(_results_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    positions = raw.get("positions") if isinstance(raw, dict) else None
+    if not isinstance(positions, dict):
+        return {}
+    return {
+        str(file): {solver: int(counts.get(solver, 0) or 0) for solver in SOLVERS}
+        for file, counts in positions.items()
+        if isinstance(counts, dict)
+    }
+
+
+def record_solved(root: Path, file_name: str, solver: str) -> dict[str, int]:
+    """Count one win of seat 1 on this position, by the player or by an agent."""
+    if solver not in SOLVERS:
+        raise ValueError("solver must be 'player' or 'agent'")
+    results = position_results(root)
+    counts = results.setdefault(file_name, {name: 0 for name in SOLVERS})
+    counts[solver] += 1
+    path = _results_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_suffix(".json.pending")
+    pending.write_text(
+        json.dumps({"schemaVersion": "position-results/v1", "positions": results}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    pending.replace(path)
+    return counts
 
 
 # -- validation --------------------------------------------------------------------------------
