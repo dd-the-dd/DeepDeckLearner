@@ -308,7 +308,7 @@ def compile_in_child(
         )
         process = subprocess.Popen(
             compile_command(spec),
-            env=dict(os.environ),
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},  # Its stderr is read as UTF-8.
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

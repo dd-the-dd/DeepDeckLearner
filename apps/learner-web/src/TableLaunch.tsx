@@ -12,6 +12,10 @@ export function mergeObservedJob(current: Job, incoming: Job): Job {
   return { ...incoming, details: { ...current.details, ...incoming.details } };
 }
 
+/** How often the job is read while its table is being prepared, then once its session exists. */
+const SESSION_POLL_MS = 250;
+const TABLE_POLL_MS = 1000;
+
 /** Observe the existing job; reconnecting must never launch another match. */
 export default function TableLaunch({ job, onUpdate, onClose }: {
   job: Job; onUpdate: (job: Job) => void; onClose: () => void;
@@ -20,12 +24,15 @@ export default function TableLaunch({ job, onUpdate, onClose }: {
   const [stopping, setStopping] = useState(false);
   const stopRequested = useRef(false);
   const pending = ['queued', 'running'].includes(job.status);
+  // Read often while the player waits for the session, which the parent then swaps
+  // this view for; a finished, failed or stopped job is no longer watched at all.
+  const interval = job.details?.sessionId ? TABLE_POLL_MS : SESSION_POLL_MS;
   useEffect(() => {
     if (!pending || stopping) return;
     let disposed = false;
     // Pushed over the live socket (short polls if it is down) until the session
     // exists: the parent then swaps this view for the table and this stops.
-    const stop = watchRoute(`/api/v1/jobs/${encodeURIComponent(job.id)}`, 1000, () => loadJob(job.id), raw => raw as Job, (latest) => {
+    const stop = watchRoute(`/api/v1/jobs/${encodeURIComponent(job.id)}`, interval, () => loadJob(job.id), raw => raw as Job, (latest) => {
       if (disposed || stopRequested.current) return;
       setError('');
       onUpdate(latest);
@@ -34,7 +41,7 @@ export default function TableLaunch({ job, onUpdate, onClose }: {
       setError(`Reconnecting to your existing table. ${reason.message || 'The local controller is unavailable.'}`);
     });
     return () => { disposed = true; stop(); };
-  }, [job.id, pending, stopping, onUpdate]);
+  }, [job.id, pending, stopping, interval, onUpdate]);
 
   async function cancel() {
     stopRequested.current = true;

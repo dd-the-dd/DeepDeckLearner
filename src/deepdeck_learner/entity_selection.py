@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import random
+import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -30,9 +32,22 @@ def matches(entity: dict[str, Any], seat: dict[str, Any], kind: str) -> bool:
     )
 
 
-def deck_catalog(root: Path, game_format: str) -> dict[str, dict[str, Any]]:
+_ID = re.compile(r"[A-Za-z0-9_.:-]{1,160}")
+_AGENT_ID = re.compile(r"programmatic-[a-f0-9]{12}")
+
+
+def deck_catalog(
+    root: Path, game_format: str, only: Iterable[str] | None = None
+) -> dict[str, dict[str, Any]]:
+    """The format's deck snapshots by version id; `only`: just these ids (each file read alone)."""
+    folder = root / ".deepdeck" / "decks"
+    paths = (
+        sorted(folder.glob("*.json"))
+        if only is None
+        else [folder / f"{deck_id}.json" for deck_id in sorted(set(only)) if _ID.fullmatch(deck_id)]
+    )
     result = {}
-    for path in sorted((root / ".deepdeck" / "decks").glob("*.json")):
+    for path in paths:
         try:
             deck = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(deck, dict) and deck.get("format") == game_format:
@@ -40,6 +55,45 @@ def deck_catalog(root: Path, game_format: str) -> dict[str, dict[str, Any]]:
         except (OSError, ValueError):
             continue
     return result
+
+
+def _named(seats: list[Any]) -> tuple[set[str], set[str]] | None:
+    """The deck and agent ids of seats that all name them (no random draw), else None."""
+    decks: set[str] = set()
+    agents: set[str] = set()
+    for seat in seats:
+        if not isinstance(seat, dict):
+            return None
+        deck_id = str(seat.get("deck_id", "random")) or "random"
+        if deck_id == "random" or not _ID.fullmatch(deck_id):
+            return None
+        decks.add(deck_id)
+        if seat.get("kind") != "human":
+            agent_id = str(seat.get("agent_id", ""))
+            if not _AGENT_ID.fullmatch(agent_id):
+                return None
+            agents.add(agent_id)
+    return decks, agents
+
+
+def _named_agents(root: Path, agent_ids: set[str]) -> list[dict[str, Any]] | None:
+    """These agents' policies as the full scan reads them (`agent_studio._load_json`); None when
+    one is not at its usual place, so the caller scans every agent as before."""
+    from .agent_studio import _load_json
+
+    agents = []
+    for agent_id in sorted(agent_ids):
+        path = root / ".deepdeck" / "agents" / agent_id / "agent.json"
+        if not path.is_file():
+            return None
+        try:
+            policy = _load_json(path)
+        except ValueError:
+            return None
+        if policy.get("id") != agent_id:
+            return None
+        agents.append(policy)
+    return agents
 
 
 def resolve_seats(
@@ -53,7 +107,16 @@ def resolve_seats(
     from .deck_legality import check, describe
 
     rng = random.Random(seed)
-    decks = deck_catalog(root, game_format)
+    # Seats that name their agent and deck read only those files (a table opens in milliseconds
+    # instead of reading every deck and agent); a random or filtered seat scans them all. The
+    # checks below are the same either way: a named seat only ever looks at what it names.
+    named = _named(seats)
+    agents = _named_agents(root, named[1]) if named else None
+    if named is not None and agents is not None:
+        decks = deck_catalog(root, game_format, only=named[0])
+    else:
+        decks = deck_catalog(root, game_format)
+        agents = list_agents(root)
     reports: dict[str, dict[str, Any]] = {}
 
     def illegal(key: str) -> bool:
@@ -62,7 +125,7 @@ def resolve_seats(
         if key not in reports:  # Cached card legalities, as in the pickers: no Scryfall wait.
             reports[key] = check(root, decks[key], fetch=False)
         return bool(reports[key]["status"] == "illegal")
-    agents = sorted(list_agents(root), key=lambda agent: agent["id"])
+    agents = sorted(agents, key=lambda agent: agent["id"])
     resolved = []
     for index, source in enumerate(seats, 1):
         if not isinstance(source, dict):

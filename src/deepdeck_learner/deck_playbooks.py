@@ -33,7 +33,7 @@ from deepdeck_examples.playbook.compiler import (
     playbook_key,
     stale_reason,
 )
-from deepdeck_examples.playbook.sources import PlaybookCompiler, playbook_path
+from deepdeck_examples.playbook.sources import PlaybookCompiler, playbook_path, replace_atomically
 
 STATUS_FILE = "status.json"
 LOCK_FILE = ".compile.lock"
@@ -64,7 +64,7 @@ def _write(path: Path, value: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(value, indent=1, ensure_ascii=False), "utf-8")
-    os.replace(temporary, path)
+    replace_atomically(temporary, path)
 
 
 @contextmanager
@@ -153,13 +153,35 @@ def check_deck_playbook(root: Path, deck_id: str, cards: Sequence[Mapping[str, A
     return deck_playbook_status(root, deck_id)
 
 
+DEFERRABLE = frozenset({"code", "missing"})
+"""What a table may leave to a background compile (`ensure_deck_playbook(defer=True)`): a
+playbook compiled by older code (still right about this deck and its rules) or none yet."""
+
+
 def ensure_deck_playbook(root: Path, deck_id: str, name: str, cards: Sequence[Mapping[str, Any]], *,
-                         log: Callable[[str], None] | None = None) -> dict[str, Any]:
+                         log: Callable[[str], None] | None = None, defer: bool = False) -> dict[str, Any]:
     """The deck's generic playbook, compiled first if it is missing or stale (about a minute);
-    a fresh one is used as it is. Returns the status with `folder` and `compiled` (bool)."""
+    a fresh one is used as it is. Returns the status with `folder` and `compiled` (bool).
+
+    `defer` (a table someone waits at): a playbook stale only because the code changed is used as
+    it is, and a missing one is left out (the plain pilot plays); nothing is compiled or locked,
+    and `deferred` names the reason, so the caller has it recompiled in the background. Another
+    deck version or a rules change is still compiled first: the old playbook would describe cards
+    that no longer play that way."""
     folder = deck_playbook_directory(root, deck_id)
+    key = playbook_key(deck_id, None, cards, None)
+    if defer:
+        playbook = _read(playbook_path(folder, deck_id, None))
+        reason = stale_reason(playbook, key)
+        if reason in DEFERRABLE:
+            if log:
+                log(f"Using the playbook of {name} compiled by older code; it is recompiled in the background."
+                    if reason == "code" else
+                    f"The playbook of {name} is not compiled yet: the plain pilot plays this game while it"
+                    " compiles in the background.")
+            return {**deck_playbook_status(root, deck_id), "folder": str(folder), "compiled": False,
+                    "deferred": reason}
     with _compile_lock(folder):
-        key = playbook_key(deck_id, None, cards, None)
         reason = _record_check(folder, deck_id, key)
         if reason is not None:
             if log:

@@ -9,6 +9,8 @@ report of two decks, all through the effect graph's public functions. The Learne
 from __future__ import annotations
 
 import json
+import os
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -112,11 +114,27 @@ def _fresh(path: Path, key: Mapping[str, Any]) -> bool:
         return False
 
 
+def replace_atomically(temporary: Path, path: Path, *, attempts: int = 40, delay: float = 0.05) -> None:
+    """Move a fully written file over `path` in one step: a reader sees the old playbook or the
+    new one, never a part. On Windows the replace fails while a reader has `path` open (a match
+    loading its playbook): wait for the read to end, then retry (two seconds at most)."""
+    for attempt in range(attempts):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                temporary.unlink(missing_ok=True)
+                raise
+            time.sleep(delay)
+
+
 def _write(path: Path, playbook: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
+    # Never `*.json`: the runtime loads every `*__*.json` of the folder.
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(playbook, separators=(",", ":"), ensure_ascii=False), "utf-8")
-    temporary.replace(path)
+    replace_atomically(temporary, path)
 
 
 class PlaybookCompiler:

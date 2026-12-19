@@ -33,7 +33,8 @@ AssistantRunner = Callable[
 
 LIVE_PATH = "/api/v1/live"
 MAX_SUBSCRIPTIONS = 16
-MIN_POLL_MS = 1_000
+MIN_POLL_MS = 250
+"""A table being prepared is read every 250 ms (`TableLaunch`): reading a job is a memory lookup."""
 MAX_POLL_MS = 60_000
 AUTH_TIMEOUT_SECONDS = 5.0
 POLL_REQUEST_TIMEOUT_SECONDS = 30.0

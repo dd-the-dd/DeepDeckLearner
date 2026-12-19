@@ -22,6 +22,7 @@ lines alone: it is what the agent plays until it knows the opponent's deck.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
@@ -45,25 +46,128 @@ MANA_ROLES = frozenset({"land", "supportLand"})
 GRAPH_FIELDS = ("name", "typeLine", "manaCost", "power", "toughness", "rules", "isSideboard")
 
 
-def compiler_version() -> str:
-    """The code version of compiled playbooks: this compiler, the hand model and the sources."""
+PACKAGE = Path(__file__).resolve().parent.parent
+"""`deepdeck_examples`: the package whose modules a playbook's output can depend on."""
+CODE_ROOTS = ("playbook/compiler.py", "playbook/sources.py", "playbook/hand_model.py")
+"""Where a compile starts: `sources` analyses the decks, `compiler` builds the tables, `hand_model`
+computes the mulligan baselines."""
+CODE_BOUNDARY = frozenset({"strategic_graph.py"})
+"""Where the closure stops: the agents' heuristics. `rule_language` imports it for one card-cost
+helper (`mana_value`); following its own imports would key every playbook on the pilot's decision
+nodes, targets and equity, which agent tuning edits every week and no compile runs."""
+CODE_MODULES = (
+    "rule_language.py",
+    "effect_graph/__init__.py", "effect_graph/analysis.py", "effect_graph/cast_profile.py",
+    "effect_graph/cast_report.py", "effect_graph/castability.py", "effect_graph/cuts.py",
+    "effect_graph/distributions.py", "effect_graph/factors.py", "effect_graph/graph.py",
+    "effect_graph/hands.py", "effect_graph/interaction.py", "effect_graph/land_play.py",
+    "effect_graph/lethal.py", "effect_graph/line_odds.py", "effect_graph/line_sim.py",
+    "effect_graph/lines.py", "effect_graph/locks.py", "effect_graph/loops.py",
+    "effect_graph/matchup_report.py", "effect_graph/quantities.py", "effect_graph/routes.py",
+    "effect_graph/spell_loops.py", "effect_graph/versus.py", "effect_graph/walker.py",
+    "effect_graph/win.py",
+    "playbook/compiler.py", "playbook/hand_model.py", "playbook/inference.py", "playbook/sources.py",
+)
+"""The modules a compiled playbook depends on, so the only ones in its code key: the compile's
+entry points (`CODE_ROOTS`) and every `deepdeck_examples` module they import, directly or not, lazy
+imports included, up to `CODE_BOUNDARY` (`import_closure`; a test keeps this list equal to it).
+
+A module outside it (the playbook runtime, the Petri net, the effect-graph search, comparator,
+adversary and relaxed solvers, the agents) never runs during a compile: editing it cannot change a
+playbook, so it no longer makes every deck's playbook stale. The list is fixed rather than computed
+at each key, which would parse some forty files (about a second) in every match worker."""
+
+
+def _imported_modules(path: Path) -> set[Path]:
+    """The `deepdeck_examples` modules `path` imports, at module level or inside a function."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: set[Path] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = path.parent
+                for _ in range(node.level - 1):
+                    base = base.parent
+                parts = node.module.split(".") if node.module else []
+            elif node.module and node.module.split(".")[0] == PACKAGE.name:
+                base, parts = PACKAGE, node.module.split(".")[1:]
+            else:
+                continue
+            target = base.joinpath(*parts)
+            for alias in node.names:
+                # `from .pkg import module` names a module; `from .module import name` a symbol.
+                for candidate in (target / f"{alias.name}.py", target / alias.name / "__init__.py",
+                                  target.with_suffix(".py") if parts else None, target / "__init__.py"):
+                    if candidate is not None and candidate.is_file():
+                        found.add(candidate.resolve())
+                        break
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if parts[0] == PACKAGE.name:
+                    for candidate in (PACKAGE.joinpath(*parts[1:]).with_suffix(".py"),
+                                      PACKAGE.joinpath(*parts[1:], "__init__.py")):
+                        if candidate.is_file():
+                            found.add(candidate.resolve())
+                            break
+    return {p for p in found if PACKAGE in p.parents}
+
+
+def import_closure() -> list[str]:
+    """`CODE_ROOTS` and every package module they import, directly or not, short of
+    `CODE_BOUNDARY` (paths relative to the package): what `CODE_MODULES` must list."""
+    seen: set[Path] = set()
+    todo = [(PACKAGE / root).resolve() for root in CODE_ROOTS]
+    while todo:
+        path = todo.pop()
+        if path in seen or not path.is_file() or path.relative_to(PACKAGE).as_posix() in CODE_BOUNDARY:
+            continue
+        seen.add(path)
+        todo.extend(_imported_modules(path) - seen)
+    return sorted(p.relative_to(PACKAGE).as_posix() for p in seen)
+
+
+def code_modules() -> list[Path]:
+    return [PACKAGE / name for name in sorted(CODE_MODULES)]
+
+
+_digests: dict[tuple[tuple[str, int, int], ...], str] = {}
+
+
+def _digest(paths: Iterable[Path]) -> str:
+    """The content digest of `paths`, read again only when one of them changed (size or time):
+    every playbook key and status needs it, and the files sit on a slow disk."""
+    files = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue  # A packaged build ships no sources.
+        files.append((path, stat.st_mtime_ns, stat.st_size))
+    stamp = tuple((str(path), mtime, size) for path, mtime, size in files)
+    cached = _digests.get(stamp)
+    if cached is not None:
+        return cached
     digest = hashlib.sha256()
-    here = Path(__file__).parent
-    for name in ("compiler.py", "hand_model.py", "sources.py"):
-        path = here / name
-        if path.is_file():
-            digest.update(path.read_bytes())
-    return digest.hexdigest()[:16]
+    for path, _mtime, _size in files:
+        digest.update(path.relative_to(PACKAGE).as_posix().encode("utf-8") + b"\0")
+        digest.update(path.read_bytes())
+    _digests[stamp] = value = digest.hexdigest()[:16]
+    return value
+
+
+def compiler_version() -> str:
+    """The code version of compiled playbooks outside the effect graph: the compiler, the hand
+    model, the sources and the other package modules they use (`code_modules`)."""
+    effect_graph = PACKAGE / "effect_graph"
+    return _digest(p for p in code_modules() if effect_graph not in p.parents)
 
 
 def effect_graph_version() -> str:
-    """The code version of the effect-graph analysis the playbook is compiled from."""
-    from .. import effect_graph
-
-    digest = hashlib.sha256()
-    for path in sorted(Path(effect_graph.__file__).parent.glob("*.py")):
-        digest.update(path.read_bytes())
-    return digest.hexdigest()[:16]
+    """The code version of the effect-graph analysis the playbook is compiled from: only the
+    effect-graph modules a compile imports (`code_modules`), not the whole folder."""
+    effect_graph = PACKAGE / "effect_graph"
+    return _digest(p for p in code_modules() if effect_graph in p.parents)
 
 
 def graph_cards(cards: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:

@@ -277,10 +277,16 @@ def note_storage_error(root: Path, error: Exception) -> None:
 
 
 def note_engine_analytics(root: Path, disabled: bool) -> None:
+    """Record whether the Engine records analytics; written only when the flag changes (every
+    table start reads it, and an unchanged flag is not worth a lock and a disk flush)."""
+    path = root / ".deepdeck/statistics-health.json"
     try:
+        if _object(path).get("engineAnalyticsDisabled") is disabled:
+            return
         with replay_storage_lock(root, namespace="statistics"):
-            path = root / ".deepdeck/statistics-health.json"
-            _atomic(path, _encoded({**_object(path), "engineAnalyticsDisabled": disabled}))
+            current = _object(path)
+            if current.get("engineAnalyticsDisabled") is not disabled:
+                _atomic(path, _encoded({**current, "engineAnalyticsDisabled": disabled}))
     except OSError:
         pass
 

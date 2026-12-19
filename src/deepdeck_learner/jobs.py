@@ -75,6 +75,9 @@ BATCH_KIND = "playtest.batch"
 TABLE_KIND = "playtest.table"
 MATCHMAKING_KIND = "matchmaking.agent"
 GAME_KINDS = frozenset({BATCH_KIND, TABLE_KIND, MATCHMAKING_KIND})
+SESSION_LOG_POLL_SECONDS = 0.1
+"""How often a table's worker log is read until its game session exists (the player waits)."""
+LOG_POLL_SECONDS = 0.5
 """Game processes: each runs under the per-match memory cap (`memory_guard`)."""
 REPLAY_COLLECTION_KIND = "replays.collect"
 DEPENDENCY_KINDS = {
@@ -216,7 +219,11 @@ class JobManager:
         stored = [json.loads(row[0]) for row in rows]
         live_commands = (
             self._live_process_commands()
-            if any(item.get("status") == "running" for item in stored)
+            if any(
+                item.get("status") == "running"
+                or (item.get("status") == "queued" and item.get("kind") in GAME_KINDS)
+                for item in stored
+            )
             else []
         )
         persisted = [
@@ -253,12 +260,16 @@ class JobManager:
     def _reconcile_persisted_job(
         job: dict[str, Any], live_commands: list[str] | None = None
     ) -> dict[str, Any]:
-        if job.get("status") != "running":
+        kind = job.get("kind")
+        # A game job is saved as running only once its worker started (`_run`): a saved
+        # "queued" game job whose server is gone either has that worker or never will.
+        if job.get("status") != "running" and not (
+            job.get("status") == "queued" and kind in GAME_KINDS
+        ):
             return job
         commands = live_commands
         if commands is None:
             commands = JobManager._live_process_commands()
-        kind = job.get("kind")
         if kind in {PLAYTEST_KIND, MATCHMAKING_KIND, BATCH_KIND, TABLE_KIND}:
             argv = [str(value).casefold() for value in job.get("argv", [])]
             run_id = next(
@@ -302,7 +313,7 @@ class JobManager:
                         else "--league-run-id" not in command and signature in command
                     )
                 ):
-                    return job
+                    return {**job, "status": "running"}
             return {
                 **job,
                 "status": "stopped",
@@ -1002,7 +1013,8 @@ class JobManager:
             ):
                 raise JobValidationError(f"A {dependency} dependency task is already running.")
             self._jobs[job.id] = job
-            self._persist(job)
+        # Outside the manager lock: a slow disk must not hold up every other job's reads.
+        self._persist(job)
         threading.Thread(target=self._run, args=(job,), daemon=True).start()
         return job.public()
 
@@ -2893,7 +2905,11 @@ class JobManager:
             return
         job.status = "running"
         job.started_at = utc_now()
-        self._persist(job)
+        if job.kind not in GAME_KINDS:
+            # A game's running state is saved once its worker started (one disk flush less
+            # before the player's table opens); until then the saved job stays queued, which a
+            # restart reconciles with the live workers (`_reconcile_persisted_job`).
+            self._persist(job)
         try:
             if job.kind == REPLAY_COLLECTION_KIND:
                 from .league_replays import LeagueReplayCollector
@@ -3082,7 +3098,10 @@ class JobManager:
             except ValueError:
                 playbook = None
             if isinstance(playbook, dict):
+                recompile = playbook.pop("recompile", None)
                 job.details = {**(job.details or {}), "playbook": playbook}
+                if isinstance(recompile, list):
+                    self._queue_playbook_compiles(recompile)
                 self._persist(job)
             return
 
@@ -3129,6 +3148,19 @@ class JobManager:
         job.details = details
         self._persist(job)
 
+    def _queue_playbook_compiles(self, deck_ids: list[Any]) -> None:
+        """A table started with a playbook compiled by older code, or none: recompile it in the
+        background (`format_pilots`, one deck at a time, never twice at once) for the next game."""
+        from .format_pilots import queue_compiles
+
+        valid = [
+            str(deck_id)
+            for deck_id in deck_ids[:8]
+            if isinstance(deck_id, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", deck_id)
+        ]
+        if valid:
+            queue_compiles(self.root, valid)
+
     def _run_durable_training_process(
         self, job: Job, environment: dict[str, str], *, log_path: Path | None = None
     ) -> int:
@@ -3154,9 +3186,15 @@ class JobManager:
             if job.stop_requested and process.poll() is None:
                 # A stop that raced the launch found no process to signal.
                 process.terminate()
+            if job.kind in GAME_KINDS:
+                self._persist(job)  # Running, now that the worker exists (see `_run`).
             while True:
+                # A table's log is read often until its session exists: the player waits.
+                waiting = job.kind == TABLE_KIND and not (job.details or {}).get("sessionId")
                 try:
-                    exit_code = process.wait(timeout=0.5)
+                    exit_code = process.wait(
+                        timeout=SESSION_LOG_POLL_SECONDS if waiting else LOG_POLL_SECONDS
+                    )
                 except subprocess.TimeoutExpired:
                     exit_code = None
                 offset = self._append_process_log(job, log_path, offset)
@@ -3195,6 +3233,10 @@ class JobManager:
             "DDL_PLATFORM_API_URL",
         }
         environment = {key: value for key, value in os.environ.items() if key in allowed}
+        # Workers print UTF-8, which is how their log is read back (`_append_process_log`).
+        # Without this, Python on Windows writes a redirected stdout in the ANSI code page
+        # (cp1252): "Legacy pilot · Playbook" reached the job as "Legacy pilot \ufffd Playbook".
+        environment["PYTHONIOENCODING"] = "utf-8"
         # Keep local jobs usable even if a user has entered an invalid server URL.
         with contextlib.suppress(ValueError):
             environment["DEEPDECK_PLATFORM_URL"] = league_platform_url()
