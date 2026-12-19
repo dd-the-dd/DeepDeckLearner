@@ -3717,16 +3717,18 @@ class NetBuilder:
             wheres = [(zone, f"{zone}:{q}:{kind}") for zone in BATTLEFIELD_ZONES] + \
                 [(place.split(":", 3)[3].replace(":", "@"), place) for place in pairs]
             for zone, place in wheres:
-                # the attacker leaves combat: its blocker no longer counts as blocking (the Engine's reading)
+                # the attacker leaves combat: its blocker no longer blocks and returns to the
+                # battlefield, untapped (the Engine's reading)
                 blocker = place.split(":")[3:5] if place.startswith("pair:") else []
-                left = [f"blocking:{blocker[0]}:{blocker[1]}"] if blocker else []
+                back = [(f"blocking:{blocker[0]}:{blocker[1]}", f"bf:{blocker[0]}:{blocker[1]}")] if blocker else []
                 regenerated = Transition(
                     f"{base.id}@{kind}:regenerated{'' if zone == 'bf' else '@' + zone}", base.kind, base.side,
                     base.card, f"{base.label} -> {kind} (regenerates)",
                     inputs=[*base.inputs, (shield, const(1)), (place, const(1))],
                     reads=list(base.reads), guards=list(base.guards),
                     outputs=[*base.outputs, (f"tapped:{q}:{kind}", const(1))],
-                    resets=[*base.resets, f"dmg:{q}:{kind}", *(out if zone not in IDLE_ZONES else []), *left],
+                    resets=[*base.resets, f"dmg:{q}:{kind}", *(out if zone not in IDLE_ZONES else [])],
+                    transfers=[*base.transfers, *back],
                     generic=base.generic, max_fires=base.max_fires,
                     provenance={**t.provenance, "regenerated": True})
                 self.net.add(regenerated)
