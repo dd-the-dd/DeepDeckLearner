@@ -844,6 +844,28 @@ def test_an_ability_on_its_own_source_is_activated_from_the_copy_of_the_moves_ki
     assert [a.id for a in agent._matching(decision_, net, Step("act:me:Wurm:0+menace@Wurm+menace"))] == ["act-w1"]
 
 
+def test_a_spell_aimed_at_the_bare_copy_does_not_target_the_one_wearing_an_aura() -> None:
+    from deepdeck_examples.effect_graph.petri import register_kind
+    from deepdeck_examples.effect_graph.search import Step
+
+    pump = {**creature("Pump", 0, 0), "typeLine": "Instant"}
+    net, _ = position(["Wurm"])
+    register_kind(net, "me", "Wurm+reach", power=7, toughness=7, keywords={"reach"}, card="Wurm")
+    for kind in ("Wurm", "Wurm+reach"):
+        _with(net, Transition(f"cast:me:Pump@{kind}:mine", "cast", "me", "Pump", f"Pump: {kind}",
+                              inputs=[("hand:me:Pump", const(1))], reads=[(f"bf:me:{kind}", const(1))],
+                              outputs=[("pumped", const(1))], provenance={"card": "Pump", "target": kind}))
+    options = [{"id": f"cast-{i}", "kind": "castSpell", "cardInstanceId": "p1", "label": "Cast Pump",
+                "decisions": {"targetPermanent": {"instanceId": i}}} for i in ("w1", "w2")]
+    aura = {"instanceId": "a1", "controller": ME, "owner": ME, "attachedTo": "w1",
+            "definition": {**creature("Web", 0, 0), "typeLine": "Enchantment - Aura"}}
+    decision_ = _priority([{"instanceId": "p1", "definition": pump}],
+                          [card("w1", WURM, ME), card("w2", WURM, ME), aura], [], options)
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Pump@Wurm:mine"))] == ["cast-w2"]
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Pump@Wurm+reach:mine"))] == ["cast-w1"]
+
+
 def test_a_modal_spell_is_cast_with_one_mode_at_its_base_cost() -> None:
     from deepdeck_examples.effect_graph.search import Step
 

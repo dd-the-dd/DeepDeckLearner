@@ -634,6 +634,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 (not theirs_only or controller not in {None, decision.player_id})
 
         narrowed = [a for a in actions if any(aimed_at(i) for i in _target_ids(_without(a, costs.get(a.id, set()))))]
+        if len(narrowed) > 1:
+            # copies of the card: the one dressed as the kind is (an Aura or Equipment on it, a keyword
+            # it gained: a derived kind `card+keyword`), or bare (the card's own kind)
+            own = {_keyword(k) for k in (net.kinds.get((found or "me", str(card))) or {}).get("keywords") or ()}
+            derived = "+" in kind
+            fit = [a for a in narrowed if any(aimed_at(i) and _dressed(decision, i, own) == derived
+                                              for i in _target_ids(_without(a, costs.get(a.id, set()))))]
+            narrowed = fit or narrowed
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
@@ -898,6 +906,17 @@ def _time_left_ms(decision: Decision) -> float | None:
     if isinstance(deadline, bool) or not isinstance(deadline, int | float):
         return None
     return float(deadline) - 1000 * time.time()
+
+
+def _dressed(decision: Decision, instance_id: str, own: set[str]) -> bool:
+    """A permanent something is attached to (an Aura, an Equipment), or that has a keyword its
+    card does not (`own`), as the Engine shows it."""
+    for player in decision.game.raw.get("players") or []:
+        for card in (player.get("battlefield") or []) if isinstance(player, Mapping) else []:
+            if isinstance(card, Mapping) and instance_id in {card.get("attachedTo"), card.get("attachedToId")}:
+                return True
+    stats = (decision.game.raw.get("calculatedStats") or {}).get(instance_id) or {}
+    return bool({_keyword(k) for k in stats.get("keywords") or ()} - own)
 
 
 def _card_name(decision: Decision, instance_id: str) -> str | None:
