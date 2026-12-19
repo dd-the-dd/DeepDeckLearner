@@ -963,3 +963,39 @@ def test_an_attacking_creature_may_be_sacrificed_before_it_deals_damage() -> Non
     marking.update({"bf:me:Outlet": 1, "atk:me:Bear": 1, "creatures:me": 2, "perms:me": 2})
     marking = net.fire(marking, "act:me:Outlet:0~Bear@atk")
     assert marking.get("atk:me:Bear", 0) == 0 and marking["creatures:me"] == 1 and marking["gy:me:Bear"] == 1
+
+
+TOOLS: dict[str, Any] = {  # equipped creature gets +2/+2; equip: sacrifice a creature
+    "name": "Tools", "typeLine": "Artifact — Equipment", "manaCost": "{3}",
+    "rules": [{"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+                  {"kind": "modifyPowerToughness", "objects": {"kind": "attachedPermanent", "attachment": {"kind": "self"}},
+                   "power": {"kind": "integer", "value": 2}, "toughness": {"kind": "integer", "value": 2}}]},
+              {"kind": "keywordAbility", "source": {"kind": "self"}, "ability": {"kind": "equip", "costs": [
+                  {"kind": "sacrificePermanent", "where": {"kind": "cardTypeContains", "value": "Creature"}}]}}],
+}
+VOID: dict[str, Any] = {  # a card that would go to an opponent's graveyard is exiled instead
+    "name": "Void", "typeLine": "Enchantment", "manaCost": "{2}{B}{B}",
+    "rules": [{"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+        {"kind": "replaceGraveyardDestination", "from": {"kind": "anyZone"}, "to": {"kind": "exile"},
+         "graveyardOwners": {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": {"kind": "self"}}},
+         "where": {"kind": "not", "operand": {"kind": "isToken"}}}]}],
+}
+
+
+def test_equip_pays_its_costs_at_sorcery_speed() -> None:
+    net = build_petri_net([TOOLS] * 5 + [BEAR] * 15, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Tools": 1, "bf:me:Bear": 2, "creatures:me": 2, "perms:me": 3})
+    marking = net.settle(net.fire(marking, "equip:me:Tools~Bear"))
+    assert marking["bf:me:Bear"] == 1 and marking["creatures:me"] == 1 and marking["gy:me:Bear"] == 1
+    assert marking["bf:me:Tools"] == 1
+
+
+def test_a_card_bound_for_a_replaced_graveyard_is_exiled_instead() -> None:
+    net = build_petri_net([BEAR] * 20, [VOID] * 5 + [BEAR] * 15)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:opponent:Void": 1, "gyExile:me": 1, "bf:me:Bear": 1, "creatures:me": 1, "perms:me": 1})
+    marking.update({"gy:me:Bear": 1, "gy:me": 1})  # a Bear just died
+    marking = net.settle(marking)
+    assert marking.get("gy:me:Bear", 0) == 0 and marking.get("gy:me", 0) == 0 and marking["exile:me"] == 1
+    assert "exileInstead:opponent:Bear" not in net.transitions  # only the opponents' graveyards
