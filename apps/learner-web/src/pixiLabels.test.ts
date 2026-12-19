@@ -57,6 +57,7 @@ describe("Pixi table text", () => {
 
   test("hides developer text from players", () => {
     expect(PIXI_LABELS.liveHint).toBe("");
+    expect(PIXI_LABELS.prototypeHint).toBe("");
     expect(PIXI_LABELS.replayHint).toBe("");
     expect(PIXI_HOST_PROPS.showDiagnostics).toBe(false);
     expect(PIXI_HOST_PROPS.labels).toBe(PIXI_LABELS);
