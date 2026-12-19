@@ -52,7 +52,7 @@ from .effect_graph.comparator import (
 )
 from .effect_graph.petri import PetriNet, marking_from_decision
 from .effect_graph.search import SearchResult, Step
-from .net_planner import NOT_ACTIONS, NetPlannerAgent, _fold, _names
+from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
 
 MODEL = "net-andor/v2"
 PLAYSET = 4
@@ -409,7 +409,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return t.kind == "pass"
         kind = {"castSpell": "cast", "playLand": "land", "activateAbility": "activate"}.get(action.kind)
         return kind == t.kind and t.side in (None, "me") and \
-            _fold(t.card) in _names(getattr(decision.card_for(action), "name", None))
+            _fold(_acting_card(net, t)) in _names(getattr(decision.card_for(action), "name", None))
 
     def _action_for(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
         step = self._action_step(net, steps)

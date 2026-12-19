@@ -123,3 +123,20 @@ def test_the_v3_seat_variant_is_named() -> None:
     assert with_playbook_suffix("Tempo", "v3") == "Tempo · Playbook v3"
     assert with_playbook_suffix("Tempo · Playbook v3", "v3") == "Tempo · Playbook v3"
     assert with_playbook_suffix("Tempo · Playbook v3", "v1") == "Tempo · Playbook v3 · Playbook"
+
+
+def test_an_ability_granted_to_a_creature_is_activated_from_that_creature() -> None:
+    from test_effect_graph_petri_granted import BEAR, LESSON, WOLF
+
+    from deepdeck_examples.effect_graph.search import Step
+
+    net = build_petri_net([LESSON] * 10 + [BEAR] * 10, [WOLF] * 20)
+    bear = {"instanceId": "b1", "controller": ME, "owner": ME, "definition": BEAR}
+    raw = observation("precombatMain", 20)
+    raw["players"][0]["battlefield"] = [bear]
+    options = [{"id": "act", "kind": "activateAbility", "cardInstanceId": "b1", "label": "Activate Bear",
+                "decisions": {"abilityRuleIndex": 3}},
+               {"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    decision_ = Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+    step = Step("act:me:Lesson:granted:0:0@Wolf@by:Bear")
+    assert [a.id for a in NetPlannerAgent(Stub())._matching(decision_, net, step)] == ["act"]
