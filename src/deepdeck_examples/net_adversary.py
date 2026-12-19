@@ -626,19 +626,33 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
         # the one the plan's step aimed at, on the side it aimed at
         source, card, theirs = self._aimed
+        on_side: list[Action] = []
         for action in decision.actions:
             if _fold(source) not in _names(getattr(decision.card_for(action), "name", None)):
                 continue
             targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
-            if targets and all(target is not None and _fold(card) in _names(target.name)
-                               and (target.controller != decision.player_id) == theirs for target in targets):
-                self._aimed = None
-                self.counters["planned.target"] += 1
-                self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
-                                     "reason": f"{action.label or action.id}: the plan's step aimed at {card}.",
-                                     "netPlan": {"model": MODEL}}
-                return decision.choose(action)
+            if not targets or not all(target is not None and (target.controller != decision.player_id) == theirs
+                                      for target in targets):
+                continue
+            on_side.append(action)
+            if all(target is not None and _fold(card) in _names(target.name) for target in targets):
+                return self._aimed_choice(decision, action, "planned.target",
+                                          f"{action.label or action.id}: the plan's step aimed at {card}.")
+        if on_side:
+            # the planned target left before the trigger resolved (sacrificed in response): the
+            # line no longer holds (the next decision re-proves), but the target stays on the side
+            # the plan aimed at, never a permanent of the other side
+            return self._aimed_choice(decision, on_side[0], "planned.targetGone",
+                                      f"{on_side[0].label or on_side[0].id}: {card}, the plan's target, is gone; "
+                                      f"a target on the same side instead.")
         return None
+
+    def _aimed_choice(self, decision: Decision, action: Action, counter: str, reason: str) -> DecisionResponse:
+        self._aimed = None
+        self.counters[counter] += 1
+        self._explanation = {"kind": decision.kind, "choice": action.label or action.id, "reason": reason,
+                             "netPlan": {"model": MODEL}}
+        return decision.choose(action)
 
     # -- explanations
 

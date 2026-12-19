@@ -969,6 +969,14 @@ def test_a_target_chosen_as_the_trigger_resolves_is_the_one_the_plan_aimed_at() 
     game["players"][1]["battlefield"] = [card("b2", BEAR, THEM)]
     response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
     assert response.action_id == "target-b2" and agent.counters["planned.target"] == 1
+    # the planned Bear left in response: another of their permanents, never my own Wurm
+    assert [a.id for a in agent._matching(_priority([zap], [], [], cast), net, Step("cast:me:Zap@Bear"))] == ["cast-zap"]
+    options = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "z1", "label": "Choose targets",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("w1", "o2")]
+    game["players"][1]["battlefield"] = [card("o2", OX, THEM)]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-o2" and agent.counters["planned.targetGone"] == 1
 
 
 def _zap_cast(*targets: tuple[str, ...], x: int | None = None) -> list[dict[str, Any]]:
