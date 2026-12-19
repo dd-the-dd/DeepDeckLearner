@@ -20,7 +20,8 @@ BOUNCER: dict[str, Any] = {  # when it enters, return target creature an opponen
                                    "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
                "effects": [{"kind": "returnToOwnersHand", "object": {"kind": "chosenTarget", "id": "targetPermanent"}}]}],
 }
-MOCKERY: dict[str, Any] = {  # put target creature card from an opponent's graveyard onto the battlefield under your control
+MOCKERY: dict[str, Any] = {  # put target creature card from an opponent's graveyard onto the battlefield under your control;
+    # sacrifice it at the beginning of the next end step
     "name": "Mockery", "typeLine": "Instant", "manaCost": "{B}",
     "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
                "declaration": {"kind": "castingDeclaration", "decisions": [
@@ -29,7 +30,10 @@ MOCKERY: dict[str, Any] = {  # put target creature card from an opponent's grave
                                    "zone": {"kind": "anyGraveyard"},
                                    "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
                "effects": [{"kind": "moveCards", "bind": "moved", "cards": {"kind": "chosenTargets", "id": "card"},
-                            "to": {"kind": "battlefield", "player": CONTROLLER, "tapped": False}}]}],
+                            "to": {"kind": "battlefield", "player": CONTROLLER, "tapped": False}},
+                           {"kind": "installDelayedStepTrigger", "step": "endStep", "controller": CONTROLLER,
+                            "captureBindings": ["moved"], "effects": [{"kind": "sacrificePermanent", "permanent": {
+                                "kind": "singleBoundObject", "binding": "moved"}}]}]}],
 }
 
 
@@ -45,3 +49,10 @@ def test_a_stolen_creatures_enter_trigger_is_aimed_from_its_new_controllers_side
     marking = net.fire(marking, bounce)
     assert marking.get("bf:opponent:Bear", 0) == 0 and marking["hand:opponent:Bear"] == 1
     assert marking["new:me:stolen:Bouncer"] == 1
+
+
+def test_a_delayed_sacrifice_is_not_made_as_the_spell_resolves() -> None:
+    net = build_petri_net([MOCKERY] * 10 + [BEAR] * 10, [BOUNCER] * 10 + [BEAR] * 10)
+    for t in net.transitions.values():
+        if t.card == "Mockery" and t.kind == "cast":
+            assert "perms:me" not in {p for p, _ in t.inputs}, t.id

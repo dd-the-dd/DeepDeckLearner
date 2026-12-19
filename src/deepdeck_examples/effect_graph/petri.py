@@ -1699,9 +1699,15 @@ class NetBuilder:
         other_side = "opponent" if side == "me" else "me"
         draw_paths = {(e["from"], e["provenance"].get("path")) for e in edges
                       if e["type"] == "consumes" and str(e["from"]).endswith(":library")}
+        ability_card = self.definitions.get(side, {}).get(name) or {}
         for edge in edges:
             kind = edge["type"]
             q = edge.get("quantity")
+            if _delayed(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                # a delayed trigger's effect ("at the beginning of the next end step, sacrifice
+                # it"): not done as the ability resolves, so the next main phase and combat do not see it
+                self.net.unclassified[f"delayed:{edge.get('effect')}"] += 1
+                continue
             if kind == "produces" and edge["from"] == ability:
                 _, owner, resource = str(edge["to"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
@@ -5503,6 +5509,21 @@ def _mirrored_arcs(entry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
     return [(_mirrored_place(p), w) for p, w in inputs], [(_mirrored_place(p), w) for p, w in outputs], [({**edge, "from": _mirrored_place(str(edge.get("from"))),
                                            "to": _mirrored_place(str(edge.get("to")))}, how, what)
                                           for edge, how, what in picks]
+
+
+def _delayed(definition: Mapping[str, Any], path: str) -> bool:
+    """The effect at `path` lies inside a delayed trigger an ability installs (CR 603.7)."""
+    head = re.match(r"rules\[\d+\](?:\.effects\[\d+\])+", path)
+    if not head:
+        return False
+    steps = re.findall(r"\.effects\[\d+\]", head.group(0))
+    at = head.group(0)[: head.group(0).index(".effects")]
+    for step in steps[:-1] if path == head.group(0) else steps:
+        at += step
+        node = _node_at(definition.get("rules"), at)
+        if isinstance(node, Mapping) and node.get("kind") == "installDelayedStepTrigger":
+            return True
+    return False
 
 
 def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
