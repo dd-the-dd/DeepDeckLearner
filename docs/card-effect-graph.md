@@ -1036,8 +1036,8 @@ probability of the draws and of the opponent actually holding the answer. Two mo
 same tree:
 
 1. **Proof-number search** (Allis, van der Meulen and van den Herik 1994) for "win this turn":
-   proof and disproof numbers, with my OR nodes started at h_me instead of 1, so the cheaper line
-   is expanded first. A transposition table is keyed on the marking and who is to move, and
+   proof and disproof numbers, with every evaluated node (mine and the opponent's) started at
+   h_me instead of 1, so the cheaper line is expanded first. A transposition table is keyed on the marking and who is to move, and
    cycles are excluded on the current path. The horizon is the end of my turn. Budget: 3,000
    nodes and 400 ms (1,500 ms for the turn's first search).
    - A position is won once every opponent has lost and I have not (CR 104.2a): the line needs

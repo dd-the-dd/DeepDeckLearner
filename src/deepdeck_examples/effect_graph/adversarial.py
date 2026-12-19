@@ -581,7 +581,9 @@ class AndOrSearch:
         if h == INF:
             node.pn, node.dn = INF, 0.0  # not even the relaxed world wins: a safe cut
             return
-        node.pn, node.dn = (max(1.0, h), 1.0) if node.mine else (1.0, 1.0)
+        # both sides start at h: an AND node's pass child holds the same marking, so h is as good
+        # an estimate of its proof as of an OR node's (it was computed for it anyway)
+        node.pn, node.dn = max(1.0, h), 1.0
 
     @staticmethod
     def _key(node: Node) -> Any:
