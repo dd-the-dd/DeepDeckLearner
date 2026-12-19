@@ -1946,6 +1946,8 @@ class JobManager:
         engine_url = str(raw.get("engine_url", "http://127.0.0.1:8787"))
         if not is_loopback_url(engine_url):
             raise JobValidationError("Local AI batches require a loopback Engine URL.")
+        if interactive and raw.get("position") is not None:
+            return self._position_command(raw, engine_url)
         game_format = str(raw.get("format", "legacy")).casefold()
         if game_format not in {"legacy", "commander"}:
             raise JobValidationError("Format must be legacy or commander.")
@@ -2178,6 +2180,140 @@ class JobManager:
                 engine_url,
             ],
             f"Local {game_format} table" if interactive else f"{games} game {game_format} AI batch",
+            batch_directory,
+        )
+
+    def _position_command(
+        self, raw: dict[str, Any], engine_url: str
+    ) -> tuple[list[str], str, Path]:
+        """A local table that starts from a position file of the user's positions folder
+        (`game_positions`): two seats, each the user or any programmatic agent."""
+        from . import game_positions
+        from .local_seats import local_player_ids
+
+        try:
+            path = game_positions.position_path(self.root, raw.get("position"))
+            position = game_positions.read_position(path)
+        except game_positions.PositionError as error:
+            raise JobValidationError(str(error)) from error
+        seats = raw.get("seats")
+        if not isinstance(seats, list) or len(seats) != 2:
+            raise JobValidationError("A position table requires exactly 2 seats.")
+        kinds = []
+        for seat in seats:
+            kind = seat.get("kind") if isinstance(seat, dict) else None
+            if kind not in {"human", "agent"}:
+                raise JobValidationError("Each seat is the player or an agent.")
+            kinds.append(str(kind))
+        humans = kinds.count("human")
+        try:
+            play_settings = local_play_settings(
+                {**raw, "starting_seat": position["activePlayer"]}, seats=2, has_human=humans > 0
+            )
+        except ValueError as error:
+            raise JobValidationError(str(error)) from error
+        player_ids = local_player_ids(kinds)
+        try:
+            prepared = game_positions.prepare_position(
+                self.root, engine_url, position, player_ids
+            )
+        except (game_positions.PositionError, CardModelError) as error:
+            raise JobValidationError(str(error)) from error
+        play_settings["maxTurns"] = prepared["maxTurns"]
+        deck_id = f"position-{uuid.uuid4().hex[:12]}"
+        prepared_seats: list[dict[str, Any]] = []
+        for index, (seat, kind, cards) in enumerate(
+            zip(seats, kinds, prepared["decks"], strict=True), start=1
+        ):
+            player_name = position["players"][index - 1]["name"]
+            deck = {"id": f"{deck_id}-{index}", "name": position["name"], "cards": cards}
+            if kind == "human":
+                prepared_seats.append(
+                    {
+                        "kind": "human",
+                        "agentId": "local-player" if humans == 1 or index == 1 else
+                        f"local-player-seat-{index}",
+                        "name": player_name or (f"Player {index}" if humans > 1 else "You"),
+                        "randomDeck": False,
+                        "decks": [deck],
+                    }
+                )
+                continue
+            agent_id = str(seat.get("agent_id", "")).strip()
+            if not re.fullmatch(r"programmatic-[a-f0-9]{12}", agent_id):
+                raise JobValidationError(f"Choose a programmatic agent for seat {index}.")
+            policy_path = self.root / ".deepdeck" / "agents" / agent_id / "agent.json"
+            try:
+                policy = json.loads(policy_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise JobValidationError(f"The agent in seat {index} is unavailable.") from error
+            if (
+                not isinstance(policy, dict)
+                or policy.get("schemaVersion") != "deepdeck-programmatic-agent/v1"
+            ):
+                raise JobValidationError(f"The agent in seat {index} is unavailable.")
+            prepared_seats.append(
+                {
+                    "agentId": agent_id,
+                    "name": str(policy.get("name", f"Agent seat {index}")),
+                    "policyPath": str(policy_path),
+                    "policyRevision": int(policy.get("revision", 1)),
+                    "kind": "agent",
+                    "randomDeck": False,
+                    "decks": [deck],
+                }
+            )
+        batch_id = uuid.uuid4().hex[:16]
+        batch_directory = self.root / ".deepdeck" / "batches" / batch_id
+        batch_directory.mkdir(parents=True, exist_ok=False)
+        summary = {"file": path.name, **game_positions.position_summary(position)}
+        spec = {
+            "schemaVersion": "deepdeck-local-batch-spec/v1",
+            "id": batch_id,
+            "format": "legacy",
+            "games": 1,
+            "interactive": True,
+            "seed": play_settings["firstSeed"],
+            "firstSeed": play_settings["firstSeed"],
+            "selectionVersion": "per-match/v1",
+            "startingSeat": position["activePlayer"],
+            "maxTurns": prepared["maxTurns"],
+            "humanDecisionTimeoutSeconds": play_settings["humanDecisionTimeoutSeconds"],
+            "aiSpeed": play_settings["aiSpeed"],
+            "gameTimeoutSeconds": play_settings["matchTimeoutSeconds"],
+            "playSettings": play_settings,
+            "seats": prepared_seats,
+            # `local_batch` starts the Engine session from this position (game mode `free`).
+            "position": prepared["position"],
+            "positionSummary": summary,
+        }
+        spec_path = batch_directory / "batch-spec.json"
+        spec_path.write_text(json.dumps(spec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        raw["_job_details"] = {
+            "engineUrl": engine_url,
+            "batchId": batch_id,
+            "completed": 0,
+            "total": 1,
+            "playSettings": play_settings,
+            "position": summary,
+            "seats": [
+                {"agentId": seat["agentId"], "name": seat["name"], "deckIds": []}
+                for seat in prepared_seats
+            ],
+        }
+        return (
+            [
+                sys.executable,
+                "-m",
+                "deepdeck_examples.local_batch",
+                "--root",
+                str(self.root),
+                "--spec",
+                str(spec_path),
+                "--engine-url",
+                engine_url,
+            ],
+            f"Position · {position['name']}",
             batch_directory,
         )
 

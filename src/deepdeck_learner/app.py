@@ -18,7 +18,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import card_images, chatgpt_auth
+from . import card_images, chatgpt_auth, game_positions
 from .agent_studio import (
     AgentRevisionConflict,
     agent_revisions,
@@ -1778,6 +1778,38 @@ def create_app(root: Path | None = None) -> FastAPI:
         authorize(x_deepdeck_token)
         try:
             return manager.create(payload)
+        except JobValidationError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.get("/api/v1/positions")
+    def positions() -> dict[str, Any]:
+        return game_positions.list_positions(resolved_root)
+
+    @app.put("/api/v1/positions/folder")
+    def set_positions_folder(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        authorize(x_deepdeck_token)
+        try:
+            return game_positions.save_positions_folder(resolved_root, payload.get("folder"))
+        except game_positions.PositionError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/api/v1/positions/start", status_code=202)
+    def start_position(
+        payload: dict[str, Any], x_deepdeck_token: str | None = Header(default=None)
+    ) -> dict[str, Any]:
+        """A local table from a position file: `{file, seats: [{kind, agent_id?}] x2}`."""
+        authorize(x_deepdeck_token)
+        request = {
+            key: payload[key]
+            for key in ("seats", "engine_url", "ai_speed", "human_decision_timeout_seconds",
+                        "match_timeout_seconds")
+            if key in payload
+        }
+        try:
+            return manager.create({**request, "kind": "playtest.table",
+                                   "position": payload.get("file")})
         except JobValidationError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

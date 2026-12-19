@@ -12,6 +12,7 @@ Second level of detail. For the whole Learner, see `deepdeck-learner-overview`.
 | HTTP API (all routes) | `app.py` (1,400 lines: grep the route path), `cli.py` (entry: `python -m deepdeck_learner.cli --port 8765`) |
 | Jobs and workers | `jobs.py` (`JobManager`, `Job`; 2,800 lines). Workers get an allow-listed environment only (`_child_environment`): custom env vars do not reach them |
 | Benchmarks | `benchmarks.py` |
+| Game positions (start a table from a position file of the user's folder) | `game_positions.py`, `jobs._position_command`, `local_batch` (`spec["position"]`); doc `docs/game-positions.md` |
 | Local competitions | `competitions.py`, `competition_recordings.py`, `commander_season.py` (doc `docs/local-competitions.md`) |
 | League | `league_queue.py`, `league_lifecycle.py`, `league_replays.py`, `league_connection.py`, `league_account.py`, `league_capacity.py`, `league_rotation_io.py`, `league_mcp.py` |
 | Decks | `deck_import.py`, `deck_sync.py`, `deck_workshop.py`, `deck_inspection.py`, `deck_legality.py`, `deck_edits.py`, `deck_visuals.py`, `catalogs.py`, `card_models.py`, `matchup_analysis.py` (`POST /api/v1/analysis/matchup`: effect graph of two decks) |

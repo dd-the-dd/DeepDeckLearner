@@ -19,6 +19,7 @@ from deepdeck_agent import (
     AgentRunner,
     Decision,
     DecisionResponse,
+    DeckPolicy,
     Event,
     Game,
     PlaySpeed,
@@ -215,6 +216,7 @@ def _runner(
     cast_equity: bool = False,
     net_planner: bool | str = False,
     on_agent: Callable[[Any], None] | None = None,
+    extra_formats: Sequence[str] = (),
 ) -> AgentRunner:
     agent, policy = load_programmatic_agent(
         policy_path, shared_playbooks=shared_playbooks, cast_equity=cast_equity,
@@ -227,6 +229,14 @@ def _runner(
     config = programmatic_config(policy)
     if namespace:
         config = replace(config, agent_id=f"{config.agent_id}.local.{namespace}")
+    if extra_formats:
+        # A set position plays in the Engine's free-form game mode, with the position's own
+        # cards rather than one of the agent's decks.
+        config = replace(
+            config,
+            formats=tuple(dict.fromkeys((*config.formats, *extra_formats))),
+            decks=DeckPolicy.all(),
+        )
     return AgentRunner(
         agent=agent,
         config=config,
@@ -818,11 +828,12 @@ async def _one_game(
         recorder.reset()
     frames = recorder.frames if recorder is not None else []
     started_at = time.monotonic()
-    # Also repairs tables frozen before decks were checked, so a paused
-    # competition can resume. The saved deck is left as it is.
-    decks = _legal_decks(
-        root, decks if decks is not None else _selected_decks(spec, randomizer), spec["format"]
-    )
+    position = spec.get("position")
+    decks = decks if decks is not None else _selected_decks(spec, randomizer)
+    if position is None:
+        # Also repairs tables frozen before decks were checked, so a paused
+        # competition can resume. The saved deck is left as it is.
+        decks = _legal_decks(root, decks, spec["format"])
     # Warm card art (main + sideboard) off the event loop; never blocks or fails a table.
     if any(seat.get("kind") == "human" for seat in spec["seats"]):
         card_images.prefetch_in_background(root, decks)
@@ -874,6 +885,10 @@ async def _one_game(
         "mulliganEnabled": True,
         "freeMulligans": 1 if spec["format"] == "commander" else 0,
     }
+    if position is not None:
+        # A set position (`game_positions`): a free-form single game, no shuffle or mulligan.
+        payload.update(gameMode="free", bestOf=1, position=position, mulliganEnabled=False)
+        payload.pop("freeMulligans")
     idle_seconds = spec.get("humanDecisionTimeoutSeconds")
     if human_ids and idle_seconds is not None:
         payload["humanDecisionTimeoutMs"] = int(idle_seconds) * 1000
@@ -1000,7 +1015,9 @@ async def _one_game(
                 "sessionStatus": "playing",
                 "humanPlayerIds": human_ids,
                 "currentMatchIndex": game_index,
-                "matchup": f"{len(decks)} players · "
+                "matchup": f"Position · {spec['positionSummary']['name']}"
+                if position is not None
+                else f"{len(decks)} players · "
                 + " vs ".join(dict.fromkeys(deck["name"] for deck in decks)),
             }
         ),
@@ -1106,7 +1123,8 @@ async def _one_game(
                     },
                 )
             )
-        _append_results(root, result_rows)
+        if position is None:  # A set position is a study, not a match for the statistics.
+            _append_results(root, result_rows)
         return {
             "sessionId": session_id,
             "replayId": available_replay_id,
@@ -1195,6 +1213,7 @@ async def run(arguments: argparse.Namespace) -> None:
                 cast_equity=variant in ("playbook-v2", "playbook-v3", "playbook-v3.1"),
                 net_planner={"playbook-v3": "v3", "playbook-v3.1": "v3.1"}.get(variant or "", False),
                 on_agent=keep if variant else None,
+                extra_formats=("free",) if match_spec.get("position") is not None else (),
             )
             runners[key] = runner
             serve_tasks.append(asyncio.create_task(runner.serve()))

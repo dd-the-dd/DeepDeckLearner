@@ -54,6 +54,7 @@ import { agentPlayDraft, initialPreparations, type PlaySeat as Seat, type PlayPr
 import {playPool} from './play-pool';
 import PlayPoolPreview from './PlayPoolPreview';
 import Notice from './Notice';
+import PositionLoader from './PositionLoader';
 import {
   ApiError,
   chatWithAgentStudio,
@@ -208,6 +209,7 @@ export function PlayHub({
   onDraftChange?: (draft: PlayHubDraft) => void;
 }) {
   const preferredAgent = agents.find((agent) => agent.id === preferredAgentId);
+  const [loadingPosition, setLoadingPosition] = useState(false);
   const [mode, setMode] = useState<PlayHubDraft['mode']>(initialDraft?.mode ?? (initialCompetition ? 'competition' : initialBatchSize ? "batch" : "table"));
   const [games, setGames] = useState(initialDraft?.games ?? (initialBatchSize || 10));
   const [starting, setStarting] = useState(false);
@@ -327,8 +329,10 @@ export function PlayHub({
     }
   }
 
+  if (loadingPosition) return <PositionLoader agents={agents} engineUrl={status?.engine.url ?? 'http://127.0.0.1:8787'} ready={Boolean(status?.engine.healthy)} onStarted={onStarted} onBack={() => setLoadingPosition(false)} />;
   if (mode === 'competition') return <div className="play-hub"><section className="setup-card competition-mode-bar"><div className="competition-actions"><button type="button" onClick={() => setMode('table')}>← Play a game</button><button type="button" onClick={() => setMode('batch')}>Simple AI batch</button><strong>Competition batch</strong></div></section><CompetitionBuilder agents={agents} decks={decks} refreshDecks={refreshDecks ?? refresh} engineUrl={status?.engine.url ?? 'http://127.0.0.1:8787'} ready={Boolean(status?.engine.healthy)} enginePreparing={Boolean(engineJob)} engineError={latestEngineJob?.status === 'failed' ? latestEngineJob.logs?.at(-1) ?? 'The local worker failed.' : undefined} onStartEngine={async () => {onStarted(await startJob({kind: 'dependency.engine.start'}));}} onCreated={competition => onCompetitionCreated?.(competition)} /></div>;
   return <div className="play-hub">
+    <button type="button" className="competition-entry" onClick={() => setLoadingPosition(true)}><Icon name="play" /><span><strong>Load a position</strong><small>Play a set position yourself, or watch an agent play it</small></span><span>Choose →</span></button>
     <button type="button" className="competition-entry" onClick={() => setMode('competition')}><Icon name="trophy" /><span><strong>Organize a competition</strong><small>Elimination · Round robin · Swiss · Custom loss limit</small></span><span>Configure →</span></button>
     <section className="setup-card">
       <div className="setup-strip">
@@ -874,7 +878,7 @@ export default function PlayerApp() {
     tableView = <TableLaunch key={activeJob.id} job={activeJob} onUpdate={observeActiveJob} onClose={() => { setActiveJob(null); returnToLab(); void refresh(); }} />;
   }
 
-  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} leaveRequest={leaveRequest} onClose={async (finished) => {
+  if (activeSession && activeJob) tableView = <div className="full-game"><Suspense fallback={<div className="stage-loading">Opening your table…</div>}><LocalPixiTable position={activeJob.details?.position} humanPlayerIds={activeJob.details?.humanPlayerIds} deckVersionIds={activeJob.details?.deckVersionIds ?? [activeJob.details?.playerDeck?.id ?? "", activeJob.details?.opponentDeck?.id ?? ""].filter(Boolean)} engineUrl={activeJob.details?.engineUrl ?? status?.engine.url ?? "http://127.0.0.1:8787"} sessionId={activeSession} matchup={activeJob.details?.matchup ?? `${activeJob.details?.playerDeck?.name ?? "Player"} vs ${activeJob.details?.opponentDeck?.name ?? "Agent"}`} leaveRequest={leaveRequest} onClose={async (finished) => {
     try { if (!finished && !jobResultRecorded(activeJob)) await stopJob(activeJob.id); }
     catch (reason) {
       // The table stays open with its error: put its URL back so the address bar matches.
