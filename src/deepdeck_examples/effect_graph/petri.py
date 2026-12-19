@@ -1507,6 +1507,10 @@ class NetBuilder:
         self.statics: list[tuple[str, str, Mapping[str, Any]]] = []
         self._scope: tuple[str, str] | None = None
         self._chosen: dict[str, float] = {}
+        self._grant_pump = False
+        """The picks being expanded grant a keyword that carries a pump (`expand_picks`)."""
+        self._bare_pumps: set[str] = set()
+        """Untargeted bases of a mandatory pump, kept for the grant and dropped after it."""
         """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
         self._player_arcs: dict[str, dict[str, dict[str, tuple[str, Expr]]]] = defaultdict(dict)
         """Per ability, per effect path: the life arc to each player an effect on a target player
@@ -1967,13 +1971,19 @@ class NetBuilder:
         targets = [p for p in picks if p[1] == "target"]
         grants = [p for p in picks if p[1] == "grant"]
         out = self._expand_picked(base, [p for p in picks if p[1] not in {"target", "grant"}])
+        # a pump that comes with a keyword lands on my creature through the grant (`expand_grant`),
+        # from the untargeted base: the target variants leave both to it
+        self._grant_pump = any(effect.get("pump") for effect, _, _ in grants[:2])
+        self._bare_pumps = set()
         if targets:
             edges = self._modal_target_edges(base, [p[0] for p in targets])
             variants = [variant for t in out for edge in edges for variant in self.expand_targets(t, edge)]
             out = list({t.id: t for t in variants}.values())  # each mode's variants; the base once
         for effect, _, keyword in grants[:2]:
             out = [variant for t in out for variant in self.expand_grant(t, effect, keyword)]
-        return out
+        kept = [t for t in out if t.id not in self._bare_pumps]
+        self._grant_pump, self._bare_pumps = False, set()
+        return kept or out
 
     def _modal_target_edges(self, base: Transition, edges: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """The target edges whose variants are expanded: the first one; or, for a spell whose
@@ -2202,7 +2212,13 @@ class NetBuilder:
             if damage is None and pump is None:
                 return [base]
             if pump is not None:
-                sides = {foe} if "foe" in controllers else set()  # mine: the side-wide bonus of the base
+                # on either side's creature the filter accepts: its kind's end-of-turn bonus (mine
+                # through the grant when a keyword comes with it)
+                grant = self._grant_pump
+                sides = {s for s, allowed in ((foe, "foe" in controllers),
+                                              (side, "own" in controllers and not grant)) if allowed}
+                if mandatory and grant:
+                    self._bare_pumps.add(base.id)  # the grant's base: gone once the grant is made
         if not sides:
             return [base]
         for (q, kind), info in sorted(self.net.kinds.items()):
@@ -2223,11 +2239,13 @@ class NetBuilder:
                         provenance={**base.provenance, "target": kind, "effect": effect}))
                 continue
             if pump is not None:
-                # +X/+Y on an opponent's creature until end of turn: its kind's end-of-turn bonus
+                # +X/+Y on a creature until end of turn: its kind's end-of-turn bonus, in place of
+                # the side-wide power the walker gives its controller's creatures
                 own = next((arc for arc in base.outputs if arc[0] == f"powerEot:{side}"), None)
                 for zone in (*IDLE_ZONES, "atk", "blocking"):
                     out.append(Transition(
-                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}", base.kind, base.side, base.card,
+                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}{':mine' if q == side else ''}",
+                        base.kind, base.side, base.card,
                         f"{base.label} -> {kind}",
                         inputs=list(base.inputs), reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
                         guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
@@ -2313,8 +2331,10 @@ class NetBuilder:
         for t in out[1:]:
             # the untargeted move it was made from: its costs, and what happens if it fizzles
             self.target_bases[t.id] = base
-        # a pump's base is its target among its controller's creatures (the side-wide bonus): kept
-        return out[1:] if mandatory and pump is None and len(out) > 1 else out
+        # a target it must have: no move without one (a pump's side-wide base included, whose
+        # bonus would land on no creature the Engine lets it choose)
+        return out[1:] if mandatory and len(out) > 1 and not (pump is not None and self._grant_pump) \
+            else out
 
     def stolen_kind(self, side: str, owner: str, kind: str) -> str:
         """The kind on `side` of a creature of `owner`'s `kind` that `side` gains control of: an
