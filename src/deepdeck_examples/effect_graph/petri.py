@@ -1731,6 +1731,8 @@ class NetBuilder:
                     picks.append((edge, source, target))
                 elif source == "graveyard" and target in {"creatures", "permanents"} and owner != owner_to:
                     picks.append((edge, source, target))  # another player's card, onto my battlefield
+                elif source == "hand" and target == "graveyard" and edge.get("keyword") == "cycling":
+                    continue  # the card cycled: discarding it is the ability's cost (`costs`)
                 elif source == "hand" and target == "graveyard":
                     # a discard: as many as the hand holds, up to the count (none from an empty hand)
                     taken = Least(amount, tokens(f"hand:{owner}"))
@@ -3976,6 +3978,14 @@ class NetBuilder:
                         self.activated(side, name, index, rule)
                     elif kind == "keywordAbility" and (rule.get("ability") or {}).get("kind") == "equip":
                         self.equip(side, name, index, rule["ability"])
+                    elif kind == "keywordAbility" and (rule.get("ability") or {}).get("kind") == "cycling":
+                        # an ability activated from the hand: its mana cost, discarding the card, its
+                        # effects (CR 702.29a)
+                        ability = rule["ability"]
+                        self.activated(side, name, index, {
+                            **ability, "kind": "activatedAbility",
+                            "costs": [*([ability["cost"]] if isinstance(ability.get("cost"), Mapping) else []),
+                                      *(ability.get("costs") or [])]})
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
