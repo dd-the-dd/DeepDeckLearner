@@ -1287,3 +1287,74 @@ biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
   - a sacrifice cost of a noncreature artifact;
   - the abilities of named tokens (Clue, Treasure): the Engine's IR names them without their
     rules.
+
+## Hypothesis verifier (`effect_graph/hypothesis_verifier.py`)
+
+A hypothesis is a set of linear constraints on the marking at the end of named steps of the
+turn: `Victory(me) >= 1`, the power of a creature kind `>= 10` at declare blockers, life lost
+`>= 20` with every non-combat producer forbidden. `Verifier(net, marking).verify(h)` answers:
+
+- **infeasible**, with the facts that conflict: initial counts (`bf:me:Mountain = 2`), "these
+  places are empty now" (one fact for every empty place of the problem), the hypothesis, the
+  forbidden transitions, the bounds the verifier derived (an attacker adds 5..8 per hit) and the
+  opponent's best block. The set is irreducible (drop one fact and the rest is feasible).
+  `Verdict.rule()` turns it into a rule: any position with these counts (and the same
+  `context`: phase, starting life, the places only the passes change) makes the hypothesis
+  infeasible;
+- **feasible**, with how often each transition fires per step in a plan with the fewest choices,
+  and for each constraint its best value over every plan (`tight` when the best only just meets
+  the right side: the quantity that must be reached).
+
+`routes()` lists the families of `Victory`: each opponent's loss that hands over an `Alive`
+token and, for a counter threshold (life lost), each family of its producers alone (combat
+damage, casts, activations, triggers). `landmarks(h)` lists the transitions every plan needs
+(forbidding one makes `h` infeasible).
+
+**Method: the state equation by step.** `sigma[k][t]` counts the firings of t in step k; the
+marking at the end of step k is `E_k = M_k + C sigma_k >= 0`. The pass to the next step is the
+control net's own `pass` transition applied to `E_k`: its resets, transfers and outputs are
+linear, so the places a boundary empties (the mana pool, CR 106.4; damage and "until end of
+turn" at cleanup) come from the net, with no list kept here. Only the order inside a step is
+dropped: every cost is kept. A read or a guard holds at some moment of the step when its
+transition fires (an indicator, big-M from the bounds); a once-only transition guarded by a
+threshold on a counter that only grows (`lifeLost >= startLife + lifeGained`) also gets the cut
+"if it fires, the counter meets the threshold by the end of the turn", which keeps the LP
+relaxation tight. A weight that reads the marking (an attacker's power) makes a product
+`sigma * E`, bounded by McCormick envelopes; the bounds come from a first, looser problem
+(one LP per bound, cached per position and relevant set). Solver: HiGHS through SciPy
+(`milp`, integer firings; `linprog` for the Farkas certificate of a refutation, then
+QuickXplain for an irreducible subset).
+
+**Small problems.** A transition enters only if it is backward-relevant: a place wanted up keeps
+all its producers, a place wanted down all its consumers; transitions that can never fire this
+turn (forward reachability) and places no live transition touches (constants of each step,
+read from the passes) are left out. On the largest test net (4 attacker kinds, 3 blocker kinds,
+lands and a pump) the problem has 28 transitions, 50 places and 343 variables over 9 steps.
+
+**Blocks.** The opponent's best block is a max-weight assignment of its untapped blockers to the
+attackers over the net's block transitions: flying and reach decide which pairs exist, menace
+needs a pair of blockers, an attacker takes one block group (the net's pair). The weight is the
+damage prevented: the power, or with trample the first blocker's lethal share. For each choice
+of attackers the blockers could meet (how many of each kind), the block is fixed in the state
+equation and recomputed once with the powers of the plan found (pumps before blocks are seen);
+a block whose blocker or attacker left before blocks is dropped (each leaver costs one block).
+The hypothesis is refuted only if every choice of attackers meets a block that refutes it.
+
+**Soundness.** Every firing sequence of the net, with the search's opponent (it only blocks),
+satisfies the constraints, so *infeasible* is sound; *feasible* may be optimistic (the order
+inside a step, the per-step estimates of a weight that reads the marking). Assumptions: no place
+holds more than 10^4 tokens in a turn (big-M), and the opponent blocks at the start of the
+declare-blockers step.
+
+**Measured** (hand-built nets, `tests/test_hypothesis_verifier.py`, one desktop core): on the
+largest test net, `Victory` feasible at 9 life 0.1-0.25 s; refuted at 10 life after all 36
+choices of attackers 1.1-1.6 s; "power >= 8" (feasible, tight) and "power >= 9" (refuted)
+0.03-0.05 s; "life lost >= 9" 0.1-0.2 s. Cases tested: mana made in one step cannot pay in the
+next; a flying route refuted by a flying or reach blocker, not by a ground one; trample over one
+blocker (3 of 5 through, tight); a power reached only with all three lands (tight at 8, refuted
+at 9 with the land count as the reason); forbidding a pump makes a win infeasible (a landmark);
+routes split by family (neither combat nor the ability alone wins, both together do).
+
+**What the net does not say yet.** "Can't be blocked by more than one creature" is not among
+the net's combat keywords; a creature that joins a block (`#help`) absorbs damage only if the
+attacker chooses to assign it some (`assign`), so the assignment leaves helpers out.
