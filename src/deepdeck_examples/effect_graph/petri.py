@@ -2138,6 +2138,10 @@ class NetBuilder:
                         ready = "haste" in self.net.kinds[(owner, token)]["keywords"]
                         outputs += [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
                                     (f"{'bf' if ready else 'new'}:{owner}:{token}", amount)]
+                        spec = (made or {}).get("token") if isinstance(made, Mapping) else None
+                        if isinstance(spec, Mapping) and "Artifact" in (spec.get("types") or []):
+                            outputs.append((f"artifacts:{owner}", amount))  # an artifact creature token
+                        outputs += self._tokens_enter(owner, token, amount)
                         step = _delayed_exile_step(ability_card, str(edge.get("provenance", {}).get("path", "")))
                         if step is not None:
                             # "exile them at the beginning of the next end step": the tokens owed (`delayed_exiles`)
@@ -3168,6 +3172,22 @@ class NetBuilder:
         if event:
             arcs += self.signal(f"{event}:{side}", name)
         return arcs
+
+    def _tokens_enter(self, side: str, token: str, amount: Expr) -> list[tuple[str, Expr]]:
+        """Creature tokens made by an effect enter the battlefield (CR 111.1): "whenever a
+        creature enters" triggers fire once per token. A constant number of them is exact; a number
+        read as the move fires (X) fires them that many times while a listener is there."""
+        out: list[tuple[str, Expr]] = []
+        count = amount.constant()
+        for place, weight in self.signal(f"creatureEnters:{side}", token):
+            if not isinstance(weight, Lin):
+                continue
+            if count is not None:
+                if count > 0:
+                    out.append((place, Lin(weight.const * count, tuple((c * count, p, h) for c, p, h in weight.terms))))
+            else:
+                out.append((place, Least(amount, Lin(weight.const * 1e6, tuple((c * 1e6, p, h) for c, p, h in weight.terms)))))
+        return out
 
     def signal(self, event: str, entering: str | None = None) -> list[tuple[str, Expr]]:
         """The trigger places an event feeds, one token per source on the battlefield; a trigger
