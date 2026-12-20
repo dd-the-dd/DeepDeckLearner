@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import product
 from typing import Any
@@ -277,7 +277,7 @@ class PetriNet:
         self.counter_grants: dict[str, list[tuple[str, str]]] = defaultdict(list)
         """Per side, (keyword, source card): a keyword the source gives each creature of its
         controller's with a +1/+1 counter (`ctr:side:kind` counts a kind's counters)."""
-        self.equipment: dict[tuple[str, str], dict[str, float]] = {}
+        self.equipment: dict[tuple[str, str], dict[str, Any]] = {}
         self.shields: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
         """Per (protected player, source side): the places holding how much of each damage a
         source of that side deals to the player is prevented, and whether only combat damage
@@ -2252,7 +2252,16 @@ class NetBuilder:
                     self.net.unclassified[f"edge:moves:{source}->{target}"] += 1
         picks += self.grants(side, name, index)
         outputs += self._library_seen(side, name, index)
+        outputs += self._proliferate(side, name, index)
         return inputs, outputs, picks
+
+    def _proliferate(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
+        """Proliferate (CR 701.27): a request `prolif:side`, which `proliferates` turns into one
+        more of each kind of counter its controller chooses."""
+        rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
+        rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
+        count = sum(1 for e in _walk_effects(rule) if e.get("kind") == "proliferate")
+        return [(self.net.place(f"prolif:{side}", "event", side), const(float(count)))] if count else []
 
     def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """An ability that looks at the top cards of its controller's library and puts them back
@@ -4519,9 +4528,18 @@ class NetBuilder:
         where it is (attached to nothing, or to a creature kind) to a creature kind of its
         controller's: its power and toughness leave the old kind's `boost` and `tough` for the new
         one's. Or it stays where it is: attaching it to the creature it is on does nothing
-        (CR 701.3b). Base kinds only (a derived kind reads its parent's bonus); its keywords do not
-        move with it."""
+        (CR 701.3b). Base kinds only (a derived kind reads its parent's bonus). The keywords it
+        gives move with it: the creature it is on is of its kind with those keywords (`worn`),
+        and back to its own kind when it moves on."""
         for (side, name), bonus in sorted(self.net.equipment.items()):
+            extra: tuple[str, ...] = tuple(bonus.get("keywords") or ())
+
+            def worn(kind: str, side: str = side, extra: tuple[str, ...] = extra) -> str:
+                info = self.net.kinds[(side, kind)]
+                if not set(extra) - set(info["keywords"]):
+                    return kind  # it has them already
+                return derive_kind(self.net, side, kind, extra, power=info["power"], toughness=info["toughness"])
+
             request = f"equipReq:{side}:{name}"
             if request not in self.net.places:
                 continue
@@ -4550,24 +4568,99 @@ class NetBuilder:
                     gone: list[tuple[str, Expr]] = \
                         [] if info.get("token") else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))]
                     left = [(f"{'' if where == 'bf' else '@' + where}:sacrificed",
-                             [(f"{where}:{side}:{source}", const(1)), (f"creatures:{side}", const(1)),
+                             [(f"{where}:{side}:{worn(source)}", const(1)), (f"creatures:{side}", const(1)),
                               (f"perms:{side}", const(1))], gone) for where in IDLE_ZONES]
+                elif source is not None and worn(source) != source:
+                    # the creature it leaves loses the keywords it gave, wherever it is
+                    left = [(f"{'' if where == 'bf' else '@' + where}:off",
+                             [(f"{where}:{side}:{worn(source)}", const(1))], [(f"{where}:{side}:{source}", const(1))])
+                            for where in IDLE_ZONES]
                 for (ask, only), kind in ((r, k) for r in requests for k in kinds):
                     if kind == source or only not in {None, kind}:
                         continue
                     carry = self.net.place(f"carry:{side}:{name}:{kind}", "rule", side, conserved=False)
+                    dressed = worn(kind)
                     for zone in IDLE_ZONES:
+                        # the creature it goes to takes the keywords it gives
+                        on: tuple[list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]]] = \
+                            ([], [(f"{zone}:{side}:{kind}", const(1))], []) if dressed == kind else \
+                            ([(f"{zone}:{side}:{kind}", const(1))], [], [(f"{zone}:{side}:{dressed}", const(1))])
                         for suffix, taken, dead in left:
                             self.net.add(Transition(
                                 f"attach:{side}:{name}:{source or 'loose'}{suffix}>{kind}{'' if zone == 'bf' else '@' + zone}"
                                 f"{'' if only is None else ':entered'}",
                                 "attach", side, name, f"{name} moves to {kind}",
-                                inputs=[(ask, const(1)), (held, const(1)), *taken],
-                                reads=[(f"{zone}:{side}:{kind}", const(1))], guards=list(once),
-                                outputs=[(carry, const(1)), *off, *moved, *dead,
+                                inputs=[(ask, const(1)), (held, const(1)), *taken, *on[0]],
+                                reads=on[1], guards=list(once),
+                                outputs=[(carry, const(1)), *off, *moved, *dead, *on[2],
                                          (f"boost:{side}:{kind}", carried_const(bonus["power"])),
                                          (f"tough:{side}:{kind}", carried_const(bonus["toughness"]))],
                                 provenance={"card": name, "attach": kind}))
+
+    def poison_grants(self) -> None:
+        """A creature that has a combat keyword while an opponent has at least n poison counters
+        (`_poison_condition`): its kind with the keyword, moved to and back as the condition
+        changes (urgent, as a static applies, CR 611.3a), outside combat."""
+        from .graph import other
+
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions.get(side, {}).items()):
+                for rule in definition.get("rules") or []:
+                    if not isinstance(rule, Mapping) or rule.get("kind") != "staticAbility":
+                        continue
+                    least = _poison_condition(rule.get("condition"))
+                    keywords = [str(m.get("keyword")) for m in rule.get("modifiers") or []
+                                if isinstance(m, Mapping) and m.get("kind") == "grantKeyword" and
+                                (m.get("objects") or {}).get("kind") == "self" and m.get("keyword") in COMBAT_KEYWORDS]
+                    if least is None or not keywords:
+                        continue
+                    poison = f"poison:{other(side)}"
+                    for (q, kind), info in sorted(self.net.kinds.items()):
+                        if q != side or info.get("card") != name or info.get("parents") or \
+                                not set(keywords) - set(info["keywords"]):
+                            continue
+                        derived = derive_kind(self.net, q, kind, keywords, power=info["power"],
+                                              toughness=info["toughness"])
+                        if derived == kind:
+                            continue
+                        for zone in IDLE_ZONES:
+                            for tid, src, dst, guard in (
+                                    (f"gains:{q}:{kind}@{zone}", kind, derived, Guard(poison, ">=", const(least))),
+                                    (f"loses:{q}:{derived}@{zone}", derived, kind,
+                                     Guard(poison, "<=", const(least - 1)))):
+                                self.net.add(Transition(tid, "static", q, name, f"{src} becomes {dst}", urgent=True,
+                                                        inputs=[(f"{zone}:{q}:{src}", const(1))], guards=[guard],
+                                                        outputs=[(f"{zone}:{q}:{dst}", const(1))],
+                                                        provenance={"card": name, "path": "condition"}))
+
+    def proliferates(self) -> None:
+        """A proliferate request resolves at once: one more poison counter on each opponent who
+        has one, one more +1/+1 counter on each of its controller's creature kinds that have one,
+        one more -1/-1 counter on each of the opponent's that have one. A deliberate
+        under-approximation: the player chooses any subset (CR 701.27a); this is the subset that
+        helps them, never a counter that hurts them, so a proof that uses it holds."""
+        from .graph import other
+
+        for side in self.net.players:
+            request = f"prolif:{side}"
+            if request not in self.net.places:
+                continue
+            foe = other(side)
+
+            def one(place: str) -> Expr:
+                return Least(const(1), tokens(place))
+
+            outputs: list[tuple[str, Expr]] = [(f"poison:{foe}", one(f"poison:{foe}"))]
+            for (q, kind) in sorted(self.net.kinds):
+                plus, minus = f"ctr:{q}:{kind}", f"mctr:{q}:{kind}"
+                if q == side and plus in self.net.places:
+                    outputs += [(plus, one(plus)), (f"boost:{q}:{kind}", one(plus)), (f"tough:{q}:{kind}", one(plus))]
+                if q == foe and minus in self.net.places:
+                    down = Lin(0.0, ((-1.0, minus, False),), floor=-1.0)  # -1 while it has one
+                    outputs += [(minus, one(minus)), (f"boost:{q}:{kind}", down), (f"tough:{q}:{kind}", down)]
+            self.net.add(Transition(f"proliferate:{side}", "trigger", side, None, f"{side} proliferates",
+                                    inputs=[(request, const(1))], outputs=outputs, urgent=True,
+                                    provenance={"path": "proliferate"}))
 
     def exile_instead(self) -> None:
         """A card that reaches a graveyard while that graveyard is replaced by exile (`gyExile`)
@@ -5863,7 +5956,10 @@ class NetBuilder:
             side, name = key.split(":", 1)
             if _is_type(self.definitions[side].get(name) or {}, "Equipment") and \
                     (attached["power"] or attached["toughness"]):
-                self.net.equipment[(side, name)] = {"power": attached["power"], "toughness": attached["toughness"]}
+                self.net.equipment[(side, name)] = {
+                    "power": attached["power"], "toughness": attached["toughness"],
+                    # the combat keywords it gives move with it (haste only lifts summoning sickness)
+                    "keywords": tuple(sorted(k for k in attached["keywords"] if k in COMBAT_KEYWORDS and k != "haste"))}
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
@@ -5903,7 +5999,9 @@ class NetBuilder:
         self.sweeps()
         self.destroy_each()
         self.add_land_untaps()
+        self.poison_grants()
         add_control_net(self.net)
+        self.proliferates()
         self.sagas()
         self.attack_restrictions()
         self.power_block_restrictions()
@@ -6996,6 +7094,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         # an Equipment is attached to a creature of a kind, or to nothing
         carrier = placed.get(holder)
         place = f"carry:{side}:{name}:{carrier[1]}" if carrier and carrier[0] == side else f"loose:{side}:{name}"
+        if carrier and place not in net.places and (carrier[0], carrier[1]) in net.kinds:
+            # on a creature in the kind its keywords made: carried by its own kind
+            place = f"carry:{side}:{name}:{lineage(carrier[1], net.kinds[carrier])[-1]}"
         if place in net.places:
             marking[place] += 1
     for side, name, holder in auras:
@@ -7541,6 +7642,33 @@ def _exile_returns(rule: Any) -> bool:
     return any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "battlefield" and
                (e.get("cards") or {}).get("kind") == "boundObjects" and (e.get("cards") or {}).get("binding") in bound
                for e in effects)
+
+
+def _walk_effects(node: Any) -> Iterator[Mapping[str, Any]]:
+    """Every mapping with a `kind` in a rule, at any depth (effects inside conditionals, choices)."""
+    if isinstance(node, Mapping):
+        if node.get("kind"):
+            yield node
+        for value in node.values():
+            yield from _walk_effects(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_effects(value)
+
+
+def _poison_condition(condition: Any) -> float | None:
+    """`an opponent has at least n poison counters` (a player quantifier over the opponents of
+    the source's controller): n; None for any other condition."""
+    if not isinstance(condition, Mapping) or condition.get("kind") != "playerQuantifier" or \
+            condition.get("quantifier") != "some" or (condition.get("players") or {}).get("kind") != "opponentsOf":
+        return None
+    inner = condition.get("condition") or {}
+    left, right = inner.get("left") or {}, inner.get("right") or {}
+    if inner.get("kind") != "compare" or left.get("kind") != "countPlayerCounters" or \
+            left.get("counter") != "poison" or right.get("kind") != "integer":
+        return None
+    least = _number(right.get("value"))
+    return {">=": least, ">": least + 1}.get(str(inner.get("operator")))
 
 
 def _enchant_filter(definition: Mapping[str, Any]) -> Any:
