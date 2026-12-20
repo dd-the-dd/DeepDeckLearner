@@ -601,9 +601,12 @@ Engine does not show it as a keyword."""
 RESTRICTIONS = frozenset({BLOCKS_ONLY_FLYERS, "cantBlock", "cantAttack"})
 """Keywords that keep a creature from blocking or attacking (a malus: an Aura with one goes on the
 other side's creature first)."""
+COUNTER_DAMAGE = frozenset({"infect", "wither"})
+"""Keywords whose damage to a creature is dealt as -1/-1 counters (CR 702.80, 702.90): lasting,
+not marked damage. Infect also deals its damage to a player as poison counters."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
                              "doubleStrike", "vigilance", "haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE,
-                             DESTROYS_DAMAGED, *RESTRICTIONS})
+                             DESTROYS_DAMAGED, *RESTRICTIONS, *COUNTER_DAMAGE})
 SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE, DESTROYS_DAMAGED,
                                     *RESTRICTIONS}
 """The kind keywords the Engine lists on a creature (its live stats' `keywords`) and that make a kind
@@ -846,7 +849,7 @@ def add_combat(net: PetriNet) -> None:
                 f"hit:{p}:{a}:{step}", "hit", p, card, f"{a} hits {q} ({step})", batch=True,
                 urgent=True, priority=1,
                 inputs=[(source, const(1))], reads=[(phase_place(p, step), const(1))],
-                outputs=[(target, const(1)), (f"lifeLost:{q}", shielded(net, power, q, p, True)),
+                outputs=[(target, const(1)), (_player_damage(info["keywords"], q), shielded(net, power, q, p, True)),
                          (f"unblockedHits:{p}", const(1)),
                          *([(f"lifeGained:{p}", power)] if lifelink else [])],
             ))
@@ -886,6 +889,12 @@ def add_combat(net: PetriNet) -> None:
                                                      (f"unblockedHits:{p}", const(1))],
             guards=[Guard(f"powerEot:{p}", ">=", const(1))], outputs=[(f"lifeLost:{q}", bonus)],
         ))
+    for t in net.transitions.values():
+        # a creature dying of its damage takes the -1/-1 counters it was dealt with it
+        if t.kind == "die":
+            for place, _ in list(t.inputs):
+                if place.startswith("dmg:") and f"wilt:{place[4:]}" in net.places:
+                    t.resets.append(f"wilt:{place[4:]}")
 
 
 def _deaths(p: str, a: str, info: Mapping[str, Any], fellows: str) -> list[tuple[str, list[Guard], Expr]]:
@@ -965,11 +974,12 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     else:
         to_blocker = Least(power, lethal) if "trample" in keywords else power
     strike_out: list[tuple[str, Expr]] = [(f"dmg:{q}:{names[0]}", to_blocker),
-                                          *_doom(net, q, names[0], to_blocker, keywords)]
+                                          *_doom(net, q, names[0], to_blocker, keywords),
+                                          *_counter_damage(net, keywords, q, names[0], to_blocker)]
     if "trample" in keywords:
         excess = Lin(power.const - lethal.const, (*power.terms, *((-c, place, h) for c, place, h in lethal.terms)),
                      floor=0.0)
-        strike_out.append((f"lifeLost:{q}", shielded(net, excess, q, p, True)))
+        strike_out.append((_player_damage(keywords, q), shielded(net, excess, q, p, True)))
     if _gains_life(keywords):
         strike_out.append((f"lifeGained:{p}", power))
     # once its controller has assigned the damage among several blockers (CR 510.1c): all of
@@ -998,7 +1008,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
                 f"strike:{q}:{b}:{p}:{a}:{label}:{step}", "strike", q, binfo["card"],
                 f"{b} strikes {a} ({step})", batch=True, urgent=True, priority=1, inputs=[(owed_b, const(1))],
                 reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
-                outputs=[(f"dmg:{p}:{a}", dealt),
+                outputs=[(f"dmg:{p}:{a}", dealt), *_counter_damage(net, binfo["keywords"], p, a, dealt),
                          *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
                          *_doom(net, p, a, dealt, binfo["keywords"])],
             ))
@@ -1053,7 +1063,7 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             batch=True, urgent=True, priority=1, inputs=[(owed, const(1))],
             reads=[(phase_place(p, step), const(1)), (help_place, const(1)), (f"blocking:{q}:{b}", const(1))],
             outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
-                     *_doom(net, p, a, dealt, binfo["keywords"])],
+                     *_doom(net, p, a, dealt, binfo["keywords"]), *_counter_damage(net, binfo["keywords"], p, a, dealt)],
         ))
     deathtouch = "deathtouch" in info["keywords"]
     lethal: Expr = const(1.0) if deathtouch else toughness_of(q, b, binfo)
@@ -1073,7 +1083,8 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             f"take:{p}:{a}:{q}:{b}:{mode}", "strike", p, info["card"], f"{b} takes {mode} damage from {a}",
             urgent=True, priority=priority, inputs=[(pool, taken), (take, const(1))],
             reads=[(f"blocking:{q}:{b}", const(1))], guards=[Guard(pool, ">=", const(1))],
-            outputs=[(f"dmg:{q}:{b}", toughness_of(q, b, binfo) if deathtouch else taken)],
+            outputs=[(f"dmg:{q}:{b}", toughness_of(q, b, binfo) if deathtouch else taken),
+                     *_counter_damage(net, info["keywords"], q, b, toughness_of(q, b, binfo) if deathtouch else taken)],
         ))
     trample = f"trample:{p}:{a}:{q}"
     if "trample" in info["keywords"] and trample not in net.transitions:
@@ -1082,8 +1093,24 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
         net.add(Transition(
             trample, "strike", p, info["card"], f"{a} tramples over its blockers", urgent=True, priority=0,
             inputs=[(pool, pooled)], guards=[Guard(pool, ">=", const(1))],
-            outputs=[(f"lifeLost:{q}", shielded(net, pooled, q, p, True))],
+            outputs=[(_player_damage(info["keywords"], q), shielded(net, pooled, q, p, True))],
         ))
+
+
+def _player_damage(keywords: Iterable[str], player: str) -> str:
+    """Where a source's damage to a player goes: poison counters with infect (CR 702.90b), else
+    life lost."""
+    return f"poison:{player}" if "infect" in keywords else f"lifeLost:{player}"
+
+
+def _counter_damage(net: PetriNet, keywords: Iterable[str], side: str, kind: str,
+                    amount: Expr) -> list[tuple[str, Expr]]:
+    """Damage dealt to a creature by a source with infect or wither: as -1/-1 counters (CR
+    702.80, 702.90). It is marked (`dmg`) for the deaths of this combat, and counted in `wilt`,
+    which turns into the kind's lasting counters when combat ends (`combat_pass_arcs`)."""
+    if not COUNTER_DAMAGE & set(keywords):
+        return []
+    return [(net.place(f"wilt:{side}:{kind}", "combat", side), amount)]
 
 
 def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_step: str) -> None:
@@ -1096,6 +1123,20 @@ def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_s
     if step == "declareAttackers":
         t.resets.append(f"attacks:{player}")
     if step == "endCombat":
+        for (side, kind) in list(net.kinds):
+            wilt = f"wilt:{side}:{kind}"
+            if wilt not in net.places:
+                continue
+            # damage dealt as -1/-1 counters lasts: the kind's toughness and power go down by it
+            # (no longer marked damage), and as many of its +1/+1 counters as there are new -1/-1
+            # counters cancel out (CR 704.5q): the -1/-1 counters left are the rest
+            plus, minus = net.place(f"ctr:{side}:{kind}", "rule", side), net.place(f"mctr:{side}:{kind}", "rule", side)
+            down = Lin(0.0, ((-1.0, wilt, False),), floor=-1e9)
+            t.inputs += [(plus, Least(tokens(wilt), tokens(plus))),
+                         (f"dmg:{side}:{kind}", Least(tokens(wilt), tokens(f"dmg:{side}:{kind}")))]
+            t.outputs += [(f"boost:{side}:{kind}", down), (f"tough:{side}:{kind}", down),
+                          (minus, Lin(0.0, ((1.0, wilt, False), (-1.0, plus, False)), floor=0.0))]
+            t.resets.append(wilt)
         for (side, kind), info in net.kinds.items():
             if side == player:
                 rest = f"{'bf' if 'vigilance' in info['keywords'] else 'tapped'}:{side}:{kind}"
@@ -1737,6 +1778,13 @@ class NetBuilder:
             if kind == "devotion":
                 colors = [COLOR_LETTERS.get(str(c), str(c)) for c in quantity.get("colors") or []]
                 return self.devotion(self._player_side(quantity.get("player"), side), colors)
+            if kind in {"countOpponentCounters", "countPlayerCounters"} and quantity.get("counter") == "poison":
+                # poison counters on a player (an opponent of `player`, or `player`)
+                from .graph import other
+
+                player = (quantity.get("player") or {}).get("kind")
+                whose = side if player in {"controllerOf", "you"} else other(side)
+                return tokens(f"poison:{other(whose) if kind == 'countOpponentCounters' else whose}")
             if kind == "countEventsThisTurn" and quantity.get("event") == "lifeLost" and \
                     quantity.get("measure") == "amount" and not quantity.get("where"):
                 # the life a player lost this turn: what the net counts lost, less what it had lost
@@ -5597,6 +5645,16 @@ class NetBuilder:
             return False
         count = counts[0]
         player = count.get("player") or {}
+        if count.get("kind") in {"countOpponentCounters", "countPlayerCounters"}:
+            # a player's poison counters: the count reads their place
+            from .graph import other
+
+            whose = side if player.get("kind") in {"controllerOf", "you"} else other(side)
+            poisoned = other(whose) if count.get("kind") == "countOpponentCounters" else whose
+            place = self.net.place(f"counted:{len(self.count_filters)}", "rule", None, conserved=False)
+            self.count_filters[place] = ((), {"poison": poisoned})
+            self.count_bonuses_of.append((place, target, side, name, parsed[0][0], parsed[1][0]))  # type: ignore[index]
+            return True
         if count.get("allPlayers"):
             sides: tuple[str, ...] = tuple(self.net.players)
         elif not player or (player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") == "self"):
@@ -5619,6 +5677,8 @@ class NetBuilder:
         it enchants (`enchants`), and its cast gives the count at once (`attach_variants`)."""
         for place, (sides, where) in sorted(self.count_filters.items()):
             terms: list[tuple[float, str, bool]] = []
+            if isinstance(where, Mapping) and set(where) == {"poison"}:
+                terms.append((1.0, f"poison:{where['poison']}", False))
             for q in sides:
                 for card, definition in sorted(self.definitions.get(q, {}).items()):
                     if not self._matches(definition, where):
@@ -7512,6 +7572,8 @@ def _counted(quantity: Any) -> tuple[float, Mapping[str, Any]] | None:
     if not isinstance(quantity, Mapping):
         return None
     if quantity.get("kind") == "countPermanents" and "attachedTo" not in str(quantity.get("where")):
+        return 1.0, quantity
+    if quantity.get("kind") in {"countOpponentCounters", "countPlayerCounters"} and quantity.get("counter") == "poison":
         return 1.0, quantity
     if quantity.get("kind") == "multiply":
         left, right = quantity.get("left") or {}, quantity.get("right") or {}
