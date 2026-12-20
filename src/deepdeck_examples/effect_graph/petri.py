@@ -586,6 +586,7 @@ def add_control_net(net: PetriNet) -> None:
                         card = event_place.split(":")[2]
                         t.outputs.append((event_place, tokens(f"bf:{owner}:{card}")))
         net.add(t)
+    lasting_counters(net)
 
 
 BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
@@ -1113,6 +1114,48 @@ def _counter_damage(net: PetriNet, keywords: Iterable[str], side: str, kind: str
     return [(net.place(f"wilt:{side}:{kind}", "combat", side), amount)]
 
 
+def lasting_counters(net: PetriNet) -> None:
+    """At the end of combat, the -1/-1 counters dealt to another player's kind (`wilt`) last
+    only while that kind has a single creature: the counters are per kind, so with more of them
+    they would weaken creatures that were never dealt damage, in my favour, and a proof could
+    rest on it. Then none last (the damage stays marked, to heal at cleanup), which leaves them
+    stronger than they are, and `approxCounters` counts it for the bench to see. My own kinds
+    take them in `combat_pass_arcs`: weakening mine too much only costs me proofs."""
+    for (side, kind) in sorted(net.kinds):
+        wilt = f"wilt:{side}:{kind}"
+        if wilt not in net.places or side == "me":
+            continue
+        ending = [Guard(phase_place(p, "endCombat"), ">=", const(1)) for p in net.players
+                  if phase_place(p, "endCombat") in net.places]
+        if not ending:
+            continue
+        zones = [f"{z}:{side}:{kind}" for z in BATTLEFIELD_ZONES if f"{z}:{side}:{kind}" in net.places]
+        if not zones:
+            continue
+        # how many of the kind are out: the first zone against the others
+        rest = tuple((-1.0, z, False) for z in zones[1:])
+        single = Guard(zones[0], "<=", Lin(1.0, rest, floor=-1e9))
+        several = Guard(zones[0], ">=", Lin(2.0, rest, floor=-1e9))
+        plus, minus = net.place(f"ctr:{side}:{kind}", "rule", side), net.place(f"mctr:{side}:{kind}", "rule", side)
+        down = Lin(0.0, ((-1.0, wilt, False),), floor=-1e9)
+        approx = net.place("approxCounters", "rule", None, conserved=False)
+        for guard in ending:
+            net.add(Transition(
+                f"wilt:{side}:{kind}:lasts@{guard.place}", "combat", side, kind, f"{kind} keeps its -1/-1 counters",
+                urgent=True, guards=[guard, Guard(wilt, ">=", const(1)), single],
+                inputs=[(wilt, tokens(wilt)), (plus, Least(tokens(wilt), tokens(plus))),
+                        (f"dmg:{side}:{kind}", Least(tokens(wilt), tokens(f"dmg:{side}:{kind}")))],
+                outputs=[(f"boost:{side}:{kind}", down), (f"tough:{side}:{kind}", down),
+                         (minus, Lin(0.0, ((1.0, wilt, False), (-1.0, plus, False)), floor=0.0))],
+                provenance={"path": "counterDamage"}))
+            net.add(Transition(
+                f"wilt:{side}:{kind}:dropped@{guard.place}", "combat", side, kind,
+                f"{kind}'s -1/-1 counters are not kept (several of its kind)",
+                urgent=True, guards=[guard, Guard(wilt, ">=", const(1)), several],
+                inputs=[(wilt, tokens(wilt))], outputs=[(approx, const(1))],
+                provenance={"path": "counterDamage", "approx": "counters"}))
+
+
 def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_step: str) -> None:
     """The control net's combat arcs: attacks left = creatures when attackers are declared (none
     after); at the end of combat attackers end tapped (untapped with vigilance), blockers untap,
@@ -1125,8 +1168,8 @@ def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_s
     if step == "endCombat":
         for (side, kind) in list(net.kinds):
             wilt = f"wilt:{side}:{kind}"
-            if wilt not in net.places:
-                continue
+            if wilt not in net.places or side != "me":
+                continue  # the other players' kinds: `lasting_counters`
             # damage dealt as -1/-1 counters lasts: the kind's toughness and power go down by it
             # (no longer marked damage), and as many of its +1/+1 counters as there are new -1/-1
             # counters cancel out (CR 704.5q): the -1/-1 counters left are the rest

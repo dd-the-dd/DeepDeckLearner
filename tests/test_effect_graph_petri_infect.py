@@ -95,3 +95,27 @@ def test_a_creature_counting_the_opponents_poison_grows_with_it() -> None:
     marking.update({"bf:me:Fiend": 1, "creatures:me": 1, "perms:me": 1, "poison:opponent": 3})
     settled = net.settle(marking)
     assert settled.get("boost:me:Fiend") == 3 and settled.get("tough:me:Fiend") == 3
+
+
+def test_an_opponents_kind_of_several_keeps_no_counters() -> None:
+    # the counters are per kind: on one of two Ogres they would weaken the other, in my favour
+    net = build_petri_net([BLIGHT] * 20, [OGRE] * 20)
+    after = _combat(net, {"bf:me:Blight": 1}, {"bf:opponent:Ogre": 2}, "Blight",
+                    "block:me:Blight:opponent:Ogre")
+    assert after.get("bf:opponent:Ogre") == 2
+    assert not after.get("mctr:opponent:Ogre") and not after.get("tough:opponent:Ogre")
+    assert after.get("approxCounters") == 1
+
+
+def test_my_kind_of_several_keeps_its_counters() -> None:
+    # weakening all of mine only costs me proofs: the counters stay on the kind
+    net = build_petri_net([OGRE] * 20, [BLIGHT] * 20)
+    marking = initial_marking(net, active="opponent", step="main1")
+    marking.update({"bf:opponent:Blight": 1, "creatures:opponent": 1, "perms:opponent": 1,
+                    "bf:me:Ogre": 2, "creatures:me": 2, "perms:me": 2})
+    marking = _pass(net, net.settle(marking), "phase:opponent:declareAttackers")
+    marking = net.fire(marking, "attack:opponent:Blight")
+    marking = _pass(net, marking, "phase:opponent:declareBlockers")
+    marking = net.fire(marking, "block:opponent:Blight:me:Ogre")
+    after = _pass(net, marking, "phase:opponent:main2")
+    assert after.get("mctr:me:Ogre") == 2 and not after.get("approxCounters")
