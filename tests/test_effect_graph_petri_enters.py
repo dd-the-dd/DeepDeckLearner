@@ -49,10 +49,15 @@ def test_a_target_creature_deals_damage_equal_to_its_power_to_its_controller() -
 def test_a_creature_returned_from_the_graveyard_to_the_battlefield_has_its_enter_effect() -> None:
     net = build_petri_net([TYRANT] * 10 + [KEEPER] * 10, [BEAR] * 20)
     returned = [t for t in net.transitions.values() if t.id.startswith("act:me:Keeper") and "Tyrant" in t.id]
-    assert returned and any(t.provenance.get("target") == "Bear" for t in returned)
+    # the move puts its enter trigger on the stack; the trigger chooses its target
+    assert returned and all(("trig:me:Tyrant:enter0", 1.0) in [(p, w.value({})) for p, w in t.outputs]
+                            for t in returned)
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"bf:me:Keeper": 1, "creatures:me": 1, "perms:me": 1, "gy:me": 1, "gy:me:Tyrant": 1,
                     "bf:opponent:Bear": 1, "creatures:opponent": 1})
-    fired = next(t for t in returned if t.provenance.get("target") == "Bear" and net.enabled(marking, t))
+    fired = next(t for t in returned if net.enabled(marking, t))
     marking = net.settle(net.fire(marking, fired))
+    trigger = next(t for t in net.transitions.values() if t.id.startswith("trigger:me:Tyrant:enter0@Bear")
+                   and t.provenance.get("target") == "Bear" and net.enabled(marking, t))
+    marking = net.settle(net.fire(marking, trigger))
     assert marking["new:me:Tyrant"] == 1 and marking["lifeLost:opponent"] == 2
