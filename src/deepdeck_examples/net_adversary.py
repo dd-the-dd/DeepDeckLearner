@@ -399,10 +399,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         found: Node | None = None
         closest: tuple[int, list[Divergence], list[str]] | None = None
         current = line.get("node")
+        blocks = _observed_blocks(decision)
         for candidate, path, chain in _proof_paths(andor, line["root"]):
             if not candidate.mine:
                 continue
             divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
+            assumed = _blocks(net, candidate.marking)
+            if blocks and assumed and assumed != blocks:
+                # the view counts attackers and blockers, not who blocks whom: a node of another
+                # block's branch shows the same counts, and its answers are not this block's
+                divergences = [Divergence("blocks", 0.0, 1.0), *divergences]
             if divergences:
                 drawn = _drawn_as_shown(net, andor.player, candidate.marking, observed)
                 if drawn is not None:
@@ -913,6 +919,38 @@ def _adds(action: Action, colour: str) -> bool:
     if f"{{{colour}}}" in (action.label or ""):
         return True
     return any(value == colour or value == [colour] for value in (action.raw.get("decisions") or {}).values())
+
+
+def _blocks(net: PetriNet, marking: Mapping[str, float]) -> Counter[tuple[str, tuple[str, ...]]]:
+    """The blocks a node assumes (its BlockedBy pair places): (attacker's card, its blockers'
+    cards), folded, each as many times as the pair holds."""
+    out: Counter[tuple[str, tuple[str, ...]]] = Counter()
+    for place, value in marking.items():
+        pair = net.pairs.get(place) if value > 0 else None
+        if pair is None:
+            continue
+        side, kind = pair
+        q, _, label = place[len(f"pair:{side}:{kind}:"):].partition(":")
+        cards = {str(info.get("card") or k.split("+", 1)[0]) for (s, k), info in net.kinds.items() if s == q}
+        blockers = tuple(sorted(_fold(part) for part in label.split("+") if part in cards))
+        attacker = str((net.kinds.get(pair) or {}).get("card") or kind.split("+", 1)[0])
+        out[(_fold(attacker), blockers)] += int(round(value))
+    return out
+
+
+def _observed_blocks(decision: Decision) -> Counter[tuple[str, tuple[str, ...]]]:
+    """The blocks the Engine shows (`combat.blockers`, attacker id -> blocker id): (attacker's
+    card, its blockers' cards), folded, as `_blocks` reads a node's."""
+    combat = decision.game.raw.get("combat")
+    by: dict[str, list[str]] = {}
+    for block in (combat.get("blockers") or []) if isinstance(combat, Mapping) else []:
+        if isinstance(block, Mapping):
+            by.setdefault(str(block.get("attackerId")), []).append(str(block.get("blockerId")))
+
+    def name(instance: str) -> str:
+        return _fold(str(getattr(decision.game.card(instance), "name", None) or ""))
+
+    return Counter((name(attacker), tuple(sorted(name(b) for b in blockers))) for attacker, blockers in by.items())
 
 
 def _shield_side(t: Transition) -> str | None:

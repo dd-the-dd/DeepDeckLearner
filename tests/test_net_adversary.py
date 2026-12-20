@@ -623,6 +623,36 @@ def test_a_favourable_match_is_refused_when_the_node_assumes_a_keyword_the_view_
     assert node is root  # the Engine has not made the move: only the exact match counts
 
 
+
+def test_the_line_goes_on_in_the_branch_of_the_block_the_engine_shows() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm", "Ox"])
+    for attacker in ("Wurm", "Ox"):
+        net.pairs[net.place(f"pair:me:{attacker}:opponent:Bear", "combat", "me")] = ("me", attacker)
+    _, marking = position(["Wurm", "Ox"])
+    root = Node(net.settle(marking), mine=True, pn=0.0, evaluated=True)
+    after: dict[str, Node] = {}
+    for blocked, free in (("Wurm", "Ox"), ("Ox", "Wurm")):  # the same counts: two attackers, one blocker
+        after[blocked] = Node({**root.marking, "bf:me:Wurm": 0.0, "bf:me:Ox": 0.0, "bf:opponent:Bear": 0.0,
+                               f"pair:me:{blocked}:opponent:Bear": 1.0, f"atk:me:{free}": 1.0,
+                               "blocking:opponent:Bear": 1.0}, mine=True, pn=0.0, evaluated=True, children=[])
+    assert view(net, after["Wurm"].marking) == view(net, after["Ox"].marking)
+    answer = Node(dict(root.marking), mine=False, pn=0.0, evaluated=True,
+                  children=[((Step(f"block:opponent:Bear@{a}"),), after[a]) for a in ("Wurm", "Ox")])
+    root.children = [((Step("attack:me:Wurm"), Step("attack:me:Ox")), answer)]
+    search = AndOrSearch(net, "me")
+    agent = AdversarialPlannerAgent(Stub())
+    agent._observed = lambda net_, decision_, marking_: view(net, after["Wurm"].marking)  # type: ignore[method-assign]
+    for blocked, instance in (("Wurm", "w1"), ("Ox", "o1")):
+        line = {"root": root, "node": root, "baseline": (view(net, root.marking), view(net, root.marking))}
+        game = _priority([], [card("w1", WURM, ME), card("o1", OX, ME)], [], []).game.raw
+        game["players"][1]["battlefield"] = [card("b2", BEAR, THEM)]
+        game["combat"] = {"blockers": [{"attackerId": instance, "blockerId": "b2"}]}
+        engine = Decision("d", ME, {"id": "d", "kind": "priority", "options": [], "playerId": ME}, Game(game, ME))
+        node, _ = agent._follow(search, line, engine, root.marking)
+        assert node is after[blocked]
+
 # -- mana payments ----------------------------------------------------------------------------------
 
 ISLAND = {"name": "Island", "typeLine": "Basic Land — Island", "manaCost": "", "rules": []}
