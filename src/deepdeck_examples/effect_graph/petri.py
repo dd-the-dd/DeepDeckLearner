@@ -3474,14 +3474,20 @@ class NetBuilder:
                     if pump[0] and (f"powerEot:{side}", const(pump[0])) in outputs:
                         outputs.remove((f"powerEot:{side}", const(pump[0])))  # on the fighter's kind instead
                     for (a, a_info), (b, b_info) in ((x, y) for x in mine for y in theirs):
-                        hit_b = Lin(a_info["power"] + pump[0], power_of(side, a, a_info).terms)  # with its pump
+                        hit_b: Expr = Lin(a_info["power"] + pump[0], power_of(side, a, a_info).terms)  # with its pump
+                        hit_a: Expr = power_of(foe, b, b_info)
+                        # deathtouch: any damage it deals is lethal (CR 702.2b), marked as the toughness
+                        if "deathtouch" in a_info["keywords"] and a_info["power"] + pump[0] > 0:
+                            hit_b = toughness_of(foe, b, b_info)
+                        if "deathtouch" in b_info["keywords"] and b_info["power"] > 0:
+                            hit_a = toughness_of(side, a, a_info)
                         self.net.add(Transition(
                             f"{t.id}@fight:{a}:{b}", t.kind, t.side, t.card, f"{t.label}: {a} fights {b}",
                             inputs=list(t.inputs), reads=list(t.reads),
                             guards=[*t.guards, _present(side, a), _present(foe, b)],
                             outputs=[*outputs, (f"boostEot:{side}:{a}", carried_const(pump[0])),
                                      (f"toughEot:{side}:{a}", carried_const(pump[1])),
-                                     (f"dmg:{side}:{a}", power_of(foe, b, b_info)), (f"dmg:{foe}:{b}", hit_b),
+                                     (f"dmg:{side}:{a}", hit_a), (f"dmg:{foe}:{b}", hit_b),
                                      (self.net.place(f"fought:{side}:{a}", "rule", side), const(1)),
                                      (self.net.place(f"fought:{foe}:{b}", "rule", foe), const(1))],
                             resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
