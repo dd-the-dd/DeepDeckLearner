@@ -5490,6 +5490,7 @@ class NetBuilder:
         self.activation_gates()
         self.held_targets()
         self.draws_at_once()
+        self.dredges()
         self.zone_change_signals()
         self.attached_death_signals()
         self.combat_signals()
@@ -5700,6 +5701,29 @@ class NetBuilder:
                     t.guards.append(Guard(lock, "<=", const(0)))
         self._retargets(retarget, originals)
 
+    def dredges(self) -> None:
+        """Dredge N (CR 702.52): a draw of its owner's may be replaced by milling N cards and
+        returning the card with dredge from the graveyard to hand; only with N cards in the
+        library. A mill as any other (`milled_names`, `known_library_order` name the cards)."""
+        for side in self.net.players:
+            if f"drawReq:{side}" not in self.net.places:
+                continue
+            for name, definition in sorted(self.definitions.get(side, {}).items()):
+                count = next((_number((rule.get("ability") or {}).get("count", {}).get("value"))
+                              for rule in definition.get("rules") or [] if isinstance(rule, Mapping)
+                              and rule.get("kind") == "keywordAbility"
+                              and (rule.get("ability") or {}).get("kind") == "dredge"), 0.0)
+                if count < 1:
+                    continue
+                milled = const(count)
+                self.net.add(Transition(
+                    f"dredge:{side}:{name}", "dredge", side, name, f"{side} dredges {name} ({int(count)})",
+                    inputs=[(f"drawReq:{side}", const(1)), (f"lib:{side}", milled),
+                            (self.net.place(f"gy:{side}:{name}", "card", side), const(1)), (f"gy:{side}", const(1))],
+                    outputs=[(f"libOut:{side}", milled), (f"gy:{side}", milled),
+                             (f"hand:{side}", const(1)), (f"hand:{side}:{name}", const(1))],
+                    provenance={"card": name, "path": "dredge"}))
+
     def draws_at_once(self) -> None:
         """A draw a step, spell or ability asks for (`drawReq`) happens as it is asked (CR 121.1,
         608.2): no step ends while one waits, so a draw is not placed at every later step."""
@@ -5782,8 +5806,10 @@ class NetBuilder:
                 if any(p.startswith(f"{library}:") for p, _ in t.inputs):
                     continue  # a move that names its card already
                 for name in names:
-                    # big while the library holds `name` only, else 0
-                    only = Lin(big, ((big, f"{library}:{name}", False), (-big, library, False)))
+                    # big while the library holds `name` only and no card on top is known (those
+                    # are named by `known_library_order`), else 0
+                    only = Lin(big, ((big, f"{library}:{name}", False), (-big, library, False),
+                                     (-big, f"known:{side}", False)))
                     moved = Least(taken[0], only)
                     t.inputs.append((f"{library}:{name}", moved))
                     t.outputs.append((self.net.place(f"{yard}:{name}", "card", side), moved))
@@ -5839,6 +5865,13 @@ class NetBuilder:
                 fixed = int(count.const) if isinstance(count, Lin) and not count.terms else 0
                 if milled and fixed >= 1:
                     k = min(fixed, KNOWN_DEPTH)
+                    if any(p == f"gy:{side}" for p, _ in t.outputs):
+                        # the known cards among those milled reach the graveyard as themselves
+                        for level in stack[:k]:
+                            for i, place in enumerate(level):
+                                card = names[i]
+                                t.inputs.append((f"{library}:{card}", tokens(place)))
+                                t.outputs.append((self.net.place(f"gy:{side}:{card}", "card", side), tokens(place)))
                     transfers, resets = shift(k)
                     t.inputs.append((known, Least(const(float(k)), tokens(known))))
                     t.transfers += transfers
