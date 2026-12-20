@@ -27,5 +27,6 @@ def test_a_creature_no_list_names_may_pay_a_tap_cost() -> None:
     taps = [t for t in net.transitions if t.startswith("act:me:Chief") and "@tap:" in t]
     assert any(t.endswith("@tap:unlisted+unlisted") for t in taps)
     assert any("Chief+unlisted" in t for t in taps)
+    assert any(t.endswith("@tap:unlistedToken+unlistedToken") for t in taps)  # a token no deck makes
     artifacts = build_petri_net([chief({"kind": "cardTypeContains", "value": "Artifact"})] * 20)
     assert not any("unlisted" in t for t in artifacts.transitions if t.startswith("act:me:Chief"))

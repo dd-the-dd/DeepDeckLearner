@@ -4375,9 +4375,10 @@ class NetBuilder:
                      if not (n in self.pieces[side] and _is_type(d, "Ability"))
                      and (not candidates.get("where") or self._matches(d, candidates["where"]))
                      and not (candidates.get("excludeSource") and n == name)]
-            if _creatures_may_match(candidates.get("where")) and (side, UNKNOWN_KIND) in self.net.kinds:
-                # a creature no list names may be one the filter takes (its subtypes are not known)
-                names.append(UNKNOWN_KIND)
+            if _creatures_may_match(candidates.get("where")):
+                # a creature no list names (a card or a token) may be one the filter takes (its
+                # subtypes are not known)
+                names += [k for k in UNKNOWN_KINDS if (side, k) in self.net.kinds]
             variants: list[Transition] = []
             for base in out:
                 for pick in combinations_with_replacement(names, count):
