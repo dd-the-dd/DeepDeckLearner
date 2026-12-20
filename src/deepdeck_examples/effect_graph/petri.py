@@ -4889,6 +4889,8 @@ class NetBuilder:
         """Per attacking player: (mana per attacker, source card's `side:name`) of each attack tax."""
         self.permissions: dict[str, str] = {}
         self.attached: dict[str, dict[str, Any]] = {}
+        self.life_gain_plus: list[tuple[str, str, str, float]] = []
+        """(player whose gains grow, side, card, amount): "you gain that much plus N instead"."""
         self.activation_conditions: list[tuple[str, str, int, Mapping[str, Any]]] = []
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
         self.count_filters: dict[str, tuple[tuple[str, ...], Any]] = {}
@@ -5053,6 +5055,8 @@ class NetBuilder:
                             filtered = self._filtered_anthem(side, name, modifier)
                             presence += filtered if filtered is not None else \
                                 [(f"anthem:{side}", const(float(power.get("value") or 0)))]
+                elif kind == "replaceLifeGain" and self._life_gain_plus(side, name, modifier):
+                    self.net.families["replace:lifeGain"] += 1
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
             if gate:
@@ -5404,6 +5408,7 @@ class NetBuilder:
         self.zone_change_signals()
         self.attached_death_signals()
         self.combat_signals()
+        self.life_gain_bonuses()
         self.player_signals()
         self.library_seen_leaves()
         self.milled_names()
@@ -5787,6 +5792,40 @@ class NetBuilder:
         t.inputs = [*_bind_arcs(t.inputs, stats), (pooled, tokens(pooled))]
         t.outputs = _bind_arcs(t.outputs, stats)
         return t
+
+    def _life_gain_plus(self, side: str, name: str, modifier: Mapping[str, Any]) -> bool:
+        """"If <player> would gain life, they gain that much plus N instead" (a `replaceLifeGain`
+        whose quantity adds an integer to the event's): recorded for `life_gain_bonuses`."""
+        from .graph import other
+
+        quantity = modifier.get("quantity") or {}
+        left, right = quantity.get("left") or {}, quantity.get("right") or {}
+        if quantity.get("kind") != "add" or left.get("kind") != "eventQuantity" or right.get("kind") != "integer":
+            return False
+        who = ((modifier.get("event") or {}).get("player") or {}).get("kind")
+        players = [side] if who in {"controllerOf", "you"} else [other(side)] if who in {"opponentsOf", "opponent"} \
+            else [] if who else [side, other(side)]
+        for q in players:
+            self.life_gain_plus.append((q, side, name, _number(right.get("value"))))
+        return bool(players)
+
+    def life_gain_bonuses(self) -> None:
+        """Each life gain of a player grows by N per copy of a "that much plus N" card on the
+        battlefield (CR 614.1a): a move that gains life (a constant or a count that may be 0, only
+        when it is not) gains that much more. Run before `player_signals`, which reads the gain."""
+        for q, side, name, plus in self.life_gain_plus:
+            copies = Lin(0.0, tuple((plus, f"{zone}:{side}:{name}", False) for zone in ("bf", "tapped")))
+            place = f"lifeGained:{q}"
+            for t in self.net.transitions.values():
+                gained = [w for p, w in t.outputs if p == place and w.constant() != 0]
+                if not gained:
+                    continue
+                w = gained[0]
+                if w.constant() is not None:
+                    t.outputs.append((place, copies))
+                elif isinstance(w, Lin):  # the bonus only when the gain is not 0
+                    some = Lin(w.const * 1e6, tuple((c * 1e6, p, h) for c, p, h in w.terms))
+                    t.outputs.append((place, Least(copies, some)))
 
     def player_signals(self) -> None:
         """A player's draw (each card drawn, CR 121.2), life gain (each event, CR 119.9) and
