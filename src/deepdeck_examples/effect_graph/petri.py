@@ -3162,6 +3162,10 @@ class NetBuilder:
             if _is_type(definition, card_type):
                 arcs.append((f"{place}:{side}", const(1)))
         arcs += self.net.cards.get(f"{side}:{name}", {}).get("presence", [])
+        printed = definition.get("loyalty")
+        if _is_type(definition, "Planeswalker") and printed is not None and str(printed).strip().isdigit():
+            arcs += [(self.net.place(f"loyalty:{side}:{name}", "counter", side), const(float(printed))),
+                     (self.net.place(f"loyaltyKnown:{side}:{name}", "rule", side), const(1))]
         if (side, name) in self.net.equipment:
             arcs.append((self.net.place(f"loose:{side}:{name}", "rule", side, conserved=False), const(1)))
         event = "landEnters" if _is_type(definition, "Land") else "creatureEnters" if creature else None
@@ -3702,10 +3706,11 @@ class NetBuilder:
                 once = self.net.place(f"once:{side}:{name}", "rule", side)
                 inputs.append((once, const(1)))
                 amount = float((cost.get("amount") or {}).get("value", 0) or 0)
+                loyalty = self.net.place(f"loyalty:{side}:{name}", "counter", side)  # the walker's own
                 if amount < 0:
-                    inputs.append((f"counters:{side}", const(-amount)))
+                    inputs.append((loyalty, const(-amount)))
                 else:
-                    outputs.append((f"counters:{side}", const(amount)))
+                    outputs.append((loyalty, const(amount)))
             elif kind in {"removeCounters", "payPlayerCounters"}:
                 inputs.append((f"counters:{side}", self.quantity(cost.get("count"), side)))
         if rule.get("activationLimit"):
@@ -6172,10 +6177,27 @@ class NetBuilder:
         self.forced_triggers()
         self.attach_at_once()
         self.colors_spent_counters()
+        self.walkers_die()
         self.self_pumps_shared()
         self.lost_players_triggers()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def walkers_die(self) -> None:
+        """A planeswalker with no loyalty goes to its owner's graveyard (CR 704.5i), as a
+        state-based check, once its loyalty is known (read from its counters, or printed and put
+        on it as it enters: the Engine's card has no printed loyalty)."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions.get(side, {}).items()):
+                loyalty = f"loyalty:{side}:{name}"
+                if not _is_type(definition, "Planeswalker") or loyalty not in self.net.places:
+                    continue
+                known = self.net.place(f"loyaltyKnown:{side}:{name}", "rule", side)
+                self.net.add(Transition(
+                    f"walkerDies:{side}:{name}", "die", side, name, f"{name} has no loyalty left", urgent=True,
+                    guards=[Guard(known, ">=", const(1)), Guard(loyalty, "<=", const(0))],
+                    inputs=[(f"bf:{side}:{name}", const(1)), (f"perms:{side}", const(1)), (known, const(1))],
+                    outputs=[(self.net.place(f"gy:{side}:{name}", "card", side), const(1)), (f"gy:{side}", const(1))]))
 
     def colors_spent_counters(self) -> None:
         """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a
@@ -7178,7 +7200,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         if isinstance(counters, Mapping):
             marking[f"poison:{side}"] = _number(counters.get("poison"))
             # the player's other counters (energy, ...) pay `payPlayerCounters` costs from the
-            # side's counter pool; a planeswalker's loyalty is added to it below
+            # side's counter pool (a planeswalker's loyalty is its own, `loyalty:side:name`)
             marking[f"counters:{side}"] = sum(_number(v) for k, v in counters.items() if k != "poison")
         hand = player.get("hand")
         hand_cards = [c for c in hand if isinstance(c, Mapping)] if isinstance(hand, list) else []
@@ -7257,8 +7279,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if minus and f"mctr:{side}:{kind}" in net.places:
                     marking[f"mctr:{side}:{kind}"] += minus
             loyalty = _number((card.get("counters") or {}).get("loyalty")) if isinstance(card.get("counters"), Mapping) else 0.0
-            if loyalty:
-                marking[f"counters:{side}"] = marking.get(f"counters:{side}", 0.0) + loyalty  # `payLoyalty`
+            if f"loyalty:{side}:{name}" in net.places and isinstance(card.get("counters"), Mapping) and \
+                    "loyalty" in card["counters"]:
+                marking[f"loyalty:{side}:{name}"] = marking.get(f"loyalty:{side}:{name}", 0.0) + loyalty
+                marking[f"loyaltyKnown:{side}:{name}"] = 1.0  # `walkers_die`
             lore = _number((card.get("counters") or {}).get("lore")) if isinstance(card.get("counters"), Mapping) else 0.0
             if lore and f"lore:{side}:{name}:{int(lore)}" in net.places:
                 marking[f"lore:{side}:{name}:{int(lore)}"] += 1  # a Saga's chapter (`sagas`)
