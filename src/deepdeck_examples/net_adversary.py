@@ -657,9 +657,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         found = next((side for side in sides if (side, kind) in net.kinds), None)
         info = net.kinds[(found, kind)] if found is not None else None
         card = info.get("card") if info else None
-        if not card and t.provenance.get("target"):
-            # a target that is no creature (an Aura, an artifact): its card, on the side whose
-            # battlefield holds it
+        if not card and (t.provenance.get("target") or kind == t.provenance.get("enchants")):
+            # a target that is no creature (an Aura, an artifact, a land an Aura enchants): its
+            # card, on the side whose battlefield holds it
             found = next((side for side in sides if f"bf:{side}:{kind}" in net.places), None)
             card = kind if found is not None else None
         if not card:

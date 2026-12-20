@@ -1314,3 +1314,21 @@ def test_a_move_aimed_at_a_permanent_that_is_no_creature_aims_its_trigger() -> N
     raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
     response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
     assert response.action_id == "target-r2" and agent.counters["planned.target"] == 1
+
+
+def test_an_aura_cast_on_a_land_enchants_the_land_the_plan_names() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position([], hand=("Zap",))
+    for land in ("Plains", "Forest"):
+        net.place(f"bf:me:{land}", "card", "me")
+    _with(net, Transition("cast:me:Zap@Plains", "cast", "me", "Zap", "Zap on Plains",
+                          inputs=[("hand:me:Zap", const(1))], provenance={"card": "Zap", "enchants": "Plains"}))
+    lands = {name: {"name": name, "typeLine": f"Basic Land — {name}", "power": None, "toughness": None, "rules": []}
+             for name in ("Plains", "Forest")}
+    cast = [{"id": f"cast-zap-{i}", "kind": "castSpell", "cardInstanceId": "z1", "label": "Cast Zap",
+             "decisions": {"castSourceZone": "hand", "enchantTarget": {"instanceId": i}}} for i in ("f1", "p1")]
+    zap = {"instanceId": "z1", "controller": ME, "owner": ME, "definition": ZAP}
+    decision_ = _priority([zap], [card("f1", lands["Forest"], ME), card("p1", lands["Plains"], ME)], [], cast)
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Zap@Plains"))] == ["cast-zap-p1"]
