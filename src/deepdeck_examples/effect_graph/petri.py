@@ -6160,6 +6160,7 @@ class NetBuilder:
         self.draws_at_once()
         self.dredges()
         self.delayed_exile_moves()
+        self.undying_returns()
         self.zone_change_signals()
         self.attached_death_signals()
         self.combat_signals()
@@ -6755,6 +6756,28 @@ class NetBuilder:
                     if excess:
                         t.outputs.append((place, Least(const(1), excess[0])))
 
+    def undying_returns(self) -> None:
+        """Undying (CR 702.93a): when a creature with undying dies, if it had no +1/+1 counters on
+        it, it returns to the battlefield under its owner's control with a +1/+1 counter. It
+        returns as `counted_kind` 1, a kind of its own with the counter in its body; a death of a
+        kind with counters (`counted`) fires nothing (`zone_change_signals`). Nothing to choose:
+        the return is urgent (`forced_triggers`)."""
+        for side in self.net.players:
+            for card, definition in self.definitions.get(side, {}).items():
+                if (side, card) not in self.net.kinds or self.net.kinds[(side, card)].get("counted") or \
+                        not any(a.get("kind") == "undying" for a in _keyword_abilities(definition)):
+                    continue
+                place = self.net.place(f"trig:{side}:{card}:undying", "event", side, "dies without counters")
+                self.watchers.append({"place": place, "side": side, "card": card, "self": True, "sides": None,
+                                      "where": None, "another": False, "died": True, "bare": True})
+                back = counted_kind(self.net, side, card, 1)
+                self.net.add(Transition(
+                    f"trigger:{side}:{card}:undying", "trigger", side, card, f"{card} returns (undying)",
+                    inputs=[(place, const(1)), (f"gy:{side}:{card}", const(1)), (f"gy:{side}", const(1))],
+                    outputs=[(f"new:{side}:{back}", const(1)), (f"perms:{side}", const(1)),
+                             (f"creatures:{side}", const(1))],
+                    provenance={"card": card, "keyword": "undying", "path": "rules.keywordAbility"}))
+
     def zone_change_signals(self) -> None:
         """A permanent leaving the battlefield fires the dies / leaves triggers that watch it.
 
@@ -6777,6 +6800,8 @@ class NetBuilder:
                     if w["died"] and not died:
                         continue
                     leaving_self = side == w["side"] and card == w["card"]
+                    if w.get("bare") and info is not None and info.get("counted"):
+                        continue  # it had +1/+1 counters on it: undying does not return it
                     if w["self"]:
                         if leaving_self:
                             t.outputs.append((w["place"], const(1)))
