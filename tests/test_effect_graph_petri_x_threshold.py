@@ -45,3 +45,11 @@ def test_at_the_threshold_each_creature_is_destroyed() -> None:
     after = net.settle(net.fire(_marking(net, 7), "cast:me:Dusk:n5"))
     assert after["lifeGained:me"] == 5 and not after.get("mana:me")
     assert not after.get("bf:opponent:Wolf") and after["gy:opponent"] == 2
+
+
+def test_the_opponents_largest_x_is_flagged_approximate() -> None:
+    net = build_petri_net([WOLF] * 20, [DUSK] * 10 + [WOLF] * 10)
+    top = [t for t in net.transitions if t.startswith("cast:opponent:Dusk:n")]
+    largest = max(top, key=lambda t: int(t.rsplit(":n", 1)[1]))
+    assert any(p == "approxXCap" for p, _ in net.transitions[largest].outputs)
+    assert not any(p == "approxXCap" for t in top if t != largest for p, _ in net.transitions[t].outputs)

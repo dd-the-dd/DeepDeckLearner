@@ -3456,12 +3456,18 @@ class NetBuilder:
             # a "destroy each" under an X condition the X does not meet is not done
             outputs = [(p, w) for p, w in outputs
                        if not (p in self.each_destroys and not w.places() and w.value({}) <= 0)]
+            approximate: dict[str, str] = {}
+            if binding == X_DECISION and n == most == MAX_CHOSEN and side != "me":
+                # the opponent's X stops at MAX_CHOSEN: a larger X it could pay is a reply the
+                # net does not have, so a proof through its largest X is flagged (`approx` places)
+                outputs = [*outputs, (self.net.place("approxXCap", "rule", None, conserved=False), const(1))]
+                approximate = {"approximate": f"X stops at {MAX_CHOSEN}"}
             out.append((Transition(
                 f"{base.id}:n{n}", base.kind, base.side, base.card, f"{base.label} (chooses {n})",
                 inputs=inputs, reads=_bind_arcs(base.reads, stats),
                 guards=[Guard(g.place, g.op, _bind_expr(g.rhs, stats), g.family) for g in base.guards],
                 outputs=outputs, generic=generic, max_fires=base.max_fires,
-                provenance={**base.provenance, "chosen": n},
+                provenance={**base.provenance, "chosen": n, **approximate},
             ), {binding: float(n)}))
         return out
 
