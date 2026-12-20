@@ -2208,6 +2208,18 @@ class NetBuilder:
                 outputs=[*moved, *outputs], generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "grant": keyword, "kind": kind},
             ))
+            if keyword not in {"cantBlock", "haste"} and not own and q == side:
+                # the creature of mine it goes on may be tapped, just arrived, or attacking and not
+                # blocked yet: it keeps its place, as its derived kind (a blocked attacker and a
+                # blocker are paired by kind, `pair:`, and keep theirs)
+                for zone in ("tapped", "new", "atk"):
+                    out.append(Transition(
+                        f"{base.id}+{keyword}@{kind}@{zone}", base.kind, base.side, base.card,
+                        f"{base.label}: {kind} gets {keyword}",
+                        inputs=[*base.inputs, (f"{zone}:{q}:{kind}", const(1))], reads=list(base.reads),
+                        guards=list(base.guards), outputs=[*moved, (f"{zone}:{q}:{derived}", const(1))],
+                        generic=base.generic, max_fires=base.max_fires,
+                        provenance={**base.provenance, "grant": keyword, "kind": kind}))
         if own:
             # a kind of the source that has the keyword already (an earlier activation made it,
             # or it has it printed): the ability may still be activated, its costs paid, with
