@@ -6157,9 +6157,66 @@ class NetBuilder:
         self.known_library_order()
         self.forced_triggers()
         self.attach_at_once()
+        self.colors_spent_counters()
         self.self_pumps_shared()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def colors_spent_counters(self) -> None:
+        """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a
+        `putEnteringCounters` counting `colorsOfManaSpentToCastSource`, its own or the one of the
+        creature a clone copies, CR 707.2): one cast per set of extra colours its controller's mana
+        can make, each paid with one mana of that colour from the generic part, entering with as
+        many counters as colours spent. The kind's bonus is one creature's: shared with the copies
+        already there (read before it enters)."""
+        from itertools import combinations
+
+        makes: dict[str, set[str]] = defaultdict(set)
+        for t in self.net.transitions.values():  # a mana ability, a trigger or a spell that adds mana
+            for place, _ in t.outputs:
+                parts = place.split(":")
+                if len(parts) == 3 and parts[0] == "mana" and parts[2] in "WUBRG":
+                    makes[parts[1]].add(parts[2])
+        for t in list(self.net.transitions.values()):
+            if t.kind != "cast" or t.side is None or t.generic is None or t.generic[1].constant() is None:
+                continue
+            side = t.side
+            kind = str(t.provenance.get("copies") or t.card or "")
+            info = self.net.kinds.get((side, kind))
+            definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
+            if info is None or not _counts_colors_spent(definition):
+                continue
+            pips = {p.split(":")[2] for p, _ in t.inputs if p.count(":") == 2 and p.startswith(f"mana:{side}:")
+                    and p.split(":")[2] in "WUBRG"}
+            generic = t.generic[1].constant() or 0.0
+            extra = sorted(makes[side] - pips)
+            zones = tuple(f"{zone}:{side}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
+                          if f"{zone}:{side}:{kind}" in self.net.places)
+            first, rest = zones[0], tuple((-1.0, z, False) for z in zones[1:])
+            counter = self.net.place(f"ctr:{side}:{kind}", "rule", side)
+            variants: list[Transition] = []
+            for size in range(0, min(len(extra), int(generic)) + 1):
+                for added in combinations(extra, size):
+                    spent = len(pips) + size
+                    for there in range(SELF_PUMP_COPIES):
+                        last = there == SELF_PUMP_COPIES - 1
+                        share = spent / (there + 1)
+                        guards = [Guard(first, ">=", Lin(float(there), rest, floor=-1e9))] + \
+                            ([] if last else [Guard(first, "<=", Lin(float(there), rest, floor=-1e9))])
+                        suffix = f"{'@colors:' + ''.join(added) if added else ''}{'@with' + str(there) if there else ''}"
+                        variants.append(replace(
+                            t, id=f"{t.id}{suffix}", label=f"{t.label} ({spent} colours)",
+                            inputs=[*t.inputs, *((f"mana:{side}:{c}", const(1)) for c in added),
+                                    *([(f"mana:{side}", const(size))] if size else [])],
+                            generic=(side, const(generic - size)), reads=list(t.reads), resets=list(t.resets),
+                            transfers=list(t.transfers), guards=[*t.guards, *guards],
+                            outputs=[*t.outputs, *([(f"boost:{side}:{kind}", carried_const(share)),
+                                                    (f"tough:{side}:{kind}", carried_const(share)),
+                                                    (counter, const(spent))] if spent else [])],
+                            provenance={**t.provenance, "colorsSpent": spent}))
+            del self.net.transitions[t.id]
+            for variant in variants:
+                self.net.add(variant)
 
     def self_pumps_shared(self) -> None:
         """A creature's pump or counters on itself (`self_pumps`) go on its kind, whose bonus places
@@ -7339,6 +7396,17 @@ def _granted(net: PetriNet, marking: dict[str, float], observation: Mapping[str,
             and _number(e.get("sequence")) > _number(event.get("sequence")) for e in events)
         if not used:
             marking[place] += 1
+
+
+def _counts_colors_spent(definition: Mapping[str, Any]) -> bool:
+    """Does the card enter with a +1/+1 counter per colour of mana spent to cast it?"""
+    from .cast_profile import _walk
+
+    return any(r.get("kind") == "replacementEffect" and (r.get("event") or {}).get("kind") == "wouldEnterBattlefield"
+               and any(n.get("kind") == "putEnteringCounters" and n.get("counter") == "+1/+1"
+                       and (n.get("count") or {}).get("kind") == "colorsOfManaSpentToCastSource"
+                       for n in _walk(r.get("replacement")))
+               for r in definition.get("rules") or [] if isinstance(r, Mapping))
 
 
 def _first_strikes_only(net: PetriNet, observation: Mapping[str, Any], combat: Mapping[str, Any],
