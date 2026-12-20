@@ -1956,8 +1956,9 @@ class NetBuilder:
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "sacrificed":
             stat = str(quantity.get("stat") or ("power" if kind == "powerOf" else "toughness"))
             return tokens(f"bound:{stat}")
+        scoped = self.definitions.get(self._scope[0], {}).get(self._scope[1]) or {}
         if kind == "decisionResult" and str(quantity.get("decisionId")) == X_DECISION and \
-                _paid_x(self.definitions.get(self._scope[0], {}).get(self._scope[1]) or {}):
+                (_paid_x(scoped) or _spell_x(scoped)):
             return tokens(f"bound:chosen:{X_DECISION}")  # one value per variant (`chosen_variants`)
         if kind == "decisionResult" and str(quantity.get("decisionId")) in EVENT_AMOUNTS.values():
             return tokens(f"bound:event:{quantity.get('decisionId')}")  # the trigger's event (`trigger`)
@@ -2083,7 +2084,19 @@ class NetBuilder:
         draw_paths = {(e["from"], e["provenance"].get("path")) for e in edges
                       if e["type"] == "consumes" and str(e["from"]).endswith(":library")}
         ability_card = self.definitions.get(side, {}).get(name) or {}
-        for edge in edges:
+
+        def gated_edges() -> Iterator[Mapping[str, Any]]:
+            # an effect under "if X is N or more" (a conditional comparing the X paid with a
+            # number): its arcs count only for the X that meet it, once X is bound (`chosen_variants`)
+            for edge in edges:
+                gate = _x_gate(ability_card, str(edge.get("provenance", {}).get("path", "")))
+                n_in, n_out = len(inputs), len(outputs)
+                yield edge
+                if gate is not None:
+                    inputs[n_in:] = [(p, Least(w, gate)) for p, w in inputs[n_in:]]
+                    outputs[n_out:] = [(p, Least(w, gate)) for p, w in outputs[n_out:]]
+
+        for edge in gated_edges():
             kind = edge["type"]
             q = edge.get("quantity")
             if self._other_mode(ability_card, str(edge.get("provenance", {}).get("path", ""))):
@@ -3345,7 +3358,10 @@ class NetBuilder:
         t.outputs += self.signal(f"spellCast:{side}")
         sacrificed = _sacrificed_creature(definition)
         spell_rules = [r for r in rules if r.get("kind") == "spellAbility"]
-        for chosen, numbers in self.chosen_variants(t, side, spell_rules):
+        # a spell's X: one cast per X, unless it picks X cards (`_x_picks` has a cast per X then)
+        x_in_cost = str(definition.get("manaCost") or "").count("{X}") \
+            if _spell_x(definition) and not any(_mentions_x(edge.get("quantity")) for edge, _, _ in picks) else 0
+        for chosen, numbers in self.chosen_variants(t, side, spell_rules, x_in_cost=x_in_cost):
             self._chosen = numbers  # the targets' damage reads the chosen number too
             cases = [c for x_case in self.x_variants(chosen, side, name, definition)
                      for copy_case in self.copy_variants(x_case, side, name, definition)
@@ -3360,7 +3376,7 @@ class NetBuilder:
             self._chosen = {}
 
     def chosen_variants(self, base: Transition, side: str, rules: Sequence[Mapping[str, Any]],
-                        paid_x: bool = False) -> list[tuple[Transition, dict[str, float]]]:
+                        paid_x: bool = False, x_in_cost: int = 0) -> list[tuple[Transition, dict[str, float]]]:
         """A number its controller chooses as the ability resolves (`chooseNumber`, "pay any
         amount of energy, deal that much"): one variant per number from the minimum to the maximum,
         each with the number in place of `bound:chosen:<binding>` (and in the damage its targets
@@ -3401,6 +3417,11 @@ class NetBuilder:
                 else:
                     self.net.unclassified[f"chooseNumber:maximum:{high.get('kind')}"] += 1
                     choices.append((str(effect["bind"]), 1, 1, None))
+        if x_in_cost and not choices:
+            # a spell's X, announced as it is cast and paid with its mana cost (CR 107.3, 601.2b):
+            # one cast per X
+            choices.append((X_DECISION, 0, MAX_CHOSEN, None))
+            x_cost = (x_in_cost, None)
         if not choices:
             return [(base, {})]
         if len(choices) > 1:
@@ -3432,6 +3453,9 @@ class NetBuilder:
                     generic = (side, const(x_paid))
                 elif isinstance(generic[1], Lin):
                     generic = (generic[0], Lin(generic[1].const + x_paid, generic[1].terms, generic[1].floor))
+            # a "destroy each" under an X condition the X does not meet is not done
+            outputs = [(p, w) for p, w in outputs
+                       if not (p in self.each_destroys and not w.places() and w.value({}) <= 0)]
             out.append((Transition(
                 f"{base.id}:n{n}", base.kind, base.side, base.card, f"{base.label} (chooses {n})",
                 inputs=inputs, reads=_bind_arcs(base.reads, stats),
@@ -7516,6 +7540,54 @@ def _conditional_at(definition: Mapping[str, Any], path: str) -> bool:
                                           {"conditional", "conditionalEffect", "optionalEffects", *OPTIONAL_EFFECTS}):
             return True
     return False
+
+
+def _spell_x(definition: Mapping[str, Any]) -> bool:
+    """An instant or sorcery with X in its mana cost whose effects use the X paid."""
+    return (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")) and \
+        "{X}" in str(definition.get("manaCost") or "") and \
+        any(_mentions_x(r.get("effects")) for r in definition.get("rules") or []
+            if isinstance(r, Mapping) and r.get("kind") == "spellAbility")
+
+
+X_GATE = 1e6
+"""Larger than any arc an X-conditional branch gates (`_x_gate`)."""
+
+
+def _x_gate(definition: Mapping[str, Any], path: str) -> Expr | None:
+    """The effect at `path` in a branch of a conditional comparing the X paid with a number ("if
+    X is 5 or more"): an expression of X, `X_GATE` or more where the branch is taken and 0 where it
+    is not (X a whole number), to cap the branch's arcs with; None outside such a branch."""
+    parts = path.split(".")
+    gates: list[Expr] = []
+    x = f"bound:chosen:{X_DECISION}"
+    for depth in range(1, len(parts)):
+        node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
+        condition = (node or {}).get("condition") or {} if isinstance(node, Mapping) else {}
+        if not isinstance(node, Mapping) or node.get("kind") != "conditional" or condition.get("kind") != "compare":
+            continue
+        left, right, op = condition.get("left") or {}, condition.get("right") or {}, condition.get("operator")
+        if not (left.get("kind") == "decisionResult" and left.get("decisionId") == X_DECISION
+                and right.get("kind") == "integer" and op in {">=", ">", "<=", "<"}):
+            continue
+        branch = parts[depth].split("[", 1)[0]
+        if branch not in {"then", "else"}:
+            continue
+        n = _number(right.get("value"))
+        least = {">=": n, ">": n + 1}.get(str(op))  # the branch "X >= least" ...
+        most = {"<=": n, "<": n - 1}.get(str(op))  # ... or "X <= most"
+        if branch == "else":
+            least, most = (None, least - 1) if least is not None else (most + 1 if most is not None else None, None)
+        if least is not None:
+            gates.append(Lin(-X_GATE * (least - 1), ((X_GATE, x, False),), floor=0.0))
+        elif most is not None:
+            gates.append(Lin(X_GATE * (most + 1), ((-X_GATE, x, False),), floor=0.0))
+    if not gates:
+        return None
+    gate = gates[0]
+    for more in gates[1:]:
+        gate = Least(gate, more)
+    return gate
 
 
 def _kicked_branch(definition: Mapping[str, Any], path: str) -> bool:
