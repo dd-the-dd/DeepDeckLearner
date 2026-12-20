@@ -3971,6 +3971,41 @@ class NetBuilder:
                                 resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
                                 provenance={**t.provenance, "grantedTo": kind}))
 
+    def named_searches(self) -> None:
+        """"Choose a card name; search target opponent's graveyard, hand and library for up to N
+        cards with that name and exile them; they shuffle and draw a card for each one exiled from
+        their hand" (`_named_search`). Finding none is always a choice (CR 701.19b): the cast
+        itself, exiling and drawing nothing. Then one move per card name of that player's list,
+        exiling the copies in their graveyard (up to N). Approximation, flagged on the moves
+        (`approximate`): copies in their hidden hand and library are not searched, so neither
+        are their exile and the draw."""
+        from .graph import other
+
+        for t in [t for t in self.net.transitions.values() if t.kind == "cast"]:
+            side = str(t.side)
+            most = _named_search(self.definitions.get(side, {}).get(str(t.card)) or {})
+            if most is None:
+                continue
+            foe = other(side)
+            # the walker's reading of the search: a fixed exile and draw, dropped
+            t.outputs = [(p, w) for p, w in t.outputs
+                         if p not in {f"exile:{foe}", f"libOut:{foe}", f"drawReq:{side}", f"drawReq:{foe}"}]
+            t.inputs = [(p, w) for p, w in t.inputs
+                        if p not in {f"gy:{foe}", f"hand:{foe}", f"lib:{foe}", f"libSeen:{foe}"}]
+            t.provenance = {**t.provenance, "named": None}
+            self.net.unclassified["chooseCardName:hiddenZones"] += 1
+            for name in sorted(self.counts.get(foe, {})):
+                place = f"gy:{foe}:{name}"
+                if place not in self.net.places:
+                    continue
+                taken = Least(const(most), tokens(place))
+                self.net.add(replace(
+                    t, id=f"{t.id}#named:{name}", label=f"{t.label}, naming {name}", inputs=[
+                        *t.inputs, (place, taken), (f"gy:{foe}", taken)],
+                    guards=[*t.guards, Guard(place, ">=", const(1))], outputs=[*t.outputs, (f"exile:{foe}", taken)],
+                    provenance={**t.provenance, "named": name,
+                                "approximate": "copies in the hidden hand and library are not searched"}))
+
     def fights(self) -> None:
         """A spell that has a creature of its caster's fight a creature of another player's
         (`fightPermanents` of two chosen targets, CR 701.12): one variant per pair of kinds, both
@@ -6126,6 +6161,7 @@ class NetBuilder:
         self.casts()
         self.picked_enters()
         self.granted_abilities()
+        self.named_searches()
         self.derived_abilities()
         self.fights()
         self.untargetable_targets()
@@ -7982,6 +8018,37 @@ def _condition_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guar
         theirs = ((-1.0, f"creaturesDied:{other(side)}", False),)
         return [Guard(f"creaturesDied:{side}", ">=", Lin(least, theirs, floor=-BIG_GUARD))], \
             [Guard(f"creaturesDied:{side}", "<=", Lin(least - 1, theirs, floor=-BIG_GUARD))]
+    return None
+
+
+def _named_search(definition: Mapping[str, Any]) -> int | None:
+    """A spell that chooses a card name, then searches its target opponent's zones for up to N
+    cards with that name (`chooseCards` from cards in their zones of the chosen name) and
+    exiles them: N, else None."""
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        decisions = {str(d.get("id")): d for d in (rule.get("declaration") or {}).get("decisions") or []
+                     if isinstance(d, Mapping)}
+        effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+        named = {str(e.get("id")) for e in effects if e.get("kind") == "chooseCardName"}
+        for choose in effects:
+            sets = (choose.get("from") or {}).get("sets") or []
+            if choose.get("kind") != "chooseCards" or not sets or _number(choose.get("minimum", 0)) != 0:
+                continue
+            zones = [part.get("zone") or {} for part in sets if isinstance(part, Mapping)]
+            players = {str((zone.get("player") or {}).get("id")) for zone in zones}
+            decision = decisions.get(next(iter(players))) if len(players) == 1 else None
+            if decision is None or ((decision.get("candidates") or {}).get("where") or {}).get("kind") != "isOpponentOf":
+                continue
+            if not all(isinstance(part, Mapping) and (part.get("where") or {}).get("kind") == "chosenCardName"
+                       and str((part.get("where") or {}).get("decisionId")) in named for part in sets):
+                continue
+            exiled = any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "exile" and
+                         (e.get("cards") or {}).get("decisionId") == choose.get("id") for e in effects)
+            maximum = choose.get("maximum")
+            if exiled:
+                return int(_number(maximum.get("value") if isinstance(maximum, Mapping) else maximum) or 1)
     return None
 
 
