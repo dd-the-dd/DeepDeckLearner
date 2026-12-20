@@ -4151,6 +4151,24 @@ class NetBuilder:
                     new = self.net.place(f"enchants:{side}:{aura}:{target[0]}:{target[1]}", "rule", side)
                     t.inputs.append((old, Least(const(1), tokens(old))))
                     t.outputs.append((new, Least(const(1), tokens(old))))
+            # a move that turns every creature of a kind into another kind (a keyword granted to
+            # each creature) takes all their Auras along
+            moved: dict[tuple[str, str], tuple[str, str]] = {}
+            for source_place, target_place in t.transfers:
+                zone, _, rest = source_place.partition(":")
+                to_zone, _, to_rest = target_place.partition(":")
+                if zone not in BATTLEFIELD_ZONES or to_zone != zone or ":" not in rest or ":" not in to_rest:
+                    continue
+                q, kind = rest.split(":", 1)
+                to_q, to_kind = to_rest.split(":", 1)
+                if kind != to_kind and (q, kind) in links and q == to_q and \
+                        (self.net.kinds.get((q, kind)) or {}).get("card") == \
+                        (self.net.kinds.get((q, to_kind)) or {}).get("card"):
+                    moved.setdefault((q, kind), (q, to_kind))
+            for (q, kind), (_, to_kind) in moved.items():
+                for side, aura in links[(q, kind)]:
+                    new = self.net.place(f"enchants:{side}:{aura}:{q}:{to_kind}", "rule", side)
+                    t.transfers.append((f"enchants:{side}:{aura}:{q}:{kind}", new))
         pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
         for place, owner in self.net.pairs.items():
             pairs[owner].append(place)
