@@ -6,7 +6,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    initial_marking,
+    marking_from_decision,
+)
 
 SELF = {"kind": "self"}
 CREATURE = {"kind": "cardTypeContains", "value": "Creature"}
@@ -62,3 +66,19 @@ def test_an_exiled_aura_returns_onto_a_creature_it_does_not_target() -> None:
                     "bf:opponent:Wolf": 1, "creatures:opponent": 1, "perms:opponent": 1})
     back = net.fire(marking, "trigger:me:Ring:1^Chain@Wolf")
     assert back["bf:opponent:Chain"] == 1 and back["bf:opponent:Wolf"] == 1 and not back.get("exile:opponent")
+
+
+def test_the_reader_links_an_exiled_card_to_the_source_that_entered_just_before() -> None:
+    net = build_petri_net([RING] * 20, [WOLF] * 20)
+
+    def card(instance: str, number: int, definition: dict[str, Any], owner: str) -> dict[str, Any]:
+        return {"instanceId": instance, "controller": owner, "owner": owner, "definition": definition,
+                "flags": {f"trackedZoneObject:object:incarnation:{number}:{instance}": True}}
+
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "exile": [],
+                                "battlefield": [card("r1", 10, RING, "p1")]},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [],
+                                "exile": [card("w0", 4, WOLF, "p2"), card("w1", 11, WOLF, "p2")], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain"}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking["held:me:Ring:opponent:Wolf"] == 1  # the one exiled after it entered, not before

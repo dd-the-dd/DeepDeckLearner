@@ -6278,6 +6278,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     for place in net.places:
         if place.startswith(f"once:{active}:"):
             marking[place] = 1
+    _held_links(net, marking, sides)
     for counted_place, counted_expr in net.counted.items():
         # the count bonuses are in the bonuses the Engine shows; a kind with none out keeps its own
         marking[counted_place] = counted_expr.value(marking)
@@ -6891,6 +6892,43 @@ KNOWN_DEPTH = 3
 def _hidden_card(card: Mapping[str, Any]) -> bool:
     """A card the Engine shows face down to the viewer: hidden in its zone, or with no name."""
     return str(card.get("instanceId", "")).startswith("hidden:") or _card_name(card) in {"", "Hidden card"}
+
+
+def _incarnation(card: Mapping[str, Any]) -> int | None:
+    """The Engine's incarnation number of a card where it is (a new one each time it changes zone),
+    from its `trackedZoneObject:object:incarnation:<n>:...` flag."""
+    for flag in (card.get("flags") or {}):
+        match = re.match(r"trackedZoneObject:object:incarnation:(\d+):", str(flag))
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _held_links(net: PetriNet, marking: dict[str, float], sides: Mapping[str, Mapping[str, Any]]) -> None:
+    """A card held in exile by a permanent on the battlefield until it leaves (`held:`, read by
+    its leave trigger): the Engine does not list the link, so each such source takes the exiled
+    permanent card that changed zone first after it entered (the next incarnation number), one
+    card per source."""
+    sources: list[tuple[int, str, str]] = []
+    exiled: list[tuple[int, str, str]] = []
+    for side in net.players:
+        for card in sides.get(side, {}).get("battlefield") or []:
+            number = _incarnation(card) if isinstance(card, Mapping) else None
+            name = _card_name(card) if isinstance(card, Mapping) else ""
+            if number is not None and any(p.startswith(f"held:{side}:{name}:") for p in net.places):
+                sources.append((number, side, name))
+        for card in sides.get(side, {}).get("exile") or []:
+            number = _incarnation(card) if isinstance(card, Mapping) else None
+            if number is not None:  # in its owner's exile
+                exiled.append((number, side, _card_name(card)))
+    taken: set[int] = set()
+    for number, side, name in sorted(sources):
+        for later, owner, card in sorted(exiled):
+            place = f"held:{side}:{name}:{owner}:{card}"
+            if later > number and later not in taken and place in net.places:
+                marking[place] += 1
+                taken.add(later)
+                break
 
 
 def _card_name(card: Mapping[str, Any]) -> str:
