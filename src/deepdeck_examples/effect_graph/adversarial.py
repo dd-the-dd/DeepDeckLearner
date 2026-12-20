@@ -1115,7 +1115,11 @@ class AndOrSearch:
             done = self._places.get(step.transition)
             if done is None:
                 t = self.net.transitions[step.transition]
-                w = {p for p, _ in [*t.inputs, *t.outputs]} | set(t.resets) | {p for pair in t.transfers for p in pair}
+                # every instant-speed move ends the attacks left (`attacks_declared_first`): a place
+                # only the declare-attackers step fills, so the moves stay independent of each other
+                # here; `_commute` plays both orders, which catches an attack after such a move
+                resets = {p for p in t.resets if t.kind == "pass" or not p.startswith("attacks:")}
+                w = {p for p, _ in [*t.inputs, *t.outputs]} | resets | {p for pair in t.transfers for p in pair}
                 r = {p for p, _ in t.reads} | {g.place for g in t.guards}
                 for _, weight in [*t.inputs, *t.reads, *t.outputs]:
                     r |= expr_places(weight)
