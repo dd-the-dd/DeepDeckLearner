@@ -39,7 +39,7 @@ from collections.abc import Mapping
 from multiprocessing.connection import Connection, wait
 from typing import Any
 
-from .adversarial import AdversarialResult, AndOrSearch, Holdings, Node
+from .adversarial import AdversarialResult, AndOrSearch, Holdings, Node, default_memory_mb
 from .petri import PetriNet
 from .search import Step
 from .shared_table import SLOTS, SharedTable
@@ -154,14 +154,23 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
         if search.shared is not None:
             search.shared.generation = job["generation"]
             search.shared.reset_stats()
-        result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
-                              horizon=job["horizon"])
-        root = result.root
-        tree, imports = _encode(root) if root is not None and root.proven else (None, [])
+        search.memory_mb = job.get("memory_mb")
+        try:
+            result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
+                                  horizon=job["horizon"])
+            root = result.root
+            tree, imports = _encode(root) if root is not None and root.proven else (None, [])
+        except MemoryError:  # outside the search's own guard (the copy of a proof): this worker gives up
+            search._table, search._tree = {}, None
+            search.clear_caches()
+            conn.send(("done", {"status": "budget", "nodes": search.expanded, "evaluations": 0, "seconds": 0.0,
+                                "tree": None, "imports": [], "memory": True, "shared": None}))
+            continue
         if tree is not None:
             stop.set()
         conn.send(("done", {"status": result.status, "nodes": result.nodes, "evaluations": result.evaluations,
                             "seconds": result.seconds, "tree": tree, "imports": imports,
+                            "memory": search.memory_stopped,
                             "shared": None if search.shared is None else search.shared.stats()}))
 
 
@@ -169,7 +178,7 @@ class ParallelProver:
     """`AndOrSearch.prove` on `workers` processes (see the module docstring)."""
 
     def __init__(self, workers: int = 2, mode: str = "split", *, share: bool | None = None,
-                 slots: int = SLOTS) -> None:
+                 slots: int = SLOTS, memory_mb: float | None = None) -> None:
         if workers < 2:
             raise ValueError("a parallel search needs at least 2 workers")
         if mode not in MODES:
@@ -179,6 +188,9 @@ class ParallelProver:
         self.share = os.environ.get("DEEPDECK_SHARE_TABLE", "1") != "0" if share is None else share
         """Whether the workers share a table of solved positions (see the module docstring)."""
         self.slots = slots
+        self.memory_mb = memory_mb
+        """Each worker's memory budget in MiB (None: `default_memory_mb(workers)`, a share of the
+        machine): a worker that reaches it stops with "budget" (`AndOrSearch.memory_mb`)."""
         self._table: SharedTable | None = None
         self._generation = 0
         self.grafted = 0
@@ -246,7 +258,8 @@ class ParallelProver:
                    "card_value": search.card_value, "marking": dict(marking), "max_nodes": max_nodes,
                    "max_seconds": max_seconds, "horizon": horizon,
                    "part": (k, self.workers) if self.mode == "split" else None,
-                   "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation}
+                   "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation,
+                   "memory_mb": self.memory_mb or default_memory_mb(self.workers)}
             conn.send(("prove", job))
         replies: dict[int, dict[str, Any]] = {}
         deadline = started + max_seconds + GRACE
