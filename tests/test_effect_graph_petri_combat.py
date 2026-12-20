@@ -169,3 +169,56 @@ def test_combat_damage_to_a_player_triggers_once_per_hit() -> None:
     trampler = _with_trigger(creature("Trampler", 6, 6, "trample"), event)
     net, marking = setup({"Trampler": (trampler, 1)}, {"Wall": (creature("Wall", 0, 4), 1)})
     assert fight(net, marking, "Trampler", "Wall")["lifeGained:me"] == 1
+
+
+def _at_blocks(mine: dict[str, tuple[dict[str, Any], int]], theirs: dict[str, tuple[dict[str, Any], int]],
+               attackers: list[str]) -> tuple[Any, dict[str, float]]:
+    net, marking = setup(mine, theirs)
+    for a in attackers:
+        marking = net.fire(marking, f"attack:me:{a}")
+    return net, to_step(net, marking, "declareBlockers")
+
+
+def test_every_block_the_net_allows_is_an_answer_once() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks
+
+    bear, wolf = creature("Bear", 2, 2), creature("Wolf", 3, 3)
+    net, marking = _at_blocks({"Bear": (bear, 1), "Wolf": (wolf, 1)},
+                              {"Ox": (creature("Ox", 1, 4), 2), "Elk": (creature("Elk", 2, 2), 1)}, ["Bear", "Wolf"])
+    search = AndOrSearch(net, "me")
+    sets = search.block_sets(marking, Landmarks())
+    assert search.blocks_complete
+    chosen = [tuple(sorted(s.transition for s in steps)) for steps, _ in sets]
+    assert len(chosen) == len(set(chosen))
+    # the two Oxen are one kind: (Ox on Bear, Ox on Wolf) once, never twice in two orders
+    assert chosen.count(("block:me:Bear:opponent:Ox", "block:me:Wolf:opponent:Ox")) == 1
+    # each Ox and the Elk: none, on the Bear or on the Wolf (both Oxen on one attacker is a gang
+    # block, a helper of the net's): every one-blocker-per-attacker assignment is there
+    assert ("block:me:Bear:opponent:Elk",) in chosen and ("block:me:Bear:opponent:Elk", "block:me:Wolf:opponent:Ox") in chosen
+
+
+def test_a_stolen_attacker_and_a_derived_blocker_are_read_from_the_arcs() -> None:
+    from deepdeck_examples.effect_graph.adversarial import block_parts
+    from deepdeck_examples.effect_graph.petri import Transition, const
+
+    t = Transition("block:me:stolen:Drake:opponent:Archer+reach", "block", "opponent", "Archer", "block",
+                   inputs=[("atk:me:stolen:Drake", const(1)), ("bf:opponent:Archer+reach", const(1))])
+    assert block_parts(t) == ("me", "stolen:Drake", "opponent", ("Archer+reach",))
+    pair = Transition("block:me:Brute:opponent:Bear+Bear", "block", "opponent", "Bear", "block",
+                      inputs=[("atk:me:Brute", const(1)), ("bf:opponent:Bear", const(2))])
+    assert block_parts(pair) == ("me", "Brute", "opponent", ("Bear", "Bear"))
+
+
+def test_past_the_limit_the_natural_blocks_and_the_proof_is_marked() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, Node
+
+    net, marking = _at_blocks({"Bear": (creature("Bear", 2, 2), 1), "Wolf": (creature("Wolf", 3, 3), 1)},
+                              {"Ox": (creature("Ox", 1, 4), 2), "Elk": (creature("Elk", 2, 2), 1)}, ["Bear", "Wolf"])
+    search = AndOrSearch(net, "me")
+    search.max_block_sets = 2
+    sets = search.block_sets(marking, Landmarks())
+    assert not search.blocks_complete and sets
+    node = Node(marking, mine=False, blocks_ok=True, children=[], some_blocks=True)
+    root = Node(marking, mine=True, children=[((), node)])
+    node.pn, node.dn, root.pn, root.dn = 0.0, float("inf"), 0.0, float("inf")
+    assert not search.sound(root)

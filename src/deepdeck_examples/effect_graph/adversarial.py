@@ -593,6 +593,9 @@ class Node:
     held: bool = False
     """My node expanded with each move's greedy payment only, other payments held back: once every
     child is disproven it is expanded again with all of them (`AndOrSearch.defer_payments`)."""
+    some_blocks: bool = False
+    """An opponent's node whose block answers are the natural ones only, not every block the net
+    allows (`AndOrSearch.block_sets`): a proof through it does not cover every block."""
     parents: list[Node] = field(default_factory=list, repr=False, compare=False)
     """The nodes that have this one as a child: one position reached by several move orders is
     one node with several parents, and a change of its numbers is passed to each of them."""
@@ -700,6 +703,14 @@ class AndOrSearch:
         search, `parallel.py`). Equal numbers then pick another child first."""
         self.held_back = False
         """Whether the last `my_children(greedy_only=True)` left out a payment."""
+        self.blocks_complete = True
+        """Whether the last `block_sets` gave every block the net allows."""
+        self.max_block_sets = MAX_BLOCK_SETS
+        """Past this many distinct block declarations at one node, only the natural ones."""
+        self._blocks: list[Transition] = [t for t in self.their_moves.choices if t.kind == "block"]
+        """The defender's block transitions."""
+        self._block_needs: dict[str, frozenset[str]] | None = None
+        """Each block's places that it needs a token from and that no block writes (computed once)."""
         self.defer_payments = True
         """A node of mine is expanded first with each move's greedy payment; the others are added
         only if every child is disproven (a proof stands as it is; a disproof has tried every
@@ -825,7 +836,9 @@ class AndOrSearch:
         relevant = [t for t in self.responses(node, landmarks, their_plan) if t.kind != "block"]
         if node.blocks_ok and not waiting:  # no blocks while a move waits on the stack
             seen = {marking_key(node.marking)}
-            for steps, child in self.block_sets(node.marking, landmarks):
+            sets = self.block_sets(node.marking, landmarks)
+            node.some_blocks = not self.blocks_complete
+            for steps, child in sets:
                 key = marking_key(child)
                 if key not in seen:
                     seen.add(key)
@@ -845,16 +858,64 @@ class AndOrSearch:
 
     def block_sets(self, marking: Mapping[str, float],
                    landmarks: Landmarks) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
-        """The defender's block declarations worth searching, each one response (a set of blocks
-        is one choice): every blocker on the biggest attacker it can stop (greedy, chump blocks
-        included); the same without chump blocks (a blocker that neither survives nor kills stays
-        home); and for each attacking kind my plan uses, that kind blocked by its best blocker
-        alone. Enumerating every assignment grows as attackers^blockers; these are the defender's
-        natural answers to a lethal attack."""
-        # single blocks (two with menace): a helper joining a block is not one of these answers
-        blocks = [t for t in self.their_moves.choices if t.kind == "block" and "#help" not in t.id]
+        """The defender's block declarations, each one response (a set of blocks is one choice):
+        every assignment of the net's blocks (`_every_block_set`), unless there are more than
+        `max_block_sets`; then the natural answers to a lethal attack (`_natural_block_sets`), and
+        `blocks_complete` is False: a proof through this node does not cover every block."""
+        blocks = self._blocks
+        self.blocks_complete = True
         if not blocks:
             return []
+        every = self._every_block_set(marking, blocks)
+        if every is not None:
+            return every
+        self.blocks_complete = False
+        return self._natural_block_sets(marking, landmarks, [t for t in blocks if "#help" not in t.id])
+
+    def _every_block_set(self, marking: Mapping[str, float],
+                         blocks: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
+        """Every set of blocks the net allows, each set once: blocks commute, so a set is the
+        multiset of its block transitions, fired in the transitions' order (a helper joining a
+        block after the blocks). Blockers of one kind are one place: two of them blocking one
+        attacker kind are one transition fired twice, never two orders of two creatures
+        (symmetry). Sets that leave the same position are one answer. None past
+        `max_block_sets` positions."""
+        # a block takes or reads places the position holds, or that another block writes (the
+        # attacker a helper joins); blocks only use up the rest, so no other block becomes enabled
+        needs = self._block_needs
+        if needs is None:
+            made = {p for t in blocks for p, _ in t.outputs}
+            needs = self._block_needs = {
+                t.id: frozenset(p for p, w in (*t.inputs, *t.reads) if (w.constant() or 0.0) > 0 and p not in made)
+                for t in blocks}
+        held = {p for p, v in marking.items() if v > 0}
+        order = sorted((t for t in blocks if needs[t.id] <= held), key=lambda t: ("#help" in t.id, t.id))
+        out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        seen: set[Any] = set()
+        stack: list[tuple[dict[str, float], int, tuple[Step, ...]]] = [(dict(marking), 0, ())]
+        while stack:
+            current, first, steps = stack.pop()
+            for j in range(first, len(order)):
+                t = order[j]
+                if not self.net.enabled(current, t):
+                    continue
+                child = self.net.fire(current, t)
+                chosen = (*steps, Step(t.id))
+                settled = self.their_moves.settle(child)
+                key = marking_key(settled)
+                if key not in seen:
+                    seen.add(key)
+                    out.append((chosen, settled))
+                    if len(out) > self.max_block_sets:
+                        return None
+                stack.append((child, j, chosen))
+        return out
+
+    def _natural_block_sets(self, marking: Mapping[str, float], landmarks: Landmarks,
+                            blocks: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
+        """Every blocker on the biggest attacker it can stop (greedy, chump blocks included); the
+        same without chump blocks (a blocker that neither survives nor kills stays home); and for
+        each attacking kind my plan uses (a landmark), that kind blocked by its best blocker alone."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         for chump in (True, False):
             current = dict(marking)
@@ -869,25 +930,25 @@ class AndOrSearch:
                 steps.append(Step(t.id))
             if steps:
                 out.append((tuple(steps), self.their_moves.settle(current)))
-        attackers = {t.id.split(":")[2] for t in blocks if f"atk:{self.player}:{t.id.split(':')[2]}" in landmarks.places}
-        for a in sorted(attackers):
-            options = [t for t in blocks if t.id.split(":")[2] == a and self.net.enabled(marking, t)]
+        attackers = sorted({a for p, a, _, _ in map(block_parts, blocks) if f"atk:{p}:{a}" in landmarks.places})
+        for a in attackers:
+            options = [t for t in blocks if block_parts(t)[1] == a and self.net.enabled(marking, t)]
             if options:
                 t = max(options, key=lambda t: (self._block_trade(t), t.id))
                 out.append(((Step(t.id),), self.their_moves.settle(self.net.fire(marking, t))))
         return out
 
     def _attacker_power(self, marking: Mapping[str, float], t: Transition) -> float:
-        kind = t.id.split(":")[2]
+        kind = block_parts(t)[1]
         info = self.net.kinds.get((self.player, kind), {})
         return float(info.get("power", 0.0)) + marking.get(f"anthem:{self.player}", 0.0) \
             + marking.get(f"boost:{self.player}:{kind}", 0.0) + marking.get(f"boostEot:{self.player}:{kind}", 0.0)
 
     def _block_trade(self, t: Transition) -> int:
         """2 when the blockers kill the attacker and one survives, 1 when either, 0 for a chump."""
-        _, p, a, q, label = t.id.split(":", 4)
+        p, a, q, names = block_parts(t)
         attacker = self.net.kinds.get((p, a), {})
-        blockers = [self.net.kinds.get((q, b), {}) for b in label.split("#")[0].split("+")]
+        blockers = [self.net.kinds.get((q, b), {}) for b in names]
         power = sum(float(b.get("power", 0.0)) for b in blockers)
         kills = power >= float(attacker.get("toughness", 1.0)) or any("deathtouch" in b.get("keywords", ()) for b in blockers)
         survives = any(float(b.get("toughness", 1.0)) > float(attacker.get("power", 0.0)) for b in blockers) \
@@ -1220,6 +1281,25 @@ class AndOrSearch:
         proven = [(s, c) for s, c in node.children or [] if c.proven]
         return min(proven, key=lambda sc: sum(st.times for st in sc[0])) if proven else None
 
+    def sound(self, root: Node) -> bool:
+        """The proof from `root` answers every block the net allows: no opponent's node of the
+        proof tree (my proven move at mine, every answer at theirs) searched only some blocks."""
+        stack, seen = [root], set()
+        while stack:
+            node = stack.pop()
+            if id(node) in seen or node.children is None or node.terminal is not None:
+                continue
+            seen.add(id(node))
+            if node.mine:
+                move = self.proven_move(node)
+                if move is not None:
+                    stack.append(move[1])
+                continue
+            if node.some_blocks:
+                return False
+            stack += [child for _, child in node.children]
+        return True
+
     def proof_nodes(self, root: Node, *, mine: bool | None = None, limit: int = 400) -> list[Node]:
         """The proof tree's nodes, breadth first: my proven move at OR nodes, every child at AND."""
         out: list[Node] = []
@@ -1450,3 +1530,24 @@ class Expectimax:
 def _waiting(marking: Mapping[str, float]) -> bool:
     """A move waits on the stack (a `held:` place is marked: `PetriNet.resolve_held`)."""
     return any(v > 0 and place.startswith("held:") for place, v in marking.items())
+
+
+MAX_BLOCK_SETS = 256
+"""Past this many distinct block declarations at one AND node, only the natural ones are searched
+(`AndOrSearch._natural_block_sets`), and a proof through it is marked (`AndOrSearch.sound`)."""
+
+
+def block_parts(t: Transition) -> tuple[str, str, str, tuple[str, ...]]:
+    """(attacker's side, attacker kind, blockers' side, blocker kinds, one per creature) of a
+    block transition, read from its arcs: the attacker it takes (`atk:`, or the block a helper
+    joins, `blockedKind:`), the blockers it takes from the battlefield. A kind's name may hold a
+    colon (`stolen:<card>`) or a `+` (a derived kind), so the id is not parsed."""
+    attacker = next((place for place, _ in t.inputs if place.startswith("atk:")), None) or \
+        next((place for place, _ in t.reads if place.startswith("blockedKind:")), "")
+    _, p, a = (attacker.split(":", 2) + ["", ""])[:3]
+    q, names = "", []
+    for place, weight in t.inputs:
+        if place.startswith("bf:"):
+            _, q, b = place.split(":", 2)
+            names += [b] * int(weight.constant() or 1)
+    return p, a, q, tuple(names)
