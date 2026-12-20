@@ -255,7 +255,8 @@ class Relaxation:
             have = hi.get(place, 0.0)
             if have < w:
                 return 0, blockers
-            if self.budgets and conserved and w > 0:
+            # a place grown without bound (a relaxed untap loop) spends no budget, as in the kernel
+            if self.budgets and conserved and w > 0 and have != INF:
                 allowed = min(allowed, math.floor((have - used.get(place, 0.0)) / w + 1e-9))
                 if allowed <= 0:
                     return 0, blockers
