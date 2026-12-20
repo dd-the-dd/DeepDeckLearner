@@ -3873,6 +3873,7 @@ class NetBuilder:
                 continue
             # the cards it puts there: one, or each of the X it picks (`name+name`)
             entering: list[tuple[str, list[Any], bool]] = []
+            conditioned: list[str] = []
             for card in self._picked_cards(str(t.side), str(name)):
                 owner = next((p.split(":")[1] for p, _ in t.outputs
                               if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [card]), None)
@@ -3885,10 +3886,17 @@ class NetBuilder:
                     entries = [_mirrored_arcs(entry) for entry in self.etb.get(f"{_other(stolen)}:{card}") or []]
                 if entries:
                     entering.append((card, entries, stolen is not None))
-            if not entering:
+                for k, ((ins, outs, more), (place, least)) in enumerate(
+                        (self.etb_if.get(f"{owner}:{card}") or []) if owner else []):
+                    # an enter trigger with a condition ("if ..., "): it waits on the stack and
+                    # does its effect if the condition holds as it resolves, else nothing (CR 603.4)
+                    conditioned.append(self._pending_enter(str(t.side), card, f"if{k}", ins, outs, more,
+                                                           condition=(place, least)))
+            if not entering and not conditioned:
                 continue
             del self.net.transitions[t.id]
             t.provenance = {**t.provenance, "entered": name}
+            t.outputs += [(place, const(1)) for place in conditioned]
             picks: list[tuple[Mapping[str, Any], str, str]] = []
             for card, entries, theirs in entering:
                 for k, (ins, outs, more) in enumerate(entries):
@@ -3926,19 +3934,28 @@ class NetBuilder:
                 cards.append(part)
         return cards
 
-    def _pending_enter(self, side: str, card: str, k: int, inputs: list[tuple[str, Expr]],
-                       outputs: list[tuple[str, Expr]], picks: list[tuple[Mapping[str, Any], str, str]]) -> str:
+    def _pending_enter(self, side: str, card: str, k: int | str, inputs: list[tuple[str, Expr]],
+                       outputs: list[tuple[str, Expr]], picks: list[tuple[Mapping[str, Any], str, str]],
+                       condition: tuple[str, float] | None = None) -> str:
         """An enter trigger of `card` put on the stack by a move (`picked_enters`): its place
-        `trig:side:card:enter<k>` and, once, its resolution with a variant per target."""
+        `trig:side:card:enter<k>` and, once, its resolution with a variant per target. With a
+        `condition` (a place and its least count), it resolves so only where the condition holds,
+        and otherwise does nothing (`:unmet`)."""
         place = f"trig:{side}:{card}:enter{k}"
         if place not in self.net.places:
             self.net.place(place, "event", side, "enters")
             base = Transition(
                 f"trigger:{side}:{card}:enter{k}", "trigger", side, card, f"{card} trigger (enters)",
                 inputs=[(place, const(1)), *inputs], outputs=list(outputs),
+                guards=[Guard(condition[0], ">=", const(condition[1]))] if condition else [],
                 provenance={"card": card, "path": "enters"})
             for variant in self.expand_picks(base, picks):
                 self.net.add(variant)
+            if condition:
+                self.net.add(Transition(
+                    f"trigger:{side}:{card}:enter{k}:unmet", "trigger", side, card, f"{card} trigger (enters, no effect)",
+                    inputs=[(place, const(1))], guards=[Guard(condition[0], "<=", const(condition[1] - 1))],
+                    provenance={"card": card, "path": "enters", "declined": True}))
         return place
 
     def prowess(self) -> None:

@@ -61,3 +61,21 @@ def test_a_creature_returned_from_the_graveyard_to_the_battlefield_has_its_enter
                    and t.provenance.get("target") == "Bear" and net.enabled(marking, t))
     marking = net.settle(net.fire(marking, trigger))
     assert marking["new:me:Tyrant"] == 1 and marking["lifeLost:opponent"] == 2
+
+
+RAIDER = creature("Raider", 2, 1, {  # when it enters, if you attacked this turn, you gain 2 life
+    "kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+    "condition": {"kind": "compare", "operator": ">=", "right": {"kind": "integer", "value": 1},
+                  "left": {"kind": "countEventsThisTurn", "event": "attackerDeclared", "player": CONTROLLER,
+                           "where": None}},
+    "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 2}, "player": CONTROLLER}]})
+
+
+def test_a_returned_creature_has_its_enter_trigger_with_a_condition_checked_as_it_resolves() -> None:
+    net = build_petri_net([RAIDER] * 10 + [KEEPER] * 10, [BEAR] * 20)
+    returned = next(t for t in net.transitions.values() if t.id.startswith("act:me:Keeper") and "Raider" in t.id)
+    assert ("trig:me:Raider:enterif0", 1.0) in [(p, w.value({})) for p, w in returned.outputs]
+    met, unmet = net.transitions["trigger:me:Raider:enterif0"], net.transitions["trigger:me:Raider:enterif0:unmet"]
+    assert any(g.place == "attacked:me" and g.op == ">=" for g in met.guards)
+    assert {p: w.value({}) for p, w in met.outputs}["lifeGained:me"] == 2
+    assert any(g.place == "attacked:me" and g.op == "<=" for g in unmet.guards) and not unmet.outputs
