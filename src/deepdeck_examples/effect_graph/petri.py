@@ -591,10 +591,13 @@ LIFE_ON_DAMAGE = "lifeOnDamage"
 """The kind's keyword for an Aura's "whenever enchanted creature deals damage, you gain that much
 life" (`_damage_lifegain`): its combat damage adds to its controller's life, as lifelink does; the
 Engine does not show it as a keyword."""
+RESTRICTIONS = frozenset({BLOCKS_ONLY_FLYERS, "cantBlock", "cantAttack"})
+"""Keywords that keep a creature from blocking or attacking (a malus: an Aura with one goes on the
+other side's creature first)."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
-                             "doubleStrike", "vigilance", "haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker",
-                             LIFE_ON_DAMAGE})
-SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker", LIFE_ON_DAMAGE}
+                             "doubleStrike", "vigilance", "haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE,
+                             *RESTRICTIONS})
+SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE, *RESTRICTIONS}
 """The kind keywords the Engine lists on a creature (its live stats' `keywords`) and that make a kind
 of their own: haste is read with summoning sickness; the others are not keywords the Engine shows."""
 GRANTED = {"cantBeBlocked": "unblockable"}
@@ -769,7 +772,7 @@ def _strike_steps(keywords: frozenset[str]) -> tuple[str, ...]:
 
 
 def _can_block(attacker: Mapping[str, Any], blocker: Mapping[str, Any]) -> bool:
-    if "unblockable" in attacker["keywords"]:
+    if "unblockable" in attacker["keywords"] or "cantBlock" in blocker["keywords"]:
         return False
     if BLOCKS_ONLY_FLYERS in blocker["keywords"] and "flying" not in attacker["keywords"]:
         return False
@@ -802,6 +805,8 @@ def add_combat(net: PetriNet) -> None:
     (`powerEot`) land with the first unblocked hit of the combat."""
     kinds = dict(net.kinds)
     for (p, a), info in kinds.items():
+        if "cantAttack" in info["keywords"]:
+            continue  # it can't attack (an Aura's "enchanted creature can't attack")
         q = defender_of(net, p)
         card = info["card"]
         power = power_of(p, a, info)
@@ -1311,6 +1316,21 @@ def _keywords(definition: Mapping[str, Any]) -> set[str]:
     return found
 
 
+def _smaller_cant_block(modifier: Mapping[str, Any]) -> bool:
+    """A `blockRestriction` on its own creature whose blockers are the creatures with power less
+    than its power ("creatures with power less than this creature's power can't block it")."""
+    from .cast_profile import _walk
+
+    if modifier.get("kind") != "blockRestriction" or (modifier.get("attackers") or {}).get("kind") != "self":
+        return False
+    return any(node.get("kind") == "compare" and node.get("operator") == "<"
+               and (node.get("left") or {}).get("kind") == "powerOf"
+               and ((node.get("left") or {}).get("object") or {}).get("kind") == "candidate"
+               and (node.get("right") or {}).get("kind") == "powerOf"
+               and ((node.get("right") or {}).get("object") or {}).get("kind") == "self"
+               for node in _walk((modifier.get("blockers") or {}).get("where")))
+
+
 def _blocks_only_flyers(modifier: Mapping[str, Any]) -> bool:
     """A `blockRestriction` that forbids blocking creatures without flying."""
     from .cast_profile import _walk
@@ -1472,6 +1492,8 @@ class NetBuilder:
         # an activated ability a spell grants a creature until end of turn: walked as a piece of its
         # own (`Card:granted:n`), whose activation `granted_abilities` moves onto the creature
         self.sweep_filters: dict[str, Any] = {}
+        self.smaller_cant_block: set[tuple[str, str]] = set()
+        """(side, card): a creature that creatures with less power can't block."""
         self.shrunk: set[tuple[str, str]] = set()
         """Kinds an end-of-turn shrink on each creature of a filter reaches (`_team_pump`)."""
         self.zero_dies_done: set[tuple[str, str]] = set()
@@ -3192,7 +3214,7 @@ class NetBuilder:
             return [base]  # an Equipment enters attached to nothing (`equipment_moves`)
         from .graph import other
 
-        malus = attached["power"] < 0 or attached["toughness"] < 0
+        malus = attached["power"] < 0 or attached["toughness"] < 0 or bool(RESTRICTIONS & attached["keywords"])
         # the side it is meant for first; an Aura whose enchant filter names no controller may also
         # go on the other side's creature (a bonus on a creature that cannot block anyway)
         owners = [other(side) if malus else side]
@@ -3214,7 +3236,7 @@ class NetBuilder:
             # changes nothing (it only lifts summoning sickness), and a derived kind per Aura with
             # haste doubled the combat of the kinds it may enchant
             extra = sorted(attached["keywords"] - set(info["keywords"]) - {"haste"}) \
-                if q == owners[0] or BLOCKS_ONLY_FLYERS in attached["keywords"] else []
+                if q == owners[0] or RESTRICTIONS & attached["keywords"] else []
             self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)  # the reader fills it
             if extra:
                 derived = derive_kind(self.net, q, kind, extra, power=info["power"] + power,
@@ -4898,6 +4920,11 @@ class NetBuilder:
                                                    conserved=False)
                             self.prohibited[f"instant:{s}"].append(place)
                             presence.append((place, const(1)))
+                elif _smaller_cant_block(modifier):
+                    # "creatures with power less than this creature's can't block it": a guard on
+                    # each block of it (`power_block_restrictions`)
+                    self.net.families["block:smallerPower"] += 1
+                    self.smaller_cant_block.add((side, name))
                 elif _blocks_only_flyers(modifier) and (modifier.get("blockers") or {}).get("kind") in \
                         {"self", "attachedPermanent"}:
                     # "can block only creatures with flying": a keyword of the kind (`_keywords`),
@@ -5304,6 +5331,7 @@ class NetBuilder:
         self.add_land_untaps()
         add_control_net(self.net)
         self.attack_restrictions()
+        self.power_block_restrictions()
         self.regenerations()
         self.zero_toughness_dies()
         self.damage_leaves()
@@ -5370,6 +5398,32 @@ class NetBuilder:
                 if t.kind == "activate" and t.side == side and t.provenance.get("card") == name and \
                         t.provenance.get("ability") == index:
                     t.guards.append(guard)
+
+    def power_block_restrictions(self) -> None:
+        """A creature that creatures with less power can't block (`smaller_cant_block`): each
+        block of it by a kind is guarded on that kind's power reaching the attacker's, as the
+        blockers' end-of-turn bonus: `boostEot:blocker >= power(attacker) - (power(blocker) less it)`."""
+        if not self.smaller_cant_block:
+            return
+        for t in self.net.transitions.values():
+            if t.kind != "block" or not t.id.startswith("block:"):
+                continue
+            p, a = t.id.split(":")[1:3]
+            info = self.net.kinds.get((p, a))
+            if info is None or (p, str(info.get("card"))) not in self.smaller_cant_block:
+                continue
+            q = str(t.side)
+            attacker = power_of(p, a, info)
+            for place, _ in t.inputs:
+                zone, owner, b = (place.split(":", 2) + ["", ""])[:3]
+                binfo = self.net.kinds.get((owner, b)) if zone == "bf" and owner == q else None
+                if binfo is None:
+                    continue
+                blocker = power_of(q, b, binfo)
+                own = f"boostEot:{q}:{b}"
+                rhs = Lin(attacker.const - blocker.const,
+                          (*attacker.terms, *((-c, pl, h) for c, pl, h in blocker.terms if pl != own)), floor=-1e9)
+                t.guards.append(Guard(own, ">=", rhs))
 
     def attack_restrictions(self) -> None:
         """What keeps a creature from attacking, or makes it cost (CR 508.1c, 508.1h): a "can't
