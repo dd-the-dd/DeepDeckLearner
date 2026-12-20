@@ -50,7 +50,8 @@ def test_a_creature_with_less_power_cannot_block_it() -> None:
     marking = initial_marking(net, active="me", step="declareBlockers")
     marking.update({"bf:opponent:Cub": 1, "bf:opponent:Bear": 1})
     small, big = net.transitions["block:me:Brute:opponent:Cub"], net.transitions["block:me:Brute:opponent:Bear"]
-    assert not any(g.place == "boostEot:opponent:Cub" and g.holds(marking) for g in small.guards)
+    guard = next(g for g in small.guards if g.place == "boostEot:opponent:Cub")
+    assert not guard.holds(marking)
     assert all(g.holds(marking) for g in big.guards if g.place == "boostEot:opponent:Bear")
     marking["boostEot:opponent:Cub"] = 1  # pumped to 2: it may block
-    assert all(g.holds(marking) for g in small.guards if g.place == "boostEot:opponent:Cub")
+    assert guard.holds(marking)
