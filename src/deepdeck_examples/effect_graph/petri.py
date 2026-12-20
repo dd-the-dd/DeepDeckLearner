@@ -7067,6 +7067,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     now: life lost 0 against the current life, cards removed 0 against the current library."""
     observation = decision.get("observation") or (decision.get("game") or {})
     me_id = str(decision.get("playerId") or decision.get("player_id") or "")
+    # a card on an adventure is one the Engine lets its player cast from exile as its creature
+    # (CR 715.3d): an `adventureCastPermission` naming it. The Engine omits an empty list.
+    on_adventure = {str(p.get("cardInstanceId")) for p in observation.get("permissions") or []
+                    if isinstance(p, Mapping) and p.get("kind") == "adventureCastPermission"}
     players = [p for p in observation.get("players") or [] if isinstance(p, Mapping)]
     sides: dict[str, Mapping[str, Any]] = {}
     for player in players:
@@ -7199,8 +7203,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 seen[name] += 1
                 if short == "gy" and f"gy:{side}:{name}" in net.places:
                     marking[f"gy:{side}:{name}"] += 1
-                if short == "exile" and f"adventure:{side}:{name}" in net.places:
-                    # an adventurer in exile is read as on an adventure (castable from there)
+                if short == "exile" and f"adventure:{side}:{name}" in net.places \
+                        and str(card.get("instanceId")) in on_adventure:
+                    # an adventurer exiled on an adventure (castable from there), not one exiled otherwise
                     marking[f"adventure:{side}:{name}"] += 1
                     marking[f"adventure:{side}"] += 1
         boosts: dict[str, list[float]] = defaultdict(list)
