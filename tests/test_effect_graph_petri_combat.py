@@ -121,7 +121,7 @@ def test_damage_wears_off_in_cleanup_and_vigilance_stays_untapped() -> None:
 
 def test_a_swarm_of_fifty_is_one_attack_kind() -> None:
     net, marking = setup({"Goblin": (creature("Goblin", 1, 1), 50)}, {})
-    assert [t for t in net.transitions if t.startswith("attack:me:")] == ["attack:me:Goblin", "attack:me:unlisted"]
+    assert [t for t in net.transitions if t.startswith("attack:me:")] == ["attack:me:Goblin", "attack:me:unlisted", "attack:me:unlistedToken"]
     for _ in range(50):
         marking = net.fire(marking, "attack:me:Goblin")
     assert marking["atk:me:Goblin"] == 50

@@ -348,7 +348,7 @@ def test_summoning_sickness_holds_back_creatures_without_haste_only() -> None:
                          {"definition": {**hasty, "rules": []}, "tapped": False, "summoningSick": True}]
     marking = marking_from_decision(net, {"playerId": "p1", "observation": {
         "players": [me, them], "activePlayer": 0, "step": "precombatMain", "turnNumber": 3}})
-    assert marking["bf:me:unlisted"] == 1 and marking["new:me:unlisted"] == 1
+    assert marking["bf:me:unlistedToken"] == 1 and marking["new:me:unlistedToken"] == 1
 
 
 def test_mana_for_a_colour_keeps_the_land_that_can_make_it() -> None:
