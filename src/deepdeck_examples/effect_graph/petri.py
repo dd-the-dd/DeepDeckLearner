@@ -6572,6 +6572,30 @@ class NetBuilder:
                     t.inputs.append((f"{library}:{name}", moved))
                     t.outputs.append((self.net.place(f"{yard}:{name}", "card", side), moved))
 
+    def _library_reordered(self, t: Transition) -> str | None:
+        """"shuffle" when the move's rule shuffles its controller's library for sure, "order" when
+        it puts cards of it back in an order its controller chooses or may shuffle it ("look at
+        the top N, put them back in any order, you may shuffle"), else None."""
+        rules = (self.definitions.get(str(t.side), {}).get(str(t.card)) or {}).get("rules") or []
+        rule = _node_at(rules, str(t.provenance.get("path") or ""))
+        # a cast's path is its mana cost: the card's spell abilities
+        found = [rule] if isinstance(rule, Mapping) and "effects" in rule else \
+            [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] if t.kind == "cast" else []
+        mine = {"controllerOf", "ownerOf", "you"}
+        out: str | None = None
+        for r in found:
+            for effect, optional in _library_effects(r.get("effects")):
+                zone = effect.get("zone") or effect.get("to") or {}
+                if not isinstance(zone, Mapping) or zone.get("kind") != "library" or \
+                        (zone.get("player") or {}).get("kind") not in mine:
+                    continue
+                if effect.get("kind") == "shuffleZone" and not optional:
+                    return "shuffle"
+                if effect.get("kind") == "shuffleZone" or \
+                        (effect.get("kind") == "moveCards" and effect.get("order")):
+                    out = "order"
+        return out
+
     def known_library_order(self) -> None:
         """The cards a player knows on top of their library, in order (`top:side:depth:name`,
         `KNOWN_DEPTH` deep, `known:side` of them; the reader fills them from the Engine's ordered
@@ -6611,6 +6635,12 @@ class NetBuilder:
                     t.outputs += [(stack[0][names.index(str(top))], const(1)),
                                   (known, Least(const(1), Lin(float(KNOWN_DEPTH), ((-1.0, known, False),), floor=0.0)))]
                     continue
+                reordered = self._library_reordered(t) if t.side == side else None
+                if reordered:
+                    # its controller puts the top cards back in an order of their choice, or
+                    # shuffles: which card is on top is no longer known (`libSeen` stays for a
+                    # reorder, the same cards still on top)
+                    t.resets += [*forget, *([f"libSeen:{side}"] if reordered == "shuffle" else [])]
                 taken = [w for p, w in t.inputs if p == library]
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
@@ -7527,6 +7557,15 @@ def _kicked_branch(definition: Mapping[str, Any], path: str) -> bool:
                 (node.get("condition") or {}).get("kind") == "wasKicked" and parts[depth].startswith("then"):
             return True
     return False
+
+
+def _library_effects(effects: Any, optional: bool = False) -> Iterator[tuple[Mapping[str, Any], bool]]:
+    """Every effect of a list, nested ones too, and whether it sits under an `optionalEffects`."""
+    for effect in effects or []:
+        if not isinstance(effect, Mapping):
+            continue
+        yield effect, optional
+        yield from _library_effects(effect.get("effects"), optional or effect.get("kind") == "optionalEffects")
 
 
 def _node_at(root: Any, path: str) -> Any:
