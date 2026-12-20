@@ -2647,6 +2647,7 @@ class NetBuilder:
         if not sides:
             return [base]
         for (q, kind), info in sorted(self.net.kinds.items()):
+            returned: str | None = None
             if q not in sides or kind in UNKNOWN_KINDS or another and q == side and info.get("card") == base.card:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
@@ -2727,6 +2728,7 @@ class NetBuilder:
                 finish = [Guard(f"dmg:{q}:{kind}", ">=", const(info["toughness"] - damage))]
             ready = f"bf:{q}:{kind}"
             leave = [(ready, const(1)), (f"creatures:{q}", const(1)), (f"perms:{q}", const(1))]
+            outputs: list[tuple[str, Expr]]
             if effect == "tapPermanent":
                 inputs, outputs = [(ready, const(1))], [(f"tapped:{q}:{kind}", const(1))]
             elif effect == "gainControlPermanent":
@@ -2743,6 +2745,9 @@ class NetBuilder:
                 outputs = [] if info.get("token") else [(f"{zone}:{q}", const(1))]
                 if info.get("cardCopy") and zone != "exile":
                     outputs.append((f"{zone}:{q}:{info['card']}", const(1)))
+                back = self._returned_from_exile(source, path, effect, q, kind, info)
+                if back is not None:
+                    outputs, returned = back
             arcs = [arc for arc in base.outputs if face is None or arc is not face]
             if finish:
                 inputs = [*inputs, (f"dmg:{q}:{kind}", tokens(f"dmg:{q}:{kind}"))]  # its damage leaves with it
@@ -2764,7 +2769,8 @@ class NetBuilder:
                     f"{base.label} -> {kind}{' (' + suffix.lstrip(':@') + ')' if suffix else ''}",
                     inputs=[*base.inputs, *taken], reads=list(base.reads), guards=[*base.guards, *finish],
                     outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
-                    provenance={**base.provenance, "target": kind, "effect": effect},
+                    provenance={**base.provenance, "target": kind, "effect": effect,
+                                **({"picks": returned} if returned else {})},
                 ))
         self._follow_target(out[1:], decision, effect, sides, side)
         if resource in {"permanents", "artifacts"} and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
@@ -2782,6 +2788,25 @@ class NetBuilder:
         # bonus would land on no creature the Engine lets it choose)
         return out[1:] if mandatory and len(out) > 1 and not (pump is not None and self._grant_pump) \
             else out
+
+    def _returned_from_exile(self, source: Mapping[str, Any], path: str, effect: str, q: str, kind: str,
+                             info: Mapping[str, Any]) -> tuple[list[tuple[str, Expr]], str] | None:
+        """A creature exiled, then returned to the battlefield by the same effect (`moveCards` of
+        the exiled object): it comes back under its owner's control as a new object (CR 400.7),
+        untapped and just arrived, as its card's own kind (what modified it is gone), and its
+        enter triggers fire (`picked_enters`, through the `picks` it is given). A token does not
+        come back (CR 111.7)."""
+        from .graph import other
+
+        if effect != "exilePermanent" or info.get("token") or \
+                not _exile_returns(_node_at(source.get("rules"), path.split(".", 1)[0])):
+            return None
+        card = str(info.get("card") or kind)
+        owner = other(q) if kind.startswith("stolen:") else q
+        if (owner, card) not in self.net.kinds:
+            return None
+        return [(self.net.place(f"new:{owner}:{card}", "zone", owner), const(1)),
+                (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1))], card
 
     def stolen_kind(self, side: str, owner: str, kind: str) -> str:
         """The kind on `side` of a creature of `owner`'s `kind` that `side` gains control of: an
@@ -7371,6 +7396,18 @@ def _optional(rule: Mapping[str, Any]) -> bool:
     pay"), with nothing done on a refusal."""
     return any(isinstance(e, Mapping) and e.get("kind") in OPTIONAL_EFFECTS and not e.get("declineEffects")
                for e in rule.get("effects") or [])
+
+
+def _exile_returns(rule: Any) -> bool:
+    """A rule that exiles an object, then puts that same object onto the battlefield (a flicker:
+    an `exilePermanent` bound, a `moveCards` of the bound objects to the battlefield)."""
+    if not isinstance(rule, Mapping):
+        return False
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    bound = {e.get("bind") for e in effects if e.get("kind") == "exilePermanent" and e.get("bind")}
+    return any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "battlefield" and
+               (e.get("cards") or {}).get("kind") == "boundObjects" and (e.get("cards") or {}).get("binding") in bound
+               for e in effects)
 
 
 def _enchant_filter(definition: Mapping[str, Any]) -> Any:
