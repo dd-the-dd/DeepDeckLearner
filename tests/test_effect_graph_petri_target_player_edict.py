@@ -86,3 +86,25 @@ def test_the_search_covers_every_creature_the_opponent_may_sacrifice() -> None:
     assert search.prove(net.settle(marking), max_nodes=5000, max_seconds=20).status != "proven"
     marking.update({"tapped:opponent:Ogre": 0, "gy:opponent": 1, "creatures:opponent": 1, "perms:opponent": 1})
     assert search.prove(net.settle(marking), max_nodes=5000, max_seconds=20).status == "proven"  # the Wall alone
+
+
+def test_any_choice_a_move_of_mine_leaves_the_opponent_is_theirs_an_and_node() -> None:
+    """A pick the opponent owes (provenance `owes`: its place), not only an edict's sacrifice:
+    every one they may make answers, and the search covers each."""
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, Node
+    from deepdeck_examples.effect_graph.petri import Transition, const
+
+    net = build_petri_net([creature("Wolf", 3), SWAMP], [WALL, creature("Ogre", 3)])
+    owed = "owed:opponent:pick"
+    net.place(owed, "rule", "opponent")
+    for kind in ("Wall", "Ogre"):
+        net.add(Transition(f"pick:opponent:{kind}", "trigger", "opponent", kind, f"they give up {kind}",
+                           inputs=[(owed, const(1)), (f"bf:opponent:{kind}", const(1)),
+                                   ("creatures:opponent", const(1)), ("perms:opponent", const(1))],
+                           outputs=[("gy:opponent", const(1))], provenance={"card": kind, "owes": owed}))
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({owed: 1, "bf:me:Wolf": 1, "creatures:me": 1, "perms:me": 1, "bf:opponent:Wall": 1,
+                    "bf:opponent:Ogre": 1, "creatures:opponent": 2, "perms:opponent": 2})
+    search = AndOrSearch(net, "me")
+    answers = search.their_children(Node(net.settle(marking), mine=False), Landmarks(), frozenset())
+    assert sorted(steps[0].transition for steps, _ in answers) == ["pick:opponent:Ogre", "pick:opponent:Wall"]
