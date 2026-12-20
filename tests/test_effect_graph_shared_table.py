@@ -7,7 +7,6 @@ from typing import Any
 from test_net_adversary import position
 
 from deepdeck_examples.effect_graph.adversarial import (
-    APPROX_COUNTERS,
     SHARED_DISPROVEN,
     SHARED_PROVEN,
     SOME_BLOCKS,
@@ -18,15 +17,25 @@ from deepdeck_examples.effect_graph.parallel import ParallelProver, _encode
 from deepdeck_examples.effect_graph.shared_table import SLOT, SharedTable
 
 KEY = ((("bf:me:Wurm", 1.0), ("life:opponent", 5.0)), True, False, "", False)
+WIDE = 1 << 62 | 1 << 40 | SOME_BLOCKS
+"""Flags past 32 bits: the table keeps all 64."""
+
+
+def approximate(mine: list[str]) -> tuple[Any, dict[str, float]]:
+    """A position whose net has two approximation places (`approx…`)."""
+    net, marking = position(mine)
+    net.place("approxCounters", "rule", None, conserved=False)
+    net.place("approxTargets", "rule", None, conserved=False)
+    return net, marking
 
 
 def test_a_published_result_is_read_back_with_its_flags_and_worker() -> None:
     table = SharedTable(slots=1 << 10, worker=3)
     try:
         assert table.lookup(KEY) is None
-        table.publish(KEY, SHARED_PROVEN, APPROX_COUNTERS | SOME_BLOCKS)
+        table.publish(KEY, SHARED_PROVEN, WIDE)
         reader = SharedTable(table.name, 1 << 10, worker=0)  # another worker's view of the block
-        assert reader.lookup(KEY) == (SHARED_PROVEN, APPROX_COUNTERS | SOME_BLOCKS, 3)
+        assert reader.lookup(KEY) == (SHARED_PROVEN, WIDE, 3)
         reader.generation = 1  # the next search: the table reads as empty
         assert reader.lookup(KEY) is None
         reader.close()
@@ -39,7 +48,7 @@ def test_a_torn_slot_reads_as_empty() -> None:
     try:
         table.publish(KEY, SHARED_DISPROVEN, 0)
         home = (hash(KEY) & table.mask) * SLOT.size
-        table.memory.buf[home + 16] ^= 0x10  # the payload changed, the checksum not
+        table.memory.buf[home + 24] ^= 0x10  # the payload changed, the checksum not
         assert table.lookup(KEY) is None
     finally:
         table.close()
@@ -59,47 +68,52 @@ def test_a_position_one_search_proves_is_solved_for_the_other() -> None:
         assert again.status == "proven" and again.nodes < alone.nodes
         assert second.shared.hits > 0
         assert again.root is not None and again.root.imported >= 0  # the root itself, from worker 0
-        assert again.root.imported >> 8 == 0
+        assert again.root.source == 0
         second.shared.close()
     finally:
         table.close()
 
 
 def test_an_imported_proof_keeps_its_approximation_flags() -> None:
-    net, marking = position(["Wurm", "Ox"])
+    net, marking = approximate(["Wurm", "Ox"])
     proof = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
     assert proof.root is not None
     move = AndOrSearch.proven_move(proof.root)
     assert move is not None
     table = SharedTable(slots=1 << 16, worker=2)
     try:
-        # another worker proved my winning move's position, through an approximation
-        table.publish(AndOrSearch.shared_key(move[1]), SHARED_PROVEN, APPROX_COUNTERS | SOME_BLOCKS)
         search = AndOrSearch(net, "me")
+        assert search.approx_places == ["approxCounters", "approxTargets"]
+        targets = 2 << 1  # bit 1 + i for the i-th approximation place
+        # another worker proved my winning move's position, through an approximation
+        table.publish(AndOrSearch.shared_key(move[1]), SHARED_PROVEN, targets | SOME_BLOCKS)
         search.shared = SharedTable(table.name, 1 << 16, worker=0)
         result = search.prove(marking, max_nodes=2000, max_seconds=10)
         assert result.status == "proven" and result.root is not None
         leaf = AndOrSearch.proven_move(result.root)
-        assert leaf is not None and leaf[1].imported == 2 << 8 | APPROX_COUNTERS | SOME_BLOCKS
-        assert search.approximations(result.root) & APPROX_COUNTERS
+        assert leaf is not None and leaf[1].imported == targets | SOME_BLOCKS and leaf[1].source == 2
+        assert search.approximations(result.root) == ["approxTargets"]
         assert not search.sound(result.root)
         # the root, proven over that leaf, is published with the flags it rests on
-        assert search.shared.lookup(AndOrSearch.shared_key(result.root)) == (
-            SHARED_PROVEN, APPROX_COUNTERS | SOME_BLOCKS, 0)
+        assert search.shared.lookup(AndOrSearch.shared_key(result.root)) == (SHARED_PROVEN, targets | SOME_BLOCKS, 0)
         # and the flags survive the copy out of a worker
         rows, imports = _encode(result.root)
-        assert [(w, rows[i][12]) for i, _, w in imports] == [(2, 2 << 8 | APPROX_COUNTERS | SOME_BLOCKS)]
+        assert [(w, rows[i][12]) for i, _, w in imports] == [(2, targets | SOME_BLOCKS)]
+        from deepdeck_examples.effect_graph.parallel import _decoded
+
+        assert search.approximations(_decoded(rows)) == ["approxTargets"]
         search.shared.close()
     finally:
         table.close()
 
 
 def test_a_proof_node_flags_its_own_approximations() -> None:
-    search = AndOrSearch(position(["Wurm"])[0], "me")
+    search = AndOrSearch(approximate(["Wurm"])[0], "me")
     leaf = Node({"approxCounters": 1.0}, mine=True, pn=0.0, terminal="win")
     answer = Node({}, mine=False, pn=0.0, some_blocks=True)
     answer.children = [((), leaf)]
-    assert search._proof_flags(answer) == APPROX_COUNTERS | SOME_BLOCKS
+    assert search._proof_flags(answer) == 2 | SOME_BLOCKS
+    assert search.approximations(answer) == ["approxCounters"]
 
 
 def test_a_disproof_after_a_cycle_cut_is_not_published() -> None:

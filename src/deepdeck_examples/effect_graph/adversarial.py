@@ -75,11 +75,15 @@ STOP_EVERY = 32
 SHARED_PROVEN = 1
 SHARED_DISPROVEN = 2
 """A solved position's status in a table shared by parallel workers (`AndOrSearch.shared`)."""
-APPROX_COUNTERS = 1
-"""Proof flag: a node of the proof dropped -1/-1 counters dealt to a kind of several (the
-net's `approxCounters`)."""
-SOME_BLOCKS = 2
-"""Proof flag: an opponent's node of the proof searched only some blocks (`Node.some_blocks`)."""
+APPROX = "approx"
+"""The prefix of the net's approximation places (`approxCounters`, ...): a position holding a
+token there was reached through a move that approximates the rules."""
+SOME_BLOCKS = 1
+"""Proof flag (bit 0): an opponent's node of the proof searched only some blocks (`Node.some_blocks`).
+Bit 1 + i: the proof holds the search's i-th approximation place (`AndOrSearch.approx_places`)."""
+APPROX_BITS = 62
+"""Approximation places with a bit of their own; the others share the last bit (`APPROX_OTHER`)."""
+APPROX_OTHER = "approxOther"
 PAYMENTS = 16
 """Distinct payments tried per move (the greedy one first)."""
 PAYMENT_SLACK = 2
@@ -605,12 +609,14 @@ class Node:
     """An opponent's node whose block answers are the natural ones only, not every block the net
     allows (`AndOrSearch.block_sets`): a proof through it does not cover every block."""
     flags: int = -1
-    """Once solved and passed to the shared table: the approximation flags of its proof
-    (`APPROX_COUNTERS`, `SOME_BLOCKS`; 0 for a disproof); -1 before."""
+    """Once solved and passed to the shared table: the flags of its proof (`SOME_BLOCKS` and one
+    bit per approximation place, `AndOrSearch.proof_flags`; 0 for a disproof); -1 before."""
     imported: int = -1
-    """A result read from the shared table (another worker solved this position): its flags and
-    the worker that found it, `worker << 8 | flags`; -1 when not imported. Such a node has no
-    children here: the proof below it is the other worker's (`parallel.py` grafts it)."""
+    """A result read from the shared table (another worker solved this position): the flags of
+    that worker's proof; -1 when not imported. Such a node has no children here: the proof
+    below it is the other worker's (`parallel.py` grafts it), its flags are kept here."""
+    source: int = -1
+    """An imported node's worker (the one that solved it)."""
     mkey: Any = field(default=None, repr=False, compare=False)
     """Its marking's `marking_key`, kept once computed (the table's key and the shared one)."""
     parents: list[Node] = field(default_factory=list, repr=False, compare=False)
@@ -749,6 +755,9 @@ class AndOrSearch:
         """A table of solved positions shared with other workers (`shared_table.SharedTable`,
         set by `parallel.py`): each position this search solves is published there, and a
         position found there is taken as solved, its flags kept (`Node.imported`)."""
+        self.approx_places = sorted(p for p in net.places if p.startswith(APPROX))
+        """The net's approximation places, in a fixed order: place i is flag bit 1 + i."""
+        self._approx_bits = [(p, 2 << min(i, APPROX_BITS - 1)) for i, p in enumerate(self.approx_places)]
         self._tainted = False
         """A cut that depends on the path (a node with only cycles left) or a disproof with
         payments held back happened in this search: later disproofs may rest on it and are no
@@ -1097,8 +1106,8 @@ class AndOrSearch:
         status, flags, worker = hit
         node.evaluated = True
         node.pn, node.dn = (0.0, INF) if status == SHARED_PROVEN else (INF, 0.0)
-        node.flags = flags if status == SHARED_PROVEN else 0
-        node.imported = worker << 8 | node.flags
+        node.flags = node.imported = flags if status == SHARED_PROVEN else 0
+        node.source = worker
         return True
 
     def _publish(self, node: Node) -> None:
@@ -1120,9 +1129,7 @@ class AndOrSearch:
         move at my nodes, every answer at the opponent's, an imported node's own flags."""
         if node.flags >= 0:
             return node.flags
-        flags = APPROX_COUNTERS if node.marking.get("approxCounters") else 0
-        if not node.mine and node.some_blocks:
-            flags |= SOME_BLOCKS
+        flags = self._own_flags(node)
         node.flags = flags  # set before the children: a cycle ends here
         if node.children and node.terminal is None:
             if node.mine:
@@ -1135,9 +1142,27 @@ class AndOrSearch:
         node.flags = flags
         return flags
 
-    def approximations(self, root: Node) -> int:
-        """The approximation flags of the proof from `root` as this tree holds it: its nodes'
-        own, and those carried by an imported node (a proof found by another worker)."""
+    def _own_flags(self, node: Node) -> int:
+        flags = SOME_BLOCKS if not node.mine and node.some_blocks else 0
+        marking = node.marking
+        for place, bit in self._approx_bits:
+            if marking.get(place, 0.0) > 0:
+                flags |= bit
+        return flags
+
+    def approximations(self, root: Node) -> list[str]:
+        """The approximation places the proof from `root` rests on, each once: those its
+        positions hold, and those an imported node's proof held (another worker's)."""
+        flags = self.proof_flags(root)
+        names = [p for i, p in enumerate(self.approx_places) if i < APPROX_BITS - 1 and flags & 2 << i]
+        if flags & 2 << (APPROX_BITS - 1):
+            last = self.approx_places[APPROX_BITS - 1:]
+            names += last if len(last) == 1 else [APPROX_OTHER]
+        return names
+
+    def proof_flags(self, root: Node) -> int:
+        """The flags of the proof from `root` as this tree holds it (`Node.flags`), every node
+        walked once, an imported node's flags included."""
         flags = 0
         stack, seen = [root], set()
         while stack:
@@ -1145,12 +1170,9 @@ class AndOrSearch:
             if id(node) in seen:
                 continue
             seen.add(id(node))
-            if node.marking.get("approxCounters"):
-                flags |= APPROX_COUNTERS
-            if not node.mine and node.some_blocks:
-                flags |= SOME_BLOCKS
+            flags |= self._own_flags(node)
             if node.imported >= 0:
-                flags |= node.imported & 0xFF
+                flags |= node.imported
             if node.children is None or node.terminal is not None:
                 continue
             if node.mine:
@@ -1404,7 +1426,7 @@ class AndOrSearch:
         stack, seen = [root], set()
         while stack:
             node = stack.pop()
-            if node.imported >= 0 and node.imported & SOME_BLOCKS:
+            if node.imported > 0 and node.imported & SOME_BLOCKS:
                 return False  # another worker's proof, over some blocks only
             if id(node) in seen or node.children is None or node.terminal is not None:
                 continue

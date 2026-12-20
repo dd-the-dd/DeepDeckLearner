@@ -34,7 +34,6 @@ from deepdeck_agent import Agent, Decision, DecisionResponse
 from deepdeck_agent.decisions import Action
 
 from .effect_graph.adversarial import (
-    APPROX_COUNTERS,
     CARD_VALUE,
     AdversarialResult,
     AndOrSearch,
@@ -373,7 +372,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         sound = andor.sound(node)
         if not sound:
             self.counters["proof.unsoundBlocks"] += 1
-        if andor.approximations(node) & APPROX_COUNTERS:
+        if "approxCounters" in andor.approximations(node):
             # a node of the proof dropped -1/-1 counters dealt to a kind of several (sound side),
             # here or in a proof another parallel worker found (an imported node's flags)
             self.counters["proof.approxCounters"] += 1

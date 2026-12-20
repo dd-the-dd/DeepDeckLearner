@@ -89,19 +89,19 @@ def _encode(root: Node) -> tuple[list[tuple[Any, ...]], list[tuple[int, Any, int
                 order.append(child)
             children.append((tuple((s.transition, s.times) for s in steps), index[id(child)]))
         if node.imported >= 0 and node.children is None:
-            imports.append((len(rows), AndOrSearch._key(node), node.imported >> 8))
+            imports.append((len(rows), AndOrSearch._key(node), node.source))
         rows.append((dict(node.marking), node.mine, node.blocks_ok, node.after, node.pn, node.dn, node.evaluated,
                      node.h_me, node.terminal, node.outcomes is not None,
                      children if node.children is not None and node.terminal is None else None,
-                     node.some_blocks, node.imported))
+                     node.some_blocks, node.imported, node.source))
     return rows, imports
 
 
 def _decoded(rows: list[tuple[Any, ...]]) -> Node:
     nodes = [Node(marking, mine, blocks_ok=blocks_ok, after=after, pn=pn, dn=dn, evaluated=evaluated, h_me=h_me,
-                  terminal=terminal, some_blocks=some_blocks, imported=imported)
-             for marking, mine, blocks_ok, after, pn, dn, evaluated, h_me, terminal, _, _, some_blocks, imported
-             in rows]
+                  terminal=terminal, some_blocks=some_blocks, imported=imported, source=source)
+             for marking, mine, blocks_ok, after, pn, dn, evaluated, h_me, terminal, _, _, some_blocks, imported,
+             source in rows]
     for node, row in zip(nodes, rows, strict=True):
         children = row[10]
         if children is not None:
