@@ -3353,7 +3353,8 @@ class NetBuilder:
             for case, case_picks in cases:
                 for transition in self.expand_picks(case, case_picks):
                     for variant in self.attach_variants(transition, side, name):
-                        for aimed in self.player_variants(variant, side, name):
+                        for aimed in (edict for player in self.player_variants(variant, side, name)
+                                      for edict in self.target_player_edict(player, side, name, spell_rules)):
                             for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
                                 for countered in self._spell_counters(paid, side, definition):
                                     self.net.add(countered)
@@ -5315,6 +5316,31 @@ class NetBuilder:
             # the controller has no creature: it sacrifices none
             out.append(replace(case, id=f"{case.id}~{side}:none",
                                guards=[*case.guards, Guard(f"creatures:{side}", "<=", const(0))]))
+        return out
+
+    def target_player_edict(self, t: Transition, side: str, name: str,
+                            rules: Sequence[Mapping[str, Any]]) -> list[Transition]:
+        """"Target player sacrifices a creature" (CR 701.21a: the player chosen picks one of
+        theirs, `_target_player_edict`): aimed at the opponent, a pending `edict:` their urgent
+        moves settle (`edicts`); aimed at its controller, when the target may be either player,
+        a variant per creature kind of theirs it may sacrifice, and one when it has none."""
+        from .graph import other
+
+        found = next((e for e in (_target_player_edict(rule) for rule in rules) if e is not None), None)
+        if found is None:
+            return [t]
+        where, count, either = found
+        foe = other(side)
+        self.edict_filters[foe] = where
+        out = [replace(t, id=f"{t.id}>opponent", label=f"{t.label}, aimed at the opponent",
+                       inputs=list(t.inputs), outputs=[*t.outputs, (f"edict:{foe}", const(count))],
+                       provenance={**t.provenance, "targetPlayer": "opponent"})]
+        if not either:
+            return out
+        mine = replace(t, id=f"{t.id}>me", label=f"{t.label}, aimed at its controller", inputs=list(t.inputs),
+                       outputs=list(t.outputs), provenance={**t.provenance, "targetPlayer": "me"})
+        out += self.own_sacrifices(mine, side, name, where, False)
+        out.append(replace(mine, id=f"{mine.id}:none", guards=[*mine.guards, Guard(f"creatures:{side}", "<=", const(0))]))
         return out
 
     def edicts(self) -> None:
@@ -7699,6 +7725,36 @@ def _targets_a_player(definition: Mapping[str, Any], path: str) -> bool:
     if (candidates.get("where") or {}).get("kind") == "isOpponentOf" and candidates.get("kind") == "players":
         return False  # "target opponent": players filtered to the opponents
     return bool(kinds & {"players", "anyTarget"})
+
+
+def _target_player_edict(rule: Mapping[str, Any]) -> tuple[Any, int, bool] | None:
+    """A spell's "target player sacrifices N creatures": the target player chooses N of their
+    creatures (`chooseCards` from their permanents), then sacrifices the cards chosen. (The
+    creature filter, N, whether the target may be either player), or None."""
+    from .walker import _types_in
+
+    if not isinstance(rule, Mapping):
+        return None
+    decisions = {str(d.get("id")): d for d in (rule.get("declaration") or {}).get("decisions") or []
+                 if isinstance(d, Mapping)}
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    for choose in effects:
+        player = choose.get("player") or {}
+        source = choose.get("from") or {}
+        decision = decisions.get(str(player.get("id"))) if player.get("kind") == "chosenTarget" else None
+        if choose.get("kind") != "chooseCards" or decision is None or source.get("kind") != "eachPermanent" or \
+                source.get("player") != player or "Creature" not in _types_in(source.get("where")):
+            continue
+        sacrificed = any(e.get("kind") == "sacrificePermanents" and e.get("player") == player and
+                         (e.get("objects") or {}).get("kind") == "decisionResult" and
+                         (e.get("objects") or {}).get("decisionId") == choose.get("id") for e in effects)
+        candidates = decision.get("candidates") or {}
+        if not sacrificed or candidates.get("kind") != "players":
+            continue
+        count = int(_number((choose.get("count") or {}).get("value")) or 1)
+        either = (candidates.get("where") or {}).get("kind") != "isOpponentOf"
+        return source.get("where"), count, either
+    return None
 
 
 def _controller_of_self(player: Any) -> bool:
