@@ -102,6 +102,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._aimed: tuple[frozenset[str], str, bool] | None = None
         """The last planned step's (source cards, target card, the target is the opponent's): a
         target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
+        self._copy: tuple[frozenset[str], str] | None = None
+        """The last planned step's (entering card, card it copies): the permanent its "enter as a
+        copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
@@ -557,6 +560,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return _mana_actions(decision, net, t)
         actions = super()._matching(decision, net, step)
         self._aimed = None
+        self._copy = None
+        copies = t.provenance.get("copies")
+        if isinstance(copies, str):
+            copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
+            self._copy = (frozenset({_fold(str(_acting_card(net, t)))}), str(copied))
         costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
@@ -604,13 +612,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                          if any((player == decision.player_id) == mine for player in _target_players(a.raw.get("decisions")))]
             actions = at_player or actions
         kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
-            t.provenance.get("granted") or t.provenance.get("counters")  # a creature granted an ability, given counters
+            t.provenance.get("granted") or t.provenance.get("counters") or \
+            t.provenance.get("shield")  # a creature granted an ability, given counters, a regeneration shield
         if not actions or not isinstance(kind, str):
             return actions
         sides: tuple[str, ...] = ("opponent", "me") if t.provenance.get("target") or \
             t.provenance.get("grant") == "cantBlock" else ("me", "opponent")
         # counters go on the kind of the side the variant names (`...#<side>:<kind>`)
         holder = _counters_side(t) if kind == t.provenance.get("counters") else None
+        if kind == t.provenance.get("shield"):
+            holder = _shield_side(t)  # `...#shield:<side>:<kind>`
         if kind == t.provenance.get("target"):
             holder = _target_side(net, t, kind)  # the side whose permanent the move reads or takes
         if holder is not None:
@@ -648,7 +659,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
-        planned = super()._planned_sacrifice(decision)
+        planned = super()._planned_sacrifice(decision) or self._planned_copy(decision)
         if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
@@ -673,6 +684,24 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return self._aimed_choice(decision, on_side[0], "planned.targetGone",
                                       f"{on_side[0].label or on_side[0].id}: {card}, the plan's target, is gone; "
                                       f"a target on the same side instead.")
+        return None
+
+    def _planned_copy(self, decision: Decision) -> DecisionResponse | None:
+        """The permanent the plan's "enter as a copy" move copies (`copies`): the `entryCopy`
+        option of its replacement choice that names it."""
+        if self._copy is None or decision.kind != "replacementChoice":
+            return None
+        sources, card = self._copy
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        for action in decision.actions:
+            chosen = (action.raw.get("decisions") or {}).get("entryCopy")
+            entering = getattr(decision.card_for(action), "name", None) or source
+            if not isinstance(chosen, list) or not sources & _names(entering):
+                continue
+            if any(_fold(card) in _names(_card_name(decision, i)) for i in chosen):
+                self._copy = None
+                return self._aimed_choice(decision, action, "planned.copy",
+                                          f"{action.label or action.id}: the plan's move copies {card}.")
         return None
 
     def _aimed_choice(self, decision: Decision, action: Action, counter: str, reason: str) -> DecisionResponse:
@@ -836,6 +865,13 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
                 getattr(permanent, "controller", None) != decision.player_id:
             return False
     return True
+
+
+def _shield_side(t: Transition) -> str | None:
+    """The side whose creature a regeneration-shield variant (`<move>#shield:<side>:<kind>`) shields."""
+    marker = t.id.rsplit("#shield:", 1)[1] if "#shield:" in t.id else ""
+    side = marker.split(":", 1)[0]
+    return side if side in {"me", "opponent"} else None
 
 
 def _counters_side(t: Transition) -> str | None:

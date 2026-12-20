@@ -829,6 +829,54 @@ def _priority(hand: list[dict[str, Any]], battlefield: list[dict[str, Any]], gra
     return Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
 
 
+def test_a_regeneration_shield_goes_on_the_creature_and_side_the_plan_shields() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    from deepdeck_examples.effect_graph.petri import register_kind
+
+    dab = {**creature("Dab", 0, 0), "typeLine": "Instant"}
+    net, _ = position(["Wurm"])
+    register_kind(net, "opponent", "Wurm", power=6, toughness=6, card="Wurm")
+    for side in ("me", "opponent"):
+        _with(net, Transition(f"cast:me:Dab#shield:{side}:Wurm", "cast", "me", "Dab", f"Dab: shield {side} Wurm",
+                              inputs=[("hand:me:Dab", const(1))], reads=[(f"bf:{side}:Wurm", const(1))],
+                              outputs=[(f"shield:{side}:Wurm", const(1))], provenance={"card": "Dab", "shield": "Wurm"}))
+    options = [{"id": f"cast-{i}", "kind": "castSpell", "cardInstanceId": "d1", "label": "Cast Dab",
+                "decisions": {"castSourceZone": "hand", "targetPermanent": [{"instanceId": i}]}}
+               for i in ("w9", "o1", "w1")]  # their Wurm first, as the Engine may list it
+    decision_ = _priority([{"instanceId": "d1", "definition": dab}], [card("w1", WURM, ME), card("o1", OX, ME)], [],
+                          options)
+    decision_.game.raw["players"][1]["battlefield"] = [card("w9", WURM, THEM)]
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Dab#shield:me:Wurm"))] == ["cast-w1"]
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Dab#shield:opponent:Wurm"))] == ["cast-w9"]
+
+
+def test_a_card_that_enters_as_a_copy_copies_the_permanent_the_plan_names() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    mimic = creature("Mimic", 0, 0)
+    net, _ = position(["Wurm", "Ox"])
+    _with(net, Transition("cast:me:Mimic~copy:Ox", "cast", "me", "Mimic", "Mimic, as a copy of Ox",
+                          inputs=[("hand:me:Mimic", const(1))], outputs=[("new:me:Ox", const(1))],
+                          provenance={"card": "Mimic", "copies": "Ox"}))
+    cast = [{"id": "cast", "kind": "castSpell", "cardInstanceId": "m1", "label": "Cast Mimic",
+             "decisions": {"castSourceZone": "hand"}}]
+    board = [card("w1", WURM, ME), card("o1", OX, ME)]
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(_priority([{"instanceId": "m1", "definition": mimic}], board, [], cast),
+                                          net, Step("cast:me:Mimic~copy:Ox"))] == ["cast"]
+    raw = _priority([], board, [], []).game.raw
+    labels = {"": "Do not copy a permanent", "w1": "Copy Wurm", "o1": "Copy Ox"}
+    ask = {"id": "r", "kind": "replacementChoice", "playerId": ME,
+           "sourceCard": {"instanceId": "m1", "definition": {k: mimic[k] for k in ("name", "typeLine", "rules")}},
+           "options": [{"id": f"choose:entryCopy:{k}", "kind": "chooseResolution", "cardInstanceId": "m1",
+                        "label": labels[i], "decisions": {"entryCopy": [i] if i else []}}
+                       for k, i in enumerate(("", "w1", "o1"))]}
+    response = asyncio.run(agent.make_decision(Decision("r", ME, ask, Game(raw, ME))))
+    assert response.action_id == "choose:entryCopy:2" and agent.counters["planned.copy"] == 1
+
+
 def test_the_engine_option_takes_the_card_the_plan_picks() -> None:
     from deepdeck_examples.effect_graph.search import Step
 
