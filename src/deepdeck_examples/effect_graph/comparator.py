@@ -513,11 +513,17 @@ def _successors(net: PetriNet, movers: Iterable[Any],
                 marking: Mapping[str, float]) -> Iterator[tuple[tuple[Any, ...], dict[str, float]]]:
     """Every player's moves, and the resolution of the move of mine waiting on the stack, the
     last one first (`PetriNet.resolve_held`): the movers leave `resolve` steps out (the search
-    resolves them as the opponent passes), and no step ends before they resolve."""
+    resolves them as the opponent passes), and no step ends before they resolve. Also a mana
+    ability on its own, one per class of interchangeable abilities (`adversarial.mana_classes`):
+    the movers make mana only for a move that spends it, and the Engine may tap a land alone."""
     from .search import Step
 
     for mover in movers:
         yield from mover.moves(marking)
+        for group in mover.groups:
+            m = next((m for m in group if net.enabled(marking, m)), None)
+            if m is not None:
+                yield (Step(m.id),), net.settle(net.fire(marking, m))
     waiting = sorted((p for p, v in marking.items() if v > 0 and p.startswith("held:")), reverse=True)
     for t in net.resolvers.get(waiting[0], ()) if waiting else ():
         if net.enabled(marking, t):
