@@ -35,6 +35,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import product
 from typing import Any
 
 SCHEMA = "deepdeck-effect-graph/v2"
@@ -481,6 +482,7 @@ def add_player_places(net: PetriNet, player: str) -> None:
         f"artifacts:{player}": ("zone", True),
         f"perms:{player}": ("zone", True),
         f"leftThisTurn:{player}": ("counter", False),
+        f"creaturesDied:{player}": ("counter", False),
         f"powerEot:{player}": ("clock", True),
         f"anthem:{player}": ("clock", False),
         f"unblockedHits:{player}": ("combat", True),
@@ -543,6 +545,7 @@ def add_control_net(net: PetriNet) -> None:
             t.resets.append(f"landDrops:{p}")
             t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
             t.resets += [f"leftThisTurn:{q}" for q in players]
+            t.resets += [f"creaturesDied:{q}" for q in players]
             # the life each player has lost so far: "life lost this turn" counts from here
             # (`lifeLost` less this snapshot; outputs read the marking before the resets)
             t.resets += [f"lostAtTurn:{q}" for q in players]
@@ -4404,6 +4407,45 @@ class NetBuilder:
         return out
 
     def counter_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """Counters put by the effects (`_counter_variants_of`); counters put in the branches of a
+        `conditional` ("put a +1/+1 counter; if a creature died this turn, three instead") come
+        from the branch that applies, not both: a case where its condition holds (guarded) with
+        the `then` counters, and one where it does not with the `else` counters. A condition the
+        net cannot read leaves both cases open, one of them to be chosen."""
+        from .cast_profile import _walk
+
+        # counters in both branches: one or the other ("... instead"); counters in one branch only
+        # (an empty `else`) keep the move as it was
+        conditionals = [e for e in _walk(rule.get("effects")) if e.get("kind") == "conditional" and
+                        all(any(isinstance(x, Mapping) and x.get("kind") == "putCounters" for x in _walk(e.get(branch)))
+                            for branch in ("then", "else"))]
+        if not conditionals:
+            return self._counter_variants_of(base, side, rule, set())
+        out: list[Transition] = []
+        for choice in product(("then", "else"), repeat=len(conditionals)):
+            guards: list[Guard] = []
+            skip: set[int] = set()
+            outputs = list(base.outputs)
+            for branch, conditional in zip(choice, conditionals, strict=True):
+                read = _condition_guards(conditional.get("condition"), side)
+                if read is None:
+                    self.net.unclassified[f"conditionalCounters:{(conditional.get('condition') or {}).get('kind')}"] += 1
+                else:
+                    guards += read[0] if branch == "then" else read[1]
+                dropped = [x for x in _walk(conditional.get("else" if branch == "then" else "then"))
+                           if x.get("kind") == "putCounters"]
+                skip |= {id(x) for x in dropped}
+                for x in dropped:  # the side's counter count the walker gave the branch left out
+                    k = _number((x.get("count") or {}).get("value"))
+                    arc = next((a for a in outputs if a[0].startswith("counters:") and a[1].constant() == k), None)
+                    if arc is not None:
+                        outputs.remove(arc)
+            case = replace(base, id=f"{base.id}:{'.'.join(choice)}", guards=[*base.guards, *guards], outputs=outputs)
+            out += self._counter_variants_of(case, side, rule, skip)
+        return out
+
+    def _counter_variants_of(self, base: Transition, side: str, rule: Mapping[str, Any],
+                             skip: set[int]) -> list[Transition]:
         """+1/+1 or -1/-1 counters put on a target creature, or on a creature chosen as the
         effect resolves (`choosePermanents`, at any depth of the effects): one variant per creature
         kind the filter accepts (either side unless the filter names a controller), whose lasting
@@ -4418,7 +4460,8 @@ class NetBuilder:
         chosen = {str(e.get("id")): e for e in _walk(rule.get("effects")) if e.get("kind") == "choosePermanents"}
         out = [base]
         for effect in _walk(rule.get("effects")):
-            if effect.get("kind") != "putCounters" or effect.get("counter") not in {"+1/+1", "-1/-1"}:
+            if effect.get("kind") != "putCounters" or effect.get("counter") not in {"+1/+1", "-1/-1"} or \
+                    id(effect) in skip:
                 continue
             target = effect.get("permanent") or {}
             count = (effect.get("count") or {})
@@ -5999,6 +6042,12 @@ class NetBuilder:
         player's `leftThisTurn` (read by "if a permanent you controlled left the battlefield this
         turn", reset at the turn's start). Run once every move that takes a permanent away is built."""
         for t in self.net.transitions.values():
+            for side, kind, zone in self._leaving(t):
+                info = self.net.kinds.get((side, kind))
+                card = str((info or {}).get("card") or kind)
+                if zone == "gy" and (info is not None or _is_type(self.definitions.get(side, {}).get(card, {}), "Creature")):
+                    # a creature of the player's died: "if a creature died this turn" (morbid)
+                    t.outputs.append((f"creaturesDied:{side}", const(1)))
             for side in {side for side, _, _ in self._leaving(t)}:
                 taken = [w for p, w in t.inputs if p == f"perms:{side}"]
                 given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
@@ -6176,10 +6225,15 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"lostAtTurn:{side}"] = -float(lost_this_turn[str(player.get("id"))])
         if f"startTotal:{side}" in net.places:
             marking[f"startTotal:{side}"] = _number(player.get("startingLife", player.get("startingLifeTotal", 20)))
+    died_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
+                             if isinstance(e, Mapping) and e.get("kind") == "permanentDied"
+                             and e.get("turnNumber") == turn and (e.get("detail") or {}).get("wasCreature"))
     for side in net.players:
         player = sides.get(side, {})
         if attackers_this_turn.get(str(player.get("id"))):
             marking[f"attacked:{side}"] = float(attackers_this_turn[str(player.get("id"))])
+        if died_this_turn.get(str(player.get("id"))):
+            marking[f"creaturesDied:{side}"] = float(died_this_turn[str(player.get("id"))])
         if player.get("hasLost"):
             marking[f"Lost:{side}"] = 1
         else:
@@ -6873,6 +6927,31 @@ def _enchant_filter(definition: Mapping[str, Any]) -> Any:
     for rule in definition.get("rules") or []:
         if isinstance(rule, Mapping) and (rule.get("ability") or {}).get("kind") == "enchant":
             return (rule.get("ability") or {}).get("where")
+    return None
+
+
+def _condition_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guard]] | None:
+    """Guards for a condition holding and for it not holding: a count of events this turn the
+    net keeps (`_events_this_turn`), or morbid ("a creature died this turn", any player's:
+    `creaturesDied`); None for a condition it does not read."""
+    from .graph import other
+
+    if not isinstance(condition, Mapping):
+        return None
+    check = _events_this_turn(condition, side)
+    if check is not None:
+        place, least = check
+        return [Guard(place, ">=", const(least))], [Guard(place, "<=", const(least - 1))]
+    left, right = condition.get("left") or {}, condition.get("right") or {}
+    if condition.get("kind") == "compare" and condition.get("operator") in {">=", ">"} and \
+            left.get("kind") == "countEventsThisTurn" and left.get("event") == "permanentDied" and \
+            not left.get("player") and right.get("kind") == "integer" and \
+            (left.get("where") or {}).get("kind") == "cardTypeContains" and \
+            (left.get("where") or {}).get("value") == "Creature":
+        least = _number(right.get("value")) + (1 if condition.get("operator") == ">" else 0)
+        theirs = ((-1.0, f"creaturesDied:{other(side)}", False),)
+        return [Guard(f"creaturesDied:{side}", ">=", Lin(least, theirs, floor=-BIG_GUARD))], \
+            [Guard(f"creaturesDied:{side}", "<=", Lin(least - 1, theirs, floor=-BIG_GUARD))]
     return None
 
 
