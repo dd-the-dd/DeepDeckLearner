@@ -752,7 +752,8 @@ def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> 
 
 def lineage(kind: str, info: Mapping[str, Any]) -> tuple[str, ...]:
     """A kind and the kinds it was derived from (a keyword grant, an Aura with keywords): a
-    derived creature keeps the lasting bonuses of the kinds it came from, read in place."""
+    derived creature keeps the bonuses of the kinds it came from, lasting and until end of turn,
+    read in place."""
     return (kind, *info.get("parents", ()))
 
 
@@ -763,16 +764,18 @@ def _lasting(side: str, kind: str, info: Mapping[str, Any], zone: str) -> tuple[
 
 
 def power_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
-    """A kind's power: its body's, its side's anthem, its lasting bonuses (its own and its
-    parents') and its end-of-turn bonus."""
+    """A kind's power: its body's, its side's anthem, its lasting bonuses and its end-of-turn
+    bonuses, its own and its parents' (a pump before a keyword grant moved it to a derived kind
+    stays on it: CR 611.2c, the effect follows the object)."""
     return Lin(float(info["power"]), ((1.0, f"anthem:{side}", False), *_lasting(side, kind, info, "boost"),
-                                      (1.0, f"boostEot:{side}:{kind}", False)))
+                                      *_lasting(side, kind, info, "boostEot")))
 
 
 def toughness_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
     """A kind's toughness: its body's, plus its `tough` and `toughEot` places (the live bonus or
     malus the Engine shows, an Aura's toughness, a pump until end of turn)."""
-    return Lin(float(info["toughness"]), (*_lasting(side, kind, info, "tough"), (1.0, f"toughEot:{side}:{kind}", False)), floor=0.0)
+    return Lin(float(info["toughness"]), (*_lasting(side, kind, info, "tough"), *_lasting(side, kind, info, "toughEot")),
+               floor=0.0)
 
 
 def carried_const(value: float) -> Lin:
