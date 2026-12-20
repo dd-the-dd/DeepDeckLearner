@@ -2141,6 +2141,8 @@ class NetBuilder:
                     picks.append((edge, source, target))
                 elif source == "graveyard" and target in {"creatures", "permanents"} and owner != owner_to:
                     picks.append((edge, source, target))  # another player's card, onto my battlefield
+                elif source == "graveyard" and target == "library" and owner == owner_to:
+                    picks.append((edge, source, target))  # a card of the graveyard put into the library
                 elif source == "hand" and target == "graveyard" and edge.get("keyword") == "cycling":
                     continue  # the card cycled: discarding it is the ability's cost (`costs`)
                 elif source == "hand" and target == "graveyard":
@@ -2916,6 +2918,12 @@ class NetBuilder:
             controller = str(edge["to"]).split(":")[1]
             if target == "hand":
                 t.outputs += [(f"hand:{owner}:{name}", const(1)), (f"hand:{owner}", const(1))]
+            elif target == "library":
+                t.outputs += [(f"lib:{owner}:{name}", const(1)), (f"lib:{owner}", const(1))]
+                moved = _node_at((self.definitions.get(str(base.side), {}).get(str(base.card)) or {}).get("rules"),
+                                 str(edge.get("provenance", {}).get("path", "")))
+                if isinstance(moved, Mapping) and (moved.get("to") or {}).get("position") == "top":
+                    t.provenance["toTop"] = name  # on top: the known order (`known_library_order`)
             elif controller != owner:
                 # another player's card under my control: a creature of mine of a stolen kind, as
                 # the reader reads a creature whose owner does not control it
@@ -6309,6 +6317,16 @@ class NetBuilder:
 
             forget = [place for level in stack for place in level] + [known]
             for t in list(self.net.transitions.values()):
+                top = t.provenance.get("toTop")
+                if top in names and any(p == library for p, _ in t.outputs):
+                    # a card put on top of the library: the known cards one deeper, it the known top
+                    t.transfers += [(place, gone) for place in stack[-1]]
+                    t.transfers += [(stack[depth][i], stack[depth + 1][i]) for depth in range(KNOWN_DEPTH - 2, -1, -1)
+                                    for i in range(len(names))]
+                    t.resets.append(gone)
+                    t.outputs += [(stack[0][names.index(str(top))], const(1)),
+                                  (known, Least(const(1), Lin(float(KNOWN_DEPTH), ((-1.0, known, False),), floor=0.0)))]
+                    continue
                 taken = [w for p, w in t.inputs if p == library]
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
@@ -6639,6 +6657,18 @@ class NetBuilder:
             taken = sum(w.constant() or 1.0 for p, w in t.inputs if p == f"perms:{side}")
             given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
             if taken <= given:
+                continue
+            # every permanent it takes (a cost that sacrifices two, then a third): those of the
+            # kinds it does not put back on the battlefield
+            back = {p.split(":", 2)[2] for p, _ in t.outputs
+                    if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.split(":")[1:2] == [side]}
+            several = [p.split(":", 2)[2] for p, w in t.inputs
+                       if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.split(":")[1:2] == [side]
+                       and (w.constant() or 0) > 0 and p.split(":", 2)[2] not in back]
+            if taken - given >= 2 and len(several) >= 2:
+                zone = next((z for z in ("exile", "hand", "lib") if any(p == f"{z}:{side}" or p.startswith(f"{z}:{side}:")
+                                                                         for p, _ in t.outputs)), "gy")
+                out += [(side, k, zone) for k in several[:int(taken - given)] if not self._changes_control(t, side, k)]
                 continue
             kind = next((p.split(":", 2)[2] for p, w in t.inputs
                          if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.split(":")[1:2] == [side]
