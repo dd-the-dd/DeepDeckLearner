@@ -278,6 +278,9 @@ class PetriNet:
         """Per side, (keyword, source card): a keyword the source gives each creature of its
         controller's with a +1/+1 counter (`ctr:side:kind` counts a kind's counters)."""
         self.equipment: dict[tuple[str, str], dict[str, Any]] = {}
+        self.poison_keywords: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
+        """Per side and creature card: the keywords it has while an opponent has at least n
+        poison counters (`poison_grants`), for the reader to place it in their kind."""
         self.shields: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
         """Per (protected player, source side): the places holding how much of each damage a
         source of that side deals to the player is prevented, and whether only combat damage
@@ -4614,6 +4617,7 @@ class NetBuilder:
                                 (m.get("objects") or {}).get("kind") == "self" and m.get("keyword") in COMBAT_KEYWORDS]
                     if least is None or not keywords:
                         continue
+                    self.net.poison_keywords[(side, name)] = (least, tuple(keywords))
                     poison = f"poison:{other(side)}"
                     for (q, kind), info in sorted(self.net.kinds.items()):
                         if q != side or info.get("card") != name or info.get("parents") or \
@@ -6887,6 +6891,22 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     "Aura" in str(_definition(card).get("typeLine") or ""):
                 auras_on[str(card["attachedTo"])].append((side, faces.get(_card_name(card), _card_name(card))))
     derived_by = _aura_kinds(net) if auras_on else {}
+    # the keywords an Equipment gives move with it (`equipment_moves`): the creature it is on is
+    # in its kind with them, whether the Engine shows them or not
+    worn: dict[str, list[str]] = defaultdict(list)
+    for side in net.players:
+        for card in sides.get(side, {}).get("battlefield") or []:
+            gives = (net.equipment.get((side, faces.get(_card_name(card), _card_name(card)))) or {}).get("keywords") \
+                if isinstance(card, Mapping) and card.get("attachedTo") else None
+            if gives:
+                worn[str(card["attachedTo"])] += list(gives)
+            # a keyword it has while an opponent is poisoned enough (the Engine may not show it)
+            least, kept = net.poison_keywords.get((side, faces.get(_card_name(card), _card_name(card)))
+                                                  if isinstance(card, Mapping) else ("", ""), (0.0, ()))
+            if kept and any(_number(((sides.get(q, {}).get("counters") or {}) if isinstance(
+                    sides.get(q, {}).get("counters"), Mapping) else {}).get("poison")) >= least
+                    for q in net.players if q != side):
+                worn[str(card.get("instanceId") or "")] += list(kept)
     for side in net.players:  # every life first: a static's condition may read another player's
         player = sides.get(side, {})
         marking[f"startLife:{side}"] = _number(player.get("life", 20))
@@ -6985,9 +7005,12 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             for aura_side, aura in auras_on.get(str(card.get("instanceId") or ""), []):
                 kind = derived_by.get((aura_side, aura, side, kind), kind)
             engine_stats = stats.get(str(card.get("instanceId") or ""))
-            if creature and isinstance(engine_stats, Mapping) and (side, kind) in net.kinds:
-                # a keyword the Engine shows on it (granted this turn): the kind derived for it
-                kind = _keyword_kind(net, side, kind, engine_stats.get("keywords") or ())
+            keywords_on = [*((engine_stats.get("keywords") or ()) if isinstance(engine_stats, Mapping) else ()),
+                           *worn.get(str(card.get("instanceId") or ""), ())]
+            if creature and keywords_on and (side, kind) in net.kinds:
+                # a keyword the Engine shows on it (granted this turn), or its Equipment gives:
+                # the kind derived for it
+                kind = _keyword_kind(net, side, kind, keywords_on)
             tapped = bool(card.get("tapped"))
             # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
             # 702.10): a land or an artifact that entered this turn taps at once
