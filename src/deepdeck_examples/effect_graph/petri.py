@@ -1130,6 +1130,20 @@ def _counter_damage(net: PetriNet, keywords: Iterable[str], side: str, kind: str
     return [(net.place(f"wilt:{side}:{kind}", "combat", side), amount)]
 
 
+APPROX_PREFIX = "approx"
+"""The places a move that approximates the rules fills (`approxCounters`, `approxTargets`,
+`mark_approximate`): a proof whose positions hold one rests on an approximation, and the
+agent counts it (`net_adversary.proof_approximations`)."""
+
+
+def mark_approximate(net: PetriNet, t: Transition, reason: str, note: str) -> Transition:
+    """`t`, a move that approximates the rules: it fills `approx<reason>` (a count no rule reads,
+    for a proof through it to be flagged) and says why in its provenance (`approximate`)."""
+    place = net.place(f"{APPROX_PREFIX}{reason}", "rule", None, conserved=False)
+    return replace(t, inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards),
+                   outputs=[*t.outputs, (place, const(1))], provenance={**t.provenance, "approximate": note})
+
+
 def lasting_counters(net: PetriNet) -> None:
     """At the end of combat, the -1/-1 counters dealt to another player's kind (`wilt`) last
     only while that kind has a single creature: the counters are per kind, so with more of them
@@ -3999,12 +4013,12 @@ class NetBuilder:
                 if place not in self.net.places:
                     continue
                 taken = Least(const(most), tokens(place))
-                self.net.add(replace(
+                self.net.add(mark_approximate(self.net, replace(
                     t, id=f"{t.id}#named:{name}", label=f"{t.label}, naming {name}", inputs=[
                         *t.inputs, (place, taken), (f"gy:{foe}", taken)],
                     guards=[*t.guards, Guard(place, ">=", const(1))], outputs=[*t.outputs, (f"exile:{foe}", taken)],
-                    provenance={**t.provenance, "named": name,
-                                "approximate": "copies in the hidden hand and library are not searched"}))
+                    provenance={**t.provenance, "named": name}),
+                    "NamedSearch", "copies in the hidden hand and library are not searched"))
 
     def fights(self) -> None:
         """A spell that has a creature of its caster's fight a creature of another player's
