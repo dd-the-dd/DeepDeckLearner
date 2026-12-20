@@ -3652,11 +3652,19 @@ class NetBuilder:
         for place, owner in self.net.pairs.items():
             pairs[owner].append(place)
         for (q, kind), info in sorted(self.net.kinds.items()):
+            others = tuple((-1.0, p, False) for p in (*(f"{zone}:{q}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
+                                                         if zone != "bf"), *pairs.get((q, kind), [])))
+            minus = f"mctr:{q}:{kind}"
+            if kind != UNKNOWN_KIND and minus in self.net.places:
+                # its -1/-1 counters leave with the last creature of the kind (a new object, CR 400.7)
+                self.net.add(Transition(
+                    f"mctr:{q}:{kind}:leaves", "clear", q, info.get("card"), f"the counters on {kind} leave with it",
+                    urgent=True, guards=[Guard(minus, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others,
+                                                                                                          floor=-1e9))],
+                    inputs=[(minus, tokens(minus))]))
             marked = f"dmg:{q}:{kind}"
             if kind == UNKNOWN_KIND or marked not in self.net.places:
                 continue
-            others = tuple((-1.0, p, False) for p in (*(f"{zone}:{q}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
-                                                         if zone != "bf"), *pairs.get((q, kind), [])))
             self.net.add(Transition(
                 f"dmg:{q}:{kind}:leaves", "clear", q, info.get("card"), f"the damage on {kind} leaves with it",
                 urgent=True, guards=[Guard(marked, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others,
@@ -4345,7 +4353,8 @@ class NetBuilder:
                             outputs=[*kept, (f"boost:{q}:{kind}", carried_const(placed)),
                                      (f"tough:{q}:{kind}", carried_const(placed)),
                                      *([(self.net.place(f"ctr:{q}:{kind}", "rule", q), const(placed))]
-                                       if placed > 0 else [])],
+                                       if placed > 0 else
+                                       [(self.net.place(f"mctr:{q}:{kind}", "rule", q), const(-placed))])],
                             provenance={**t.provenance, "counters": kind},
                         ))
             out = variants or out
@@ -4529,7 +4538,8 @@ class NetBuilder:
                     t.outputs.remove(counted)
                 t.outputs += [(f"boost:{side}:{name}", carried_const(amount)),
                               (f"tough:{side}:{name}", carried_const(amount)),
-                              *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(amount))] if amount > 0 else [])]
+                              *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(amount))] if amount > 0 else
+                                [(self.net.place(f"mctr:{side}:{name}", "rule", side), const(-amount))])]
                 continue
             if not isinstance(effect, Mapping) or effect.get("kind") != "modifyPowerToughness" or \
                     (effect.get("object") or {}).get("kind") != "self" or not effect.get("duration"):
@@ -5793,11 +5803,18 @@ class NetBuilder:
                         if leaving_self:
                             t.outputs.append((w["place"], const(1)))
                         continue
-                    if side not in w["sides"] or not self._watched(side, card, creature, w["where"]):
+                    where, counter = _counter_filter(w["where"])
+                    if side not in w["sides"] or not self._watched(side, card, creature, where):
                         continue
-                    presence = Lin(-1.0 if (w["another"] and leaving_self) else 0.0,
-                                   tuple((1.0, f"{z}:{w['side']}:{w['card']}", False) for z in BATTLEFIELD_ZONES),
-                                   floor=0.0)
+                    presence: Expr = Lin(-1.0 if (w["another"] and leaving_self) else 0.0,
+                                         tuple((1.0, f"{z}:{w['side']}:{w['card']}", False) for z in BATTLEFIELD_ZONES),
+                                         floor=0.0)
+                    if counter is not None:
+                        # "a creature with a counter on it": its kind's counters (`ctr:`, `mctr:`)
+                        held = f"{'ctr' if counter == '+1/+1' else 'mctr'}:{side}:{kind}"
+                        if held not in self.net.places:
+                            continue
+                        presence = Least(presence, Lin(0.0, ((BIG_GUARD, held, False),), floor=0.0))
                     t.outputs.append((w["place"], presence))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), w["place"]]}
 
@@ -6121,6 +6138,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 plus = _number((card.get("counters") or {}).get("+1/+1")) if isinstance(card.get("counters"), Mapping) else 0.0
                 if plus and f"ctr:{side}:{kind}" in net.places:
                     marking[f"ctr:{side}:{kind}"] += plus
+                minus = _number((card.get("counters") or {}).get("-1/-1")) if isinstance(card.get("counters"), Mapping) else 0.0
+                if minus and f"mctr:{side}:{kind}" in net.places:
+                    marking[f"mctr:{side}:{kind}"] += minus
             if (side, name) in net.equipment:
                 attachments.append((side, name, str(card.get("attachedTo") or "")))
             elif "Aura" in str(definition.get("typeLine") or "") and card.get("attachedTo"):
@@ -6423,6 +6443,26 @@ def _deathtouch_mark(dealt: Lin, info: Mapping[str, Any], toughness: Lin) -> Lin
     if "deathtouch" not in info["keywords"]:
         return dealt
     return Lin(dealt.const + toughness.const, (*dealt.terms, *toughness.terms), floor=dealt.floor)
+
+
+def _counter_filter(where: Any) -> tuple[Any, str | None]:
+    """A filter with "a +1/+1 (or -1/-1) counter on it" (`hasCounter`) split into the filter
+    without that test, read on the card, and the counter, read on the kind's counters."""
+    if not isinstance(where, Mapping):
+        return where, None
+    if where.get("kind") == "hasCounter" and where.get("counter") in {"+1/+1", "-1/-1"}:
+        return None, str(where.get("counter"))
+    if where.get("kind") == "and":
+        rest, counter = [], None
+        for operand in where.get("operands") or []:
+            if isinstance(operand, Mapping) and operand.get("kind") == "hasCounter" and \
+                    operand.get("counter") in {"+1/+1", "-1/-1"} and counter is None:
+                counter = str(operand.get("counter"))
+            else:
+                rest.append(operand)
+        if counter is not None:
+            return ({**where, "operands": rest} if len(rest) > 1 else rest[0] if rest else None), counter
+    return where, None
 
 
 def _present(side: str, kind: str) -> Guard:
