@@ -10,7 +10,7 @@ from deepdeck_examples.effect_graph.petri import build_petri_net, initial_markin
 
 SELF = {"kind": "self"}
 DRAINER: dict[str, Any] = {
-    "name": "Drainer", "typeLine": "Creature — Wurm", "manaCost": "{6}", "power": "6", "toughness": "5",
+    "name": "Drainer", "typeLine": "Creature — Horror", "manaCost": "{5}", "power": "5", "toughness": "5",
     "rules": [{"kind": "triggeredAbility", "source": SELF,
                "event": {"kind": "permanentDied", "where": {"kind": "cardTypeContains", "value": "Creature"},
                          "player": {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": SELF}}},
