@@ -2405,8 +2405,17 @@ class NetBuilder:
         self._bare_pumps = set()
         if targets:
             edges = self._modal_target_edges(base, [p[0] for p in targets])
-            variants = [variant for t in out for edge in edges for variant in self.expand_targets(t, edge)]
-            out = list({t.id: t for t in variants}.values())  # each mode's variants; the base once
+            # each mode's variants; the base once. A creature two modes may target (destroy it or
+            # return it) gets a variant per mode: the later mode's carries its name
+            by_id: dict[str, Transition] = {}
+            for edge in edges:
+                mode = self._edge_mode(base, edge)
+                for variant in (v for t in out for v in self.expand_targets(t, edge)):
+                    if variant.id in by_id and mode is not None and by_id[variant.id] is not variant and \
+                            any(arc not in by_id[variant.id].outputs for arc in variant.outputs):
+                        variant = replace(variant, id=f"{variant.id}#{mode}")
+                    by_id.setdefault(variant.id, variant)
+            out = list(by_id.values())
         for effect, _, keyword in grants[:2]:
             out = [variant for t in out for variant in self.expand_grant(t, effect, keyword)]
         kept = [t for t in out if t.id not in self._bare_pumps]
@@ -2450,6 +2459,14 @@ class NetBuilder:
         selection = condition.get("selection") or {}
         return condition.get("kind") == "selectionContains" and \
             selection.get("decisionId") == self._only_mode[0] and str(condition.get("value")) != self._only_mode[1]
+
+    def _edge_mode(self, base: Transition, edge: Mapping[str, Any]) -> str | None:
+        """The mode (a `selectionContains` value) whose conditional holds the effect of `edge`."""
+        source = self.definitions.get(str(base.side), {}).get(str(base.card)) or {}
+        head = re.match(r"rules\[\d+\]\.effects\[\d+\]", str(edge.get("provenance", {}).get("path", "")))
+        effect = _node_at(source.get("rules"), head.group(0)) if head else None
+        condition = effect.get("condition") or {} if isinstance(effect, Mapping) else {}
+        return str(condition["value"]) if condition.get("kind") == "selectionContains" and "value" in condition else None
 
     def _modal_target_edges(self, base: Transition, edges: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """The target edges whose variants are expanded: the first one; or, for a spell whose
