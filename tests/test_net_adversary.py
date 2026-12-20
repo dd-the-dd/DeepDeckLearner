@@ -1290,3 +1290,27 @@ def test_a_fight_takes_the_copy_with_the_counters_of_the_counted_kind() -> None:
                               [card("b2", BEAR, THEM)])
     agent = AdversarialPlannerAgent(Stub())
     assert [a.id for a in agent._matching(decision_, net, Step(f"cast:me:Zap@fight:{counted}:Bear"))] == ["cast-w2-b2"]
+
+
+def test_a_move_aimed_at_a_permanent_that_is_no_creature_aims_its_trigger() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position([], hand=("Zap",))
+    net.place("bf:opponent:Ring", "card", "opponent")
+    _with(net, Transition("cast:me:Zap@Ring", "cast", "me", "Zap", "Zap: exile Ring",
+                          inputs=[("hand:me:Zap", const(1))], reads=[("bf:opponent:Ring", const(1))],
+                          provenance={"card": "Zap", "target": "Ring"}))
+    cast = [{"id": "cast-zap", "kind": "castSpell", "cardInstanceId": "z1", "label": "Cast Zap",
+             "decisions": {"castSourceZone": "hand"}}]
+    zap = {"instanceId": "z1", "controller": ME, "owner": ME, "definition": ZAP}
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(_priority([zap], [], [], cast), net, Step("cast:me:Zap@Ring"))] == ["cast-zap"]
+    # its enter trigger asks the target as it goes on the stack: their Ring (an artifact), not my Ox
+    ring = {"name": "Ring", "typeLine": "Artifact", "power": None, "toughness": None, "rules": []}
+    options = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "z1", "label": "Choose targets",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("o1", "r2")]
+    game = _priority([], [{**zap, "definition": ZAP}, card("o1", OX, ME)], [], []).game.raw
+    game["players"][1]["battlefield"] = [card("r2", ring, THEM)]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-r2" and agent.counters["planned.target"] == 1
