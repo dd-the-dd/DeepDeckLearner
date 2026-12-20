@@ -83,3 +83,12 @@ def test_proliferate_gives_nothing_new() -> None:
 def test_a_dying_creature_asks_to_proliferate() -> None:
     net = build_petri_net([SPREADER] * 20, [BEAR] * 20)
     assert any(p == "prolif:me" for t in net.transitions.values() for p, _ in t.outputs)
+
+
+def test_an_unblocked_attacker_gains_the_keyword_when_the_first_poison_lands() -> None:
+    net = build_petri_net([TRAITOR] * 20, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"atk:me:Traitor": 1, "creatures:me": 1, "perms:me": 1})
+    assert net.settle(dict(marking)).get("atk:me:Traitor") == 1
+    poisoned = net.settle({**marking, "poison:opponent": 1})
+    assert poisoned.get("atk:me:Traitor+infect") == 1 and not poisoned.get("atk:me:Traitor")
