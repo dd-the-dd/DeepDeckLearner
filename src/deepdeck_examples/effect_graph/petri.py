@@ -6108,9 +6108,9 @@ class NetBuilder:
                     # a land (or artifact) that becomes a creature until end of turn: a kind of its
                     # own, the permanent again in cleanup (`base`)
                     _, power, toughness, keywords = animation
-                    kind = register_kind(self.net, side, name + ANIMATED, power=power, toughness=toughness,
-                                         keywords=keywords, card=name)
-                    self.net.kinds[(side, kind)].update(base=name, animated=True)
+                    creature = register_kind(self.net, side, name + ANIMATED, power=power, toughness=toughness,
+                                             keywords=keywords, card=name)
+                    self.net.kinds[(side, creature)].update(base=name, animated=True)
             for unknown in UNKNOWN_KINDS:
                 register_kind(self.net, side, unknown, power=0.0, toughness=1.0)
         self.base_kinds = frozenset(self.net.kinds)
