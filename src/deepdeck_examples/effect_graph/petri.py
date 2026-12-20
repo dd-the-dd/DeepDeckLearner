@@ -3386,6 +3386,9 @@ class NetBuilder:
             generic=generic, provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
         )
         t.guards += [Guard(p, "<=", const(0), "prohibition") for p in self.prohibited.get(f"activate:{side}", [])]
+        condition = rule.get("activationCondition")
+        if isinstance(condition, Mapping):
+            self.activation_conditions.append((side, name, index, condition))
         self.self_pumps(t, side, name, rule)
         untaps = any(isinstance(e, Mapping) and e.get("kind") == "untapPermanent" for e in rule.get("effects") or [])
         if not t.outputs and not untaps:
@@ -4744,6 +4747,7 @@ class NetBuilder:
         """Per attacking player: (mana per attacker, source card's `side:name`) of each attack tax."""
         self.permissions: dict[str, str] = {}
         self.attached: dict[str, dict[str, Any]] = {}
+        self.activation_conditions: list[tuple[str, str, int, Mapping[str, Any]]] = []
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
         self.count_filters: dict[str, tuple[tuple[str, ...], Any]] = {}
         """`counted:i` -> the sides and filter of the permanents a count bonus counts."""
@@ -5246,6 +5250,7 @@ class NetBuilder:
         self.count_bonuses()
         self.artifacts_leave()
         self.left_this_turn()
+        self.activation_gates()
         self.held_targets()
         self.draws_at_once()
         self.zone_change_signals()
@@ -5257,6 +5262,50 @@ class NetBuilder:
         self.attach_at_once()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def activation_gates(self) -> None:
+        """"Activate only if you control N permanents a filter accepts" (an `activationCondition`
+        comparing a count of permanents with a number): every activation of the ability is guarded
+        on that count, read on the battlefield places of the cards and creature kinds the filter
+        accepts (a kind derived by a grant or an Aura with the keywords it gained). Run once every
+        kind is registered. A condition of another shape is counted unread and left open."""
+        from .graph import other
+
+        for side, name, index, condition in self.activation_conditions:
+            left, right = condition.get("left") or {}, condition.get("right") or {}
+            op = condition.get("operator")
+            if condition.get("kind") != "compare" or left.get("kind") != "countPermanents" or \
+                    right.get("kind") != "integer" or op not in {">=", ">"}:
+                self.net.unclassified[f"activationCondition:{condition.get('kind')}"] += 1
+                continue
+            need = _number(right.get("value")) + (1.0 if op == ">" else 0.0)
+            who = (left.get("player") or {}).get("kind")
+            q = other(side) if who in {"opponentsOf", "opponent"} else side
+            where = left.get("where")
+            terms: list[tuple[float, str, bool]] = []
+            for place in sorted(self.net.places):
+                zone, _, rest = place.partition(":")
+                owner, _, kind = rest.partition(":")
+                if zone not in BATTLEFIELD_ZONES or owner != q or not kind:
+                    continue
+                info = self.net.kinds.get((q, kind))
+                card = str((info or {}).get("card") or kind)
+                definition = self.definitions.get(q, {}).get(card)
+                if definition is None or (left.get("excludeSource") and card == name and q == side):
+                    continue
+                if (self.kind_accepts(definition, info, where) if info is not None
+                        else where is None or self._matches(definition, where)):
+                    terms.append((1.0, place, False))
+            self.net.families["activationCondition:count"] += 1
+            if terms:
+                first, rest_terms = terms[0][1], tuple((-c, p, h) for c, p, h in terms[1:])
+                guard = Guard(first, ">=", Lin(need, rest_terms, floor=0.0))
+            else:
+                guard = Guard(self.net.place(f"never:{side}:{name}:{index}", "rule", side), ">=", const(1))
+            for t in self.net.transitions.values():
+                if t.kind == "activate" and t.side == side and t.provenance.get("card") == name and \
+                        t.provenance.get("ability") == index:
+                    t.guards.append(guard)
 
     def attack_restrictions(self) -> None:
         """What keeps a creature from attacking, or makes it cost (CR 508.1c, 508.1h): a "can't
