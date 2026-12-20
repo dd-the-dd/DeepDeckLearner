@@ -375,6 +375,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if any(n.marking.get("approxCounters") for n in andor.proof_nodes(node)):
             # a node of the proof dropped -1/-1 counters dealt to a kind of several (sound side)
             self.counters["proof.approxCounters"] += 1
+        if any(n.marking.get("approxTargets") for n in andor.proof_nodes(node)):
+            # the opponent cast an "up to N targets" spell with N above 2 in the proof: their
+            # options were capped at two targets, so the proof may rest on it
+            self.counters["proof.approxTargets"] += 1
         self._proof = {"how": how, "responses": responses, "line": line, "unsoundBlocks": not sound}
         return result
 
@@ -669,6 +673,20 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             fit = [a for a in narrowed if any(aimed_at(i) and _dressed(decision, i, own) == derived
                                               for i in _target_ids(_without(a, costs.get(a.id, set()))))]
             narrowed = fit or narrowed
+        both = t.provenance.get("targets")
+        if narrowed and isinstance(both, list) and len(both) > 1:
+            # "up to N targets", two taken: the action that names a creature of each kind (two of
+            # one kind when the pair is), not one of them alone
+            pair_names = Counter(_fold(str((net.kinds.get(("opponent", k)) or {}).get("card") or k)) for k in both)
+
+            def names_all(a: Any) -> bool:
+                got: Counter[str] = Counter()
+                for i in _target_ids(_without(a, costs.get(a.id, set()))):
+                    for name in _names(getattr(decision.game.card(i), "name", None)):
+                        got[name] += 1
+                return all(got[name] >= count for name, count in pair_names.items())
+
+            narrowed = [a for a in narrowed if names_all(a)] or narrowed
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
