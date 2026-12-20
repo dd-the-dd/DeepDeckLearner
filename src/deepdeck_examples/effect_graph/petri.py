@@ -2210,6 +2210,8 @@ class NetBuilder:
                     taken = Least(amount, tokens(f"hand:{owner}"))
                     inputs.append((f"hand:{owner}", taken))
                     outputs += [(f"gy:{owner}", taken), (f"discarded:{owner}", taken)]
+                    if amount == const(1):
+                        picks.append((edge, "discard", owner))  # which card: `_named_discards`
                 elif resource == "lands" and edge.get("effect") == "returnToOwnersHand" and owner == side:
                     picks.append((edge, "ownLand", resource))  # a land of mine back to my hand
                 elif resource == "counters":
@@ -2261,6 +2263,8 @@ class NetBuilder:
                     discard: Expr = amount if paid else Least(amount, tokens(f"hand:{owner}"))
                     inputs.append((f"hand:{owner}", discard))
                     outputs += [(f"gy:{owner}", discard), (f"discarded:{owner}", discard)]
+                    if not paid and amount == const(1):
+                        picks.append((edge, "discard", owner))  # which card: `_named_discards`
                 elif target == "exile":
                     zone = {"graveyard": "gy", "hand": "hand", "library": "lib"}.get(source)
                     if zone:
@@ -2396,9 +2400,11 @@ class NetBuilder:
         an opponent's creature: `expand_targets`."""
         targets = [p for p in picks if p[1] == "target"]
         grants = [p for p in picks if p[1] == "grant"]
-        out = self._expand_picked(base, [p for p in picks if p[1] not in {"target", "grant", "ownLand"}])
+        out = self._expand_picked(base, [p for p in picks if p[1] not in {"target", "grant", "ownLand", "discard"}])
         if any(p[1] == "ownLand" for p in picks):
             out = [variant for t in out for variant in self._own_land_returns(t)]
+        for owner in sorted({p[2] for p in picks if p[1] == "discard"}):
+            out = [variant for t in out for variant in self._named_discards(t, owner)]
         # a pump that comes with a keyword lands on my creature through the grant (`expand_grant`),
         # from the untargeted base: the target variants leave both to it
         self._grant_pump = any(effect.get("pump") for effect, _, _ in grants[:2])
@@ -2412,6 +2418,25 @@ class NetBuilder:
         kept = [t for t in out if t.id not in self._bare_pumps]
         self._grant_pump, self._bare_pumps = False, set()
         return kept or out
+
+    def _named_discards(self, base: Transition, owner: str) -> list[Transition]:
+        """A discard of one card (an effect's, not a cost's): which card the discarding player
+        chooses. One variant per card of the owner's list, from `hand:{owner}:{card}` to its
+        graveyard by name; the unnamed move stays for an empty hand, or one holding a card the
+        net does not name (a hidden one), so the named hand never outlives the count."""
+        names = sorted(self.definitions.get(owner, {}))
+        if not names:
+            return [base]
+        named = tuple((1.0, f"hand:{owner}:{card}", False) for card in names)
+        out = [
+            replace(base, guards=[*base.guards, Guard(f"hand:{owner}", ">=", Lin(1.0, named))]),  # an unnamed one
+            replace(base, id=f"{base.id}~discard:none", guards=[*base.guards, Guard(f"hand:{owner}", "<=", const(0))]),
+        ]
+        for card in names:
+            out.append(replace(base, id=f"{base.id}~discard:{card}", inputs=[*base.inputs, (f"hand:{owner}:{card}", const(1))],
+                               outputs=[*base.outputs, (f"gy:{owner}:{card}", const(1))],
+                               provenance={**base.provenance, "discards": card}))
+        return out
 
     def _own_land_returns(self, base: Transition) -> list[Transition]:
         """A land its controller returns to hand ("return a land you control to its owner's
@@ -6661,8 +6686,12 @@ class NetBuilder:
                 if place.startswith("trig:"):
                     consumers[place].append(t)
         for ts in consumers.values():
-            if len(ts) == 1 and ts[0].kind == "trigger" and ts[0].id.startswith("trigger:"):
-                ts[0].urgent = True
+            # the card a discard takes (`_named_discards`) is no choice of the trigger's: the
+            # discarding player's, which the net leaves to the hand's order
+            if len({t.id.split("~discard:", 1)[0] for t in ts}) == 1 and \
+                    all(t.kind == "trigger" and t.id.startswith("trigger:") for t in ts):
+                for t in ts:
+                    t.urgent = True
 
     def _event_amount(self, t: Transition, place: str, amount: str | None) -> Transition:
         """A trigger that reads its event's value ("whenever you gain life, ... that much") takes

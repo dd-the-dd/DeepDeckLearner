@@ -1175,6 +1175,11 @@ def test_a_target_opponent_discards_what_their_hand_holds() -> None:
     marking.update({"hand:me": 2})
     after = net.settle(marking)
     assert after["hand:me"] == 1 and after["gy:me"] == 1 and after["hand:opponent"] == 3
+    # a hand of named cards: the card discarded goes to the graveyard by name, never the count alone
+    marking.update({"hand:me": 1, "hand:me:Bear": 1})
+    after = net.settle(marking)
+    assert not after.get("hand:me") and not after.get("hand:me:Bear") and after["gy:me:Bear"] == 1
+    assert net.transitions["trigger:opponent:Spite:0~discard:Bear"].provenance["discards"] == "Bear"
 
 
 def test_an_ability_granting_a_keyword_the_creature_has_may_be_activated_again() -> None:
