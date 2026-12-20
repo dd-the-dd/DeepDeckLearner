@@ -43,7 +43,9 @@ def fire_passes_until(net, marking, player: str, step: str, settle: bool = False
     for _ in range(200):
         if marking.get(f"phase:{player}:{step}"):
             return marking
-        passing = next(t for t in net.enabled_transitions(marking) if t.kind == "pass")
+        enabled = net.enabled_transitions(marking)
+        # a draw waiting is made before the step ends
+        passing = next((t for t in enabled if t.kind == "draw"), None) or next(t for t in enabled if t.kind == "pass")
         marking = net.fire(marking, passing)
         if settle:
             marking = net.settle(marking)  # the strikes and deaths, urgent
@@ -1666,3 +1668,13 @@ def test_a_pump_with_a_keyword_on_my_creature_gives_it_both_toughness_included()
     # the pump on the opponent's creature: the keyword goes with it, not to one of mine
     theirs = [t for t in net.transitions.values() if t.id.startswith("cast:me:Fae Lift@Bear") and "+flying" in t.id]
     assert theirs and not [p for t in theirs for p, _ in t.outputs if p.startswith("bf:me:")]
+
+
+def test_no_step_ends_while_a_draw_waits() -> None:
+    net = build_petri_net([FOREST] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"drawReq:me": 1, "lib:me": 19, "lib:me:Forest": 19})
+    assert not any(t.kind == "pass" for t in net.enabled_transitions(marking))
+    drawn = net.fire(marking, next(t for t in net.enabled_transitions(marking) if t.kind == "draw"))
+    assert drawn["hand:me"] == marking.get("hand:me", 0) + 1
+    assert any(t.kind == "pass" for t in net.enabled_transitions(drawn))
