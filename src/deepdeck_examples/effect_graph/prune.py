@@ -116,13 +116,15 @@ def closure(net: PetriNet, marked: Iterable[str]) -> tuple[set[str], set[str]]:
 def pruned(net: PetriNet, live: set[str]) -> PetriNet:
     """A copy of `net` with only the `live` transitions. Places, cards, kinds and the builder's
     tables are shared (the reader may add places to the full net later); the caches built from
-    the transitions start empty, and the copy gets its own kernel."""
+    the transitions start empty, and the copy gets its own kernel. `full` is the net it was
+    pruned from, which the reader reads a position through."""
     out = copy.copy(net)
     out.transitions = {tid: t for tid, t in net.transitions.items() if tid in live}
     out.resolvers = {place: [t for t in steps if t.id in live] for place, steps in net.resolvers.items()}
     out._urgent = (-1, [])
     out._anchors = {}
     out.kernel = None
+    out.full = getattr(net, "full", None) or net  # the reader reads the full net (`marking_from_decision`)
     return out
 
 
