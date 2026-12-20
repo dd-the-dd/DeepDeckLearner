@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking, marking_from_decision
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    initial_marking,
+    marking_from_decision,
+)
 
 SELF = {"kind": "self"}
 MOUNTAIN: dict[str, Any] = {"name": "Mountain", "typeLine": "Basic Land — Mountain", "manaCost": "", "rules": []}
