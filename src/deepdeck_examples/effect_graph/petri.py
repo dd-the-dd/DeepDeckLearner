@@ -6880,6 +6880,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     active_id = str(players[active_index].get("id")) if 0 <= active_index < len(players) else me_id
     active = "me" if active_id == me_id else "opponent"
     step = ENGINE_STEPS.get(str(observation.get("step") or "main1"), "main1")
+    if step == "combatDamage" and _first_strikes_only(net, observation, combat, placed):
+        step = "firstStrikeDamage"
     _set_phase(marking, net.players, active, step)
     _combat_progress(net, marking, combat, placed, step)
     # a regeneration shield on a creature (CR 701.15a): on its kind, when the net reads shields
@@ -6968,6 +6970,24 @@ def _granted(net: PetriNet, marking: dict[str, float], observation: Mapping[str,
             and _number(e.get("sequence")) > _number(event.get("sequence")) for e in events)
         if not used:
             marking[place] += 1
+
+
+def _first_strikes_only(net: PetriNet, observation: Mapping[str, Any], combat: Mapping[str, Any],
+                        placed: Mapping[str, tuple[str, str]]) -> bool:
+    """Is a combat damage step the Engine names `combatDamage` the first-strike one (CR 510.4)?
+    Since the attackers were declared (the events going back that far), a first or double
+    striker among the combatants has dealt damage and no other combatant has."""
+    events = [e for e in observation.get("events") or [] if isinstance(e, Mapping)]
+    start = max((i for i, e in enumerate(events) if e.get("kind") in {"attackDeclared", "attackerDeclared"}),
+                default=None)
+    if start is None:
+        return False
+    dealt = {str((e.get("detail") or {}).get("source")) for e in events[start:] if e.get("kind") == "damageDealt"}
+    combatants = {str(e.get(key)) for key, group in (("attackerId", "attackers"), ("blockerId", "blockers"))
+                  for e in combat.get(group) or [] if isinstance(e, Mapping)}
+    early = {c for c in combatants if c in placed and
+             {"firstStrike", "doubleStrike"} & set(net.kinds[placed[c]]["keywords"])}
+    return bool(early & dealt) and not (combatants - early) & dealt
 
 
 def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[str, Any],
