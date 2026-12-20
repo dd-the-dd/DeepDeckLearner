@@ -1599,6 +1599,8 @@ class NetBuilder:
         "whenever a creature enters, you may attach this to it" knows which creature."""
         self.watchers: list[dict[str, Any]] = []
         self.attached_deaths: list[tuple[str, str, str]] = []
+        self.saga_chapters: defaultdict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
+        """(side, Saga) to its chapters and the trigger place each one fills."""
         self.combat_triggers: list[tuple[str, str, str, str]] = []
         """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
@@ -4944,6 +4946,9 @@ class NetBuilder:
                 label = "deals combat damage to a player"
             elif kind == "attachedPermanentDied":
                 label = "the creature it is attached to dies"
+            elif kind == "sagaChapterReached" and obj == "self":
+                chapters = {int(_number(c.get("value"))) for c in item.get("chapters") or [] if isinstance(c, Mapping)}
+                label = "chapter " + ", ".join(str(c) for c in sorted(chapters))
             else:
                 self.net.unclassified[f"trigger:{kind}"] += 1
                 continue
@@ -4965,6 +4970,8 @@ class NetBuilder:
                     self.listeners[f"{event_name}:{s}"].append((place, side, name))
             elif kind == "attachedPermanentDied":
                 self.attached_deaths.append((place, side, name))  # `attached_death_signals`
+            elif kind == "sagaChapterReached":
+                self.saga_chapters[(side, name)] += [(chapter, place) for chapter in sorted(chapters)]  # `sagas`
             elif kind in LEAVE_EVENTS:
                 watched = None if obj == "self" else \
                     ([other(side)] if player in {"opponent", "opponentsOf"} else [side] if player in {"controllerOf", "you"}
@@ -5529,6 +5536,7 @@ class NetBuilder:
         self.destroy_each()
         self.add_land_untaps()
         add_control_net(self.net)
+        self.sagas()
         self.attack_restrictions()
         self.power_block_restrictions()
         self.regenerations()
@@ -6083,6 +6091,45 @@ class NetBuilder:
                     t.outputs.append((w["place"], presence))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), w["place"]]}
 
+    def sagas(self) -> None:
+        """Sagas (CR 714): `lore:side:Saga:n` counts the Sagas of a kind with n lore counters. One
+        enters with a counter (its chapter 1 triggers); each precombat main phase of its
+        controller adds one (the next chapter triggers); once its last chapter has triggered and
+        left the stack, it is sacrificed (CR 714.4)."""
+        for (side, name), chapters in sorted(self.saga_chapters.items()):
+            definition = self.definitions.get(side, {}).get(name) or {}
+            final = max([int(_number((rule.get("finalChapter") or {}).get("value")))
+                         for rule in definition.get("rules") or [] if isinstance(rule, Mapping)
+                         and rule.get("marker") == "sagaProgression"] or [max(c for c, _ in chapters)])
+            lore = [f"lore:{side}:{name}:{n}" for n in range(final + 1)]
+            for place in lore[1:]:
+                self.net.place(place, "counter", side)
+
+            def fills(n: int, weight: Expr, chapters: list[tuple[int, str]] = chapters) -> list[tuple[str, Expr]]:
+                return [(place, weight) for chapter, place in chapters if chapter == n]
+
+            here = {f"{zone}:{side}:{name}" for zone in BATTLEFIELD_ZONES}
+            for t in list(self.net.transitions.values()):
+                if any(p in here for p, _ in t.inputs) or t.kind == "pass":
+                    continue
+                entered = [w for p, w in t.outputs if p in here]
+                for weight in entered:  # it enters with its first lore counter
+                    t.outputs += [(lore[1], weight), *fills(1, weight)]
+            passed = self.net.transitions.get(f"pass:{side}:draw")
+            if passed is not None:
+                # precombat main: a lore counter on each (CR 714.3b), last chapter first so a
+                # Saga moves one chapter only
+                for n in range(final - 1, 0, -1):
+                    passed.outputs += fills(n + 1, tokens(lore[n]))
+                    passed.transfers.append((lore[n], lore[n + 1]))
+            last = [place for chapter, place in chapters if chapter == final]
+            self.net.add(Transition(
+                f"saga:{side}:{name}:sacrificed", "sacrifice", side, name, f"{name} is sacrificed (last chapter)",
+                urgent=True, guards=[Guard(place, "<=", const(0)) for place in last],
+                inputs=[(lore[final], const(1)), (f"bf:{side}:{name}", const(1)), (f"perms:{side}", const(1))],
+                outputs=[(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))],
+                provenance={"card": name, "saga": final}))
+
     def attached_death_signals(self) -> None:
         """"When the creature this is attached to dies": every move that puts a creature of a kind
         into the graveyard fires the trigger of each Aura (`enchants:`) or Equipment (`carry:`) of
@@ -6419,6 +6466,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 minus = _number((card.get("counters") or {}).get("-1/-1")) if isinstance(card.get("counters"), Mapping) else 0.0
                 if minus and f"mctr:{side}:{kind}" in net.places:
                     marking[f"mctr:{side}:{kind}"] += minus
+            lore = _number((card.get("counters") or {}).get("lore")) if isinstance(card.get("counters"), Mapping) else 0.0
+            if lore and f"lore:{side}:{name}:{int(lore)}" in net.places:
+                marking[f"lore:{side}:{name}:{int(lore)}"] += 1  # a Saga's chapter (`sagas`)
             if (side, name) in net.equipment:
                 attachments.append((side, name, str(card.get("attachedTo") or "")))
             elif "Aura" in str(definition.get("typeLine") or "") and card.get("attachedTo"):
