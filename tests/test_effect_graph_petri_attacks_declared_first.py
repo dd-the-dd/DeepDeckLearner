@@ -43,3 +43,13 @@ def test_no_attack_is_left_once_the_engine_shows_the_declaration_done() -> None:
     done = marking_from_decision(net, {"playerId": "p1", "observation": {
         **observation, "events": [{"kind": "attackDeclared", "turnNumber": 3}]}})
     assert done.get("attacks:me", 0) == 0
+
+
+def test_the_engines_beginning_of_combat_is_read_as_that_step() -> None:
+    net = build_petri_net([HOUND] * 20, [BEAR] * 20)
+    me = {"id": "p1", "life": 20, "library": [{}] * 30, "hand": [], "graveyard": [], "exile": [],
+          "battlefield": [{"definition": HOUND, "instanceId": "h1"}]}
+    them = {"id": "p2", "life": 20, "library": [{}] * 40, "hand": [], "graveyard": [], "battlefield": []}
+    observation = {"players": [me, them], "activePlayer": 0, "step": "beginningOfCombat", "turnNumber": 3}
+    read = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert read.get("phase:me:beginCombat") == 1 and not read.get("phase:me:main1")
