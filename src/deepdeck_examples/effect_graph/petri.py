@@ -645,7 +645,7 @@ X_DECISION = "xValue"
 """The id of the decision that announces X as a spell is cast or an ability activated."""
 IDLE_ZONES = ("bf", "tapped", "new")
 BOUND_COUNTS = frozenset({"countPermanents", "countCards", "countPlayerCounters", "countOpponentCounters",
-                          "integer", "add", "multiply", "subtract"})
+                          "integer", "add", "multiply", "subtract", "devotion"})
 """The kinds of a `bind` value read as a number (`_bindings`), not as objects."""
 BIG_GUARD = 1e6
 """A bound no count reaches, for a guard's right side that may go below zero."""
@@ -1233,6 +1233,25 @@ def _power(definition: Mapping[str, Any]) -> float:
     return float(power) if power.lstrip("-").isdigit() else 0.0
 
 
+COLOR_LETTERS = {"White": "W", "Blue": "U", "Black": "B", "Red": "R", "Green": "G"}
+
+
+def _pips(cost: str, colors: Sequence[str]) -> int:
+    """The mana symbols of `cost` ("{1}{B}{B}", "{B/G}") that are of one of `colors` (letters)."""
+    return sum(1 for symbol in re.findall(r"\{([^}]*)\}", cost) if any(c in symbol.split("/") for c in colors))
+
+
+def _chosen_color_amount(rule: Mapping[str, Any]) -> Any:
+    """The amount of an "add X mana of any one colour" (`chooseColor` with an amount), or None."""
+    from .cast_profile import _walk
+
+    for node in _walk(rule.get("effects")):
+        mana = node.get("mana") if node.get("kind") == "addMana" else None
+        if isinstance(mana, Mapping) and mana.get("kind") == "chooseColor" and isinstance(mana.get("amount"), Mapping):
+            return mana["amount"]
+    return None
+
+
 def _mana_added(rule: Mapping[str, Any]) -> list[tuple[str | None, Counter[str]]]:
     """The mana an ability's effects add, one entry per colour choice of a single "any colour"
     unit (with that colour), fixed units added up; none when it adds no mana."""
@@ -1616,6 +1635,8 @@ class NetBuilder:
         self.saga_chapters: defaultdict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         """(side, Saga) to its chapters and the trigger place each one fills."""
         self.delayed_exiles: set[tuple[str, str, str]] = set()
+        self._entering: tuple[str, str] | None = None
+        """(side, card) whose enter trigger's arcs are being built (`trigger`)."""
         self.combat_triggers: list[tuple[str, str, str, str]] = []
         """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
@@ -1681,6 +1702,9 @@ class NetBuilder:
                     return tokens(f"{short}:{side}")
             if kind in {"spellsCastThisTurn"}:
                 return tokens(f"storm:{side}")
+            if kind == "devotion":
+                colors = [COLOR_LETTERS.get(str(c), str(c)) for c in quantity.get("colors") or []]
+                return self.devotion(self._player_side(quantity.get("player"), side), colors)
             if kind == "countEventsThisTurn" and quantity.get("event") == "lifeLost" and \
                     quantity.get("measure") == "amount" and not quantity.get("where"):
                 # the life a player lost this turn: what the net counts lost, less what it had lost
@@ -1721,6 +1745,36 @@ class NetBuilder:
                     place = f"enchants:{owner}:{card}:{side}:{kind}" if aura else f"carry:{owner}:{card}:{kind}"
                     terms.append((1.0, place, False))
         return Lin(0.0, tuple(terms), floor=0.0)
+
+    def _player_side(self, player: Any, side: str) -> str:
+        """The side a quantity's `player` names: the source's controller ("you", "controllerOf"
+        the source) is the ability's own side, whoever the effect reaches; an opponent the other."""
+        from .graph import other
+
+        who = (player or {}).get("kind") if isinstance(player, Mapping) else None
+        own = self._scope[0] if self._scope is not None else side
+        if who in {"controllerOf", "you"}:
+            return own
+        if who in {"opponentsOf", "opponent"}:
+            return other(own)
+        return side
+
+    def devotion(self, side: str, colors: Sequence[str]) -> Expr:
+        """Devotion to colours (CR 700.5): the mana symbols of those colours among the mana
+        costs of the side's permanents, each kind on the battlefield counted by its card's
+        symbols (a hybrid symbol of two of them counts once)."""
+        terms = []
+        for card, definition in sorted(self.definitions.get(side, {}).items()):
+            pips = _pips(str(definition.get("manaCost") or ""), colors)
+            if not pips:
+                continue
+            kinds = {kind for (q, kind), info in self.net.kinds.items() if q == side and (info.get("card") or kind) == card}
+            for kind in sorted(kinds | {card}):
+                terms += [(float(pips), f"{zone}:{side}:{kind}", False) for zone in BATTLEFIELD_ZONES]
+        entering = self._entering
+        own = _pips(str((self.definitions.get(side, {}).get(entering[1]) or {}).get("manaCost") or ""), colors) \
+            if entering is not None and entering[0] == side else 0
+        return Lin(float(own), tuple(terms), floor=0.0)
 
     def _named_count(self, where: Any, player: Any, side: str) -> Expr | None:
         """The permanents a filter finer than a card type accepts ("the number of Swamps you
@@ -3510,13 +3564,21 @@ class NetBuilder:
             return
         # its other effects (a painland's damage to its controller): the ability's own arcs
         ins, outs, _ = self.effect_arcs(side, name, index)
+        amount = _chosen_color_amount(rule)
         for choice, added in added_by_choice:
+            weights: dict[str, Expr] = {c: const(n) for c, n in added.items()}
+            if amount is not None and choice is not None:
+                # "add X mana of any one colour": X of the colour chosen (devotion to it, for one)
+                weights = {choice: self.devotion(self._player_side(amount.get("player"), side), [choice])
+                           if amount.get("kind") == "devotionToChosenColor"
+                           else self.quantity(amount, side)}
             t = Transition(
                 f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}", "mana", side, name,
-                f"{name} adds {''.join(c * n for c, n in added.items())}",
+                f"{name} adds {''.join(c * n for c, n in added.items()) if amount is None else 'X ' + str(choice)}",
                 inputs=[*inputs, *ins], reads=list(reads), generic=generic,
-                outputs=[*outputs, *outs, *[(f"mana:{side}:{c}", const(n)) for c, n in added.items()],
-                         (f"mana:{side}", const(sum(added.values())))],
+                outputs=[*outputs, *outs, *[(f"mana:{side}:{c}", w) for c, w in weights.items()],
+                         (f"mana:{side}", weights[choice] if amount is not None and choice is not None
+                          else const(sum(added.values())))],
                 provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
             )
             for anywhere in self.sacrificed_itself(t, side, name, rule):
@@ -4962,7 +5024,13 @@ class NetBuilder:
 
         event = rule.get("event") or {}
         events = event.get("events") if event.get("kind") == "oneOf" else [event]
+        # an enter trigger's arcs fold into the move that brings the permanent in, which reads
+        # them before it is there: what counts the permanent counts it too (`devotion`)
+        self._entering = (side, name) if any(
+            isinstance(e, Mapping) and e.get("kind") == "enterBattlefield" and (e.get("object") or {}).get("kind") == "self"
+            for e in events or []) else None
         arcs = self.effect_arcs(side, name, index)
+        self._entering = None
         for item in events or []:
             kind = item.get("kind")
             obj = (item.get("object") or {}).get("kind")
@@ -7114,6 +7182,8 @@ def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
                 out["chosen"].add(str(node["bind"]))
             if node.get("kind") == "dealDamage" and node.get("bindDealtAs") and node.get("amount") is not None:
                 out["dealt"][str(node["bindDealtAs"])] = node["amount"]
+            if node.get("kind") == "loseLife" and node.get("bind") and node.get("amount") is not None:
+                out["dealt"][str(node["bind"])] = node["amount"]  # "you gain life equal to the life lost"
             if node.get("kind") == "bind" and node.get("id") and isinstance(node.get("value"), Mapping) and \
                     str(node["value"].get("kind")) in BOUND_COUNTS:
                 out["values"][str(node["id"])] = node["value"]
