@@ -6225,7 +6225,16 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         marking[counted_place] = counted_expr.value(marking)
     for counted_place, holder, bonus_place, unit in net.count_unborn:
         if not any(marking.get(f"{zone}:{holder}") for zone in BATTLEFIELD_ZONES):
-            marking[bonus_place] += unit * marking[counted_place]
+            added = unit * marking[counted_place]
+            marking[bonus_place] += added
+            # a creature of a kind derived from it (an Aura's keywords) reads this bonus through
+            # its lineage: its own place, set from its live power, gives it back
+            side, kind = holder.split(":", 1)
+            stat = bonus_place.split(":", 1)[0]
+            for (q, derived), info in net.kinds.items():
+                if q == side and derived != kind and kind in lineage(derived, info)[1:] and \
+                        any(marking.get(f"{zone}:{q}:{derived}") for zone in BATTLEFIELD_ZONES):
+                    marking[f"{stat}:{q}:{derived}"] -= added
     return {k: v for k, v in marking.items() if v}
 
 

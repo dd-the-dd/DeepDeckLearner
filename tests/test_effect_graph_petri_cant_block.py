@@ -6,7 +6,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    initial_marking,
+    marking_from_decision,
+    power_of,
+)
 
 SELF = {"kind": "self"}
 ATTACHED = {"kind": "attachedPermanent", "attachment": SELF}
@@ -55,3 +60,23 @@ def test_a_creature_with_less_power_cannot_block_it() -> None:
     assert all(g.holds(marking) for g in big.guards if g.place == "boostEot:opponent:Bear")
     marking["boostEot:opponent:Cub"] = 1  # pumped to 2: it may block
     assert guard.holds(marking)
+
+
+def test_a_creature_counting_auras_keeps_its_power_once_a_keyword_aura_holds_it() -> None:
+    """A creature with "+1/+1 for each Aura" in an Aura's derived kind: read from the Engine, its
+    count bonus sits on its own kind (the derived kind reads it through its lineage), not twice."""
+    each_aura = {"allPlayers": True, "kind": "countPermanents", "where": {"kind": "subtypeContains", "value": "Aura"}}
+    counter = {"name": "Counter", "typeLine": "Creature — Beast", "manaCost": "{1}{G}", "power": "2", "toughness": "2",
+               "rules": [{"kind": "staticAbility", "source": SELF, "modifiers": [
+                   {"kind": "modifyPowerToughness", "objects": SELF, "power": each_aura, "toughness": each_aura}]}]}
+    net = build_petri_net([PEACE] * 10 + [BRUTE] * 10, [counter] * 20)
+    beast = {"instanceId": "c1", "controller": "p2", "owner": "p2", "definition": counter}
+    aura = {"instanceId": "a1", "controller": "p1", "owner": "p1", "attachedTo": "c1", "definition": PEACE}
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [aura]},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": [beast]}],
+                   "activePlayerId": "p1", "step": "precombatMain",
+                   "calculatedStats": {"c1": {"currentPower": 3, "currentToughness": 3}}}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    kind = "Counter+cantAttack+cantBlock"
+    assert marking[f"bf:opponent:{kind}"] == 1
+    assert power_of("opponent", kind, net.kinds[("opponent", kind)]).value(marking) == 3
