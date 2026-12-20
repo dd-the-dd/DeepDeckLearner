@@ -103,13 +103,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The last planned step's (source cards, target card, the target is the opponent's): a
         target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
         self._colours: list[tuple[str, str]] = []
+        """The colours the plan's mana triggers add after its next move (card, colour), in order:
+        the "add one mana of any colour" choice each asks as it resolves."""
+        self._dredge: str | None = None
+        """The card the plan dredges in place of the draw its next move makes (`_dredge_after`)."""
         self._trigger_aims: list[tuple[frozenset[str], str, bool, int | None]] = []
         """The targets the plan's triggers pick after its next move (`trigger:...@<kind>`), in
         order: (their card, the target's card, it is the opponent's, its +1/+1 counters when the
         kind is counted). An enter trigger's target is asked as it goes on the stack (a
         `resolutionChoice`): the option naming that card."""
-        """The colours the plan's mana triggers add after its next move (card, colour), in order:
-        the "add one mana of any colour" choice each asks as it resolves."""
         self._copy: tuple[frozenset[str], str] | None = None
         """The last planned step's (entering card, card it copies): the permanent its "enter as a
         copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
@@ -225,6 +227,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         step = NetPlannerAgent._first_action(net, plan)
         self._colours = _trigger_colours(net, plan, step)
         self._trigger_aims = _trigger_aims(net, plan, step)
+        self._dredge = _dredge_after(net, plan, step)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
@@ -699,7 +702,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
-            self._planned_colour(decision) or self._planned_trigger_target(decision)
+            self._planned_colour(decision) or self._planned_trigger_target(decision) or \
+            self._planned_dredge(decision)
         if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
@@ -750,6 +754,19 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             chosen = (exact or named)[0]
             return self._aimed_choice(decision, chosen, "planned.triggerTarget",
                                       f"{chosen.label or chosen.id}: the plan's trigger targets {card}.")
+        return None
+
+    def _planned_dredge(self, decision: Decision) -> DecisionResponse | None:
+        """The card the plan dredges instead of a draw (`_dredge_after`): the option of the draw's
+        replacement choice whose `dredgeSource` is that card."""
+        if self._dredge is None or decision.kind != "replacementChoice":
+            return None
+        for action in decision.actions:
+            source = (action.raw.get("decisions") or {}).get("dredgeSource")
+            if isinstance(source, str) and _fold(self._dredge) in _names(_card_name(decision, source)):
+                card, self._dredge = self._dredge, None
+                return self._aimed_choice(decision, action, "planned.dredge",
+                                          f"{action.label or action.id}: the plan dredges {card}.")
         return None
 
     def _planned_colour(self, decision: Decision) -> DecisionResponse | None:
@@ -964,6 +981,19 @@ def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> 
         if t.kind == "trigger" and len(colours) == 1 and t.id.endswith(":" + colours[0]):
             out.append((_fold(str(_acting_card(net, t))), colours[0]))
     return out
+
+
+def _dredge_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> str | None:
+    """The card the plan dredges (`dredge:<side>:<card>`) in place of the draw `step` makes: the
+    first draw or dredge after it, before its next move."""
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    for s in plan[start + 1:] if start is not None else ():
+        t = net.transitions[s.transition]
+        if t.kind == "dredge":
+            return str(t.provenance.get("card") or t.card)
+        if t.kind == "draw" or t.kind not in NOT_ACTIONS:
+            return None
+    return None
 
 
 def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], str, bool, int | None]]:

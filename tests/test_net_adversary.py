@@ -1332,3 +1332,21 @@ def test_an_aura_cast_on_a_land_enchants_the_land_the_plan_names() -> None:
     decision_ = _priority([zap], [card("f1", lands["Forest"], ME), card("p1", lands["Plains"], ME)], [], cast)
     agent = AdversarialPlannerAgent(Stub())
     assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Zap@Plains"))] == ["cast-zap-p1"]
+
+
+def test_the_draw_a_move_makes_is_dredged_when_the_plan_dredges() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position([], hand=("Zap",))
+    _with(net, Transition("cast:me:Zap", "cast", "me", "Zap", "Zap: draw", provenance={"card": "Zap"}))
+    _with(net, Transition("dredge:me:Ox", "dredge", "me", "Ox", "me dredges Ox (2)", provenance={"card": "Ox"}))
+    agent = AdversarialPlannerAgent(Stub())
+    plan = [Step("cast:me:Zap"), Step("dredge:me:Ox")]
+    assert agent._first_action(net, plan) is plan[0]
+    options = [{"id": "draw", "kind": "chooseResolution", "label": "Draw a card", "decisions": {"dredgeSource": None}},
+               {"id": "dredge-o1", "kind": "chooseResolution", "cardInstanceId": "o1", "label": "Dredge Ox (2)",
+                "decisions": {"dredgeSource": "o1"}}]
+    game = _priority([], [], [{"instanceId": "o1", "owner": ME, "definition": OX}], []).game.raw
+    raw = {"id": "d", "kind": "replacementChoice", "options": options, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "dredge-o1" and agent.counters["planned.dredge"] == 1
