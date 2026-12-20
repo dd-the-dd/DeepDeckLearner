@@ -49,7 +49,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
-from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless, instant_window, phase_place
+from .petri import (
+    STEPS,
+    Expr,
+    Least,
+    Lin,
+    PetriNet,
+    Transition,
+    Unless,
+    instant_window,
+    phase_place,
+)
 from .relaxed import CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 
@@ -658,8 +668,16 @@ class AndOrSearch:
                             if t.kind in CHOICES and t.side == player
                             and any(p.split(":")[1:2] == [self.opponent] and p.startswith(("bf:", "new:"))
                                     for p, _ in t.inputs)}
-        self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction, own_turn_moves=True,
-                              likely_only=True)
+        # and what keeps me alive: the relaxation never removes a token, so I never lose there and
+        # a move that only puts my loss further away (life gained before I pay life) is not on its
+        # route; my choices that grow a place my loss thresholds count against the loss stay
+        safe = {place for t in net.transitions.values() if t.kind == "lose" and t.side == player
+                for g in t.guards if g.op == ">=" and isinstance(g.rhs, Lin)
+                for c, place, _ in g.rhs.terms if c > 0}
+        self.survival = {t.id for t in net.transitions.values()
+                         if t.kind in CHOICES and t.side == player and any(p in safe for p, _ in t.outputs)}
+        self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction | self.survival,
+                              own_turn_moves=True, likely_only=True)
         self.all_my_moves = Mover(net, player, relevant=None, own_turn_moves=True, likely_only=True)
         """Every choice of mine, relevant to my goal or not: the expectimax's root (so a move of
         Playbook v2's that does not lead to my goal is valued too)."""

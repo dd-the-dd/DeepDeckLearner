@@ -1232,3 +1232,13 @@ def test_the_search_stops_before_the_engines_deadline() -> None:
     response = asyncio.run(agent.make_decision(asked))
     assert clock.perf_counter() - started < 3.0
     assert agent.counters["pns.deadlineCapped"] == 1 and response.action_id in {"attack:w1", "attack:o1", "finish"}
+
+
+def test_a_move_that_only_keeps_me_alive_stays_among_my_moves() -> None:
+    salve = {"name": "Salve", "typeLine": "Instant", "manaCost": "{W}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"},
+        "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 3},
+                     "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    net = build_petri_net([WURM, salve, MOUNTAIN], [BEAR])
+    search = AndOrSearch(net, "me")
+    assert "cast:me:Salve" in {t.id for t in search.my_moves.choices}
