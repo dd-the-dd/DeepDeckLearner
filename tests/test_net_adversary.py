@@ -1350,3 +1350,32 @@ def test_the_draw_a_move_makes_is_dredged_when_the_plan_dredges() -> None:
     raw = {"id": "d", "kind": "replacementChoice", "options": options, "playerId": ME}
     response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
     assert response.action_id == "dredge-o1" and agent.counters["planned.dredge"] == 1
+
+
+def test_a_paid_move_still_sees_the_plans_steps_after_it() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _, bolt = _lands()
+    _with(net, Transition("dredge:me:Ox", "dredge", "me", "Ox", "me dredges Ox (2)", provenance={"card": "Ox"}))
+    lands = [("m1", MOUNTAIN, "R"), ("m2", MOUNTAIN, "R")]
+    raw = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0,
+           "players": [{"id": ME, "life": 20, "library": [], "hand": [{"instanceId": "b1", "definition": BIG_BOLT}],
+                        "battlefield": [{"instanceId": i, "controller": ME, "owner": ME, "definition": d}
+                                        for i, d, _ in lands],
+                        "graveyard": [], "landPlaysRemaining": 0},
+                       {"id": THEM, "life": 20, "libraryCount": 40, "handCount": 3, "battlefield": [],
+                        "graveyard": []}]}
+    options = [{"id": f"mana-{i}", "kind": "activateAbility", "cardInstanceId": i, "label": f"Tap {d['name']}",
+                "decisions": {"manaAbility": True, "manaProduced": [c]}} for i, d, c in lands]
+    options += [{"id": "cast-b1", "kind": "castSpell", "cardInstanceId": "b1", "label": "Cast Big Bolt",
+                 "decisions": {}}]
+    decision_ = Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+    agent = AdversarialPlannerAgent(Stub())
+    plan = [Step("mana:me:Mountain:type:R"), Step("mana:me:Mountain:type:R"), Step(bolt.id), Step("dredge:me:Ox")]
+    agent._pay(decision_, net, plan)
+    agent._first_action(net, plan)
+    _, result = agent._search(decision_)
+    agent._first_action(net, result.plan)
+    _, result = agent._search(decision_)
+    # at the cast, the dredge the plan makes after it is known (the move's own steps alone hid it)
+    assert agent._first_action(net, result.plan) == plan[2] and agent._dredge == "Ox"

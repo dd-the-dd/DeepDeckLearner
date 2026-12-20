@@ -219,7 +219,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if not self._matching(decision, net, plan[0]):
             self.counters["pay.engine"] += 1  # the Engine shows no such mana ability: it pays
             return
-        self._paying = {"turn": decision.game.turn, "net": net, "steps": list(plan[1:end + 1])}
+        # the rest of the plan, not the move alone: the move's triggers, colours and dredge come
+        # after it (`_first_action`)
+        self._paying = {"turn": decision.game.turn, "net": net, "steps": list(plan[1:])}
 
     def _first_action(self, net: PetriNet, plan: Sequence[Step]) -> Step | None:  # type: ignore[override]
         if self._paying is not None and plan and net.transitions[plan[0].transition].kind == "mana":
