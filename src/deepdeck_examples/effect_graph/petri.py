@@ -6171,10 +6171,37 @@ class NetBuilder:
         self.forced_triggers()
         self.attach_at_once()
         self.colors_spent_counters()
+        self.target_controller_draws()
         self.self_pumps_shared()
         self.lost_players_triggers()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def target_controller_draws(self) -> None:
+        """"The controller of the chosen target draws N" (a `drawCards` whose player is the
+        controller of a `chosenTarget`): only the chosen permanent's controller draws. The walker
+        reads the player as either side; a move aimed at one permanent (its `targetKind`) keeps
+        that side's draw."""
+        from .graph import other
+
+        for t in self.net.transitions.values():
+            aimed = t.provenance.get("targetKind")
+            if t.side is None or not aimed or not t.provenance.get("targetId"):
+                continue
+            rules = (self.definitions.get(t.side, {}).get(str(t.card)) or {}).get("rules") or []
+            rule = _node_at(rules, str(t.provenance.get("path") or ""))
+            # a cast's path is its mana cost: the card's spell abilities
+            effects = [e for r in ([rule] if isinstance(rule, Mapping) and "effects" in rule else
+                                   [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"]
+                                   if t.kind == "cast" else [])
+                       for e in r.get("effects") or []]
+            draws = [e for e in effects if isinstance(e, Mapping) and e.get("kind") == "drawCards"
+                     and (e.get("player") or {}).get("kind") == "controllerOf"
+                     and ((e.get("player") or {}).get("object") or {}).get("kind") == "chosenTarget"
+                     and ((e.get("player") or {}).get("object") or {}).get("id") == t.provenance.get("targetId")]
+            if draws:
+                gone = f"drawReq:{other(str(aimed[0]))}"
+                t.outputs = [arc for arc in t.outputs if arc[0] != gone]
 
     def colors_spent_counters(self) -> None:
         """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a
