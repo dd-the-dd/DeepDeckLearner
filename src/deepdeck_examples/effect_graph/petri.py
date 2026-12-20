@@ -7059,6 +7059,25 @@ def _aura_kinds(net: PetriNet) -> dict[tuple[str, str, str, str], str]:
     return out
 
 
+def _stolen_aura_kind(net: PetriNet, sides: Mapping[str, Mapping[str, Any]], side: str, owner: str, name: str,
+                      worn_by: Sequence[tuple[str, str]],
+                      derived_by: Mapping[tuple[str, str, str, str], str]) -> str | None:
+    """The kind on `side` of a stolen creature that wears Auras: an Aura's cast derives its
+    owner's kind (`_aura_kinds`), so the kind is read on the owner's side, then the equal stolen
+    kind on `side` (the same card, keywords and body: `stolen_kind`). None when there is none."""
+    owner_side = next((q for q in net.players if str(sides.get(q, {}).get("id")) == owner), None)
+    if owner_side is None or (owner_side, name) not in net.kinds:
+        return None
+    kind = name
+    for aura_side, aura in worn_by:
+        kind = derived_by.get((aura_side, aura, owner_side, kind), kind)
+    if kind == name:
+        return None
+    info = net.kinds[(owner_side, kind)]
+    return same_kind(net, side, info.get("card"), token=bool(info.get("token")), stolen=True,
+                     keywords=info["keywords"], power=info["power"], toughness=info["toughness"])
+
+
 def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                           decks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None) -> dict[str, float]:
     """The marking of the visible state of one Engine decision, as an agent receives it:
@@ -7219,8 +7238,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 name if (side, name) in net.kinds or not creature else \
                 UNKNOWN_TOKEN if card.get("isToken") or "Token" in str(definition.get("typeLine") or "").split() \
                 else UNKNOWN_KIND
-            for aura_side, aura in auras_on.get(str(card.get("instanceId") or ""), []):
+            worn_by = auras_on.get(str(card.get("instanceId") or ""), [])
+            for aura_side, aura in worn_by:
                 kind = derived_by.get((aura_side, aura, side, kind), kind)
+            if stolen and worn_by and kind == f"stolen:{name}":
+                kind = _stolen_aura_kind(net, sides, side, owner, name, worn_by, derived_by) or kind
             plus_on = _number((card.get("counters") or {}).get("+1/+1")) if isinstance(card.get("counters"), Mapping) else 0.0
             if creature and plus_on and (side, f"{kind} [{int(plus_on)}]") in net.kinds:
                 kind = f"{kind} [{int(plus_on)}]"  # entered with its counters (`counted_kind`)

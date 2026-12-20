@@ -5,7 +5,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, derive_kind, initial_marking
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    derive_kind,
+    initial_marking,
+    marking_from_decision,
+)
 
 SELF = {"kind": "self"}
 CONTROLLER = {"kind": "controllerOf", "object": SELF}
@@ -80,3 +85,20 @@ def test_one_kind_per_card_keywords_and_body_whatever_the_order() -> None:
     reach = derive_kind(net, "me", "Ox", ["reach"], power=1, toughness=3)
     assert derive_kind(net, "me", reach, ["flying"], power=1, toughness=3) == both
     assert net.kinds[("me", both)]["parents"][-1] == "Ox"  # the card's kind stays the root
+
+
+def test_the_reader_puts_a_stolen_creature_wearing_its_owners_aura_in_its_derived_kind() -> None:
+    net = build_petri_net([SEIZE] * 20, [BEAR] * 10 + [WEB] * 10)
+    stolen = net.kinds[("me", "stolen:Bear+reach")]
+    assert "reach" in stolen["keywords"]
+
+    def card(instance: str, definition: dict[str, Any], **more: Any) -> dict[str, Any]:
+        return {"instanceId": instance, "owner": "p2", "controller": "p2", "definition": definition, **more}
+
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "exile": [],
+                                "battlefield": [card("b1", BEAR, controller="p1", tapped=True)]},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "exile": [],
+                                "battlefield": [card("w1", WEB, attachedTo="b1")]}],
+                   "activePlayerId": "p1", "step": "declareAttackers"}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking.get("tapped:me:stolen:Bear+reach") == 1 and not marking.get("tapped:me:stolen:Bear")
