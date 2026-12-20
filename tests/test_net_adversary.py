@@ -79,6 +79,22 @@ def test_proof_numbers_prove_a_win_through_every_block() -> None:
     assert {"opponent blocks Wurm with Bear", "opponent blocks Ox with Bear"} <= answered
 
 
+def test_an_attack_that_pays_a_tax_taps_a_land_for_it() -> None:
+    from dataclasses import replace
+
+    from deepdeck_examples.effect_graph.petri import Lin
+
+    net, marking = position(["Wurm"], lands=1)
+    attack = net.transitions["attack:me:Wurm"]
+    net.transitions[attack.id] = replace(attack, generic=("me", Lin(1.0)))  # {1} to attack
+    search = AndOrSearch(net, "me")
+    marking = net.settle({**marking, "phase:me:main1": 0, "phase:me:declareAttackers": 1, "attacks:me": 1})
+    assert not net.enabled(marking, net.transitions[attack.id])  # nothing in the pool yet
+    paid = [[s.transition for s in steps] for steps, _ in search.my_moves.moves(marking)
+            if steps[-1].transition == attack.id]
+    assert paid and all(net.transitions[t].kind == "mana" for t in paid[0][:-1]) and len(paid[0]) == 2
+
+
 def test_proof_numbers_disprove_the_attack_a_block_stops_that_a_star_calls_lethal() -> None:
     net, marking = position(["Wurm"])
     assert NetSearch(net, "me").search(marking, max_nodes=500, max_seconds=10).status == "found"  # passive opponent
