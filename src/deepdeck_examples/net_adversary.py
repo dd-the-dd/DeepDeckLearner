@@ -368,6 +368,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         sound = andor.sound(node)
         if not sound:
             self.counters["proof.unsoundBlocks"] += 1
+        if any(n.marking.get("approxCounters") for n in andor.proof_nodes(node)):
+            # a node of the proof dropped -1/-1 counters dealt to a kind of several (sound side)
+            self.counters["proof.approxCounters"] += 1
         self._proof = {"how": how, "responses": responses, "line": line, "unsoundBlocks": not sound}
         return result
 
