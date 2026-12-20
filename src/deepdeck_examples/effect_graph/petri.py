@@ -438,6 +438,70 @@ class PetriNet:
         }
 
 
+def expr_reads(expr: Expr) -> set[str]:
+    """Every place a weight reads (taxes and `Unless` places included)."""
+    if isinstance(expr, Lin):
+        return {p for _, p, _ in expr.terms}
+    if isinstance(expr, Unless):
+        return {expr.place} | expr_reads(expr.inner)
+    if isinstance(expr, Least):
+        return expr_reads(expr.a) | expr_reads(expr.b)
+    return expr.places()
+
+
+def dead_places(net: PetriNet, seeds: tuple[str, ...] = ()) -> frozenset[str]:
+    """The net's places that cannot change whether a player wins or loses (a cone of influence).
+
+    From the `Victory:` and `Lost:` places (and those starting with one of `seeds`), to a fixpoint: a transition is kept when
+    it writes a live place; a place is live when a kept transition reads it: an input (unless its
+    weight is `min(k, place)`, a take capped by the place itself, which never blocks: a write), a
+    read arc, a guard (place or right-hand side), the generic mana it pays from, its `fired:` count,
+    a term of the weight of an output to a live place, or the source of a transfer to a live place.
+    Every other place is dead: no kept transition reads it, so two markings that differ only there
+    have the same futures on the live places (the dead transitions only write dead places)."""
+    reads: dict[str, set[str]] = {}
+    writes: dict[str, set[str]] = {}
+    flows: dict[str, list[tuple[str, set[str]]]] = {}
+    universe = set(net.places)
+    for t in net.transitions.values():
+        r: set[str] = set()
+        for p, w in t.inputs:
+            if not (isinstance(w, Least) and expr_reads(w) == {p}):
+                r |= {p} | expr_reads(w)
+        for p, w in t.reads:
+            r |= {p} | expr_reads(w)
+        for g in t.guards:
+            r |= {g.place} | expr_reads(g.rhs)
+        w_: set[str] = {p for p, _ in (*t.inputs, *t.outputs)} | set(t.resets) | {q for pair in t.transfers for q in pair}
+        if t.generic is not None:
+            side, amount = t.generic
+            pool = {f"mana:{side}", *(f"mana:{side}:{c}" for c in COLORS)}
+            r |= pool | expr_reads(amount)
+            w_ |= pool
+        if t.max_fires is not None:
+            r.add(f"fired:{t.id}")
+            w_.add(f"fired:{t.id}")
+        flows[t.id] = [(p, expr_reads(w)) for p, w in t.outputs] + [(b, {a}) for a, b in t.transfers]
+        reads[t.id], writes[t.id] = r, w_
+        universe |= r | w_
+    live = {p for p in universe if p.startswith(("Victory:", "Lost:", *seeds))}
+    keep: set[str] = set()
+    grew = True
+    while grew:
+        grew = False
+        for i in net.transitions:
+            if i not in keep and writes[i] & live:
+                keep.add(i)
+                live |= reads[i]
+                grew = True
+            if i in keep:
+                for p, need in flows[i]:
+                    if p in live and not need <= live:
+                        live |= need
+                        grew = True
+    return frozenset(universe - live)
+
+
 def _pay_generic(marking: dict[str, float], side: str, amount: float) -> None:
     """The generic part of a cost, taken from the colour places (colourless first, then the most
     plentiful colour) once the coloured pips are paid."""

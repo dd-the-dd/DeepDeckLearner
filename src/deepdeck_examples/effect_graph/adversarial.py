@@ -49,9 +49,22 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
-from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless, instant_window, phase_place
+from .petri import (
+    STEPS,
+    Expr,
+    Least,
+    PetriNet,
+    Transition,
+    Unless,
+    dead_places,
+    instant_window,
+    phase_place,
+)
 from .relaxed import CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
+
+KEY_SEEDS = ("phase:", "held:", "stack:", "lib:", "libSeen:", "hand:")
+"""Places the search reads by name, never left out of the table's key (`AndOrSearch._dead`)."""
 
 H_CAP = 999.0
 """An unreachable goal (h = inf) ranks as this many actions (h counts the passes too: a round of
@@ -728,6 +741,10 @@ class AndOrSearch:
         self.slept = 0
         """Moves of mine left out by the reduction in the last `prove`."""
         self._places: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+        self.dead_keys = True
+        """The table's key leaves out the net's dead places (`_key`); off: the whole marking."""
+        self._dead_set: frozenset[str] = frozenset()
+        self._dead_for: tuple[int, bool] = (-1, False)
 
     # -- evaluations, cached per marking
 
@@ -1043,9 +1060,24 @@ class AndOrSearch:
         # an estimate of its proof as of an OR node's (it was computed for it anyway)
         node.pn, node.dn = max(1.0, h), 1.0
 
-    @staticmethod
-    def _key(node: Node) -> Any:
-        return (marking_key(node.marking), node.mine, node.blocks_ok, node.after, node.outcomes is not None)
+    def _key(self, node: Node) -> Any:
+        """The table's key: the marking without its dead places (`dead_places`: no transition that
+        can change the outcome reads them), so positions that differ only there are one node."""
+        dead = self._dead()
+        key = marking_key(node.marking)
+        if dead:
+            key = tuple(item for item in key if item[0] not in dead)
+        return (key, node.mine, node.blocks_ok, node.after, node.outcomes is not None)
+
+    def _dead(self) -> frozenset[str]:
+        """`dead_places` of the net, computed again when transitions are added. Seeds: the places
+        the search reads by name (steps, moves waiting on the stack, libraries and hands for the
+        chance nodes and holdings)."""
+        size = (len(self.net.transitions), self.dead_keys)
+        if self._dead_for != size:
+            self._dead_set = dead_places(self.net, KEY_SEEDS) if self.dead_keys else frozenset()
+            self._dead_for = size
+        return self._dead_set
 
     def chosen_draw(self, marking: Mapping[str, float]) -> bool:
         """Is my next draw mine to choose? Only when I have seen and ordered the whole library
