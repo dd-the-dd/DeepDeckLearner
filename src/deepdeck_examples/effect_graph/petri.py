@@ -4624,7 +4624,9 @@ class NetBuilder:
     def poison_grants(self) -> None:
         """A creature that has a combat keyword while an opponent has at least n poison counters
         (`_poison_condition`): its kind with the keyword, moved to and back as the condition
-        changes (urgent, as a static applies, CR 611.3a), outside combat."""
+        changes (urgent, as a static applies, CR 611.3a): on the battlefield, and as an unblocked
+        attacker (`atk`, `struck`, `done`: a poison counter from a first strike gives it the keyword
+        for the regular damage step). A blocked attacker or a blocker keeps its kind (its pair)."""
         from .graph import other
 
         for side in self.net.players:
@@ -4648,7 +4650,9 @@ class NetBuilder:
                                               toughness=info["toughness"])
                         if derived == kind:
                             continue
-                        for zone in IDLE_ZONES:
+                        for zone in (*IDLE_ZONES, "atk", "struck", "done"):
+                            for place in (f"{zone}:{q}:{kind}", f"{zone}:{q}:{derived}"):
+                                self.net.place(place, "combat" if zone not in IDLE_ZONES else "card", q)
                             for tid, src, dst, guard in (
                                     (f"gains:{q}:{kind}@{zone}", kind, derived, Guard(poison, ">=", const(least))),
                                     (f"loses:{q}:{derived}@{zone}", derived, kind,
