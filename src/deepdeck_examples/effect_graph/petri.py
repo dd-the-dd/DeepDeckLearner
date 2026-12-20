@@ -894,6 +894,20 @@ def _dies(side: str) -> list[tuple[str, Expr]]:
             (f"perms:{side}", Least(const(1), tokens(f"perms:{side}")))]
 
 
+def _creatures_may_match(where: Any) -> bool:
+    """Whether a filter may take a creature whose definition is not known: it names no card type
+    other than Creature (a subtype, a color or a name can't be checked, so they may match)."""
+    if not isinstance(where, Mapping):
+        return True
+    if where.get("kind") == "cardTypeContains":
+        return where.get("value") == "Creature"
+    if where.get("kind") == "and":
+        return all(_creatures_may_match(o) for o in where.get("operands") or [])
+    if where.get("kind") == "or":
+        return any(_creatures_may_match(o) for o in where.get("operands") or [])
+    return True
+
+
 def _to_graveyard(side: str, info: Mapping[str, Any]) -> list[tuple[str, Expr]]:
     """A dying card adds to its owner's graveyard and to its card's copies there; an unlisted
     creature only to the count; a token to nothing (it ceases to exist, CR 111.7)."""
@@ -4361,6 +4375,9 @@ class NetBuilder:
                      if not (n in self.pieces[side] and _is_type(d, "Ability"))
                      and (not candidates.get("where") or self._matches(d, candidates["where"]))
                      and not (candidates.get("excludeSource") and n == name)]
+            if _creatures_may_match(candidates.get("where")) and (side, UNKNOWN_KIND) in self.net.kinds:
+                # a creature no list names may be one the filter takes (its subtypes are not known)
+                names.append(UNKNOWN_KIND)
             variants: list[Transition] = []
             for base in out:
                 for pick in combinations_with_replacement(names, count):
