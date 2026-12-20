@@ -5168,6 +5168,7 @@ class NetBuilder:
         self.artifacts_leave()
         self.left_this_turn()
         self.held_targets()
+        self.draws_at_once()
         self.zone_change_signals()
         self.combat_signals()
         self.player_signals()
@@ -5305,6 +5306,15 @@ class NetBuilder:
                 if t.kind == "pass":
                     t.guards.append(Guard(lock, "<=", const(0)))
         self._retargets(retarget, originals)
+
+    def draws_at_once(self) -> None:
+        """A draw a step, spell or ability asks for (`drawReq`) happens as it is asked (CR 121.1,
+        608.2): no step ends while one waits, so a draw is not placed at every later step."""
+        waits = [Guard(f"drawReq:{q}", "<=", const(0)) for q in self.net.players
+                 if f"drawReq:{q}" in self.net.places]
+        for t in self.net.transitions.values():
+            if t.kind == "pass":
+                t.guards.extend(waits)
 
     def _retargets(self, retarget: Mapping[str, tuple[Transition, str]], originals: Mapping[str, Transition]) -> None:
         """An enter trigger whose first target left before it was put on the stack takes another
