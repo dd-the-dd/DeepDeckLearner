@@ -1894,6 +1894,8 @@ class NetBuilder:
                     taken = Least(amount, tokens(f"hand:{owner}"))
                     inputs.append((f"hand:{owner}", taken))
                     outputs += [(f"gy:{owner}", taken), (f"discarded:{owner}", taken)]
+                elif resource == "lands" and edge.get("effect") == "returnToOwnersHand" and owner == side:
+                    picks.append((edge, "ownLand", resource))  # a land of mine back to my hand
                 elif resource == "counters":
                     outputs.append((f"poison:{owner}" if str(edge.get("counter")) == "poison"
                                     else f"counters:{owner}", amount))
@@ -2067,7 +2069,9 @@ class NetBuilder:
         an opponent's creature: `expand_targets`."""
         targets = [p for p in picks if p[1] == "target"]
         grants = [p for p in picks if p[1] == "grant"]
-        out = self._expand_picked(base, [p for p in picks if p[1] not in {"target", "grant"}])
+        out = self._expand_picked(base, [p for p in picks if p[1] not in {"target", "grant", "ownLand"}])
+        if any(p[1] == "ownLand" for p in picks):
+            out = [variant for t in out for variant in self._own_land_returns(t)]
         # a pump that comes with a keyword lands on my creature through the grant (`expand_grant`),
         # from the untargeted base: the target variants leave both to it
         self._grant_pump = any(effect.get("pump") for effect, _, _ in grants[:2])
@@ -2081,6 +2085,32 @@ class NetBuilder:
         kept = [t for t in out if t.id not in self._bare_pumps]
         self._grant_pump, self._bare_pumps = False, set()
         return kept or out
+
+    def _own_land_returns(self, base: Transition) -> list[Transition]:
+        """A land its controller returns to hand ("return a land you control to its owner's
+        hand", a bounce land's enter trigger): one variant per land card of the side, ready or
+        tapped; the move's own land as it enters is one of them (it goes back at once)."""
+        side, card = str(base.side), str(base.card)
+        out: list[Transition] = []
+        for name, definition in sorted(self.definitions.get(side, {}).items()):
+            if not _is_type(definition, "Land"):
+                continue
+            back = [(f"hand:{side}:{name}", const(1)), (f"hand:{side}", const(1))]
+            if name == card:
+                # itself, as it enters: its entering arcs give way to the hand
+                entering = next((p for p, _ in base.outputs if p.split(":", 2)[2:] == [name]
+                                 and p.split(":", 1)[0] in BATTLEFIELD_ZONES), None)
+                if entering is not None:
+                    gone = {entering, f"lands:{side}", f"perms:{side}"}
+                    out.append(replace(base, id=f"{base.id}^itself", outputs=[
+                        *[(p, w) for p, w in base.outputs if p not in gone], *back],
+                        provenance={**base.provenance, "returns": name}))
+            for zone in ("bf", "tapped"):
+                out.append(replace(base, id=f"{base.id}^{name}{'' if zone == 'bf' else '@' + zone}", inputs=[
+                    *base.inputs, (f"{zone}:{side}:{name}", const(1)), (f"lands:{side}", const(1)),
+                    (f"perms:{side}", const(1))], outputs=[*base.outputs, *back],
+                    provenance={**base.provenance, "returns": name}))
+        return out or [base]
 
     def _other_mode(self, definition: Mapping[str, Any], path: str) -> bool:
         """The effect at `path` belongs to a mode other than the one the move being built chooses
