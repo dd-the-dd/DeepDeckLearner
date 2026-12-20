@@ -67,3 +67,16 @@ def test_a_disproof_has_tried_the_splits() -> None:
     search = AndOrSearch(net, "me")
     assert search.prove(marking, max_nodes=5000, max_seconds=20).status == "disproven"
     assert any("@gen:" in t for t in _casts(search))
+
+
+def test_the_opponent_s_splits_are_answers_at_once() -> None:
+    # at an opponent's node every reply is refuted before it counts as mine: their splits are
+    # searched up front, never held back
+    net = build_petri_net([BEAR], [BIG, BLUE])
+    marking = initial_marking(net, active="opponent", step="main1", life=20)
+    marking.update({"mana:opponent": 3, "mana:opponent:R": 1, "mana:opponent:U": 1, "mana:opponent:B": 1,
+                    "hand:opponent:Big Bolt": 1, "hand:opponent": 1})
+    search = AndOrSearch(net, "me")
+    big = [t for t in net.transitions.values() if t.id.startswith("cast:opponent:Big Bolt")]
+    replies = {steps[-1].transition for steps, _ in search.their_moves.moves(marking, choices=big, forced=False)}
+    assert any("@gen:B" in r for r in replies) and any("@gen:" not in r for r in replies)
