@@ -1121,6 +1121,28 @@ def test_a_target_chosen_as_the_trigger_resolves_is_the_one_the_plan_aimed_at() 
     assert response.action_id == "target-o2" and agent.counters["planned.targetGone"] == 1
 
 
+def test_a_card_selection_as_the_trigger_resolves_takes_the_card_the_plan_aimed_at() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position([], hand=("Zap",), lands=1, deck=(WURM, ZAP))
+    zap = {"instanceId": "z1", "controller": ME, "owner": ME, "definition": ZAP}
+    cast = [{"id": "cast-zap", "kind": "castSpell", "cardInstanceId": "z1", "label": "Cast Zap",
+             "decisions": {"castSourceZone": "hand"}}]
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(_priority([zap], [], [], cast), net, Step("cast:me:Zap@Bear"))] == ["cast-zap"]
+    # "choose a permanent": a card selection whose options name the cards as bare ids
+    options = [{"id": f"select-{i}", "kind": "chooseResolution", "cardInstanceId": "z1", "label": "Choose",
+                "decisions": {"effect0:selectedPermanents": [i]}} for i in ("w1", "b2")]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME,
+           "choice": {"kind": "cardSelection", "decisionId": "effect0:selectedPermanents",
+                      "candidateCardInstanceIds": ["w1", "b2"], "minimum": 1, "maximum": 1}}
+    game = _priority([], [card("w1", WURM, ME)], [], []).game.raw
+    game["players"][0]["hand"] = [zap]
+    game["players"][1]["battlefield"] = [card("b2", BEAR, THEM)]
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.card_instance_ids == ["b2"] and agent.counters["planned.target"] == 1
+
+
 def _zap_cast(*targets: tuple[str, ...], x: int | None = None) -> list[dict[str, Any]]:
     out = []
     for ids in targets:
