@@ -763,6 +763,26 @@ def test_moves_paying_mana_are_not_independent() -> None:
     assert not search._independent(paid, other)
 
 
+def test_a_move_that_changes_what_an_unless_weight_reads_is_not_independent_of_it() -> None:
+    from deepdeck_examples.effect_graph.petri import Guard, Unless
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, search, marking = _independent_moves()
+    # D needs a token on tokD, unless flag holds one; A also raises flag
+    net.place("flag", "test", "me")
+    net.transitions["act:me:A"].outputs.append(("flag", const(1)))
+    for place in ("tokD", "madeD"):
+        net.place(place, "test", "me")
+    net.add(Transition("act:me:D", "activate", "me", "D", outputs=[("madeD", const(1))],
+                       guards=[Guard("tokD", ">=", Unless("flag", const(1)))]))
+    search = AndOrSearch(net, "me")
+    marking = net.settle({**marking, "tokD": 1.0})
+    assert not search._independent((Step("act:me:A"),), (Step("act:me:D"),))
+    # both orders reach one position here, but D after A does not need tokD: they stay two lines
+    kept = search._asleep(Node(marking, mine=True), [_move(net, marking, x) for x in "AD"])
+    assert {steps[0].transition: child.sleep for steps, child in kept}["act:me:D"] == frozenset()
+
+
 def test_the_reduced_search_still_proves_and_reports_no_disproof() -> None:
     net, marking = position(["Wurm", "Ox"])
     search = AndOrSearch(net, "me")

@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
-from .petri import STEPS, PetriNet, Transition, instant_window, phase_place
+from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless, instant_window, phase_place
 from .relaxed import CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 
@@ -99,6 +99,16 @@ class Landmarks:
     def touches(self, taken: frozenset[str], grown: frozenset[str]) -> bool:
         """`touched_by` from a transition's `arcs_of` (computed once per search)."""
         return not taken.isdisjoint(self.places) or not grown.isdisjoint(self.harmful)
+
+
+def expr_places(e: Expr) -> set[str]:
+    """Every place a weight reads. `Expr.places` gives the places whose growth moves it; an
+    `Unless` also reads its own place (the weight drops to 0 once it holds a token)."""
+    if isinstance(e, Unless):
+        return {e.place} | expr_places(e.inner)
+    if isinstance(e, Least):
+        return expr_places(e.a) | expr_places(e.b)
+    return e.places()
 
 
 def arcs_of(t: Transition) -> tuple[frozenset[str], frozenset[str]]:
@@ -494,7 +504,7 @@ def mana_classes(net: PetriNet, mana: Sequence[Transition]) -> tuple[dict[str, i
         places = {p for p, _ in [*t.inputs, *t.reads, *t.outputs]} | {g.place for g in t.guards} | set(t.resets) \
             | {p for pair in t.transfers for p in pair}
         for _, w in [*t.inputs, *t.reads, *t.outputs]:
-            places |= w.places()
+            places |= expr_places(w)
         for p in places:
             for part in p.split(":"):
                 if part in abilities:
@@ -1047,13 +1057,13 @@ class AndOrSearch:
                 w = {p for p, _ in [*t.inputs, *t.outputs]} | set(t.resets) | {p for pair in t.transfers for p in pair}
                 r = {p for p, _ in t.reads} | {g.place for g in t.guards}
                 for _, weight in [*t.inputs, *t.reads, *t.outputs]:
-                    r |= weight.places()
+                    r |= expr_places(weight)
                 for g in t.guards:
-                    r |= g.rhs.places()
+                    r |= expr_places(g.rhs)
                 if t.generic is not None:
                     side = t.generic[0]
                     w |= {p for p in self.net.places if p == f"mana:{side}" or p.startswith(f"mana:{side}:")}
-                    r |= t.generic[1].places()
+                    r |= expr_places(t.generic[1])
                 done = self._places[step.transition] = (frozenset(w), frozenset(r))
             changed |= done[0]
             read |= done[1]
