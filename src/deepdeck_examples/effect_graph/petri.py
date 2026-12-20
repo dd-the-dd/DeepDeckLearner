@@ -3504,8 +3504,13 @@ class NetBuilder:
         there. Each deals damage equal to its power to the other (a pump on the first target in
         the same spell counts, on its kind's end-of-turn bonus); the damage is marked on both
         kinds with a `fought` token, and `fought_deaths` then kills a creature whose marked damage
-        reaches its toughness. Deathtouch is not read. Run once every kind is registered."""
+        reaches its toughness. A fighter whose damage gains life (lifelink, or an Aura's lifegain
+        on it) gains its controller that much; one enchanted by another player's such Aura gains
+        the Aura's controller that much, in a variant on a creature that Aura enchants (and the
+        plain variant on one it doesn't). A deathtouch fighter's damage is lethal (CR 702.2b): it marks
+        the other's toughness besides its power. Run once every kind is registered."""
         fought: set[tuple[str, str]] = set()
+        foreign = self._foreign_lifegain()
         for side in ("me", "opponent"):
             foe = "opponent" if side == "me" else "me"
             for name, definition in sorted(self.definitions[side].items()):
@@ -3525,17 +3530,29 @@ class NetBuilder:
                         outputs.remove((f"powerEot:{side}", const(pump[0])))  # on the fighter's kind instead
                     for (a, a_info), (b, b_info) in ((x, y) for x in mine for y in theirs):
                         hit_b = Lin(a_info["power"] + pump[0], power_of(side, a, a_info).terms)  # with its pump
-                        self.net.add(Transition(
-                            f"{t.id}@fight:{a}:{b}", t.kind, t.side, t.card, f"{t.label}: {a} fights {b}",
-                            inputs=list(t.inputs), reads=list(t.reads),
-                            guards=[*t.guards, _present(side, a), _present(foe, b)],
-                            outputs=[*outputs, (f"boostEot:{side}:{a}", carried_const(pump[0])),
-                                     (f"toughEot:{side}:{a}", carried_const(pump[1])),
-                                     (f"dmg:{side}:{a}", power_of(foe, b, b_info)), (f"dmg:{foe}:{b}", hit_b),
-                                     (self.net.place(f"fought:{side}:{a}", "rule", side), const(1)),
-                                     (self.net.place(f"fought:{foe}:{b}", "rule", foe), const(1))],
-                            resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
-                            provenance={**t.provenance, "fight": [a, b]}))
+                        hit_a = power_of(foe, b, b_info)
+                        marked_b = _deathtouch_mark(hit_b, a_info, toughness_of(foe, b, b_info))
+                        marked_a = _deathtouch_mark(hit_a, b_info, toughness_of(side, a, a_info))
+                        gains = [*([(f"lifeGained:{side}", hit_b)] if _gains_life(a_info["keywords"]) else []),
+                                 *([(f"lifeGained:{foe}", hit_a)] if _gains_life(b_info["keywords"]) else [])]
+                        for (a_aura, a_guards), (b_aura, b_guards) in (
+                                (x, y) for x in self._enchanted_options(foreign, side, a)
+                                for y in self._enchanted_options(foreign, foe, b)):
+                            more = [*([(f"lifeGained:{a_aura[0]}", hit_b)] if a_aura else []),
+                                    *([(f"lifeGained:{b_aura[0]}", hit_a)] if b_aura else [])]
+                            suffix = "".join(f"@{aura[1]}" for aura in (a_aura, b_aura) if aura)
+                            self.net.add(Transition(
+                                f"{t.id}@fight:{a}:{b}{suffix}", t.kind, t.side, t.card,
+                                f"{t.label}: {a} fights {b}",
+                                inputs=list(t.inputs), reads=list(t.reads),
+                                guards=[*t.guards, _present(side, a), _present(foe, b), *a_guards, *b_guards],
+                                outputs=[*outputs, (f"boostEot:{side}:{a}", carried_const(pump[0])),
+                                         (f"toughEot:{side}:{a}", carried_const(pump[1])),
+                                         (f"dmg:{side}:{a}", marked_a), (f"dmg:{foe}:{b}", marked_b), *gains, *more,
+                                         (self.net.place(f"fought:{side}:{a}", "rule", side), const(1)),
+                                         (self.net.place(f"fought:{foe}:{b}", "rule", foe), const(1))],
+                                resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
+                                provenance={**t.provenance, "fight": [a, b]}))
                         fought |= {(side, a), (foe, b)}
         for q, kind in sorted(fought):
             # the fight's damage is marked: lethal, the creature dies from the place it is in
@@ -3553,6 +3570,35 @@ class NetBuilder:
                 guards=[Guard(mark, ">=", const(1)), Guard(marked, "<=", Lin(toughness.const - 1, toughness.terms,
                                                                               floor=-1e9))],
                 inputs=[(mark, tokens(mark))]))
+
+    def _foreign_lifegain(self) -> dict[tuple[str, str], list[tuple[str, str, str]]]:
+        """The Auras whose controller gains the damage the creature they enchant deals
+        (`LIFE_ON_DAMAGE`), on another player's creature kinds: (Aura side, Aura, link place) per
+        kind. On their own side's creature the keyword is the kind's own."""
+        out: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
+        for key, attached in sorted(getattr(self, "attached", {}).items()):
+            if LIFE_ON_DAMAGE not in attached["keywords"]:
+                continue
+            side, name = key.split(":", 1)
+            prefix = f"enchants:{side}:{name}:"
+            for place in sorted(self.net.places):
+                if place.startswith(prefix):
+                    q, _, kind = place[len(prefix):].partition(":")
+                    if q != side and kind:
+                        out[(q, kind)].append((side, name, place))
+        return out
+
+    @staticmethod
+    def _enchanted_options(foreign: Mapping[tuple[str, str], list[tuple[str, str, str]]], q: str,
+                           kind: str) -> list[tuple[tuple[str, str] | None, list[Guard]]]:
+        """The creature of a kind a fight takes: one another player's lifegain Aura enchants (that
+        player gains its damage), or, when one of the kind is not enchanted by any, a plain one."""
+        auras = foreign.get((q, kind)) or []
+        if not auras:
+            return [(None, [])]
+        here = tuple((1.0, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES)
+        plain = [Guard(place, "<=", Lin(-1.0, here, floor=-1e9)) for _, _, place in auras]
+        return [(None, plain), *(((side, name), [Guard(place, ">=", const(1))]) for side, name, place in auras)]
 
     def damage_leaves(self) -> None:
         """Damage marked on a creature leaves with it (CR 120.6: a permanent that leaves the
@@ -6303,6 +6349,14 @@ def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
                 pump = (_number(values[0].get("value")), _number(values[1].get("value")))
         return {"pump": pump}
     return None
+def _deathtouch_mark(dealt: Lin, info: Mapping[str, Any], toughness: Lin) -> Lin:
+    """The damage a fighter marks: its power, and for a deathtouch one the other's toughness too
+    (any damage it deals is lethal, CR 702.2b), so the marked damage reaches it."""
+    if "deathtouch" not in info["keywords"]:
+        return dealt
+    return Lin(dealt.const + toughness.const, (*dealt.terms, *toughness.terms), floor=dealt.floor)
+
+
 def _present(side: str, kind: str) -> Guard:
     """A creature of the kind is on the battlefield, in any of its places there."""
     return Guard(f"bf:{side}:{kind}", ">=", Lin(1.0, tuple((-1.0, f"{z}:{side}:{kind}", False)
