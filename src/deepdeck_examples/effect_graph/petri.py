@@ -6171,10 +6171,65 @@ class NetBuilder:
         self.forced_triggers()
         self.attach_at_once()
         self.colors_spent_counters()
+        self.targeted_pumps()
         self.self_pumps_shared()
         self.lost_players_triggers()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def targeted_pumps(self) -> None:
+        """"Target creature you control gets +X/+Y until end of turn" (a `modifyPowerToughness` on a
+        `chosenTarget` among its controller's creatures): one move per creature kind of theirs, the
+        pump on that kind's `boostEot` and `toughEot` (toughness included), in place of the
+        side-wide power the edge gave. The kind's bonus is one creature's: shared over its
+        creatures (`self_pumps_shared`). A move that already put it on a kind (a keyword grant)
+        is left as it is."""
+        for t in list(self.net.transitions.values()):
+            side = t.side
+            if side is None or t.provenance.get("grant") or t.provenance.get("selfPump"):
+                continue
+            wide = [(p, w) for p, w in t.outputs if p == f"powerEot:{side}" and w.constant() is not None]
+            if len(wide) != 1:
+                continue
+            rules = (self.definitions.get(side, {}).get(str(t.card)) or {}).get("rules") or []
+            rule = _node_at(rules, str(t.provenance.get("path") or ""))
+            found = [rule] if isinstance(rule, Mapping) and "effects" in rule else \
+                [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] if t.kind == "cast" else []
+            pump: tuple[float, float] | None = None
+            for r in found:
+                decisions = {str(d.get("id")): d for d in ((r.get("declaration") or {}).get("decisions") or [])
+                             if isinstance(d, Mapping)}
+                for e in r.get("effects") or []:
+                    target = (e.get("object") or {}) if isinstance(e, Mapping) else {}
+                    if e.get("kind") != "modifyPowerToughness" or not e.get("duration") or \
+                            target.get("kind") != "chosenTarget":
+                        continue
+                    decision = decisions.get(str(target.get("id"))) or {}
+                    controller = ((decision.get("candidates") or {}).get("controller") or {})
+                    values = [e.get(key) or {} for key in ("power", "toughness")]
+                    if controller.get("kind") == "controllerOf" and \
+                            (controller.get("object") or {}).get("kind") == "self" and \
+                            all(v.get("kind") == "integer" for v in values):
+                        pump = (_number(values[0].get("value")), _number(values[1].get("value")))
+            if pump is None or wide[0][1].constant() != pump[0]:
+                continue
+            kinds = [kind for (q, kind), info in sorted(self.net.kinds.items())
+                     if q == side and kind not in UNKNOWN_KINDS and not kind.startswith("token:")]
+            if not kinds:
+                continue
+            del self.net.transitions[t.id]
+            for kind in kinds:
+                held = [f"{zone}:{side}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
+                        if f"{zone}:{side}:{kind}" in self.net.places]
+                self.net.add(replace(
+                    t, id=f"{t.id}@pump:{kind}", label=f"{t.label} on {kind}",
+                    inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers),
+                    guards=[*t.guards, Guard(held[0], ">=", Lin(1.0, tuple((-1.0, z, False) for z in held[1:]),
+                                                              floor=-1e9))],
+                    outputs=[arc for arc in t.outputs if arc is not wide[0] and arc != wide[0]] +
+                    [(f"boostEot:{side}:{kind}", carried_const(pump[0])),
+                     (f"toughEot:{side}:{kind}", carried_const(pump[1]))],
+                    provenance={**t.provenance, "selfPump": f"{side}:{kind}", "pumped": kind}))
 
     def colors_spent_counters(self) -> None:
         """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a
