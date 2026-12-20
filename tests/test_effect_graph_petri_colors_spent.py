@@ -1,6 +1,6 @@
 """"This creature enters with a +1/+1 counter for each colour of mana spent to cast it", read from
 hand-built Engine IR: on the card itself and on a clone that copies it, one cast per set of colours
-paid, each entering with that many counters."""
+paid, each entering as a kind of its own with that many counters in its body."""
 
 from __future__ import annotations
 
@@ -28,14 +28,13 @@ LANDS = [{"name": name, "typeLine": f"Basic Land — {name}", "rules": []} for n
 
 def test_a_creature_enters_with_a_counter_per_colour_spent() -> None:
     net = build_petri_net([CLERIC] * 6 + [MIMIC] * 6 + [land for land in LANDS for _ in range(4)])
+    assert (net.kinds[("me", "Cleric [3]")]["power"], net.kinds[("me", "Cleric [3]")]["toughness"]) == (5, 6)
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me": 1, "hand:me:Cleric": 1, "mana:me": 4, "mana:me:G": 2, "mana:me:U": 1, "mana:me:W": 1})
-    three = net.fire(marking, "cast:me:Cleric@colors:UW")
-    assert three["boost:me:Cleric"] == 3 and three["tough:me:Cleric"] == 3
-    assert net.fire(marking, "cast:me:Cleric").get("boost:me:Cleric", 0) == 1  # green alone: one counter
-    # a clone of it, cast with blue, green and white, beside one already there with its own 2
-    # counters: 3 counters on the clone only, the kind's average bonus (2 + 3) / 2
-    marking.update({"hand:me": 1, "hand:me:Mimic": 1, "hand:me:Cleric": 0, "bf:me:Cleric": 1,
-                    "boost:me:Cleric": 2, "tough:me:Cleric": 2, "ctr:me:Cleric": 2})
-    clone = net.fire(marking, "cast:me:Mimic~copy:Cleric@colors:GW@with1")
-    assert clone["boost:me:Cleric"] == 2.5 and clone["tough:me:Cleric"] == 2.5 and clone["ctr:me:Cleric"] == 5
+    assert net.fire(marking, "cast:me:Cleric@colors:UW")["new:me:Cleric [3]"] == 1
+    assert net.fire(marking, "cast:me:Cleric")["new:me:Cleric [1]"] == 1  # green alone: one counter
+    # a clone of one that entered with 2 counters, cast with blue, green and white: the card's 3
+    # counters, not the copied creature's 2, and the creature already there keeps its own
+    marking.update({"hand:me": 1, "hand:me:Mimic": 1, "hand:me:Cleric": 0, "bf:me:Cleric [2]": 1})
+    clone = net.fire(marking, "cast:me:Mimic~copy:Cleric [2]@colors:GW")
+    assert clone["new:me:Cleric [3]"] == 1 and clone["bf:me:Cleric [2]"] == 1

@@ -718,6 +718,19 @@ def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, po
     return derived
 
 
+def counted_kind(net: PetriNet, side: str, kind: str, counters: int) -> str:
+    """The kind of a creature of `kind` that entered with `counters` +1/+1 counters (as many as
+    the colours spent to cast it): a kind of its own, its body the card's plus the counters."""
+    name = f"{kind} [{counters}]"
+    if (side, name) not in net.kinds:
+        info = net.kinds[(side, kind)]
+        register_kind(net, side, name, power=info["power"] + counters, toughness=info["toughness"] + counters,
+                      keywords=info["keywords"], card=info.get("card"))
+        net.kinds[(side, name)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
+                                       counted=counters)
+    return name
+
+
 def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> str:
     """The kind a creature of `kind` is in when the Engine shows it with the keywords `shown`: the
     kind derived from it (a keyword grant, an Aura) whose keywords are the most of its own and the
@@ -6159,6 +6172,7 @@ class NetBuilder:
         self.attach_at_once()
         self.colors_spent_counters()
         self.self_pumps_shared()
+        self.lost_players_triggers()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
 
@@ -6166,9 +6180,9 @@ class NetBuilder:
         """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a
         `putEnteringCounters` counting `colorsOfManaSpentToCastSource`, its own or the one of the
         creature a clone copies, CR 707.2): one cast per set of extra colours its controller's mana
-        can make, each paid with one mana of that colour from the generic part, entering with as
-        many counters as colours spent. The kind's bonus is its creatures' average: this one's
-        counters averaged with the bonus of the copies already there (read before it enters)."""
+        can make, each paid with one mana of that colour from the generic part. With k colours
+        spent it enters as `counted_kind` k, a kind of its own with k counters in its body: two of
+        them with different counters are not one kind (one power), as a fight or a block needs."""
         from itertools import combinations
 
         makes: dict[str, set[str]] = defaultdict(set)
@@ -6184,42 +6198,43 @@ class NetBuilder:
             kind = str(t.provenance.get("copies") or t.card or "")
             info = self.net.kinds.get((side, kind))
             definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
-            if info is None or not _counts_colors_spent(definition):
+            if info is None or info.get("parents") or not _counts_colors_spent(definition):
                 continue
+            # a copy of one that entered with counters copies the card, not its counters (CR 707.2)
+            entered = kind
+            if info.get("counted") is not None and (side, str(info.get("card"))) in self.net.kinds:
+                kind = str(info.get("card"))
             pips = {p.split(":")[2] for p, _ in t.inputs if p.count(":") == 2 and p.startswith(f"mana:{side}:")
                     and p.split(":")[2] in "WUBRG"}
             generic = t.generic[1].constant() or 0.0
             extra = sorted(makes[side] - pips)
-            zones = tuple(f"{zone}:{side}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
-                          if f"{zone}:{side}:{kind}" in self.net.places)
-            first, rest = zones[0], tuple((-1.0, z, False) for z in zones[1:])
-            counter = self.net.place(f"ctr:{side}:{kind}", "rule", side)
             variants: list[Transition] = []
             for size in range(0, min(len(extra), int(generic)) + 1):
                 for added in combinations(extra, size):
                     spent = len(pips) + size
-                    for there in range(SELF_PUMP_COPIES):
-                        last = there == SELF_PUMP_COPIES - 1
-                        # the kind's bonus is its creatures' average: N creatures at b and this one
-                        # at its counters make (N * b + spent) / (N + 1), a change of (spent - b) / (N + 1)
-                        def share(place: str, n: int = there, k: int = spent) -> Lin:
-                            return Lin(k / (n + 1), ((-1.0 / (n + 1), place, False),), floor=-1e9)
-                        guards = [Guard(first, ">=", Lin(float(there), rest, floor=-1e9))] + \
-                            ([] if last else [Guard(first, "<=", Lin(float(there), rest, floor=-1e9))])
-                        suffix = f"{'@colors:' + ''.join(added) if added else ''}{'@with' + str(there) if there else ''}"
-                        variants.append(replace(
-                            t, id=f"{t.id}{suffix}", label=f"{t.label} ({spent} colours)",
-                            inputs=[*t.inputs, *((f"mana:{side}:{c}", const(1)) for c in added),
-                                    *([(f"mana:{side}", const(size))] if size else [])],
-                            generic=(side, const(generic - size)), reads=list(t.reads), resets=list(t.resets),
-                            transfers=list(t.transfers), guards=[*t.guards, *guards],
-                            outputs=[*t.outputs, (f"boost:{side}:{kind}", share(f"boost:{side}:{kind}")),
-                                     (f"tough:{side}:{kind}", share(f"tough:{side}:{kind}")),
-                                     *([(counter, const(spent))] if spent else [])],
-                            provenance={**t.provenance, "colorsSpent": spent}))
+                    into = counted_kind(self.net, side, kind, spent) if spent else kind
+                    entering = {f"{zone}:{side}:{entered}": f"{zone}:{side}:{into}" for zone in IDLE_ZONES}
+                    variants.append(replace(
+                        t, id=f"{t.id}@colors:{''.join(added)}" if added else t.id,
+                        label=f"{t.label} ({spent} colours)",
+                        inputs=[*t.inputs, *((f"mana:{side}:{c}", const(1)) for c in added),
+                                *([(f"mana:{side}", const(size))] if size else [])],
+                        generic=(side, const(generic - size)), reads=list(t.reads), resets=list(t.resets),
+                        transfers=list(t.transfers), guards=list(t.guards),
+                        outputs=[(entering.get(p, p), w) for p, w in t.outputs],
+                        provenance={**t.provenance, "colorsSpent": spent}))
             del self.net.transitions[t.id]
             for variant in variants:
                 self.net.add(variant)
+
+    def lost_players_triggers(self) -> None:
+        """A player who lost has left the game with everything they control (CR 800.4a): their
+        triggered abilities no longer resolve. Losses are state-based actions, checked before any
+        trigger, so a creature dying in the damage that kills its opponent does not drain its
+        controller through the loser's trigger."""
+        for t in self.net.transitions.values():
+            if t.kind == "trigger" and t.side in self.net.players:
+                t.guards = [*t.guards, Guard(f"Lost:{t.side}", "<=", const(0))]
 
     def self_pumps_shared(self) -> None:
         """A creature's pump or counters on itself (`self_pumps`) go on its kind, whose bonus places
@@ -7206,6 +7221,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 else UNKNOWN_KIND
             for aura_side, aura in auras_on.get(str(card.get("instanceId") or ""), []):
                 kind = derived_by.get((aura_side, aura, side, kind), kind)
+            plus_on = _number((card.get("counters") or {}).get("+1/+1")) if isinstance(card.get("counters"), Mapping) else 0.0
+            if creature and plus_on and (side, f"{kind} [{int(plus_on)}]") in net.kinds:
+                kind = f"{kind} [{int(plus_on)}]"  # entered with its counters (`counted_kind`)
             engine_stats = stats.get(str(card.get("instanceId") or ""))
             keywords_on = [*((engine_stats.get("keywords") or ()) if isinstance(engine_stats, Mapping) else ()),
                            *worn.get(str(card.get("instanceId") or ""), ())]
