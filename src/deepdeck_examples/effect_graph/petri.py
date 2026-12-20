@@ -5174,6 +5174,7 @@ class NetBuilder:
         self.player_signals()
         self.library_seen_leaves()
         self.milled_names()
+        self.known_library_order()
         self.forced_triggers()
         self.attach_at_once()
         self.net.builder_base_kinds = self.base_kinds
@@ -5385,6 +5386,66 @@ class NetBuilder:
                     moved = Least(taken[0], only)
                     t.inputs.append((f"{library}:{name}", moved))
                     t.outputs.append((self.net.place(f"{yard}:{name}", "card", side), moved))
+
+    def known_library_order(self) -> None:
+        """The cards a player knows on top of their library, in order (`top:side:depth:name`,
+        `KNOWN_DEPTH` deep, `known:side` of them; the reader fills them from the Engine's ordered
+        library): a draw takes the known top card as itself (CR 121.1), the next one rising to the
+        top; with none known, a draw is the chance it was. A move that takes a set number of cards
+        from the top (a mill) moves the known ones up by that many; one that takes a card from
+        anywhere in the library (a search, then a shuffle, CR 701.20) or an unset number forgets
+        the order, and a search forgets the seen cards too (`libSeen`). Run once every transition
+        exists."""
+        for side in self.net.players:
+            library = f"lib:{side}"
+            names = sorted(p.split(":", 2)[2] for p in self.net.places if p.startswith(f"{library}:"))
+            if not names:
+                continue
+            known = self.net.place(f"known:{side}", "rule", side)
+            stack = [[self.net.place(f"top:{side}:{depth}:{name}", "rule", side) for name in names]
+                     for depth in range(1, KNOWN_DEPTH + 1)]
+            gone = self.net.place(f"topGone:{side}", "rule", side)
+
+            def shift(k: int, stack: list[list[str]] = stack, gone: str = gone,
+                      width: int = len(names)) -> tuple[list[tuple[str, str]], list[str]]:
+                """The known cards moved up by `k`: the top `k` leave, the rest rise."""
+                transfers = [(place, gone) for level in stack[:k] for place in level]
+                transfers += [(stack[depth + k][i], stack[depth][i]) for depth in range(KNOWN_DEPTH - k)
+                              for i in range(width)]
+                return transfers, [gone]
+
+            forget = [place for level in stack for place in level] + [known]
+            for t in list(self.net.transitions.values()):
+                taken = [w for p, w in t.inputs if p == library]
+                if not taken or any(p == library for p, _ in t.outputs):
+                    continue
+                if t.kind == "draw":
+                    t.guards.append(Guard(known, "<=", const(0)))  # the chance: nothing known on top
+                    name = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"{library}:")), None)
+                    if name is None:
+                        continue
+                    transfers, resets = shift(1)
+                    self.net.add(Transition(
+                        f"{t.id}@top", "draw", t.side, t.card, f"{t.label} (the known top card)",
+                        inputs=[*t.inputs, (stack[0][names.index(name)], const(1)), (known, const(1))],
+                        reads=list(t.reads), guards=t.guards[:-1], outputs=list(t.outputs),
+                        transfers=[*t.transfers, *transfers], resets=[*t.resets, *resets],
+                        urgent=t.urgent, priority=t.priority, provenance={**t.provenance, "knownTop": True}))
+                    continue
+                milled = any(p == f"gy:{side}" and w is taken[0] for p, w in t.outputs) or \
+                    any(p == f"libOut:{side}" and w is taken[0] for p, w in t.outputs)
+                count = taken[0].a if isinstance(taken[0], Least) else taken[0]
+                fixed = int(count.const) if isinstance(count, Lin) and not count.terms else 0
+                if milled and fixed >= 1:
+                    k = min(fixed, KNOWN_DEPTH)
+                    transfers, resets = shift(k)
+                    t.inputs.append((known, Least(const(float(k)), tokens(known))))
+                    t.transfers += transfers
+                    t.resets += resets
+                elif milled:
+                    t.resets += forget
+                else:  # a card picked from the library: it is shuffled after
+                    t.resets += [*forget, f"libSeen:{side}"]
 
     def forced_triggers(self) -> None:
         """A triggered ability with nothing to choose (one way to resolve it: no target, no
@@ -5692,6 +5753,16 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 top += 1
             if top:
                 marking[f"libSeen:{side}"] = float(top)
+            # the known cards in order, from the top down, as deep as the net keeps them
+            depth = 0
+            for card in reversed(library[len(library) - top:]):
+                place = f"top:{side}:{depth + 1}:{_card_name(card)}"
+                if depth >= KNOWN_DEPTH or place not in net.places:
+                    break
+                marking[place] = 1
+                depth += 1
+            if depth:
+                marking[f"known:{side}"] = float(depth)
         limit = player.get("maxHandSize", 7)
         if limit is None:
             marking[f"noMaxHand:{side}"] = max(marking[f"noMaxHand:{side}"], 1)
@@ -6473,6 +6544,10 @@ def _entering_power(definition: Mapping[str, Any]) -> float:
     printed = _power(definition)
     options = entering_options(definition)
     return max(0.0, printed + max(float(o["power"]) for o in options)) if options else printed
+
+
+KNOWN_DEPTH = 3
+"""How many cards on top of a library the net keeps known in order (`known_library_order`)."""
 
 
 def _hidden_card(card: Mapping[str, Any]) -> bool:
