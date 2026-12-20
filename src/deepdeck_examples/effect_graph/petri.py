@@ -3437,7 +3437,9 @@ class NetBuilder:
                 inputs=inputs, reads=_bind_arcs(base.reads, stats),
                 guards=[Guard(g.place, g.op, _bind_expr(g.rhs, stats), g.family) for g in base.guards],
                 outputs=outputs, generic=generic, max_fires=base.max_fires,
-                provenance={**base.provenance, "chosen": n},
+                # an X paid in the cost is the `xValue` the Engine shows on each activation option
+                provenance={**base.provenance, "chosen": n,
+                            **({"x": n} if binding == X_DECISION and x_cost is not None else {})},
             ), {binding: float(n)}))
         return out
 

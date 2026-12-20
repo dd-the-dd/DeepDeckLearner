@@ -230,6 +230,8 @@ def test_an_ability_with_x_in_its_cost_has_one_activation_per_x_paid_in_its_colo
     assert not net.enabled({**marking, "mana:me": 2, "mana:me:R": 2}, net.transitions["act:me:Vermin:0:n2"])
     after = net.fire({**marking, "mana:me": 2, "mana:me:B": 2}, "act:me:Vermin:0:n2")  # black only
     assert after["lifeLost:opponent"] == 2 and after["lifeLost:me"] == 2 and after.get("mana:me", 0) == 0
+    # the X paid is the move's `x`: the Engine's option with that `xValue` (the follower's choice)
+    assert net.transitions["act:me:Vermin:0:n2"].provenance["x"] == 2
 
 
 def test_a_trigger_that_gives_its_creature_two_keywords_moves_it_once_from_where_it_is() -> None:
