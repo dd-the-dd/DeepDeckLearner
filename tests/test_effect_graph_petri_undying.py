@@ -6,7 +6,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking, marking_from_decision
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    initial_marking,
+    marking_from_decision,
+)
 
 WOLF: dict[str, Any] = {
     "name": "Young Wolf", "typeLine": "Creature — Wolf", "manaCost": "{G}", "power": "1", "toughness": "1",
