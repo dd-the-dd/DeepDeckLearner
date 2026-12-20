@@ -1616,6 +1616,8 @@ class NetBuilder:
         self.saga_chapters: defaultdict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         """(side, Saga) to its chapters and the trigger place each one fills."""
         self.delayed_exiles: set[tuple[str, str, str]] = set()
+        self.edict_filters: dict[str, Any] = {}
+        """Side to the filter of the creature it may owe (`edicts`)."""
         self.combat_triggers: list[tuple[str, str, str, str]] = []
         """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
@@ -3553,13 +3555,20 @@ class NetBuilder:
         if isinstance(condition, Mapping):
             self.activation_conditions.append((side, name, index, condition))
         self.self_pumps(t, side, name, rule)
+        added = _mana_added(rule)
+        if len(added) == 1 and added[0][0] is None and not any(p.startswith(f"mana:{side}") for p, _ in t.outputs):
+            # an ability that adds mana among other effects (it targets: not a mana ability, CR 605.1a)
+            t.outputs += [*[(f"mana:{side}:{c}", const(n)) for c, n in added[0][1].items()],
+                          (f"mana:{side}", const(sum(added[0][1].values())))]
         untaps = any(isinstance(e, Mapping) and e.get("kind") == "untapPermanent" for e in rule.get("effects") or [])
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
+        seen: set[tuple[Any, ...]] = set()
         for chosen, numbers in self.chosen_variants(t, side, [rule], paid_x=True):
             self._chosen = numbers  # the targets' damage reads the chosen number too
-            for transition in (aimed for picked in self.expand_picks(chosen, picks)
-                               for aimed in self.player_variants(picked, side, name)):
+            for transition in (each for picked in self.expand_picks(chosen, picks)
+                               for aimed in self.player_variants(picked, side, name)
+                               for each in self.each_target_player(aimed, side, name, rule)):
                 for paid in self.sacrifice_variants(transition, side, name, rule):
                     for discarded in self.discard_variants(paid, side, rule):
                         for countered in self.counter_variants(discarded, side, rule):
@@ -3567,6 +3576,10 @@ class NetBuilder:
                                 for anywhere in self.sacrificed_itself(variant, side, name, rule):
                                     for source in self.untapped_source(anywhere, side, name):
                                         for tapped in self.tap_chosen_variants(source, side, name, rule):
+                                            key = _move_key(tapped)
+                                            if key in seen:
+                                                continue  # the same move by other choices (sacrifices in another order)
+                                            seen.add(key)
                                             self.net.add(tapped)
                                             self._derive_target_base(tapped, transition)
             self._chosen = {}
@@ -4815,7 +4828,10 @@ class NetBuilder:
             if not isinstance(cost, Mapping) or cost.get("kind") != "sacrificePermanent":
                 continue
             chosen = cost.get("permanent") or {}
-            decision = decisions.get(str(chosen.get("id"))) if chosen.get("kind") == "chosenObject" else None
+            # one of the objects a choice of several picks ("sacrifice two other creatures":
+            # `decision:0`, `decision:1`)
+            decision = decisions.get(str(chosen.get("id"))) or decisions.get(str(chosen.get("id")).rsplit(":", 1)[0]) \
+                if chosen.get("kind") == "chosenObject" else None
             if decision is None:
                 continue
             candidates = decision.get("candidates") or {}
@@ -4834,7 +4850,98 @@ class NetBuilder:
                 out = variants
                 continue
             out = [v for t in out for v in self.own_sacrifices(t, side, name, where, bool(candidates.get("excludeSource")))]
+        # two sacrifices of the same choice: A then B is B then A
+        seen: set[tuple[Any, ...]] = set()
+        unique = []
+        for t in out:
+            if (key := _move_key(t)) not in seen:
+                seen.add(key)
+                unique.append(t)
+        return unique
+
+    def each_target_player(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """"Target players each lose N life and sacrifice a creature" (`forEachPlayer` over the
+        chosen target players, its effects performed by each): one move aimed at the opponent and
+        one at both players (aiming at its controller alone is left out). Each player aimed at
+        loses the life and sacrifices a creature: the controller one of its choice (a variant per
+        kind; none when it has none); the opponent one of theirs, a pending `edict:` the
+        opponent's urgent moves settle (`edicts`). The walker reads those effects as the
+        controller's: their arcs are replaced."""
+        from .cast_profile import _walk
+        from .graph import other
+
+        loss, sacrifices, where = 0.0, 0, None
+        for each in rule.get("effects") or []:
+            if not isinstance(each, Mapping) or each.get("kind") != "forEachPlayer" or \
+                    (each.get("players") or {}).get("kind") != "chosenTargets":
+                continue
+            for node in _walk(each.get("effects")):
+                performer = node.get("performer") or {}
+                if performer.get("kind") != "boundValue" or performer.get("id") != each.get("bind"):
+                    continue
+                if node.get("kind") == "loseLife" and (amount := self.quantity(node.get("amount"), side).constant()):
+                    loss += amount
+                elif node.get("kind") == "sacrificePermanents":
+                    sacrifices += int(_number((node.get("count") or {}).get("value")) or 1)
+                    where = node.get("where")
+        if not loss and not sacrifices:
+            return [t]
+        base = list(t.outputs)
+        if loss:
+            arc = next((a for a in base if a[0] == f"lifeLost:{side}" and a[1].constant() == loss), None)
+            if arc is not None:
+                base.remove(arc)
+        # the walker's count of the controller's sacrifice: the controller's own sacrifice takes
+        # it in its place (`own_sacrifices`), a move that does not aim at the controller drops it
+        unaimed = list(t.inputs)
+        for _ in range(sacrifices):
+            arc = next((a for a in unaimed if a[0] in {f"creatures:{side}", f"perms:{side}"}), None)
+            if arc is not None:
+                unaimed.remove(arc)
+        out: list[Transition] = []
+        foe = other(side)
+        for aimed in ((foe,), (side, foe)):
+            tag = "each" if len(aimed) == 2 else "opponent"
+            inputs = list(t.inputs) if side in aimed else unaimed
+            owed = [(f"edict:{foe}", const(sacrifices))] if sacrifices else []
+            case = replace(t, id=f"{t.id}@{tag}", label=f"{t.label}, aimed at {tag}", inputs=list(inputs),
+                           outputs=[*base, *[(f"lifeLost:{q}", const(loss)) for q in aimed if loss], *owed],
+                           provenance={**t.provenance, "targetPlayers": list(aimed)})
+            if sacrifices:
+                self.edict_filters[foe] = where
+            if side not in aimed or not sacrifices:
+                out.append(case)
+                continue
+            kinds = self.own_sacrifices(case, side, name, where, False)
+            out += [replace(k, id=f"{case.id}~{side}:{k.id[len(case.id) + 1:]}") for k in kinds]
+            # the controller has no creature: it sacrifices none
+            out.append(replace(case, id=f"{case.id}~{side}:none",
+                               guards=[*case.guards, Guard(f"creatures:{side}", "<=", const(0))]))
         return out
+
+    def edicts(self) -> None:
+        """A creature a player owes to an opponent's "each target player sacrifices a creature"
+        (`edict:side`): the player sacrifices it at once, their choice, read as their weakest kind
+        first (the order of the urgent moves); one with no creature owes nothing."""
+        for side, where in sorted(self.edict_filters.items()):
+            owed = f"edict:{side}"
+            self.net.place(owed, "rule", side)
+            kinds = sorted(((info.get("power") or 0.0, kind, info) for (q, kind), info in self.net.kinds.items()
+                            if q == side), key=lambda item: (item[0], item[1]))
+            for _, kind, info in kinds:
+                definition = self.definitions.get(side, {}).get(str(info.get("card")))
+                if where and definition is not None and not self.kind_accepts(definition, info, where):
+                    continue
+                for zone in (*IDLE_ZONES, "atk"):
+                    self.net.add(Transition(
+                        f"{owed}:{kind}{'' if zone == 'bf' else '@' + zone}", "sacrifice", side, kind,
+                        f"{side} sacrifices {kind}", urgent=True,
+                        inputs=[(owed, const(1)), (f"{zone}:{side}:{kind}", const(1)), *_dies(side)],
+                        outputs=list(_to_graveyard(side, info)), provenance={"card": kind, "edict": True}))
+            self.net.add(Transition(
+                f"{owed}:none", "clear", side, None, f"{side} has no creature to sacrifice", urgent=True,
+                guards=[Guard(owed, ">=", const(1)), Guard(f"creatures:{side}", "<=", const(0))],
+                inputs=[(owed, tokens(owed))]))
 
     def own_card_sacrifices(self, t: Transition, side: str, name: str, where: Any,
                             exclude_source: bool) -> list[Transition]:
@@ -5609,6 +5716,7 @@ class NetBuilder:
         self.add_land_untaps()
         add_control_net(self.net)
         self.sagas()
+        self.edicts()
         self.attack_restrictions()
         self.power_block_restrictions()
         self.regenerations()
@@ -7062,6 +7170,13 @@ def _delayed_exile_step(definition: Mapping[str, Any], path: str) -> str | None:
                (e.get("cards") or {}).get("binding") == bind for e in _walk(node.get("effects"))):
             return ENGINE_STEPS.get(str(node.get("step")), str(node.get("step")))
     return None
+
+
+def _move_key(t: Transition) -> tuple[Any, ...]:
+    """What a move does, whatever choices named it: its arcs and guards, in any order."""
+    return (tuple(sorted((p, str(w)) for p, w in t.inputs)), tuple(sorted((p, str(w)) for p, w in t.outputs)),
+            tuple(sorted((p, str(w)) for p, w in t.reads)), tuple(sorted(str(g) for g in t.guards)),
+            tuple(t.transfers), tuple(t.resets), str(t.generic))
 
 
 def _delayed(definition: Mapping[str, Any], path: str) -> bool:
