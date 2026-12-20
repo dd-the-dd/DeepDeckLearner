@@ -1462,6 +1462,9 @@ class NetBuilder:
         # an activated ability a spell grants a creature until end of turn: walked as a piece of its
         # own (`Card:granted:n`), whose activation `granted_abilities` moves onto the creature
         self.sweep_filters: dict[str, Any] = {}
+        self.shrunk: set[tuple[str, str]] = set()
+        """Kinds an end-of-turn shrink on each creature of a filter reaches (`_team_pump`)."""
+        self.zero_dies_done: set[tuple[str, str]] = set()
         self._only_mode: tuple[str, str] | None = None
         """While a spell of several modes is cast one mode at a time: its decision and the mode."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
@@ -1722,8 +1725,9 @@ class NetBuilder:
     def _team_pump(self, side: str, name: str, path: str) -> list[tuple[str, Expr]]:
         """+X/+Y until end of turn on each creature of a side (each permanent the filter accepts):
         each creature kind of that side gets it on its own `boostEot` and `toughEot`, weighted by
-        its presence, as the creatures there now are the ones affected (CR 611.2c). Non-negative
-        constants only; else nothing (the side-wide pump stays)."""
+        its presence, as the creatures there now are the ones affected (CR 611.2c). Constants
+        only; else nothing (the side-wide pump stays). A negative toughness (-1/-1 on each
+        nonwhite creature) may leave a kind with none: it dies then (`zero_toughness_dies`)."""
         from .graph import other
 
         effect = _node_at((self.definitions.get(side, {}).get(name) or {}).get("rules"), path)
@@ -1731,7 +1735,7 @@ class NetBuilder:
                 (effect.get("object") or {}).get("kind") != "eachPermanent":
             return []
         values = [effect.get(key) or {} for key in ("power", "toughness")]
-        if any(v.get("kind") != "integer" or _number(v.get("value")) < 0 for v in values):
+        if any(v.get("kind") != "integer" for v in values):
             return []
         power, toughness = (_number(v.get("value")) for v in values)
         target = effect["object"]
@@ -1746,8 +1750,13 @@ class NetBuilder:
                 continue
             for place, amount in ((f"boostEot:{q}:{kind}", power), (f"toughEot:{q}:{kind}", toughness)):
                 if amount:
-                    there = Lin(0.0, tuple((amount, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES))
-                    arcs.append((place, Least(const(amount), there)))
+                    # the amount once, if any creature of the kind is there (at most it, at least it
+                    # when it is negative)
+                    there = Lin(0.0, tuple((amount, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES),
+                                floor=min(amount, 0.0))
+                    arcs.append((place, Least(const(amount), there) if amount > 0 else there))
+            if toughness < 0:
+                self.shrunk.add((q, kind))
         return arcs
 
     def _effect_arcs(self, side: str, name: str, index: int) -> tuple[
@@ -3096,10 +3105,23 @@ class NetBuilder:
         """A creature with toughness 0 or less is put into its owner's graveyard (CR 704.5f), as a
         state-based check: an urgent move from each place of a kind whose printed toughness is 0
         or less, while its bonuses leave it there (a card whose toughness is not a number, `*`,
-        is left out: its toughness is not read). It dies: its dies triggers fire."""
+        is left out: its toughness is not read). It dies: its dies triggers fire. A kind an
+        end-of-turn shrink reaches (`shrunk`) dies once that leaves it no toughness."""
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
             printed = str(definition.get("toughness", ""))
+            if (q, kind) in self.shrunk and kind != UNKNOWN_KIND and (q, kind) not in self.zero_dies_done:
+                # toughEot <= -(its body's toughness + its lasting bonuses)
+                rhs = Lin(-float(info["toughness"]), tuple((-c, place, h) for c, place, h in _lasting(q, kind, info, "tough")),
+                          floor=-1e9)
+                for zone in BATTLEFIELD_ZONES:
+                    self.net.add(Transition(
+                        f"zero:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
+                        f"{kind} dies with no toughness", urgent=True,
+                        guards=[Guard(f"toughEot:{q}:{kind}", "<=", rhs)],
+                        inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)], outputs=_to_graveyard(q, info)))
+                self.zero_dies_done.add((q, kind))
+                continue
             if kind == UNKNOWN_KIND or info.get("parents") or not printed.lstrip("-").isdigit() or float(printed) > 0:
                 continue
             # tough + toughEot <= -printed
