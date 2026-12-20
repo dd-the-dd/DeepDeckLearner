@@ -803,7 +803,7 @@ class AndOrSearch:
             touched.update(self._growing.get(place, ()))
         touched.update(self._their_order[tid] for tid in their_plan if tid in self._their_order)
         touched.update(self._their_instant)
-        if self._against_held and _waiting(node.marking):
+        if self._against_held and self.net.waiting(node.marking):
             touched.update(self._against_held)
         choices = self.their_moves.choices
         out = []
@@ -818,7 +818,7 @@ class AndOrSearch:
 
     def their_children(self, node: Node, landmarks: Landmarks,
                        their_plan: frozenset[str]) -> list[tuple[tuple[Step, ...], Node]]:
-        waiting = _waiting(node.marking)
+        waiting = bool(self.net.waiting(node.marking))
         # they pass: a move of mine waiting on the stack resolves (or fizzles), then it is my turn
         passed = self.net.resolve_held(node.marking) if waiting else dict(node.marking)
         out: list[tuple[tuple[Step, ...], Node]] = [((), Node(passed, mine=True))]
@@ -1445,8 +1445,3 @@ class Expectimax:
                 out.append((-(H_CAP if h == INF else h), p_holds, steps, Node(child, mine=False, after=t.id)))
         out.sort(key=lambda e: e[0])
         return [(p, steps, child) for _, p, steps, child in out[:HYPOTHESES]]
-
-
-def _waiting(marking: Mapping[str, float]) -> bool:
-    """A move waits on the stack (a `held:` place is marked: `PetriNet.resolve_held`)."""
-    return any(v > 0 and place.startswith("held:") for place, v in marking.items())

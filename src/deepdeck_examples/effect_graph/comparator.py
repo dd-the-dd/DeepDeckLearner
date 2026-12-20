@@ -500,7 +500,7 @@ def _successors(net: PetriNet, movers: Iterable[Any],
 
     for mover in movers:
         yield from mover.moves(marking)
-    waiting = sorted((p for p, v in marking.items() if v > 0 and p.startswith("held:")), reverse=True)
+    waiting = net.waiting(marking)
     for t in net.resolvers.get(waiting[0], ()) if waiting else ():
         if net.enabled(marking, t):
             yield (Step(t.id),), net.settle(net.fire(marking, t))
