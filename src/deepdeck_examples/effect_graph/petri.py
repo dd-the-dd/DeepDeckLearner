@@ -1274,6 +1274,21 @@ def _back_face(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return None
 
 
+def _aura_granted_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The activated abilities an Aura's statics grant the permanent it enchants
+    (`grantActivatedAbility` on `attachedPermanent`)."""
+    out: list[Mapping[str, Any]] = []
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "staticAbility":
+            continue
+        for modifier in rule.get("modifiers") or []:
+            if isinstance(modifier, Mapping) and modifier.get("kind") == "grantActivatedAbility" and \
+                    (modifier.get("objects") or {}).get("kind") == "attachedPermanent" and \
+                    isinstance(modifier.get("ability"), Mapping):
+                out.append(modifier["ability"])
+    return out
+
+
 def _is_type(definition: Mapping[str, Any], card_type: str) -> bool:
     return card_type in str(definition.get("typeLine", ""))
 
@@ -1492,6 +1507,23 @@ class NetBuilder:
                     self.definitions[side][lent] = {"name": lent, "typeLine": "Ability", "manaCost": "",
                                                     "rules": [ability]}
                     self.pieces[side].add(lent)
+        # an activated ability an Aura grants the creature it enchants (CR 613.1f): walked as a
+        # piece of each side, whose creature it may enchant (its controller activates it)
+        self.aura_lent: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+        """Per Aura (side, name), the pieces of the abilities it grants: (creature's side, piece)."""
+        for side, deck in self.decks.items():
+            for definition in deck:
+                name = str(definition.get("name", ""))
+                if (side, name) in self.aura_lent or "Aura" not in str(definition.get("typeLine") or ""):
+                    continue
+                for ability in _aura_granted_abilities(definition):
+                    index = len(self.aura_lent[(side, name)]) // len(self.decks)
+                    for q in self.decks:
+                        lent_piece = f"{name}:aura:{index}"
+                        self.definitions[q].setdefault(lent_piece, {"name": lent_piece, "typeLine": "Ability",
+                                                                    "manaCost": "", "rules": [ability]})
+                        self.pieces[q].add(lent_piece)
+                        self.aura_lent[(side, name)].append((q, lent_piece))
         # the other side's creatures a side's cards can take control of: walked as that side's too
         # (pieces, with no kind of their own), so a stolen creature's triggers are its new
         # controller's (the stolen kind keeps the card's name)
@@ -3500,6 +3532,60 @@ class NetBuilder:
             guards=_guard_difference(variant.guards, _guard_difference(targeted.guards, base.guards)),
             provenance={k: v for k, v in variant.provenance.items() if k not in {"target", "effect", "targetId"}})
 
+    def aura_abilities(self) -> None:
+        """An activated ability an Aura grants the creature it enchants (`aura_lent`): its moves,
+        walked as a piece of the creature's controller, are made by each creature kind the Aura
+        may enchant (`enchants:` read), the piece's places its; sacrificing "this creature" takes
+        the creature. The piece itself makes none."""
+        for (side, aura), lent in sorted(self.aura_lent.items()):
+            for q, piece in lent:
+                moves = [t for t in self.net.transitions.values() if t.card == piece and t.side == q]
+                for t in moves:
+                    del self.net.transitions[t.id]
+                kinds = [kind for (s, kind) in sorted(self.net.kinds) if s == q
+                         and f"enchants:{side}:{aura}:{q}:{kind}" in self.net.places]
+                for t in moves:
+                    for kind in kinds:
+                        mine = {f"{zone}:{q}:{piece}": f"{zone}:{q}:{kind}"
+                                for zone in (*BATTLEFIELD_ZONES, "boostEot", "toughEot")}
+
+                        def moved(arcs: list[tuple[str, Expr]], to: dict[str, str] = mine) -> list[tuple[str, Expr]]:
+                            return [(to.get(p, p), w) for p, w in arcs]
+
+                        inputs = moved(t.inputs)
+                        if any(p in mine for p, _ in t.inputs) and f"creatures:{q}" not in {p for p, _ in inputs}:
+                            inputs.append((f"creatures:{q}", const(1)))  # the creature itself is sacrificed
+                        made = replace(
+                            t, id=f"{t.id}@by:{kind}", inputs=inputs, outputs=moved(t.outputs),
+                            reads=[*moved(t.reads), (f"enchants:{side}:{aura}:{q}:{kind}", const(1))],
+                            guards=list(t.guards), resets=list(t.resets),
+                            provenance={**t.provenance, "grantedTo": kind, "grantedBy": aura})
+                        for variant in self._self_keywords(made, q, kind, piece):
+                            self.net.add(variant)
+
+    def _self_keywords(self, t: Transition, q: str, kind: str, piece: str) -> list[Transition]:
+        """A granted ability's "this creature gains <keyword> until end of turn": the creature of
+        `kind` the move reads as its source moves to its derived kind, in the zone it is in."""
+        info = self.net.kinds.get((q, kind))
+        rules = (self.definitions.get(q, {}).get(piece) or {}).get("rules") or []
+        keywords = [str(e.get("keyword")) for rule in rules if isinstance(rule, Mapping)
+                    for e in rule.get("effects") or [] if isinstance(e, Mapping) and e.get("kind") == "grantKeyword"
+                    and (e.get("object") or {}).get("kind") == "self" and e.get("keyword")]
+        out = [t]
+        for keyword in keywords:
+            if info is None or keyword in info["keywords"]:
+                continue
+            nxt = []
+            for made in out:
+                read = {p for p, _ in made.reads}
+                for variant in self._grant_self(made, q, kind, info, keyword):
+                    here = next((p for p, _ in variant.inputs[len(made.inputs):]), None)
+                    if here in read:  # the source as the move found it
+                        variant.reads = [(p, w) for p, w in variant.reads if p != here]
+                        nxt.append(variant)
+            out = nxt or out
+        return out
+
     def granted_abilities(self) -> None:
         """An activated ability a spell grants a target creature of its caster's until end of
         turn (CR 613.1f): the cast has a variant per creature kind of that side, which leaves a
@@ -3700,7 +3786,9 @@ class NetBuilder:
                      if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.count(":") >= 2]
             put = [(p.split(":", 2)[1], p.split(":", 2)[2]) for p, _ in t.outputs
                    if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.count(":") >= 2]
-            for source in [k for k in taken if k in links]:
+            # one creature of a kind changes kind per move: a second of it taken (sacrificed, say)
+            # takes no Aura along
+            for source in dict.fromkeys(k for k in taken if k in links):
                 card = (self.net.kinds.get(source) or {}).get("card")
                 target = next((k for k in put if k not in taken and (self.net.kinds.get(k) or {}).get("card") == card),
                               None)  # the same card as another kind: not a creature entering alongside
@@ -5355,6 +5443,7 @@ class NetBuilder:
         self.zero_toughness_dies()
         self.damage_leaves()
         self.aura_links()
+        self.aura_abilities()
         self.auras_fall()
         self.auras_leave()
         self.count_bonuses()
