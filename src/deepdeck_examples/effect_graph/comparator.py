@@ -99,6 +99,21 @@ def _gained(net: PetriNet, side: str, kind: str) -> frozenset[str]:
     return frozenset((net.kinds[(side, kind)]["keywords"] - own) & SHOWN_KEYWORDS)
 
 
+def _land_mana(net: PetriNet, side: str, land: str) -> float:
+    """The mana a land's own ability makes when it taps (two for a land that adds {U}{R}; one
+    for most), read once from its mana moves and kept on the card's entry."""
+    card = net.cards.get(f"{side}:{land}")
+    if card is None:
+        return 1.0
+    if "manaMade" not in card:
+        ready, pool = f"bf:{side}:{land}", f"mana:{side}"
+        made = [w.constant() or 1.0 for t in net.transitions.values()
+                if t.kind == "mana" and t.card == land and any(p == ready for p, _ in t.inputs)
+                for p, w in t.outputs if p == pool]
+        card["manaMade"] = max(made, default=1.0)
+    return float(card["manaMade"])
+
+
 def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
     """The comparable quantities of a net marking."""
     out: dict[str, float] = defaultdict(float)
@@ -109,8 +124,8 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         out[f"lost:{side}"] = get(f"Lost:{side}", 0.0)
         for family in COUNTED:
             out[f"{family}:{side}"] = get(f"{family}:{side}", 0.0)
-        # mana left: the pool plus the untapped lands (the net makes mana before a cast, the
-        # Engine as it pays; which lands it taps is the Engine's choice)
+        # mana left: the pool plus the untapped lands, each the mana it makes (the net makes mana
+        # before a cast, the Engine as it pays; which lands it taps is the Engine's choice)
         out[f"manaLeft:{side}"] = get(f"mana:{side}", 0.0) + get(f"lands:{side}", 0.0)
     paired: dict[tuple[str, str], float] = defaultdict(float)
     for place, value in marking.items():
@@ -150,6 +165,9 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
                     out[f"manaLeft:{side}"] -= value
                 else:
                     out[f"tapped:{side}:{base}"] += value
+            elif land:
+                # an untapped land is worth the mana it makes (`lands` counted it as one)
+                out[f"manaLeft:{side}"] += (_land_mana(net, side, base) - 1.0) * value
             if zone in {"atk", "struck", "done", "blocking"}:
                 out[f"{'blocking' if zone == 'blocking' else 'attacking'}:{side}:{base}"] += value
         elif zone == "dmg":
