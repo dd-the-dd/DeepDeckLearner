@@ -560,6 +560,8 @@ def add_control_net(net: PetriNet) -> None:
                 elif place.startswith(f"once:{p}:"):
                     t.resets.append(place)
                     t.outputs.append((place, const(1)))
+                elif place.startswith(f"fresh:{p}:"):
+                    t.resets.append(place)  # its lands entered before this turn (`animated_variants`)
         if nxt_step == "draw":
             t.outputs.append((f"drawReq:{nxt_player}", const(1)))
         if step == "cleanup":
@@ -578,7 +580,9 @@ def add_control_net(net: PetriNet) -> None:
             # a keyword granted until end of turn ends: the creature is its base kind again
             for (side, kind), info in net.kinds.items():
                 if info.get("base"):
-                    t.transfers += [(f"{zone}:{side}:{kind}", f"{zone}:{side}:{info['base']}")
+                    # (a permanent that was a creature is no summoning-sick one: it is ready again)
+                    t.transfers += [(f"{zone}:{side}:{kind}",
+                                     f"{'bf' if zone == 'new' and info.get('animated') else zone}:{side}:{info['base']}")
                                     for zone in ("bf", "tapped", "new")]
                 if info.get("animated"):
                     # and it is no creature any more
@@ -3682,6 +3686,53 @@ class NetBuilder:
             ))
         return out or [base]
 
+    def animated_variants(self) -> None:
+        """A permanent that becomes a creature (`_animation`, its kind `card+creature`):
+        - its activation from a tapped permanent too (it stays tapped), unless its cost taps it:
+          then the tapped permanent is the one that becomes a creature, and an untapped one pays;
+        - a land played this turn (`fresh:`, until the next turn) becomes a summoning-sick
+          creature (`new:`, CR 302.6), the others a ready one;
+        - its mana abilities while it is a creature (`card+creature` taps for the same mana).
+        Run once the activations, the land plays and the mana abilities are built."""
+        animated = {(str(info.get("base")), q): kind for (q, kind), info in self.net.kinds.items() if info.get("animated")}
+        if not animated:
+            return
+        for card, q in animated:
+            self.net.place(f"fresh:{q}:{card}", "zone", q)
+        for t in list(self.net.transitions.values()):
+            kind = animated.get((str(t.card), str(t.side)))
+            if kind is None:
+                continue
+            q, card = str(t.side), str(t.card)
+            ready, tapped, fresh = f"bf:{q}:{card}", f"tapped:{q}:{card}", f"fresh:{q}:{card}"
+            made = f"bf:{q}:{kind}"
+            if t.kind == "land":
+                t.outputs.append((self.net.place(fresh, "zone", q), const(1)))
+            elif t.kind == "mana" and any(p == ready for p, _ in t.inputs):
+                swap = {ready: made, tapped: f"tapped:{q}:{kind}"}
+                self.net.add(replace(t, id=f"{t.id}@{kind}", inputs=[(swap.get(p, p), w) for p, w in t.inputs],
+                                     outputs=[(swap.get(p, p), w) for p, w in t.outputs],
+                                     provenance={**t.provenance, "animated": kind}))
+            elif t.kind == "activate" and any(p == made for p, _ in t.outputs) and any(p == ready for p, _ in t.inputs):
+                if any(p == tapped for p, _ in t.outputs):
+                    # its cost taps it: the permanent it tapped becomes the creature, tapped
+                    outputs = [(f"tapped:{q}:{kind}" if p == made else p, w) for p, w in t.outputs if p != tapped]
+                    inputs = list(t.inputs)
+                    inputs.remove(next(arc for arc in inputs if arc[0] == ready))
+                    t.outputs, t.inputs = outputs, inputs
+                    continue
+                self.net.add(replace(
+                    t, id=f"{t.id}@tapped", inputs=[(tapped if p == ready else p, w) for p, w in t.inputs],
+                    reads=[(tapped if p == ready else p, w) for p, w in t.reads],
+                    outputs=[(f"tapped:{q}:{kind}" if p == made else p, w) for p, w in t.outputs],
+                    provenance={**t.provenance, "animatedFrom": "tapped"}))
+                self.net.add(replace(
+                    t, id=f"{t.id}@fresh", inputs=[*t.inputs, (self.net.place(fresh, "zone", q), const(1))],
+                    outputs=[(f"new:{q}:{kind}" if p == made else p, w) for p, w in t.outputs],
+                    provenance={**t.provenance, "animatedFrom": "fresh"}))
+                # a ready one: one of the untapped ones that did not enter this turn
+                t.guards = [*t.guards, Guard(ready, ">=", Lin(1.0, ((1.0, fresh, False),)))]
+
     def land_play(self, side: str, name: str, definition: Mapping[str, Any], *, card: str | None = None) -> None:
         sources: list[tuple[str, list[tuple[str, Expr]]]] = [("hand", [])]
         if self.permissions.get(f"landsFromGraveyard:{side}"):
@@ -6172,6 +6223,7 @@ class NetBuilder:
                 if _is_type(definition, "Land"):
                     self.basic_mana(side, name, definition, rules)
         self.casts()
+        self.animated_variants()
         self.picked_enters()
         self.granted_abilities()
         self.derived_abilities()
@@ -7279,6 +7331,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 and (side, name + ANIMATED) in net.kinds
             if animated:
                 kind, creature = name + ANIMATED, True
+            elif not creature and f"fresh:{side}:{name}" in net.places and \
+                    (card.get("summoningSick") or card.get("summoningSickness")):
+                marking[f"fresh:{side}:{name}"] += 1  # it entered this turn (`animated_variants`)
             keywords_on = [*((engine_stats.get("keywords") or ()) if isinstance(engine_stats, Mapping) else ()),
                            *worn.get(str(card.get("instanceId") or ""), ())]
             if creature and keywords_on and (side, kind) in net.kinds:
