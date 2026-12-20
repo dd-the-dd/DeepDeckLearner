@@ -618,8 +618,11 @@ TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwner
                             "tapPermanent", "gainControlPermanent", "damageByPower"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
 UNKNOWN_KIND = "unlisted"
-"""The kind of a creature on the battlefield that no list names (a token, a stolen card): power 0,
+"""The kind of a creature on the battlefield that no list names (a card no deck shows): power 0,
 its live power carried by the kind's boost."""
+UNKNOWN_TOKEN = "unlistedToken"
+"""The same for a token no card of the decks makes: dying, it goes nowhere (CR 111.7)."""
+UNKNOWN_KINDS = (UNKNOWN_KIND, UNKNOWN_TOKEN)
 
 
 def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughness: float,
@@ -629,9 +632,9 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
     dealt damage), Blocking, and its DamageMarked place `dmg`."""
     net.kinds[(side, kind)] = {"power": float(power), "toughness": float(max(1.0, toughness)),
                                "keywords": frozenset(k for k in keywords if k in COMBAT_KEYWORDS),
-                               "card": card or (None if kind == UNKNOWN_KIND else kind),
-                               "cardCopy": not kind.startswith("token:") and kind != UNKNOWN_KIND,
-                               "token": kind.startswith("token:")}
+                               "card": card or (None if kind in UNKNOWN_KINDS else kind),
+                               "cardCopy": not kind.startswith("token:") and kind not in UNKNOWN_KINDS,
+                               "token": kind.startswith("token:") or kind == UNKNOWN_TOKEN}
     for zone in ("bf", "tapped", "new", "atk", "struck", "done", "blocking", "dmg", *BONUS_ZONES):
         net.place(f"{zone}:{side}:{kind}", "combat" if zone not in {"bf", "tapped", "new"} else "card", side,
                   conserved=zone not in BONUS_ZONES)
@@ -971,7 +974,10 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     for suffix, guards, damage in _deaths(p, a, info, f"blockedKind:{p}:{a}"):
         net.add(Transition(
             f"die:{p}:{a}:{q}:{label}{suffix}", "die", p, info["card"], f"{a} dies blocked by {label}",
-            urgent=True, guards=guards, inputs=[(f"dmg:{p}:{a}", damage), (pair, const(1)), *_dies(p)],
+            urgent=True, guards=guards,
+            # it leaves the kind's blocked attackers: the last one takes all the damage left
+            inputs=[(f"dmg:{p}:{a}", damage), (pair, const(1)), *_dies(p),
+                    (f"blockedKind:{p}:{a}", Least(const(1), tokens(f"blockedKind:{p}:{a}")))],
             outputs=_to_graveyard(p, info),
         ))
 
@@ -2226,7 +2232,7 @@ class NetBuilder:
         out = [] if own else [base]
         pump = effect.get("pump")
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if kind == UNKNOWN_KIND:
+            if kind in UNKNOWN_KINDS:
                 continue
             if keyword in info["keywords"]:
                 continue
@@ -2282,7 +2288,7 @@ class NetBuilder:
             # or it has it printed): the ability may still be activated, its costs paid, with
             # nothing to move; its pump lands on that kind
             for (q, kind), info in sorted(self.net.kinds.items()):
-                if q != side or kind == UNKNOWN_KIND or keyword not in info["keywords"] or \
+                if q != side or kind in UNKNOWN_KINDS or keyword not in info["keywords"] or \
                         (info.get("base") or kind) != effect.get("source"):
                     continue
                 source_kind = str(info.get("base") or kind)
@@ -2378,7 +2384,7 @@ class NetBuilder:
         moves: dict[str, str] = {}
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
-            if q not in sides or kind == UNKNOWN_KIND or keyword in info["keywords"] or \
+            if q not in sides or kind in UNKNOWN_KINDS or keyword in info["keywords"] or \
                     (target.get("where") and definition is not None and not self.kind_accepts(definition, info, target["where"])):
                 continue
             if keyword == "haste":
@@ -2500,7 +2506,7 @@ class NetBuilder:
         if not sides:
             return [base]
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if q not in sides or kind == UNKNOWN_KIND or another and q == side and info.get("card") == base.card:
+            if q not in sides or kind in UNKNOWN_KINDS or another and q == side and info.get("card") == base.card:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if edge.get("filter") and not self.kind_accepts(definition, info, edge["filter"]):
@@ -3202,7 +3208,7 @@ class NetBuilder:
         out = [base]  # it copies nothing: it enters as itself (with no toughness, it dies: `zero_toughness_dies`)
         for (q, kind), info in sorted(self.net.kinds.items()):
             copied = self.definitions.get(side, {}).get(str(info.get("card") or kind))
-            if q != side or kind in (UNKNOWN_KIND, name) or info.get("parents") or copied is None or \
+            if q != side or kind in (*UNKNOWN_KINDS, name) or info.get("parents") or copied is None or \
                     not self._matches(copied, choice):
                 continue
             enters, taken = self.enter_arcs(side, kind, copied), list[tuple[str, Expr]]()
@@ -3224,7 +3230,7 @@ class NetBuilder:
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
             printed = str(definition.get("toughness", ""))
-            if (q, kind) in self.shrunk and kind != UNKNOWN_KIND and (q, kind) not in self.zero_dies_done:
+            if (q, kind) in self.shrunk and kind not in UNKNOWN_KINDS and (q, kind) not in self.zero_dies_done:
                 # toughEot <= -(its body's toughness + its lasting bonuses)
                 rhs = Lin(-float(info["toughness"]), tuple((-c, place, h) for c, place, h in _lasting(q, kind, info, "tough")),
                           floor=-1e9)
@@ -3236,7 +3242,7 @@ class NetBuilder:
                         inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)], outputs=_to_graveyard(q, info)))
                 self.zero_dies_done.add((q, kind))
                 continue
-            if kind == UNKNOWN_KIND or info.get("parents") or not printed.lstrip("-").isdigit() or float(printed) > 0:
+            if kind in UNKNOWN_KINDS or info.get("parents") or not printed.lstrip("-").isdigit() or float(printed) > 0:
                 continue
             # tough + toughEot <= -printed
             left = Lin(-float(printed), ((-1.0, f"toughEot:{q}:{kind}", False),), floor=-1e9)
@@ -3302,7 +3308,7 @@ class NetBuilder:
         out: list[Transition] = []
         for (q, kind), info in sorted(self.net.kinds.items(), key=lambda item: (owners.index(item[0][0])
                                                                                if item[0][0] in owners else 9, item[0][1])):
-            if q not in owners or kind == UNKNOWN_KIND:
+            if q not in owners or kind in UNKNOWN_KINDS:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")), {})
             more_power, more_toughness = _per_attachment(definition)
@@ -3617,7 +3623,7 @@ class NetBuilder:
         `granted` token on the kind; the ability, walked as a piece, is activated by a creature of
         that kind (its {T} taps it) and uses the token up. The tokens go at the cleanup step."""
         for side, granted in self.lent.items():
-            kinds = [kind for (q, kind) in sorted(self.net.kinds) if q == side and kind != UNKNOWN_KIND]
+            kinds = [kind for (q, kind) in sorted(self.net.kinds) if q == side and kind not in UNKNOWN_KINDS]
             for card, pieces in granted.items():
                 for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == side
                           and t.card == card]:
@@ -3672,8 +3678,8 @@ class NetBuilder:
                 if fight is None:
                     continue
                 pump = fight["pump"]
-                mine = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == side and k != UNKNOWN_KIND]
-                theirs = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == foe and k != UNKNOWN_KIND]
+                mine = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == side and k not in UNKNOWN_KINDS]
+                theirs = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == foe and k not in UNKNOWN_KINDS]
                 for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == side
                           and t.card == name]:
                     if not mine or not theirs:
@@ -3766,7 +3772,7 @@ class NetBuilder:
             others = tuple((-1.0, p, False) for p in (*(f"{zone}:{q}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
                                                          if zone != "bf"), *pairs.get((q, kind), [])))
             minus = f"mctr:{q}:{kind}"
-            if kind != UNKNOWN_KIND and minus in self.net.places:
+            if kind not in UNKNOWN_KINDS and minus in self.net.places:
                 # its -1/-1 counters leave with the last creature of the kind (a new object, CR 400.7)
                 self.net.add(Transition(
                     f"mctr:{q}:{kind}:leaves", "clear", q, info.get("card"), f"the counters on {kind} leave with it",
@@ -3774,7 +3780,7 @@ class NetBuilder:
                                                                                                           floor=-1e9))],
                     inputs=[(minus, tokens(minus))]))
             marked = f"dmg:{q}:{kind}"
-            if kind == UNKNOWN_KIND or marked not in self.net.places:
+            if kind in UNKNOWN_KINDS or marked not in self.net.places:
                 continue
             self.net.add(Transition(
                 f"dmg:{q}:{kind}:leaves", "clear", q, info.get("card"), f"the damage on {kind} leaves with it",
@@ -3793,7 +3799,7 @@ class NetBuilder:
                         "Creature" not in str(where):
                     continue
                 for (q, kind), info in self.net.kinds.items():
-                    if kind == UNKNOWN_KIND or info.get("card") is None:
+                    if kind in UNKNOWN_KINDS or info.get("card") is None:
                         continue
                     creature = self.definitions.get(q, {}).get(str(info.get("card")))
                     if self.kind_accepts(creature, info, where):
@@ -3899,7 +3905,7 @@ class NetBuilder:
                 # not its maker
                 made = kind.startswith("token:")
                 definition = MADE_TOKEN if made else self.definitions.get(q, {}).get(str(info.get("card") or kind))
-                if k_side != q or kind == UNKNOWN_KIND or definition is None or \
+                if k_side != q or kind in UNKNOWN_KINDS or definition is None or \
                         not self.kind_accepts(definition, info, where):
                     continue
                 for zone in BATTLEFIELD_ZONES:
@@ -4036,7 +4042,7 @@ class NetBuilder:
                 for (side, kind), info in sorted(self.net.kinds.items()):
                     card = str(info.get("card") or kind)
                     definition = self.definitions[q].get(card) or self.definitions[other(q)].get(card)
-                    if side != q or kind == UNKNOWN_KIND or definition is None or \
+                    if side != q or kind in UNKNOWN_KINDS or definition is None or \
                             not _kind_matches(definition, info["keywords"], where, self._matches):
                         continue
                     kept.append((self.net.place(f"swept:{q}:{kind}", "rule", q), weight))
@@ -4197,7 +4203,7 @@ class NetBuilder:
         self.per_kind.add(place)
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
-            if q != side or kind == UNKNOWN_KIND or info.get("parents") or kind.startswith("stolen:") or \
+            if q != side or kind in UNKNOWN_KINDS or info.get("parents") or kind.startswith("stolen:") or \
                     definition is None or (where and not self._matches(definition, where)):
                 continue
             here = self.net.place(f"{place}@{kind}", "event", side, f"{kind} enters")
@@ -4255,7 +4261,7 @@ class NetBuilder:
             self.net.add(Transition(f"attach:{side}:{name}:stays", "attach", side, name, f"{name} stays",
                                     inputs=[(request, const(1))], provenance={"card": name, "attach": "stays"}))
             kinds = [k for (q, k), info in sorted(self.net.kinds.items())
-                     if q == side and k != UNKNOWN_KIND and not info.get("parents") and not k.startswith("stolen:")]
+                     if q == side and k not in UNKNOWN_KINDS and not info.get("parents") and not k.startswith("stolen:")]
             requests = [(request, None), *((f"{request}>{k}", k) for k in kinds if f"{request}>{k}" in self.net.places)]
             once = self._not_moved_this_turn(side, name)
             moved = [(guard.place, const(1)) for guard in once]  # it has moved this turn
@@ -4485,7 +4491,7 @@ class NetBuilder:
                 counted = [arc for arc in t.outputs if arc[0].startswith("counters:")]
                 kept = [arc for arc in t.outputs if arc not in counted[:1]]
                 for (q, kind), info in sorted(self.net.kinds.items()):
-                    if q not in sides or kind == UNKNOWN_KIND:
+                    if q not in sides or kind in UNKNOWN_KINDS:
                         continue
                     definition = self.definitions.get(q, {}).get(str(info.get("card")))
                     if where and definition is not None and not self.kind_accepts(definition, info, where):
@@ -4540,7 +4546,7 @@ class NetBuilder:
             for t in out:
                 for (q, kind), info in sorted(self.net.kinds.items()):
                     definition = self.definitions.get(q, {}).get(str(info.get("card")))
-                    if q not in sides or kind == UNKNOWN_KIND or \
+                    if q not in sides or kind in UNKNOWN_KINDS or \
                             (where and definition is not None and not self.kind_accepts(definition, info, where)):
                         continue
                     shield = self.net.place(f"shield:{q}:{kind}", "rule", q, conserved=False)
@@ -4634,7 +4640,7 @@ class NetBuilder:
         outputs = [arc for arc in t.outputs if arc not in counted[:1]]
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
-            if q not in sides or kind == UNKNOWN_KIND or (target.get("where") and definition is not None
+            if q not in sides or kind in UNKNOWN_KINDS or (target.get("where") and definition is not None
                                                            and not self._matches(definition, target["where"])):
                 continue
             # amount while the kind is on the battlefield, else 0: max(amount, amount * creatures)
@@ -4807,7 +4813,7 @@ class NetBuilder:
         base_inputs = [arc for arc in t.inputs if arc is not counted]
         variants = []
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if q != side or kind == UNKNOWN_KIND:
+            if q != side or kind in UNKNOWN_KINDS:
                 continue
             if exclude_source and info.get("card") == name:
                 continue
@@ -5404,7 +5410,7 @@ class NetBuilder:
         accepted: dict[str, Mapping[str, Any]] = {}
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
-            if q != side or kind == UNKNOWN_KIND or definition is None or another and info.get("card") == name or \
+            if q != side or kind in UNKNOWN_KINDS or definition is None or another and info.get("card") == name or \
                     where and not self.kind_accepts(definition, info, where):
                 continue
             accepted[kind] = info
@@ -5453,7 +5459,8 @@ class NetBuilder:
                         self.net.kinds[(side, name)].update(cardCopy=False, token=True)
                     elif name in self.faces[side]:
                         self.net.kinds[(side, name)]["card"] = self.faces[side][name]  # a face dies as its card
-            register_kind(self.net, side, UNKNOWN_KIND, power=0.0, toughness=1.0)
+            for unknown in UNKNOWN_KINDS:
+                register_kind(self.net, side, unknown, power=0.0, toughness=1.0)
         self.base_kinds = frozenset(self.net.kinds)
         for (side, kind), info in self.seed_kinds.items():
             if (side, kind) not in self.net.kinds:
@@ -6382,7 +6389,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             owner = str(card.get("owner") or "")
             stolen = bool(owner) and owner != str(card.get("controller") or owner) and (side, f"stolen:{name}") in net.kinds
             kind = f"stolen:{name}" if stolen else \
-                name if (side, name) in net.kinds or not creature else UNKNOWN_KIND
+                name if (side, name) in net.kinds or not creature else \
+                UNKNOWN_TOKEN if card.get("isToken") or "Token" in str(definition.get("typeLine") or "").split() \
+                else UNKNOWN_KIND
             for aura_side, aura in auras_on.get(str(card.get("instanceId") or ""), []):
                 kind = derived_by.get((aura_side, aura, side, kind), kind)
             engine_stats = stats.get(str(card.get("instanceId") or ""))
