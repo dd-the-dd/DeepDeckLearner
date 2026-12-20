@@ -278,8 +278,12 @@ def compare(predicted: Mapping[str, float], observed: Mapping[str, float], *,
     compared as changes from it. `skip` lists key prefixes neither side can see."""
     skipped = tuple(skip)
     out: list[Divergence] = []
-    for key in sorted(set(predicted) | set(observed)):
-        if skipped and key.startswith(skipped):
+    keys = set(predicted) | set(observed)
+    # a player both sides show lost: the game is over (CR 104.1), and what the Engine does with
+    # the loser's objects after it is no play to compare; only who lost is
+    over = any(k.startswith("lost:") and predicted.get(k, 0.0) >= 1 and observed.get(k, 0.0) >= 1 for k in keys)
+    for key in sorted(keys):
+        if skipped and key.startswith(skipped) or over and not key.startswith("lost:"):
             continue
         p, o = predicted.get(key, 0.0), observed.get(key, 0.0)
         if baseline is not None and key.split(":", 1)[0] in CHANGES:
