@@ -888,6 +888,8 @@ def test_transform_planeswalker_face_keeps_starting_loyalty(
 
     assert tamiyo["faces"][1]["loyalty"] == "2"
     assert oracle_request(tamiyo)["faces"][1]["loyalty"] == "2"
+    assert "loyalty" not in oracle_request(tamiyo)
+    assert oracle_request({"name": "Walker", "typeLine": "Planeswalker", "loyalty": "3"})["loyalty"] == "3"
 
 
 def test_compiled_transform_faces_keep_planeswalker_loyalty(
