@@ -560,6 +560,14 @@ def add_control_net(net: PetriNet) -> None:
                 elif place.startswith(f"once:{p}:"):
                     t.resets.append(place)
                     t.outputs.append((place, const(1)))
+        if nxt_step == "declareBlockers":
+            # summoning sickness keeps a creature from attacking and from {T}, not from blocking
+            # (CR 302.6): the defending player's creatures that entered this turn (an undying
+            # return, a flash creature) block as the others do
+            for q in players:
+                if q != nxt_player:
+                    t.transfers += [(place, f"bf:{q}:{place.split(':', 2)[2]}") for place in list(net.places)
+                                    if place.startswith(f"new:{q}:")]
         if nxt_step == "draw":
             t.outputs.append((f"drawReq:{nxt_player}", const(1)))
         if step == "cleanup":
@@ -7098,6 +7106,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         sides["me" if str(player.get("id")) == me_id else "opponent"] = player
     marking: dict[str, float] = defaultdict(float)
     lost = [s for s, p in sides.items() if p.get("hasLost")]
+    turn_of = int(observation.get("activePlayer", 0) or 0)
+    active_now = str(players[turn_of].get("id")) if 0 <= turn_of < len(players) else me_id
+    blocks_now = ENGINE_STEPS.get(str(observation.get("step") or ""), "") == "declareBlockers"
     combat = observation.get("combat") or {}
     live_stats = observation.get("calculatedStats")
     stats: Mapping[str, Any] = live_stats if isinstance(live_stats, Mapping) else {}
@@ -7260,7 +7271,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
             # 702.10): a land or an artifact that entered this turn taps at once
             # the haste of its kind, or of the card as the Engine shows it (a haste granted this turn)
+            # as blocks are declared, the defending player's creatures block, sick or not (CR 302.6)
             sick = bool(card.get("summoningSick") or card.get("summoningSickness")) and creature \
+                and not (blocks_now and (side == "me") != (active_now == me_id)) \
                 and "haste" not in (net.kinds.get((side, kind)) or {}).get("keywords", ()) \
                 and "haste" not in _keywords(definition)
             zone = "tapped" if tapped else "new" if sick else "bf"
