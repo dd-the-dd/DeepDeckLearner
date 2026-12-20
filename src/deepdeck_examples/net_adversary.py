@@ -694,7 +694,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             fit = [a for a in narrowed if any(aimed_at(i) and _dressed(decision, i, own) == derived
                                               for i in _target_ids(_without(a, costs.get(a.id, set()))))]
             narrowed = fit or narrowed
-            counters = _counted(info)
+            counters = _counted(info or {})
             if counters is not None:
                 # a counted kind (`X [n]`): the copy with its n +1/+1 counters
                 fit = [a for a in narrowed if any(aimed_at(i) and _plus_counters(decision.game.card(i)) == counters
@@ -1116,7 +1116,7 @@ def _named(net: PetriNet, t: Transition) -> list[tuple[str, str, int | None]]:
         return str(info.get("card") or kind), q, _counted(info)
 
     p = t.provenance
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, int | None]] = []
     fight = p.get("fight")
     if isinstance(fight, list | tuple) and len(fight) == 2:
         out += [card(side, fight[0]), card(foe, fight[1])]
