@@ -438,6 +438,36 @@ class PetriNet:
         }
 
 
+def _transition_key(t: Transition) -> tuple[Any, ...]:
+    """What a transition does (its arcs, guards, resets, transfers, generic part, limits) and whose
+    move it is: two with the same key are the same move under two ids. Arcs and guards in any order
+    (`fire` reads weights on the marking before it); transfers in order (they apply one by one)."""
+    return (t.kind, t.side, t.card, tuple(sorted(map(repr, t.inputs))), tuple(sorted(map(repr, t.reads))),
+            tuple(sorted(map(repr, t.guards))), tuple(sorted(map(repr, t.outputs))), tuple(sorted(t.resets)),
+            tuple(t.transfers), repr(t.generic), t.max_fires, t.urgent, t.priority, t.batch,
+            bool(t.provenance.get("unlikely")), t.provenance.get("approximate"))
+
+
+def merge_duplicates(net: PetriNet) -> None:
+    """Moves built twice under two ids (two blockers of one kind striking alike, one target reached
+    by two orders of variant tags) become one: the first id is kept and records the others in its
+    provenance (`merged`); the moves waiting on the stack (`resolvers`) point to it. A limited move
+    (`max_fires`, counted per id) is kept as it is."""
+    kept: dict[tuple[Any, ...], Transition] = {}
+    alias: dict[str, Transition] = {}
+    for tid, t in list(net.transitions.items()):
+        if t.max_fires is not None:
+            continue
+        first = kept.setdefault(_transition_key(t), t)
+        if first is not t:
+            first.provenance = {**first.provenance, "merged": [*first.provenance.get("merged", []), tid]}
+            alias[tid] = first
+            del net.transitions[tid]
+    if alias:
+        net.resolvers = {mark: list({id(x): x for x in (alias.get(s.id, s) for s in steps)}.values())
+                         for mark, steps in net.resolvers.items()}
+
+
 def _pay_generic(marking: dict[str, float], side: str, amount: float) -> None:
     """The generic part of a cost, taken from the colour places (colourless first, then the most
     plentiful colour) once the coloured pips are paid."""
@@ -6173,6 +6203,7 @@ class NetBuilder:
         self.colors_spent_counters()
         self.self_pumps_shared()
         self.lost_players_triggers()
+        merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
 
