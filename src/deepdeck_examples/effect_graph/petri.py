@@ -580,6 +580,10 @@ def add_control_net(net: PetriNet) -> None:
                 if info.get("base"):
                     t.transfers += [(f"{zone}:{side}:{kind}", f"{zone}:{side}:{info['base']}")
                                     for zone in ("bf", "tapped", "new")]
+                if info.get("animated"):
+                    # and it is no creature any more
+                    t.inputs.append((f"creatures:{side}", Lin(0.0, tuple((1.0, f"{zone}:{side}:{kind}", False)
+                                                                        for zone in ("bf", "tapped", "new")))))
         combat_pass_arcs(net, t, player, step, nxt_step)
         for q in players:
             for event_place in list(net.places):
@@ -1458,6 +1462,34 @@ def _is_type(definition: Mapping[str, Any], card_type: str) -> bool:
     return card_type in str(definition.get("typeLine", ""))
 
 
+ANIMATED = "+creature"
+"""The suffix of the kind a noncreature permanent is while it is a creature (`_animation`)."""
+
+
+def _animation(definition: Mapping[str, Any]) -> tuple[int, float, float, frozenset[str]] | None:
+    """A noncreature permanent's activated ability that makes it a creature until end of turn (an
+    `addCardType` Creature on itself, its body from `setBasePowerToughness` on itself, the keywords
+    it grants itself until end of turn): (the ability's rule index, power, toughness, keywords).
+    None for a creature card, or a permanent with no such ability."""
+    if _is_type(definition, "Creature"):
+        return None
+    for index, rule in enumerate(definition.get("rules") or []):
+        if not isinstance(rule, Mapping) or rule.get("kind") != "activatedAbility":
+            continue
+        effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)
+                   and (e.get("object") or {}).get("kind") == "self"
+                   and (e.get("duration") or {}).get("kind") == "untilEndOfCurrentTurn"]
+        if not any(e.get("kind") == "addCardType" and e.get("cardType") == "Creature" for e in effects):
+            continue
+        body = next((e for e in effects if e.get("kind") == "setBasePowerToughness"), None)
+        values = [(body or {}).get(key) or {} for key in ("power", "toughness")]
+        if any(v.get("kind") != "integer" for v in values):
+            continue
+        keywords = frozenset(str(e["keyword"]) for e in effects if e.get("kind") == "grantKeyword" and e.get("keyword"))
+        return index, _number(values[0].get("value")), _number(values[1].get("value")), keywords
+    return None
+
+
 def _keyword_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Keyword abilities of the front face (a single ability or a group)."""
     found: list[Mapping[str, Any]] = []
@@ -2121,7 +2153,13 @@ class NetBuilder:
                 elif resource == "creatures":
                     power = edge.get("power")
                     power_expr = self.quantity(power, owner) if power is not None else const(0)
-                    if edge.get("untilEndOfTurn"):
+                    animation = _animation(self.definitions.get(side, {}).get(name) or {})
+                    if edge.get("untilEndOfTurn") and animation is not None and animation[0] == index and \
+                            (side, name + ANIMATED) in self.net.kinds:
+                        # it becomes a creature: the untapped permanent moves to its creature kind
+                        inputs.append((f"bf:{side}:{name}", const(1)))
+                        outputs += [(f"bf:{side}:{name}{ANIMATED}", const(1)), (f"creatures:{side}", const(1))]
+                    elif edge.get("untilEndOfTurn"):
                         outputs.append((f"powerEot:{owner}", power_expr))
                     elif str(edge.get("provenance", {}).get("path", "")).startswith("typeLine"):
                         continue  # the creature's own body: its cast adds it
@@ -2367,6 +2405,9 @@ class NetBuilder:
         if index >= len(rules):
             return []
         out: list[tuple[Mapping[str, Any], str, str]] = []
+        animation = _animation(self.definitions.get(side, {}).get(name) or {})
+        if animation is not None and animation[0] == index and (side, name + ANIMATED) in self.net.kinds:
+            return out  # the keywords it gives itself as it becomes a creature are its kind's
         for effect in rules[index].get("effects") or []:
             if not isinstance(effect, Mapping) or effect.get("kind") != "grantKeyword":
                 continue
@@ -6063,6 +6104,13 @@ class NetBuilder:
                         self.net.kinds[(side, name)].update(cardCopy=False, token=True)
                     elif name in self.faces[side]:
                         self.net.kinds[(side, name)]["card"] = self.faces[side][name]  # a face dies as its card
+                elif (animation := _animation(definition)) is not None and name not in self.borrowed[side]:
+                    # a land (or artifact) that becomes a creature until end of turn: a kind of its
+                    # own, the permanent again in cleanup (`base`)
+                    _, power, toughness, keywords = animation
+                    kind = register_kind(self.net, side, name + ANIMATED, power=power, toughness=toughness,
+                                         keywords=keywords, card=name)
+                    self.net.kinds[(side, kind)].update(base=name, animated=True)
             for unknown in UNKNOWN_KINDS:
                 register_kind(self.net, side, unknown, power=0.0, toughness=1.0)
         self.base_kinds = frozenset(self.net.kinds)
@@ -6905,15 +6953,16 @@ class NetBuilder:
     def artifacts_leave(self) -> None:
         """An artifact creature that leaves the battlefield (it dies in combat, it is destroyed,
         sacrificed, exiled or bounced) leaves its controller's artifact count too, as it entered
-        it (`enter_arcs`). Run once every move that takes a creature away is built."""
+        it (`enter_arcs`); a land that is a creature (`_animation`) its land count. Run once every
+        move that takes a creature away is built."""
         for t in self.net.transitions.values():
             for side, kind, _ in self._leaving(t):
                 info = self.net.kinds.get((side, kind))
                 definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
-                count = f"artifacts:{side}"
-                if info is None or not _is_type(definition, "Artifact") or any(p == count for p, _ in t.inputs):
-                    continue
-                t.inputs.append((count, Least(const(1), tokens(count))))
+                for card_type, count in (("Artifact", f"artifacts:{side}"), ("Land", f"lands:{side}")):
+                    if info is None or not _is_type(definition, card_type) or any(p == count for p, _ in t.inputs):
+                        continue
+                    t.inputs.append((count, Least(const(1), tokens(count))))
 
     def left_this_turn(self) -> None:
         """Every move that takes a permanent of a player's off the battlefield counts it in that
@@ -7225,6 +7274,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             if creature and plus_on and (side, f"{kind} [{int(plus_on)}]") in net.kinds:
                 kind = f"{kind} [{int(plus_on)}]"  # entered with its counters (`counted_kind`)
             engine_stats = stats.get(str(card.get("instanceId") or ""))
+            # a noncreature permanent the Engine shows with a power is a creature now (`_animation`)
+            animated = not creature and isinstance(engine_stats, Mapping) and "currentPower" in engine_stats \
+                and (side, name + ANIMATED) in net.kinds
+            if animated:
+                kind, creature = name + ANIMATED, True
             keywords_on = [*((engine_stats.get("keywords") or ()) if isinstance(engine_stats, Mapping) else ()),
                            *worn.get(str(card.get("instanceId") or ""), ())]
             if creature and keywords_on and (side, kind) in net.kinds:
@@ -7278,6 +7332,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             for card_type, count in (("Land", "lands"), ("Creature", "creatures"), ("Artifact", "artifacts")):
                 if card_type in str(definition.get("typeLine") or card.get("typeLine") or ""):
                     marking[f"{count}:{side}"] += 1
+            if animated:
+                marking[f"creatures:{side}"] += 1
             for target, weight in net.cards.get(f"{side}:{name}", {}).get("presence", []):
                 if target.startswith("landDrops:"):
                     continue  # the land drops left are read from the observation
