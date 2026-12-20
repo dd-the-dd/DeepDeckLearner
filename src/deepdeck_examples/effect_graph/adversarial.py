@@ -1048,7 +1048,9 @@ class AndOrSearch:
                 on_path.add(id(current))
             if not current.evaluated:
                 self._init(current, horizon)
-            elif current.children is None and not (self.shared is not None and self._import(current)):
+            elif current.children is None and current.imported < 0 \
+                    and not (self.shared is not None and self._import(current)):
+                # (a node another worker solved, imported now or before, is not expanded here)
                 nodes += 1
                 self._expand(current, their_plan, horizon)
             self._propagate(current)
