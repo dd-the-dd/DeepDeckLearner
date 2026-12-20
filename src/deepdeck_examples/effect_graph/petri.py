@@ -1601,6 +1601,7 @@ class NetBuilder:
         self.attached_deaths: list[tuple[str, str, str]] = []
         self.saga_chapters: defaultdict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
         """(side, Saga) to its chapters and the trigger place each one fills."""
+        self.delayed_exiles: set[tuple[str, str, str]] = set()
         self.combat_triggers: list[tuple[str, str, str, str]] = []
         """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
@@ -1652,6 +1653,9 @@ class NetBuilder:
                     if isinstance(objects.get("zone") or quantity.get("zone"), Mapping) else None
                 where = objects.get("where") or quantity.get("where")
                 if kind == "countPermanents" or zone == "battlefield":
+                    attached = self._attached_count(where)
+                    if attached is not None:
+                        return attached
                     named = self._named_count(where, quantity.get("player") or objects.get("controller"), side)
                     if named is not None:
                         return named
@@ -1679,6 +1683,30 @@ class NetBuilder:
                 return const(round(value, 3))
             self.net.unclassified[f"quantity:{kind}"] += 1
         return const(1)
+
+    def _attached_count(self, where: Any) -> Expr | None:
+        """The Auras and Equipment attached to the ability's own creature ("for each Aura and
+        Equipment attached to it"): the links of each Aura (`enchants:`) and Equipment (`carry:`)
+        to the creature's kinds. None for a filter without "attached to it"."""
+        from .cast_profile import _walk
+
+        if self._scope is None or not isinstance(where, Mapping) or not any(
+                node.get("kind") == "attachedTo" and (node.get("object") or {}).get("kind") == "self"
+                for node in _walk(where)):
+            return None
+        side, name = self._scope
+        kinds = sorted(kind for (q, kind), info in self.net.kinds.items()
+                       if q == side and (info.get("card") or kind) == name)
+        text = json.dumps(where)
+        terms = []
+        for owner, definitions in sorted(self.definitions.items()):
+            for card, definition in sorted(definitions.items()):
+                aura = '"Aura"' in text and "Aura" in str(definition.get("typeLine") or "")
+                equipment = '"Equipment"' in text and _is_type(definition, "Equipment") and owner == side
+                for kind in kinds if aura or equipment else []:
+                    place = f"enchants:{owner}:{card}:{side}:{kind}" if aura else f"carry:{owner}:{card}:{kind}"
+                    terms.append((1.0, place, False))
+        return Lin(0.0, tuple(terms), floor=0.0)
 
     def _named_count(self, where: Any, player: Any, side: str) -> Expr | None:
         """The permanents a filter finer than a card type accepts ("the number of Swamps you
@@ -1892,8 +1920,16 @@ class NetBuilder:
                             token = f"token:{name}:{index}"
                             value = power_expr.constant() or 0.0
                             register_kind(self.net, owner, token, power=value, toughness=max(1.0, value), card=name)
+                        # a token with haste may attack at once: it enters ready
+                        ready = "haste" in self.net.kinds[(owner, token)]["keywords"]
                         outputs += [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
-                                    (f"new:{owner}:{token}", amount)]
+                                    (f"{'bf' if ready else 'new'}:{owner}:{token}", amount)]
+                        step = _delayed_exile_step(ability_card, str(edge.get("provenance", {}).get("path", "")))
+                        if step is not None:
+                            # "exile them at the beginning of the next end step": the tokens owed (`delayed_exiles`)
+                            place = self.net.place(f"delayed:{owner}:{token}:{step}", "rule", owner)
+                            self.delayed_exiles.add((owner, token, step))
+                            outputs.append((place, amount))
                 elif resource == "counters":
                     counter = str(edge.get("counter") or "")
                     outputs.append((f"poison:{owner}" if counter == "poison" else f"counters:{owner}", amount))
@@ -5553,6 +5589,7 @@ class NetBuilder:
         self.held_targets()
         self.draws_at_once()
         self.dredges()
+        self.delayed_exile_moves()
         self.zone_change_signals()
         self.attached_death_signals()
         self.combat_signals()
@@ -6129,6 +6166,29 @@ class NetBuilder:
                 inputs=[(lore[final], const(1)), (f"bf:{side}:{name}", const(1)), (f"perms:{side}", const(1))],
                 outputs=[(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))],
                 provenance={"card": name, "saga": final}))
+
+    def delayed_exile_moves(self) -> None:
+        """"At the beginning of the next end step, exile the tokens": once its controller's end
+        step comes, each token owed (`delayed:side:kind:step`) leaves the battlefield from
+        wherever it is (a token exiled ceases to exist); one owed with none of its kind left (it
+        died first) is forgotten."""
+        for owner, token, step in sorted(self.delayed_exiles):
+            owed = f"delayed:{owner}:{token}:{step}"
+            now = Guard(phase_place(owner, step), ">=", const(1))
+            for zone in (*IDLE_ZONES, "atk"):
+                self.net.add(Transition(
+                    f"delayed:{owner}:{token}:{step}:exile{'' if zone == 'bf' else '@' + zone}", "exile", owner, token,
+                    f"{token} is exiled ({step})", urgent=True, guards=[now],
+                    inputs=[(owed, const(1)), (f"{zone}:{owner}:{token}", const(1)),
+                            (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1))],
+                    outputs=[(f"exile:{owner}", const(0))],  # to exile (it ceases to exist there)
+                    provenance={"card": token, "delayed": step}))
+            left = Lin(0.0, tuple((1.0, f"{zone}:{owner}:{token}", False) for zone in (*IDLE_ZONES, "atk")), floor=0.0)
+            self.net.add(Transition(
+                f"delayed:{owner}:{token}:{step}:gone", "clear", owner, token, f"no {token} left to exile",
+                urgent=True, guards=[now, Guard(owed, ">=", const(1)), Guard(f"bf:{owner}:{token}", "<=", Lin(
+                    0.0, tuple((-c, p, h) for c, p, h in left.terms if p != f"bf:{owner}:{token}"), floor=-BIG_GUARD))],
+                inputs=[(owed, tokens(owed))]))
 
     def attached_death_signals(self) -> None:
         """"When the creature this is attached to dies": every move that puts a creature of a kind
@@ -6909,6 +6969,26 @@ def _several_modes(rules: Sequence[Mapping[str, Any]]) -> tuple[str, list[str]] 
             options = [str(o) for o in decision.get("options") or []]
             if top > 1 and len(options) > 1:
                 return str(decision.get("id")), options
+    return None
+
+
+def _delayed_exile_step(definition: Mapping[str, Any], path: str) -> str | None:
+    """The step at whose beginning the tokens the `createTokens` at `path` makes are exiled, by a
+    delayed trigger the same ability installs (it captures their binding and moves them to
+    exile, CR 603.7); None otherwise."""
+    from .cast_profile import _walk
+
+    made = _node_at(definition.get("rules"), path)
+    head = re.match(r"rules\[\d+\]", path)
+    if not isinstance(made, Mapping) or made.get("kind") != "createTokens" or not made.get("bind") or not head:
+        return None
+    bind = str(made["bind"])
+    for node in _walk(_node_at(definition.get("rules"), head.group(0))):
+        if node.get("kind") != "installDelayedStepTrigger" or bind not in (node.get("captureBindings") or []):
+            continue
+        if any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "exile" and
+               (e.get("cards") or {}).get("binding") == bind for e in _walk(node.get("effects"))):
+            return ENGINE_STEPS.get(str(node.get("step")), str(node.get("step")))
     return None
 
 
