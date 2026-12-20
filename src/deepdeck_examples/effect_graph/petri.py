@@ -590,6 +590,10 @@ def add_control_net(net: PetriNet) -> None:
 
 BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
 """The kind's keyword for "can block only creatures with flying" (a `blockRestriction`)."""
+DESTROYS_DAMAGED = "destroysDamaged"
+"""The kind keyword for "whenever this deals combat damage to a creature, destroy that
+creature" (a trigger of its own, `_destroys_damaged`): its strike leaves the creature it hits a
+pending destruction (`doom:`, `dooms`)."""
 LIFE_ON_DAMAGE = "lifeOnDamage"
 """The kind's keyword for an Aura's "whenever enchanted creature deals damage, you gain that much
 life" (`_damage_lifegain`): its combat damage adds to its controller's life, as lifelink does; the
@@ -599,8 +603,9 @@ RESTRICTIONS = frozenset({BLOCKS_ONLY_FLYERS, "cantBlock", "cantAttack"})
 other side's creature first)."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
                              "doubleStrike", "vigilance", "haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE,
-                             *RESTRICTIONS})
-SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE, *RESTRICTIONS}
+                             DESTROYS_DAMAGED, *RESTRICTIONS})
+SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE, DESTROYS_DAMAGED,
+                                    *RESTRICTIONS}
 """The kind keywords the Engine lists on a creature (its live stats' `keywords`) and that make a kind
 of their own: haste is read with summoning sickness; the others are not keywords the Engine shows."""
 GRANTED = {"cantBeBlocked": "unblockable"}
@@ -767,6 +772,14 @@ def defender_of(net: PetriNet, player: str) -> str:
 def _gains_life(keywords: Iterable[str]) -> bool:
     """Its damage adds to its controller's life: lifelink, or an Aura's lifegain on it."""
     return "lifelink" in keywords or LIFE_ON_DAMAGE in keywords
+
+
+def _doom(net: PetriNet, q: str, kind: str, dealt: Expr, keywords: frozenset[str]) -> list[tuple[str, Expr]]:
+    """The pending destruction a striker with `DESTROYS_DAMAGED` leaves the creature it deals
+    damage to (none for no damage)."""
+    if DESTROYS_DAMAGED not in keywords:
+        return []
+    return [(net.place(f"doom:{q}:{kind}", "rule", q), Least(const(1), dealt))]
 
 
 def _strike_steps(keywords: frozenset[str]) -> tuple[str, ...]:
@@ -949,7 +962,8 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
         to_blocker: Expr = toughness_of(q, names[0], first)  # any damage is lethal: mark the toughness
     else:
         to_blocker = Least(power, lethal) if "trample" in keywords else power
-    strike_out: list[tuple[str, Expr]] = [(f"dmg:{q}:{names[0]}", to_blocker)]
+    strike_out: list[tuple[str, Expr]] = [(f"dmg:{q}:{names[0]}", to_blocker),
+                                          *_doom(net, q, names[0], to_blocker, keywords)]
     if "trample" in keywords:
         excess = Lin(power.const - lethal.const, (*power.terms, *((-c, place, h) for c, place, h in lethal.terms)),
                      floor=0.0)
@@ -983,7 +997,8 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
                 f"{b} strikes {a} ({step})", batch=True, urgent=True, priority=1, inputs=[(owed_b, const(1))],
                 reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
                 outputs=[(f"dmg:{p}:{a}", dealt),
-                         *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else [])],
+                         *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
+                         *_doom(net, p, a, dealt, binfo["keywords"])],
             ))
     for suffix, guards, damage in _deaths(p, a, info, f"blockedKind:{p}:{a}"):
         net.add(Transition(
@@ -1035,7 +1050,8 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             f"strike:{q}:{b}:{p}:{a}:help:{step}", "strike", q, binfo["card"], f"{b} strikes {a} ({step})",
             batch=True, urgent=True, priority=1, inputs=[(owed, const(1))],
             reads=[(phase_place(p, step), const(1)), (help_place, const(1)), (f"blocking:{q}:{b}", const(1))],
-            outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else [])],
+            outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
+                     *_doom(net, p, a, dealt, binfo["keywords"])],
         ))
     deathtouch = "deathtouch" in info["keywords"]
     lethal: Expr = const(1.0) if deathtouch else toughness_of(q, b, binfo)
@@ -1353,9 +1369,23 @@ def _keyword_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]
     return found
 
 
+def _destroys_damaged(rule: Any) -> bool:
+    """"Whenever this deals combat damage to a creature, destroy that creature": a trigger on
+    its own combat damage to a creature whose only effect destroys the creature it hit."""
+    if not isinstance(rule, Mapping) or rule.get("kind") != "triggeredAbility":
+        return False
+    event, effects = rule.get("event") or {}, rule.get("effects") or []
+    return event.get("kind") == "damageDealtBySource" and (event.get("source") or {}).get("kind") == "self" \
+        and bool(event.get("combatOnly")) and "Creature" in json.dumps((event.get("recipient") or {}).get("where")) \
+        and bool(effects) and all(isinstance(e, Mapping) and e.get("kind") == "destroyPermanent"
+                                  and (e.get("permanent") or {}).get("kind") == "triggeringPermanent" for e in effects)
+
+
 def _keywords(definition: Mapping[str, Any]) -> set[str]:
     """Its keyword abilities, and the combat keywords a static of its own gives itself."""
     found = {str(a.get("kind")) for a in _keyword_abilities(definition)}
+    if any(_destroys_damaged(rule) for rule in definition.get("rules") or []):
+        found.add(DESTROYS_DAMAGED)
     for rule in definition.get("rules") or []:
         if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility" and not rule.get("condition") and \
                 rule.get("activeFaceIndex", 0) in (0, None) and \
@@ -4748,6 +4778,70 @@ class NetBuilder:
                 self.net.add(regenerated)
                 self.target_bases[regenerated.id] = base
 
+    def _regenerate(self, t: Transition, q: str, kind: str, where: str, suffix: str = "#regenerated") -> Transition:
+        """`t` where a regeneration shield replaces the creature's destruction (CR 701.15b): the
+        shield is used, the creature (taken from `where`) stays, tapped, its damage removed and
+        out of combat, instead of dying."""
+        scratch = (*COMBAT_SCRATCH, "pair")
+        out = [place for place in self.net.places if place.split(":")[0] in scratch and any(
+            place.split(":")[i:i + 2] == [q, kind] for i in range(1, len(place.split(":")) - 1))]
+        kept = [(p, w) for p, w in t.inputs if p in {where, f"doom:{q}:{kind}"} or p.startswith("blockedKind:")]
+        return replace(t, id=f"{t.id}{suffix}", label=f"{t.label} (regenerates)",
+                       inputs=[*kept, (f"shield:{q}:{kind}", const(1))],
+                       outputs=[(f"tapped:{q}:{kind}", const(1))],
+                       guards=[g for g in t.guards if not g.place.startswith("shield:")],
+                       resets=[*t.resets, f"dmg:{q}:{kind}", *(out if where.split(":")[0] not in IDLE_ZONES else [])],
+                       provenance={**t.provenance, "regenerated": kind})
+
+    def damage_regenerations(self) -> None:
+        """A creature that dies of lethal damage (CR 704.5g) is destroyed: a regeneration shield
+        on its kind replaces that (`_regenerate`), the damage removed."""
+        for t in list(self.net.transitions.values()):
+            if t.kind != "die" or not t.urgent:
+                continue
+            marked = next((p for p, _ in t.inputs if p.startswith("dmg:")), None)
+            if marked is None:
+                continue
+            _, q, kind = marked.split(":", 2)
+            shield = f"shield:{q}:{kind}"
+            where = next((p for p, _ in t.inputs if p.split(":")[0] in (*BATTLEFIELD_ZONES, "pair")
+                          and p.split(":")[1:3] == [q, kind]), None)
+            if shield not in self.net.places or where is None:
+                continue
+            t.guards.append(Guard(shield, "<=", const(0)))
+            self.net.add(self._regenerate(t, q, kind, where))
+
+    def dooms(self) -> None:
+        """A pending destruction (`doom:side:kind`, a `DESTROYS_DAMAGED` strike): once the combat
+        damage and its deaths are done, the creature hit is destroyed (a shield regenerates it,
+        `_regenerate`); one already gone owes nothing."""
+        for place in sorted(p for p in self.net.places if p.startswith("doom:")):
+            _, q, kind = place.split(":", 2)
+            info = self.net.kinds.get((q, kind))
+            if info is None:
+                continue
+            shield = f"shield:{q}:{kind}"
+            wheres = [f"{zone}:{q}:{kind}" for zone in BATTLEFIELD_ZONES] + \
+                [p for p in self.net.places if p.startswith(f"pair:{q}:{kind}:")]
+            for where in wheres:
+                blocked = [(f"blockedKind:{q}:{kind}", Least(const(1), tokens(f"blockedKind:{q}:{kind}")))] \
+                    if where.startswith("pair:") else []
+                at = f"pair:{where.split(':', 3)[3]}" if where.startswith("pair:") else where.split(":")[0]
+                destroyed = Transition(
+                    f"{place}@{at}",
+                    "die", q, info["card"], f"{kind} is destroyed (the damage it was dealt)", urgent=True, priority=-1,
+                    inputs=[(place, const(1)), (where, const(1)), *blocked, *_dies(q)],
+                    guards=[Guard(shield, "<=", const(0))] if shield in self.net.places else [],
+                    outputs=list(_to_graveyard(q, info)), provenance={"card": kind, "doom": True})
+                self.net.add(destroyed)
+                if shield in self.net.places:
+                    self.net.add(self._regenerate(destroyed, q, kind, where))
+            others = tuple((-1.0, p, False) for p in wheres[1:])
+            self.net.add(Transition(
+                f"{place}:gone", "clear", q, info["card"], f"no {kind} left to destroy", urgent=True, priority=-1,
+                guards=[Guard(place, ">=", const(1)), Guard(wheres[0], "<=", Lin(0.0, others, floor=-BIG_GUARD))],
+                inputs=[(place, tokens(place))]))
+
     def _each_counters(self, t: Transition, side: str, target: Mapping[str, Any], amount: float,
                        extra: Mapping[str, float] | None = None) -> Transition:
         """Counters put on each creature a filter accepts (CR 122.1): each creature kind of the
@@ -5073,6 +5167,8 @@ class NetBuilder:
                 label = "deals combat damage to a player"
             elif kind == "attachedPermanentDied":
                 label = "the creature it is attached to dies"
+            elif _destroys_damaged(rule):
+                continue  # read as its kind's keyword in combat (`DESTROYS_DAMAGED`)
             elif kind == "sagaChapterReached" and obj == "self":
                 chapters = {int(_number(c.get("value"))) for c in item.get("chapters") or [] if isinstance(c, Mapping)}
                 label = "chapter " + ", ".join(str(c) for c in sorted(chapters))
@@ -5682,6 +5778,8 @@ class NetBuilder:
         self.regenerations()
         self.zero_toughness_dies()
         self.damage_leaves()
+        self.damage_regenerations()
+        self.dooms()
         self.aura_links()
         self.aura_abilities()
         self.auras_fall()
