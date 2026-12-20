@@ -52,6 +52,7 @@ from .effect_graph.comparator import (
     view,
 )
 from .effect_graph.petri import PetriNet, Transition, marking_from_decision
+from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
 from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
 
@@ -68,7 +69,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def __init__(self, fallback: Agent, *, pns_nodes: int = 3000, pns_ms: float = 400.0,
                  first_pns_ms: float = 1500.0, expectimax_ms: float = 300.0, depth: int = 2,
                  margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False,
-                 pay_as_planned: bool = True, workers: int = 1, parallel: str = "split") -> None:
+                 pay_as_planned: bool = True, workers: int = 1, parallel: str = "split",
+                 prune_dead: bool = True) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
         self.workers = workers
         """Processes for the proof search: 1 (default) searches here; more run a
@@ -115,6 +117,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.depth = depth
         self.margin = margin
         self._andor: dict[int, tuple[PetriNet, AndOrSearch]] = {}
+        self.prune_dead = prune_dead
+        """On by default: each search root searches the net without the transitions it can never
+        fire (`effect_graph.prune`: a guard-free place closure, hidden cards counted as present)."""
+        self._pruned: dict[int, Pruned] = {}
         self._line: dict[str, Any] | None = None
         self._banned: set[str] = set()
         self._banned_turn: Any = None
@@ -128,12 +134,31 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _searcher(self, decision: Decision) -> tuple[PetriNet, AndOrSearch]:
         net, _ = self._net(decision)
+        if self.prune_dead:
+            net = self._pruned_net(net, decision)
         cached = self._andor.get(id(net))
         if cached is None or cached[0] is not net:
             if len(self._andor) > 16:
                 self._andor.clear()
             cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
         return net, cached[1]
+
+    def _pruned_net(self, net: PetriNet, decision: Decision) -> PetriNet:
+        """`net` without the transitions this position can never fire (`effect_graph.prune`):
+        the pruned net of an earlier root while it covers this one (so the search and its tree
+        carry on), else pruned again from here."""
+        marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
+                                        decks={"me": self._deck})
+        known = self._pruned.get(id(net))
+        if known is not None and known.base is net and known.covers(marking):
+            self.counters["prune.reused"] += 1
+            return known.net
+        if len(self._pruned) > 16:
+            self._pruned.clear()
+        known = self._pruned[id(net)] = prune(net, [marking])
+        self.counters["prune.built"] += 1
+        self.counters["prune.dropped"] += known.dropped
+        return known.net
 
     def _marking(self, net: PetriNet, decision: Decision) -> dict[str, float]:
         marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
