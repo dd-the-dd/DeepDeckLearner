@@ -5027,6 +5027,9 @@ class NetBuilder:
         self.permissions: dict[str, str] = {}
         self.attached: dict[str, dict[str, Any]] = {}
         self.life_gain_plus: list[tuple[str, str, str, float]] = []
+        self.anthem_others: list[tuple[str, str, float, float, tuple[str, ...]]] = []
+        """(side, card, +X, +Y, its battlefield places): "other <filter> you control get +X/+Y"
+        reaching the card's own copies."""
         """(player whose gains grow, side, card, amount): "you gain that much plus N instead"."""
         self.activation_conditions: list[tuple[str, str, int, Mapping[str, Any]]] = []
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
@@ -5420,6 +5423,16 @@ class NetBuilder:
                 continue  # a derived kind reads its parents' lasting bonus (`power_of`): not twice
             arcs += [(place, carried_const(amount)) for place, amount in
                      ((f"boost:{side}:{kind}", power), (f"tough:{side}:{kind}", toughness)) if amount]
+        own = self.definitions.get(side, {}).get(name)
+        if another and (side, name) in self.net.kinds and own is not None and \
+                (not where or self.kind_accepts(own, self.net.kinds[(side, name)], where)):
+            # "other ... you control": each copy gives the others; one entering gets it from a copy
+            # already there (read before it enters), and `anthems_leave` takes it back
+            zones = tuple(f"{zone}:{side}:{name}" for zone in BATTLEFIELD_ZONES)
+            self.anthem_others.append((side, name, power, toughness, zones))
+            arcs += [(place, Least(const(amount), Lin(0.0, tuple((amount, z, False) for z in zones))))
+                     for place, amount in ((f"boost:{side}:{name}", power), (f"tough:{side}:{name}", toughness))
+                     if amount > 0]
         return arcs
 
     def _matches(self, definition: Mapping[str, Any], where: Any) -> bool:
@@ -5540,6 +5553,7 @@ class NetBuilder:
         self.auras_leave()
         self.count_bonuses()
         self.artifacts_leave()
+        self.anthems_leave()
         self.left_this_turn()
         self.activation_gates()
         self.held_targets()
@@ -6102,6 +6116,30 @@ class NetBuilder:
                     if links:
                         t.outputs.append((place, Least(const(1), Lin(0.0, tuple((1.0, p, False) for p in links)))))
                         t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), place]}
+
+    def anthems_leave(self) -> None:
+        """A permanent whose static gives other creatures a lasting +X/+Y (`presence` on their
+        kinds' `boost` and `tough`) takes it back as it leaves the battlefield (CR 611.3a); the
+        +X/+Y its other copies got from it, only when one of them stays (read before it leaves)."""
+        others = {(side, card): (power, toughness, zones) for side, card, power, toughness, zones in self.anthem_others}
+        for t in list(self.net.transitions.values()):
+            for side, kind, _ in self._leaving(t):
+                card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
+                own = others.get((side, card))
+                for place, weight in self.net.cards.get(f"{side}:{card}", {}).get("presence", []):
+                    if place.split(":", 1)[0] not in ("boost", "tough") or \
+                            own is not None and place in (f"boost:{side}:{card}", f"tough:{side}:{card}"):
+                        continue
+                    amount = weight.constant()
+                    if amount:
+                        t.outputs.append((place, carried_const(-amount)))
+                if own is None:
+                    continue
+                power, toughness, zones = own
+                for place, amount in ((f"boost:{side}:{card}", power), (f"tough:{side}:{card}", toughness)):
+                    if amount > 0:
+                        # -X when a copy stays: max(-X, X - X * copies there before it leaves)
+                        t.outputs.append((place, Lin(amount, tuple((-amount, z, False) for z in zones), floor=-amount)))
 
     def artifacts_leave(self) -> None:
         """An artifact creature that leaves the battlefield (it dies in combat, it is destroyed,
