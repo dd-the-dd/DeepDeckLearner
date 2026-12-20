@@ -1535,6 +1535,7 @@ class NetBuilder:
         """Trigger places split per creature kind that enters (`trig:...@kind`): an Equipment's
         "whenever a creature enters, you may attach this to it" knows which creature."""
         self.watchers: list[dict[str, Any]] = []
+        self.attached_deaths: list[tuple[str, str, str]] = []
         self.combat_triggers: list[tuple[str, str, str, str]] = []
         """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
@@ -4760,6 +4761,8 @@ class NetBuilder:
                 label = "attacks"
             elif kind == "combatDamageToPlayer" and (item.get("source") or {}).get("kind") == "self":
                 label = "deals combat damage to a player"
+            elif kind == "attachedPermanentDied":
+                label = "the creature it is attached to dies"
             else:
                 self.net.unclassified[f"trigger:{kind}"] += 1
                 continue
@@ -4779,6 +4782,8 @@ class NetBuilder:
                 event_name = "landEnters" if kind == "landPlayed" or "Land" in types else "creatureEnters"
                 for s in sides:
                     self.listeners[f"{event_name}:{s}"].append((place, side, name))
+            elif kind == "attachedPermanentDied":
+                self.attached_deaths.append((place, side, name))  # `attached_death_signals`
             elif kind in LEAVE_EVENTS:
                 watched = None if obj == "self" else \
                     ([other(side)] if player in {"opponent", "opponentsOf"} else [side] if player in {"controllerOf", "you"}
@@ -5347,6 +5352,7 @@ class NetBuilder:
         self.held_targets()
         self.draws_at_once()
         self.zone_change_signals()
+        self.attached_death_signals()
         self.combat_signals()
         self.player_signals()
         self.library_seen_leaves()
@@ -5782,6 +5788,26 @@ class NetBuilder:
                                    floor=0.0)
                     t.outputs.append((w["place"], presence))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), w["place"]]}
+
+    def attached_death_signals(self) -> None:
+        """"When the creature this is attached to dies": every move that puts a creature of a kind
+        into the graveyard fires the trigger of each Aura (`enchants:`) or Equipment (`carry:`) of
+        that name linked to the kind, once. Which creature of a kind dies is not told apart: with
+        a link to the kind, the one that dies may be the one it is attached to. Run once every move
+        that takes a creature away is built."""
+        if not self.attached_deaths:
+            return
+        for t in list(self.net.transitions.values()):
+            for q, kind, zone in self._leaving(t):
+                if zone != "gy" or (q, kind) not in self.net.kinds:
+                    continue
+                for place, side, name in self.attached_deaths:
+                    links = [p for p in (f"enchants:{side}:{name}:{q}:{kind}",
+                                         *([f"carry:{side}:{name}:{kind}"] if q == side else []))
+                             if p in self.net.places]
+                    if links:
+                        t.outputs.append((place, Least(const(1), Lin(0.0, tuple((1.0, p, False) for p in links)))))
+                        t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), place]}
 
     def artifacts_leave(self) -> None:
         """An artifact creature that leaves the battlefield (it dies in combat, it is destroyed,
