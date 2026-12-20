@@ -1933,10 +1933,14 @@ class NetBuilder:
                 elif source == "hand" and target == "graveyard" and edge.get("keyword") == "cycling":
                     continue  # the card cycled: discarding it is the ability's cost (`costs`)
                 elif source == "hand" and target == "graveyard":
-                    # a discard: as many as the hand holds, up to the count (none from an empty hand)
-                    taken = Least(amount, tokens(f"hand:{owner}"))
-                    inputs.append((f"hand:{owner}", taken))
-                    outputs += [(f"gy:{owner}", taken), (f"discarded:{owner}", taken)]
+                    # a discard: as many as the hand holds, up to the count (none from an empty hand);
+                    # as a cost (an ability's `costs`, an optional payment's `cost`), the whole count,
+                    # or it cannot be paid (CR 601.2h)
+                    at = str(edge.get("provenance", {}).get("path", ""))
+                    paid = ".costs[" in at or at.endswith(".cost") or ".cost." in at
+                    discard: Expr = amount if paid else Least(amount, tokens(f"hand:{owner}"))
+                    inputs.append((f"hand:{owner}", discard))
+                    outputs += [(f"gy:{owner}", discard), (f"discarded:{owner}", discard)]
                 elif target == "exile":
                     zone = {"graveyard": "gy", "hand": "hand", "library": "lib"}.get(source)
                     if zone:
