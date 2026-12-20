@@ -587,9 +587,14 @@ def add_control_net(net: PetriNet) -> None:
 
 BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
 """The kind's keyword for "can block only creatures with flying" (a `blockRestriction`)."""
+LIFE_ON_DAMAGE = "lifeOnDamage"
+"""The kind's keyword for an Aura's "whenever enchanted creature deals damage, you gain that much
+life" (`_damage_lifegain`): its combat damage adds to its controller's life, as lifelink does; the
+Engine does not show it as a keyword."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
-                             "doubleStrike", "vigilance", "haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker"})
-SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker"}
+                             "doubleStrike", "vigilance", "haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker",
+                             LIFE_ON_DAMAGE})
+SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker", LIFE_ON_DAMAGE}
 """The kind keywords the Engine lists on a creature (its live stats' `keywords`) and that make a kind
 of their own: haste is read with summoning sickness; the others are not keywords the Engine shows."""
 GRANTED = {"cantBeBlocked": "unblockable"}
@@ -750,6 +755,11 @@ def defender_of(net: PetriNet, player: str) -> str:
     return net.players[(index + 1) % len(net.players)]
 
 
+def _gains_life(keywords: Iterable[str]) -> bool:
+    """Its damage adds to its controller's life: lifelink, or an Aura's lifegain on it."""
+    return "lifelink" in keywords or LIFE_ON_DAMAGE in keywords
+
+
 def _strike_steps(keywords: frozenset[str]) -> tuple[str, ...]:
     if "doubleStrike" in keywords:
         return ("firstStrikeDamage", "combatDamage")
@@ -802,7 +812,7 @@ def add_combat(net: PetriNet) -> None:
             outputs=[(f"atk:{p}:{a}", const(1)), (f"attacked:{p}", const(1))],
         ))
         steps = _strike_steps(info["keywords"])
-        lifelink = "lifelink" in info["keywords"]
+        lifelink = _gains_life(info["keywords"])
         for i, step in enumerate(steps):
             source = f"atk:{p}:{a}" if i == 0 else f"struck:{p}:{a}"
             target = f"struck:{p}:{a}" if i < len(steps) - 1 else f"done:{p}:{a}"
@@ -919,12 +929,12 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
         excess = Lin(power.const - lethal.const, (*power.terms, *((-c, place, h) for c, place, h in lethal.terms)),
                      floor=0.0)
         strike_out.append((f"lifeLost:{q}", shielded(net, excess, q, p, True)))
-    if "lifelink" in keywords:
+    if _gains_life(keywords):
         strike_out.append((f"lifeGained:{p}", power))
     # once its controller has assigned the damage among several blockers (CR 510.1c): all of
     # it to the pool the assigned blockers take from, ahead of the plain strike
     split_out: list[tuple[str, Expr]] = [(f"pool:{p}:{a}", power),
-                                         *([(f"lifeGained:{p}", power)] if "lifelink" in keywords else [])]
+                                         *([(f"lifeGained:{p}", power)] if _gains_life(keywords) else [])]
     for step in steps:
         net.add(Transition(
             f"strike:{p}:{a}:{q}:{label}:{step}", "strike", p, info["card"], f"{a} strikes {label} ({step})",
@@ -948,7 +958,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
                 f"{b} strikes {a} ({step})", batch=True, urgent=True, priority=1, inputs=[(owed_b, const(1))],
                 reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
                 outputs=[(f"dmg:{p}:{a}", dealt),
-                         *([(f"lifeGained:{q}", dealt)] if "lifelink" in binfo["keywords"] else [])],
+                         *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else [])],
             ))
     for suffix, guards, damage in _deaths(p, a, info, f"blockedKind:{p}:{a}"):
         net.add(Transition(
@@ -997,7 +1007,7 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             f"strike:{q}:{b}:{p}:{a}:help:{step}", "strike", q, binfo["card"], f"{b} strikes {a} ({step})",
             batch=True, urgent=True, priority=1, inputs=[(owed, const(1))],
             reads=[(phase_place(p, step), const(1)), (help_place, const(1)), (f"blocking:{q}:{b}", const(1))],
-            outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if "lifelink" in binfo["keywords"] else [])],
+            outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else [])],
         ))
     deathtouch = "deathtouch" in info["keywords"]
     lethal: Expr = const(1.0) if deathtouch else toughness_of(q, b, binfo)
@@ -5169,6 +5179,14 @@ class NetBuilder:
                     if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility":
                         self.statics.append((side, name, rule))
         self.classify_statics()
+        for side in ("me", "opponent"):
+            for name, definition in self.definitions[side].items():
+                if any(_damage_lifegain(r) for r in definition.get("rules") or []):
+                    # "whenever enchanted creature deals damage, you gain that much life": a keyword
+                    # of the creature it enchants (`LIFE_ON_DAMAGE`), read in combat as lifelink
+                    self.net.families["attached:lifeOnDamage"] += 1
+                    self.attached.setdefault(f"{side}:{name}", {"power": 0.0, "toughness": 0.0, "keywords": set()})[
+                        "keywords"].add(LIFE_ON_DAMAGE)
         for key, attached in sorted(self.attached.items()):
             side, name = key.split(":", 1)
             if _is_type(self.definitions[side].get(name) or {}, "Equipment") and \
@@ -5178,7 +5196,7 @@ class NetBuilder:
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
                 for index, rule in enumerate(rules):
-                    if rule.get("kind") == "triggeredAbility":
+                    if rule.get("kind") == "triggeredAbility" and not _damage_lifegain(rule):
                         self.trigger(side, name, index, rule)
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
@@ -5649,6 +5667,24 @@ them all; a third covers a kind derived from one only the second made."""
 
 
 # -- a marking from a live Engine decision -------------------------------------------------------
+
+
+def _damage_lifegain(rule: Any) -> bool:
+    """"Whenever enchanted creature deals damage, you gain that much life": a trigger on the damage
+    the creature an Aura enchants deals, whose only effect is its controller gaining that much."""
+    if not isinstance(rule, Mapping) or rule.get("kind") != "triggeredAbility" or rule.get("condition"):
+        return False
+    event = rule.get("event") or {}
+    source = event.get("source") or {}
+    if event.get("kind") != "eventPattern" or event.get("lemma") != "dealDamage" or \
+            source.get("kind") != "attachedPermanent" or (source.get("attachment") or {}).get("kind") != "self":
+        return False
+    effects = rule.get("effects") or []
+    if len(effects) != 1 or not isinstance(effects[0], Mapping) or effects[0].get("kind") != "gainLife":
+        return False
+    amount, player = effects[0].get("amount") or {}, effects[0].get("player") or {}
+    return amount.get("kind") == "decisionResult" and amount.get("decisionId") == "damageAmount" and \
+        player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") == "self"
 
 
 def _aura_kinds(net: PetriNet) -> dict[tuple[str, str, str, str], str]:
