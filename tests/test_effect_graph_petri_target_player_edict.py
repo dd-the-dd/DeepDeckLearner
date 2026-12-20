@@ -43,9 +43,11 @@ def _ready(net: Any) -> dict[str, float]:
 
 def test_aimed_at_the_opponent_they_sacrifice_one_of_theirs() -> None:
     net = build_petri_net([edict({"kind": "players"}), creature("Wolf", 3), SWAMP], [creature("Bear", 2), creature("Ox", 4)])
-    after = net.settle(net.fire(_ready(net), "cast:me:Edict>opponent"))
+    owed = net.settle(net.fire(_ready(net), "cast:me:Edict>opponent"))
+    assert owed.get("edict:opponent") == 1 and owed.get("creatures:opponent") == 2  # theirs to choose
+    after = net.settle(net.fire(owed, "edict:opponent:Ox"))
     assert after.get("creatures:opponent") == 1 and after.get("gy:opponent") == 1
-    assert after.get("bf:opponent:Ox") == 1 and not after.get("bf:opponent:Bear")  # their weakest first
+    assert after.get("bf:opponent:Bear") == 1 and not after.get("bf:opponent:Ox")
     assert after.get("bf:me:Wolf") == 1 and not after.get("edict:opponent")
 
 
@@ -61,3 +63,26 @@ def test_target_opponent_has_no_variant_on_its_controller() -> None:
                           [creature("Bear", 2)])
     assert "cast:me:Edict>opponent" in net.transitions
     assert not any(tid.startswith("cast:me:Edict>me") for tid in net.transitions)
+
+
+WALL: dict[str, Any] = {"name": "Wall", "typeLine": "Creature — Wall", "manaCost": "{1}", "power": "0",
+                        "toughness": "4", "rules": []}
+
+
+def test_the_search_covers_every_creature_the_opponent_may_sacrifice() -> None:
+    """At 3 life with an untapped Wall and a tapped Ogre, the opponent gives up the Ogre and blocks
+    my Wolf with the Wall: an edict then an attack is no win (their weakest, the Wall, would be)."""
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, Node
+
+    net = build_petri_net([edict({"kind": "players"}), creature("Wolf", 3), SWAMP], [WALL, creature("Ogre", 3)])
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Edict": 1, "mana:me": 2, "mana:me:B": 2, "attacks:me": 1,
+                    "bf:me:Wolf": 1, "creatures:me": 1, "perms:me": 1, "startLife:opponent": 3,
+                    "bf:opponent:Wall": 1, "tapped:opponent:Ogre": 1, "creatures:opponent": 2, "perms:opponent": 2})
+    search = AndOrSearch(net, "me")
+    owed = net.settle(net.fire(net.settle(marking), "cast:me:Edict>opponent"))
+    answers = search.their_children(Node(owed, mine=False), Landmarks(), frozenset())
+    assert sorted(steps[0].transition for steps, _ in answers) == ["edict:opponent:Ogre@tapped", "edict:opponent:Wall"]
+    assert search.prove(net.settle(marking), max_nodes=5000, max_seconds=20).status != "proven"
+    marking.update({"tapped:opponent:Ogre": 0, "gy:opponent": 1, "creatures:opponent": 1, "perms:opponent": 1})
+    assert search.prove(net.settle(marking), max_nodes=5000, max_seconds=20).status == "proven"  # the Wall alone

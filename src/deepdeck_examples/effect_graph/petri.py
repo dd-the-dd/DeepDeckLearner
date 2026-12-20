@@ -5345,8 +5345,10 @@ class NetBuilder:
 
     def edicts(self) -> None:
         """A creature a player owes to an opponent's "each target player sacrifices a creature"
-        (`edict:side`): the player sacrifices it at once, their choice, read as their weakest kind
-        first (the order of the urgent moves); one with no creature owes nothing."""
+        (`edict:side`): the player sacrifices it at once, their choice. Mine is read as my weakest
+        kind first (the order of the urgent moves). The opponent's is theirs to make: their
+        sacrifices are not urgent, each one an answer the search must cover (`AndOrSearch`
+        branches over them before anything else). One with no creature owes nothing."""
         for side, where in sorted(self.edict_filters.items()):
             owed = f"edict:{side}"
             self.net.place(owed, "rule", side)
@@ -5359,7 +5361,7 @@ class NetBuilder:
                 for zone in (*IDLE_ZONES, "atk"):
                     self.net.add(Transition(
                         f"{owed}:{kind}{'' if zone == 'bf' else '@' + zone}", "sacrifice", side, kind,
-                        f"{side} sacrifices {kind}", urgent=True,
+                        f"{side} sacrifices {kind}", urgent=side != "opponent",
                         inputs=[(owed, const(1)), (f"{zone}:{side}:{kind}", const(1)), *_dies(side)],
                         outputs=list(_to_graveyard(side, info)), provenance={"card": kind, "edict": True}))
             self.net.add(Transition(

@@ -199,7 +199,8 @@ class Mover:
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
         bonus on the other side's creature): a search for a line does without them."""
         self.forced = [t for t in net.transitions.values()
-                       if not t.urgent and t.kind not in CHOICES and t.kind != "resolve"] \
+                       if not t.urgent and t.kind not in CHOICES and t.kind != "resolve"
+                       and not t.provenance.get("edict")] \
             if own_turn_moves else []
         """The moves no player chooses that a turn makes (passes, draws). Not a resolution of a move
         waiting on the stack (kind `resolve`): it resolves once the opponent passes (`resolve_held`)."""
@@ -656,14 +657,18 @@ class AndOrSearch:
         # tokens (a removal, a tap): the relaxation ignores blocks, so it never needs a removal
         self.interaction = {t.id for t in net.transitions.values()
                             if t.kind in CHOICES and t.side == player
-                            and any(p.split(":")[1:2] == [self.opponent] and p.startswith(("bf:", "new:"))
-                                    for p, _ in t.inputs)}
+                            and (any(p.split(":")[1:2] == [self.opponent] and p.startswith(("bf:", "new:"))
+                                     for p, _ in t.inputs)
+                                 or any(p == f"edict:{self.opponent}" for p, _ in t.outputs))}
         self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction, own_turn_moves=True,
                               likely_only=True)
         self.all_my_moves = Mover(net, player, relevant=None, own_turn_moves=True, likely_only=True)
         """Every choice of mine, relevant to my goal or not: the expectimax's root (so a move of
         Playbook v2's that does not lead to my goal is valued too)."""
         self.their_moves = Mover(net, self.opponent, relevant=None, own_turn_moves=False, likely_only=True)
+        self._owed = [t for t in net.transitions.values()
+                      if t.provenance.get("edict") and not t.urgent and t.side == self.opponent]
+        """The opponent's sacrifices they owe to an edict (`edicts`): their choice, an AND node."""
         self.their_arcs = {t.id: arcs_of(t) for t in self.their_moves.choices}
         """Each response's taken and grown places, for `Landmarks.touches` at every AND node."""
         self._taking: dict[str, list[int]] = defaultdict(list)
@@ -829,6 +834,19 @@ class AndOrSearch:
 
     def their_children(self, node: Node, landmarks: Landmarks,
                        their_plan: frozenset[str]) -> list[tuple[tuple[Step, ...], Node]]:
+        if node.marking.get(f"edict:{self.opponent}", 0.0) >= 1:
+            # they owe a sacrifice: every creature they may give up is an answer, before any other
+            # (two that leave the same position are one)
+            owed: list[tuple[tuple[Step, ...], Node]] = []
+            seen: set[Any] = set()
+            for t in self._owed:
+                if self.net.enabled(node.marking, t):
+                    child = self.their_moves.settle(self.net.fire(node.marking, t))
+                    if (key := marking_key(child)) not in seen:
+                        seen.add(key)
+                        owed.append(((Step(t.id),), Node(child, mine=False, blocks_ok=node.blocks_ok)))
+            if owed:
+                return owed
         waiting = _waiting(node.marking)
         # they pass: a move of mine waiting on the stack resolves (or fizzles), then it is my turn
         passed = self.net.resolve_held(node.marking) if waiting else dict(node.marking)
