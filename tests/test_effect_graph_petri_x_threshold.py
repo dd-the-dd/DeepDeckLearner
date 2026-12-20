@@ -49,7 +49,8 @@ def test_at_the_threshold_each_creature_is_destroyed() -> None:
 
 def test_the_opponents_largest_x_is_flagged_approximate() -> None:
     net = build_petri_net([WOLF] * 20, [DUSK] * 10 + [WOLF] * 10)
-    top = [t for t in net.transitions if t.startswith("cast:opponent:Dusk:n")]
-    largest = max(top, key=lambda t: int(t.rsplit(":n", 1)[1]))
-    assert any(p == "approxXCap" for p, _ in net.transitions[largest].outputs)
-    assert not any(p == "approxXCap" for t in top if t != largest for p, _ in net.transitions[t].outputs)
+    # X is read before any later variant tag (`...:n10@gen:W`): each cast at the largest X is flagged
+    x_of = {t: int(t.rsplit(":n", 1)[1].split("@", 1)[0]) for t in net.transitions if t.startswith("cast:opponent:Dusk:n")}
+    most = max(x_of.values())
+    flagged = {t for t in x_of if any(p == "approxXCap" for p, _ in net.transitions[t].outputs)}
+    assert flagged and flagged == {t for t, x in x_of.items() if x == most}
