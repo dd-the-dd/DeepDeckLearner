@@ -1851,6 +1851,11 @@ class NetBuilder:
             q = edge.get("quantity")
             if self._other_mode(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 continue  # an effect of a mode this move does not choose
+            if _kicked_branch(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                # "if this spell was kicked": the net casts it without its kicker (no cost read),
+                # so the effects of the other branch are the ones done
+                self.net.unclassified[f"kicked:{edge.get('effect')}"] += 1
+                continue
             if _delayed(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 # a delayed trigger's effect ("at the beginning of the next end step, sacrifice
                 # it"): not done as the ability resolves, so the next main phase and combat do not see it
@@ -6694,6 +6699,17 @@ def _conditional_at(definition: Mapping[str, Any], path: str) -> bool:
         node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
         if isinstance(node, Mapping) and (node.get("condition") or node.get("kind") in
                                           {"conditional", "conditionalEffect", "optionalEffects", *OPTIONAL_EFFECTS}):
+            return True
+    return False
+
+
+def _kicked_branch(definition: Mapping[str, Any], path: str) -> bool:
+    """Is the effect at `path` in the `then` branch of an "if this spell was kicked" conditional?"""
+    parts = path.split(".")
+    for depth in range(1, len(parts)):
+        node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
+        if isinstance(node, Mapping) and node.get("kind") == "conditional" and \
+                (node.get("condition") or {}).get("kind") == "wasKicked" and parts[depth].startswith("then"):
             return True
     return False
 
