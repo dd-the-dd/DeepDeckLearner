@@ -830,9 +830,8 @@ def _priority(hand: list[dict[str, Any]], battlefield: list[dict[str, Any]], gra
 
 
 def test_a_regeneration_shield_goes_on_the_creature_and_side_the_plan_shields() -> None:
-    from deepdeck_examples.effect_graph.search import Step
-
     from deepdeck_examples.effect_graph.petri import register_kind
+    from deepdeck_examples.effect_graph.search import Step
 
     dab = {**creature("Dab", 0, 0), "typeLine": "Instant"}
     net, _ = position(["Wurm"])
