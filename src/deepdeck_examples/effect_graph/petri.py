@@ -623,6 +623,8 @@ its live power carried by the kind's boost."""
 UNKNOWN_TOKEN = "unlistedToken"
 """The same for a token no card of the decks makes: dying, it goes nowhere (CR 111.7)."""
 UNKNOWN_KINDS = (UNKNOWN_KIND, UNKNOWN_TOKEN)
+SELF_PUMP_COPIES = 4
+"""A creature's pump on itself is shared over its kind's creatures up to this many (and more)."""
 
 
 def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughness: float,
@@ -4697,6 +4699,7 @@ class NetBuilder:
                 counted = next((arc for arc in t.outputs if arc[0] == f"counters:{side}"), None)
                 if counted is not None:
                     t.outputs.remove(counted)
+                t.provenance = {**t.provenance, "selfPump": f"{side}:{name}"}
                 t.outputs += [(f"boost:{side}:{name}", carried_const(amount)),
                               (f"tough:{side}:{name}", carried_const(amount)),
                               *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(amount))] if amount > 0 else
@@ -4715,6 +4718,7 @@ class NetBuilder:
                 t.outputs.remove(side_wide)
             t.outputs += [(f"boostEot:{side}:{name}", carried_const(amounts[0])),
                           (f"toughEot:{side}:{name}", carried_const(amounts[1]))]
+            t.provenance = {**t.provenance, "selfPump": f"{side}:{name}"}
 
     def discard_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
         """A cost that discards a card the controller chooses from their hand: one activation per
@@ -5563,8 +5567,34 @@ class NetBuilder:
         self.known_library_order()
         self.forced_triggers()
         self.attach_at_once()
+        self.self_pumps_shared()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def self_pumps_shared(self) -> None:
+        """A creature's pump or counters on itself (`self_pumps`) go on its kind, whose bonus places
+        are one creature's bonus (the kind's creatures share one power): with N creatures of the
+        kind on the battlefield, one creature's +X is +X/N on each (the kind's average, as an
+        observation reads it). One move per count, up to `SELF_PUMP_COPIES` and more."""
+        for t in list(self.net.transitions.values()):
+            holder = t.provenance.get("selfPump")
+            if not holder:
+                continue
+            side, name = str(holder).split(":", 1)
+            own = {f"{zone}:{side}:{name}" for zone in ("boostEot", "toughEot", "boost", "tough")}
+            zones = [f"{zone}:{side}:{name}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
+                     if f"{zone}:{side}:{name}" in self.net.places]
+            first, rest = zones[0], tuple((-1.0, z, False) for z in zones[1:])
+            t.guards = [*t.guards, Guard(first, "<=", Lin(1.0, rest, floor=-1e9))]  # alone (or gone)
+            for n in range(2, SELF_PUMP_COPIES + 1):
+                self.net.add(replace(
+                    t, id=f"{t.id}@copies{n}", label=f"{t.label} ({n} of its kind)",
+                    inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers),
+                    guards=[*t.guards[:-1], Guard(first, ">=", Lin(float(n), rest, floor=-1e9)),
+                            *([] if n == SELF_PUMP_COPIES else [Guard(first, "<=", Lin(float(n), rest, floor=-1e9))])],
+                    outputs=[(p, carried_const((w.constant() or 0.0) / n)) if p in own and w.constant() is not None
+                             else (p, w) for p, w in t.outputs],
+                    provenance={**t.provenance, "copies": n}))
 
     def activation_gates(self) -> None:
         """"Activate only if you control N permanents a filter accepts" (an `activationCondition`
