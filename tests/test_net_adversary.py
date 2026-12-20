@@ -876,6 +876,29 @@ def test_a_card_that_enters_as_a_copy_copies_the_permanent_the_plan_names() -> N
     assert response.action_id == "choose:entryCopy:2" and agent.counters["planned.copy"] == 1
 
 
+def test_a_mana_trigger_adds_the_colour_the_plan_chose() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    cobra = creature("Cobra", 2, 1)
+    net, _ = position(["Cobra"], deck=(WURM, OX, cobra))
+    _with(net, Transition("play:me:Vale", "land", "me", "Vale", "play Vale", outputs=[("landfall:me", const(1))]))
+    for colour in "WB":
+        _with(net, Transition(f"trigger:me:Cobra:0:{colour}", "trigger", "me", "Cobra", "Cobra adds mana",
+                              inputs=[("landfall:me", const(1))],
+                              outputs=[(f"mana:me:{colour}", const(1)), ("mana:me", const(1))],
+                              provenance={"card": "Cobra", "ability": 0}))
+    plan = [Step("play:me:Vale"), Step("trigger:me:Cobra:0:B"), Step("pass:me:main1")]
+    agent = AdversarialPlannerAgent(Stub())
+    assert agent._first_action(net, plan) is plan[0] and agent._colours == [("cobra", "B")]
+    raw = _priority([], [card("c1", cobra, ME)], [], []).game.raw
+    ask = {"id": "r", "kind": "resolutionChoice", "playerId": ME,
+           "sourceCard": {"instanceId": "c1", "definition": {k: cobra[k] for k in ("name", "typeLine", "rules")}},
+           "options": [{"id": f"add-{c}", "kind": "chooseResolution", "cardInstanceId": "c1", "label": f"Add {{{c}}}"}
+                       for c in "WUBRG"]}
+    response = asyncio.run(agent.make_decision(Decision("r", ME, ask, Game(raw, ME))))
+    assert response.action_id == "add-B" and agent.counters["planned.colour"] == 1 and not agent._colours
+
+
 def test_the_engine_option_takes_the_card_the_plan_picks() -> None:
     from deepdeck_examples.effect_graph.search import Step
 

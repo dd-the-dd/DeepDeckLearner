@@ -102,6 +102,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._aimed: tuple[frozenset[str], str, bool] | None = None
         """The last planned step's (source cards, target card, the target is the opponent's): a
         target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
+        self._colours: list[tuple[str, str]] = []
+        """The colours the plan's mana triggers add after its next move (card, colour), in order:
+        the "add one mana of any colour" choice each asks as it resolves."""
         self._copy: tuple[frozenset[str], str] | None = None
         """The last planned step's (entering card, card it copies): the permanent its "enter as a
         copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
@@ -215,6 +218,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self._paying is not None and plan and net.transitions[plan[0].transition].kind == "mana":
             return plan[0]  # a tap of the move being paid for
         step = NetPlannerAgent._first_action(net, plan)
+        self._colours = _trigger_colours(net, plan, step)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
@@ -662,7 +666,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
-        planned = super()._planned_sacrifice(decision) or self._planned_copy(decision)
+        planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
+            self._planned_colour(decision)
         if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
@@ -687,6 +692,22 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return self._aimed_choice(decision, on_side[0], "planned.targetGone",
                                       f"{on_side[0].label or on_side[0].id}: {card}, the plan's target, is gone; "
                                       f"a target on the same side instead.")
+        return None
+
+    def _planned_colour(self, decision: Decision) -> DecisionResponse | None:
+        """The colour the plan's mana trigger adds (`_trigger_colours`): the option of the
+        trigger's colour choice that adds it."""
+        if not self._colours or decision.kind != "resolutionChoice":
+            return None
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        for k, (card, colour) in enumerate(self._colours):
+            for action in decision.actions:
+                entering = getattr(decision.card_for(action), "name", None) or source
+                if card not in _names(entering) or not _adds(action, colour):
+                    continue
+                del self._colours[k]
+                return self._aimed_choice(decision, action, "planned.colour",
+                                          f"{action.label or action.id}: the plan's trigger adds {{{colour}}}.")
         return None
 
     def _planned_copy(self, decision: Decision) -> DecisionResponse | None:
@@ -868,6 +889,30 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
                 getattr(permanent, "controller", None) != decision.player_id:
             return False
     return True
+
+
+def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str, str]]:
+    """The mana triggers right after `step` in `plan` (before its next move) that add one colour
+    of a choice (`trigger:...:<colour>`): (their card, the colour), in order."""
+    out: list[tuple[str, str]] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    if start is None:
+        return out
+    for s in plan[start + 1:]:
+        t = net.transitions[s.transition]
+        if t.kind not in NOT_ACTIONS:
+            break
+        colours = [p.rsplit(":", 1)[1] for p, _ in t.outputs if p.startswith(f"mana:{t.side}:")]
+        if t.kind == "trigger" and len(colours) == 1 and t.id.endswith(":" + colours[0]):
+            out.append((_fold(str(_acting_card(net, t))), colours[0]))
+    return out
+
+
+def _adds(action: Action, colour: str) -> bool:
+    """Whether an option of a colour choice adds `colour` ("Add {B}", or the colour as its decision)."""
+    if f"{{{colour}}}" in (action.label or ""):
+        return True
+    return any(value == colour or value == [colour] for value in (action.raw.get("decisions") or {}).values())
 
 
 def _shield_side(t: Transition) -> str | None:
