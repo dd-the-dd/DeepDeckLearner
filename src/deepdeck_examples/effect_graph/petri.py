@@ -3369,6 +3369,39 @@ class NetBuilder:
                                             self._derive_target_base(tapped, transition)
             self._chosen = {}
 
+    def derived_abilities(self) -> None:
+        """A creature moved to a derived kind (`kind+keyword`: a keyword it gained) keeps its
+        activated and mana abilities: each one whose source is the card's own kind gets a copy
+        whose source is the derived kind, on the derived kind's places (`^<derived>`). Run once
+        every activation is built."""
+        derived: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            if info.get("parents") and info.get("card") and kind != info.get("card"):
+                derived[(q, str(info["card"]))].append(kind)
+        if not derived:
+            return
+        for t in list(self.net.transitions.values()):
+            if t.kind not in {"activate", "mana"} or t.side is None or t.card is None or \
+                    t.provenance.get("target") == t.card:
+                continue
+            side, card = str(t.side), str(t.card)
+            own = {f"{zone}:{side}:{card}" for zone in (*BATTLEFIELD_ZONES, "done", "boostEot", "toughEot")}
+            kinds = derived.get((side, card), [])
+            if not any(p in own for p, _ in (*t.inputs, *t.reads)) or \
+                    any(p.split(":", 2)[2:] == [k] for p, _ in (*t.inputs, *t.reads, *t.outputs) for k in kinds):
+                continue  # not from its own kind, or a move that already reaches a derived kind (its grant)
+            for kind in kinds:
+                to = {p: f"{p.rsplit(':', 1)[0]}:{kind}" for p in own}
+
+                def moved(arcs: list[tuple[str, Expr]], to: dict[str, str] = to) -> list[tuple[str, Expr]]:
+                    return [(to.get(p, p), w) for p, w in arcs]
+
+                self.net.add(Transition(
+                    f"{t.id}^{kind}", t.kind, t.side, t.card, f"{t.label} ({kind})",
+                    inputs=moved(t.inputs), reads=moved(t.reads), guards=list(t.guards), outputs=moved(t.outputs),
+                    resets=list(t.resets), generic=t.generic, max_fires=t.max_fires, urgent=t.urgent,
+                    provenance={**t.provenance, "sourceKind": kind}))
+
     def _derive_target_base(self, variant: Transition, targeted: Transition) -> None:
         """A targeted move's variant made after its targets (its source in another zone, a cost
         paid another way) has as its untargeted move the same variant of the move the target was
@@ -5148,6 +5181,7 @@ class NetBuilder:
         self.casts()
         self.picked_enters()
         self.granted_abilities()
+        self.derived_abilities()
         self.fights()
         self.untargetable_targets()
         self.prowess()
