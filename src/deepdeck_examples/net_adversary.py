@@ -103,6 +103,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The last planned step's (source cards, target card, the target is the opponent's): a
         target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
         self._colours: list[tuple[str, str]] = []
+        self._trigger_aims: list[tuple[frozenset[str], str, bool, int | None]] = []
+        """The targets the plan's triggers pick after its next move (`trigger:...@<kind>`), in
+        order: (their card, the target's card, it is the opponent's, its +1/+1 counters when the
+        kind is counted). An enter trigger's target is asked as it goes on the stack (a
+        `resolutionChoice`): the option naming that card."""
         """The colours the plan's mana triggers add after its next move (card, colour), in order:
         the "add one mana of any colour" choice each asks as it resolves."""
         self._copy: tuple[frozenset[str], str] | None = None
@@ -219,6 +224,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return plan[0]  # a tap of the move being paid for
         step = NetPlannerAgent._first_action(net, plan)
         self._colours = _trigger_colours(net, plan, step)
+        self._trigger_aims = _trigger_aims(net, plan, step)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
@@ -586,6 +592,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["line.sacrificeMismatch"] += 1
                 return []
         picked = t.provenance.get("picks")
+        if isinstance(picked, str):
+            # the card the move takes by name, when its trigger chooses it as it resolves (an enter
+            # trigger returning a card from a graveyard): on the side whose zone the move takes it from
+            zone_sides = {place.split(":", 2)[1] for place, _ in t.inputs
+                          if place.count(":") >= 2 and place.split(":", 2)[2] == picked}
+            self._aimed = (frozenset({_fold(str(_acting_card(net, t)))}), picked,
+                           zone_sides == {next((q for q in net.players if q != (t.side or "me")), "opponent")})
         if actions and isinstance(picked, str):
             # the card the move takes by name (from a graveyard, a library): the option naming it
             named = [a for a in actions if any(_fold(picked) in _names(_card_name(decision, i))
@@ -616,7 +629,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # the other cards the move names: the creatures that fight, the card discarded, the
             # permanents untapped, tapped for a cost or attached to
             covering = [a for a in actions if _covers(decision, others, _target_ids(a.raw.get("decisions")))]
-            actions = covering or actions
+            # copies of a card: the one with the counters of the counted kind the move names
+            counted = [a for a in covering if _covers(decision, others, _target_ids(a.raw.get("decisions")), True)]
+            actions = counted or covering or actions
         aimed = t.provenance.get("targetPlayer")
         if actions and aimed in {"me", "opponent"}:
             # the player the plan's effect is aimed at: its controller, or an opponent
@@ -669,11 +684,17 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             fit = [a for a in narrowed if any(aimed_at(i) and _dressed(decision, i, own) == derived
                                               for i in _target_ids(_without(a, costs.get(a.id, set()))))]
             narrowed = fit or narrowed
+            counters = _counted(info)
+            if counters is not None:
+                # a counted kind (`X [n]`): the copy with its n +1/+1 counters
+                fit = [a for a in narrowed if any(aimed_at(i) and _plus_counters(decision.game.card(i)) == counters
+                                                  for i in _target_ids(_without(a, costs.get(a.id, set()))))]
+                narrowed = fit or narrowed
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
-            self._planned_colour(decision)
+            self._planned_colour(decision) or self._planned_trigger_target(decision)
         if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
@@ -684,7 +705,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if not sources & _names(getattr(decision.card_for(action), "name", None)):
                 continue
             targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
-            if not targets or not all(target is not None and (target.controller != decision.player_id) == theirs
+            if not targets or not all(target is not None and (_holder(target) != decision.player_id) == theirs
                                       for target in targets):
                 continue
             on_side.append(action)
@@ -698,6 +719,32 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return self._aimed_choice(decision, on_side[0], "planned.targetGone",
                                       f"{on_side[0].label or on_side[0].id}: {card}, the plan's target, is gone; "
                                       f"a target on the same side instead.")
+        return None
+
+    def _planned_trigger_target(self, decision: Decision) -> DecisionResponse | None:
+        """The target the plan's trigger picks (`_trigger_aims`): the option of that trigger's
+        target choice naming the card on the side the plan aimed at (the one with the kind's
+        counters first, when the kind is counted)."""
+        if not self._trigger_aims or decision.kind != "resolutionChoice":
+            return None
+        for k, (sources, card, theirs, counted) in enumerate(self._trigger_aims):
+            named: list[Action] = []
+            for action in decision.actions:
+                if not sources & _names(getattr(decision.card_for(action), "name", None)):
+                    continue
+                targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
+                if targets and all(target is not None and (_holder(target) != decision.player_id) == theirs
+                                   and _fold(card) in _names(target.name) for target in targets):
+                    named.append(action)
+            if not named:
+                continue
+            exact = [a for a in named if counted is None or all(
+                _plus_counters(decision.game.card(i)) == counted for i in _target_ids(a.raw.get("decisions")))]
+            del self._trigger_aims[k]
+            self._aimed = None
+            chosen = (exact or named)[0]
+            return self._aimed_choice(decision, chosen, "planned.triggerTarget",
+                                      f"{chosen.label or chosen.id}: the plan's trigger targets {card}.")
         return None
 
     def _planned_colour(self, decision: Decision) -> DecisionResponse | None:
@@ -914,6 +961,50 @@ def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> 
     return out
 
 
+def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], str, bool, int | None]]:
+    """The targets the triggers right after `step` in `plan` (before its next move) pick
+    (`trigger:...@<kind>`, provenance `target`): (their card, the target kind's card, it is the
+    other side's, the kind's counters when counted), in order."""
+    out: list[tuple[frozenset[str], str, bool, int | None]] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    if start is None:
+        return out
+    for s in plan[start + 1:]:
+        t = net.transitions[s.transition]
+        if t.kind not in NOT_ACTIONS:
+            break
+        kind = t.provenance.get("target")
+        if t.kind != "trigger" or not isinstance(kind, str):
+            continue
+        side = _target_side(net, t, kind)
+        info = net.kinds.get((side, kind)) if side is not None else None
+        if info is None:
+            continue
+        out.append((frozenset({_fold(str(_acting_card(net, t)))}), str(info.get("card") or kind),
+                    side != (t.side or "me"), _counted(info)))
+    return out
+
+
+def _counted(info: Mapping[str, Any]) -> int | None:
+    """The +1/+1 counters a counted kind (`X [n]`, `petri.counted_kind`) entered with; None for
+    any other kind."""
+    counted = info.get("counted")
+    return int(counted) if isinstance(counted, int | float) and not isinstance(counted, bool) else None
+
+
+def _plus_counters(card: Any) -> float:
+    """The +1/+1 counters on a permanent as the Engine shows it (0 when it shows none)."""
+    raw = getattr(card, "raw", None) or {}
+    counters = raw.get("counters") if isinstance(raw, Mapping) else None
+    value = counters.get("+1/+1") if isinstance(counters, Mapping) else None
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+
+
+def _holder(card: Any) -> str:
+    """Who holds a card: its controller, else its owner (a card in a graveyard)."""
+    return str(getattr(card, "controller", "") or getattr(card, "owner", "") or "")
+
+
 def _adds(action: Action, colour: str) -> bool:
     """Whether an option of a colour choice adds `colour` ("Add {B}", or the colour as its decision)."""
     if f"{{{colour}}}" in (action.label or ""):
@@ -976,15 +1067,16 @@ def _target_side(net: PetriNet, t: Transition, kind: str) -> str | None:
     return next(iter(sides)) if len(sides) == 1 and sides <= set(net.players) else None
 
 
-def _named(net: PetriNet, t: Transition) -> list[tuple[str, str]]:
-    """(card, side) of each card the move names besides its target: the two creatures that fight
-    (mine, then the opponent's), the card it discards, the permanent it untaps or attaches to, the
-    permanents it taps for its cost."""
+def _named(net: PetriNet, t: Transition) -> list[tuple[str, str, int | None]]:
+    """(card, side, +1/+1 counters of a counted kind) of each card the move names besides its
+    target: the two creatures that fight (mine, then the opponent's), the card it discards, the
+    permanent it untaps or attaches to, the permanents it taps for its cost."""
     side = t.side or "me"
     foe = next((q for q in net.players if q != side), "opponent")
 
-    def card(q: str, kind: object) -> tuple[str, str]:
-        return str((net.kinds.get((q, str(kind))) or {}).get("card") or kind), q
+    def card(q: str, kind: object) -> tuple[str, str, int | None]:
+        info = net.kinds.get((q, str(kind))) or {}
+        return str(info.get("card") or kind), q, _counted(info)
 
     p = t.provenance
     out: list[tuple[str, str]] = []
@@ -993,22 +1085,26 @@ def _named(net: PetriNet, t: Transition) -> list[tuple[str, str]]:
         out += [card(side, fight[0]), card(foe, fight[1])]
     out += [card(side, p[key]) for key in ("untaps", "attachTo") if isinstance(p.get(key), str)]
     if isinstance(p.get("discards"), str):
-        out.append((str(p["discards"]), side))
+        out.append((str(p["discards"]), side, None))
     tapped = p.get("tapped")
     if isinstance(tapped, list | tuple):
         out += [card(side, k) for k in tapped]
     return out
 
 
-def _covers(decision: Decision, named: Sequence[tuple[str, str]], ids: set[str]) -> bool:
+def _covers(decision: Decision, named: Sequence[tuple[str, str, int | None]], ids: set[str],
+            counted: bool = False) -> bool:
     """Each named card is a distinct one of these instances, on its side (a card whose controller
-    and owner are unknown fits either)."""
+    and owner are unknown fits either); with `counted`, one with the +1/+1 counters of its counted
+    kind (`X [n]`, a creature that entered with n counters)."""
     left = set(ids)
-    for name, q in named:
+    for name, q, counters in named:
         hit = None
         for i in sorted(left):
             target = decision.game.card(i)
             if target is None or _fold(name) not in _names(target.name):
+                continue
+            if counted and counters is not None and _plus_counters(target) != counters:
                 continue
             holder = target.controller or target.owner
             if not holder or (holder == decision.player_id) == (q == "me"):

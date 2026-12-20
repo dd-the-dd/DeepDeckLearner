@@ -1232,3 +1232,61 @@ def test_the_search_stops_before_the_engines_deadline() -> None:
     response = asyncio.run(agent.make_decision(asked))
     assert clock.perf_counter() - started < 3.0
     assert agent.counters["pns.deadlineCapped"] == 1 and response.action_id in {"attack:w1", "attack:o1", "finish"}
+
+
+def test_the_target_a_trigger_of_the_plan_picks_after_its_move() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm"])
+    _with(net, Transition("act:me:Wurm:0:Ox", "activate", "me", "Wurm", "Wurm: return Ox",
+                          provenance={"card": "Wurm", "ability": 0, "picks": "Ox", "entered": "Ox"}))
+    _with(net, Transition("trigger:me:Ox:enter0@Bear", "trigger", "me", "Ox", "Ox's trigger -> Bear",
+                          reads=[("bf:opponent:Bear", const(1))], provenance={"card": "Ox", "target": "Bear"}))
+    agent = AdversarialPlannerAgent(Stub())
+    plan = [Step("act:me:Wurm:0:Ox"), Step("trigger:me:Ox:enter0@Bear")]
+    assert agent._first_action(net, plan) is plan[0]
+    # the Ox's enter trigger asks its target as it goes on the stack: their Bear, not the first option
+    options = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "o1", "label": "Choose targets",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("x3", "b2")]
+    game = _priority([], [card("w1", WURM, ME), card("o1", OX, ME)], [], []).game.raw
+    game["players"][1]["battlefield"] = [card("x3", OX, THEM), card("b2", BEAR, THEM)]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-b2" and agent.counters["planned.triggerTarget"] == 1
+
+
+def test_the_card_a_move_picks_from_my_graveyard_is_its_triggers_target() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position([], hand=("Zap",))
+    _with(net, Transition("cast:me:Zap:Wurm", "cast", "me", "Zap", "Zap: return Wurm",
+                          inputs=[("hand:me:Zap", const(1)), ("gy:me:Wurm", const(1))],
+                          provenance={"card": "Zap", "picks": "Wurm"}))
+    cast = [{"id": "cast-zap", "kind": "castSpell", "cardInstanceId": "z1", "label": "Cast Zap",
+             "decisions": {"castSourceZone": "hand"}}]
+    zap = {"instanceId": "z1", "controller": ME, "owner": ME, "definition": ZAP}
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(_priority([zap], [], [], cast), net, Step("cast:me:Zap:Wurm"))] == ["cast-zap"]
+    # the cards in my graveyard have an owner and no controller
+    grave = [{"instanceId": i, "owner": ME, "definition": d} for i, d in (("o1", OX), ("w2", WURM))]
+    options = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "z1", "label": "Choose targets",
+                "decisions": {"targetCard": [{"card": {"instanceId": i}}]}} for i in ("o1", "w2")]
+    game = _priority([], [{**zap, "definition": ZAP}], grave, []).game.raw
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-w2" and agent.counters["planned.target"] == 1
+
+
+def test_a_fight_takes_the_copy_with_the_counters_of_the_counted_kind() -> None:
+    from deepdeck_examples.effect_graph.petri import counted_kind
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm"], hand=("Zap",))
+    counted = counted_kind(net, "me", "Wurm", 3)
+    _with(net, Transition(f"cast:me:Zap@fight:{counted}:Bear", "cast", "me", "Zap", "Zap: fight",
+                          provenance={"card": "Zap", "fight": [counted, "Bear"]}))
+    grown = {**card("w2", WURM, ME), "counters": {"+1/+1": 3}}
+    decision_ = _zap_decision(_zap_cast(("w1", "b2"), ("w2", "b2")), [card("w1", WURM, ME), grown],
+                              [card("b2", BEAR, THEM)])
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step(f"cast:me:Zap@fight:{counted}:Bear"))] == ["cast-w2-b2"]
