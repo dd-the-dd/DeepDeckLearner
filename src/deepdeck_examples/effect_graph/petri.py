@@ -6167,8 +6167,8 @@ class NetBuilder:
         `putEnteringCounters` counting `colorsOfManaSpentToCastSource`, its own or the one of the
         creature a clone copies, CR 707.2): one cast per set of extra colours its controller's mana
         can make, each paid with one mana of that colour from the generic part, entering with as
-        many counters as colours spent. The kind's bonus is one creature's: shared with the copies
-        already there (read before it enters)."""
+        many counters as colours spent. The kind's bonus is its creatures' average: this one's
+        counters averaged with the bonus of the copies already there (read before it enters)."""
         from itertools import combinations
 
         makes: dict[str, set[str]] = defaultdict(set)
@@ -6200,7 +6200,10 @@ class NetBuilder:
                     spent = len(pips) + size
                     for there in range(SELF_PUMP_COPIES):
                         last = there == SELF_PUMP_COPIES - 1
-                        share = spent / (there + 1)
+                        # the kind's bonus is its creatures' average: N creatures at b and this one
+                        # at its counters make (N * b + spent) / (N + 1), a change of (spent - b) / (N + 1)
+                        def share(place: str, n: int = there, k: int = spent) -> Lin:
+                            return Lin(k / (n + 1), ((-1.0 / (n + 1), place, False),), floor=-1e9)
                         guards = [Guard(first, ">=", Lin(float(there), rest, floor=-1e9))] + \
                             ([] if last else [Guard(first, "<=", Lin(float(there), rest, floor=-1e9))])
                         suffix = f"{'@colors:' + ''.join(added) if added else ''}{'@with' + str(there) if there else ''}"
@@ -6210,9 +6213,9 @@ class NetBuilder:
                                     *([(f"mana:{side}", const(size))] if size else [])],
                             generic=(side, const(generic - size)), reads=list(t.reads), resets=list(t.resets),
                             transfers=list(t.transfers), guards=[*t.guards, *guards],
-                            outputs=[*t.outputs, *([(f"boost:{side}:{kind}", carried_const(share)),
-                                                    (f"tough:{side}:{kind}", carried_const(share)),
-                                                    (counter, const(spent))] if spent else [])],
+                            outputs=[*t.outputs, (f"boost:{side}:{kind}", share(f"boost:{side}:{kind}")),
+                                     (f"tough:{side}:{kind}", share(f"tough:{side}:{kind}")),
+                                     *([(counter, const(spent))] if spent else [])],
                             provenance={**t.provenance, "colorsSpent": spent}))
             del self.net.transitions[t.id]
             for variant in variants:
