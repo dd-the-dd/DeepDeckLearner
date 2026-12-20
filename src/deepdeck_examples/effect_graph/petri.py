@@ -1784,7 +1784,7 @@ class NetBuilder:
         self._bare_pumps: set[str] = set()
         """Untargeted bases of a mandatory pump, kept for the grant and dropped after it."""
         """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
-        self._player_arcs: dict[str, dict[str, dict[str, tuple[str, Expr]]]] = defaultdict(dict)
+        self._player_arcs: dict[str, dict[str, dict[str, list[tuple[str, Expr]]]]] = defaultdict(dict)
         """Per ability, per effect path: the life arc to each player an effect on a target player
         gives (one of them is chosen: `player_variants`)."""
         """The card whose ability `effect_arcs` reads: its bound values (`_bindings`)."""
@@ -2102,7 +2102,9 @@ class NetBuilder:
                 _, owner, resource = str(edge["to"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
                 if resource == "hand":
-                    outputs.append((f"drawReq:{owner}", amount))
+                    arc = (f"drawReq:{owner}", amount)
+                    outputs.append(arc)
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "creatures" and edge.get("effect") == "modifyPowerToughness" and \
                         _shrink(self.definitions.get(side, {}).get(name) or {},
                                 str(edge.get("provenance", {}).get("path", ""))) is not None:
@@ -2204,7 +2206,9 @@ class NetBuilder:
                                and str(e["to"]).startswith(f"res:{other_side}:") for e in edges):
                         picks.append((edge, "target", resource))
                 elif resource == "hand" and (f"res:{owner}:library", edge["provenance"].get("path")) in draw_paths:
-                    outputs.append((f"drawReq:{owner}", amount))
+                    arc = (f"drawReq:{owner}", amount)
+                    outputs.append(arc)
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "hand" and edge.get("effect") == "discardCards":
                     # another player discards: as many as the hand holds, up to the count
                     taken = Least(amount, tokens(f"hand:{owner}"))
@@ -2308,32 +2312,41 @@ class NetBuilder:
     def _note_player_arc(self, ability: str, side: str, name: str, edge: Mapping[str, Any], owner: str,
                          arc: tuple[str, Expr]) -> None:
         path = str(edge.get("provenance", {}).get("path", ""))
-        if _targets_a_player(self.definitions.get(side, {}).get(name) or {}, path):
-            self._player_arcs[ability].setdefault(path, {})[owner] = arc
+        definition = self.definitions.get(side, {}).get(name) or {}
+        if _targets_a_player(definition, path):
+            # the effects aimed at one chosen player (its life loss, its draws) move together
+            decision = _target_decision(definition, path, "player", "recipient") or {}
+            key = f"{path.split('.', 1)[0]}#{decision.get('id', path)}"
+            self._player_arcs[ability].setdefault(key, {}).setdefault(owner, []).append(arc)
 
     def player_variants(self, t: Transition, side: str, name: str) -> list[Transition]:
-        """An effect on a target player (damage to any target, "target player loses life")
-        reaches the one player chosen (CR 115.1): the move hits the opponent, and a variant
-        hits its controller instead. The walker gives the opponent's arc, and both players'
-        when it reads the target as either: the variant keeps one of them."""
+        """An effect on a target player (damage to any target, "target player loses life",
+        "target player draws") reaches the one player chosen (CR 115.1): the move hits the
+        opponent, and a variant hits its controller instead. The walker gives the opponent's arc,
+        and both players' when it reads the target as either: the variant keeps one of them. The
+        effects aimed at one chosen player move together (one variant, not one per effect)."""
         out = [t]
         prefix = f"ability:{side}:{name}"
         groups = [group for ability, paths in self._player_arcs.items() if ability.rsplit(":", 1)[0] == prefix
                   for group in paths.values()]
         for group in groups:
-            foe = group.get("opponent" if side == "me" else "me")
-            if foe is None:
+            foes = group.get("opponent" if side == "me" else "me") or []
+            if not foes:
                 continue
-            own = group.get(side)
+            owns = group.get(side) or []
             variants = []
             for base in out:
-                if not any(arc is foe for arc in base.outputs):
+                there = [f for f in foes if any(arc is f for arc in base.outputs)]
+                if not there:
                     variants.append(base)  # a variant aimed at a creature dropped the player's arc
                     continue
-                kept = [arc for arc in base.outputs if own is None or arc is not own]
-                aimed = [arc for arc in base.outputs if arc is not foe]
-                if own is None or not any(arc is own for arc in base.outputs):
-                    aimed.append((f"lifeLost:{side}", foe[1]))
+                kept = [arc for arc in base.outputs if not any(arc is o for o in owns)]
+                aimed = [arc for arc in base.outputs if not any(arc is f for f in foes)]
+                for foe in there:
+                    # the same effect on its controller: the walker's own arc, else the foe's mirrored
+                    place = f"{foe[0].rsplit(':', 1)[0]}:{side}"
+                    if not any(arc[0] == place and any(arc is o for o in owns) for arc in base.outputs):
+                        aimed.append((place, foe[1]))
                 variants.append(Transition(
                     base.id, base.kind, base.side, base.card, base.label, inputs=list(base.inputs),
                     reads=list(base.reads), guards=list(base.guards), outputs=kept, generic=base.generic,
