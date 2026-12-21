@@ -992,6 +992,65 @@ def combat_keywords(card: Card) -> frozenset[str]:
     return frozenset(result - {""})
 
 
+def _engine_keywords(game: Game, instance_id: str) -> frozenset[str]:
+    """The keywords the Engine shows on a permanent (`calculatedStats[id].keywords`)."""
+    stats = (game.raw.get("calculatedStats") or {}).get(instance_id) or {}
+    keywords = stats.get("keywords") if isinstance(stats, Mapping) else None
+    return frozenset(re.sub(r"[^a-z]", "", str(k).casefold()) for k in keywords or ())
+
+
+def _grants_keyword(rules: Any, keyword: str) -> bool:
+    """Whether a rule tree names `keyword` as a keyword it has or grants."""
+    if isinstance(rules, Mapping):
+        for name in ("keyword", "kind"):
+            value = rules.get(name)
+            if isinstance(value, str) and re.sub(r"[^a-z]", "", value.casefold()) == keyword:
+                return True
+        return any(_grants_keyword(value, keyword) for value in rules.values())
+    if isinstance(rules, list):
+        return any(_grants_keyword(value, keyword) for value in rules)
+    return False
+
+
+def block_cannot_complete(decision: Decision, action: Action) -> bool:
+    """A block on a menace attacker no complete declaration can hold (CR 509.1b-c).
+
+    Menace needs a second blocker. None can join when the attacker also "can't
+    be blocked by more than one creature", or when this block would be its
+    first and no other creature is offered against it.
+    """
+    if action.kind != "declareBlocker" or not action.attacker_id:
+        return False
+    game = decision.game
+    attacker = game.permanent(action.attacker_id)
+    keywords = _engine_keywords(game, action.attacker_id)
+    if attacker is not None:
+        keywords |= combat_keywords(attacker)
+    if "menace" not in keywords:
+        return False
+    own_rules = [
+        rule
+        for rule in (attacker.rules if attacker is not None else [])
+        if isinstance(rule, Mapping)
+        and rule.get("kind") in {"keywordAbility", "keywordAbilityGroup", "staticAbility"}
+    ]
+    if "maxoneblocker" in keywords or _grants_keyword(own_rules, "maxoneblocker"):
+        return True
+    declared = [
+        block
+        for block in (game.raw.get("combat") or {}).get("blockers") or []
+        if isinstance(block, Mapping) and block.get("attackerId") == action.attacker_id
+    ]
+    if declared:
+        return False
+    return not any(
+        other.kind == "declareBlocker"
+        and other.attacker_id == action.attacker_id
+        and other.blocker_id != action.blocker_id
+        for other in decision.actions
+    )
+
+
 def _can_combat_block(blocker: Card, attacker: Card) -> bool:
     attack = combat_keywords(attacker)
     block = combat_keywords(blocker)
@@ -2519,6 +2578,11 @@ class WeightedDecisionGraph:
         attacker = decision.game.permanent(action.attacker_id)
         if blocker is None or attacker is None:
             self._add(values, "combat_survival", -500, "Combatant is unavailable.")
+            return self._finish(action, values, set(), decision)
+        if block_cannot_complete(decision, action):
+            self._add(
+                values, "combat_survival", -100_000, "Menace needs a second blocker none can add."
+            )
             return self._finish(action, values, set(), decision)
         tags = set(card_tags(blocker, self.policy.patterns))
         game = decision.game
