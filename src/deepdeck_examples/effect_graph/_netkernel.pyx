@@ -452,18 +452,18 @@ cdef class RelaxKernel:
     cdef vector[int] anc_head, anc_ci, unanchored
     cdef vector[double] anc_val
     # per evaluation (reset from touched lists)
-    cdef vector[double] lo, hi, moved, used, delta, claims, rate, supply, need, produced, outnow
-    cdef vector[char] hi_t, moved_t, used_t, delta_t, claims_t, rate_t, supply_t, need_t
+    cdef vector[double] lo, hi, moved, spent, delta, rate, supply, need, produced, outnow
+    cdef vector[char] hi_t, moved_t, spent_t, delta_t, rate_t, supply_t, need_t
     cdef vector[int] released, blocked_t_flag
     cdef vector[vector[int]] blocked
-    cdef vector[int] hi_l, moved_l, used_l, delta_l, claims_l, rate_l, supply_l, need_l, blocked_l, released_l
+    cdef vector[int] hi_l, moved_l, spent_l, delta_l, rate_l, supply_l, need_l, blocked_l, released_l
     cdef vector[signed char] verdict, held
     cdef vector[long long] fires, peak, first, plan, mark, outnow_mark
     cdef vector[int] c_l, v_l, cond_l, plan_l
     cdef long long stamp
     # history: one record per layer of the last period
-    cdef vector[vector[int]] h_dp, h_fc, h_os, h_cp
-    cdef vector[vector[double]] h_da, h_oa, h_ca
+    cdef vector[vector[int]] h_dp, h_fc, h_os
+    cdef vector[vector[double]] h_da, h_oa
     cdef vector[vector[long long]] h_fk
     cdef int h_head, h_len
     # pumps (`Relaxation.set_pumps`): each one's transitions (CSR pu_c0/pu_c) and grown places
@@ -506,7 +506,6 @@ cdef class RelaxKernel:
         self.stamp = 0
         self.h_dp.resize(self.period); self.h_da.resize(self.period); self.h_fc.resize(self.period)
         self.h_fk.resize(self.period); self.h_os.resize(self.period); self.h_oa.resize(self.period)
-        self.h_cp.resize(self.period); self.h_ca.resize(self.period)
         self.set_pumps([])
 
     def set_pumps(self, list pumps):
@@ -531,11 +530,11 @@ cdef class RelaxKernel:
         if P == self.P:
             return
         self.P = P
-        self.lo.resize(P, 0.0); self.hi.resize(P, 0.0); self.moved.resize(P, 0.0); self.used.resize(P, 0.0)
-        self.delta.resize(P, 0.0); self.claims.resize(P, 0.0); self.rate.resize(P, 0.0)
+        self.lo.resize(P, 0.0); self.hi.resize(P, 0.0); self.moved.resize(P, 0.0); self.spent.resize(P, 0.0)
+        self.delta.resize(P, 0.0); self.rate.resize(P, 0.0)
         self.supply.resize(P, 0.0); self.need.resize(P, 0.0)
-        self.hi_t.resize(P, 0); self.moved_t.resize(P, 0); self.used_t.resize(P, 0); self.delta_t.resize(P, 0)
-        self.claims_t.resize(P, 0); self.rate_t.resize(P, 0); self.supply_t.resize(P, 0); self.need_t.resize(P, 0)
+        self.hi_t.resize(P, 0); self.moved_t.resize(P, 0); self.spent_t.resize(P, 0); self.delta_t.resize(P, 0)
+        self.rate_t.resize(P, 0); self.supply_t.resize(P, 0); self.need_t.resize(P, 0)
         self.released.resize(P, 0); self.blocked_t_flag.resize(P, 0); self.blocked.resize(P)
         self.grown.resize(P, 0)
 
@@ -609,7 +608,7 @@ cdef class RelaxKernel:
                 return 0
             # a place grown without bound (a pump, a relaxed untap loop) spends no budget
             if self.budgets and self.cs_cons[j] and w > 0 and have != INFINITY:
-                allowed = pymin(allowed, floor((have - self.used[p]) / w + 1e-9))
+                allowed = pymin(allowed, floor(have / w + 1e-9) - self.fires[c])
                 if allowed <= 0:
                     b0[0] = self.cs_b0[j]; b1[0] = self.cs_b0[j + 1]
                     return 0
@@ -834,6 +833,8 @@ cdef class RelaxKernel:
                 per = -items[i].second.first
                 c = <int>(items[i].second.second % NC)
                 room = self.fires[c] - self.plan[c]
+                if self.budgets and room > 0:
+                    room = self._room(c, room)
                 if room <= 0:
                     continue
                 add = <long long>ceil(deficit / per - 1e-9)
@@ -844,6 +845,8 @@ cdef class RelaxKernel:
                 if self.plan[c] == 0:
                     self.plan_l.push_back(c)
                 self.plan[c] += add
+                if self.budgets:
+                    self._spend(c, add)
                 n = self.fires[c]
                 for s in range(self.sl0[c], self.sl0[c + 1]):
                     amount = self.produced[s]
@@ -858,6 +861,40 @@ cdef class RelaxKernel:
                 self._queue_output_needs(c, place, pymin(per, deficit / add), qp, qk)
                 deficit -= per * add
 
+    cdef long long _room(self, int c, long long room) noexcept:
+        """`Relaxation._room`: fewer firings of c in the plan if a conserved place it spends has
+        not that many tokens left."""
+        cdef int j, p
+        cdef double w, left
+        cdef double* hi = &self.hi[0]
+        cdef double* lo = &self.lo[0]
+        for j in range(self.cs0[c], self.cs0[c + 1]):
+            if not self.cs_cons[j]:
+                continue
+            p = self.cs_place[j]
+            w = self.cs_cval[j] if self.cs_hasc[j] else self.k.bound(self.cs_expr[j], hi, lo, False)
+            if w > 0 and hi[p] != INFINITY:
+                left = floor((hi[p] - self.spent[p]) / w + 1e-9)
+                if left < room:
+                    room = <long long>left
+        return room
+
+    cdef void _spend(self, int c, long long add) noexcept:
+        cdef int j, p
+        cdef double w
+        cdef double* hi = &self.hi[0]
+        cdef double* lo = &self.lo[0]
+        for j in range(self.cs0[c], self.cs0[c + 1]):
+            if not self.cs_cons[j]:
+                continue
+            p = self.cs_place[j]
+            w = self.cs_cval[j] if self.cs_hasc[j] else self.k.bound(self.cs_expr[j], hi, lo, False)
+            if w > 0 and hi[p] != INFINITY:
+                if not self.spent_t[p]:
+                    self.spent_t[p] = 1
+                    self.spent_l.push_back(p)
+                self.spent[p] = self.spent[p] + w * add
+
     cdef bint _is_target(self, int c, int p) noexcept:
         cdef int j
         for j in range(self.tf0[c], self.tf0[c + 1]):
@@ -866,10 +903,10 @@ cdef class RelaxKernel:
         return False
 
     cdef void _record(self, int slot, vector[int]& dl, vector[int]& batch_c, vector[long long]& batch_k,
-                      vector[int]& on_l, vector[int]& cl_l):
+                      vector[int]& on_l):
         cdef int p, s
         self.h_dp[slot].clear(); self.h_da[slot].clear(); self.h_fc[slot].clear(); self.h_fk[slot].clear()
-        self.h_os[slot].clear(); self.h_oa[slot].clear(); self.h_cp[slot].clear(); self.h_ca[slot].clear()
+        self.h_os[slot].clear(); self.h_oa[slot].clear()
         for p in dl:
             self.h_dp[slot].push_back(p)
             self.h_da[slot].push_back(self.delta[p])
@@ -879,9 +916,6 @@ cdef class RelaxKernel:
         for s in on_l:
             self.h_os[slot].push_back(s)
             self.h_oa[slot].push_back(self.outnow[s])
-        for p in cl_l:
-            self.h_cp[slot].push_back(p)
-            self.h_ca[slot].push_back(self.claims[p])
 
     def evaluate(self, marking, bint omega=True):
         """(h, hmax, plan [(tid, n)], layers, jumps); h is None when inf. `omega`: with the pumps."""
@@ -893,8 +927,8 @@ cdef class RelaxKernel:
         cdef long long kk, layer = 0, computed = 0, jumps = 0, skip
         cdef int quiet = 0
         cdef bint new
-        cdef double v, amount, claim, w, periods
-        cdef vector[int] agenda, nxt, batch_c, dl, on_l, cl_l, alive, drained
+        cdef double v, amount, w, periods
+        cdef vector[int] agenda, nxt, batch_c, dl, on_l, alive, drained
         cdef vector[long long] batch_k
         cdef bint have_alive = False
         cdef double* hi
@@ -942,23 +976,12 @@ cdef class RelaxKernel:
             if batch_c.size() == 0:
                 inf = True
                 break
-            dl.clear(); on_l.clear(); cl_l.clear()
+            dl.clear(); on_l.clear()
             new = False
             self.stamp += 1  # outnow marks for this layer
             for i in range(<int>batch_c.size()):
                 c = batch_c[i]
                 kk = batch_k[i]
-                if self.budgets:
-                    for j in range(self.cs0[c], self.cs0[c + 1]):
-                        if self.cs_cons[j]:
-                            w = self.cs_cval[j] if self.cs_hasc[j] else k.bound(self.cs_expr[j], hi, lo, False)
-                            claim = w * kk
-                            p = self.cs_place[j]
-                            if claim > (self.claims[p] if self.claims_t[p] else 0.0):
-                                if not self.claims_t[p]:
-                                    self.claims_t[p] = 1
-                                    cl_l.push_back(p)
-                                self.claims[p] = claim
                 self._fired(c)
                 for j in range(self.ou0[c], self.ou0[c + 1]):
                     w = self.ou_cval[j] if self.ou_hasc[j] else k.bound(self.ou_expr[j], hi, lo, True)
@@ -999,11 +1022,6 @@ cdef class RelaxKernel:
                     self.moved_l.push_back(p)
                 self.moved[p] = self.hi[p]
             drained.clear()
-            for p in cl_l:
-                if not self.used_t[p]:
-                    self.used_t[p] = 1
-                    self.used_l.push_back(p)
-                self.used[p] = self.used[p] + self.claims[p]
             self.stamp += 1
             nxt.clear()
             for c in batch_c:
@@ -1053,13 +1071,10 @@ cdef class RelaxKernel:
             else:
                 slot = self.h_head
                 self.h_head = (self.h_head + 1) % self.period
-            self._record(slot, dl, batch_c, batch_k, on_l, cl_l)
+            self._record(slot, dl, batch_c, batch_k, on_l)
             for p in dl:
                 self.delta[p] = 0.0
                 self.delta_t[p] = 0
-            for p in cl_l:
-                self.claims[p] = 0.0
-                self.claims_t[p] = 0
             quiet = 0 if new else quiet + 1
             if quiet >= self.period and self.hi[self.goal] < 1:
                 if not have_alive:
@@ -1077,12 +1092,6 @@ cdef class RelaxKernel:
                         slot = (self.h_head + r) % self.period
                         for j in range(<int>self.h_dp[slot].size()):
                             self._hi_add(self.h_dp[slot][j], self.h_da[slot][j] * skip)
-                        for j in range(<int>self.h_cp[slot].size()):
-                            p = self.h_cp[slot][j]
-                            if not self.used_t[p]:
-                                self.used_t[p] = 1
-                                self.used_l.push_back(p)
-                            self.used[p] = self.used[p] + self.h_ca[slot][j] * skip
                         for j in range(<int>self.h_fc[slot].size()):
                             self.fires[self.h_fc[slot][j]] += self.h_fk[slot][j] * skip
                         for j in range(<int>self.h_os[slot].size()):
@@ -1133,9 +1142,9 @@ cdef class RelaxKernel:
         for p in self.moved_l:
             self.moved[p] = 0.0; self.moved_t[p] = 0
         self.moved_l.clear()
-        for p in self.used_l:
-            self.used[p] = 0.0; self.used_t[p] = 0
-        self.used_l.clear()
+        for p in self.spent_l:
+            self.spent[p] = 0.0; self.spent_t[p] = 0
+        self.spent_l.clear()
         for p in self.supply_l:
             self.supply[p] = 0.0; self.supply_t[p] = 0
         self.supply_l.clear()
