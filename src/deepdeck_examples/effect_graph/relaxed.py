@@ -371,6 +371,7 @@ class Relaxation:
             fired_now: dict[str, int] = {}
             out_now: dict[str, dict[str, float]] = {}
             new = False
+            drained: set[str] = set()
             for c, k in batch:
                 tid = c.t.id
                 made = produced[tid]
@@ -384,10 +385,12 @@ class Relaxation:
                             mine = out_now[tid] = {}
                         mine[place] = amount
                 for source, place in c.transfers:
-                    # a transfer moves what entered its source and was not moved yet
+                    # a transfer moves what entered its source and was not moved yet: every
+                    # transfer of the layer reads the source as it was before the layer (the order
+                    # of the batch changes nothing); the source counts as moved after it
                     amount = hi.get(source, 0.0) - moved[source]
                     if amount > 0:
-                        moved[source] += amount
+                        drained.add(source)
                         delta[place] += amount
                         made[place] += amount
                         if mine is None:
@@ -400,6 +403,8 @@ class Relaxation:
                 if tid not in first:
                     first[tid] = layer
                     new = True
+            for source in drained:
+                moved[source] = hi.get(source, 0.0)
             next_agenda = {c.t.id for c, _ in batch}
             for place, amount in delta.items():
                 hi[place] = hi.get(place, 0.0) + amount

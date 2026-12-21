@@ -52,11 +52,13 @@ cdef class NetKernel:
     cdef vector[double] maxf
     cdef vector[int] fired_place
     cdef vector[char] urgent
+    cdef vector[char] in_dup, in_twice
     # settle
     cdef vector[int] u_list, u_prio, always, anc_head, anc_items
     cdef int max_prio, NU
     # scratch
-    cdef vector[double] m, outv
+    cdef vector[double] m, outv, saved_v
+    cdef vector[int] saved_p
     cdef vector[char] inkey, written
     cdef vector[int] keys, keys2
     cdef vector[long long] cand
@@ -83,6 +85,7 @@ cdef class NetKernel:
         self.gen_side = arcs["gen_side"]; self.gen_expr = arcs["gen_expr"]
         self.side_pool = arcs["side_pool"]; self.side_col = arcs["side_col"]
         self.maxf = arcs["maxf"]; self.fired_place = arcs["fired_place"]; self.urgent = arcs["urgent"]
+        self.in_dup = arcs["in_dup"]; self.in_twice = arcs["in_twice"]
         self.u_list = arcs["u_list"]; self.u_prio = arcs["u_prio"]; self.always = arcs["always"]
         self.anc_head = arcs["anc_head"]; self.anc_items = arcs["anc_items"]
         self.NU = self.u_list.size()
@@ -207,6 +210,37 @@ cdef class NetKernel:
 
     # -- semantics
 
+    cdef bint _takes(self, int t, int n) noexcept:
+        # `_input_takes`: the arcs on a place the transition takes twice, the fixed amounts
+        # (in_twice 1) then the others (2), in order, each read with the place holding what the
+        # arcs before it left; each take into outv[n + arc] (n >= 0). The scratch marking is
+        # restored before returning.
+        cdef double* mk = &self.m[0]
+        cdef int j, p, rnd, i0 = self.in0[t]
+        cdef double take
+        cdef bint ok = True
+        self.saved_p.clear()
+        self.saved_v.clear()
+        for rnd in range(1, 3):
+            for j in range(i0, self.in0[t + 1]):
+                if self.in_twice[j] != rnd:
+                    continue
+                p = self.in_place[j]
+                take = self.value(self.in_expr[j], mk)
+                if mk[p] < take:
+                    ok = False
+                    break
+                if n >= 0:
+                    self.outv[n + j - i0] = take
+                self.saved_p.push_back(p)
+                self.saved_v.push_back(mk[p])
+                mk[p] = mk[p] - take
+            if not ok:
+                break
+        for j in range(<int>self.saved_p.size() - 1, -1, -1):
+            mk[self.saved_p[j]] = self.saved_v[j]
+        return ok
+
     cdef bint _enabled(self, int t) noexcept:
         cdef double* mk = &self.m[0]
         cdef int j, pool, s
@@ -216,6 +250,8 @@ cdef class NetKernel:
         for j in range(self.in0[t], self.in0[t + 1]):
             if mk[self.in_place[j]] < self.value(self.in_expr[j], mk):
                 return False
+        if self.in_dup[t] and not self._takes(t, -1):
+            return False
         for j in range(self.rd0[t], self.rd0[t + 1]):
             if mk[self.rd_place[j]] < self.value(self.rd_expr[j], mk):
                 return False
@@ -252,6 +288,8 @@ cdef class NetKernel:
         n = self.outv.size()
         for j in range(i0, i1):
             self.outv.push_back(self.value(self.in_expr[j], mk))
+        if self.in_dup[t]:
+            self._takes(t, n)
         s = self.gen_side[t]
         amount = self.value(self.gen_expr[t], mk) if s >= 0 else 0.0
         for j in range(i0, i1):
@@ -842,7 +880,7 @@ cdef class RelaxKernel:
         cdef int quiet = 0
         cdef bint new
         cdef double v, amount, w, periods
-        cdef vector[int] agenda, nxt, batch_c, dl, on_l, alive
+        cdef vector[int] agenda, nxt, batch_c, dl, on_l, alive, drained
         cdef vector[long long] batch_k
         cdef bint have_alive = False
         cdef double* hi
@@ -911,12 +949,11 @@ cdef class RelaxKernel:
                         self.outnow[s] = amount
                 for j in range(self.tf0[c], self.tf0[c + 1]):
                     p = self.tf_src[j]
+                    # every transfer of the layer reads what its source held before the layer (the
+                    # order of the batch changes nothing); the source counts as moved after it
                     amount = self.hi[p] - self.moved[p]
                     if amount > 0:
-                        if not self.moved_t[p]:
-                            self.moved_t[p] = 1
-                            self.moved_l.push_back(p)
-                        self.moved[p] = self.moved[p] + amount
+                        drained.push_back(p)
                         self._delta(self.tf_dst[j], amount, dl)
                         s = self.tf_slot[j]
                         self.produced[s] = self.produced[s] + amount
@@ -931,6 +968,12 @@ cdef class RelaxKernel:
                 if self.first[c] == -1:
                     self.first[c] = layer
                     new = True
+            for p in drained:
+                if not self.moved_t[p]:
+                    self.moved_t[p] = 1
+                    self.moved_l.push_back(p)
+                self.moved[p] = self.hi[p]
+            drained.clear()
             self.stamp += 1
             nxt.clear()
             for c in batch_c:
