@@ -174,8 +174,6 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         fire (`effect_graph.prune`: a guard-free place closure, hidden cards counted as present)."""
         self._pruned: dict[int, Pruned] = {}
         self._line: dict[str, Any] | None = None
-        self._held_node: Node | None = None
-        """The line's node `_held_line` found, for the decision being answered."""
         self._banned: set[str] = set()
         self._banned_turn: Any = None
         self.h_me_ms: list[float] = []
