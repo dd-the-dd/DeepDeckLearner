@@ -21,6 +21,14 @@ own route to victory, cut to the responses that touch my plan's landmarks)?
 - **Hidden hand:** a proof covers the answers the opponent surely has (the board, a hand it has
   shown). When its hand is hidden, the proof's move must also be within `margin` of the best
   expected move, or Playbook v2 and the expectimax decide.
+- **Loops:** the search may prove a line through a loop step (`AndOrSearch.accelerate`: a pumping
+  cycle of my moves played K times, one step of the proof). The follower plays it through a loop
+  cursor: one body move per decision, each position checked against the one the body's next
+  move reaches (no search inside the loop), never more than the proof's K iterations, an early
+  stop only where the Engine already shows the position after the loop (or a node below it). A
+  reply of the opponent inside the loop drops the line, and the search starts again from the
+  Engine's position. A proof whose loops the Engine cannot take (its priority actions per
+  window, its repeat allowance, the time left: `LoopBudget`) is not played.
 
 Every decision says which responses were considered, the answer feared with its probability,
 and the expected value of each candidate move.
@@ -28,6 +36,7 @@ and the expected value of each candidate move.
 
 from __future__ import annotations
 
+import os
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -38,11 +47,14 @@ from deepdeck_agent.decisions import Action
 
 from .effect_graph.adversarial import (
     CARD_VALUE,
+    LOOP,
     AdversarialResult,
     AndOrSearch,
     Expectimax,
     Holdings,
+    LoopBudget,
     Node,
+    loop_body,
 )
 from .effect_graph.comparator import (
     Divergence,
@@ -65,6 +77,17 @@ PLAYSET = 4
 """Copies assumed of an opponent card seen but not in my list (a constructed playset)."""
 MAX_DIVERGENCES = 200
 """Divergences kept for the summary (the most recent)."""
+LOOP_DECISION_MS = 100.0
+"""The game time one Engine decision takes while a loop is played (the round trip and both
+agents' answers; the follower's own answer is well under a millisecond): it turns the time a
+proof's loops may take into Engine decisions (`LoopBudget.decisions`)."""
+LOOP_SECONDS = 600.0
+"""The game time a proof's loops may take (`AdversarialPlannerAgent.loop_seconds`): a third of a
+bench match's default 1800 s timeout. The Engine's decision clock (`remainingMs`), when it runs,
+caps it too."""
+LOOP_STALLS = 2
+"""Decisions the loop cursor may see the Engine still before a body move it sent (the move did
+not happen) before it drops the line."""
 
 
 class AdversarialPlannerAgent(NetPlannerAgent):
@@ -74,8 +97,18 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                  first_pns_ms: float = 1500.0, expectimax_ms: float = 300.0, depth: int = 2,
                  margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False,
                  pay_as_planned: bool = True, workers: int = 1, parallel: str = "split",
-                 prune_dead: bool = True) -> None:
+                 prune_dead: bool = True, loop_acceleration: bool | None = None,
+                 loop_seconds: float = LOOP_SECONDS) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
+        if loop_acceleration is None:
+            loop_acceleration = os.environ.get("DEEPDECK_LOOP_ACCELERATION", "") != "0"
+        self.loop_acceleration = loop_acceleration
+        """On by default (`DEEPDECK_LOOP_ACCELERATION=0` or `loop_acceleration=False` turns it off):
+        the proof search plays pumping cycles as loop steps (`AndOrSearch.accelerate`), each capped
+        by what the Engine lets the follower play (`_loop_budget`), and the follower plays them
+        with its loop cursor (`_follow_loop`)."""
+        self.loop_seconds = loop_seconds
+        """The game time a proof's loops may take (`LOOP_SECONDS`)."""
         self.workers = workers
         """Processes for the proof search: 1 (default) searches here; more run a
         `ParallelProver` (`effect_graph/parallel.py`), whose first proof wins. Its tree stays in
@@ -331,7 +364,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             line_net, line_andor = self._line["net"], self._line["andor"]
             seen = marking if line_net is net else self._marking(line_net, decision)
             with self.clock.phase("follow"):
-                node, divergences = self._follow(line_andor, self._line, decision, seen)
+                if self._line.get("loop") is not None:
+                    node, divergences = self._follow_loop(line_andor, self._line, decision, seen)
+                else:
+                    node, divergences = self._follow(line_andor, self._line, decision, seen)
             misplay, self._misplay = self._misplay, None
             if node is not None and node.proven:
                 self.counters["line.followed"] += 1
@@ -385,6 +421,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 budget = cap
                 self.counters["pns.deadlineCapped"] += 1
         deadline = time.perf_counter() + budget / 1000
+        andor.accelerate = self.loop_acceleration
+        andor.loop_budget = self._loop_budget(decision)
         if self.workers > 1:
             if self._prover is None:
                 with self.clock.phase("workerStart"):
@@ -412,16 +450,28 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # natural blocks may still beat it, so it is not played (as when the budget runs out)
             self.counters["proof.unsoundRefused"] += 1
             return net, SearchResult("budget", nodes=result.nodes, seconds=result.seconds)
-        if result.status == "budget" and self.carry_tree and self.play_most_proving and andor.holdings is None \
-                and result.root is not None:
+        if result.status == "proven" and result.root is not None and not andor.loops_fit(result.root):
+            # its loops need more of the Engine than it allows (`LoopBudget`): not playable
+            self.counters["loop.overCap"] += 1
+            return net, SearchResult("budget", nodes=result.nodes, seconds=result.seconds)
+        if result.status == "unproven":
+            # disproven only through cycle cuts (a loop the net cannot represent may still win):
+            # not a certain loss, so handled as a budget, never as a dead position
+            self.counters["root.unprovenDisproof"] += 1
+        if result.status in ("budget", "unproven") and self.carry_tree and self.play_most_proving \
+                and andor.holdings is None and result.root is not None:
             move = andor.most_proving_move(result.root)
             if move is not None:
                 steps, child = move
+                if steps and steps[0].transition.startswith(LOOP):
+                    # a loop step closest to a proof: its first move (the next search goes on)
+                    steps = (andor._pumps.get(steps[0].transition) or loop_body(steps[0].transition))[0]
                 self.counters["pns.carried"] += 1
                 self._proof = {"how": "mostProving", "responses": [], "line": [(steps, "me")],
                                "pn": child.pn, "h": child.h_me, "nodes": result.nodes}
                 return net, SearchResult("found", list(steps), nodes=result.nodes, seconds=result.seconds)
         if result.status != "proven" or result.root is None:
+            # only a disproof with proof is a dead position; an unproven one is a budget
             status = "dead" if result.status == "disproven" else "budget"
             return net, SearchResult(status, nodes=result.nodes, seconds=result.seconds)
         with self.clock.phase("hiddenRisk"):
@@ -442,6 +492,18 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.counters[f"pns.{'verified' if verified else 'unverified'}"] += 1
         self.plan_lengths.append(len(found.plan))
         return net, found
+
+    def _loop_budget(self, decision: Decision) -> LoopBudget:
+        """What the Engine lets the follower play of a proof's loops (`LoopBudget`): the priority
+        actions of a window and the repeats of one action (the Engine's own caps), and the
+        decisions `loop_seconds` allows at `LOOP_DECISION_MS` each, less when the Engine's decision
+        clock has less time left (`clock.remainingMs`)."""
+        seconds = self.loop_seconds
+        clock = decision.raw.get("clock") or decision.game.raw.get("clock")
+        remaining = clock.get("remainingMs") if isinstance(clock, Mapping) else None
+        if isinstance(remaining, int | float) and not isinstance(remaining, bool):
+            seconds = min(seconds, float(remaining) / 1000)
+        return LoopBudget(decisions=max(0, int(1000 * seconds / LOOP_DECISION_MS)))
 
     def _split_verification(self, result: AdversarialResult) -> None:
         """The proof's verification (and refine rounds) runs inside `prove`: when the result says
@@ -547,7 +609,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _line_plan(self, andor: AndOrSearch, node: Node, how: str, started: float) -> SearchResult:
         line, responses = andor.proof_line(node)
-        plan = [step for steps, side in line if side == "me" for step in steps]
+        cursor = self._line.get("loop") if self._line is not None else None
+        if cursor is None and self._line is not None and line and line[0][1] == "me" and \
+                any(s.transition.startswith(LOOP) for s in line[0][0]):
+            # the line goes on with a loop step: its cursor, at its first move
+            cursor = self._line["loop"] = self._loop_cursor(andor, node)
+        plan = self._cursor_plan(andor, cursor) if cursor is not None else _flat_plan(andor, line)
         result = SearchResult("found", plan, nodes=0, seconds=time.perf_counter() - started)
         sound = andor.sound(node)
         if not sound:
@@ -634,8 +701,118 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return found, []
         return None, blame(net, closest[2], closest[1])
 
+    # -- the loop cursor: a loop step of the line, played one body move at a time
+
+    def _loop_cursor(self, andor: AndOrSearch, node: Node) -> dict[str, Any] | None:
+        """A cursor over the loop step `node`'s proven move holds: at its first move."""
+        pick = andor.proven_move(node)
+        if pick is None or len(pick[0]) != 1 or not pick[0][0].transition.startswith(LOOP):
+            return None
+        step = pick[0][0]
+        body = andor._pumps.get(step.transition) or loop_body(step.transition)
+        self.counters["loop.started"] += 1
+        return {"from": node, "to": pick[1], "id": step.transition, "k": step.times, "body": body,
+                "done": 0, "marking": dict(node.marking), "sent": None, "stalls": 0}
+
+    def _cursor_plan(self, andor: AndOrSearch, cursor: dict[str, Any]) -> list[Step]:
+        """The plan while a loop is played: the body's next move, then the one after it (the next
+        body move, or after the last iteration the line's moves after the loop), so the steps
+        that follow a move (its triggers' targets) are read as on a line. Never the loop step."""
+        body, done = cursor["body"], int(cursor["done"])
+        total = int(cursor["k"]) * len(body)
+        plan = list(body[done % len(body)])
+        if done + 1 < total:
+            plan += body[(done + 1) % len(body)]
+        else:
+            plan += _flat_plan(andor, andor.proof_line(cursor["to"])[0])
+        cursor["sent"] = done
+        return plan
+
+    def _follow_loop(self, andor: AndOrSearch, line: dict[str, Any], decision: Decision,
+                     marking: Mapping[str, float]) -> tuple[Node | None, list[Divergence]]:
+        """Where the Engine is in the loop the line plays (`line["loop"]`): the position after the
+        body move just sent (the cursor moves on), else the one before it; at an iteration's end,
+        the node after the loop or one below it (`_follow` from there) when the Engine already
+        shows it (an early stop, never past the proof's K iterations). Returns the loop's node
+        while the loop goes on, the node reached once it is over, or None with the divergences
+        (blamed on the body's moves) when the Engine is at none of them: an answer of the
+        opponent, or a move the net reads otherwise."""
+        cursor = line["loop"]
+        net = andor.net
+        body, k = cursor["body"], int(cursor["k"])
+        n, done = len(body), int(cursor["done"])
+        total = k * n
+        observed = self._observed(net, decision, marking)
+        skip = hidden_keys(decision.game.raw, decision.player_id) | {"triggers:"}
+        step = _step(marking)
+        tried: list[tuple[int, dict[str, float]]] = []
+        if cursor.get("sent") == done and done < total:
+            replayed = andor._replay(cursor["marking"], tuple(body[done % n]), andor._horizon)
+            if replayed is not None:
+                tried.append((done + 1, replayed[0]))
+        tried.append((done, cursor["marking"]))
+        closest: list[Divergence] | None = None
+        for at, expected in tried:
+            if at > 0 and at % n == 0:
+                after = {**line, "root": cursor["to"], "node": cursor["to"]}
+                node, _ = self._follow(andor, after, decision, marking)
+                if node is not None and node.proven:
+                    line.pop("loop", None)
+                    self.counters["loop.played" if at == total else "loop.earlyStop"] += 1
+                    self.counters["loop.iterations"] += at // n
+                    return node, []
+                if at == total:
+                    continue  # every iteration played, and the Engine is not after the loop
+            divergences = compare(view(net, expected), observed, baseline=line["baseline"], skip=skip)
+            if _step(expected) != step:
+                divergences = [Divergence("step", 0.0, 1.0), *divergences]
+            if divergences and all(favourable(d) for d in divergences):
+                divergences = []
+            if divergences:
+                if closest is None or len(divergences) < len(closest):
+                    closest = divergences
+                continue
+            if at == done and cursor.get("sent") == done:
+                cursor["stalls"] = int(cursor.get("stalls", 0)) + 1
+                if cursor["stalls"] > LOOP_STALLS:
+                    self.counters["loop.stalled"] += 1
+                    return None, [Divergence("loop", float(done + 1), float(done))]
+            elif at != done:
+                cursor["stalls"] = 0
+            cursor["done"], cursor["marking"] = at, dict(expected)
+            if at != done:
+                self.counters["loop.moves"] += 1
+            return cursor["from"], []
+        self.counters["loop.mismatch"] += 1
+        path = [s.transition for move in body for s in move]
+        return None, blame(net, path, closest or [Divergence("loop", 0.0, 1.0)])
+
+    def _planned_loop_count(self, decision: Decision) -> DecisionResponse | None:
+        """While a loop is played: the Engine's `loopIterations` number (the extra repeats it grants
+        an action chosen again from a position with at least the same resources) is the moves
+        the loop has left, so the body's moves are never refused before the proof's K."""
+        cursor = (self._line or {}).get("loop")
+        choice = decision.choice or {}
+        if cursor is None or decision.kind != "resolutionChoice" or choice.get("kind") != "numberSelection" \
+                or choice.get("decisionId") != "loopIterations":
+            return None
+        left = int(cursor["k"]) * len(cursor["body"]) - int(cursor["done"])
+        low, high = int(choice.get("minimum", 0)), int(choice.get("maximum", left))
+        value = max(low, min(high, left))
+        self.counters["loop.repeatsGranted"] += 1
+        self._explanation = {"kind": decision.kind, "choice": str(value),
+                             "reason": f"Repeat {value} more times: the proven line's loop has {left} moves left.",
+                             "netPlan": {"model": MODEL, "proof": "followed"}}
+        return decision.choose_number(value)
+
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = [o for o in decision.game.raw.get("stack") or [] if isinstance(o, Mapping)]
+        if stack and self._line is not None and self._line.get("loop") is not None and \
+                any(str(o.get("controller")) != decision.player_id for o in stack):
+            # the opponent answered inside the loop (the proof had them pass): the line is dropped,
+            # and once the stack resolves the search starts again from the Engine's position
+            self.counters["loop.answered"] += 1
+            self._line = None
         if stack and self._line is not None and (self._paying is not None or self._held_line(decision, stack)):
             # the line holds activations on the stack (`held_activations`): it goes on (another
             # activation, its payment, or a pass that resolves the top one)
@@ -669,13 +846,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if line is None or not all(str(o.get("controller")) == decision.player_id
                                    and o.get("abilityKind") is not None for o in stack):
             return False
+        if line.get("loop") is not None:
+            return False  # inside a loop: its moves resolve before the next one (`_follow_loop`)
         triggers = any(o.get("abilityKind") == "triggeredAbility" for o in stack)
         andor: AndOrSearch = line["andor"]
         node, _ = self._follow(andor, line, decision, self._marking(line["net"], decision))
         if node is None or not node.proven:
             return False
         net = andor.net
-        plan = [s for steps, side in andor.proof_line(node)[0] if side == "me" for s in steps]
+        plan = _flat_plan(andor, andor.proof_line(node)[0])
         if triggers:
             step = next((s for s in plan if net.transitions[s.transition].kind != "mana"), None)
             if step is None or net.transitions[step.transition].kind in NOT_ACTIONS | PASSES or \
@@ -1068,7 +1247,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._aimed = (self._sources(net, t), str(card), found == "opponent")
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
-        planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
+        planned = self._planned_loop_count(decision) or \
+            super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
             self._planned_colour(decision) or self._planned_return(decision) or \
             self._planned_trigger_target(decision) or self._planned_trigger_player(decision) or \
             self._planned_dredge(decision)
@@ -1938,6 +2118,33 @@ def _proof_paths(andor: AndOrSearch, root: Node,
         for pick in picks:
             if pick is not None:
                 steps, child = pick
-                queue.append((child, [*path, *(s.transition for s in steps for _ in range(s.times))],
-                              [*chain, child]))
+                queue.append((child, [*path, *_transitions(andor, steps)], [*chain, child]))
     return out
+
+
+def _transitions(andor: AndOrSearch, steps: Sequence[Step]) -> list[str]:
+    """The transitions `steps` fire, each as many times as it fires; a loop step's body once (it
+    stays one compact entry, never unrolled)."""
+    out: list[str] = []
+    for s in steps:
+        if s.transition.startswith(LOOP):
+            out += [x.transition for move in (andor._pumps.get(s.transition) or loop_body(s.transition)) for x in move]
+        else:
+            out += [s.transition] * s.times
+    return out
+
+
+def _flat_plan(andor: AndOrSearch, line: Sequence[tuple[tuple[Step, ...], str]]) -> list[Step]:
+    """My steps along `line` as a plan, up to its first loop step, which gives its body's first move
+    (the loop cursor plays the rest, `AdversarialPlannerAgent._follow_loop`): a plan never holds a
+    loop step, which is no transition of the net."""
+    plan: list[Step] = []
+    for steps, side in line:
+        if side != "me":
+            continue
+        for s in steps:
+            if s.transition.startswith(LOOP):
+                plan += (andor._pumps.get(s.transition) or loop_body(s.transition))[0]
+                return plan
+            plan.append(s)
+    return plan

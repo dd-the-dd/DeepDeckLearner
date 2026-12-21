@@ -46,7 +46,14 @@ from collections.abc import Mapping
 from multiprocessing.connection import Connection, wait
 from typing import Any
 
-from .adversarial import AdversarialResult, AndOrSearch, Holdings, Node, default_memory_mb
+from .adversarial import (
+    AdversarialResult,
+    AndOrSearch,
+    Holdings,
+    LoopBudget,
+    Node,
+    default_memory_mb,
+)
 from .petri import PetriNet
 from .search import Step
 from .shared_table import SLOTS, SharedTable
@@ -162,6 +169,11 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
             search.shared.generation = job["generation"]
             search.shared.reset_stats()
         search.memory_mb = job.get("memory_mb")
+        # loop acceleration as the parent's search has it (its follower's Engine budget)
+        search.accelerate = bool(job.get("accelerate", search.accelerate))
+        search.loop_k_max = int(job.get("loop_k_max", search.loop_k_max))
+        budget = job.get("loop_budget")
+        search.loop_budget = None if budget is None else LoopBudget(*budget)
         try:
             result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
                                   horizon=job["horizon"])
@@ -267,7 +279,10 @@ class ParallelProver:
                    "max_seconds": max_seconds, "horizon": horizon,
                    "part": (k, self.workers) if self.mode == "split" else None,
                    "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation,
-                   "memory_mb": self.memory_mb or default_memory_mb(self.workers)}
+                   "memory_mb": self.memory_mb or default_memory_mb(self.workers),
+                   "accelerate": search.accelerate, "loop_k_max": search.loop_k_max,
+                   "loop_budget": None if search.loop_budget is None else (
+                       search.loop_budget.window, search.loop_budget.repeats, search.loop_budget.decisions)}
             conn.send(("prove", job))
         replies: dict[int, dict[str, Any]] = {}
         deadline = started + max_seconds + GRACE
