@@ -811,6 +811,24 @@ def test_an_adventure_is_cast_from_the_hand_then_its_creature_from_exile() -> No
         [(p, w.value({})) for p, w in cast.inputs]
 
 
+
+def test_only_an_exiled_adventurer_the_engine_lets_cast_is_read_as_on_an_adventure() -> None:
+    net = build_petri_net([SCOUT] * 5, [BEAR] * 20)
+    exiled = [{"instanceId": f"s{i}", "controller": "p1", "owner": "p1", "definition": SCOUT} for i in (1, 2)]
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [],
+                                "exile": exiled},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain",
+                   "permissions": [{"kind": "adventureCastPermission", "action": "play", "cardInstanceId": "s1",
+                                    "playerId": "p1", "whileInZone": "exile"}]}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking["exile:me"] == 2  # s2 was exiled some other way: not castable from there
+    assert marking["adventure:me:Scout // Boon"] == 1 and marking["adventure:me"] == 1
+    del observation["permissions"]  # the Engine omits an empty list: nothing is on an adventure
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking.get("adventure:me:Scout // Boon", 0) == 0 and marking.get("adventure:me", 0) == 0
+
+
 BEAST_FACES: dict[str, Any] = {  # a modal double-faced card: a 3/3 for {1}{G}{G}, or a land that enters tapped
     "name": "Beast // Grove", "typeLine": "Creature — Beast // Land", "manaCost": "{1}{G}{G}",
     "power": "3", "toughness": "3",
@@ -1175,6 +1193,11 @@ def test_a_target_opponent_discards_what_their_hand_holds() -> None:
     marking.update({"hand:me": 2})
     after = net.settle(marking)
     assert after["hand:me"] == 1 and after["gy:me"] == 1 and after["hand:opponent"] == 3
+    # a hand of named cards: the card discarded goes to the graveyard by name, never the count alone
+    marking.update({"hand:me": 1, "hand:me:Bear": 1})
+    after = net.settle(marking)
+    assert not after.get("hand:me") and not after.get("hand:me:Bear") and after["gy:me:Bear"] == 1
+    assert net.transitions["trigger:opponent:Spite:0~discard:Bear"].provenance["discards"] == "Bear"
 
 
 def test_an_ability_granting_a_keyword_the_creature_has_may_be_activated_again() -> None:

@@ -78,9 +78,12 @@ def test_a_discard_as_an_additional_cost_needs_another_card() -> None:
 
 @pytest.mark.parametrize(("card", "transition", "place"), [
     ("Jace Beleren", "act:me:Jace Beleren:0", "once:me:Jace Beleren"),  # loyalty: once per turn
-    ("Narset, Parter of Veils", "act:me:Narset, Parter of Veils:1:Narset, Parter of Veils", "counters:me"),
+    # a loyalty cost is the walker's own loyalty (`loyalty:`), taken once (not also as `counters:`)
+    ("Narset, Parter of Veils", "act:me:Narset, Parter of Veils:1:Narset, Parter of Veils",
+     "loyalty:me:Narset, Parter of Veils"),
     ("Boseiju, Who Endures", "act:me:Boseiju, Who Endures:1@Boseiju, Who Endures", "hand:me"),  # channel
 ])
 def test_a_cost_is_taken_once(card: str, transition: str, place: str) -> None:
     net = build_petri_net([IR[card]] * 10, [IR[card]] * 10)
-    assert [p for p, _ in net.transitions[transition].inputs].count(place) == 1
+    taken = [p for p, _ in net.transitions[transition].inputs]
+    assert taken.count(place) == 1 and "counters:me" not in taken
