@@ -567,6 +567,23 @@ def test_v31_keeps_playbook_v2_when_nothing_is_proven_and_values_its_move() -> N
     assert summary["expectimaxMs"]["n"] == 1
 
 
+def test_a_decision_says_how_long_each_phase_took() -> None:
+    agent = AdversarialPlannerAgent(Stub(), first_pns_ms=10000, pns_ms=10000)
+    agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    asyncio.run(agent.make_decision(
+        decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)))
+    plan = (agent.last_decision_explanation or {})["netPlan"]
+    assert plan["proof"] == "proven"  # type: ignore[index]
+    phases, total = plan["phases"], plan["decisionMs"]  # type: ignore[index]
+    assert {"marking", "buildNet", "prune", "searchObject", "prepare", "banRefused", "pns", "baseline",
+            "proofLine", "other"} <= set(phases)
+    assert all(isinstance(ms, float) and ms >= 0 for ms in phases.values())
+    assert sum(phases.values()) <= total + 1e-6
+    assert plan["phaseNotes"] == {"buildNet": "built", "prune": "built", "searchObject": "built"}  # type: ignore[index]
+    assert agent.summary()["phaseMs"]["pns"]["n"] == 1
+
+
 def test_the_v31_seat_variant_is_named() -> None:
     assert playbook_variant("v3.1") == "v3.1"
     assert with_playbook_suffix("Tempo", "v3.1") == "Tempo · Playbook v3.1"
@@ -1071,6 +1088,43 @@ def test_a_spell_aimed_at_the_bare_copy_does_not_target_the_one_wearing_an_aura(
     assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Pump@Wurm:mine"))] == ["cast-w2"]
     assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Pump@Wurm+reach:mine"))] == ["cast-w1"]
 
+
+
+def test_an_aura_whose_enter_trigger_aims_at_their_creature_enchants_mine() -> None:
+    """"Enchant creature; when it enters, tap target creature an opponent controls": the cast
+    goes on my creature the plan enchants, the trigger's target on theirs."""
+    from deepdeck_examples.effect_graph.search import Step
+
+    snare = {**creature("Snare", 0, 0), "typeLine": "Enchantment - Aura"}
+    net, _ = position(["Wurm"])
+    _with(net, Transition("cast:me:Snare@Bear@Wurm", "cast", "me", "Snare", "Snare on Wurm, tap Bear",
+                          inputs=[("hand:me:Snare", const(1))],
+                          reads=[("bf:me:Wurm", const(1)), ("bf:opponent:Bear", const(1))],
+                          outputs=[("enchants:me:Snare:me:Wurm", const(1)), ("tapped:opponent:Bear", const(1))],
+                          provenance={"card": "Snare", "target": "Bear", "effect": "tapPermanent",
+                                      "enchants": "Wurm"}))
+    options = [{"id": f"cast-{i}", "kind": "castSpell", "cardInstanceId": "s1", "label": "Cast Snare",
+                "decisions": {"castSourceZone": "hand", "enchantTarget": {"instanceId": i}}}
+               for i in ("b2", "w1")]  # their Bear first, as the Engine may list it
+    snare_in_hand = {"instanceId": "s1", "controller": ME, "owner": ME, "definition": snare}
+    decision_ = _priority([snare_in_hand], [card("w1", WURM, ME)], [], options)
+    decision_.game.raw["players"][1]["battlefield"] = [card("b2", BEAR, THEM)]
+    agent = AdversarialPlannerAgent(Stub())
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Snare@Bear@Wurm"))] == ["cast-w1"]
+    assert agent.counters["follower.enchantMismatch"] == 0
+    # the enter trigger's target, as it resolves: their Bear, not my Wurm
+    targets = [{"id": f"target-{i}", "kind": "chooseResolution", "cardInstanceId": "s1", "label": "Choose targets",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in ("w1", "b2")]
+    game = _priority([], [card("w1", WURM, ME), {**snare_in_hand, "attachedTo": "w1"}], [], []).game.raw
+    game["players"][1]["battlefield"] = [card("b2", BEAR, THEM)]
+    raw = {"id": "r", "kind": "resolutionChoice", "options": targets, "playerId": ME}
+    response = asyncio.run(agent.make_decision(Decision("r", ME, raw, Game(game, ME))))
+    assert response.action_id == "target-b2" and agent.counters["planned.target"] == 1
+    # no option enchants my Wurm: the follower's miss is told apart from a gap of the net
+    only_theirs = _priority([snare_in_hand], [card("w1", WURM, ME)], [], options[:1])
+    only_theirs.game.raw["players"][1]["battlefield"] = [card("b2", BEAR, THEM)]
+    agent._matching(only_theirs, net, Step("cast:me:Snare@Bear@Wurm"))
+    assert agent.counters["follower.enchantMismatch"] == 1 and agent._misplay
 
 def test_a_modal_spell_is_cast_with_one_mode_at_its_base_cost() -> None:
     from deepdeck_examples.effect_graph.search import Step
