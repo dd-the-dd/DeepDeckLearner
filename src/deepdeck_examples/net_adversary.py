@@ -66,6 +66,7 @@ from .net_planner import (
     _acting_card,
     _fold,
     _names,
+    _permanent_state,
     _same_card,
     _same_face,
 )
@@ -1002,6 +1003,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if not actions:
                 self.counters["line.sacrificeMismatch"] += 1
                 return []
+            if self._sacrifice_state is not None:
+                # of two copies of the card, the one in the state the plan sacrifices it in (ready,
+                # summoning sick, tapped, attacking): another copy leaves a different position
+                fitting = [a for a in actions if _sacrifices_in(decision, a, costs[a.id], self._sacrifice_state)]
+                if not fitting:
+                    self.counters["line.sacrificeState"] += 1
+                actions = fitting or actions
         picked = t.provenance.get("picks")
         if isinstance(picked, str) and sum(_pick_names(picked).values()) == 1:
             # the card the move takes by name, when its trigger chooses it as it resolves (an enter
@@ -1868,6 +1876,15 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
                 getattr(permanent, "controller", None) != decision.player_id:
             return False
     return True
+
+
+def _sacrifices_in(decision: Decision, action: Action, keys: set[str], state: str) -> bool:
+    """Does the option sacrifice permanents in `state` as the Engine shows them
+    (`_permanent_state`)? An option whose decisions do not name the sacrificed permanent cannot
+    be told apart: it stays."""
+    decisions = action.raw.get("decisions")
+    chosen = _target_ids([decisions.get(k) for k in keys]) if isinstance(decisions, Mapping) else set()
+    return all(_permanent_state(decision.game, i) == state for i in chosen)
 
 
 def _convoke_payment(net: PetriNet, plan: Sequence[Step], step: Step | None
