@@ -3450,8 +3450,10 @@ class NetBuilder:
                     if alt.get("life"):
                         variants[-1] = (variants[-1][0], variants[-1][1], variants[-1][2] +
                                         [("life", const(alt["life"]))], variants[-1][3])
+                evoked = {f"@alt{i}" for i, alt in enumerate(profile.get("alternativeCosts") or [])
+                          if alt.get("mode") == "evoke"}
                 for suffix, reads, extra, mana_cost in variants:
-                    self.cast(side, name, definition, suffix, reads, extra, mana_cost)
+                    self.cast(side, name, definition, suffix, reads, extra, mana_cost, evoke=suffix in evoked)
                 for ability in _keyword_abilities(definition):
                     kind = str(ability.get("kind"))
                     if kind in GRAVEYARD_CASTS:
@@ -3461,6 +3463,42 @@ class NetBuilder:
             for face, card in sorted(self.faces[side].items()):
                 if face not in self.adventures[side]:
                     self.face_play(side, face, card)
+
+    def evoke_sacrifice(self, side: str, name: str) -> str:
+        """Evoke (CR 702.74a): a creature cast for its evoke cost has "when it enters, sacrifice it"
+        (its kind `name`). The cast marks the trigger waiting (`evoked:side:name`); its controller
+        resolves it as a move of theirs, not an urgent one, so they may act first (bounce the
+        creature, or make its other enter triggers wait). It takes the creature from whichever zone
+        of the battlefield holds it, to the graveyard: it dies, its dies triggers fire
+        (`zone_change_signals`). Gone from the battlefield already, the trigger does nothing. No
+        step ends while it waits (`evoke_waits`). Returns the waiting place."""
+        place = f"evoked:{side}:{name}"
+        if place in self.net.places:
+            return place
+        self.net.place(place, "event", side, "evoked")
+        info = self.net.kinds[(side, name)]
+        for zone in SACRIFICE_ZONES:
+            self.net.add(Transition(
+                f"trigger:{side}:{name}:evoke{'' if zone == 'bf' else '@' + zone}", "trigger", side, name,
+                f"{name} trigger (evoked: sacrifice it)",
+                inputs=[(place, const(1)), (f"{zone}:{side}:{name}", const(1)), *_dies(side)],
+                outputs=_to_graveyard(side, info),
+                provenance={"card": name, "path": "evoke", "sacrifices": name}))
+        self.net.add(Transition(
+            f"trigger:{side}:{name}:evoke:gone", "trigger", side, name, f"{name} trigger (evoked, already gone)",
+            inputs=[(place, const(1))],
+            guards=[Guard(f"{zone}:{side}:{name}", "<=", const(0)) for zone in BATTLEFIELD_ZONES],
+            provenance={"card": name, "path": "evoke", "declined": True}))
+        self.evoked.append(place)
+        return place
+
+    def evoke_waits(self) -> None:
+        """No step ends while an evoked creature's sacrifice waits (CR 117.4, 500.2)."""
+        waits = [Guard(place, "<=", const(0), ORDER) for place in self.evoked]
+        if waits:
+            for t in self.net.transitions.values():
+                if t.kind == "pass":
+                    t.guards.extend(waits)
 
     def face_play(self, side: str, face: str, card: str) -> None:
         """One face of a split or modal double-faced card in the hand: a land face is played as a
@@ -3518,10 +3556,11 @@ class NetBuilder:
 
     def cast(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
              reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any, *,
-             zone: str = "hand", after: str = "graveyard", card: str | None = None) -> None:
+             zone: str = "hand", after: str = "graveyard", card: str | None = None, evoke: bool = False) -> None:
         """One way to cast a card: from `zone` (hand or graveyard), then to `after` if it is no
         permanent. With storm, each effect of the spell repeats once per spell cast before it this
-        turn (the copies), read on the storm count before this cast adds to it."""
+        turn (the copies), read on the storm count before this cast adds to it. `evoke`: a creature
+        cast for its evoke cost is sacrificed once it has entered (`evoke_sacrifice`)."""
         rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
         modes = _several_modes(rules) if self._only_mode is None else None
         if modes is not None:
@@ -3532,7 +3571,7 @@ class NetBuilder:
                 self._only_mode = (decision, mode)
                 try:
                     self.cast(side, name, definition, f"{suffix}#{mode}", reads, extra, mana_cost,
-                              zone=zone, after=after, card=card)
+                              zone=zone, after=after, card=card, evoke=evoke)
                 finally:
                     self._only_mode = None
             return
@@ -3567,6 +3606,9 @@ class NetBuilder:
                 t.inputs += ins
                 t.outputs += outs
                 picks += more
+            if evoke and (side, name) in self.net.kinds:
+                t.outputs.append((self.evoke_sacrifice(side, name), const(1)))
+                t.provenance["evoke"] = True
         elif after == "exile":
             t.outputs.append((f"exile:{side}", const(1)))
         elif after == "adventure":
@@ -6467,6 +6509,8 @@ class NetBuilder:
         self.etb: dict[str, list[Any]] = defaultdict(list)
         self.etb_if: dict[str, list[Any]] = defaultdict(list)
         self.untapped_lands: set[str] = set()
+        self.evoked: list[str] = []
+        """The places of evoked creatures' waiting sacrifices (`evoke_sacrifice`)."""
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
                 for rule in definition.get("rules") or []:
@@ -6553,6 +6597,7 @@ class NetBuilder:
         self.held_targets()
         self.exile_returns()
         self.draws_at_once()
+        self.evoke_waits()
         self.dredges()
         self.delayed_exile_moves()
         self.zone_change_signals()
@@ -7250,13 +7295,16 @@ class NetBuilder:
             for t in list(self.net.transitions.values()):
                 top = t.provenance.get("toTop")
                 if top in names and any(p == library for p, _ in t.outputs):
-                    # a card put on top of the library: the known cards one deeper, it the known top
+                    # a card put on top of the library: the known cards one deeper, it the known top,
+                    # and one more seen card on top (`libSeen`): one known card pushed past
+                    # `KNOWN_DEPTH` is still seen, a library seen whole stays seen whole
                     t.transfers += [(place, gone) for place in stack[-1]]
                     t.transfers += [(stack[depth][i], stack[depth + 1][i]) for depth in range(KNOWN_DEPTH - 2, -1, -1)
                                     for i in range(len(names))]
                     t.resets.append(gone)
                     t.outputs += [(stack[0][names.index(str(top))], const(1)),
-                                  (known, Least(const(1), Lin(float(KNOWN_DEPTH), ((-1.0, known, False),), floor=0.0)))]
+                                  (known, Least(const(1), Lin(float(KNOWN_DEPTH), ((-1.0, known, False),), floor=0.0))),
+                                  (self.net.place(f"libSeen:{side}", "rule", side, conserved=False), const(1))]
                     continue
                 reordered = self._library_reordered(t) if t.side == side else None
                 if reordered:

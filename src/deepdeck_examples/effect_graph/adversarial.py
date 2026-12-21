@@ -26,9 +26,11 @@ tokens no other route replaces: emptied, the relaxed goal is unreachable.
 
 Moves: one of my actions (a batch counted once per number of repeats), with the mana it needs
 made in the same move (`mana_macro`: the mana abilities that pay for it, greedily), so mana never
-branches on its own. The opponent answers after each move of mine except an attack declaration
-(declarations are one batch, answered after the pass); it may answer with several responses in a
-row (in one canonical order, so a set of blocks is one branch), then passes. Blocks are answered
+branches on its own: a payment that taps more so mana floats for a later card (`Mover.floats`), or
+a land tapped before a bounce land returns it (`Mover.tapped_first`), is a payment of a move too.
+The opponent answers after each move of mine except an attack declaration (declarations are one
+batch, answered after the pass); it may answer with several responses in a row (in one canonical
+order, so a set of blocks is one branch), then passes. Blocks are answered
 only right after the pass into the declare-blockers step. In the proof search a draw is mine to
 choose (the best draw) only when there is no choice to make (one card name left to draw) or when
 the net says I have seen and ordered the whole library left (`libSeen:{player}` at least
@@ -102,6 +104,10 @@ PAYMENTS = 16
 """Distinct payments tried per move (the greedy one first)."""
 PAYMENT_SLACK = 2
 """Taps a payment may have beyond the greedy one's (a filter, a source making more than one)."""
+FLOAT_TAPS = 2
+"""Taps a floating payment may add to a minimal one (`Mover.floats`)."""
+FLOAT_BASES = 2
+"""Minimal payments a floating payment is grown from (the greedy one first)."""
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -273,6 +279,20 @@ class Mover:
                                       if (w.constant() or 0.0) > 0 and not p.startswith("mana:"))
                       for t in [*self.choices, *self.forced]}
         """Places (other than mana) each move needs a token from: a quick test before its arcs."""
+        self.tap_first: dict[str, list[Transition]] = {}
+        """A land play that returns a tapped land of mine to my hand (a bounce land's `@tapped`
+        variant): the mana abilities that tap that land, one of which goes first as the move's
+        payment, its mana left in the pool (`tapped_first`). Its tapped land is no need of the move."""
+        for t in self.choices:
+            if t.kind != "land":
+                continue
+            for place, _ in t.inputs:
+                if place.startswith(f"tapped:{player}:"):
+                    ready = f"bf:{player}:{place.split(':', 2)[2]}"
+                    taps = [m for m in self.mana if any(p == ready for p, _ in m.inputs)]
+                    if taps:
+                        self.tap_first[t.id] = taps
+                        self.needs[t.id] = self.needs[t.id] - {place}
         # each move under one place it needs (the one fewest moves need): a marking only looks at
         # the moves whose anchor holds tokens, in the pool's order (choices, then forced moves)
         pool = [*self.choices, *self.forced]
@@ -360,7 +380,8 @@ class Mover:
         """Every distinct way to make the mana `t` needs, the greedy one (`with_mana`) first: []
         when none does, [[]] when `t` is enabled as is. A payment is a multiset of taps, one per
         class of interchangeable abilities (`mana_classes`) and count, and minimal (no tap can be
-        left out). At most `PAYMENTS`."""
+        left out), then the few that tap more so that mana my hand or known library needs floats
+        (`floats`). At most `PAYMENTS`."""
         greedy = self.with_mana(marking, t)
         if greedy is None:
             return []
@@ -393,6 +414,87 @@ class Mover:
                     walk(after, group, chosen)
 
         walk(dict(marking), 0, [])
+        for steps in self.floats(marking, t, out[:FLOAT_BASES]):
+            key = self._payment_key(steps)
+            if key in seen:
+                continue
+            if len(out) >= PAYMENTS:
+                self.truncated += 1
+                break
+            seen.add(key)
+            out.append(steps)
+        return out
+
+    def demand(self, marking: Mapping[str, float], t: Transition) -> dict[str, float]:
+        """The coloured pips (per colour place) the cards in my hand and those known on top of my
+        library need, one copy of the card `t` casts left out."""
+        p = self.player
+        copies: dict[str, float] = defaultdict(float)
+        for place, value in marking.items():
+            if value > 0 and place.startswith((f"hand:{p}:", f"top:{p}:")):
+                copies[place.split(":", 3)[3] if place.startswith("top:") else place.split(":", 2)[2]] += value
+        if t.kind == "cast" and t.card in copies:
+            copies[str(t.card)] -= 1.0
+        need: dict[str, float] = defaultdict(float)
+        for card, n in copies.items():
+            for colour, pips in self.pips.get(card, {}).items():
+                need[colour] += n * pips
+        return {c: n for c, n in need.items() if n > 0}
+
+    def floats(self, marking: Mapping[str, float], t: Transition, bases: Sequence[Sequence[Step]]) -> list[list[Step]]:
+        """Payments that tap more than `t` needs so that mana a later card needs stays in the pool
+        once `t` is paid (CR 106.4: it stays until the step ends): a land making two colours at
+        once whose second colour the generic part would spend, a colour a card known on top of my
+        library will need once drawn. Each is a minimal payment of `bases` and up to `FLOAT_TAPS`
+        more taps, one at a time, each leaving more of the pips my hand and known library need
+        (`demand`) in the pool than without it. Not minimal: `payments` keeps these few only."""
+        need = self.demand(marking, t)
+        if not need:
+            return []
+
+        def kept(current: Mapping[str, float]) -> float:
+            after = self.net.fire(current, t)
+            return sum(min(after.get(c, 0.0), n) for c, n in need.items())
+
+        out: list[list[Step]] = []
+        for base in bases:
+            current: Mapping[str, float] = marking
+            for step in base:
+                current = self.net.fire(current, step.transition)
+            best = kept(current)
+            extra: list[Step] = []
+            while len(extra) < FLOAT_TAPS:
+                pick: tuple[float, Transition, dict[str, float]] | None = None
+                for group in self.groups:
+                    m = next((x for x in group if self.net.enabled(current, x)), None)
+                    if m is None:
+                        continue
+                    trial = self.net.fire(current, m)
+                    if not self.net.enabled(trial, t):
+                        continue
+                    score = kept(trial)
+                    if score > best and (pick is None or score > pick[0]):
+                        pick = (score, m, trial)
+                if pick is None:
+                    break
+                best, current = pick[0], pick[2]
+                extra.append(Step(pick[1].id))
+            if extra:
+                out.append([*base, *extra])
+        return out
+
+    def tapped_first(self, marking: Mapping[str, float], t: Transition) -> list[list[Step]]:
+        """A land play that returns a tapped land of mine (`tap_first`), that land untapped: one
+        payment per class of its mana abilities that taps it first (its mana stays in the pool);
+        [] when none makes the play enabled."""
+        out: list[list[Step]] = []
+        groups: set[int] = set()
+        for m in self.tap_first[t.id]:
+            if self.mana_group[m.id] in groups or not self.net.enabled(marking, m):
+                continue
+            if self.net.enabled(self.net.fire(marking, m), t):
+                groups.add(self.mana_group[m.id])
+                out.append([Step(m.id)])
         return out
 
     def scarce_first(self, marking: Mapping[str, float], payments: list[list[Step]], t: Transition) -> list[Step]:
@@ -468,7 +570,9 @@ class Mover:
                 continue
             if after is not None and t.kind in CHOICES and t.id <= after:
                 continue
-            if self.all_payments:
+            if t.id in self.tap_first and not self.net.enabled(marking, t):
+                payments = self.tapped_first(marking, t)
+            elif self.all_payments:
                 payments = self.payments(marking, t)
                 if greedy_only and len(payments) > 1:
                     payments = [self.scarce_first(marking, payments, t)]

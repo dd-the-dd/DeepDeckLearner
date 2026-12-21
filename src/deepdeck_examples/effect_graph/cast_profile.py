@@ -269,6 +269,8 @@ def cast_profile(definition: Mapping[str, Any]) -> dict[str, Any]:
                     alt.setdefault("unmapped", []).append(c.get("kind"))
             if ability.get("condition"):
                 alt["condition"] = ability["condition"].get("kind")
+            if ability.get("mode"):
+                alt["mode"] = str(ability["mode"])  # "evoke": sacrificed as it enters (CR 702.74a)
             profile["alternativeCosts"].append(alt)
     if profile["isLand"]:
         profile["mana"] = _land_supply(definition, rules)
