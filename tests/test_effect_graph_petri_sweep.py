@@ -34,7 +34,7 @@ def test_each_creature_without_flying_takes_the_damage() -> None:
                    "tapped:opponent:Bear": 1, "bf:opponent:Hawk": 1, "creatures:opponent": 3, "perms:opponent": 3})
     assert not after.get("bf:opponent:Bear") and not after.get("tapped:opponent:Bear")
     assert after["gy:opponent:Bear"] == 2 and after["bf:opponent:Hawk"] == 1  # the flyer is spared
-    assert after["bf:me:Wolf"] == 1 and after["dmg:me:Wolf"] == 2  # it survives, the damage marked
+    assert after["bf:me:Wolf"] == 1 and after["dmgEach:me:Wolf"] == 2  # it survives, the damage marked
     assert not any(p.startswith("swept:") for p in after)
 
 
