@@ -908,12 +908,17 @@ BOOST: dict[str, Any] = {  # target creature gets +2/+1 until end of turn; any c
 def test_a_pump_on_any_target_creature_may_go_on_an_opponents_creature() -> None:
     net = build_petri_net([BOOST] * 10 + [BEAR] * 10, [BEAR] * 20)
     assert "cast:me:Boost" not in net.transitions  # it must have a target: no untargeted move
-    mine = {p: w.value({}) for p, w in net.transitions["cast:me:Boost@Bear:mine"].outputs}
-    assert mine["boostEot:me:Bear"] == 2 and mine["toughEot:me:Bear"] == 1 and "powerEot:me" not in mine
+    # several Bears on each side: the pumped one moves to its pumped kind, +2/+1 in its body
+    cast = net.transitions["cast:me:Boost@Bear:mine"]
+    mine = {p: w.value({}) for p, w in cast.outputs}
+    pumped = cast.provenance["pumpedKind"]
+    assert mine[f"bf:me:{pumped}"] == 1 and "boostEot:me:Bear" not in mine and "powerEot:me" not in mine
+    assert ("bf:me:Bear", 1.0) in [(p, w.value({})) for p, w in cast.inputs]
+    assert (net.kinds[("me", pumped)]["power"], net.kinds[("me", pumped)]["toughness"]) == (4.0, 3.0)
     theirs = net.transitions["cast:me:Boost@Bear"]
     outputs = {p: w.value({}) for p, w in theirs.outputs}
-    assert outputs["boostEot:opponent:Bear"] == 2 and outputs["toughEot:opponent:Bear"] == 1
-    assert "powerEot:me" not in outputs and ("bf:opponent:Bear", 1.0) in [(p, w.value({})) for p, w in theirs.reads]
+    assert outputs[f"bf:opponent:{theirs.provenance['pumpedKind']}"] == 1 and "boostEot:opponent:Bear" not in outputs
+    assert "powerEot:me" not in outputs and ("bf:opponent:Bear", 1.0) in [(p, w.value({})) for p, w in theirs.inputs]
 
 
 LANDFALL_MANA: dict[str, Any] = {  # landfall: add one mana of any colour
@@ -1718,7 +1723,11 @@ def test_a_pump_with_a_keyword_on_my_creature_gives_it_both_toughness_included()
     net = build_petri_net([lift] * 10 + [BEAR] * 10, [BEAR] * 20)
     mine = net.transitions["cast:me:Fae Lift+flying@Bear"]
     outputs = {p: w.value({}) for p, w in mine.outputs}
-    assert outputs["boostEot:me:Bear+flying"] == 2 and outputs["toughEot:me:Bear+flying"] == 1
+    # several Bears: that one moves to the pumped kind of its flying kind, +2/+1 in its body
+    pumped = next(p.split(":", 2)[2] for p in outputs if p.startswith("bf:me:Bear+flying"))
+    info = net.kinds[("me", pumped)]
+    assert "flying" in info["keywords"] and (info["power"], info["toughness"]) == (4.0, 3.0)
+    assert "boostEot:me:Bear+flying" not in outputs
     assert "powerEot:me" not in outputs  # on that creature, not on all of mine
     # the pump on the opponent's creature: the keyword goes with it, not to one of mine
     theirs = [t for t in net.transitions.values() if t.id.startswith("cast:me:Fae Lift@Bear") and "+flying" in t.id]
