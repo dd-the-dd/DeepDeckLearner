@@ -734,7 +734,7 @@ def add_control_net(net: PetriNet) -> None:
             t.outputs.append((f"gy:{player}", excess))
             t.resets += [f"powerEot:{q}" for q in players] + [f"storm:{q}" for q in players]
             # damage wears off, like the mana pool
-            t.resets += [f"dmg:{side}:{kind}" for side, kind in net.kinds]
+            t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("dmg", "dmgEach")]
             t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
             t.resets += [place for place in net.places if place.startswith("shield:")]  # regeneration shields
             t.resets += [place for place in net.places
@@ -1000,6 +1000,16 @@ def toughness_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
                floor=0.0)
 
 
+def toughness_left(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
+    """What damage a creature of a kind still needs to be lethal (CR 704.5g): its toughness less
+    the damage marked on each creature of the kind (`dmgEach`: damage to each creature, CR 120.3,
+    or what every creature of the kind had marked as the Engine showed it), its own and its
+    parents'. The kind's `dmg` is the damage on one creature only, on top of that."""
+    toughness = toughness_of(side, kind, info)
+    return Lin(toughness.const, (*toughness.terms, *((-c, place, h) for c, place, h in _lasting(side, kind, info, "dmgEach"))),
+               floor=0.0)
+
+
 def carried_const(value: float) -> Lin:
     """A constant arc weight that may be negative (a malus added to a bonus place)."""
     return Lin(float(value), (), floor=-1e9)
@@ -1201,7 +1211,7 @@ def _deaths(p: str, a: str, info: Mapping[str, Any], fellows: str) -> list[tuple
     kind's damage is one place: the dying creature takes all of it, unless what is marked could
     kill a second creature of the kind in its situation (`fellows` counts them: two blockers of
     the kind, two blocked attackers), then it takes its toughness and leaves the rest."""
-    toughness = toughness_of(p, a, info)
+    toughness = toughness_left(p, a, info)
     marked = f"dmg:{p}:{a}"
     twice_less = Lin(2 * toughness.const - 1e-6, tuple((2 * c, place, h) for c, place, h in toughness.terms),
                      floor=-1e9)
@@ -1252,7 +1262,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     keywords = info["keywords"]
     first = infos[0]
     # lethal damage counts the damage already marked on the blocker (CR 702.2c, 702.19c)
-    tough = toughness_of(q, names[0], first)
+    tough = toughness_left(q, names[0], first)
     lethal: Lin = const(1.0) if "deathtouch" in keywords else \
         Lin(tough.const, (*tough.terms, (-1.0, f"dmg:{q}:{names[0]}", False)), floor=0.0)
     inputs: list[tuple[str, Expr]] = [(f"atk:{p}:{a}", const(1))]
@@ -1272,7 +1282,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     ))
     # the attacker's strikes: lethal damage to the first blocker, the excess to the player with trample
     if "deathtouch" in keywords:
-        to_blocker: Expr = toughness_of(q, names[0], first)  # any damage is lethal: mark the toughness
+        to_blocker: Expr = tough  # any damage is lethal: mark the toughness left
     else:
         to_blocker = Least(power, lethal) if "trample" in keywords else power
     strike_out: list[tuple[str, Expr]] = [(f"dmg:{q}:{names[0]}", to_blocker),
@@ -1295,7 +1305,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
             base += count * unit
             shares.append((-unit, net.place(f"gone:{p}:{q}:{b}", "combat", p), False))
             if "deathtouch" not in keywords:
-                shares += [(count * c, place, h) for c, place, h in toughness_of(q, b, binfo).terms]
+                shares += [(count * c, place, h) for c, place, h in toughness_left(q, b, binfo).terms]
                 shares.append((-1.0, net.place(f"marked:{p}:{q}:{b}", "combat", p), False))
         excess = Lin(power.const - base, (*power.terms, *((-c, place, h) for c, place, h in shares),
                                    (-1.0, net.place(f"helpTough:{p}:{a}", "combat", p), False)),
@@ -1349,7 +1359,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
 
 
 COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "helpTough", "firstB", "fallen", "gone",
-                  "marked", "assigned", "takeLethal", "takeRest", "split", "pool", "blockedKind")
+                  "carried", "marked", "assigned", "takeLethal", "takeRest", "split", "pool", "blockedKind")
 """The combat bookkeeping places of an attacking player, dropped at the end of combat."""
 
 
@@ -1368,7 +1378,7 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
     Bounded approximation: blocks, assignments and the pool are per kind, so with two attackers of
     one kind blocked, an assignment may land on the other one; a blocker kind takes as many shares
     as creatures of the kind block (any attacker)."""
-    share = const(1.0) if "deathtouch" in info["keywords"] else toughness_of(q, b, binfo)
+    share = const(1.0) if "deathtouch" in info["keywords"] else toughness_left(q, b, binfo)
     help_place = net.place(f"help:{p}:{a}:{q}:{b}", "combat", q)
     owed = net.place(f"owedH:{p}:{a}:{q}:{b}", "combat", q)
     pool = net.place(f"pool:{p}:{a}", "combat", p)
@@ -1398,10 +1408,19 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
                      *_doom(net, p, a, dealt, binfo["keywords"]), *_counter_damage(net, binfo["keywords"], p, a, dealt)],
         ))
     deathtouch = "deathtouch" in info["keywords"]
-    lethal: Expr = const(1.0) if deathtouch else toughness_of(q, b, binfo)
+    # lethal damage counts the damage already marked (CR 702.19c, 510.1c), at least 1: the
+    # toughness left (less the damage on each creature of the kind), and on one share of the
+    # kind per damage step, less the kind's damage on one creature as the step began (`carried`,
+    # a snapshot the passes into the damage steps take, spent by that share)
+    left = toughness_left(q, b, binfo)
+    carried = net.place(f"carried:{p}:{q}:{b}", "combat", p)
+    lethal: Expr = const(1.0) if deathtouch else Lin(left.const, (*left.terms, (-1.0, carried, False)), floor=1.0)
     pooled = tokens(pool)
     for mode, priority, taken in (("lethal", 2, Least(pooled, lethal)), ("rest", 1, pooled)):
-        take = net.place(f"take{mode.title()}:{p}:{a}:{q}:{b}", "combat", p)
+        spent = [(carried, tokens(carried))] if mode == "lethal" and not deathtouch else []
+        # a share per damage step (`take...:step`): a double striker's second strike takes again
+        # from the blockers still there, and goes over the ones its first strike killed
+        takes = {step: net.place(f"take{mode.title()}:{p}:{a}:{q}:{b}:{step}", "combat", p) for step in steps}
         net.add(Transition(
             f"assign:{p}:{a}:{q}:{b}:{mode}", "assign", p, info["card"],
             f"{a} assigns {mode} damage to {b}",
@@ -1409,15 +1428,20 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
                    (f"blocking:{q}:{b}", const(1))],
             # one share per blocker of the kind (two of a kind blocking take two lethal shares)
             guards=[Guard(assigned, "<=", Lin(-1.0, ((1.0, f"blocking:{q}:{b}", False),), floor=-1.0))],
-            outputs=[(assigned, const(1)), (take, const(len(steps))), (split, const(len(steps)))],
+            outputs=[(assigned, const(1)), *((take, const(1)) for take in takes.values()),
+                     (split, const(len(steps)))],
         ))
-        net.add(Transition(
-            f"take:{p}:{a}:{q}:{b}:{mode}", "strike", p, info["card"], f"{b} takes {mode} damage from {a}",
-            urgent=True, priority=priority, inputs=[(pool, taken), (take, const(1))],
-            reads=[(f"blocking:{q}:{b}", const(1))], guards=[Guard(pool, ">=", const(1))],
-            outputs=[(f"dmg:{q}:{b}", toughness_of(q, b, binfo) if deathtouch else taken),
-                     *_counter_damage(net, info["keywords"], q, b, toughness_of(q, b, binfo) if deathtouch else taken)],
-        ))
+        for step, take in takes.items():
+            net.add(Transition(
+                f"take:{p}:{a}:{q}:{b}:{mode}:{step}", "strike", p, info["card"],
+                f"{b} takes {mode} damage from {a} ({step})",
+                urgent=True, priority=priority, inputs=[(pool, taken), (take, const(1)), *spent],
+                reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
+                guards=[Guard(pool, ">=", const(1))],
+                outputs=[(f"dmg:{q}:{b}", left if deathtouch else taken),
+                         *_counter_damage(net, info["keywords"], q, b,
+                                          left if deathtouch else taken)],
+            ))
 
 
 def _add_trample_over(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, kinds: Sequence[str]) -> None:
@@ -1521,9 +1545,11 @@ def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_s
         t.resets.append(f"attacks:{player}")
     if step in ("declareBlockers", "firstStrikeDamage"):
         # as a damage step begins: the damage marked on each blocker kind a trampler's pair
-        # reads, and how many of the kind died blocking (`_add_blocked_pair`)
+        # reads, and how many of the kind died blocking (`_add_blocked_pair`); the damage one
+        # lethal share of the kind does not need again (`_add_helper`)
         for (side, kind) in list(net.kinds):
-            for snapshot, source in (("marked", f"dmg:{side}:{kind}"), ("gone", f"fallen:{player}:{side}:{kind}")):
+            for snapshot, source in (("marked", f"dmg:{side}:{kind}"), ("carried", f"dmg:{side}:{kind}"),
+                                     ("gone", f"fallen:{player}:{side}:{kind}")):
                 place = f"{snapshot}:{player}:{side}:{kind}"
                 if place in net.places:
                     t.resets.append(place)
@@ -3635,7 +3661,7 @@ class NetBuilder:
                 continue
             derived = self._keyword_derived(q, kind, info, keyword)
             moves.update({f"{zone}:{q}:{kind}": f"{zone}:{q}:{derived}"
-                          for zone in (*IDLE_ZONES, "dmg", "boostEot", "toughEot")})
+                          for zone in (*IDLE_ZONES, "dmg", "dmgEach", "boostEot", "toughEot")})
         transfers += list(moves.items())
         # outputs are added after the transfers: the pump lands where its creatures went (the other
         # arcs kept as they are: `player_variants` knows the arcs aimed at a player by identity)
@@ -3658,7 +3684,8 @@ class NetBuilder:
             return [base]
 
         def mine(place: str) -> bool:
-            return place.split(":", 2)[1:] == [q, kind]
+            # where the creature is (not its pump or bookkeeping places)
+            return place.split(":", 2)[1:] == [q, kind] and place.split(":", 1)[0] in BATTLEFIELD_ZONES
 
         made = next((p for p, _ in base.outputs if mine(p)), None)
         held = next((p for p, _ in (*base.reads, *base.inputs) if mine(p)), None)
@@ -5406,7 +5433,8 @@ class NetBuilder:
                     t.provenance.get("target") == t.card:
                 continue
             side, card = str(t.side), str(t.card)
-            own = {f"{zone}:{side}:{card}" for zone in (*BATTLEFIELD_ZONES, "done", "boostEot", "toughEot")}
+            own = {f"{zone}:{side}:{card}"
+                   for zone in (*BATTLEFIELD_ZONES, "done", "struck", "blockedKind", "boostEot", "toughEot")}
             kinds = derived.get((side, card), [])
             if not any(p in own for p, _ in (*t.inputs, *t.reads)) or \
                     any(p.split(":", 2)[2:] == [k] for p, _ in (*t.inputs, *t.reads, *t.outputs) for k in kinds):
@@ -5804,7 +5832,7 @@ class NetBuilder:
         for q, kind in sorted(fought):
             # the fight's damage is marked: lethal, the creature dies from the place it is in
             info = self.net.kinds[(q, kind)]
-            mark, marked, toughness = f"fought:{q}:{kind}", f"dmg:{q}:{kind}", toughness_of(q, kind, info)
+            mark, marked, toughness = f"fought:{q}:{kind}", f"dmg:{q}:{kind}", toughness_left(q, kind, info)
             for zone in BATTLEFIELD_ZONES:
                 self.net.add(Transition(
                     f"fought:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
@@ -5866,6 +5894,14 @@ class NetBuilder:
                     urgent=True, guards=[Guard(minus, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others,
                                                                                                           floor=-1e9))],
                     inputs=[(minus, tokens(minus))]))
+            if kind not in UNKNOWN_KINDS:
+                # so does the damage on each creature of the kind, with the last one
+                each = self.net.place(f"dmgEach:{q}:{kind}", "rule", q)
+                self.net.add(Transition(
+                    f"dmgEach:{q}:{kind}:leaves", "clear", q, info.get("card"),
+                    f"the damage on each {kind} leaves with them", urgent=True,
+                    guards=[Guard(each, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others, floor=-1e9))],
+                    inputs=[(each, tokens(each))]))
             marked = f"dmg:{q}:{kind}"
             if kind in UNKNOWN_KINDS or marked not in self.net.places:
                 continue
@@ -6207,12 +6243,13 @@ class NetBuilder:
         """Damage to each creature a filter accepts (CR 120.3): the pending amount of a move
         (`swept:side:card:n`) goes to each creature kind of that side that the filter accepts
         (its keywords, as granted, read for `hasKeyword`), as `swept:side:kind`. Then, at once:
-        - the amount reaches the kind's toughness: each creature of the kind dies, one firing per
-          creature, from the place it is in;
-        - else it is marked on the kind's damage (the kind's damage is on one creature, as in
-          combat), and the creature dies if that reaches its toughness;
-        - no creature of the kind is left: the amount is spent.
-        Bounded approximation: one creature of a kind keeps the damage it survives."""
+        - the amount reaches the toughness each creature of the kind has left
+          (`toughness_left`): each creature of the kind dies, one firing per creature, from the
+          place it is in;
+        - else, the creature that carries the kind's damage (`dmg`, on one creature) dies if the
+          amount makes that lethal, and the amount is marked on each creature of the kind
+          (`dmgEach`): two creatures of a kind each take it;
+        - no creature of the kind is left: the amount is spent."""
         from .graph import other
 
         spread: set[tuple[str, str]] = set()
@@ -6235,20 +6272,21 @@ class NetBuilder:
         for q, kind in sorted(spread):
             info = self.net.kinds[(q, kind)]
             swept, marked = f"swept:{q}:{kind}", f"dmg:{q}:{kind}"
-            toughness = toughness_of(q, kind, info)
+            each = self.net.place(f"dmgEach:{q}:{kind}", "rule", q)
+            toughness = toughness_left(q, kind, info)
             under = Lin(toughness.const - 1, toughness.terms, floor=-1e9)  # the amount, not lethal alone
             rest = Lin(toughness.const, (*toughness.terms, (-1.0, swept, False)), floor=-1e9)
             for zone in BATTLEFIELD_ZONES:
                 place = f"{zone}:{q}:{kind}"
-                for fate, guards, spent in (
-                        ("dies", [Guard(swept, ">=", toughness), Guard(swept, ">=", const(1e-9))], []),
+                # the amount stays for the others once the creature with the kind's damage died
+                for fate, guards in (
+                        ("dies", [Guard(swept, ">=", toughness), Guard(swept, ">=", const(1e-9))]),
                         ("finished", [Guard(swept, "<=", under), Guard(swept, ">=", const(1e-9)),
-                                      Guard(marked, ">=", rest)],
-                         [(swept, tokens(swept))])):
+                                      Guard(marked, ">=", rest)])):
                     self.net.add(Transition(
                         f"swept:{q}:{kind}:{fate}{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
                         f"{kind} dies of the damage to each creature", urgent=True, guards=guards,
-                        inputs=[(place, const(1)), *_dies(q), (marked, tokens(marked)), *spent],
+                        inputs=[(place, const(1)), *_dies(q), (marked, tokens(marked))],
                         outputs=_to_graveyard(q, info)))
             gone = Lin(0.0, tuple((-1.0, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES if zone != "bf"),
                        floor=-1e9)
@@ -6257,7 +6295,7 @@ class NetBuilder:
                 guards=[Guard(swept, "<=", under), Guard(swept, ">=", const(1e-9)),
                         Guard(marked, "<=", Lin(rest.const - 1, rest.terms, floor=-1e9)),
                         Guard(f"bf:{q}:{kind}", ">=", Lin(1.0, gone.terms, floor=-1e9))],
-                inputs=[(swept, tokens(swept))], outputs=[(marked, tokens(swept))]))
+                inputs=[(swept, tokens(swept))], outputs=[(each, tokens(swept))]))
             self.net.add(Transition(
                 f"swept:{q}:{kind}:spent", "sweep", q, info.get("card"), f"no {kind} left to take the damage",
                 urgent=True, guards=[Guard(swept, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", gone)],
@@ -6521,7 +6559,10 @@ class NetBuilder:
         one's. Or it stays where it is: attaching it to the creature it is on does nothing
         (CR 701.3b). Base kinds only (a derived kind reads its parent's bonus). The keywords it
         gives move with it: the creature it is on is of its kind with those keywords (`worn`),
-        and back to its own kind when it moves on."""
+        and back to its own kind when it moves on. A move that takes the creature it leaves
+        (sacrificed, or losing the keywords it gave) is made too from each kind derived from the
+        carrier's (a keyword granted this turn, `lineage`) that wears what it gives: the Equipment
+        is still carried by the base kind (`carry`)."""
         for (side, name), bonus in sorted(self.net.equipment.items()):
             extra: tuple[str, ...] = tuple(bonus.get("keywords") or ())
 
@@ -6542,30 +6583,53 @@ class NetBuilder:
             once = self._not_moved_this_turn(side, name)
             moved = [(guard.place, const(1)) for guard in once]  # it has moved this turn
             sacrifices = _sacrifices_when_unattached(self.definitions.get(side, {}).get(name) or {})
+
+            def wearers(source: str, side: str = side, extra: tuple[str, ...] = extra,
+                        sacrifices: bool = sacrifices) -> list[str]:
+                """The kinds the creature carrying it may be in: `source` (worn), and, when leaving
+                it takes the creature, each kind derived from `source` that has its keywords."""
+                out = [source]
+                if sacrifices or worn(source) != source:
+                    out += [k for (q, k), info in sorted(self.net.kinds.items())
+                            if q == side and k not in {source, worn(source)} and info.get("parents")
+                            and lineage(k, info)[-1] == source and set(extra) <= set(info["keywords"])]
+                return out
+
             for targeted, only in requests[1:]:
                 # asked to attach to one kind: it moves there, or stays on the creature it is on
                 self.net.add(Transition(f"attach:{side}:{name}:stays>{only}", "attach", side, name, f"{name} stays",
                                         inputs=[(targeted, const(1))], provenance={"card": name, "attach": "stays"}))
-            for source in [None, *kinds]:
+            carriers: list[tuple[str | None, str | None]] = \
+                [(None, None), *((k, wearer) for k in kinds for wearer in wearers(k))]
+            for source, wearer in carriers:
                 held = f"loose:{side}:{name}" if source is None else \
                     self.net.place(f"carry:{side}:{name}:{source}", "rule", side, conserved=False)
                 off = [] if source is None else [(f"boost:{side}:{source}", carried_const(-bonus["power"])),
                                                  (f"tough:{side}:{source}", carried_const(-bonus["toughness"]))]
                 # its own trigger on becoming unattached sacrifices the creature it leaves (CR 603.2)
                 left: list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]]]] = [("", [], [])]
-                if source is not None and sacrifices:
+                # the kind of the creature it is on: its carrier's, wearing it, or one derived from it
+                dressed_in = None if source is None else worn(source) if wearer == source else str(wearer)
+                if source is not None and dressed_in is not None and sacrifices:
                     info = self.net.kinds[(side, source)]
                     card = str(info.get("card") or source)
                     gone: list[tuple[str, Expr]] = \
                         [] if info.get("token") else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))]
                     left = [(f"{'' if where == 'bf' else '@' + where}:sacrificed",
-                             [(f"{where}:{side}:{worn(source)}", const(1)), (f"creatures:{side}", const(1)),
+                             [(f"{where}:{side}:{dressed_in}", const(1)), (f"creatures:{side}", const(1)),
                               (f"perms:{side}", const(1))], gone) for where in IDLE_ZONES]
-                elif source is not None and worn(source) != source:
-                    # the creature it leaves loses the keywords it gave, wherever it is
-                    left = [(f"{'' if where == 'bf' else '@' + where}:off",
-                             [(f"{where}:{side}:{worn(source)}", const(1))], [(f"{where}:{side}:{source}", const(1))])
-                            for where in IDLE_ZONES]
+                elif source is not None and dressed_in is not None and worn(source) != source:
+                    # the creature it leaves loses the keywords it gave, wherever it is: the kind
+                    # of the same body without them
+                    info = self.net.kinds[(side, dressed_in)]
+                    bare = source if wearer == source else same_kind(
+                        self.net, side, info.get("card"), token=bool(info.get("token")), stolen=False,
+                        keywords=set(info["keywords"]) - set(extra), power=info["power"],
+                        toughness=info["toughness"])
+                    left = [] if bare is None else [
+                        (f"{'' if where == 'bf' else '@' + where}:off",
+                         [(f"{where}:{side}:{dressed_in}", const(1))], [(f"{where}:{side}:{bare}", const(1))])
+                        for where in IDLE_ZONES]
                 for (ask, only), kind in ((r, k) for r in requests for k in kinds):
                     if kind == source or only not in {None, kind}:
                         continue
@@ -6578,7 +6642,7 @@ class NetBuilder:
                             ([(f"{zone}:{side}:{kind}", const(1))], [], [(f"{zone}:{side}:{dressed}", const(1))])
                         for suffix, taken, dead in left:
                             self.net.add(Transition(
-                                f"attach:{side}:{name}:{source or 'loose'}{suffix}>{kind}{'' if zone == 'bf' else '@' + zone}"
+                                f"attach:{side}:{name}:{wearer or 'loose'}{suffix}>{kind}{'' if zone == 'bf' else '@' + zone}"
                                 f"{'' if only is None else ':entered'}",
                                 "attach", side, name, f"{name} moves to {kind}",
                                 inputs=[(ask, const(1)), (held, const(1)), *taken, *on[0]],
@@ -10761,6 +10825,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         boosts: dict[str, list[float]] = defaultdict(list)
         toughs: dict[str, list[float]] = defaultdict(list)
         live_kinds: set[str] = set()  # kinds read from the Engine's live stats, the anthem included
+        damaged: dict[str, list[float]] = defaultdict(list)  # the damage marked on each creature of a kind
         for card in player.get("battlefield") or []:
             if not isinstance(card, Mapping):
                 continue
@@ -10842,7 +10907,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 attachments.append((side, name, str(card.get("attachedTo") or "")))
             elif "Aura" in str(definition.get("typeLine") or "") and card.get("attachedTo"):
                 auras.append((side, name, str(card.get("attachedTo"))))
-            if creature and _number(card.get("damageMarked")) > 0:
+            if creature and f"dmgEach:{side}:{kind}" in net.places:
+                damaged[kind].append(_number(card.get("damageMarked")))
+            elif creature and _number(card.get("damageMarked")) > 0:
                 marking[f"dmg:{side}:{kind}"] += _number(card.get("damageMarked"))
             if creature and (side, kind) in net.kinds:
                 # the live power and toughness the Engine computes (an Aura on it, a static, a
@@ -10880,6 +10947,15 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             # condition does not hold now adds nothing), a zero too
             if bonus or marking.get(f"boost:{side}:{kind}"):
                 marking[f"boost:{side}:{kind}"] = bonus
+        for kind, values in damaged.items():
+            # the kind's damage is on one creature (`dmg`), on top of what each has (`dmgEach`):
+            # what the least damaged one has is on each, the most damaged one carries the rest.
+            # Bounded: a third creature's damage between the two is read as the least
+            each = min(values) if len(values) > 1 else 0.0
+            if each > 0:
+                marking[f"dmgEach:{side}:{kind}"] += each
+            if max(values) > each:
+                marking[f"dmg:{side}:{kind}"] += max(values) - each
         for kind, values in toughs.items():
             if any(values) or marking.get(f"tough:{side}:{kind}"):
                 marking[f"tough:{side}:{kind}"] = sum(values) / len(values)
@@ -11107,7 +11183,7 @@ def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[s
             marking[f"helped:{p}:{a}"] += 1
             if trample:
                 marking[f"helpTough:{p}:{a}"] += 1.0 if deathtouch else \
-                    toughness_of(q, b, net.kinds[(q, b)]).value(marking)
+                    toughness_left(q, b, net.kinds[(q, b)]).value(marking)
             marking[f"owedH:{p}:{a}:{q}:{b}"] += len(owed)
 
 
