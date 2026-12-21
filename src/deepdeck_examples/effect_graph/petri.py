@@ -6347,10 +6347,33 @@ class NetBuilder:
         self.forced_triggers()
         self.attach_at_once()
         self.colors_spent_counters()
+        self.own_discards_named()
         self.self_pumps_shared()
         self.lost_players_triggers()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def own_discards_named(self) -> None:
+        """"Discard a card" of the effect's controller's own choice (not a cost, which
+        `discard_variants` names): one move per card of theirs, which goes from their hand to their
+        graveyard by name. The unnamed move stays, for a hand the net cannot name."""
+        for t in list(self.net.transitions.values()):
+            side = t.side
+            if side is None or t.provenance.get("discards"):
+                continue
+            arc = next((w for p, w in t.outputs if p == f"discarded:{side}"), None)
+            if not (isinstance(arc, Least) and arc.a.constant() == 1.0
+                    and isinstance(arc.b, Lin) and [term[1] for term in arc.b.terms] == [f"hand:{side}"]):
+                continue
+            for card in sorted(self.definitions.get(side, {})):
+                if f"hand:{side}:{card}" not in self.net.places:
+                    continue
+                self.net.add(replace(
+                    t, id=f"{t.id}-{card}", label=f"{t.label}, discarding {card}",
+                    inputs=[*t.inputs, (f"hand:{side}:{card}", const(1))], reads=list(t.reads),
+                    resets=list(t.resets), transfers=list(t.transfers), guards=list(t.guards),
+                    outputs=[*t.outputs, (self.net.place(f"gy:{side}:{card}", "card", side), const(1))],
+                    provenance={**t.provenance, "discards": card}))
 
     def colors_spent_counters(self) -> None:
         """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a
