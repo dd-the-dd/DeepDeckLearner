@@ -3311,8 +3311,8 @@ class NetBuilder:
             if _is_type(definition, card_type):
                 arcs.append((f"{place}:{side}", const(1)))
         arcs += self.net.cards.get(f"{side}:{name}", {}).get("presence", [])
-        printed = definition.get("loyalty")
-        if _is_type(definition, "Planeswalker") and printed is not None and str(printed).strip().isdigit():
+        printed = _starting_loyalty(definition)
+        if _is_type(definition, "Planeswalker") and printed is not None:
             arcs += [(self.net.place(f"loyalty:{side}:{name}", "counter", side), const(float(printed))),
                      (self.net.place(f"loyaltyKnown:{side}:{name}", "rule", side), const(1))]
         if (side, name) in self.net.equipment:
@@ -7978,6 +7978,18 @@ def _conditional_at(definition: Mapping[str, Any], path: str) -> bool:
                                           {"conditional", "conditionalEffect", "optionalEffects", *OPTIONAL_EFFECTS}):
             return True
     return False
+
+
+def _starting_loyalty(definition: Mapping[str, Any]) -> int | None:
+    """A planeswalker's printed loyalty, the loyalty it enters with (CR 306.5b): the Engine's
+    `startingLoyalty` rules marker, else a numeric `loyalty` on the card; None when neither says
+    (an older Engine, a printed X)."""
+    for rule in definition.get("rules") or []:
+        marker = rule.get("startingLoyalty") if isinstance(rule, Mapping) else None
+        if isinstance(marker, Mapping) and marker.get("kind") == "integer":
+            return int(_number(marker.get("value")))
+    printed = definition.get("loyalty")
+    return int(str(printed).strip()) if printed is not None and str(printed).strip().isdigit() else None
 
 
 def _kicked_branch(definition: Mapping[str, Any], path: str) -> bool:
