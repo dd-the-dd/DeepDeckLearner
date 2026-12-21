@@ -522,13 +522,18 @@ def _successors(net: PetriNet, movers: Iterable[Any],
     the movers make mana only for a move that spends it, and the Engine may tap a land alone."""
     from .search import Step
 
+    if any(v >= 1 and p.startswith(("edict:", "owed:")) for p, v in marking.items()):
+        for t in net.transitions.values():
+            # a sacrifice the opponent owes to an edict, theirs to choose (`edicts`)
+            if (t.provenance.get("edict") or t.provenance.get("owes")) and not t.urgent and net.enabled(marking, t):
+                yield (Step(t.id),), net.settle(net.fire(marking, t))
     for mover in movers:
         yield from mover.moves(marking)
         for group in mover.groups:
             m = next((m for m in group if net.enabled(marking, m)), None)
             if m is not None:
                 yield (Step(m.id),), net.settle(net.fire(marking, m))
-    waiting = sorted((p for p, v in marking.items() if v > 0 and p.startswith("held:")), reverse=True)
+    waiting = net.waiting(marking)
     for t in net.resolvers.get(waiting[0], ()) if waiting else ():
         if net.enabled(marking, t):
             yield (Step(t.id),), net.settle(net.fire(marking, t))
@@ -557,7 +562,8 @@ def complete_hidden(net: PetriNet, start: Mapping[str, float], target: Mapping[s
                     sides: Iterable[str] = ("opponent",)) -> dict[str, float]:
     """`start` with the hidden cards the step reveals put in their hidden hand: a card of a side
     whose hand is hidden that appears on the battlefield or in a graveyard in `target` more often
-    than `start` holds it anywhere came from that hand."""
+    than `start` holds it anywhere came from that hand; one that appears in its hand came from
+    its library (the library's cards `start` does not name)."""
     out = dict(start)
     for side in sides:
         hand = out.get(f"hand:{side}", 0.0)
@@ -569,6 +575,16 @@ def complete_hidden(net: PetriNet, start: Mapping[str, float], target: Mapping[s
             extra = min(max(0.0, shown - held), hand - sum(v for k, v in out.items() if k.startswith(f"hand:{side}:")))
             if extra > 0:
                 out[f"hand:{side}:{name}"] = out.get(f"hand:{side}:{name}", 0.0) + extra
+        # a card the step shows in the side's hand that it held nowhere was drawn: it was among
+        # the library's cards the start does not name
+        for name in sorted({k.split(":", 2)[2] for k in target if k.startswith(f"hand:{side}:")}):
+            if f"lib:{side}:{name}" not in net.places:
+                continue
+            held = sum(out.get(f"{zone}:{side}:{name}", 0.0) for zone in (*ON_BATTLEFIELD, "hand", "gy", "lib"))
+            unnamed = out.get(f"lib:{side}", 0.0) - sum(v for k, v in out.items() if k.startswith(f"lib:{side}:"))
+            extra = min(max(0.0, target[f"hand:{side}:{name}"] - held), unnamed)
+            if extra > 0:
+                out[f"lib:{side}:{name}"] = out.get(f"lib:{side}:{name}", 0.0) + extra
     return out
 
 

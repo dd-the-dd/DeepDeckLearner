@@ -39,7 +39,8 @@ RANKS: dict[str, Any] = {  # return X target creature cards from your graveyard 
 
 def test_each_returned_creature_has_its_enter_trigger_on_a_creature_it_targets() -> None:
     net = build_petri_net([RANKS] * 6 + [CHEER] * 7 + [BEAR] * 7, [BEAR] * 20)
-    moves = {t.id: t for t in net.transitions.values() if t.card == "Ranks" and t.kind == "cast"}
+    moves = {t.id: t for t in net.transitions.values() if t.card == "Ranks" and t.kind == "cast"
+             and "genericFirst" not in t.provenance}  # the greedy payment of each cast
     # one card: the move puts its trigger on the stack, the move itself has no target of the trigger's
     alone = [m for m in moves.values() if m.provenance.get("picks") == "Cheer"]
     assert [m.id for m in alone] == ["cast:me:Ranks:x1:Cheer"]
