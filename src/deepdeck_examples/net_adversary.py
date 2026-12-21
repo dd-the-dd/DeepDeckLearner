@@ -57,7 +57,8 @@ from .effect_graph.comparator import (
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
-from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
+from .forge_reference import target_players as _target_players
+from .net_planner import NOT_ACTIONS, PASSES, NetPlannerAgent, _acting_card, _fold, _names
 
 MODEL = "net-andor/v2"
 PLAYSET = 4
@@ -120,6 +121,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         order: (their card, the target's card, it is the opponent's, its +1/+1 counters when the
         kind is counted). An enter trigger's target is asked as it goes on the stack (a
         `resolutionChoice`): the option naming that card."""
+        self._trigger_players: list[tuple[frozenset[str], bool]] = []
+        """The players the plan's triggers target after its next move (`trigger:...`, provenance
+        `targetPlayer`), one per firing, in order: (their card, it is the opponent). The variant
+        `...^self` aims at its controller, the other at the opponent."""
         self._picks: tuple[frozenset[str], Counter[str], str] | None = None
         """The last planned step's (acting cards, cards it picks by name with their counts, its label): the
         targets its card chooses as it is cast or activated (a `resolutionChoice`, `castingTargets`
@@ -128,8 +133,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """Why `_planned_picks` could not map the plan's cards to an option (logged in the
         explanation of Playbook v2's answer)."""
         self._copy: tuple[frozenset[str], str] | None = None
+        self._equip: tuple[str, str] | None = None
+        """The planned equip activation and where its `attach` step puts the Equipment (a
+        creature kind, or `stays`): the Engine's option whose `equipTarget` is that creature."""
+        self._returns: tuple[str, str, bool] | None = None
+        """The last planned land play's (card, land it returns to hand, a tapped one): the land
+        its enter trigger's choice (a `resolutionChoice` card selection) returns."""
         """The last planned step's (entering card, card it copies): the permanent its "enter as a
         copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
+        self._convoke: list[str] = []
+        """The creature cards the plan taps for convoke before its next move (`convoke_taps`)."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
@@ -142,6 +155,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         fire (`effect_graph.prune`: a guard-free place closure, hidden cards counted as present)."""
         self._pruned: dict[int, Pruned] = {}
         self._line: dict[str, Any] | None = None
+        self._held_node: Node | None = None
+        """The line's node `_held_line` found, for the decision being answered."""
         self._banned: set[str] = set()
         self._banned_turn: Any = None
         self.h_me_ms: list[float] = []
@@ -246,7 +261,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """A move being paid for goes on (its next tap, or its action once the mana is made);
         otherwise the line or the search's plan, whose first move's taps are then played first."""
         paying, self._paying = self._paying, None
-        if paying is not None and paying["turn"] == decision.game.turn and not decision.game.raw.get("stack"):
+        if paying is not None and paying["turn"] == decision.game.turn and \
+                (not decision.game.raw.get("stack") or self._line is not None):
+            # (with a stack only while the line holds activations on it: `_priority`)
             started = time.perf_counter()
             net, steps = paying["net"], list(paying["steps"])
             self.counters["pay.step"] += 1
@@ -265,6 +282,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         end = next((i for i, s in enumerate(plan) if net.transitions[s.transition].kind not in NOT_ACTIONS), None)
         if end is None or any(net.transitions[s.transition].kind != "mana" for s in plan[:end]):
             return
+        if any(net.transitions[s.transition].provenance.get("convoke") for s in plan[:end]):
+            # creatures tapped for convoke: the cast's own payment (its `convokeCount`), the Engine pays
+            self.counters["pay.convoke"] += 1
+            return
         if not self._matching(decision, net, plan[0]):
             self.counters["pay.engine"] += 1  # the Engine shows no such mana ability: it pays
             return
@@ -277,8 +298,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return plan[0]  # a tap of the move being paid for
         step = NetPlannerAgent._first_action(net, plan)
         self._colours = _trigger_colours(net, plan, step)
+        self._equip = _equip_aim(net, plan, step)
         self._trigger_aims = _trigger_aims(net, plan, step)
+        self._trigger_players = _trigger_players(net, plan, step)
         self._dredge = _dredge_after(net, plan, step)
+        self._convoke = _convoked(net, plan, step)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
@@ -289,6 +313,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         net, andor = self._searcher(decision)
         marking = self._marking(net, decision)
         self._prepare(decision, net, andor, marking)
+        held, self._held_node = self._held_node, None
+        if held is not None and self._line is not None and decision.game.raw.get("stack"):
+            # my own activations wait on the stack, and the line holds another or resolves one
+            self.counters["line.followed"] += 1
+            self.counters["line.heldStack"] += 1
+            self._line["node"] = held
+            return self._line["net"], self._as_search(self._line["andor"], held, "followed", started)
         if decision.game.raw.get("stack"):
             # the net has no stack: something waits to resolve (a trigger of the line's own
             # move, too), Playbook v2 answers (it passes); a line in progress is kept
@@ -566,13 +597,17 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
             if divergences and all(favourable(d) for d in divergences) and \
-                    not _unexplained(net, _unseen_changes(net, _after(chain, current)), line.get("played", ())):
+                    not _unexplained(net, _unseen_changes(net, _after(chain, current)), line.get("played", ())) and \
+                    not _unplayed(net, _after(chain, current), line.get("played", ())):
                 # the Engine is ahead of the proof (a creature stronger than the net reads): the
                 # proof still holds; the divergence is kept for the audit. Not when the moves the
                 # node assumes since the line's node changed what the view cannot tell apart (a
                 # keyword gained, as a derived kind the view folds into its base kind): the node
                 # may assume a move the Engine has not made, so only an exact match counts; unless
-                # a move the follower played writes those places (the Engine made that move)
+                # a move the follower played writes those places (the Engine made that move). Nor
+                # when the node assumes a move of mine the follower has not sent (an equip only
+                # pays mana and opens a request the view does not show: the Engine, which kept
+                # that mana, reads as ahead)
                 self.counters["line.favourable"] += 1
                 self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
                                                           **d.to_dict()} for d in divergences)][-MAX_DIVERGENCES:]
@@ -593,6 +628,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = [o for o in decision.game.raw.get("stack") or [] if isinstance(o, Mapping)]
+        if stack and self._line is not None and (self._paying is not None or self._held_line(decision, stack)):
+            # the line holds activations on the stack (`held_activations`): it goes on (another
+            # activation, its payment, or a pass that resolves the top one)
+            return await super()._priority(decision)
         if stack and (self._line is not None or all(str(o.get("controller")) == decision.player_id for o in stack)):
             # the net has no stack: let my own spells and triggers resolve (a proven line goes on
             # after), then search the position they leave; the opponent's are Playbook v2's
@@ -607,6 +646,44 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                      "netPlan": {"model": MODEL, "proof": "waiting" if waiting else None}}
                 return decision.choose(action)
         return await super()._priority(decision)
+
+    def _held_line(self, decision: Decision, stack: Sequence[Mapping[str, Any]]) -> bool:
+        """With only my abilities on the stack: is the Engine at a node of the line whose next
+        move is made at once? The node is kept for `_search_plan`.
+        - My activated abilities only: the next move holds another activation or resolves one
+          (`held_activations`), or any move while the node holds my stack lock (`stack:me`): no
+          pass fires in the net while an activation waits, so the line's next step (an instant
+          between two holds) is one made at instant speed above it.
+        - My triggered abilities too (a draw trigger): the reader does not see them, so only a
+          node whose next step of mine is a move (not a pass, nor the draw or trigger the Engine
+          is about to resolve) that the Engine offers now."""
+        line = self._line
+        if line is None or not all(str(o.get("controller")) == decision.player_id
+                                   and o.get("abilityKind") is not None for o in stack):
+            return False
+        triggers = any(o.get("abilityKind") == "triggeredAbility" for o in stack)
+        andor: AndOrSearch = line["andor"]
+        node, _ = self._follow(andor, line, decision, self._marking(line["net"], decision))
+        if node is None or not node.proven:
+            return False
+        net = andor.net
+        plan = [s for steps, side in andor.proof_line(node)[0] if side == "me" for s in steps]
+        if triggers:
+            step = next((s for s in plan if net.transitions[s.transition].kind != "mana"), None)
+            if step is None or net.transitions[step.transition].kind in NOT_ACTIONS | PASSES or \
+                    not self._matching(decision, net, step):
+                return False
+            self.counters["line.heldTrigger"] += 1
+            self._held_node = node
+            return True
+        step = NetPlannerAgent._first_action(net, plan)
+        if step is None:
+            return False
+        if not net.transitions[step.transition].provenance.get("pending") and \
+                (node.marking.get(f"stack:{andor.player}", 0) <= 0 or net.transitions[step.transition].kind in PASSES):
+            return False
+        self._held_node = node
+        return True
 
     # -- not proven: Playbook v2, with the expectimax's veto
 
@@ -706,7 +783,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return False
         t = net.transitions[step.transition]
         if action.kind == "passPriority":
-            return t.kind == "pass"
+            return t.kind in PASSES
         kind = {"castSpell": "cast", "playLand": "land", "activateAbility": "activate"}.get(action.kind)
         return kind == t.kind and t.side in (None, "me") and \
             _fold(_acting_card(net, t)) in _names(getattr(decision.card_for(action), "name", None))
@@ -715,9 +792,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         step = self._action_step(net, steps)
         if step is None:
             return None
-        if net.transitions[step.transition].kind == "pass":
+        if net.transitions[step.transition].kind in PASSES:
             action = decision.first("passPriority")
             return [action] if action is not None else None
+        self._equip = _equip_aim(net, steps, step)
         return self._matching(decision, net, step) or None
 
     def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
@@ -763,6 +841,17 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             named = [a for a in actions if any(_fold(picked) in _names(_card_name(decision, i))
                                                for i in _target_ids(a.raw.get("decisions")))]
             actions = named or actions
+        returned = t.provenance.get("returns")
+        self._returns = (_fold(str(_acting_card(net, t))), str(returned), t.id.endswith("@tapped")) \
+            if t.kind == "land" and isinstance(returned, str) else None
+        if actions and any(p.startswith("equipReq:") for p, _ in t.outputs) and self._equip is not None and \
+                self._equip[0] == step.transition:
+            # an equip: the creature the plan's next `attach` step moves the Equipment to (or the
+            # one it is on, when it stays), which the Engine's option targets
+            actions = self._equip_options(decision, net, t, actions, self._equip[1])
+            if not actions:
+                self.counters["line.equipMismatch"] += 1
+                return []
         if actions and t.kind == "activate" and t.provenance.get("grant") and isinstance(t.provenance.get("kind"), str):
             # an ability of the source on itself: the copy that is the move's kind now (one an
             # earlier activation gave the keyword to is another kind)
@@ -778,6 +867,17 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # a spree) are another move
             fewest = min(len(_modes(a)) for a in actions)
             actions = [a for a in actions if len(_modes(a)) == fewest]
+        if actions and t.provenance.get("convoke"):
+            # the creatures the plan taps for convoke: the Engine's cast with that many
+            # (`convokeCount`), those creatures among its `convokeSources` when one names them
+            tapped = len(self._convoke)
+            counted = [a for a in actions if int(_number((a.raw.get("decisions") or {}).get("convokeCount"))) == tapped]
+            if not counted:
+                self.counters["line.convokeMismatch"] += 1
+            convoked = [(card, "me", None) for card in self._convoke]
+            covering = [a for a in counted if _covers(decision, convoked, {
+                str(i) for i in (a.raw.get("decisions") or {}).get("convokeSources") or [] if isinstance(i, str)})]
+            actions = covering or counted or actions
         x = t.provenance.get("x")
         if actions and isinstance(x, int | float):
             # the X the plan pays
@@ -893,6 +993,54 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             narrowed = in_state or narrowed
         return narrowed or actions
 
+    def _equip_options(self, decision: Decision, net: PetriNet, t: Transition, actions: list[Action],
+                       attach: str) -> list[Action]:
+        """The equip options whose `equipTarget` is the creature the plan attaches to: one of the
+        attach kind's card (not the one it is on already), or the one it is on when it stays."""
+        def holders(action: Action) -> set[str]:
+            source = decision.game.card(action.card_instance_id) if action.card_instance_id else None
+            raw = getattr(source, "raw", None) or {}
+            return {str(i) for i in (raw.get("attachedTo"), raw.get("attachedToId")) if i}
+
+        def target(action: Action) -> set[str]:
+            return _target_ids((action.raw.get("targets") or {}).get("equipTarget")) | \
+                _target_ids((action.raw.get("decisions") or {}).get("equipTarget"))
+
+        if attach == "stays":
+            return [a for a in actions if target(a) and target(a) <= holders(a)]
+        info = net.kinds.get((t.side or "me", attach)) or {}
+        card = _fold(str(info.get("card") or attach))
+        return [a for a in actions if target(a) and not target(a) & holders(a)
+                and all(card in _names(_card_name(decision, i)) for i in target(a))]
+
+    def _planned_return(self, decision: Decision) -> DecisionResponse | None:
+        """The land the plan's land play returns to hand (`returns`: a bounce land's enter
+        trigger): the card selection's candidate of that land, tapped when the plan's is."""
+        choice = decision.choice or {}
+        if self._returns is None or decision.kind != "resolutionChoice" or choice.get("kind") != "cardSelection":
+            return None
+        source, land, tapped = self._returns
+        source_card = decision.raw.get("sourceCard") or {}
+        if source not in _names(((source_card.get("definition") or {}).get("name")) or source_card.get("name")):
+            return None
+        source_id = source_card.get("instanceId")
+        named = [str(i) for i in choice.get("candidateCardInstanceIds") or []
+                 if _fold(land) in _names(_card_name(decision, str(i)))]
+        if _fold(land) != source:
+            named = [i for i in named if i != source_id] or named  # another copy than the one entering
+        else:
+            named = [i for i in named if i == source_id] or named  # itself, as it enters
+        if not named:
+            return None
+        state = [i for i in named if bool(getattr(decision.game.card(i), "tapped", False)) == tapped]
+        chosen = (state or named)[0]
+        self._returns = None
+        self.counters["planned.return"] += 1
+        self._explanation = {"kind": decision.kind, "choice": chosen,
+                             "reason": f"Return {land}{' (tapped)' if tapped else ''}: the plan's land play returns it.",
+                             "netPlan": {"model": MODEL}}
+        return decision.choose_cards(chosen)
+
     @staticmethod
     def _sources(net: PetriNet, t: Transition) -> frozenset[str]:
         """The cards whose trigger may choose the move's target: the move's own, or that of the
@@ -913,7 +1061,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
-            self._planned_colour(decision) or self._planned_trigger_target(decision) or \
+            self._planned_colour(decision) or self._planned_return(decision) or \
+            self._planned_trigger_target(decision) or self._planned_trigger_player(decision) or \
             self._planned_dredge(decision)
         if planned is None and decision.kind == "resolutionChoice" and self._aimed is not None:
             planned = self._planned_aimed(decision)
@@ -972,6 +1121,25 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             chosen = (exact or named)[0]
             return self._aimed_choice(decision, chosen, "planned.triggerTarget",
                                       f"{chosen.label or chosen.id}: the plan's trigger targets {card}.")
+        return None
+
+    def _planned_trigger_player(self, decision: Decision) -> DecisionResponse | None:
+        """The player the plan's trigger targets (`_trigger_players`): the option of that
+        trigger's target choice naming the opponent, or me for the `^self` variant."""
+        if not self._trigger_players or decision.kind != "resolutionChoice":
+            return None
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        for k, (sources, theirs) in enumerate(self._trigger_players):
+            for action in decision.actions:
+                if not sources & _names(getattr(decision.card_for(action), "name", None) or source):
+                    continue
+                players = _target_players(action.raw.get("decisions"))
+                if not players or not all((player != decision.player_id) == theirs for player in players):
+                    continue
+                del self._trigger_players[k]
+                return self._aimed_choice(decision, action, "planned.triggerPlayer",
+                                          f"{action.label or action.id}: the plan's trigger targets "
+                                          f"{'the opponent' if theirs else 'me'}.")
         return None
 
     def _planned_dredge(self, decision: Decision) -> DecisionResponse | None:
@@ -1197,21 +1365,6 @@ def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def _target_players(value: Any) -> set[str]:
-    """The player ids an action's decisions target (`{"player": {"playerId": ...}}`)."""
-    out: set[str] = set()
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            if key == "player" and isinstance(item, Mapping) and isinstance(item.get("playerId"), str):
-                out.add(str(item["playerId"]))
-            elif key != "manaPayment":
-                out |= _target_players(item)
-    elif isinstance(value, list):
-        for item in value:
-            out |= _target_players(item)
-    return out
-
-
 def _mana_actions(decision: Decision, net: PetriNet, t: Transition) -> list[Action]:
     """The Engine's mana abilities that are the net's tap `t`: of a permanent of its card, making
     each colour it makes."""
@@ -1267,6 +1420,18 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
     return True
 
 
+def _convoked(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[str]:
+    """The cards of the creatures the plan taps for convoke (`convoke_taps`) before `step`."""
+    out: list[str] = []
+    for s in plan:
+        if s is step:
+            break
+        t = net.transitions[s.transition]
+        if t.provenance.get("convoke") and t.kind == "mana":
+            out += [str(t.card)] * max(1, int(s.times))
+    return out
+
+
 def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str, str]]:
     """The mana triggers right after `step` in `plan` (before its next move) that add one colour
     of a choice (`trigger:...:<colour>`): (their card, the colour), in order."""
@@ -1282,6 +1447,27 @@ def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> 
         if t.kind == "trigger" and len(colours) == 1 and t.id.endswith(":" + colours[0]):
             out.append((_fold(str(_acting_card(net, t))), colours[0]))
     return out
+
+
+def _equip_aim(net: PetriNet, plan: Sequence[Step], step: Step | None) -> tuple[str, str] | None:
+    """For an equip activation (it writes an `equipReq:` place), the `attach` step of the same
+    card after it in `plan`, before the next move: (the activation, the creature kind the
+    Equipment moves to, or `stays`)."""
+    if step is None:
+        return None
+    t = net.transitions[step.transition]
+    if t.kind != "activate" or not any(p.startswith("equipReq:") for p, _ in t.outputs):
+        return None
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    if start is None:
+        return None
+    for s in plan[start + 1:]:
+        u = net.transitions[s.transition]
+        if u.kind == "attach" and u.card == t.card and isinstance(u.provenance.get("attach"), str):
+            return step.transition, str(u.provenance["attach"])
+        if u.kind not in NOT_ACTIONS:
+            break
+    return None
 
 
 def _dredge_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> str | None:
@@ -1318,6 +1504,24 @@ def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> lis
             continue
         out.append((frozenset({_fold(str(_acting_card(net, t)))}), str(info.get("card") or kind),
                     side != (t.side or "me"), _counted(info)))
+    return out
+
+
+def _trigger_players(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], bool]]:
+    """The players the triggers of mine right after `step` in `plan` (before its next move)
+    target (provenance `targetPlayer`): (their card, it is the opponent), once per firing, in order."""
+    out: list[tuple[frozenset[str], bool]] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    if start is None:
+        return out
+    for s in plan[start + 1:]:
+        t = net.transitions[s.transition]
+        if t.kind not in NOT_ACTIONS:
+            break
+        aimed = t.provenance.get("targetPlayer")
+        if t.kind != "trigger" or t.side not in (None, "me") or aimed not in {"me", "opponent"}:
+            continue
+        out += [(frozenset({_fold(str(_acting_card(net, t)))}), aimed == "opponent")] * max(1, s.times)
     return out
 
 
@@ -1680,6 +1884,25 @@ def _blind(net: PetriNet, chain: Sequence[Node]) -> bool:
         if moved and view(net, before.marking) == view(net, after.marking):
             return True
     return False
+
+
+FOLLOWED = frozenset({"cast", "land", "activate"})
+"""The kinds of my moves the follower sends as an Engine action (`_first_action`), which it
+records as played."""
+
+
+def _unplayed(net: PetriNet, chain: Sequence[Node], played: Iterable[str]) -> list[str]:
+    """My moves between consecutive nodes of `chain` (at my nodes) that the follower sends as
+    an Engine action and has not played."""
+    done = set(played)
+    out: list[str] = []
+    for before, after in zip(chain, chain[1:], strict=False):
+        if not before.mine:
+            continue
+        steps = next((st for st, child in before.children or [] if child is after), ())
+        out += [s.transition for s in steps if s.transition not in done and s.transition in net.transitions
+                and net.transitions[s.transition].kind in FOLLOWED and net.transitions[s.transition].side in (None, "me")]
+    return out
 
 
 def _unexplained(net: PetriNet, places: Sequence[str], played: Iterable[str]) -> list[str]:

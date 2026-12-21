@@ -1396,6 +1396,163 @@ def test_the_search_stops_before_the_engines_deadline() -> None:
     assert agent.counters["pns.deadlineCapped"] == 1 and response.action_id in {"attack:w1", "attack:o1", "finish"}
 
 
+# -- held activations, equip, a returned land -----------------------------------------------------
+
+
+def _held_chain(net: Any, root_marking: dict[str, float], moves: list[str]) -> list[Node]:
+    """A proven line from `root_marking`: my moves, each answered by the opponent's pass."""
+    from deepdeck_examples.effect_graph.search import Step
+
+    nodes = [Node(dict(root_marking), mine=True, pn=0.0, evaluated=True)]
+    for move in moves:
+        after = Node(dict(root_marking), mine=True, pn=0.0, evaluated=True, children=[])
+        answer = Node(dict(root_marking), mine=False, pn=0.0, evaluated=True, children=[((), after)])
+        nodes[-1].children = [((Step(move),), answer)]
+        nodes.append(after)
+    return nodes
+
+
+def test_an_instant_between_two_held_activations_is_cast_above_the_first() -> None:
+    salve = {**creature("Salve", 0, 0), "typeLine": "Instant"}
+    net, marking = position(["Ox"], hand=("Salve",), deck=(WURM, OX, salve))
+    for x in (2, 1):
+        pending = f"pending:me:Ox:0:n{x}"
+        _with(net, Transition(f"act:me:Ox:0:n{x}~hold", "activate", "me", "Ox", f"Ox X={x} (held)",
+                              outputs=[(pending, const(1)), ("stack:me", const(1))],
+                              provenance={"card": "Ox", "ability": 0, "pending": pending, "hold": True}))
+        _with(net, Transition(f"act:me:Ox:0:n{x}~resolve", "resolve", "me", "Ox", f"Ox X={x} resolves",
+                              inputs=[(pending, const(1)), ("stack:me", const(1))],
+                              provenance={"card": "Ox", "ability": 0, "pending": pending}))
+    _with(net, Transition("cast:me:Salve", "cast", "me", "Salve", "Salve: gain life",
+                          inputs=[("hand:me:Salve", const(1))], provenance={"card": "Salve"}))
+    held = {**net.settle(marking), "pending:me:Ox:0:n2": 1.0, "stack:me": 1.0}
+    chain = _held_chain(net, held, ["cast:me:Salve", "act:me:Ox:0:n1~hold", "act:me:Ox:0:n1~resolve",
+                                    "act:me:Ox:0:n2~resolve"])
+    andor = AndOrSearch(net, "me")
+    agent = AdversarialPlannerAgent(Stub())
+    agent._line = {"net": net, "andor": andor, "root": chain[0], "node": chain[0],
+                   "baseline": (view(net, held), view(net, held))}
+    agent._searcher = lambda decision_: (net, andor)  # type: ignore[method-assign]
+    agent._marking = lambda net_, decision_: dict(held)  # type: ignore[method-assign]
+    agent._prepare = lambda *args: None  # type: ignore[method-assign]
+    agent._follow = lambda *args: (chain[0], [])  # type: ignore[method-assign]
+    options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"},
+               {"id": "cast-salve", "kind": "castSpell", "cardInstanceId": "s1", "label": "Cast Salve",
+                "decisions": {"castSourceZone": "hand"}}]
+    decision_ = _priority([{"instanceId": "s1", "controller": ME, "definition": salve}], [card("o1", OX, ME)], [],
+                          options)
+    decision_.game.raw["stack"] = [{"controller": ME, "abilityKind": "activatedAbility", "sourceId": "o1"}]
+    response = asyncio.run(agent._priority(decision_))
+    assert response.action_id == "cast-salve"  # not a pass: the held X=2 would resolve alone
+    assert agent.counters["line.heldStack"] == 1 and not agent.counters["line.waitStack"]
+
+
+RIG = {"name": "Rig", "typeLine": "Artifact — Equipment", "power": None, "toughness": None, "rules": []}
+
+
+def _equip(net: Any) -> list[Any]:
+    from deepdeck_examples.effect_graph.search import Step
+
+    _with(net, Transition("act:me:Rig:0", "activate", "me", "Rig", "Rig: equip",
+                          outputs=[("equipReq:me:Rig", const(1))], provenance={"card": "Rig", "ability": 0}))
+    _with(net, Transition("attach:me:Rig:Wurm>Ox", "attach", "me", "Rig", "Rig moves to Ox",
+                          inputs=[("equipReq:me:Rig", const(1))], provenance={"card": "Rig", "attach": "Ox"}))
+    _with(net, Transition("pass:me:main1", "pass", "me", None, "pass"))
+    return [Step("act:me:Rig:0"), Step("attach:me:Rig:Wurm>Ox"), Step("pass:me:main1")]
+
+
+def test_an_equip_targets_the_creature_the_plans_attach_step_moves_it_to() -> None:
+    net, _ = position(["Wurm", "Ox"])
+    plan = _equip(net)
+    rig = {**card("r1", RIG, ME), "attachedTo": "w1"}
+    options = [{"id": f"equip-{i}", "kind": "activateAbility", "cardInstanceId": "r1", "label": "Equip",
+                "decisions": {"equip": True, "abilityRuleIndex": 0},
+                "targets": {"equipTarget": {"permanent": {"instanceId": i}}}} for i in ("w1", "o1")]
+    decision_ = _priority([], [card("w1", WURM, ME), card("o1", OX, ME), rig], [], options)
+    agent = AdversarialPlannerAgent(Stub())
+    step = agent._first_action(net, plan)
+    assert step is plan[0]
+    assert [a.id for a in agent._matching(decision_, net, step)] == ["equip-o1"]
+    # the attach is the Engine's (the equip resolving): the next move is the pass, nothing unmapped
+    assert agent._first_action(net, plan[1:]) is plan[2]
+    assert not agent.unmapped
+
+
+def test_a_favourable_match_is_refused_when_the_node_assumes_a_move_not_sent() -> None:
+    net, _ = position(["Wurm", "Ox"], lands=2)
+    plan = _equip(net)
+    _, marking = position(["Wurm", "Ox"], lands=2)
+    root = Node(net.settle(marking), mine=True, pn=0.0, evaluated=True)
+    paid = {**root.marking, "bf:me:Mountain": 0.0, "tapped:me:Mountain": 2.0, "equipReq:me:Rig": 1.0}
+    later = Node(paid, mine=True, pn=0.0, evaluated=True, children=[])
+    answer = Node(dict(paid), mine=False, pn=0.0, evaluated=True, children=[((), later)])
+    root.children = [((plan[0],), answer)]
+    observed = view(net, root.marking)
+    assert observed["manaLeft:me"] > view(net, later.marking).get("manaLeft:me", 0.0)  # the Engine reads as ahead
+    agent = AdversarialPlannerAgent(Stub())
+    agent._observed = lambda net_, decision_, marking_: observed  # type: ignore[method-assign]
+    engine = decision("priority", "precombatMain", [], [])
+    line: dict[str, Any] = {"root": root, "node": root, "baseline": (observed, observed)}
+    node, _ = agent._follow(AndOrSearch(net, "me"), line, engine, root.marking)
+    assert node is root  # nothing was equipped: the node before the equip
+    line["played"] = {"act:me:Rig:0"}
+    node, _ = agent._follow(AndOrSearch(net, "me"), line, engine, root.marking)
+    assert node is later  # once sent, the Engine's extra mana is only favourable
+
+
+def test_a_bounce_land_returns_the_tapped_land_the_plan_names() -> None:
+    from test_effect_graph_petri_bounce_land import BOUNCE
+    from test_effect_graph_petri_bounce_land import ISLAND as BOUNCE_ISLAND
+
+    from deepdeck_examples.effect_graph.search import Step
+
+    plains = {"name": "Plains", "typeLine": "Basic Land — Plains", "manaCost": "", "rules": []}
+    net = build_petri_net([BOUNCE, BOUNCE_ISLAND, plains], [BOUNCE_ISLAND])
+    play = "play:me:Bounce^Island@tapped"
+    assert net.transitions[play].provenance["returns"] == "Island"
+    land = {**BOUNCE, "power": None, "toughness": None}
+    agent = AdversarialPlannerAgent(Stub())
+    options = [{"id": "play-b1", "kind": "playLand", "cardInstanceId": "b1", "label": "Play Bounce"}]
+    assert [a.id for a in agent._matching(_priority([card("b1", land, ME)], [], [], options), net, Step(play))] == \
+        ["play-b1"]
+    island = {**BOUNCE_ISLAND, "power": None, "toughness": None}
+    battlefield = [card("p1", {**plains, "power": None, "toughness": None}, ME), card("i1", island, ME),
+                   card("i2", island, ME, tapped=True), card("b1", land, ME, tapped=True)]
+    game = _priority([], battlefield, [], []).game.raw
+    raw = {"id": "r", "kind": "resolutionChoice", "playerId": ME, "options": [],
+           "sourceCard": {"instanceId": "b1", "definition": {"name": "Bounce"}},
+           "choice": {"kind": "cardSelection", "decisionId": "effect0:selectedPermanents",
+                      "candidateCardInstanceIds": ["p1", "i1", "i2", "b1"], "minimum": 1, "maximum": 1}}
+    response = asyncio.run(agent.make_decision(Decision("r", ME, raw, Game(game, ME))))
+    assert response.card_instance_ids == ["i2"] and agent.counters["planned.return"] == 1
+
+
+def test_a_move_is_made_above_my_own_trigger_only_when_the_line_goes_on_with_a_move() -> None:
+    salve = {**creature("Salve", 0, 0), "typeLine": "Instant"}
+    net, marking = position(["Ox"], hand=("Salve",), deck=(WURM, OX, salve))
+    _with(net, Transition("cast:me:Salve", "cast", "me", "Salve", "Salve: gain life",
+                          inputs=[("hand:me:Salve", const(1))], provenance={"card": "Salve"}))
+    _with(net, Transition("draw:me", "draw", "me", None, "draw", inputs=[("drawReq:me", const(1))]))
+    settled = net.settle(marking)
+    options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"},
+               {"id": "cast-salve", "kind": "castSpell", "cardInstanceId": "s1", "label": "Cast Salve",
+                "decisions": {"castSourceZone": "hand"}}]
+    for moves, expected in ((["cast:me:Salve"], "cast-salve"), (["draw:me", "cast:me:Salve"], "pass")):
+        chain = _held_chain(net, settled, moves)
+        andor = AndOrSearch(net, "me")
+        agent = AdversarialPlannerAgent(Stub())
+        agent._line = {"net": net, "andor": andor, "root": chain[0], "node": chain[0],
+                       "baseline": (view(net, settled), view(net, settled))}
+        agent._searcher = lambda decision_, net=net, andor=andor: (net, andor)  # type: ignore[misc]
+        agent._marking = lambda net_, decision_: dict(settled)  # type: ignore[method-assign]
+        agent._prepare = lambda *args: None  # type: ignore[method-assign]
+        agent._follow = lambda *args, node=chain[0]: (node, [])  # type: ignore[misc]
+        decision_ = _priority([{"instanceId": "s1", "controller": ME, "definition": salve}], [card("o1", OX, ME)],
+                              [], options)
+        decision_.game.raw["stack"] = [{"controller": ME, "abilityKind": "triggeredAbility", "sourceId": "o1"}]
+        assert asyncio.run(agent._priority(decision_)).action_id == expected, moves
+
+
 def test_a_move_that_only_keeps_me_alive_stays_among_my_moves() -> None:
     salve = {"name": "Salve", "typeLine": "Instant", "manaCost": "{W}", "rules": [{
         "kind": "spellAbility", "source": {"kind": "self"},
@@ -1619,3 +1776,56 @@ def test_a_paid_move_still_sees_the_plans_steps_after_it() -> None:
     _, result = agent._search(decision_)
     # at the cast, the dredge the plan makes after it is known (the move's own steps alone hid it)
     assert agent._first_action(net, result.plan) == plan[2] and agent._dredge == "Ox"
+
+
+def _dies_trigger(name: str, effect: str) -> dict[str, Any]:
+    """A creature with "when it dies, target player <effect> 1" (a life loss, a life gain)."""
+    return {**creature(name, 1, 1), "rules": [{
+        "kind": "triggeredAbility", "source": {"kind": "self"},
+        "event": {"kind": "permanentDied", "object": {"kind": "self"}},
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "targetPlayer", "minimum": 1, "maximum": 1,
+             "candidates": {"kind": "players"}}]},
+        "effects": [{"kind": effect, "amount": {"kind": "integer", "value": 1},
+                     "player": {"kind": "chosenTarget", "id": "targetPlayer"}}]}]}
+
+
+LEECH = _dies_trigger("Leech", "loseLife")
+
+
+def _player_target_choice(source: dict[str, Any]) -> Decision:
+    """The Engine's target choice of the dead creature's trigger: me first, then the opponent."""
+    dead = card("l1", source, ME)
+    game = _priority([], [card("w1", WURM, ME)], [dead], []).game.raw
+    options = [{"id": f"triggerTargets:s1:{k}", "kind": "chooseResolution", "cardInstanceId": "l1",
+                "label": f"Choose targets for {source['name']}",
+                "decisions": {"targetPlayer": [{"player": {"playerId": player}}]}} for k, player in enumerate((ME, THEM))]
+    raw = {"id": "triggerTargets:s1", "kind": "resolutionChoice", "options": options, "playerId": ME,
+           "sourceCard": dead}
+    return Decision("triggerTargets:s1", ME, raw, Game(game, ME))
+
+
+@pytest.mark.parametrize(("variant", "expected"), [("", "triggerTargets:s1:1"), ("^self", "triggerTargets:s1:0")])
+def test_a_dies_trigger_targets_the_player_the_plan_aims_it_at(variant: str, expected: str) -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm", "Leech"])
+    _with(net, Transition("act:me:Wurm:0", "activate", "me", "Wurm", "Wurm: sacrifice Leech",
+                          provenance={"card": "Wurm", "ability": 0}))
+    _with(net, Transition("trigger:me:Leech:0", "trigger", "me", "Leech", "Leech's trigger",
+                          provenance={"card": "Leech", "targetPlayer": "opponent"}))
+    _with(net, Transition("trigger:me:Leech:0^self", "trigger", "me", "Leech", "Leech's trigger, aimed at its controller",
+                          provenance={"card": "Leech", "targetPlayer": "me"}))
+    agent = AdversarialPlannerAgent(Stub())
+    plan = [Step("act:me:Wurm:0"), Step("trigger:me:Leech:0" + variant)]
+    assert agent._first_action(net, plan) is plan[0]
+    response = asyncio.run(agent.make_decision(_player_target_choice(LEECH)))
+    assert response.action_id == expected and agent.counters["planned.triggerPlayer"] == 1
+
+
+@pytest.mark.parametrize(("effect", "expected"), [("loseLife", "triggerTargets:s1:1"), ("gainLife", "triggerTargets:s1:0")])
+def test_with_no_plan_a_target_player_is_the_opponent_unless_the_effect_helps_it(effect: str, expected: str) -> None:
+    from deepdeck_examples.forge_reference import ForgeReferenceAgent
+
+    chosen = ForgeReferenceAgent()._choose_option(_player_target_choice(_dies_trigger("Leech", effect)))
+    assert chosen is not None and chosen.id == expected
