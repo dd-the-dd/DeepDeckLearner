@@ -9,7 +9,10 @@ own route to victory, cut to the responses that touch my plan's landmarks)?
   checked against the proof tree (life, poison, the end-of-game places, creatures and cards in
   hand per side, the step): a position the proof foresaw gives the next move without a new
   search; a position it did not foresee is a mismatch, the line is dropped and Playbook v2 plays
-  that decision (the net was wrong somewhere).
+  that decision (the net was wrong somewhere). A proof that answers only some of the
+  opponent's blocks (`AndOrSearch.sound`) is followed only once it is verified against every
+  reply the net allows: until then the search goes on while the budget lasts, and a proof
+  still unchecked when it runs out counts as no proof (the budget).
 - **Not proven:** Playbook v2 picks the action, then an expectimax (*-minimax: my moves take the
   max, draws are chance nodes, the opponent's answers are weighted by the probability that it
   holds them) values each of my moves as an estimated P(win). v2's choice stands unless another
@@ -27,7 +30,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from deepdeck_agent import Agent, Decision, DecisionResponse
@@ -343,7 +346,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["line.followed"] += 1
                 self._line["node"] = node
                 followed = self._as_search(line_andor, node, "followed", started)
-                self._proof["verified"] = self._line["result"].verified
+                self._proof["verified"] = self._line.get("verified") is True
                 return line_net, followed
             self.counters["line.mismatch"] += 1
             if misplay:
@@ -390,6 +393,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if cap < budget:
                 budget = cap
                 self.counters["pns.deadlineCapped"] += 1
+        deadline = time.perf_counter() + budget / 1000
         if self.workers > 1:
             if self._prover is None:
                 with self.clock.phase("workerStart"):
@@ -409,6 +413,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.counters[f"pns.{result.status}"] += 1
         if self.carry_tree and andor.resumed:
             self.counters["pns.resumed"] += 1
+        for key in ("added", "resumed", "walked"):
+            self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
+        result = self._verify_on(andor, marking, result, deadline)
+        if result.status == "proven" and not self._adoptable(andor, result):
+            # a proof over some of their blocks only, not checked against the others: their
+            # natural blocks may still beat it, so it is not played (as when the budget runs out)
+            self.counters["proof.unsoundRefused"] += 1
+            return net, SearchResult("budget", nodes=result.nodes, seconds=result.seconds)
         if result.status == "budget" and self.carry_tree and self.play_most_proving and andor.holdings is None \
                 and result.root is not None:
             move = andor.most_proving_move(result.root)
@@ -429,15 +441,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._misplay = None
         with self.clock.phase("baseline"):
             baseline = (view(net, marking), self._observed(net, decision, marking))
+        # a proof checked against every reply the net allows (and so over every block), or one
+        # that covers only the replies the pruned search considered (`AndOrSearch.verify_proofs`)
+        verified = result.verified is True and andor.sound(result.root)
         self._line = {"net": net, "andor": andor, "node": result.root, "result": result, "root": result.root,
-                      "baseline": baseline}
+                      "verified": verified, "baseline": baseline}
         found = self._as_search(andor, result.root, "proven", started)
-        # a proof checked against every reply the net allows, or one that covers only the
-        # replies the pruned search considered (`AndOrSearch.verify_proofs`)
-        self._proof["verified"] = result.verified
-        self.counters[f"pns.{'verified' if result.verified else 'unverified'}"] += 1
-        for key in ("added", "resumed"):
-            self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
+        self._proof["verified"] = verified
+        self.counters[f"pns.{'verified' if verified else 'unverified'}"] += 1
         self.plan_lengths.append(len(found.plan))
         return net, found
 
@@ -448,6 +459,42 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         seconds = verify.get("seconds") if isinstance(verify, Mapping) else None
         if isinstance(seconds, int | float):
             self.clock.move("pns", "verify", 1000 * float(seconds))
+
+    @staticmethod
+    def _adoptable(andor: AndOrSearch, result: AdversarialResult) -> bool:
+        """Whether a proven root may be played: verified against every reply the net allows, or
+        sound over the blocks (every opponent's node of the proof answered every block the net
+        allows, `AndOrSearch.sound`)."""
+        root = result.root
+        return root is not None and (result.verified is True or andor.sound(root))
+
+    def _verify_on(self, andor: AndOrSearch, marking: Mapping[str, float], result: AdversarialResult,
+                   deadline: float) -> AdversarialResult:
+        """A proven root that may not be played yet (`_adoptable`): while the budget lasts, the
+        search goes on from its tree (`AndOrSearch.prove` resumed: the verification goes on, and
+        the search where a reply breaks the proof; after a parallel search, a search here). Each
+        round must make progress (an expansion, a reply added, a leaf opened); the last result is
+        returned, proven, disproven or out of budget. A round whose verification only walked
+        block declarations (a chunk settled, none beating the proof, `AndOrSearch.missing_replies`)
+        made progress too: the next round walks on."""
+        while result.status == "proven" and andor.verify_proofs and not self._adoptable(andor, result):
+            left = deadline - time.perf_counter()
+            if left <= VERIFY_ON_MIN_S:
+                break
+            self.counters["verify.goneOn"] += 1
+            with self.clock.phase("pns"):
+                again = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=left, resume=True)
+            self._split_verification(again)
+            self._record(again)
+            self.pns_ms.append(1000 * again.seconds)
+            for key in ("added", "resumed", "walked"):
+                self.counters[f"verify.{key}"] += int(again.verify.get(key, 0))
+            progress = again.nodes > 0 or any(int(again.verify.get(key, 0))
+                                              for key in ("added", "opened", "moved", "walked"))
+            result = again
+            if not progress:
+                break
+        return result
 
     def _ban_refused(self, decision: Decision, net: PetriNet, andor: AndOrSearch,
                      marking: Mapping[str, float]) -> None:
@@ -463,14 +510,19 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self._banned_turn != turn:
             self._banned_turn, self._banned = turn, set()
         if decision.kind == "priority" and not decision.game.raw.get("stack"):
-            for steps, _ in andor.all_my_moves.moves(marking, forced=False):
-                step = self._action_step(net, steps)
-                if step is None or net.transitions[step.transition].kind not in {"cast", "land", "activate"}:
-                    continue
-                if not self._matching(decision, net, step):
-                    if step.transition not in self._banned:
-                        self.counters["verify.refused"] += 1
-                    self._banned.add(step.transition)
+            # each transition once, not once per payment: its moves' action step is the
+            # transition itself (the payment's taps are mana), and matching reads only that
+            self._lookups = {}
+            try:
+                for t in andor.all_my_moves.payable(marking, forced=False):
+                    if t.kind not in {"cast", "land", "activate"}:
+                        continue
+                    if not self._matching(decision, net, Step(t.id)):
+                        if t.id not in self._banned:
+                            self.counters["verify.refused"] += 1
+                        self._banned.add(t.id)
+            finally:
+                self._lookups = None
         andor.ban(self._banned)
 
     def _hidden_risk(self, andor: AndOrSearch, proof: AdversarialResult,
@@ -769,7 +821,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         creature kind a removal, a keyword or an Aura goes to), when the Engine's options show it."""
         t = net.transitions[step.transition]
         if t.kind == "mana":
-            return _mana_actions(decision, net, t)
+            return _mana_actions(decision, net, t, lambda a: self._option(decision, a)[1])
         actions = super()._match_actions(decision, net, step)
         self._aimed = None
         self._copy = None
@@ -778,7 +830,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if isinstance(copies, str):
             copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
             self._copy = (frozenset(_names(str(_acting_card(net, t)))), str(copied))
-        costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
+        costs = {a.id: _sacrifice_keys(self._option(decision, a)[0]) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
             actions = [a for a in actions if _sacrifices(decision, a, costs[a.id], self._sacrifice)]
@@ -990,7 +1042,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return None
         source_id = source_card.get("instanceId")
         named = [str(i) for i in choice.get("candidateCardInstanceIds") or []
-                 if _fold(land) in _names(_card_name(decision, str(i)))]
+                 if _same_card(land, _card_name(decision, str(i)))]
         if _fold(land) != source:
             named = [i for i in named if i != source_id] or named  # another copy than the one entering
         else:
@@ -1075,7 +1127,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                     continue
                 targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
                 if targets and all(target is not None and (_holder(target) != decision.player_id) == theirs
-                                   and _fold(card) in _names(target.name) for target in targets):
+                                   and _same_card(card, target.name) for target in targets):
                     named.append(action)
             if not named:
                 continue
@@ -1114,7 +1166,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return None
         for action in decision.actions:
             source = (action.raw.get("decisions") or {}).get("dredgeSource")
-            if isinstance(source, str) and _fold(self._dredge) in _names(_card_name(decision, source)):
+            if isinstance(source, str) and _same_card(self._dredge, _card_name(decision, source)):
                 card, self._dredge = self._dredge, None
                 return self._aimed_choice(decision, action, "planned.dredge",
                                           f"{action.label or action.id}: the plan dredges {card}.")
@@ -1261,9 +1313,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if how in {"proven", "followed"}:
             return (getattr(self, "_proof", None) or {}).get("verified") is True
         if how is None and "fallback" not in plan and self._line is not None:
-            return self._line["result"].verified is True
+            return self._line.get("verified") is True
         if how == "waiting" and self._line is not None:
-            return self._line["result"].verified is True
+            return self._line.get("verified") is True
         return None
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
@@ -1330,9 +1382,10 @@ def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def _mana_actions(decision: Decision, net: PetriNet, t: Transition) -> list[Action]:
+def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
+                  names: Callable[[Action], set[str]] | None = None) -> list[Action]:
     """The Engine's mana abilities that are the net's tap `t`: of a permanent of its card, making
-    each colour it makes."""
+    each colour it makes. `names`: an option's card names (default: looked up)."""
     source = t.card or next((p.split(":", 2)[-1] for p, _ in t.inputs if not p.startswith("mana:")), None)
     colours = {p.rsplit(":", 1)[-1] for p, _ in t.outputs if p.startswith(f"mana:{t.side}:")}
     out = []
@@ -1341,7 +1394,8 @@ def _mana_actions(decision: Decision, net: PetriNet, t: Transition) -> list[Acti
         if not chosen.get("manaAbility"):
             continue
         made = {str(c) for c in chosen.get("manaProduced") or []}
-        if colours <= made and _same_card(source, getattr(decision.card_for(action), "name", None)):
+        named = names(action) if names is not None else _names(getattr(decision.card_for(action), "name", None))
+        if colours <= made and _names(source) & named:
             out.append(action)
     return out
 
@@ -1633,6 +1687,8 @@ def _covers(decision: Decision, named: Sequence[tuple[str, str, int | None]], id
     return True
 
 
+VERIFY_ON_MIN_S = 0.01
+"""Seconds of budget a proof not yet playable needs left for the search to go on (`_verify_on`)."""
 DEADLINE_MARGIN_MS = 2000.0
 DEADLINE_MARGIN = 0.05
 """The search stops this long before the Engine's deadline: the larger of 2 s and 5% of the time left."""
