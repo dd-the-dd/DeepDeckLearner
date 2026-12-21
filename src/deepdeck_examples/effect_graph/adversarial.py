@@ -974,6 +974,11 @@ class AndOrSearch:
         """Block declarations the verification settled through combat damage (`missing_replies`)."""
         self._attacked: dict[str, str] = {}
         """Each block transition's attacker kind (`block_parts`)."""
+        self._cut: dict[int, Node] = {}
+        """The nodes this `prove` found with only cycles left (every child on the descent's
+        path): they stay disproven for the rest of the search (`_propagate`), unless a child
+        proves them. Recomputing one from its children at once would hand it the numbers of the
+        cycle back, and the next descent would take the same path again without end."""
 
     # -- evaluations, cached per marking
 
@@ -1290,6 +1295,9 @@ class AndOrSearch:
         self._tree: tuple[frozenset[str], bool, Holdings | None] | None = tree
         self._root = root
         self._tainted = False
+        cut, self._cut = list(self._cut.values()), {}
+        for node in cut if self.resumed else ():
+            self._propagate(node)  # cut on the last search's paths: numbers from the children again
         nodes = 0
         self.memory_stopped = False
         self.collisions = 0
@@ -1350,6 +1358,7 @@ class AndOrSearch:
                 pick = self._most_proving(current, on_path)
                 if pick is None:
                     current.pn, current.dn = (INF, 0.0)  # only cycles left: no progress here
+                    self._cut[id(current)] = current
                     self._tainted = True
                     break
                 current = pick
@@ -2111,6 +2120,11 @@ class AndOrSearch:
             queued.discard(id(node))
             before = (node.pn, node.dn)
             self._update(node)
+            if id(node) in self._cut:
+                if node.pn == 0 or node.children is None:
+                    del self._cut[id(node)]  # proven by a child, or to be expanded again
+                else:
+                    node.pn, node.dn = INF, 0.0  # still cut (`_cut`)
             updates += 1
             if self.shared is not None and node.flags < 0 and (node.pn == 0 or node.dn == 0):
                 self._publish(node)
