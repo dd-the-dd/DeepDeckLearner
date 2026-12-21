@@ -2624,6 +2624,20 @@ class NetBuilder:
                                         if f"enchants:{q}:{name}:{s}:{kind}" in self.net.places else [])
                                        for (s, kind), info in sorted(self.net.kinds.items())
                                        if f"bf:{s}:{kind}" in self.net.places and not info.get("token")]
+                    if q == "opponent" and side != q:
+                        # it enters under its owner's control: they choose what it enchants (CR
+                        # 303.4f), an owed choice of theirs (`owes`) once my trigger returns it
+                        owed = self.net.place(f"owed:{q}:attach:{name}", "rule", q)
+                        self.net.add(replace(t, id=f"{t.id}^{name}", guards=list(t.guards),
+                                             inputs=[*t.inputs, *back], outputs=[*t.outputs, (owed, const(1))],
+                                             provenance={**t.provenance, "returns": name}))
+                        for kind, inputs, reads, outputs in attachments:
+                            on = next((p.split(":")[1] for p, _ in [*inputs, *reads] if p.startswith("bf:")), q)
+                            self.net.add(Transition(
+                                f"attach:{q}:{name}@{on}:{kind}", "trigger", q, name, f"{name} enchants {on}'s {kind}",
+                                inputs=[(owed, const(1)), *inputs], reads=list(reads), outputs=[*entering, *outputs],
+                                provenance={"card": name, "owes": owed, "enchants": kind}))
+                        continue
                     for kind, inputs, reads, outputs in attachments:
                         self.net.add(replace(t, id=f"{t.id}^{name}@{kind}", guards=list(t.guards),
                                              inputs=[*t.inputs, *back, *inputs],
