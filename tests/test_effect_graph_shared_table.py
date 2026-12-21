@@ -124,12 +124,10 @@ def test_a_disproof_after_a_cycle_cut_is_not_published() -> None:
     table = SharedTable(slots=1 << 10)
     try:
         search.shared = table
-        node = Node({"x": 1.0}, mine=True, pn=float("inf"), dn=0.0)
-        search._tainted = True
+        node = Node({"x": 1.0}, mine=True, pn=float("inf"), dn=0.0, cut=True)
         search._publish(node)
-        assert table.lookup(search.shared_key(node)) is None and node.flags == 0
-        search._tainted = False
-        other = Node({"x": 2.0}, mine=True, pn=float("inf"), dn=0.0)
+        assert table.lookup(search.shared_key(node)) is None and node.flags == -1  # looked at again later
+        other = Node({"x": 2.0}, mine=True, pn=float("inf"), dn=0.0)  # a disproof with proof
         search._publish(other)
         assert table.lookup(search.shared_key(other)) == (SHARED_DISPROVEN, 0, 0)
     finally:

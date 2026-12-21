@@ -169,3 +169,30 @@ def test_an_aura_may_enchant_a_creature_that_entered_this_turn() -> None:
     after = _play(marking, net, cast.id)
     assert after["enchants:me:Might:me:Bear"] == 1 and after["tough:me:Bear"] == 2 and after["new:me:Bear"] == 1
     assert not net.enabled({**marking, "new:me:Bear": 0, "creatures:me": 0, "perms:me": 0}, cast)
+
+
+COPY_OF_PERMANENT = {  # the Engine's shape: the copy names the permanent that died, and adds a subtype
+    "kind": "triggeredAbility", "source": SELF,
+    "event": {"kind": "permanentDied", "where": NONTOKEN_CREATURE, "player": YOU, "excludeSource": True},
+    "effects": [{"kind": "optionalAction", "player": YOU,
+                 "action": {"kind": "moveCards", "bind": "exiledObject", "cards": EVENT_CARD,
+                            "to": {"kind": "exile", "faceDown": False}},
+                 "onPerformed": [{"kind": "createTokens", "controller": YOU, "quantity": {"kind": "integer", "value": 1},
+                                  "token": {"kind": "copyOf", "object": {"kind": "triggeringPermanent"}, "except": [
+                                      {"kind": "addSubtypes", "subtypes": ["Spirit"]},
+                                      {"kind": "setBasePowerToughness", "power": {"kind": "integer", "value": 1},
+                                       "toughness": {"kind": "integer", "value": 1}}]}}]}]}
+KEEPER = creature("Keeper", 2, 2, [COPY_OF_PERMANENT])
+
+
+def test_a_copy_of_the_permanent_that_died_with_a_subtype_added_is_the_card_copy() -> None:
+    net = build_petri_net([KEEPER] * 10 + [DRAINER] * 10, [BEAR] * 20)
+    assert not net.unclassified.get("trigger:eventCard:effects")
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Keeper": 1, "bf:me:Drainer": 1, "creatures:me": 2, "perms:me": 2})
+    sacrificed = _play(marking, net, "act:me:Drainer:1")
+    assert sacrificed["gy:me:Drainer"] == 1 and sacrificed["trig:me:Keeper:0@Drainer"] == 1
+    copied = _play(sacrificed, net, "trigger:me:Keeper:0@Drainer")
+    token = "token:Drainer:copy:1x1"
+    assert copied[f"new:me:{token}"] == 1 and not copied.get("gy:me:Drainer") and copied["lifeLost:opponent"] == 2
+    assert net.kinds[("me", token)]["toughness"] == 1
