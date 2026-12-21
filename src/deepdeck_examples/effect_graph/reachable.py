@@ -5,7 +5,8 @@ puzzle position: creature kinds no card ever makes (the `unlisted` kinds when no
 cards in no zone, combat pairs of kinds that never meet. `reachable` finds the transitions some
 firing sequence from the marking may enable; `pruned` is the net without the others. No transition
 that can fire is dropped, so a search on the pruned net is the search on the whole net: every move it
-generates, every settle and every heuristic value are the same (see `Reach`).
+generates, every settle and every heuristic value are the same (see `Reach`; the view keeps the
+whole net's goal relevance, `relaxed.relevance`, which a transition that never fires may extend).
 
 The closure is an interval over-approximation (abstract interpretation with the intervals coarsened to
 their start values or infinity), computed as a fixpoint over both players' transitions:
@@ -268,7 +269,8 @@ def _touched(t: Transition) -> set[str]:
 
 
 def pruned(net: PetriNet, reach: Reach, marking: Mapping[str, float] | None = None) -> PetriNet:
-    """`net` with only the reachable transitions, and the places they touch or the marking holds.
+    """`net` with only the reachable transitions, and the places they touch or the marking holds,
+    with the whole net's goal relevance (`relaxed.relevance`).
     A shallow copy: the kinds, cards and other tables are the net's own; the kernel is rebuilt
     (`netkernel.attach`) from the copy when a relaxation asks for it."""
     view = copy.copy(net)
@@ -280,7 +282,14 @@ def pruned(net: PetriNet, reach: Reach, marking: Mapping[str, float] | None = No
     view.places = {p: place for p, place in net.places.items() if p in places}
     view.resolvers = {held: kept for held, steps in net.resolvers.items()
                       if (kept := [t for t in steps if t.id in keep])}
+    from .relaxed import relevance
+
+    view.relevance = {player: (frozenset(wanted), tuple(relevant))  # type: ignore[attr-defined]
+                      for player in net.players for _, wanted, relevant in [relevance(net, player)]}
+    """The whole net's relevance per player (`relaxed.relevance`): the relaxations and moves of a
+    search on the view are the whole net's."""
     view._urgent = (-1, [])
     view._anchors = {}
     view.kernel = None
     return view
+

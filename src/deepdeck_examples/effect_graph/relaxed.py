@@ -114,6 +114,62 @@ def _lowering(weight: Expr) -> set[str]:
     return out
 
 
+def relevance(net: PetriNet, player: str) -> tuple[dict[str, list[Transition]], set[str], dict[str, Transition]]:
+    """The transitions relevant to `Victory:{player}` (chained backwards from it: a producer of a wanted
+    place, its needs wanted in turn; the opponents' choices left out), the places wanted and each
+    place's producers. `Relaxation` compiles these. A pruned net (`reachable.pruned`) carries the
+    whole net's wanted places and relevant ids in `net.relevance`: kept, so the relaxation and the
+    moves of a search on it are the whole net's (a transition relevant only through one that can
+    never fire stays relevant)."""
+    fixed = getattr(net, "relevance", None)
+    if fixed is not None and player in fixed:
+        wanted_fixed, ids = fixed[player]
+        producers_fixed: dict[str, list[Transition]] = defaultdict(list)
+        for t in net.transitions.values():
+            if t.kind in CHOICES and t.side not in (None, player):
+                continue
+            for place, _ in t.outputs:
+                producers_fixed[place].append(t)
+            for _, place in t.transfers:
+                producers_fixed[place].append(t)
+        return producers_fixed, set(wanted_fixed), {i: net.transitions[i] for i in ids if i in net.transitions}
+    producers: dict[str, list[Transition]] = defaultdict(list)
+    for t in net.transitions.values():
+        if t.kind in CHOICES and t.side not in (None, player):
+            continue  # the opponents' choices are theirs: never relaxed in my favour
+        for place, _ in t.outputs:
+            producers[place].append(t)
+        for _, place in t.transfers:
+            producers[place].append(t)
+    wanted: set[str] = {f"Victory:{player}"}
+    frontier = [f"Victory:{player}"]
+    relevant: dict[str, Transition] = {}
+    while frontier:
+        place = frontier.pop()
+        for t in producers.get(place, []):
+            if t.id in relevant:
+                continue
+            relevant[t.id] = t
+            needs: set[str] = set()
+            for p, w in [*t.inputs, *t.reads]:
+                needs.add(p)
+                needs |= w.helpful(False)
+            for g in t.guards:
+                if g.op == ">=":
+                    needs.add(g.place)
+                    needs |= g.rhs.helpful(False)
+            if t.generic is not None:
+                needs.add(f"mana:{t.generic[0]}")
+                needs |= t.generic[1].helpful(False)
+            for _, w in t.outputs:
+                needs |= w.helpful(True)
+            needs |= {src for src, _ in t.transfers}
+            for p in needs - wanted:
+                wanted.add(p)
+                frontier.append(p)
+    return producers, wanted, relevant
+
+
 class Relaxation:
     """Compiles once per net (relevance pruning, watch lists); `evaluate` runs per marking."""
 
@@ -167,40 +223,7 @@ class Relaxation:
 
     def _compile(self) -> dict[str, _Compiled]:
         net = self.net
-        producers: dict[str, list[Transition]] = defaultdict(list)
-        for t in net.transitions.values():
-            if t.kind in CHOICES and t.side not in (None, self.player):
-                continue  # the opponents' choices are theirs: never relaxed in my favour
-            for place, _ in t.outputs:
-                producers[place].append(t)
-            for _, place in t.transfers:
-                producers[place].append(t)
-        wanted: set[str] = {self.goal}
-        frontier = [self.goal]
-        relevant: dict[str, Transition] = {}
-        while frontier:
-            place = frontier.pop()
-            for t in producers.get(place, []):
-                if t.id in relevant:
-                    continue
-                relevant[t.id] = t
-                needs: set[str] = set()
-                for p, w in [*t.inputs, *t.reads]:
-                    needs.add(p)
-                    needs |= w.helpful(False)
-                for g in t.guards:
-                    if g.op == ">=":
-                        needs.add(g.place)
-                        needs |= g.rhs.helpful(False)
-                if t.generic is not None:
-                    needs.add(f"mana:{t.generic[0]}")
-                    needs |= t.generic[1].helpful(False)
-                for _, w in t.outputs:
-                    needs |= w.helpful(True)
-                needs |= {src for src, _ in t.transfers}
-                for p in needs - wanted:
-                    wanted.add(p)
-                    frontier.append(p)
+        producers, wanted, relevant = relevance(net, self.player)
         compiled: dict[str, _Compiled] = {}
         for t in relevant.values():
             consumed = [(p, w, net.places[p].conserved if p in net.places else True) for p, w in t.inputs]

@@ -140,8 +140,11 @@ def test_the_proof_search_is_the_same_on_the_pruned_net() -> None:
         net, marking = position(mine, hand=hand, lands=lands, deck=deck, their_life=life)
         view = pruned(net, reachable(net, marking), marking)
         assert len(view.transitions) < len(net.transitions)
-        whole = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=30)
-        cut = AndOrSearch(view, "me").prove(marking, max_nodes=2000, max_seconds=30)
+        searches = AndOrSearch(net, "me"), AndOrSearch(view, "me")
+        # the view keeps the whole net's goal relevance: the same relaxation and moves
+        assert set(searches[1].me.compiled) == set(searches[0].me.compiled) & set(view.transitions)
+        assert set(searches[1].them.compiled) == set(searches[0].them.compiled) & set(view.transitions)
+        whole, cut = (s.prove(marking, max_nodes=2000, max_seconds=30) for s in searches)
         assert (cut.status, cut.nodes, cut.evaluations) == (whole.status, whole.nodes, whole.evaluations)
         assert [[s.transition for s in steps] for steps, _ in cut.line] == \
             [[s.transition for s in steps] for steps, _ in whole.line]
