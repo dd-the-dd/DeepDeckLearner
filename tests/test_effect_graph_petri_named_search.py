@@ -1,7 +1,7 @@
 """"Choose a card name; search target opponent's graveyard, hand and library for up to four
-cards with that name and exile them": finding none, or naming a card of theirs and exiling its
-graveyard copies (an approximation: their hidden hand and library are not searched), from
-hand-built Engine IR."""
+cards with that name and exile them": finding none, naming a card of theirs and exiling its
+graveyard copies, or its copies known in their hand, which they draw a card for (an
+approximation: their library and unknown hand are not searched), from hand-built Engine IR."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ EGO: dict[str, Any] = {"name": "Ego", "typeLine": "Sorcery", "manaCost": "{1}", 
         {"kind": "drawCards", "performer": AIMED, "player": AIMED,
          "count": {"kind": "countObjects", "objects": {"kind": "boundObjects", "binding": "exiled#from:hand"}}}]}]}
 OX = {"name": "Ox", "typeLine": "Creature — Ox", "manaCost": "{2}", "power": "2", "toughness": "2", "rules": []}
+ELK = {**OX, "name": "Elk", "typeLine": "Creature — Elk"}
 
 
 def _cast(move: str, graveyard: int) -> dict[str, float]:
@@ -52,3 +53,24 @@ def test_naming_their_card_exiles_its_graveyard_copies() -> None:
     assert after.get("exile:opponent") == 2 and not after.get("gy:opponent:Ox") and not after.get("gy:opponent")
     assert not net.enabled({**_cast("cast:me:Ego", 0), "hand:me:Ego": 1, "hand:me": 1, "mana:me": 1, "mana:me:C": 1},
                            named)  # nothing of that name in their graveyard
+
+
+def test_naming_a_card_known_in_their_hand_exiles_it_and_they_draw_for_each() -> None:
+    net = build_petri_net([EGO] * 10, [OX] * 10)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Ego": 1, "mana:me": 1, "mana:me:C": 1,
+                    "hand:opponent": 5, "hand:opponent:Ox": 4})
+    after = net.fire(marking, "cast:me:Ego#named:Ox@hand")
+    assert after.get("drawReq:opponent") == 4 and after.get("hand:opponent") == 1
+    assert after.get("exile:opponent:Ox") == 4 and not after.get("hand:opponent:Ox")
+
+
+def test_an_unseen_draw_of_theirs_fires_the_triggers_on_their_draws() -> None:
+    drawn = {"kind": "cardDrawn", "player": {"kind": "opponent"}}
+    watcher = {"name": "Watcher", "typeLine": "Enchantment", "manaCost": "{1}", "rules": [
+        {"kind": "triggeredAbility", "source": {"kind": "self"}, "event": drawn, "effects": [
+            {"kind": "gainLife", "amount": {"kind": "integer", "value": 1},
+             "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    net = build_petri_net([watcher] * 10, [OX] * 10)
+    place = next(p for p in net.places if p.startswith("trig:me:Watcher"))
+    assert any(p == place for p, _ in net.transitions["draw:opponent:Ox@unseen"].outputs)

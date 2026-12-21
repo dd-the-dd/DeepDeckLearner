@@ -9,6 +9,7 @@ passes, each settled through combat damage, and adds the first one the opponent 
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from deepdeck_agent import Decision, Game
@@ -138,3 +139,29 @@ def test_a_walk_where_they_survive_nothing_makes_the_proof_sound() -> None:
     assert result.status == "proven" and result.verified is True
     assert andor.sound(result.root)  # type: ignore[arg-type]
     assert result.verify["walked"] > 2 and result.verify["passes"] > 2
+
+
+def test_the_walk_stops_at_its_time_budget_and_the_proof_stays_unverified() -> None:
+    # four 5/5s against three 2/2 first strikers and 5 life: one attacker always gets through, so
+    # the walk would make the proof sound, but each declaration is slow to settle here (125 of
+    # them). The walk gets half a second of the search's minute: it stops there, the proof is
+    # reported unverified (not walked on until the budget is gone); with more time it goes on
+    attackers = [("w", WURM), ("o", OX), ("x", creature("Elk", 5, 5)), ("y", creature("Yak", 5, 5))]
+    andor, marking = _search(_attack(attackers, bears=0, life=5, blockers=GUARDS[:3]),
+                             [WURM, OX, creature("Elk", 5, 5), creature("Yak", 5, 5)])
+    _rig(andor, cap=8, cheap=False)
+    survives = andor._survives_combat
+
+    def slow(marking: Any) -> bool:
+        time.sleep(0.02)
+        return survives(marking)
+
+    andor._survives_combat = slow  # type: ignore[method-assign]
+    andor.verify_walk_share = 0.5 / 60
+    result = andor.prove(marking, max_nodes=4000, max_seconds=60)
+    assert result.status == "proven" and result.verified is False
+    assert result.verify["walkCapped"] == 1 and 0 < result.verify["walked"] < 125
+    assert result.verify["seconds"] < 2.0
+    andor.verify_walk_share = 1.0
+    again = andor.prove(marking, max_nodes=4000, max_seconds=60, resume=True)
+    assert again.status == "proven" and again.verified is True and again.verify["walkCapped"] == 0
