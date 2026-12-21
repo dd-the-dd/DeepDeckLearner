@@ -171,6 +171,12 @@ class Relaxation:
         for t in net.transitions.values():
             if t.kind in CHOICES and t.side not in (None, self.player):
                 continue  # the opponents' choices are theirs: never relaxed in my favour
+            if t.provenance.get("unseen") and t.side not in (None, self.player):
+                # an opponent's draw from a library I have not seen: the search answers every card
+                # (the worst for me), never chosen in my favour here. Left out, the relaxed world
+                # wins less (an h = inf cut only disproves, never makes a false proof), and an
+                # unseen library is not a route for it to deck them turn after turn
+                continue
             for place, _ in t.outputs:
                 producers[place].append(t)
             for _, place in t.transfers:

@@ -6423,6 +6423,7 @@ class NetBuilder:
         self.library_seen_leaves()
         self.milled_names()
         self.known_library_order()
+        self.unseen_draws()
         self.forced_triggers()
         self.attach_at_once()
         self.colors_spent_counters()
@@ -6873,6 +6874,31 @@ class NetBuilder:
                     outputs=[(f"libOut:{side}", milled), (f"gy:{side}", milled),
                              (f"hand:{side}", const(1)), (f"hand:{side}:{name}", const(1))],
                     provenance={"card": name, "path": "dredge"}))
+
+    def unseen_draws(self) -> None:
+        """A draw of the opponent's from a library I have not seen (CR 121.1): I cannot know the
+        card, so the draw may be any card of its list, each a draw of its own. The search makes a
+        chance node of draws of different cards, and a proof must answer every one of them (the
+        worst card for me). No copies are counted, so the opponent may draw a card more often than
+        it has copies: more choices for it, never fewer, so a proof stays sound. Its cards seen on
+        top are drawn first (`known_library_order`)."""
+        for side in self.net.players:
+            if side == "me" or f"drawReq:{side}" not in self.net.places:
+                continue
+            library, seen = f"lib:{side}", f"libSeen:{side}"
+            names = sorted(self.definitions.get(side, {}))
+            unseen = Guard(seen, "<=", Lin(-1.0, ((1.0, library, False),), floor=-1e9))
+            known = [Guard(f"known:{side}", "<=", const(0), "order")] if f"known:{side}" in self.net.places else []
+            for name in names:
+                if _is_type(self.definitions[side][name], "Token"):
+                    continue
+                self.net.add(Transition(
+                    f"draw:{side}:{name}@unseen", "draw", side, name, f"{side} draws {name} (unseen)",
+                    inputs=[(f"drawReq:{side}", const(1)), (library, const(1))],
+                    guards=[unseen, *known],
+                    outputs=[(f"hand:{side}", const(1)), (f"libOut:{side}", const(1)),
+                             (self.net.place(f"hand:{side}:{name}", "card", side), const(1))],
+                    provenance={"card": name, "unseen": True}))
 
     def draws_at_once(self) -> None:
         """A draw a step, spell or ability asks for (`drawReq`) happens as it is asked (CR 121.1,
