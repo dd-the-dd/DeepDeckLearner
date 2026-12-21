@@ -9995,7 +9995,7 @@ class NetBuilder:
             outputs += [(f"creatures:{q}", const(1)), (f"perms:{q}", const(1)),
                         (f"{'bf' if ready else 'new'}:{q}:{token}", const(1)),
                         *([(f"artifacts:{q}", const(1))] if _is_type(definition, "Artifact") else []),
-                        *self._tokens_enter(q, token, const(1))]
+                        *self._tokens_enter(q, token, const(1), {"Creature", *_permanent_types(definition)})]
             ins, outs = self._enter_triggers(q, card)
             inputs += ins
             outputs += outs
