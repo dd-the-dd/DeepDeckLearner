@@ -47,7 +47,7 @@ def test_finding_none_exiles_and_draws_nothing() -> None:
 def test_naming_their_card_exiles_its_graveyard_copies() -> None:
     net = build_petri_net([EGO] * 10, [OX] * 10)
     named = net.transitions["cast:me:Ego#named:Ox"]
-    assert named.provenance.get("approximate")
+    assert named.provenance.get("approximate") and any(p == "approxNamedSearch" for p, _ in named.outputs)
     after = _cast("cast:me:Ego#named:Ox", 2)
     assert after.get("exile:opponent") == 2 and not after.get("gy:opponent:Ox") and not after.get("gy:opponent")
     assert not net.enabled({**_cast("cast:me:Ego", 0), "hand:me:Ego": 1, "hand:me": 1, "mana:me": 1, "mana:me:C": 1},

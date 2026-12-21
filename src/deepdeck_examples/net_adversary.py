@@ -51,7 +51,7 @@ from .effect_graph.comparator import (
     observed_view,
     view,
 )
-from .effect_graph.petri import PetriNet, Transition, marking_from_decision
+from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
 from .effect_graph.search import SearchResult, Step
 from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
 
@@ -372,14 +372,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         sound = andor.sound(node)
         if not sound:
             self.counters["proof.unsoundBlocks"] += 1
-        if any(n.marking.get("approxCounters") for n in andor.proof_nodes(node)):
-            # a node of the proof dropped -1/-1 counters dealt to a kind of several (sound side)
-            self.counters["proof.approxCounters"] += 1
-        if any(n.marking.get("approxTargets") for n in andor.proof_nodes(node)):
-            # the opponent cast an "up to N targets" spell with N above 2 in the proof: their
-            # options were capped at two targets, so the proof may rest on it
-            self.counters["proof.approxTargets"] += 1
-        self._proof = {"how": how, "responses": responses, "line": line, "unsoundBlocks": not sound}
+        approximations = proof_approximations(andor.proof_nodes(node))
+        for place in approximations:
+            # a node of the proof went through a move that approximates the rules (`approx…`: -1/-1
+            # counters dropped on a kind of several, an opponent's targets capped at two, a search of
+            # hidden zones, ...)
+            self.counters[f"proof.{place}"] += 1
+        self._proof = {"how": how, "responses": responses, "line": line, "unsoundBlocks": not sound,
+                       "approximations": approximations}
         return result
 
     def _observed(self, net: PetriNet, decision: Decision, marking: Mapping[str, float]) -> dict[str, float]:
@@ -812,6 +812,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                     "pnsMs": stats(self.pns_ms), "expectimaxMs": stats(self.expectimax_ms_list),
                     "margin": self.margin, "depth": self.depth})
         return out
+
+
+def proof_approximations(nodes: Iterable[Node]) -> list[str]:
+    """The approximation places (`approx…`, `petri.APPROX_PREFIX`) some position of a proof
+    holds: the approximations the proof rests on, each once."""
+    return sorted({place for n in nodes for place, value in n.marking.items()
+                   if place.startswith(APPROX_PREFIX) and value > 0})
 
 
 def _pct(value: float | None) -> str:
