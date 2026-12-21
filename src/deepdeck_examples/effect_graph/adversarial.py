@@ -414,7 +414,7 @@ class Mover:
                     walk(after, group, chosen)
 
         walk(dict(marking), 0, [])
-        for steps in self.floats(marking, t, out[:FLOAT_BASES]):
+        for steps in self.floats(marking, t, out[:FLOAT_BASES], list(out)):
             key = self._payment_key(steps)
             if key in seen:
                 continue
@@ -441,20 +441,26 @@ class Mover:
                 need[colour] += n * pips
         return {c: n for c, n in need.items() if n > 0}
 
-    def floats(self, marking: Mapping[str, float], t: Transition, bases: Sequence[Sequence[Step]]) -> list[list[Step]]:
+    def floats(self, marking: Mapping[str, float], t: Transition, bases: Sequence[Sequence[Step]],
+               minimal: Sequence[Sequence[Step]] = ()) -> list[list[Step]]:
         """Payments that tap more than `t` needs so that mana a later card needs stays in the pool
         once `t` is paid (CR 106.4: it stays until the step ends): a land making two colours at
         once whose second colour the generic part would spend, a colour a card known on top of my
         library will need once drawn. Each is a minimal payment of `bases` and up to `FLOAT_TAPS`
         more taps, one at a time, each leaving more of the pips my hand and known library need
-        (`demand`) in the pool than without it. Not minimal: `payments` keeps these few only."""
+        (`demand`) in the pool than without it. Kept only when tapping before `t` beats paying `t`
+        with its base, or another of the `minimal` payments its taps hold, and tapping the rest
+        after it (`_beats_deferring`): else the float is a line the search already has. Not
+        minimal: `payments` keeps these few only."""
         need = self.demand(marking, t)
         if not need:
             return []
 
-        def kept(current: Mapping[str, float]) -> float:
-            after = self.net.fire(current, t)
+        def pooled(after: Mapping[str, float]) -> float:
             return sum(min(after.get(c, 0.0), n) for c, n in need.items())
+
+        def kept(current: Mapping[str, float]) -> float:
+            return pooled(self.net.fire(current, t))
 
         out: list[list[Step]] = []
         for base in bases:
@@ -479,9 +485,39 @@ class Mover:
                     break
                 best, current = pick[0], pick[2]
                 extra.append(Step(pick[1].id))
-            if extra:
+            if extra and self._beats_deferring(marking, [*base, *extra], best, [base, *minimal], t, pooled):
                 out.append([*base, *extra])
         return out
+
+    def _beats_deferring(self, marking: Mapping[str, float], steps: Sequence[Step], floated: float,
+                         minimal: Sequence[Sequence[Step]], t: Transition,
+                         pooled: Callable[[Mapping[str, float]], float]) -> bool:
+        """Whether the floating payment `steps` (`floated` of the needed pips left once `t` is
+        paid) keeps more than every deferred line: a minimal payment of `minimal` made of some of
+        its taps, then `t`, then its other taps. A line one of whose taps cannot fire after `t`
+        (`t` taps or removes that source) is no such line."""
+        have = Counter(self.mana_group[s.transition] for s in steps)
+        for payment in minimal:
+            used = Counter(self.mana_group[s.transition] for s in payment)
+            if used - have:
+                continue
+            rest: list[Step] = []
+            for s in steps:
+                group = self.mana_group[s.transition]
+                if used[group] > 0:
+                    used[group] -= 1
+                else:
+                    rest.append(s)
+            current: Mapping[str, float] | None = marking
+            for m in [*(self.net.transitions[s.transition] for s in payment), t,
+                      *(self.net.transitions[s.transition] for s in rest)]:
+                if current is None or not self.net.enabled(current, m):
+                    current = None
+                    break
+                current = self.net.fire(current, m)
+            if current is not None and pooled(current) >= floated:
+                return False
+        return True
 
     def tapped_first(self, marking: Mapping[str, float], t: Transition) -> list[list[Step]]:
         """A land play that returns a tapped land of mine (`tap_first`), that land untapped: one

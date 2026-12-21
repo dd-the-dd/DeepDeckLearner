@@ -88,6 +88,26 @@ def test_no_floating_payment_when_nothing_needs_the_mana() -> None:
     assert all(len(steps) == 2 for steps in payments)
 
 
+def test_no_floating_payment_when_tapping_after_the_move_keeps_as_much(monkeypatch: Any) -> None:
+    # Single-colour lands only (two Plains, two Shores), a {1}{W} Bolt and the blue Bolt in hand:
+    # any extra tap before the white Bolt keeps no more U than the same tap after it, so no float
+    white = _bolt("White Bolt", "{1}{W}")
+    net = build_petri_net([white, BLUE, PLAIN, SHORE], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"hand:me": 2, "hand:me:White Bolt": 1, "hand:me:Blue Bolt": 1, "bf:me:Plain": 2,
+                    "bf:me:Shore": 2, "lands:me": 4, "perms:me": 4, "lib:me": 5, "lib:me:Plain": 5,
+                    "startLife:opponent": 20})
+    search = AndOrSearch(net, "me")
+    settled = search.my_moves.settle(marking)
+    cast = net.transitions["cast:me:White Bolt"]
+    payments = search.my_moves.payments(settled, cast)
+    assert payments and all(len(steps) == 2 for steps in payments)
+    count = len(search.my_moves.moves(settled))
+    monkeypatch.setattr(Mover, "floats", lambda *args: [])
+    stubbed = AndOrSearch(net, "me")
+    assert count == len(stubbed.my_moves.moves(stubbed.my_moves.settle(marking)))
+
+
 def test_a_land_is_tapped_before_a_bounce_land_returns_it() -> None:
     # Shore ({U}) untapped, Bounce in hand, two land drops, a {U}{U} Bolt: Shore tapped, then
     # Bounce returns it tapped (the U still in the pool), Shore played again and tapped. Without
