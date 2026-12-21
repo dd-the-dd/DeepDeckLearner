@@ -127,6 +127,11 @@ VERIFY_BLOCK_SETS = 4096
 """Block declarations the verification enumerates at one node (where the search took the natural
 ones only) at once; past it, it walks them in chunks of this many, one chunk per pass, each set
 settled through combat damage (`AndOrSearch.missing_replies`)."""
+VERIFY_WALK_SHARE = 0.25
+"""The share of a `prove` call's `max_seconds` the walk through block declarations may take
+(`AndOrSearch.verify_walk_share`): past it the walk stops and the proof is reported unverified."""
+WALK_CHECK = 16
+"""Block declarations walked between two looks at the walk's clock."""
 COMBAT_PASSES = 16
 """Passes a block declaration is followed through to the end of combat (`AndOrSearch._survives_combat`)."""
 
@@ -972,6 +977,18 @@ class AndOrSearch:
         by the node's id (the walk keeps the node: an id reused by another node starts over)."""
         self.walked = 0
         """Block declarations the verification settled through combat damage (`missing_replies`)."""
+        self.verify_walk_share = VERIFY_WALK_SHARE
+        """The share of `prove`'s `max_seconds` the block walk may take (when `walk_budget` is None)."""
+        self.walk_budget: float | None = None
+        """When set, the seconds the block walk may take in all, `walk_spent` included: a caller
+        that resumes `prove` several times for one decision sets it (and `walk_spent` to 0) once,
+        so the rounds share one walk budget. None: each `prove` walks for its own share."""
+        self.walk_spent = 0.0
+        """Seconds the block walk took so far (since the last `prove` when `walk_budget` is None)."""
+        self._walk_limit = math.inf
+        self._walk_began = 0.0
+        self.walk_capped = False
+        """Whether the last `prove`'s block walk stopped at its time budget (`missing_replies`)."""
         self._attacked: dict[str, str] = {}
         """Each block transition's attacker kind (`block_parts`)."""
         self._cut: dict[int, Node] = {}
@@ -1306,6 +1323,13 @@ class AndOrSearch:
         self.expanded = 0
         """Nodes expanded by the last `prove` (also when it stopped on a MemoryError)."""
         deadline = started + max_seconds
+        walk_budget = self.walk_budget
+        if walk_budget is None:
+            self.walk_spent = 0.0
+            self._walk_limit = self.verify_walk_share * max_seconds
+        else:
+            self._walk_limit = walk_budget
+        self.walk_capped = False
         verified: bool | None = None
         counts: dict[str, Any] = {}
         try:
@@ -1383,7 +1407,8 @@ class AndOrSearch:
         left out, search on with them (the same tree and table), then check again. Verified once a
         pass over a proof adds nothing and every reply could be generated; not verified when the
         root is still proven but a cap (`verify_passes`, `verify_replies`), the deadline or a node
-        whose block declarations are past `verify_block_sets` stopped the check. A position another
+        whose block declarations are past `verify_block_sets` stopped the check, or the walk through
+        them ran out of its time (`verify_walk_share`: `walkCapped` in the counts). A position another
         worker proved (an imported leaf, the shared table) is opened and checked below like the
         rest (`verify`): its expansions count in `max_nodes`.
 
@@ -1419,12 +1444,13 @@ class AndOrSearch:
                 if self.memory_stopped:
                     break
             elif new == 0 and not shifted:
-                if self.walked > walking:
+                if self.walked > walking and not self.walk_capped:
                     continue  # a chunk of block declarations settled, none beat the proof: the next one
                 verified = whole and self.sound(root) and not self.imported_leaves(root)
                 break
         counts = {"passes": passes, "added": added, "resumed": resumed, "opened": opened, "moved": moved,
-                  "walked": self.walked - walked_before, "seconds": round(time.perf_counter() - started, 3)}
+                  "walked": self.walked - walked_before, "walkCapped": int(self.walk_capped),
+                  "seconds": round(time.perf_counter() - started, 3)}
         return verified, nodes, counts
 
     def verify(self, root: Node, horizon: bool = True, deadline: float = math.inf, *,
@@ -1600,28 +1626,42 @@ class AndOrSearch:
             if out:
                 state = "partial"
             else:
-                walk = self._walks.get(id(node))
-                if walk is None or walk.node is not node:
-                    # the first pass: every declaration when there are at most the cap
-                    walk = self._walks[id(node)] = self._block_walk(node)
-                    first: list[tuple[tuple[Step, ...], dict[str, float]]] = []
-                    while len(first) <= self.verify_block_sets:
-                        found = self._next_block_set(walk)
-                        if found is None:
-                            walk.finished = True
-                            break
-                        first.append(found)
-                    if walk.finished:
-                        for steps, child in first:
-                            if marking_key(child) != here:
-                                offer(steps, Node(child, mine=False))
-                    else:
-                        walk.ready.extendleft(reversed(first))
-                if not walk.finished or walk.walked:
-                    state = self._walk_blocks(walk, here, have, offer, bool(reached))
+                self._walk_began = time.perf_counter()
+                state = self._block_answers(node, here, have, offer, bool(reached))
+                self.walk_spent += time.perf_counter() - self._walk_began
         for steps, child in reached.values():
             offer(steps, Node(child, mine=False, after=steps[-1].transition))
         return out, state
+
+    def _walk_over(self) -> bool:
+        """Whether the block walk is past its time budget (`walk_budget`, `verify_walk_share`)."""
+        return self.walk_spent + (time.perf_counter() - self._walk_began) >= self._walk_limit
+
+    def _block_answers(self, node: Node, here: Any, have: set[Any],
+                       offer: Callable[[tuple[Step, ...], Node], None], answers: bool) -> str:
+        """`missing_replies` at a node where no cheap block is new: every block declaration
+        when there are at most `verify_block_sets`, else the next chunk of the walk
+        (`_walk_blocks`). Returns the state."""
+        walk = self._walks.get(id(node))
+        if walk is None or walk.node is not node:
+            # the first pass: every declaration when there are at most the cap
+            walk = self._walks[id(node)] = self._block_walk(node)
+            first: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+            while len(first) <= self.verify_block_sets:  # (bounded: no clock here)
+                found = self._next_block_set(walk)
+                if found is None:
+                    walk.finished = True
+                    break
+                first.append(found)
+            if walk.finished:
+                for steps, child in first:
+                    if marking_key(child) != here:
+                        offer(steps, Node(child, mine=False))
+            else:
+                walk.ready.extendleft(reversed(first))
+        if not walk.finished or walk.walked:
+            return self._walk_blocks(walk, here, have, offer, answers)
+        return "all"
 
     def _walk_blocks(self, walk: BlockWalk, here: Any, have: set[Any],
                      offer: Callable[[tuple[Step, ...], Node], None], answers: bool) -> str:
@@ -1629,8 +1669,13 @@ class AndOrSearch:
         (`missing_replies`): each declaration that is no child is settled through combat damage;
         the first the opponent survives is offered and ends the chunk ("partial"). "walking"
         when the chunk found none and more are left; once all are walked, "all" (every block
-        loses them) unless they have `answers` but blocks here, then "capped"."""
-        for _ in range(max(1, self.verify_block_sets)):
+        loses them) unless they have `answers` but blocks here, then "capped". Past the walk's
+        time budget (`verify_walk_share`, `walk_budget`) the walk stops: "capped" (`walk_capped`),
+        the proof stays unverified; the walk is kept, a later `prove` with more time goes on."""
+        for i in range(max(1, self.verify_block_sets)):
+            if i % WALK_CHECK == 0 and self._walk_over():
+                self.walk_capped = True
+                return "capped"
             found = self._next_block_set(walk)
             if found is None:
                 walk.finished = True
