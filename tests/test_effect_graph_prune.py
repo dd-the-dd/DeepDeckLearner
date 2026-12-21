@@ -97,3 +97,35 @@ def test_a_later_position_is_covered_until_it_marks_a_place_outside_the_closure(
     assert not cut.covers({**marking, "hand:me:Elk": 1, "hand:me": 1})
     live, reached = closure(net, [p for p, v in marking.items() if v > 0])
     assert set(cut.net.transitions) == live and cut.reached == reached
+
+
+def test_a_pruned_net_reads_a_position_through_the_full_net() -> None:
+    from deepdeck_examples.effect_graph.petri import marking_from_decision
+
+    enchanted = {"kind": "attachedPermanent", "attachment": {"kind": "self"}}
+    wolf = creature("Wolf", 3, 3)
+    mantle = {  # enchanted creature gets +1/+1; whenever it deals damage, you gain that much life
+        "name": "Mantle", "typeLine": "Enchantment — Aura", "manaCost": "{G}{W}", "rules": [
+            {"kind": "keywordAbility", "source": {"kind": "self"}, "ability": {
+                "kind": "enchant", "where": {"kind": "cardTypeContains", "value": "Creature"}}},
+            {"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+                {"kind": "modifyPowerToughness", "objects": enchanted,
+                 "power": {"kind": "integer", "value": 1}, "toughness": {"kind": "integer", "value": 1}}]},
+            {"kind": "triggeredAbility", "source": {"kind": "self"},
+             "event": {"kind": "eventPattern", "lemma": "dealDamage", "source": enchanted},
+             "effects": [{"kind": "gainLife", "amount": {"kind": "decisionResult", "decisionId": "damageAmount"},
+                          "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    net = build_petri_net([BEAR, MOUNTAIN], [mantle, wolf])
+    theirs = [{"instanceId": "w1", "controller": "p2", "owner": "p2", "definition": wolf},
+              {"instanceId": "a1", "controller": "p2", "owner": "p2", "attachedTo": "w1", "definition": mantle}]
+    observation = {"players": [{"id": "p1", "life": 20, "library": [], "hand": [], "graveyard": [], "battlefield": []},
+                               {"id": "p2", "life": 20, "libraryCount": 0, "handCount": 0, "graveyard": [],
+                                "battlefield": theirs}],
+                   "activePlayer": 0, "step": "precombatMain", "turnNumber": 3}
+    decision = {"playerId": "p1", "observation": observation}
+    full = marking_from_decision(net, decision)
+    assert full["bf:opponent:Wolf+lifeOnDamage"] == 1
+    pruned = prune(net, [full]).net
+    # no Mantle can be cast from here: its casts, which tell the reader the kind it holds the Wolf in, are gone
+    assert not any(t.kind == "cast" and t.card == "Mantle" for t in pruned.transitions.values())
+    assert marking_from_decision(pruned, decision)["bf:opponent:Wolf+lifeOnDamage"] == 1

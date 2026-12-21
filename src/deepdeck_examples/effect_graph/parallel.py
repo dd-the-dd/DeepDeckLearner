@@ -96,7 +96,7 @@ def _encode(root: Node) -> tuple[list[tuple[Any, ...]], list[tuple[int, Any, int
                 order.append(child)
             children.append((tuple((s.transition, s.times) for s in steps), index[id(child)]))
         if node.imported >= 0 and node.children is None:
-            imports.append((len(rows), AndOrSearch._key(node), node.source))
+            imports.append((len(rows), node.hkey, node.source))  # its `shared_key`, set as it was imported
         rows.append((dict(node.marking), node.mine, node.blocks_ok, node.after, node.pn, node.dn, node.evaluated,
                      node.h_me, node.terminal, node.outcomes is not None,
                      children if node.children is not None and node.terminal is None else None,
