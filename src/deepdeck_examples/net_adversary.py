@@ -999,6 +999,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             in_state = [a for a in narrowed if any(aimed_at(i) and _tapped(decision, i) == tapped
                                                    for i in _target_ids(_without(a, costs.get(a.id, set()))))]
             narrowed = in_state or narrowed
+        if not narrowed and (kind == enchants or aiming) and \
+                any(_aims_shown(decision, a, costs.get(a.id, set()), others) for a in actions):
+            # the plan enchants or targets a card no option aims at, while the options do name
+            # their aims: casting it anyway puts it elsewhere. The move is unmapped (a move the
+            # Engine refuses), not played on another card
+            if aiming:
+                self.counters["follower.targetMismatch"] += 1
+            return []
         return narrowed or actions
 
     def _equip_options(self, decision: Decision, net: PetriNet, t: Transition, actions: list[Action],
@@ -1413,6 +1421,20 @@ def _without(action: Action, keys: set[str]) -> Any:
     if not keys or not isinstance(decisions, Mapping):
         return decisions
     return {k: v for k, v in decisions.items() if k not in keys}
+
+
+def _aims_shown(decision: Decision, action: Action, keys: set[str],
+                others: Sequence[tuple[Any, ...]]) -> bool:
+    """Does the option name its aim: a permanent among its decisions that no cost chooses (not a
+    sacrifice, a convoke tap, or another card the move names)? An option that names none chooses
+    its target later, once it is played."""
+    named = {_fold(str(other[0])) for other in others}
+    decisions = _without(action, keys | {"convokeSources"})
+    for i in _target_ids(decisions):
+        permanent = decision.game.permanent(i)
+        if permanent is not None and not (_names(getattr(permanent, "name", None)) & named):
+            return True
+    return False
 
 
 def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -> bool:
