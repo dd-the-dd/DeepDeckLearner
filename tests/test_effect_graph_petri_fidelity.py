@@ -225,7 +225,9 @@ def test_an_ability_with_x_in_its_cost_has_one_activation_per_x_paid_in_its_colo
                         {"kind": "chooseNumber", "id": "xValue", "minimum": 0}),
             "xManaRestriction": {"amount": x, "mana": "B"}}
     net = build_petri_net([creature("Vermin", 1, 1, rule), MOUNTAIN], [BEAR])
-    assert {"act:me:Vermin:0:n0", "act:me:Vermin:0:n3"} <= set(net.transitions)
+    assert {"act:me:Vermin:0:n1", "act:me:Vermin:0:n3"} <= set(net.transitions)
+    # X = 0 takes and makes nothing: a free move back to the same position (a cycle), left out
+    assert "act:me:Vermin:0:n0" not in net.transitions
     marking = main_phase(net, **{"bf:me:Vermin": 1, "creatures:me": 1, "perms:me": 1})
     assert not net.enabled({**marking, "mana:me": 2, "mana:me:R": 2}, net.transitions["act:me:Vermin:0:n2"])
     after = net.fire({**marking, "mana:me": 2, "mana:me:B": 2}, "act:me:Vermin:0:n2")  # black only
