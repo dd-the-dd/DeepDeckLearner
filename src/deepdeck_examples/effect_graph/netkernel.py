@@ -233,9 +233,11 @@ class RelaxationKernel:
 
     def evaluate(self, marking: Mapping[str, float]) -> Any:
         started = time.perf_counter()
-        h, hmax, plan, computed, jumps = self.kernel.evaluate(marking)
+        h, hmax, plan, computed, jumps, capped = self.kernel.evaluate(marking)
         if h is None:
-            return self.relaxation._result(float("inf"), float("inf"), {}, computed, jumps, started)
+            # capped: the layer limit stopped it (inf proves nothing, `HResult.capped`)
+            return self.relaxation._result(float("inf"), float("inf"), {}, computed, jumps, started,
+                                           capped=bool(capped))
         return self.relaxation._result(h, hmax, dict(plan), computed, jumps, started)
 
 
@@ -333,6 +335,9 @@ def build_relaxation_kernel(relaxation: Any, net_kernel: Any) -> Any:
     d["rank"] = [rank[tid] for tid in tids]
     d["period"] = int(relaxation.period)
     d["budgets"] = 1 if relaxation.budgets else 0
+    from . import relaxed
+
+    d["max_layers"] = int(relaxed.MAX_LAYERS)
     return _netkernel.RelaxKernel(net_kernel, d)
 
 

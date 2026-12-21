@@ -60,12 +60,64 @@ def _fold(name: str | None) -> str:
 
 def _acting_card(net: PetriNet, t: Transition) -> str | None:
     """The card whose Engine action fires a transition: an ability granted to a creature (the
-    net's piece moved onto the creature's kind, `grantedTo`) is activated from that creature."""
+    net's piece moved onto the creature's kind, `grantedTo`) is activated from that creature; a
+    face cast or played on its own (an Adventure, a half of a split card, `faceOf`) is its card's."""
     holder = t.provenance.get("grantedTo")
+    if t.kind == "cast" and isinstance(t.provenance.get("fused"), str):
+        return str(t.provenance["fused"])  # a fused split spell is cast from its card
     if t.kind == "activate" and isinstance(holder, str):
         info = net.kinds.get((t.side or "me", holder))
         return str((info or {}).get("card") or holder)
-    return t.card
+    return _cast_card(t)
+
+
+def _cast_card(t: Transition) -> str | None:
+    """The card a move is of: the whole card for a face cast or played on its own (`faceOf`)."""
+    face_of = t.provenance.get("faceOf")
+    return face_of if t.kind in {"cast", "land"} and isinstance(face_of, str) else t.card
+
+
+SACRIFICED_STATES = {"bf": "bf", "tapped": "tapped", "new": "new", "atk": "atk", "struck": "atk", "done": "atk",
+                     "blocking": "blocking"}
+"""The net zone a sacrifice takes its permanent from (`own_sacrifices`, `own_card_sacrifices`),
+as the state the Engine shows it in (`_permanent_state`): an attacker is attacking before and
+after its combat damage."""
+
+
+def _sacrificed_state(t: Transition) -> str | None:
+    """The state the move's sacrifice (`sacrifices`) takes its permanent in: the zone of its
+    input place `<zone>:<side>:<kind>` (`SACRIFICED_STATES`). None when it sacrifices nothing."""
+    kind = t.provenance.get("sacrifices")
+    if not isinstance(kind, str):
+        return None
+    own = f"{t.side or 'me'}:{kind}"
+    zones = [zone for zone, _, rest in (place.partition(":") for place, _ in t.inputs)
+             if rest == own and zone in SACRIFICED_STATES]
+    return SACRIFICED_STATES[zones[-1]] if zones else None
+
+
+def _permanent_state(game: Game, instance_id: str) -> str | None:
+    """The state the Engine shows a permanent in, as the net's zones read it
+    (`marking_from_decision`): attacking (`atk`), `blocking`, `tapped`, summoning sick (`new`: a
+    creature without haste) or ready (`bf`). None when it is not on the battlefield."""
+    card = game.permanent(instance_id)
+    if card is None:
+        return None
+    combat = game.raw.get("combat")
+    combat = combat if isinstance(combat, Mapping) else {}
+    for key, ident, state in (("attackers", "attackerId", "atk"), ("blockers", "blockerId", "blocking")):
+        if any(isinstance(e, Mapping) and str(e.get(ident)) == instance_id for e in combat.get(key) or ()):
+            return state
+    if card.tapped:
+        return "tapped"
+    all_stats = game.raw.get("calculatedStats")
+    stats = all_stats.get(instance_id) if isinstance(all_stats, Mapping) else None
+    stats = stats if isinstance(stats, Mapping) else {}
+    creature = "Creature" in card.type_line or "currentPower" in stats
+    keywords = [*(stats.get("keywords") or ()), *(card.definition.get("keywords") or ())]
+    sick = bool(card.raw.get("summoningSick") or card.raw.get("summoningSickness")) and creature and \
+        not any("haste" in str(k).casefold() for k in keywords)
+    return "new" if sick else "bf"
 
 
 def _alternative_cost(t: Transition, actions: list[Action]) -> list[Action]:
@@ -95,6 +147,32 @@ def _names(name: str | None) -> set[str]:
     return names | {n.removesuffix(" token") for n in names if n.endswith(" token") and n != "token"}
 
 
+def _same_card(wanted: str | None, name: str | None) -> bool:
+    """Do two names call the same card? The net names an adventure or split card by its full
+    name ("Front // Back"); the Engine may call it by one face: a face name in common is enough,
+    either way round."""
+    return bool(_names(wanted) & _names(name))
+
+
+def _same_face(t: Transition, action: Action) -> bool:
+    """Is a cast option of a card with faces the face the net's cast plays? A face cast on its
+    own (`faceOf`) is the option that casts it as an Adventure or names it ("Cast <face> ...");
+    the card's own cast is one that does neither. Any other move fits any option."""
+    card = _cast_card(t)
+    if t.kind != "cast" or " // " not in str(card):
+        return True
+    label = _fold(action.label)
+    decisions = action.raw.get("decisions") or {}
+    faces = [part.strip() for part in _fold(card).split("//")]
+
+    def casts(face: str) -> bool:  # "Cast <face> from hand", "Cast <face>: <modes>", ...
+        return label == f"cast {face}" or label.startswith((f"cast {face} ", f"cast {face}:"))
+
+    if t.provenance.get("faceOf"):
+        return decisions.get("castAsAdventure") is True or casts(_fold(t.card))
+    return decisions.get("castAsAdventure") is not True and not any(casts(face) for face in faces[1:])
+
+
 class NetPlannerAgent(Agent):
     """Playbook v3 around a fallback agent (Playbook v2). Every hook the planner does not use is
     the fallback's; attributes it does not have are the fallback's too."""
@@ -114,6 +192,9 @@ class NetPlannerAgent(Agent):
         self._sacrifice: str | None = None
         """The card of the creature the last chosen plan step sacrifices: an effect that has me
         choose it as it resolves (a `resolutionChoice`) takes that one."""
+        self._sacrifice_state: str | None = None
+        """The state the plan's step sacrifices that creature in (`_sacrificed_state`): of two
+        copies of the card, the one in that state."""
         self.counters: Counter[str] = Counter()
         self.decision_ms: list[float] = []
         self.search_ms: list[float] = []
@@ -353,24 +434,35 @@ class NetPlannerAgent(Agent):
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         """A choice made as an effect resolves (`resolutionChoice`) of the permanent to sacrifice:
-        the creature of the card the plan's step sacrificed, when an option names only that card."""
+        the creature of the card the plan's step sacrificed, when an option names only that card;
+        of two copies, the one in the state the step sacrificed it in (`_sacrifice_state`)."""
         if decision.kind != "resolutionChoice" or not self._sacrifice:
             return None
         wanted = _fold(self._sacrifice)
+        named: list[tuple[Action, list[str]]] = []
         for action in decision.actions:
             chosen = action.raw.get("decisions") or {}
             ids = [i for key, value in chosen.items() if "sacrific" in str(key).casefold() and isinstance(value, list)
                    for i in value if isinstance(i, str)]
-            if ids and all(wanted in _names(getattr(decision.game.card(i), "name", None)) for i in ids):
-                self._sacrifice = None
-                self.counters["planned.sacrifice"] += 1
-                self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
-                                     "reason": f"{action.label or action.id}: the plan's step sacrifices it.",
-                                     "netPlan": {"model": MODEL}}
-                if (decision.choice or {}).get("kind") == "cardSelection":
-                    return decision.choose_cards(*ids)  # a card selection is answered with its cards
-                return decision.choose(action)
-        return None
+            if ids and all(_same_card(wanted, getattr(decision.game.card(i), "name", None)) for i in ids):
+                named.append((action, ids))
+        if not named:
+            return None
+        state = self._sacrifice_state
+        fitting = [(a, ids) for a, ids in named
+                   if state is None or all(_permanent_state(decision.game, i) == state for i in ids)]
+        if not fitting:
+            self.counters["line.sacrificeState"] += 1  # no copy in the planned state: the first one
+        action, ids = (fitting or named)[0]
+        self._sacrifice = None
+        self._sacrifice_state = None
+        self.counters["planned.sacrifice"] += 1
+        self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
+                             "reason": f"{action.label or action.id}: the plan's step sacrifices it.",
+                             "netPlan": {"model": MODEL}}
+        if (decision.choice or {}).get("kind") == "cardSelection":
+            return decision.choose_cards(*ids)  # a card selection is answered with its cards
+        return decision.choose(action)
 
     def _option(self, decision: Decision, action: Action) -> tuple[Any, set[str]]:
         """The option's card (`decision.card_for`) and its names (`_names`): looked up once per
@@ -395,18 +487,24 @@ class NetPlannerAgent(Agent):
         sacrificed = t.provenance.get("sacrifices")
         info = net.kinds.get(("me", sacrificed)) if isinstance(sacrificed, str) else None
         self._sacrifice = str((info or {}).get("card") or sacrificed) if sacrificed else None
+        self._sacrifice_state = _sacrificed_state(t) if sacrificed else None
         kind = {"cast": "castSpell", "land": "playLand", "activate": "activateAbility"}.get(t.kind)
         if kind is None or t.side not in (None, "me"):
             return []
         wanted = _fold(_acting_card(net, t))
         actions = [a for a in decision.actions_of(kind)
-                   if wanted in self._option(decision, a)[1]]
+                   if _names(wanted) & self._option(decision, a)[1]]
         if t.kind == "cast":
+            # a card with faces: the option of the face the net casts
+            actions = [a for a in actions if _same_face(t, a)]
             zone = "graveyard" if any(s in t.id for s in GRAVEYARD_SUFFIXES) else None
             preferred = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") == zone] \
                 if zone else [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") != "graveyard"]
             actions = preferred or actions
             actions = _alternative_cost(t, actions)
+            # a fused split spell is the Engine's fused cast of the card; a half is not
+            fused = bool(t.provenance.get("fused"))
+            actions = [a for a in actions if bool((a.raw.get("decisions") or {}).get("fused")) == fused]
         if t.kind == "land":
             zone = "graveyard" if t.id.endswith("@gy") else "hand"
             actions = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone", "hand") == zone] \
@@ -458,7 +556,7 @@ class NetPlannerAgent(Agent):
                 attacker = self._kind_card(net, p, a)
                 for b in names:
                     todo += [(attacker, self._kind_card(net, "me", b))] * step.times
-        listed = {_fold(str(info["card"])) for info in net.kinds.values() if info.get("cardCopy")}
+        listed = {face for info in net.kinds.values() if info.get("cardCopy") for face in _names(str(info["card"]))}
         return {"net": net, "result": result, "todo": todo, "listed": listed}
 
     @staticmethod
@@ -476,7 +574,7 @@ class NetPlannerAgent(Agent):
 
         def fits(name: str | None, wanted: str | None) -> bool:
             if wanted is not None:
-                return _fold(wanted) in _names(name)
+                return _same_card(wanted, name)
             return not (_names(name) & listed)
 
         if decision.kind == "attackers":

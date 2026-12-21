@@ -49,9 +49,8 @@ def to_step(net: Any, marking: dict[str, float], step: str) -> dict[str, float]:
 
 
 def damage(net: Any, marking: dict[str, float]) -> dict[str, float]:
-    for step in ("firstStrikeDamage", "combatDamage"):
-        marking = net.settle(to_step(net, marking, step))
-    return marking
+    # through the first-strike step when it happens (a first or double striker in combat)
+    return net.settle(to_step(net, marking, "combatDamage"))
 
 
 def double_block(*assigned: str) -> tuple[Any, dict[str, float]]:

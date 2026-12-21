@@ -173,6 +173,16 @@ def test_the_creature_the_plan_sacrifices_is_chosen_as_the_effect_resolves() -> 
                                               "candidateCardInstanceIds": ["b1", "w1"], "minimum": 1, "maximum": 1}},
                          Game(raw, ME))
     assert asyncio.run(agent.make_decision(selection)).card_instance_ids == ["w1"]  # answered with its card
+    # two copies of the card, one tapped: the one in the state the plan's step sacrifices it in
+    raw["players"][0]["battlefield"].append({"instanceId": "w2", "controller": ME, "tapped": True,
+                                             "summoningSick": False, "definition": wurm})
+    copies = [{"id": f"pick-{i}", "kind": "chooseResolution", "label": f"Choose {i}",
+               "decisions": {"sacrificePermanents": [i]}} for i in ("w1", "w2")]
+    agent._matching(cast, net, Step("cast:me:Offering~Wurm@tapped"))
+    choice = Decision("r", ME, {"id": "r", "kind": "resolutionChoice", "playerId": ME, "options": copies},
+                      Game(raw, ME))
+    assert asyncio.run(agent.make_decision(choice)).action_id == "pick-w2"
+    assert agent.counters["line.sacrificeState"] == 0
 
 
 def test_an_opponent_s_card_i_control_keeps_its_rules_in_the_net() -> None:
@@ -186,3 +196,35 @@ def test_an_opponent_s_card_i_control_keeps_its_rules_in_the_net() -> None:
     agent._set_deck([creature("Wurm", 5, 5)] * 20)
     net, _ = agent._net(Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": []}, Game(raw, ME)))
     assert "trigger:opponent:Raider:0" in net.transitions  # its rules are its owner's
+
+
+SQUIRE: dict[str, Any] = {  # a 2/2 with an Adventure: its controller gains 2 life
+    "name": "Squire // Errand", "typeLine": "Creature — Test // Sorcery — Adventure", "manaCost": "{1}{W} // {W}",
+    "power": "2", "toughness": "2",
+    "rules": [{"kind": "adventureSpell", "spell": {
+        "name": "Errand", "manaCost": "{W}", "typeLine": "Sorcery — Adventure",
+        "rules": [{"kind": "spellAbility", "source": {"kind": "self"},
+                   "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 2},
+                                "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}}]}
+
+
+def squire_decision() -> Decision:
+    """The Engine calls the card by its front face only, and offers both of its casts."""
+    raw = observation("precombatMain", 20)
+    raw["players"][0]["hand"] = [{"instanceId": "s1", "definition": {**SQUIRE, "name": "Squire"}}]
+    options = [{"id": "adventure", "kind": "castSpell", "cardInstanceId": "s1", "label": "Cast Errand from hand",
+                "decisions": {"castSourceZone": "hand", "castAsAdventure": True}},
+               {"id": "creature", "kind": "castSpell", "cardInstanceId": "s1", "label": "Cast Squire from hand",
+                "decisions": {"castSourceZone": "hand", "castAsAdventure": False}},
+               {"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    return Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+
+
+def test_a_card_the_engine_calls_by_its_front_face_matches_each_of_its_casts() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net = build_petri_net([SQUIRE] * 20, [WURM] * 20)
+    agent = NetPlannerAgent(Stub())
+    assert net.transitions["cast:me:Errand"].provenance["faceOf"] == "Squire // Errand"
+    assert [a.id for a in agent._matching(squire_decision(), net, Step("cast:me:Errand"))] == ["adventure"]
+    assert [a.id for a in agent._matching(squire_decision(), net, Step("cast:me:Squire // Errand"))] == ["creature"]
