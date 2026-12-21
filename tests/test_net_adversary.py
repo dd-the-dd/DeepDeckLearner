@@ -709,6 +709,30 @@ def test_the_engine_option_sacrifices_the_permanent_the_plan_sacrifices() -> Non
     assert agent.counters["line.sacrificeMismatch"] == 1
 
 
+def test_of_two_copies_the_engine_option_sacrifices_the_one_in_the_planned_state() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    fling = _fling()
+    net = build_petri_net([fling, WURM, WURM, OX, MOUNTAIN], [BEAR])
+    decision_ = _fling_decision(fling, [("b2", "w1"), ("b2", "w2")])
+    raw = decision_.game.raw
+    # two copies of one card: w1 attacking (tapped), w2 untapped and summoning sick
+    raw["players"][0]["battlefield"] = [
+        {"instanceId": "w1", "controller": ME, "owner": ME, "tapped": True, "summoningSick": False, "definition": WURM},
+        {"instanceId": "w2", "controller": ME, "owner": ME, "tapped": False, "summoningSick": True, "definition": WURM}]
+    raw["step"] = "declareBlockers"
+    raw["combat"] = {"attackers": [{"attackerId": "w1"}]}
+    agent = AdversarialPlannerAgent(Stub())
+    # the plan sacrifices the summoning-sick copy: the option that sacrifices that one
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Fling@Bear~Wurm@new"))] == ["cast-b2-w2"]
+    # the plan sacrifices the attacking copy: the option that sacrifices that one
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Fling@Bear~Wurm@atk"))] == ["cast-b2-w1"]
+    assert agent.counters["line.sacrificeState"] == 0
+    # no copy in the planned state (none ready and untapped): every option of the card, counted
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Fling@Bear~Wurm"))] == ["cast-b2-w1", "cast-b2-w2"]
+    assert agent.counters["line.sacrificeState"] == 1
+
+
 def _line_to(net: Any, changes: dict[str, float]) -> tuple[Node, Node, dict[str, Any]]:
     """A proven line: the root, my move, the opponent's pass, a node with `changes` applied."""
     from deepdeck_examples.effect_graph.search import Step
