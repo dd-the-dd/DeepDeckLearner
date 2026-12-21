@@ -101,6 +101,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The view quantities on which the Engine left the proven lines, blamed on a transition
         and its IR primitive (the most recent `MAX_DIVERGENCES`)."""
         self._distrust: dict[str, Any] | None = None
+        self._misplay: str | None = None
+        """Why the follower's last move could not be played as the line's step said (no Engine
+        option matched it): the next mismatch is then the follower's, not a gap of the net."""
         self._aimed: tuple[frozenset[str], str, bool] | None = None
         """The last planned step's (source cards, target card, the target is the opponent's): a
         target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
@@ -283,6 +286,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             line_net, line_andor = self._line["net"], self._line["andor"]
             seen = marking if line_net is net else self._marking(line_net, decision)
             node, divergences = self._follow(line_andor, self._line, decision, seen)
+            misplay, self._misplay = self._misplay, None
             if node is not None and node.proven:
                 self.counters["line.followed"] += 1
                 self._line["node"] = node
@@ -290,9 +294,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self._proof["verified"] = self._line["result"].verified
                 return line_net, followed
             self.counters["line.mismatch"] += 1
+            if misplay:
+                self.counters["line.followerMismatch"] += 1
             for d in divergences:
-                self.counters[f"divergence.{d.primitive or 'line'}"] += 1
-            self.divergences = [*self.divergences, *({"turn": decision.game.turn, **d.to_dict()}
+                # a misplay of the follower is not the net misreading the Engine
+                self.counters[f"{'follower' if misplay else 'divergence'}.{d.primitive or 'line'}"] += 1
+            self.divergences = [*self.divergences, *({"turn": decision.game.turn, **d.to_dict(),
+                                                      **({"follower": misplay} if misplay else {})}
                                                      for d in divergences)][-MAX_DIVERGENCES:]
             self._line = None
             # the Engine is not where the line said: prove again from where it is (the divergence
@@ -303,7 +311,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return found
             self.counters["line.reproveFailed"] += 1
             self._distrust = {"turn": decision.game.turn, "step": decision.game.raw.get("step"),
-                              "divergences": [d.to_dict() for d in divergences[:12]]}
+                              "divergences": [d.to_dict() for d in divergences[:12]],
+                              **({"follower": misplay} if misplay else {})}
             return net, SearchResult("mismatch", seconds=time.perf_counter() - started)
         self._line = None
         if self._distrust is not None and self._distrust["turn"] == decision.game.turn:
@@ -360,6 +369,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if risk is not None:
             self.counters["pns.hiddenRisk"] += 1
             return net, SearchResult("hidden", nodes=result.nodes, seconds=result.seconds)
+        self._misplay = None
         self._line = {"net": net, "andor": andor, "node": result.root, "result": result, "root": result.root,
                       "baseline": (view(net, marking), self._observed(net, decision, marking))}
         found = self._as_search(andor, result.root, "proven", started)
@@ -535,9 +545,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             plan = _mapping(self._explanation.get("netPlan"))
             self._explanation["netPlan"] = {
                 **plan, "distrust": self._distrust,
-                "distrustReason": ("A proven line did not match the Engine's position (the net misread something): "
-                                   "for the rest of this turn Playbook v2 decides, under the expectimax's veto, "
-                                   "and no proof search runs.")}
+                "distrustReason": (
+                    (f"The follower could not play the proven line's move as planned ({self._distrust['follower']}), "
+                     if self._distrust.get("follower") else
+                     "A proven line did not match the Engine's position (the net misread something): ") +
+                    "for the rest of this turn Playbook v2 decides, under the expectimax's veto, "
+                    "and no proof search runs.")}
         return response
 
     async def _plain_fallback(self, decision: Decision, reason: str | None,
@@ -709,19 +722,28 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # untap, an untapped one to attach to
             ready = [a for a in actions if _in_state(decision, net, t, _target_ids(a.raw.get("decisions")))]
             actions = ready or actions
-        kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
+        enchants = t.provenance.get("enchants") if t.kind == "cast" else None
+        if actions and isinstance(enchants, str) and isinstance(t.provenance.get("target"), str):
+            # an Aura whose enter trigger aims elsewhere ("enchant my A; when it enters, tap their
+            # B"): the cast goes on the creature it enchants, the trigger's target is chosen later
+            self._aim(net, t, str(t.provenance["target"]))
+        kind = enchants if isinstance(enchants, str) else \
+            t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
             t.provenance.get("granted") or t.provenance.get("counters") or \
             t.provenance.get("shield")  # a creature granted an ability, given counters, a regeneration shield
         if not actions or not isinstance(kind, str):
             return actions
-        sides: tuple[str, ...] = ("opponent", "me") if t.provenance.get("target") or \
+        aiming = kind != enchants and bool(t.provenance.get("target"))
+        sides: tuple[str, ...] = ("opponent", "me") if aiming or \
             t.provenance.get("grant") == "cantBlock" else ("me", "opponent")
         # counters go on the kind of the side the variant names (`...#<side>:<kind>`)
         holder = _counters_side(t) if kind == t.provenance.get("counters") else None
         if kind == t.provenance.get("shield"):
             holder = _shield_side(t)  # `...#shield:<side>:<kind>`
-        if kind == t.provenance.get("target"):
+        if aiming:
             holder = _target_side(net, t, kind)  # the side whose permanent the move reads or takes
+        if kind == enchants:
+            holder = _enchants_side(t)  # `enchants:<me>:<Aura>:<side>:<kind>`, the link it makes
         if holder is not None:
             sides = (holder,)
         found = next((side for side in sides if (side, kind) in net.kinds), None)
@@ -734,12 +756,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             card = kind if found is not None else None
         if not card:
             return actions
-        if t.provenance.get("target"):
-            # the trigger that chooses it may be the move's own, or that of the card it puts
-            # onto the battlefield (`entered`, `picks`)
-            sources = {str(_acting_card(net, t)), *(str(t.provenance[k]) for k in ("entered", "picks")
-                                                     if isinstance(t.provenance.get(k), str))}
-            self._aimed = (frozenset(_fold(n) for n in sources), str(card), found == "opponent")
+        if aiming:
+            self._aimed = (self._sources(net, t), str(card), found == "opponent")
         mine_only = bool(t.provenance.get("granted")) or holder == "me"  # a creature of mine, not the opponent's
         theirs_only = holder == "opponent"
 
@@ -779,6 +797,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return all(got[name] >= count for name, count in pair_names.items())
 
             narrowed = [a for a in narrowed if names_all(a)] or narrowed
+        if kind == enchants and holder is not None and not narrowed:
+            # no option enchants the plan's creature on the plan's side: a cast now would put
+            # the Aura elsewhere (the follower's miss, not the net's)
+            self.counters["follower.enchantMismatch"] += 1
+            self._misplay = f"no option enchants {card} on the {holder}'s side"
         if len(narrowed) > 1 and kind == t.provenance.get("enchants"):
             # copies of the card, some tapped: the Aura goes on one in the state the plan's variant
             # names (`enchantsTapped`), else on an untapped one, whose abilities (a mana ability
@@ -788,6 +811,24 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                                    for i in _target_ids(_without(a, costs.get(a.id, set()))))]
             narrowed = in_state or narrowed
         return narrowed or actions
+
+    @staticmethod
+    def _sources(net: PetriNet, t: Transition) -> frozenset[str]:
+        """The cards whose trigger may choose the move's target: the move's own, or that of the
+        card it puts onto the battlefield (`entered`, `picks`)."""
+        sources = {str(_acting_card(net, t)), *(str(t.provenance[k]) for k in ("entered", "picks")
+                                                 if isinstance(t.provenance.get(k), str))}
+        return frozenset(_fold(n) for n in sources)
+
+    def _aim(self, net: PetriNet, t: Transition, kind: str) -> None:
+        """The target the move's trigger chooses as it resolves (`_aimed`), when the cast itself
+        is narrowed by something else (the creature an Aura enchants)."""
+        holder = _target_side(net, t, kind)
+        sides = (holder,) if holder is not None else ("opponent", "me")
+        found = next((side for side in sides if (side, kind) in net.kinds), None)
+        card = (net.kinds.get((found, kind)) or {}).get("card") if found is not None else None
+        if card:
+            self._aimed = (self._sources(net, t), str(card), found == "opponent")
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
@@ -1014,6 +1055,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._line = None
         self._distrust = None
+        self._misplay = None
         self._paying = None
         await super().on_game_start(game, known_deck)
 
@@ -1269,6 +1311,14 @@ def _counters_side(t: Transition) -> str | None:
     marker = t.id.rsplit("#", 1)[1] if "#" in t.id else ""
     side = marker.split(":", 1)[0]
     return side if side in {"me", "opponent"} else None
+
+
+def _enchants_side(t: Transition) -> str | None:
+    """The side whose permanent an Aura's cast enchants: the one its link place
+    (`enchants:<side>:<Aura>:<side>:<kind>`) names; None when it makes none, or two."""
+    sides = {place.rsplit(":", 2)[1] for place, _ in t.outputs
+             if place.startswith("enchants:") and place.count(":") >= 4}
+    return next(iter(sides)) if len(sides) == 1 and sides <= {"me", "opponent"} else None
 
 
 def _target_side(net: PetriNet, t: Transition, kind: str) -> str | None:
