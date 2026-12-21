@@ -1619,3 +1619,56 @@ def test_a_paid_move_still_sees_the_plans_steps_after_it() -> None:
     _, result = agent._search(decision_)
     # at the cast, the dredge the plan makes after it is known (the move's own steps alone hid it)
     assert agent._first_action(net, result.plan) == plan[2] and agent._dredge == "Ox"
+
+
+def _dies_trigger(name: str, effect: str) -> dict[str, Any]:
+    """A creature with "when it dies, target player <effect> 1" (a life loss, a life gain)."""
+    return {**creature(name, 1, 1), "rules": [{
+        "kind": "triggeredAbility", "source": {"kind": "self"},
+        "event": {"kind": "permanentDied", "object": {"kind": "self"}},
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "targetPlayer", "minimum": 1, "maximum": 1,
+             "candidates": {"kind": "players"}}]},
+        "effects": [{"kind": effect, "amount": {"kind": "integer", "value": 1},
+                     "player": {"kind": "chosenTarget", "id": "targetPlayer"}}]}]}
+
+
+LEECH = _dies_trigger("Leech", "loseLife")
+
+
+def _player_target_choice(source: dict[str, Any]) -> Decision:
+    """The Engine's target choice of the dead creature's trigger: me first, then the opponent."""
+    dead = card("l1", source, ME)
+    game = _priority([], [card("w1", WURM, ME)], [dead], []).game.raw
+    options = [{"id": f"triggerTargets:s1:{k}", "kind": "chooseResolution", "cardInstanceId": "l1",
+                "label": f"Choose targets for {source['name']}",
+                "decisions": {"targetPlayer": [{"player": {"playerId": player}}]}} for k, player in enumerate((ME, THEM))]
+    raw = {"id": "triggerTargets:s1", "kind": "resolutionChoice", "options": options, "playerId": ME,
+           "sourceCard": dead}
+    return Decision("triggerTargets:s1", ME, raw, Game(game, ME))
+
+
+@pytest.mark.parametrize(("variant", "expected"), [("", "triggerTargets:s1:1"), ("^self", "triggerTargets:s1:0")])
+def test_a_dies_trigger_targets_the_player_the_plan_aims_it_at(variant: str, expected: str) -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm", "Leech"])
+    _with(net, Transition("act:me:Wurm:0", "activate", "me", "Wurm", "Wurm: sacrifice Leech",
+                          provenance={"card": "Wurm", "ability": 0}))
+    _with(net, Transition("trigger:me:Leech:0", "trigger", "me", "Leech", "Leech's trigger",
+                          provenance={"card": "Leech", "targetPlayer": "opponent"}))
+    _with(net, Transition("trigger:me:Leech:0^self", "trigger", "me", "Leech", "Leech's trigger, aimed at its controller",
+                          provenance={"card": "Leech", "targetPlayer": "me"}))
+    agent = AdversarialPlannerAgent(Stub())
+    plan = [Step("act:me:Wurm:0"), Step("trigger:me:Leech:0" + variant)]
+    assert agent._first_action(net, plan) is plan[0]
+    response = asyncio.run(agent.make_decision(_player_target_choice(LEECH)))
+    assert response.action_id == expected and agent.counters["planned.triggerPlayer"] == 1
+
+
+@pytest.mark.parametrize(("effect", "expected"), [("loseLife", "triggerTargets:s1:1"), ("gainLife", "triggerTargets:s1:0")])
+def test_with_no_plan_a_target_player_is_the_opponent_unless_the_effect_helps_it(effect: str, expected: str) -> None:
+    from deepdeck_examples.forge_reference import ForgeReferenceAgent
+
+    chosen = ForgeReferenceAgent()._choose_option(_player_target_choice(_dies_trigger("Leech", effect)))
+    assert chosen is not None and chosen.id == expected
