@@ -56,8 +56,8 @@ def test_a_pump_on_one_of_two_creatures_of_a_kind_is_on_that_one_until_end_of_tu
     for kind in ("Bear", pumped):
         marking = net.fire(marking, f"attack:me:{kind}")
     marking = to_step(net, marking, "declareBlockers")
-    for step in ("firstStrikeDamage", "combatDamage"):
-        marking = net.settle(to_step(net, marking, step))
+    # no first striker: no first-strike damage step (CR 510.4), straight to combat damage
+    marking = net.settle(to_step(net, marking, "combatDamage"))
     assert marking["lifeLost:opponent"] == 6
     # the pump ends in the cleanup step: both are Bears again
     marking = to_step(net, marking, "untap", "opponent")
