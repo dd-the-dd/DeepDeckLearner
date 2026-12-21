@@ -86,9 +86,13 @@ def _alternative_cost(t: Transition, actions: list[Action]) -> list[Action]:
 
 
 def _names(name: str | None) -> set[str]:
-    """A card's name and its faces' names (a net card is named by its full name)."""
+    """A card's name and its faces' names (a net card is named by its full name). A token the
+    Engine names `X Token` is `X` in the net: both names are its."""
     folded = _fold(name)
-    return {folded, *(part.strip() for part in folded.split("//"))} if folded else set()
+    if not folded:
+        return set()
+    names = {folded, *(part.strip() for part in folded.split("//"))}
+    return names | {n.removesuffix(" token") for n in names if n.endswith(" token") and n != "token"}
 
 
 class NetPlannerAgent(Agent):
