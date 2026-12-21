@@ -171,6 +171,12 @@ class Relaxation:
         for t in net.transitions.values():
             if t.kind in CHOICES and t.side not in (None, self.player):
                 continue  # the opponents' choices are theirs: never relaxed in my favour
+            if t.provenance.get("unseen") and t.side not in (None, self.player):
+                # an opponent's draw from a library I have not seen: the search answers every card
+                # (the worst for me), never chosen in my favour here. Left out, the relaxed world
+                # wins less (an h = inf cut only disproves, never makes a false proof), and an
+                # unseen library is not a route for it to deck them turn after turn
+                continue
             for place, _ in t.outputs:
                 producers[place].append(t)
             for _, place in t.transfers:
@@ -255,7 +261,8 @@ class Relaxation:
             have = hi.get(place, 0.0)
             if have < w:
                 return 0, blockers
-            if self.budgets and conserved and w > 0:
+            # a place grown without bound (a relaxed untap loop) spends no budget, as in the kernel
+            if self.budgets and conserved and w > 0 and have != INF:
                 allowed = min(allowed, math.floor((have - used.get(place, 0.0)) / w + 1e-9))
                 if allowed <= 0:
                     return 0, blockers
