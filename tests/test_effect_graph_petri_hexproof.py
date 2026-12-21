@@ -41,3 +41,45 @@ def test_hexproof_printed_or_granted_keeps_target_moves_off_a_creature() -> None
     assert ("untargetable:opponent:Warden:0", "<=") in [(g.place, g.op) for g in bear.guards]
     warden = moves["cast:me:Shock@Warden"]  # the source itself is left out
     assert not [g for g in warden.guards if g.place.startswith("untargetable:")]
+
+
+CLOAK: dict[str, Any] = {  # permanents you control have hexproof
+    "name": "Cloak", "typeLine": "Enchantment", "types": ["Enchantment"], "manaCost": "{G}",
+    "rules": [{"kind": "staticAbility", "source": SELF,
+               "activeWhile": {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}},
+               "modifiers": [{"kind": "grantKeyword", "keyword": "hexproof",
+                              "objects": {"kind": "permanents", "controller": CONTROLLER}}]}],
+}
+TARGET = {"kind": "chooseTargets", "id": "t", "minimum": 1, "maximum": 1, "candidates": {"kind": "permanents", "where": CREATURE}}
+WITHER: dict[str, Any] = {  # put two -1/-1 counters on target creature
+    "name": "Wither", "typeLine": "Instant", "types": ["Instant"], "manaCost": "{B}",
+    "rules": [{"kind": "spellAbility", "source": SELF,
+               "declaration": {"kind": "castingDeclaration", "decisions": [TARGET]},
+               "effects": [{"kind": "putCounters", "counter": "-1/-1", "count": {"kind": "integer", "value": 2},
+                            "permanent": {"kind": "chosenTarget", "id": "t"}}]}],
+}
+OURS = {"kind": "chooseTargets", "id": "a", "minimum": 1, "maximum": 1,
+        "candidates": {"kind": "permanents", "controller": CONTROLLER, "where": CREATURE}}
+THEIRS = {"kind": "chooseTargets", "id": "b", "minimum": 1, "maximum": 1,
+          "candidates": {"kind": "permanents", "controller": {"kind": "opponentsOf", "player": CONTROLLER},
+                         "where": CREATURE}}
+BRAWL: dict[str, Any] = {  # target creature you control fights target creature you don't control
+    "name": "Brawl", "typeLine": "Sorcery", "types": ["Sorcery"], "manaCost": "{G}",
+    "rules": [{"kind": "spellAbility", "source": SELF,
+               "declaration": {"kind": "castingDeclaration", "decisions": [OURS, THEIRS]},
+               "effects": [{"kind": "fightPermanents", "first": {"kind": "chosenTarget", "id": "a"},
+                            "second": {"kind": "chosenTarget", "id": "b"}}]}],
+}
+
+
+def test_counters_and_fights_on_their_creature_respect_its_hexproof_printed_or_granted() -> None:
+    net = build_petri_net([WITHER] * 10 + [BRAWL] * 5 + [BEAR] * 5, [VEILED] * 5 + [CLOAK] * 5 + [BEAR] * 10)
+    moves = {t.id: t for t in net.transitions.values() if t.card in {"Wither", "Brawl"} and t.kind == "cast"}
+    on_them = [t for t in moves.values() if t.provenance.get("countersSide") == "opponent"
+               or (t.provenance.get("fight") or [None, None])[1] is not None]
+    assert on_them and not [t for t in on_them if "Veiled" in (t.provenance.get("counters"), *t.provenance.get(
+        "fight", ()))]  # printed: never
+    for t in on_them:  # granted to every permanent of theirs: while the source stays
+        assert ("untargetable:opponent:Cloak:0", "<=") in [(g.place, g.op) for g in t.guards], t.id
+    assert moves["cast:me:Wither#me:Bear"].guards == [g for g in moves["cast:me:Wither#me:Bear"].guards
+                                                      if not g.place.startswith("untargetable:")]
