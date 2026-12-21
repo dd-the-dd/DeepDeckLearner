@@ -54,6 +54,7 @@ from .effect_graph.comparator import (
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
+from .forge_reference import target_players as _target_players
 from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
 
 MODEL = "net-andor/v2"
@@ -114,6 +115,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         order: (their card, the target's card, it is the opponent's, its +1/+1 counters when the
         kind is counted). An enter trigger's target is asked as it goes on the stack (a
         `resolutionChoice`): the option naming that card."""
+        self._trigger_players: list[tuple[frozenset[str], bool]] = []
+        """The players the plan's triggers target after its next move (`trigger:...`, provenance
+        `targetPlayer`), one per firing, in order: (their card, it is the opponent). The variant
+        `...^self` aims at its controller, the other at the opponent."""
         self._copy: tuple[frozenset[str], str] | None = None
         """The last planned step's (entering card, card it copies): the permanent its "enter as a
         copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
@@ -254,6 +259,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         step = NetPlannerAgent._first_action(net, plan)
         self._colours = _trigger_colours(net, plan, step)
         self._trigger_aims = _trigger_aims(net, plan, step)
+        self._trigger_players = _trigger_players(net, plan, step)
         self._dredge = _dredge_after(net, plan, step)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
@@ -749,7 +755,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
             self._planned_colour(decision) or self._planned_trigger_target(decision) or \
-            self._planned_dredge(decision)
+            self._planned_trigger_player(decision) or self._planned_dredge(decision)
         if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
@@ -800,6 +806,25 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             chosen = (exact or named)[0]
             return self._aimed_choice(decision, chosen, "planned.triggerTarget",
                                       f"{chosen.label or chosen.id}: the plan's trigger targets {card}.")
+        return None
+
+    def _planned_trigger_player(self, decision: Decision) -> DecisionResponse | None:
+        """The player the plan's trigger targets (`_trigger_players`): the option of that
+        trigger's target choice naming the opponent, or me for the `^self` variant."""
+        if not self._trigger_players or decision.kind != "resolutionChoice":
+            return None
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        for k, (sources, theirs) in enumerate(self._trigger_players):
+            for action in decision.actions:
+                if not sources & _names(getattr(decision.card_for(action), "name", None) or source):
+                    continue
+                players = _target_players(action.raw.get("decisions"))
+                if not players or not all((player != decision.player_id) == theirs for player in players):
+                    continue
+                del self._trigger_players[k]
+                return self._aimed_choice(decision, action, "planned.triggerPlayer",
+                                          f"{action.label or action.id}: the plan's trigger targets "
+                                          f"{'the opponent' if theirs else 'me'}.")
         return None
 
     def _planned_dredge(self, decision: Decision) -> DecisionResponse | None:
@@ -949,21 +974,6 @@ def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def _target_players(value: Any) -> set[str]:
-    """The player ids an action's decisions target (`{"player": {"playerId": ...}}`)."""
-    out: set[str] = set()
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            if key == "player" and isinstance(item, Mapping) and isinstance(item.get("playerId"), str):
-                out.add(str(item["playerId"]))
-            elif key != "manaPayment":
-                out |= _target_players(item)
-    elif isinstance(value, list):
-        for item in value:
-            out |= _target_players(item)
-    return out
-
-
 def _mana_actions(decision: Decision, net: PetriNet, t: Transition) -> list[Action]:
     """The Engine's mana abilities that are the net's tap `t`: of a permanent of its card, making
     each colour it makes."""
@@ -1070,6 +1080,24 @@ def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> lis
             continue
         out.append((frozenset({_fold(str(_acting_card(net, t)))}), str(info.get("card") or kind),
                     side != (t.side or "me"), _counted(info)))
+    return out
+
+
+def _trigger_players(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], bool]]:
+    """The players the triggers of mine right after `step` in `plan` (before its next move)
+    target (provenance `targetPlayer`): (their card, it is the opponent), once per firing, in order."""
+    out: list[tuple[frozenset[str], bool]] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    if start is None:
+        return out
+    for s in plan[start + 1:]:
+        t = net.transitions[s.transition]
+        if t.kind not in NOT_ACTIONS:
+            break
+        aimed = t.provenance.get("targetPlayer")
+        if t.kind != "trigger" or t.side not in (None, "me") or aimed not in {"me", "opponent"}:
+            continue
+        out += [(frozenset({_fold(str(_acting_card(net, t)))}), aimed == "opponent")] * max(1, s.times)
     return out
 
 
