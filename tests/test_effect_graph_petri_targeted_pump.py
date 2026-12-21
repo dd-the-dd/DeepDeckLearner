@@ -1,6 +1,6 @@
 """"Target creature you control gets +2/+2 and gains hexproof until end of turn", read from
 hand-built Engine IR: the pump lands on the chosen creature, toughness included, not on the side's
-power alone; with two creatures of its kind, on one of them."""
+power alone; with two creatures of its kind, on one of them (its pumped kind)."""
 
 from __future__ import annotations
 
@@ -36,7 +36,12 @@ def test_the_pump_lands_on_the_chosen_creature_toughness_included() -> None:
     marking.update({"hand:me": 1, "hand:me:Shield": 1, "mana:me": 1, "mana:me:G": 1,
                     "bf:me:Wolf": 1, "bf:me:Bear": 2, "creatures:me": 3, "perms:me": 3})
     before = view(net, marking)
-    after = view(net, net.settle(net.fire(marking, "cast:me:Shield@pump:Bear@copies2")))
+    cast = net.transitions["cast:me:Shield@pump:Bear"]
+    fired = net.settle(net.fire(marking, cast))
+    after = view(net, fired)
     assert after["power:me"] - before["power:me"] == 2 and after["toughness:me"] - before["toughness:me"] == 2
+    # one Bear moves to its pumped kind; the other stays as it was
+    pumped = cast.provenance["pumpedKind"]
+    assert fired["bf:me:Bear"] == 1 and fired[f"bf:me:{pumped}"] == 1 and not fired.get("boostEot:me:Bear")
     assert not any(net.enabled(marking, net.transitions[t]) for t in net.transitions
-                   if t.startswith("cast:me:Shield@pump:Bear") and not t.endswith("@copies2"))
+                   if t.startswith("cast:me:Shield@pump:Bear") and t != cast.id)
