@@ -37,7 +37,8 @@ the net says I have seen and ordered the whole library left (`libSeen:{player}` 
 information, where everything is 0 or 1. Next: determinization (sample whole hidden hands and
 vote) instead of independent per-card probabilities.
 
-Loop acceleration (`AndOrSearch.accelerate`, off by default): a cycle of my moves after which
+Loop acceleration (`AndOrSearch.accelerate`; off in a bare search, on in the net adversary agent,
+whose follower plays a loop step iteration by iteration): a cycle of my moves after which
 every live place is at least where it was and one is higher (Karp and Miller 1969's covering
 test), the step and the windows unchanged, and of the opponent's places only counters none of
 their moves reads grown (the life they lost, their poison: a drain loop), is a pump. Played one move at
@@ -187,9 +188,20 @@ LOOP_TIMES = "*"
 """How a loop step's id spells its body (`loop_id`, `loop_body`): moves, then each move's steps,
 then a step fired more than once."""
 LOOP_K_MAX = 1024
-"""The most iterations one loop step may stand for (`AndOrSearch.loop_k_max`). The follower plays
-each iteration through the Engine (about ten decisions each), so a proof needing more is refused:
-no loop step above it is ever made. Provisional: the follower derives it from the Engine's limits."""
+"""The most iterations one loop step may stand for (`AndOrSearch.loop_k_max`), whatever the
+Engine allows. The follower plays each iteration through the Engine, so what it can play is
+lower: `LoopBudget` (set by the follower) caps each loop step by its body's cost."""
+ENGINE_WINDOW_ACTIONS = 512
+"""The Engine's priority actions in one priority window (its `MAX_PRIORITY_ACTIONS`: every player's
+priority decision, passes and mana abilities included). Past it the Engine ends the window and
+the turn, so all the loops of one step share it."""
+ENGINE_LOOP_REPEATS = 100
+"""The most extra repeats of one action the Engine grants in a priority window (its
+`MAX_OPTIONAL_LOOP_ITERATIONS`): an action chosen again from a position with at least the same
+resources makes it ask a `loopIterations` number (0 to this), and once that allowance is used
+the action is refused (another one is played in its place)."""
+LOOP_WINDOW_RESERVE = 32
+"""Priority actions of a window kept for the moves around the loops (`LoopBudget.window`)."""
 LOOP_LOOKBACK = 32
 """Earlier nodes of mine on the descent path a node is compared with to find a pumping cycle."""
 LOOP_PUMPS = 64
@@ -197,6 +209,32 @@ LOOP_PUMPS = 64
 CONTROL_PLACES = ("phase:", "window:", "held:", "stack:", "trig:")
 """Places a pumping cycle must leave as they were: the step, the windows, nothing waiting on the
 stack, no trigger waiting to go there."""
+
+
+@dataclass(frozen=True)
+class LoopBudget:
+    """What the follower can play of a proof's loops through the Engine (`AndOrSearch.loop_budget`),
+    each iteration costing `AndOrSearch.loop_cost` Engine priority actions:
+
+    - `window`: priority actions the loops of one step may take (`ENGINE_WINDOW_ACTIONS` less
+      `LOOP_WINDOW_RESERVE`);
+    - `repeats`: the extra repeats of one action the Engine grants in a window
+      (`ENGINE_LOOP_REPEATS`): the first play is free, so one action is played at most
+      `repeats + 1` times;
+    - `decisions`: the Engine decisions the follower's time budget allows (None: no limit)."""
+
+    window: int = ENGINE_WINDOW_ACTIONS - LOOP_WINDOW_RESERVE
+    repeats: int = ENGINE_LOOP_REPEATS
+    decisions: int | None = None
+
+    def cap(self, cost: int, repeated: int = 1) -> int:
+        """The most iterations of a body costing `cost` priority actions, each of its actions played
+        at most `repeated` times an iteration."""
+        cost, repeated = max(1, cost), max(1, repeated)
+        k = min((self.repeats + 1) // repeated, self.window // cost)
+        if self.decisions is not None:
+            k = min(k, self.decisions // cost)
+        return max(0, k)
 
 
 def loop_id(body: Sequence[Sequence[Step]]) -> str:
@@ -1164,10 +1202,15 @@ class AndOrSearch:
         child: the position after the cycle played K times for real (`_macro`), the opponent's
         only reply at each of its windows being the pass. K is the smallest count past which the
         relaxed h (without the pumps) of the predicted position stops improving (`_choose_k`); a
-        disproven loop child brings one with 2K (`_escalate`), up to `loop_k_max`. A loop child only adds a move, so a
-        proof through it is a proof (its positions are real) and it never makes a disproof. Off
-        until the follower can play a loop step through the Engine."""
+        disproven loop child brings one with 2K (`_escalate`), up to `loop_k_max`. A loop child only
+        adds a move, so a proof through it is a proof (its positions are real) and it never makes a
+        disproof. The net adversary agent turns it on (its follower plays a loop step one iteration
+        at a time, `AdversarialPlannerAgent.loop_acceleration`)."""
         self.loop_k_max = LOOP_K_MAX
+        self.loop_budget: LoopBudget | None = None
+        """What the Engine lets the follower play (`LoopBudget`): each loop step is capped by its
+        body's cost (`loop_limit`), and a proof whose loops do not fit is not played
+        (`loops_fit`). None: `loop_k_max` only."""
         self._pumps: dict[str, tuple[tuple[Step, ...], ...]] = {}
         """The pumping cycles learned (`_learn`), by loop step id: offered at every node of mine,
         and run by my relaxed h (`Relaxation.set_pumps`)."""
@@ -2583,11 +2626,12 @@ class AndOrSearch:
         delta = self._pump_delta(marking, once)
         if delta is None:
             return None
-        kmax = min(self.loop_k_max, self._ray_cap(marking, once, body))
+        limit = self.loop_limit(body)
+        kmax = min(limit, self._ray_cap(marking, once, body))
         if kmax < 2:
             return None
         if k is None:
-            k = self._choose_k(marking, delta, kmax)
+            k = self._choose_k(marking, delta, kmax, limit)
             if k < 2:
                 return None
         k = min(k, kmax)
@@ -2598,10 +2642,13 @@ class AndOrSearch:
         child.via_flags = flags | rest
         return (Step(step_id, 1 + more),), child
 
-    def _choose_k(self, marking: Mapping[str, float], delta: Mapping[str, float], kmax: int) -> int:
+    def _choose_k(self, marking: Mapping[str, float], delta: Mapping[str, float], kmax: int,
+                  limit: int | None = None) -> int:
         """The smallest K at which the relaxed h of the predicted position `marking + K * delta`
         stops improving: doubled from 1 while h improves (up to `kmax`), then a binary search
-        below the last K that improved. 0 when one iteration does not improve h."""
+        below the last K that improved. 0 when one iteration does not improve h. Still improving
+        at `limit` (the loop's cap, `loop_limit`): a disproof may rest on it (`_loop_cut`)."""
+        limit = self.loop_k_max if limit is None else limit
 
         def value(times: int) -> float:
             predicted = dict(marking)
@@ -2613,7 +2660,7 @@ class AndOrSearch:
         while True:
             nxt = max(1, min(2 * k, kmax))
             if nxt <= k:
-                if k >= self.loop_k_max:
+                if k >= limit:
                     self._loop_cut = True  # still improving at the cap: a disproof may rest on it
                     self.disproofs[LOOP_CUT] += 1
                 break
@@ -2782,7 +2829,7 @@ class AndOrSearch:
 
     def _escalate(self, node: Node) -> None:
         """At one of my nodes: each loop whose longest child here is disproven gets one with
-        twice the iterations (`_macro`), up to `loop_k_max` (past it `_loop_cut`: a
+        twice the iterations (`_macro`), up to its cap (`loop_limit`; past it `_loop_cut`: a
         disproof may rest on the cap)."""
         longest: dict[str, tuple[int, Node]] = {}
         for steps, child in node.children or []:
@@ -2797,14 +2844,86 @@ class AndOrSearch:
             if key in self._escalated:
                 continue
             self._escalated.add(key)
-            if k >= self.loop_k_max:
+            body = self._pumps.get(step_id) or loop_body(step_id)
+            limit = self.loop_limit(body)
+            if k >= limit:
                 self._loop_cut = True
                 self.disproofs[LOOP_CUT] += 1
                 continue
-            body = self._pumps.get(step_id) or loop_body(step_id)
-            made = self._macro(node.marking, step_id, body, self._horizon, min(2 * k, self.loop_k_max))
+            made = self._macro(node.marking, step_id, body, self._horizon, min(2 * k, limit))
             if made is not None and made[0][0].times > k:
                 self._attach(node, made[0], made[1], self._horizon)
+
+    def loop_cost(self, body: Sequence[Sequence[Step]]) -> int:
+        """The Engine priority actions one iteration of `body` takes, both players' (`LoopBudget`):
+        a mana ability, a land or a pass is one; a spell or an ability is one and the two passes
+        that resolve it; a trigger, the two passes that resolve it."""
+        cost = 0
+        for move in body:
+            for s in move:
+                t = self.net.transitions.get(s.transition)
+                kind = t.kind if t is not None else ""
+                cost += s.times * (3 if kind in {"cast", "activate"} else 2 if kind == "trigger" else 1)
+        return max(1, cost)
+
+    @staticmethod
+    def loop_repeated(body: Sequence[Sequence[Step]]) -> int:
+        """The most times one of `body`'s transitions is played in an iteration."""
+        seen: Counter[str] = Counter()
+        for move in body:
+            for s in move:
+                seen[s.transition] += s.times
+        return max(seen.values(), default=1)
+
+    def loop_limit(self, body: Sequence[Sequence[Step]]) -> int:
+        """The most iterations a loop step over `body` may stand for: `loop_k_max`, and what
+        `loop_budget` lets the follower play of it."""
+        if self.loop_budget is None:
+            return self.loop_k_max
+        return min(self.loop_k_max, self.loop_budget.cap(self.loop_cost(body), self.loop_repeated(body)))
+
+    def loops_fit(self, root: Node) -> bool:
+        """Whether the follower can play the proof from `root`'s loops (`loop_budget`): every loop
+        step of the proof tree within its cap (`loop_limit`), and along the line where the
+        opponent passes, the loops of one step within the window's priority actions, the repeats
+        of one body within the Engine's allowance, and all of them within the decisions left."""
+        budget = self.loop_budget
+        if budget is None:
+            return True
+        for node in self.proof_nodes(root, mine=True):
+            pick = self.proven_move(node) if node.children and node.terminal is None else None
+            if pick is not None:
+                for s in pick[0]:
+                    if s.transition.startswith(LOOP) and \
+                            s.times > self.loop_limit(self._pumps.get(s.transition) or loop_body(s.transition)):
+                        return False
+        used: Counter[str] = Counter()
+        repeats: Counter[tuple[str, str]] = Counter()
+        decisions = 0
+        node = root
+        for _ in range(200):
+            if node.children is None or node.terminal is not None:
+                break
+            if not node.mine:
+                node = node.children[0][1]  # the pass (or a card the draw may give)
+                continue
+            pick = self.proven_move(node)
+            if pick is None:
+                break
+            window = next((p for p, v in node.marking.items() if p.startswith("phase:") and v >= 1), "")
+            for s in pick[0]:
+                if not s.transition.startswith(LOOP):
+                    continue
+                body = self._pumps.get(s.transition) or loop_body(s.transition)
+                cost = self.loop_cost(body) * s.times
+                used[window] += cost
+                repeats[(window, s.transition)] += s.times * self.loop_repeated(body)
+                decisions += cost
+                if used[window] > budget.window or repeats[(window, s.transition)] > budget.repeats + 1 or \
+                        budget.decisions is not None and decisions > budget.decisions:
+                    return False
+            node = pick[1]
+        return True
 
     def _action(self, steps: Sequence[Step]) -> str | None:
         """A move's action: its first step that is no mana ability (a draw has none; a loop step
