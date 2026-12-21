@@ -110,6 +110,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._copy: tuple[frozenset[str], str] | None = None
         """The last planned step's (entering card, card it copies): the permanent its "enter as a
         copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
+        self._convoke: list[str] = []
+        """The creature cards the plan taps for convoke before its next move (`convoke_taps`)."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
@@ -234,6 +236,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         end = next((i for i, s in enumerate(plan) if net.transitions[s.transition].kind not in NOT_ACTIONS), None)
         if end is None or any(net.transitions[s.transition].kind != "mana" for s in plan[:end]):
             return
+        if any(net.transitions[s.transition].provenance.get("convoke") for s in plan[:end]):
+            # creatures tapped for convoke: the cast's own payment (its `convokeCount`), the Engine pays
+            self.counters["pay.convoke"] += 1
+            return
         if not self._matching(decision, net, plan[0]):
             self.counters["pay.engine"] += 1  # the Engine shows no such mana ability: it pays
             return
@@ -244,6 +250,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return plan[0]  # a tap of the move being paid for
         step = NetPlannerAgent._first_action(net, plan)
         self._colours = _trigger_colours(net, plan, step)
+        self._convoke = _convoked(net, plan, step)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
@@ -636,6 +643,17 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # a spree) are another move
             fewest = min(len(_modes(a)) for a in actions)
             actions = [a for a in actions if len(_modes(a)) == fewest]
+        if actions and t.provenance.get("convoke"):
+            # the creatures the plan taps for convoke: the Engine's cast with that many
+            # (`convokeCount`), those creatures among its `convokeSources` when one names them
+            tapped = len(self._convoke)
+            counted = [a for a in actions if int(_number((a.raw.get("decisions") or {}).get("convokeCount"))) == tapped]
+            if not counted:
+                self.counters["line.convokeMismatch"] += 1
+            convoked = [(card, "me") for card in self._convoke]
+            covering = [a for a in counted if _covers(decision, convoked, {
+                str(i) for i in (a.raw.get("decisions") or {}).get("convokeSources") or [] if isinstance(i, str)})]
+            actions = covering or counted or actions
         x = t.provenance.get("x")
         if actions and isinstance(x, int | float):
             # the X the plan pays
@@ -946,6 +964,18 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
                 getattr(permanent, "controller", None) != decision.player_id:
             return False
     return True
+
+
+def _convoked(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[str]:
+    """The cards of the creatures the plan taps for convoke (`convoke_taps`) before `step`."""
+    out: list[str] = []
+    for s in plan:
+        if s is step:
+            break
+        t = net.transitions[s.transition]
+        if t.provenance.get("convoke") and t.kind == "mana":
+            out += [str(t.card)] * max(1, int(s.times))
+    return out
 
 
 def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str, str]]:
