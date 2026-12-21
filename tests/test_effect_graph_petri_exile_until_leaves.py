@@ -64,8 +64,21 @@ def test_an_exiled_aura_returns_onto_a_creature_it_does_not_target() -> None:
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"trig:me:Ring:1": 1, "held:me:Ring:opponent:Chain": 1, "exile:opponent": 1,
                     "bf:opponent:Wolf": 1, "creatures:opponent": 1, "perms:opponent": 1})
-    back = net.fire(marking, "trigger:me:Ring:1^Chain@Wolf")
-    assert back["bf:opponent:Chain"] == 1 and back["bf:opponent:Wolf"] == 1 and not back.get("exile:opponent")
+    returned = net.fire(marking, "trigger:me:Ring:1^Chain")
+    assert returned["owed:opponent:attach:Chain"] == 1 and not returned.get("exile:opponent")
+    back = net.fire(returned, "attach:opponent:Chain@opponent:Wolf")
+    assert back["bf:opponent:Chain"] == 1 and back["bf:opponent:Wolf"] == 1 and not back.get("owed:opponent:attach:Chain")
+
+
+def test_the_owner_of_a_returned_aura_chooses_what_it_enchants() -> None:
+    """It enters under its owner's control, who chooses the creature (CR 303.4f): each creature
+    it may enchant, mine too, is a choice the opponent owes (`owes`), not one of my trigger's."""
+    net = build_petri_net([RING] * 10 + [WOLF] * 10, [CHAIN] * 10 + [WOLF] * 10)
+    assert not any(t.startswith("trigger:me:Ring:1^Chain@") for t in net.transitions)
+    picks = {t.id: t for t in net.transitions.values() if t.id.startswith("attach:opponent:Chain@")}
+    assert {"attach:opponent:Chain@opponent:Wolf", "attach:opponent:Chain@me:Wolf"} <= set(picks)  # theirs, mine
+    assert all(t.side == "opponent" and t.provenance["owes"] == "owed:opponent:attach:Chain" and not t.urgent
+               for t in picks.values())
 
 
 def test_the_reader_links_an_exiled_card_to_the_source_that_entered_just_before() -> None:
@@ -82,3 +95,21 @@ def test_the_reader_links_an_exiled_card_to_the_source_that_entered_just_before(
                    "activePlayerId": "p1", "step": "precombatMain"}
     marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
     assert marking["held:me:Ring:opponent:Wolf"] == 1  # the one exiled after it entered, not before
+
+
+def test_a_card_held_in_exile_is_no_move_waiting_on_the_stack() -> None:
+    """The held card waits on nothing: the defender still blocks, and nothing resolves it."""
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, Node
+
+    net = build_petri_net([RING] * 10 + [WOLF] * 10, [WOLF] * 20)
+    marking = initial_marking(net, active="me", step="declareAttackers")
+    marking.update({"bf:me:Ring": 1, "perms:me": 2, "held:me:Ring:opponent:Wolf": 1, "exile:opponent": 1,
+                    "bf:me:Wolf": 1, "creatures:me": 1, "attacks:me": 1,
+                    "bf:opponent:Wolf": 1, "creatures:opponent": 1, "perms:opponent": 1})
+    attacking = net.settle(net.fire(marking, "attack:me:Wolf"))
+    assert net.waiting(attacking) == []
+    assert net.resolve_held(attacking).get("held:me:Ring:opponent:Wolf") == 1
+    search = AndOrSearch(net, "me")
+    node = Node(net.settle(net.fire(attacking, "pass:me:declareAttackers")), mine=False, blocks_ok=True)
+    answers = search.their_children(node, Landmarks(), frozenset())
+    assert any(steps and net.transitions[steps[0].transition].kind == "block" for steps, _ in answers)

@@ -1,18 +1,19 @@
 """A table of solved positions shared by the workers of a parallel proof search (`parallel.py`).
 
-One block of shared memory holds `slots` fixed-size slots. A slot is five numbers: two hashes of
-the position's key (`AndOrSearch.shared_key`), its proof's flags (64 bits: `Node.flags`), a payload
-(the result, the worker that found it and the search's generation) and a checksum of the four. Writes take no lock: two
+One block of shared memory holds `slots` fixed-size slots. A slot is five numbers: the two halves
+of the position's 128-bit hash (`AndOrSearch.shared_key`, `adversarial.position_hash`), its proof's
+flags (64 bits: `Node.flags`), a payload (the result, the worker that found it and the search's
+generation) and a checksum of the four. Writes take no lock: two
 workers writing one slot at once may leave it torn, and a torn slot fails its checksum and reads
 as empty. A slot of an earlier search (another generation) also reads as empty, so the table is
 never cleared between searches.
 
 Only final results are written (proven, or disproven with no path-dependent cut, see
 `AndOrSearch._publish`); numbers still in progress never are. A position is found again by both
-hashes (128 bits); a false match would still be caught when the parent grafts the publisher's
+halves of its hash; a false match would still be caught when the parent grafts the publisher's
 proof subtree, which compares markings.
 
-The hashes are Python's `hash`, which is salted per process for strings: the workers must share
+The position hash is built from Python's `hash`, which is salted per process for strings: the workers must share
 `PYTHONHASHSEED` (`ParallelProver` sets it when it starts them, and checks that they agree).
 """
 
@@ -20,15 +21,15 @@ from __future__ import annotations
 
 import struct
 from multiprocessing import shared_memory
-from typing import Any
 
-SLOT = struct.Struct("<qqQII")
+SLOT = struct.Struct("<QQQII")
 """h1, h2, flags, payload, checksum."""
 PROBE = 4
 """Slots tried from a key's home slot (linear probing)."""
 SLOTS = 1 << 21
 """The default size: 2M slots of 32 bytes (64 MiB)."""
 _MASK32 = 0xFFFFFFFF
+_MASK64 = (1 << 64) - 1
 
 
 def _check(h1: int, h2: int, flags: int, payload: int) -> int:
@@ -37,9 +38,9 @@ def _check(h1: int, h2: int, flags: int, payload: int) -> int:
     return ((mixed ^ (mixed >> 32)) & _MASK32) ^ 0xA5A5A5A5
 
 
-def key_hashes(key: Any) -> tuple[int, int]:
-    """Two hashes of a key (tuples of strings, numbers and bools; no None: its hash is its address)."""
-    return hash(key), hash((0x5BD1E995, key))
+def key_hashes(key: int) -> tuple[int, int]:
+    """The two 64-bit halves of a position's 128-bit hash."""
+    return (key >> 64) & _MASK64, key & _MASK64
 
 
 class SharedTable:
@@ -68,7 +69,7 @@ class SharedTable:
     def _payload(self, status: int, worker: int) -> int:
         return (status & 0x3) | (worker & 0xFF) << 8 | (self.generation & 0xFFFF) << 16
 
-    def publish(self, key: Any, status: int, flags: int) -> None:
+    def publish(self, key: int, status: int, flags: int) -> None:
         """Write a solved position: `status` 1 proven or 2 disproven, `flags` its proof's approximations."""
         h1, h2 = key_hashes(key)
         buf = self.buf
@@ -92,7 +93,7 @@ class SharedTable:
         SLOT.pack_into(buf, target, h1, h2, flags, payload, _check(h1, h2, flags, payload))
         self.published += 1
 
-    def lookup(self, key: Any) -> tuple[int, int, int] | None:
+    def lookup(self, key: int) -> tuple[int, int, int] | None:
         """(status, flags, worker) of a solved position, None when the table does not hold it."""
         self.lookups += 1
         h1, h2 = key_hashes(key)
