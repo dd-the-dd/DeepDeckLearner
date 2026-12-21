@@ -41,3 +41,26 @@ def test_hexproof_printed_or_granted_keeps_target_moves_off_a_creature() -> None
     assert ("untargetable:opponent:Warden:0", "<=") in [(g.place, g.op) for g in bear.guards]
     warden = moves["cast:me:Shock@Warden"]  # the source itself is left out
     assert not [g for g in warden.guards if g.place.startswith("untargetable:")]
+
+
+ATTACHED = {"kind": "attachedPermanent", "object": SELF}
+WINGS: dict[str, Any] = {  # enchant creature; it gets +1/+1 and has flying
+    "name": "Wings", "typeLine": "Enchantment — Aura", "types": ["Enchantment"], "subtypes": ["Aura"],
+    "manaCost": "{U}",
+    "rules": [{"kind": "keywordAbility", "source": SELF, "ability": {"kind": "enchant", "filter": CREATURE}},
+              {"kind": "staticAbility", "source": SELF,
+               "activeWhile": {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}},
+               "modifiers": [{"kind": "modifyPowerToughness", "objects": ATTACHED,
+                              "power": {"kind": "integer", "value": 1}, "toughness": {"kind": "integer", "value": 1}},
+                             {"kind": "grantKeyword", "keyword": "flying", "objects": ATTACHED}]}]}
+
+
+def test_an_aura_is_never_cast_on_another_players_hexproof_creature() -> None:
+    net = build_petri_net([WINGS] * 10 + [BEAR] * 10, [VEILED] * 10 + [BEAR] * 10)
+    casts = [t for t in net.transitions.values() if t.kind == "cast" and t.card == "Wings"]
+    onto = {(p.split(":")[1], p.split(":", 2)[2]) for t in casts for p, _ in (*t.inputs, *t.reads)
+            if p.split(":")[0] in ("bf", "tapped")}
+    assert ("opponent", "Veiled") not in onto  # nor any of its derived kinds
+    assert not [t for t in casts if str(t.provenance.get("enchants", "")).startswith("Veiled")]
+    assert ("me", "Bear") in onto  # my own creature, and the opponent's plain one, stay targets
+    assert ("opponent", "Bear") in onto

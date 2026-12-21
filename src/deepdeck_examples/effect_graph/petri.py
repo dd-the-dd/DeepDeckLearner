@@ -2087,6 +2087,7 @@ class NetBuilder:
         # an activated ability a spell grants a creature until end of turn: walked as a piece of its
         # own (`Card:granted:n`), whose activation `granted_abilities` moves onto the creature
         self.sweep_filters: dict[str, Any] = {}
+        self.swept_kinds: list[tuple[str, str]] = []  # the kinds a sweep reaches (`sweeps`, `sweep_fates`)
         self.smaller_cant_block: set[tuple[str, str]] = set()
         """(side, card): a creature that creatures with less power can't block."""
         self.shrunk: set[tuple[str, str]] = set()
@@ -5606,7 +5607,7 @@ class NetBuilder:
 
     def untargetable_targets(self) -> None:
         """Hexproof and shroud (CR 702.11b, 702.18a): a move that targets another player's creature
-        of a kind with either keyword (printed or granted to the kind) is not made; one on a
+        (an Aura cast included: the creature it enchants) of a kind with either keyword (printed or granted to the kind) is not made; one on a
         creature a static grants it to ("other creatures you control have hexproof") waits until
         the static's source leaves (`untargetable:` empty). Run once the targets and fights are
         expanded."""
@@ -5616,6 +5617,9 @@ class NetBuilder:
             side = str(t.side)
             aimed: list[tuple[str, str]] = []
             target, fight = t.provenance.get("target"), t.provenance.get("fight")
+            if target is None and t.kind == "cast" and not t.provenance.get("returns"):
+                # an Aura spell targets the creature it will enchant (CR 303.4a, 115.1b)
+                target = t.provenance.get("enchants")
             if isinstance(fight, list) and len(fight) == 2:
                 aimed.append((other(side), str(fight[1])))
             elif isinstance(target, str):
@@ -5646,7 +5650,8 @@ class NetBuilder:
         - else it is marked on the kind's damage (the kind's damage is on one creature, as in
           combat), and the creature dies if that reaches its toughness;
         - no creature of the kind is left: the amount is spent.
-        Bounded approximation: one creature of a kind keeps the damage it survives."""
+        Bounded approximation: one creature of a kind keeps the damage it survives. The fates are
+        added once combat exists (`sweep_fates`)."""
         from .graph import other
 
         spread: set[tuple[str, str]] = set()
@@ -5666,26 +5671,43 @@ class NetBuilder:
                     kept.append((self.net.place(f"swept:{q}:{kind}", "rule", q), weight))
                     spread.add((q, kind))
             t.outputs = kept
-        for q, kind in sorted(spread):
+        self.swept_kinds = sorted(spread)
+
+    def sweep_fates(self) -> None:
+        """The fates of the damage a sweep marks on each kind (`sweeps`), as `swept:side:kind`
+        holds it. A creature of the kind takes it wherever it is on the battlefield: a battlefield
+        zone, an unblocked attacker between or after its strikes (`struck`, `done`), or a blocked
+        attacker in its pair place (`pair:`, CR 506.4: it is still on the battlefield). Dying from
+        its pair, it leaves the kind's blocked attackers (`blockedKind`), as its death of combat
+        damage does (`add_combat`). Run once combat exists."""
+        pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for pair, owner in sorted(self.net.pairs.items()):
+            pairs[owner].append(pair)
+        for q, kind in self.swept_kinds:
             info = self.net.kinds[(q, kind)]
             swept, marked = f"swept:{q}:{kind}", f"dmg:{q}:{kind}"
             toughness = toughness_of(q, kind, info)
             under = Lin(toughness.const - 1, toughness.terms, floor=-1e9)  # the amount, not lethal alone
             rest = Lin(toughness.const, (*toughness.terms, (-1.0, swept, False)), floor=-1e9)
-            for zone in BATTLEFIELD_ZONES:
-                place = f"{zone}:{q}:{kind}"
+            blocked = f"blockedKind:{q}:{kind}"
+            wheres: list[tuple[str, str, list[tuple[str, Expr]]]] = [
+                (f"{zone}:{q}:{kind}", "" if zone == "bf" else f"@{zone}", []) for zone in BATTLEFIELD_ZONES]
+            wheres += [(f"{zone}:{q}:{kind}", f"@{zone}", []) for zone in ("struck", "done")
+                       if f"{zone}:{q}:{kind}" in self.net.places]
+            wheres += [(pair, f"@blocked:{pair.split(':', 3)[3]}", [(blocked, Least(const(1), tokens(blocked)))])
+                       for pair in pairs.get((q, kind), [])]
+            for place, suffix, leaves in wheres:
                 for fate, guards, spent in (
                         ("dies", [Guard(swept, ">=", toughness), Guard(swept, ">=", const(1e-9))], []),
                         ("finished", [Guard(swept, "<=", under), Guard(swept, ">=", const(1e-9)),
                                       Guard(marked, ">=", rest)],
                          [(swept, tokens(swept))])):
                     self.net.add(Transition(
-                        f"swept:{q}:{kind}:{fate}{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
+                        f"swept:{q}:{kind}:{fate}{suffix}", "die", q, info.get("card"),
                         f"{kind} dies of the damage to each creature", urgent=True, guards=guards,
-                        inputs=[(place, const(1)), *_dies(q), (marked, tokens(marked)), *spent],
+                        inputs=[(place, const(1)), *_dies(q), (marked, tokens(marked)), *spent, *leaves],
                         outputs=_to_graveyard(q, info)))
-            gone = Lin(0.0, tuple((-1.0, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES if zone != "bf"),
-                       floor=-1e9)
+            gone = Lin(0.0, tuple((-1.0, place, False) for place, suffix, _ in wheres if suffix), floor=-1e9)
             self.net.add(Transition(
                 f"swept:{q}:{kind}:marked", "sweep", q, info.get("card"), f"{kind} survives the damage", urgent=True,
                 guards=[Guard(swept, "<=", under), Guard(swept, ">=", const(1e-9)),
@@ -7626,6 +7648,7 @@ class NetBuilder:
         self.poison_grants()
         self.kind_colors()
         add_control_net(self.net)
+        self.sweep_fates()
         self.convoke_taps()
         self.proliferates()
         self.sagas()
