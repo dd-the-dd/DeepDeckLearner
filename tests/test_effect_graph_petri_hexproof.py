@@ -83,3 +83,28 @@ def test_counters_and_fights_on_their_creature_respect_its_hexproof_printed_or_g
         assert ("untargetable:opponent:Cloak:0", "<=") in [(g.place, g.op) for g in t.guards], t.id
     assert moves["cast:me:Wither#me:Bear"].guards == [g for g in moves["cast:me:Wither#me:Bear"].guards
                                                       if not g.place.startswith("untargetable:")]
+
+
+ATTACHED = {"kind": "attachedPermanent", "object": SELF}
+WINGS: dict[str, Any] = {  # enchant creature; it gets +1/+1 and has flying
+    "name": "Wings", "typeLine": "Enchantment — Aura", "types": ["Enchantment"], "subtypes": ["Aura"],
+    "manaCost": "{U}",
+    "rules": [{"kind": "keywordAbility", "source": SELF, "ability": {"kind": "enchant", "filter": CREATURE}},
+              {"kind": "staticAbility", "source": SELF,
+               "activeWhile": {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}},
+               "modifiers": [{"kind": "modifyPowerToughness", "objects": ATTACHED,
+                              "power": {"kind": "integer", "value": 1}, "toughness": {"kind": "integer", "value": 1}},
+                             {"kind": "grantKeyword", "keyword": "flying", "objects": ATTACHED}]}]}
+
+
+def test_an_aura_is_never_cast_on_another_players_hexproof_creature() -> None:
+    net = build_petri_net([WINGS] * 10 + [BEAR] * 10, [VEILED] * 10 + [BEAR] * 10)
+    casts = [t for t in net.transitions.values() if t.kind == "cast" and t.card == "Wings"]
+    # the creature it goes on: taken, read, or guarded present (a creature in any zone, `_present`)
+    onto = {(p.split(":")[1], p.split(":", 2)[2]) for t in casts
+            for p in (*(p for p, _ in (*t.inputs, *t.reads)), *(g.place for g in t.guards if g.op == ">="))
+            if p.split(":")[0] in ("bf", "tapped")}
+    assert ("opponent", "Veiled") not in onto  # nor any of its derived kinds
+    assert not [t for t in casts if str(t.provenance.get("enchants", "")).startswith("Veiled")]
+    assert ("me", "Bear") in onto  # my own creature, and the opponent's plain one, stay targets
+    assert ("opponent", "Bear") in onto
