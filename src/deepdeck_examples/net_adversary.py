@@ -157,30 +157,40 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if cached is None or cached[0] is not net:
             if len(self._andor) > 16:
                 self._andor.clear()
-            cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
+            with self.clock.phase("searchObject"):
+                cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
+            self.clock.note("searchObject", "built")
+        elif "searchObject" not in self.clock.notes:
+            self.clock.note("searchObject", "hit")
         return net, cached[1]
 
     def _pruned_net(self, net: PetriNet, decision: Decision) -> PetriNet:
         """`net` without the transitions this position can never fire (`effect_graph.prune`):
         the pruned net of an earlier root while it covers this one (so the search and its tree
         carry on), else pruned again from here."""
-        marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
-                                        decks={"me": self._deck})
-        known = self._pruned.get(id(net))
-        if known is not None and known.base is net and known.covers(marking):
-            self.counters["prune.reused"] += 1
-            return known.net
-        if len(self._pruned) > 16:
-            self._pruned.clear()
-        known = self._pruned[id(net)] = prune(net, [marking])
+        with self.clock.phase("marking"):
+            marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
+                                            decks={"me": self._deck})
+        with self.clock.phase("prune"):
+            known = self._pruned.get(id(net))
+            if known is not None and known.base is net and known.covers(marking):
+                self.counters["prune.reused"] += 1
+                if "prune" not in self.clock.notes:
+                    self.clock.note("prune", "hit")
+                return known.net
+            if len(self._pruned) > 16:
+                self._pruned.clear()
+            known = self._pruned[id(net)] = prune(net, [marking])
+        self.clock.note("prune", "built")
         self.counters["prune.built"] += 1
         self.counters["prune.dropped"] += known.dropped
         return known.net
 
     def _marking(self, net: PetriNet, decision: Decision) -> dict[str, float]:
-        marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
-                                        decks={"me": self._deck})
-        return net.settle(marking)
+        with self.clock.phase("marking"):
+            marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
+                                            decks={"me": self._deck})
+            return net.settle(marking)
 
     def _holdings(self, decision: Decision, net: PetriNet, marking: Mapping[str, float]) -> Holdings | None:
         """The opponent's hidden cards: None when its hand is shown (full information). Each card
@@ -211,8 +221,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return Holdings(copies, unseen=marking.get("lib:opponent", 0.0) + hidden, hand=hidden)
 
     def _prepare(self, decision: Decision, net: PetriNet, andor: AndOrSearch, marking: Mapping[str, float]) -> None:
-        andor.holdings = self._holdings(decision, net, marking)
-        andor.card_value = self._mean_draw(decision)
+        with self.clock.phase("prepare"):
+            andor.holdings = self._holdings(decision, net, marking)
+            andor.card_value = self._mean_draw(decision)
 
     def _mean_draw(self, decision: Decision) -> float:
         """A card's equity in hand: `ZoneValuer.mean_draw` of my library, once a turn."""
@@ -285,7 +296,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # would build another one (a stolen creature leaves the opponent's zones)
             line_net, line_andor = self._line["net"], self._line["andor"]
             seen = marking if line_net is net else self._marking(line_net, decision)
-            node, divergences = self._follow(line_andor, self._line, decision, seen)
+            with self.clock.phase("follow"):
+                node, divergences = self._follow(line_andor, self._line, decision, seen)
             misplay, self._misplay = self._misplay, None
             if node is not None and node.proven:
                 self.counters["line.followed"] += 1
@@ -340,14 +352,18 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["pns.deadlineCapped"] += 1
         if self.workers > 1:
             if self._prover is None:
-                from .effect_graph.parallel import ParallelProver
+                with self.clock.phase("workerStart"):
+                    from .effect_graph.parallel import ParallelProver
 
-                self._prover = ParallelProver(self.workers, self.parallel)
+                    self._prover = ParallelProver(self.workers, self.parallel)
             andor.resumed = False
-            result = self._prover.prove(andor, marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
+            with self.clock.phase("pns"):
+                result = self._prover.prove(andor, marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
         else:
-            result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000,
-                                 resume=self.carry_tree)
+            with self.clock.phase("pns"):
+                result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000,
+                                     resume=self.carry_tree)
+        self._split_verification(result)
         self._record(result)
         self.pns_ms.append(1000 * result.seconds)
         self.counters[f"pns.{result.status}"] += 1
@@ -365,13 +381,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if result.status != "proven" or result.root is None:
             status = "dead" if result.status == "disproven" else "budget"
             return net, SearchResult(status, nodes=result.nodes, seconds=result.seconds)
-        risk = self._hidden_risk(andor, result, marking)
+        with self.clock.phase("hiddenRisk"):
+            risk = self._hidden_risk(andor, result, marking)
         if risk is not None:
             self.counters["pns.hiddenRisk"] += 1
             return net, SearchResult("hidden", nodes=result.nodes, seconds=result.seconds)
         self._misplay = None
+        with self.clock.phase("baseline"):
+            baseline = (view(net, marking), self._observed(net, decision, marking))
         self._line = {"net": net, "andor": andor, "node": result.root, "result": result, "root": result.root,
-                      "baseline": (view(net, marking), self._observed(net, decision, marking))}
+                      "baseline": baseline}
         found = self._as_search(andor, result.root, "proven", started)
         # a proof checked against every reply the net allows, or one that covers only the
         # replies the pruned search considered (`AndOrSearch.verify_proofs`)
@@ -382,11 +401,24 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.plan_lengths.append(len(found.plan))
         return net, found
 
+    def _split_verification(self, result: AdversarialResult) -> None:
+        """The proof's verification (and refine rounds) runs inside `prove`: when the result says
+        how long it took (`verify["seconds"]`), that time is the `verify` phase, not `pns`."""
+        verify = getattr(result, "verify", None)
+        seconds = verify.get("seconds") if isinstance(verify, Mapping) else None
+        if isinstance(seconds, int | float):
+            self.clock.move("pns", "verify", 1000 * float(seconds))
+
     def _ban_refused(self, decision: Decision, net: PetriNet, andor: AndOrSearch,
                      marking: Mapping[str, float]) -> None:
         """Verify the net's moves against the Engine at the root: a cast, land or activation the
         net has enabled with no legal Engine action for it (a rule the Engine does not support, a
         restriction the net misses) is left out of every search for the rest of the turn."""
+        with self.clock.phase("banRefused"):
+            self._ban_refused_moves(decision, net, andor, marking)
+
+    def _ban_refused_moves(self, decision: Decision, net: PetriNet, andor: AndOrSearch,
+                           marking: Mapping[str, float]) -> None:
         turn = decision.game.turn
         if self._banned_turn != turn:
             self._banned_turn, self._banned = turn, set()
@@ -427,6 +459,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _as_search(self, andor: AndOrSearch, node: Node, how: str, started: float) -> SearchResult:
         """The proven line from `node` (the opponent passing) as a plan for Playbook v3's mapping."""
+        with self.clock.phase("proofLine"):
+            return self._line_plan(andor, node, how, started)
+
+    def _line_plan(self, andor: AndOrSearch, node: Node, how: str, started: float) -> SearchResult:
         line, responses = andor.proof_line(node)
         plan = [step for steps, side in line if side == "me" for step in steps]
         result = SearchResult("found", plan, nodes=0, seconds=time.perf_counter() - started)
@@ -566,14 +602,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return response
 
     async def _vetoed(self, decision: Decision, reason: str, search: SearchResult | None) -> DecisionResponse:
-        response = await self.fallback.make_decision(decision)
+        response = await self._ask_fallback(decision)
         base = getattr(self.fallback, "last_decision_explanation", None)
         chosen = next((a for a in decision.actions if a.id == response.action_id), None)
         net, andor = self._searcher(decision)
         marking = self._marking(net, decision)
         self._ban_refused(decision, net, andor, marking)
         self._prepare(decision, net, andor, marking)
-        result = Expectimax(andor).run(marking, depth=self.depth, max_seconds=self.expectimax_ms / 1000)
+        with self.clock.phase("expectimax"):
+            result = Expectimax(andor).run(marking, depth=self.depth, max_seconds=self.expectimax_ms / 1000)
         self._record(result)
         self.expectimax_ms_list.append(1000 * result.seconds)
         self.counters["fallback"] += 1
@@ -590,7 +627,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["veto.override"] += 1
                 narrowed = Decision(decision.request_id, decision.player_id,
                                     {**decision.raw, "options": [a.raw for a in action]}, decision.game)
-                override = await self.fallback.make_decision(narrowed)
+                override = await self._ask_fallback(narrowed)
                 label = next((a.label for a in action if a.id == override.action_id), None) or str(override.action_id)
                 was = (chosen.label or chosen.id) if chosen is not None else "?"
                 self._explanation = {**(getattr(self.fallback, "last_decision_explanation", None) or {}),
@@ -639,13 +676,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return [action] if action is not None else None
         return self._matching(decision, net, step) or None
 
-    def _matching(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
+    def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
         """Playbook v3's legal actions for the card, narrowed to the target the plan chose (the
         creature kind a removal, a keyword or an Aura goes to), when the Engine's options show it."""
         t = net.transitions[step.transition]
         if t.kind == "mana":
             return _mana_actions(decision, net, t)
-        actions = super()._matching(decision, net, step)
+        actions = super()._match_actions(decision, net, step)
         self._aimed = None
         self._copy = None
         self._picks = None

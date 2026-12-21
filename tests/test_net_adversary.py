@@ -567,6 +567,23 @@ def test_v31_keeps_playbook_v2_when_nothing_is_proven_and_values_its_move() -> N
     assert summary["expectimaxMs"]["n"] == 1
 
 
+def test_a_decision_says_how_long_each_phase_took() -> None:
+    agent = AdversarialPlannerAgent(Stub(), first_pns_ms=10000, pns_ms=10000)
+    agent.use_deck([{**WURM, "quantity": 1}, {**OX, "quantity": 1}])
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    asyncio.run(agent.make_decision(
+        decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)))
+    plan = (agent.last_decision_explanation or {})["netPlan"]
+    assert plan["proof"] == "proven"  # type: ignore[index]
+    phases, total = plan["phases"], plan["decisionMs"]  # type: ignore[index]
+    assert {"marking", "buildNet", "prune", "searchObject", "prepare", "banRefused", "pns", "baseline",
+            "proofLine", "other"} <= set(phases)
+    assert all(isinstance(ms, float) and ms >= 0 for ms in phases.values())
+    assert sum(phases.values()) <= total + 1e-6
+    assert plan["phaseNotes"] == {"buildNet": "built", "prune": "built", "searchObject": "built"}  # type: ignore[index]
+    assert agent.summary()["phaseMs"]["pns"]["n"] == 1
+
+
 def test_the_v31_seat_variant_is_named() -> None:
     assert playbook_variant("v3.1") == "v3.1"
     assert with_playbook_suffix("Tempo", "v3.1") == "Tempo · Playbook v3.1"
