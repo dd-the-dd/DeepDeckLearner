@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from deepdeck_agent import Agent, Decision, DecisionResponse
@@ -501,14 +501,19 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self._banned_turn != turn:
             self._banned_turn, self._banned = turn, set()
         if decision.kind == "priority" and not decision.game.raw.get("stack"):
-            for steps, _ in andor.all_my_moves.moves(marking, forced=False):
-                step = self._action_step(net, steps)
-                if step is None or net.transitions[step.transition].kind not in {"cast", "land", "activate"}:
-                    continue
-                if not self._matching(decision, net, step):
-                    if step.transition not in self._banned:
-                        self.counters["verify.refused"] += 1
-                    self._banned.add(step.transition)
+            # each transition once, not once per payment: its moves' action step is the
+            # transition itself (the payment's taps are mana), and matching reads only that
+            self._lookups = {}
+            try:
+                for t in andor.all_my_moves.payable(marking, forced=False):
+                    if t.kind not in {"cast", "land", "activate"}:
+                        continue
+                    if not self._matching(decision, net, Step(t.id)):
+                        if t.id not in self._banned:
+                            self.counters["verify.refused"] += 1
+                        self._banned.add(t.id)
+            finally:
+                self._lookups = None
         andor.ban(self._banned)
 
     def _hidden_risk(self, andor: AndOrSearch, proof: AdversarialResult,
@@ -806,7 +811,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         creature kind a removal, a keyword or an Aura goes to), when the Engine's options show it."""
         t = net.transitions[step.transition]
         if t.kind == "mana":
-            return _mana_actions(decision, net, t)
+            return _mana_actions(decision, net, t, lambda a: self._option(decision, a)[1])
         actions = super()._match_actions(decision, net, step)
         self._aimed = None
         self._copy = None
@@ -815,7 +820,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if isinstance(copies, str):
             copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
             self._copy = (frozenset({_fold(str(_acting_card(net, t)))}), str(copied))
-        costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
+        costs = {a.id: _sacrifice_keys(self._option(decision, a)[0]) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
             actions = [a for a in actions if _sacrifices(decision, a, costs[a.id], self._sacrifice)]
@@ -1368,9 +1373,10 @@ def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def _mana_actions(decision: Decision, net: PetriNet, t: Transition) -> list[Action]:
+def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
+                  names: Callable[[Action], set[str]] | None = None) -> list[Action]:
     """The Engine's mana abilities that are the net's tap `t`: of a permanent of its card, making
-    each colour it makes."""
+    each colour it makes. `names`: an option's card names (default: looked up)."""
     source = t.card or next((p.split(":", 2)[-1] for p, _ in t.inputs if not p.startswith("mana:")), None)
     colours = {p.rsplit(":", 1)[-1] for p, _ in t.outputs if p.startswith(f"mana:{t.side}:")}
     out = []
@@ -1379,7 +1385,8 @@ def _mana_actions(decision: Decision, net: PetriNet, t: Transition) -> list[Acti
         if not chosen.get("manaAbility"):
             continue
         made = {str(c) for c in chosen.get("manaProduced") or []}
-        if colours <= made and _fold(source) in _names(getattr(decision.card_for(action), "name", None)):
+        named = names(action) if names is not None else _names(getattr(decision.card_for(action), "name", None))
+        if colours <= made and _fold(source) in named:
             out.append(action)
     return out
 

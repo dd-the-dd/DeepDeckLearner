@@ -96,6 +96,9 @@ class NetPlannerAgent(Agent):
         self.nodes: list[int] = []
         self.plan_lengths: list[int] = []
         self.errors: list[str] = []
+        self._lookups: dict[str | None, tuple[Any, set[str]]] | None = None
+        """While a decision's moves are matched (`_looked_up`): each option's card and names by
+        instance id, looked up once (`_option`)."""
         self.unmapped: Counter[str] = Counter()
         """Plan steps with no legal Engine action, by transition kind and side (no card names)."""
         """The first planner errors (each falls back to Playbook v2)."""
@@ -341,6 +344,19 @@ class NetPlannerAgent(Agent):
                 return decision.choose(action)
         return None
 
+    def _option(self, decision: Decision, action: Action) -> tuple[Any, set[str]]:
+        """The option's card (`decision.card_for`) and its names (`_names`): looked up once per
+        instance while a decision's moves are matched (`_lookups`), else each time."""
+        memo = self._lookups
+        key = action.card_instance_id
+        got = memo.get(key) if memo is not None else None
+        if got is None:
+            card = decision.card_for(action)
+            got = (card, _names(getattr(card, "name", None)))
+            if memo is not None:
+                memo[key] = got
+        return got
+
     def _matching(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
         """The Engine's legal actions for a plan step (its time is the `matching` phase)."""
         with self.clock.phase("matching"):
@@ -356,7 +372,7 @@ class NetPlannerAgent(Agent):
             return []
         wanted = _fold(_acting_card(net, t))
         actions = [a for a in decision.actions_of(kind)
-                   if wanted in _names(getattr(decision.card_for(a), "name", None))]
+                   if wanted in self._option(decision, a)[1]]
         if t.kind == "cast":
             zone = "graveyard" if any(s in t.id for s in GRAVEYARD_SUFFIXES) else None
             preferred = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") == zone] \
