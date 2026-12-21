@@ -8051,9 +8051,10 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 for place, weight in attack.outputs if attack is not None else []:
                     if place.startswith("trig:"):
                         marking[place] += weight.value(marking)
+    used = _used_this_turn(sides.get(active, {}), turn)
     for place in net.places:
         if place.startswith(f"once:{active}:"):
-            marking[place] = 1
+            marking[place] = 0 if place.split(":", 2)[2] in used else 1
     _held_links(net, marking, sides)
     for counted_place, counted_expr in net.counted.items():
         # the count bonuses are in the bonuses the Engine shows; a kind with none out keeps its own
@@ -9018,6 +9019,28 @@ def _incarnation(card: Mapping[str, Any]) -> int | None:
         if match:
             return int(match.group(1))
     return None
+
+
+ONCE_PER_TURN_FLAGS = ("activationRestriction", "loyaltyAbility")
+"""The ids of the Engine's once-per-turn activation limits (CR 602.5b, CR 606.3): a permanent
+whose ability with such a limit was activated this turn carries the flag `<id>:turn:<turn>`."""
+
+
+def _used_this_turn(player: Mapping[str, Any], turn: Any) -> set[str]:
+    """The names of `player`'s permanents whose once-per-turn ability is used this turn (every
+    copy of the name: one copy still free keeps the name's `once:` place)."""
+    if turn is None:
+        return set()
+    marks = {f"{kind}:turn:{turn}" for kind in ONCE_PER_TURN_FLAGS}
+    used: set[str] = set()
+    free: set[str] = set()
+    for card in player.get("battlefield") or []:
+        if not isinstance(card, Mapping):
+            continue
+        flags = card.get("flags") or {}
+        on = {str(f) for f, v in flags.items() if v} if isinstance(flags, Mapping) else {str(f) for f in flags}
+        (used if on & marks else free).add(_card_name(card))
+    return used - free
 
 
 def _held_links(net: PetriNet, marking: dict[str, float], sides: Mapping[str, Mapping[str, Any]]) -> None:
