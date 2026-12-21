@@ -714,6 +714,30 @@ def test_the_engine_option_sacrifices_the_permanent_the_plan_sacrifices() -> Non
     assert agent.counters["line.sacrificeMismatch"] == 1
 
 
+def test_of_two_copies_the_engine_option_sacrifices_the_one_in_the_planned_state() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    fling = _fling()
+    net = build_petri_net([fling, WURM, WURM, OX, MOUNTAIN], [BEAR])
+    decision_ = _fling_decision(fling, [("b2", "w1"), ("b2", "w2")])
+    raw = decision_.game.raw
+    # two copies of one card: w1 attacking (tapped), w2 untapped and summoning sick
+    raw["players"][0]["battlefield"] = [
+        {"instanceId": "w1", "controller": ME, "owner": ME, "tapped": True, "summoningSick": False, "definition": WURM},
+        {"instanceId": "w2", "controller": ME, "owner": ME, "tapped": False, "summoningSick": True, "definition": WURM}]
+    raw["step"] = "declareBlockers"
+    raw["combat"] = {"attackers": [{"attackerId": "w1"}]}
+    agent = AdversarialPlannerAgent(Stub())
+    # the plan sacrifices the summoning-sick copy: the option that sacrifices that one
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Fling@Bear~Wurm@new"))] == ["cast-b2-w2"]
+    # the plan sacrifices the attacking copy: the option that sacrifices that one
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Fling@Bear~Wurm@atk"))] == ["cast-b2-w1"]
+    assert agent.counters["line.sacrificeState"] == 0
+    # no copy in the planned state (none ready and untapped): every option of the card, counted
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Fling@Bear~Wurm"))] == ["cast-b2-w1", "cast-b2-w2"]
+    assert agent.counters["line.sacrificeState"] == 1
+
+
 def _line_to(net: Any, changes: dict[str, float]) -> tuple[Node, Node, dict[str, Any]]:
     """A proven line: the root, my move, the opponent's pass, a node with `changes` applied."""
     from deepdeck_examples.effect_graph.search import Step
@@ -806,6 +830,24 @@ def test_two_lands_making_one_colour_are_one_class_and_payments_differ_by_colour
     assert len(moves) == 2
     mover.all_payments = False  # the greedy payment only
     assert len(mover.moves(marking, choices=[bolt], forced=False)) == 1
+
+
+def test_interchangeable_taps_before_a_cast_are_one_move_not_one_per_order() -> None:
+    """Five lands making {R} under four names, a {3}{R} spell: one payment (four taps of one class),
+    so one move, not one per order or per choice of the four lands."""
+    peak, crag, cliff = ({"name": n, "typeLine": "Land — Mountain", "manaCost": "", "rules": []}
+                         for n in ("Peak", "Crag", "Cliff"))
+    fireball = {**BOLT, "name": "Fireball", "manaCost": "{3}{R}"}
+    net = build_petri_net([fireball, MOUNTAIN, peak, crag, cliff], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"bf:me:Mountain": 2, "bf:me:Peak": 1, "bf:me:Crag": 1, "bf:me:Cliff": 1, "lands:me": 5,
+                    "hand:me:Fireball": 1, "hand:me": 1})
+    cast = next(t for t in net.transitions.values() if t.kind == "cast" and t.card == "Fireball")
+    mover = AndOrSearch(net, "me").my_moves
+    assert len({mover.mana_group[f"mana:me:{n}:type:R"] for n in ("Mountain", "Peak", "Crag", "Cliff")}) == 1
+    assert len(mover.payments(marking, cast)) == 1
+    moves = [steps for steps, _ in mover.moves(marking, choices=[cast], forced=False)]
+    assert len(moves) == 1 and len(moves[0]) == 5  # four taps, then the cast
 
 
 def test_a_land_with_another_use_is_its_own_class() -> None:

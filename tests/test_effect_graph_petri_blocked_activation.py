@@ -45,7 +45,7 @@ def test_a_blocked_attacker_activates_after_blocks_and_strikes_for_more() -> Non
     assert pumps and all(t.provenance.get("source") == "blockedKind" for t in pumps)
     marking = net.fire(marking, pumps[0])
     assert marking.get("bf:me:Rock", 0) == 0 and marking["boostEot:me:Eater"] == 2
-    marking = net.fire(net.fire(marking, "pass:me:declareBlockers"), "pass:me:firstStrikeDamage")
+    marking = net.fire(marking, "pass:me:declareBlockers")  # no first strike: straight to combat damage
     marking = net.fire(marking, "strike:me:Eater:opponent:Wall:combatDamage")
     assert marking["dmg:opponent:Wall"] == 3  # its power 1, pumped by 2
 

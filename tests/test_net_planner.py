@@ -173,6 +173,16 @@ def test_the_creature_the_plan_sacrifices_is_chosen_as_the_effect_resolves() -> 
                                               "candidateCardInstanceIds": ["b1", "w1"], "minimum": 1, "maximum": 1}},
                          Game(raw, ME))
     assert asyncio.run(agent.make_decision(selection)).card_instance_ids == ["w1"]  # answered with its card
+    # two copies of the card, one tapped: the one in the state the plan's step sacrifices it in
+    raw["players"][0]["battlefield"].append({"instanceId": "w2", "controller": ME, "tapped": True,
+                                             "summoningSick": False, "definition": wurm})
+    copies = [{"id": f"pick-{i}", "kind": "chooseResolution", "label": f"Choose {i}",
+               "decisions": {"sacrificePermanents": [i]}} for i in ("w1", "w2")]
+    agent._matching(cast, net, Step("cast:me:Offering~Wurm@tapped"))
+    choice = Decision("r", ME, {"id": "r", "kind": "resolutionChoice", "playerId": ME, "options": copies},
+                      Game(raw, ME))
+    assert asyncio.run(agent.make_decision(choice)).action_id == "pick-w2"
+    assert agent.counters["line.sacrificeState"] == 0
 
 
 def test_an_opponent_s_card_i_control_keeps_its_rules_in_the_net() -> None:

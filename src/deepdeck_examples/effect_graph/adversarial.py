@@ -589,6 +589,7 @@ class Mover:
         self.held_back = False
         pool, held = self._pool(marking, choices, forced)
         ids = {t.id for t in pool} if greedy_only else set()
+        assigns: list[Transition] = []
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held:
                 continue
@@ -599,6 +600,9 @@ class Mover:
                 self.held_back = True
                 continue
             if not self._open(t, after):
+                continue
+            if t.kind == "assign":
+                assigns.append(t)  # all of a combat's assignments are one move (`assignments`)
                 continue
             if self.all_payments:
                 payments = self.payments(marking, t)
@@ -625,6 +629,39 @@ class Mover:
                         break
                     current = self.net.fire(current, t)
                     out.append(((Step(t.id, times),), self.settle(current)))
+        if assigns:
+            out += self.assignments(marking, assigns)
+        return out
+
+    def assignments(self, marking: Mapping[str, float],
+                    assigns: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
+        """The division of the attackers' damage among their blockers (CR 510.1c: one turn-based
+        action of the damage step, no player gets priority within it) as moves: each move is a set
+        of assignments, every attacker kind at once, fired in one canonical order (by transition
+        id, a share given twice is the same transition fired twice), so a set is one move, never
+        several orders of it with the opponent answering in between. Sets that leave the same
+        position are one move. Only while no assignment of the attacker kind was made
+        (`split:{p}:{a}`, which every assignment grows): its whole division is that one move."""
+        order = sorted((t for t in assigns if not marking.get(str(t.provenance.get("split", "")), 0.0) > 0),
+                       key=lambda t: t.id)
+        out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        seen: set[Any] = set()
+        stack: list[tuple[dict[str, float], int, tuple[Step, ...]]] = [(dict(marking), 0, ())]
+        while stack:
+            current, first, steps = stack.pop()
+            for j in range(first, len(order)):
+                t = order[j]
+                if not self.net.enabled(current, t):
+                    continue
+                fired = self.net.fire(current, t)
+                chosen = (*steps, Step(t.id))
+                child = self.settle(fired)
+                key = marking_key(child)
+                if key not in seen:
+                    seen.add(key)
+                    out.append((chosen, child))
+                stack.append((fired, j, chosen))
+        out.sort(key=lambda move: [s.transition for s in move[0]])
         return out
 
 
