@@ -1042,7 +1042,10 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     owed_a = net.place(f"owedA:{p}:{a}:{q}:{label}", "combat", p)
     keywords = info["keywords"]
     first = infos[0]
-    lethal: Lin = const(1.0) if "deathtouch" in keywords else toughness_of(q, names[0], first)
+    # lethal damage counts the damage already marked on the blocker (CR 702.2c, 702.19c)
+    tough = toughness_of(q, names[0], first)
+    lethal: Lin = const(1.0) if "deathtouch" in keywords else \
+        Lin(tough.const, (*tough.terms, (-1.0, f"dmg:{q}:{names[0]}", False)), floor=0.0)
     inputs: list[tuple[str, Expr]] = [(f"atk:{p}:{a}", const(1))]
     outputs: list[tuple[str, Expr]] = [(pair, const(1)), (owed_a, const(len(steps))),
                                        (net.place(f"blockedKind:{p}:{a}", "combat", p), const(1))]
@@ -1069,12 +1072,23 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     if "trample" in keywords:
         # with trample, only what is left once every blocker has lethal damage goes to the player
         # (CR 702.19c): the blockers of the pair (two with menace) and the helpers that joined
-        # (`helpTough`); unassigned, the lethal shares past the first blocker's are left out
-        shares = [const(1.0) if "deathtouch" in keywords else toughness_of(q, b, binfo)
-                  for b, binfo in zip(names, infos, strict=True)]
-        excess = Lin(power.const - sum(x.const for x in shares),
-                     (*power.terms, *((-c, place, h) for x in shares for c, place, h in x.terms),
-                      (-1.0, net.place(f"helpTough:{p}:{a}", "combat", p), False)),
+        # (`helpTough`); unassigned, the lethal shares past the first blocker's are left out.
+        # A blocker's share is its toughness less the damage marked on it, and nothing once it
+        # left combat (a blocker that died in the first-strike step): per blocker kind, its
+        # toughness per creature of the kind still blocking (`blocking`, less those helping).
+        # Per kind: a creature of the kind blocking another attacker counts too (more held back)
+        shares: list[tuple[float, str, bool]] = []
+        for b, count in Counter(names).items():
+            binfo = infos[names.index(b)]
+            unit = 1.0 if "deathtouch" in keywords else float(binfo["toughness"])
+            shares += [(unit, f"blocking:{q}:{b}", False),
+                       (-unit, net.place(f"help:{p}:{a}:{q}:{b}", "combat", q), False)]
+            if "deathtouch" not in keywords:
+                bonus = toughness_of(q, b, binfo)
+                shares += [(count * c, place, h) for c, place, h in bonus.terms]
+                shares.append((-1.0, f"dmg:{q}:{b}", False))
+        excess = Lin(power.const, (*power.terms, *((-c, place, h) for c, place, h in shares),
+                                   (-1.0, net.place(f"helpTough:{p}:{a}", "combat", p), False)),
                      floor=0.0)
         strike_out.append((_player_damage(keywords, q), shielded(net, excess, q, p, True)))
     if _gains_life(keywords):
@@ -1083,16 +1097,18 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     # it to the pool the assigned blockers take from, ahead of the plain strike
     split_out: list[tuple[str, Expr]] = [(f"pool:{p}:{a}", power),
                                          *([(f"lifeGained:{p}", power)] if _gains_life(keywords) else [])]
-    for step in steps:
+    for i, step in enumerate(steps):
+        # one strike per damage step (double strike: the first-strike step takes one of the two)
+        due = [Guard(owed_a, ">=", const(len(steps) - i))]
         net.add(Transition(
             f"strike:{p}:{a}:{q}:{label}:{step}", "strike", p, info["card"], f"{a} strikes {label} ({step})",
-            batch=True, urgent=True, priority=1, inputs=[(owed_a, const(1))],
+            batch=True, urgent=True, priority=1, inputs=[(owed_a, const(1))], guards=list(due),
             reads=[(phase_place(p, step), const(1)), (pair, const(1))], outputs=list(strike_out),
         ))
         net.add(Transition(
             f"strike:{p}:{a}:{q}:{label}:{step}#split", "strike", p, info["card"],
             f"{a} strikes {label} and its helpers ({step})", batch=True, urgent=True, priority=2,
-            inputs=[(owed_a, const(1)), (f"split:{p}:{a}", const(1))],
+            inputs=[(owed_a, const(1)), (f"split:{p}:{a}", const(1))], guards=list(due),
             reads=[(phase_place(p, step), const(1)), (pair, const(1))], outputs=split_out,
         ))
     # the blockers' strikes on the attacker
@@ -1100,10 +1116,12 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
         owed_b = f"owedB:{p}:{a}:{q}:{label}:{b}"
         dealt: Expr = toughness_of(p, a, info) if "deathtouch" in binfo["keywords"] else \
             power_of(q, b, binfo)
-        for step in _strike_steps(binfo["keywords"]):
+        b_steps = _strike_steps(binfo["keywords"])
+        for i, step in enumerate(b_steps):
             net.add(Transition(
                 f"strike:{q}:{b}:{p}:{a}:{label}:{step}", "strike", q, binfo["card"],
                 f"{b} strikes {a} ({step})", batch=True, urgent=True, priority=1, inputs=[(owed_b, const(1))],
+                guards=[Guard(owed_b, ">=", const(len(b_steps) - i))],
                 reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
                 outputs=[(f"dmg:{p}:{a}", dealt), *_counter_damage(net, binfo["keywords"], p, a, dealt),
                          *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
@@ -1158,10 +1176,13 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
                  (owed, const(len(_strike_steps(binfo["keywords"]))))],
     ))
     dealt: Expr = toughness_of(p, a, info) if "deathtouch" in binfo["keywords"] else power_of(q, b, binfo)
-    for step in _strike_steps(binfo["keywords"]):
+    h_steps = _strike_steps(binfo["keywords"])
+    for i, step in enumerate(h_steps):
         net.add(Transition(
             f"strike:{q}:{b}:{p}:{a}:help:{step}", "strike", q, binfo["card"], f"{b} strikes {a} ({step})",
             batch=True, urgent=True, priority=1, inputs=[(owed, const(1))],
+            # one strike per helper and damage step: the strikes of the later steps stay owed
+            guards=[Guard(owed, ">=", Lin(1.0, ((len(h_steps) - i - 1.0, help_place, False),)))],
             reads=[(phase_place(p, step), const(1)), (help_place, const(1)), (f"blocking:{q}:{b}", const(1))],
             outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
                      *_doom(net, p, a, dealt, binfo["keywords"]), *_counter_damage(net, binfo["keywords"], p, a, dealt)],

@@ -129,3 +129,31 @@ def test_the_search_offers_no_declaration_that_leaves_a_lure_attacker_unblocked(
     node = Node(marking, mine=False, blocks_ok=True)
     answers = search.their_children(node, Landmarks(), frozenset())
     assert answers and all(child.marking.get("atk:me:Lure", 0) == 0 for _, child in answers)
+
+
+def test_trample_counts_the_damage_already_marked_on_the_blocker() -> None:
+    trampler, blocker = creature("Trampler", 6, 6, "trample"), creature("Blocker", 1, 2)
+    net = build_petri_net([trampler], [blocker])
+    marking = board(net, {"Trampler": 1}, {"Blocker": 1}, step="declareAttackers")
+    marking = to_step(net, net.fire(marking, "attack:me:Trampler"), "declareBlockers")
+    marking = net.fire(marking, "block:me:Trampler:opponent:Blocker")
+    marking["dmg:opponent:Blocker"] = 1  # one damage marked earlier this turn
+    assert damage(net, marking).get("lifeLost:opponent") == 5
+
+
+def test_a_double_strike_trampler_strikes_once_per_damage_step() -> None:
+    event = {"kind": "combatDamageToPlayer", "source": SELF}
+    striker = creature("Striker", 4, 4, "doubleStrike", "trample")
+    striker["rules"].append({"kind": "triggeredAbility", "source": SELF, "event": event, "effects": [
+        {"kind": "gainLife", "amount": {"kind": "integer", "value": 1},
+         "player": {"kind": "controllerOf", "object": SELF}}]})
+    net = build_petri_net([striker], [creature("Chump", 1, 1)])
+    marking = board(net, {"Striker": 1}, {"Chump": 1}, step="declareAttackers")
+    marking = to_step(net, net.fire(marking, "attack:me:Striker"), "declareBlockers")
+    marking = net.fire(marking, "block:me:Striker:opponent:Chump")
+    marking = net.settle(to_step(net, marking, "firstStrikeDamage"))
+    assert marking.get("lifeLost:opponent") == 3  # power less the blocker's lethal 1
+    assert marking.get("gy:opponent:Chump") == 1  # it died in the first-strike step
+    marking = net.settle(to_step(net, marking, "combatDamage"))
+    assert marking.get("lifeLost:opponent") == 3 + 4  # the dead blocker absorbs nothing
+    assert marking.get("lifeGained:me") == 2  # the trigger once per damage step
