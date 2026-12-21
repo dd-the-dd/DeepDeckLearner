@@ -189,10 +189,16 @@ class Place:
     that only grow and the end-of-game places are not conserved."""
 
 
+ORDER = "order"
+"""The family of a guard that only puts moves in order (`Guard`)."""
+
+
 @dataclass
 class Guard:
     """`place >= rhs` or `place <= rhs`. A `prohibition` guard (a hoser's inhibitor) is ignored by
-    the relaxation; a structural one (a player who has lost) is kept."""
+    the relaxation; a structural one (a player who has lost) is kept. An `order` guard ("nothing
+    waits": a draw asked for, a move on the stack, a known top card) only puts moves in order: the
+    relaxation, which never takes a token away, would hold it closed for good, so it ignores it."""
 
     place: str
     op: str
@@ -6488,7 +6494,7 @@ class NetBuilder:
                     f"{base.id}@{kind}~cast{'' if place.startswith('bf:') else '@' + place.split(':', 1)[0]}",
                     first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
-                    guards=[*base.guards, Guard(lock, "<=", const(0))],
+                    guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],
                     outputs=[(mark, const(1)), (lock, const(1))], generic=base.generic, max_fires=base.max_fires,
                     urgent=first.urgent, priority=first.priority,
                     provenance={**first.provenance, "held": mark}))
@@ -6526,7 +6532,7 @@ class NetBuilder:
         for lock in sorted({f"stack:{first.side}" for (_, _, _), (first, *_) in held.items()}):
             for t in self.net.transitions.values():
                 if t.kind == "pass":
-                    t.guards.append(Guard(lock, "<=", const(0)))
+                    t.guards.append(Guard(lock, "<=", const(0), ORDER))
         self._retargets(retarget, originals)
 
     def dredges(self) -> None:
@@ -6555,7 +6561,7 @@ class NetBuilder:
     def draws_at_once(self) -> None:
         """A draw a step, spell or ability asks for (`drawReq`) happens as it is asked (CR 121.1,
         608.2): no step ends while one waits, so a draw is not placed at every later step."""
-        waits = [Guard(f"drawReq:{q}", "<=", const(0)) for q in self.net.players
+        waits = [Guard(f"drawReq:{q}", "<=", const(0), ORDER) for q in self.net.players
                  if f"drawReq:{q}" in self.net.places]
         for t in self.net.transitions.values():
             if t.kind == "pass":
@@ -6685,7 +6691,7 @@ class NetBuilder:
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
                 if t.kind == "draw":
-                    t.guards.append(Guard(known, "<=", const(0)))  # the chance: nothing known on top
+                    t.guards.append(Guard(known, "<=", const(0), ORDER))  # the chance: nothing known on top
                     name = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"{library}:")), None)
                     if name is None:
                         continue
