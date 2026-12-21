@@ -59,8 +59,8 @@ from .petri import (
     PetriNet,
     Transition,
     Unless,
-    dead_places,
     block_requirements,
+    dead_places,
     instant_window,
     phase_place,
 )
