@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from test_net_adversary import _link, position
 
 from deepdeck_examples.effect_graph.adversarial import INF, AndOrSearch, Node
@@ -17,11 +15,8 @@ class DeadPlacesLeftOut(AndOrSearch):
     """A transposition key without a place no outcome reads (the pending trigger's): the position
     with the trigger pending and the one after it is declined and the opponent passes are one."""
 
-    @staticmethod
-    def _key(node: Node) -> Any:
-        if node.mkey is None:
-            node.mkey = marking_key({p: v for p, v in node.marking.items() if p != PENDING})
-        return (node.mkey, node.mine, node.blocks_ok, node.after, node.outcomes is not None)
+    def _live_key(self, node: Node) -> tuple[tuple[str, float], ...]:
+        return marking_key({p: v for p, v in node.marking.items() if p != PENDING})
 
 
 def test_a_declined_trigger_back_to_its_own_position_ends_the_search() -> None:
