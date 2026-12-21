@@ -187,6 +187,7 @@ class _Prover:
 
     def __init__(self, status: str) -> None:
         self.status = status
+        self.last: list[dict[str, Any]] = []  # the workers' replies (`_record_workers`): none here
 
     def prove(self, search: AndOrSearch, marking: Any, *, max_nodes: int, max_seconds: float) -> AdversarialResult:
         root = Node(dict(marking), mine=True, pn=INF, dn=0.0, evaluated=True, cut=self.status == UNPROVEN)
