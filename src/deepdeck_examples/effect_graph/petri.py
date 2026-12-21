@@ -2226,8 +2226,8 @@ class NetBuilder:
             elif kind == "consumes" and edge["to"] == ability:
                 _, owner, resource = str(edge["from"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
-                if resource == "life" and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
-                    continue  # a life cost: the rule's costs pay it, with its amount
+                if resource in {"life", "counters"} and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
+                    continue  # a life or counter cost: the rule's costs pay it, with its amount
                 if resource == "life":
                     arc = (f"lifeLost:{owner}", self._unless_controls(amount, owner, edge.get("playerWhere")))
                     outputs.append(arc)
@@ -3838,7 +3838,8 @@ class NetBuilder:
                 inputs.append((f"counters:{side}", self.quantity(cost.get("count"), side)))
         if rule.get("activationLimit"):
             once = self.net.place(f"once:{side}:{name}", "rule", side)
-            inputs.append((once, const(1)))
+            if not any(place == once for place, _ in inputs):  # a loyalty cost is once per turn already
+                inputs.append((once, const(1)))
         if here == "bf":
             if tapped:
                 inputs.append((f"bf:{side}:{name}", const(1)))
@@ -7363,6 +7364,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         counters = player.get("counters") or {}
         if isinstance(counters, Mapping):
             marking[f"poison:{side}"] = _number(counters.get("poison"))
+            # the player's other counters (energy, ...) pay `payPlayerCounters` costs from the
+            # side's counter pool; a planeswalker's loyalty is added to it below
+            marking[f"counters:{side}"] = sum(_number(v) for k, v in counters.items() if k != "poison")
         hand = player.get("hand")
         hand_cards = [c for c in hand if isinstance(c, Mapping)] if isinstance(hand, list) else []
         marking[f"hand:{side}"] = float(len(hand_cards)) if hand_cards or isinstance(hand, list) else \
@@ -7439,6 +7443,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 minus = _number((card.get("counters") or {}).get("-1/-1")) if isinstance(card.get("counters"), Mapping) else 0.0
                 if minus and f"mctr:{side}:{kind}" in net.places:
                     marking[f"mctr:{side}:{kind}"] += minus
+            loyalty = _number((card.get("counters") or {}).get("loyalty")) if isinstance(card.get("counters"), Mapping) else 0.0
+            if loyalty:
+                marking[f"counters:{side}"] = marking.get(f"counters:{side}", 0.0) + loyalty  # `payLoyalty`
             lore = _number((card.get("counters") or {}).get("lore")) if isinstance(card.get("counters"), Mapping) else 0.0
             if lore and f"lore:{side}:{name}:{int(lore)}" in net.places:
                 marking[f"lore:{side}:{name}:{int(lore)}"] += 1  # a Saga's chapter (`sagas`)
