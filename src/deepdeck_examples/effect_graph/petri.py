@@ -3793,10 +3793,10 @@ class NetBuilder:
         return guard
 
     def _pump_variants(self, base: Transition, q: str, kind: str, info: Mapping[str, Any],
-                       pump: tuple[float, float], kept: list[tuple[str, Expr]], name: Callable[[str], str],
+                       pump: tuple[float, float], kept: list[tuple[str, Expr]], ident: tuple[str, str],
                        provenance: Mapping[str, Any]) -> list[Transition]:
         """+X/+Y until end of turn on one target creature of `q`'s `kind` (CR 611.2c, 613.1: on that
-        object alone), one variant per place it may be in (`name` gives each its id), `kept` the
+        object alone), one variant per place it may be in (`ident`: its id before and after the place), `kept` the
         base move's other outputs:
 
         - a kind its side holds once: the kind's end-of-turn bonus (`boostEot`, `toughEot`) is
@@ -3817,22 +3817,23 @@ class NetBuilder:
             if place not in self.net.places:
                 continue
             label = f"{base.label} -> {kind}"
+            name = f"{ident[0]}{'' if zone == 'bf' else '@' + zone}{ident[1]}"
             if movable and zone != "blocking":
                 into = pumped_kind(self.net, q, kind, pump)
                 out.append(Transition(
-                    name(zone), base.kind, base.side, base.card, f"{label} (that one pumped)",
+                    name, base.kind, base.side, base.card, f"{label} (that one pumped)",
                     inputs=[*base.inputs, (place, const(1))], reads=list(base.reads), guards=list(base.guards),
                     outputs=[*kept, (f"{zone}:{q}:{into}", const(1))], generic=base.generic,
                     max_fires=base.max_fires, provenance={**provenance, "pumpedKind": into}))
                 continue
             alone = [self._count_guard(q, kind, "<=", 1.0)] if several else []
             out.append(Transition(
-                name(zone), base.kind, base.side, base.card, label,
+                name, base.kind, base.side, base.card, label,
                 inputs=list(base.inputs), reads=[*base.reads, (place, const(1))], guards=[*base.guards, *alone],
                 outputs=[*kept, *bonus], generic=base.generic, max_fires=base.max_fires, provenance=dict(provenance)))
             if several and base.side != "me" and q == base.side:
                 out.append(Transition(
-                    f"{name(zone)}:kind", base.kind, base.side, base.card, f"{label} (each of the kind)",
+                    f"{name}:kind", base.kind, base.side, base.card, f"{label} (each of the kind)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
                     guards=[*base.guards, self._count_guard(q, kind, ">=", 2.0)],
                     outputs=[*kept, *bonus], generic=base.generic, max_fires=base.max_fires,
@@ -3947,8 +3948,7 @@ class NetBuilder:
                 own = next((arc for arc in base.outputs if arc[0] == f"powerEot:{side}"), None)
                 out += self._pump_variants(
                     base, q, kind, info, pump, [arc for arc in base.outputs if arc is not own],
-                    lambda zone, q=q, kind=kind: f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}"
-                                                 f"{':mine' if q == side else ''}",
+                    (f"{base.id}@{kind}", ":mine" if q == side else ""),
                     {**base.provenance, "target": kind, "effect": effect})
                 continue
             finish: list[Guard] = []
@@ -8798,8 +8798,7 @@ class NetBuilder:
             kept = [arc for arc in t.outputs if arc is not wide[0] and arc != wide[0]]
             for kind in kinds:
                 for variant in self._pump_variants(
-                        t, side, kind, self.net.kinds[(side, kind)], pump, kept,
-                        lambda zone, kind=kind, tid=t.id: f"{tid}@pump:{kind}{'' if zone == 'bf' else '@' + zone}",
+                        t, side, kind, self.net.kinds[(side, kind)], pump, kept, (f"{t.id}@pump:{kind}", ""),
                         {**t.provenance, "target": kind, "pumped": kind}):
                     # its resets and transfers kept (`_pump_variants` makes a target's variant)
                     self.net.add(replace(variant, resets=list(t.resets), transfers=list(t.transfers)))
