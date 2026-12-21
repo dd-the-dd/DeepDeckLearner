@@ -171,6 +171,15 @@ class CardWalker:
             # the controller of the permanent the event names ("whenever a creature an opponent
             # controls dies, that creature's controller loses 2 life"): whose the event says
             return self.sides(self.event["player"])
+        if kind in {"ownerOf", "controllerOf"} and target.get("kind") == "combatCounterpart":
+            # the other creature of a block ("that creature's controller"): an opponent's, when
+            # the event's own combatant is this permanent (CR 509.1a: a player's creatures block
+            # an opponent's attackers)
+            events = (self.event.get("events") or []) if self.event.get("kind") == "oneOf" else [self.event]
+            own = bool(events) and all(isinstance(e, Mapping) and e.get("lemma") == "block" and
+                                       ((e.get("subject") or {}).get("object") or {}).get("kind") == "self"
+                                       for e in events)
+            return [other(self.side)] if own else [self.side, other(self.side)]
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in {"chosenTarget", "target"}:
             # The chosen card may belong to either player unless its candidates say otherwise.
             zone = (self.bindings.get(str(target.get("id", ""))) or {}).get("zone") or {}

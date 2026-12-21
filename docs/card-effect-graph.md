@@ -1284,7 +1284,7 @@ biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
   and the dies triggers listed as not read above. Among the positions of an external puzzle set,
   it also misses:
   - "sacrifice unless you pay";
-  - block and attack triggers (`eventPattern`);
+  - attack triggers (`eventPattern`; a creature's own block triggers are read, `_block_event`);
   - regeneration shields;
   - a planeswalker's loyalty;
   - counters put on several creatures at once;

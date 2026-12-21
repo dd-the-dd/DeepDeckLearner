@@ -57,6 +57,7 @@ from .petri import (
     PetriNet,
     Transition,
     Unless,
+    block_requirements,
     instant_window,
     phase_place,
 )
@@ -770,9 +771,11 @@ class AndOrSearch:
         self._block_needs: dict[str, frozenset[str]] | None = None
         """Each block's places that it needs a token from and that no block writes (computed once)."""
         passing = net.transitions.get(f"pass:{player}:declareBlockers")
-        self._must_block = [g for g in (passing.guards if passing else []) if g.place.startswith("atk:")]
-        """The block requirements (`petri.block_requirements`): the defender's declaration ends
-        only once they hold."""
+        required = block_requirements(net, player) if passing else []
+        self._must_block = [g for g in (passing.guards if passing else []) if g in required]
+        """The block requirements (`petri.block_requirements`: an attacker that must be blocked
+        is, every creature able to block one that all must block does): the defender's
+        declaration ends only once they hold."""
         self.defer_payments = True
         """A node of mine is expanded first with each move's greedy payment; the others are added
         only if every child is disproven (a proof stands as it is; a disproof has tried every
