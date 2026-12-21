@@ -811,6 +811,24 @@ def test_an_adventure_is_cast_from_the_hand_then_its_creature_from_exile() -> No
         [(p, w.value({})) for p, w in cast.inputs]
 
 
+
+def test_only_an_exiled_adventurer_the_engine_lets_cast_is_read_as_on_an_adventure() -> None:
+    net = build_petri_net([SCOUT] * 5, [BEAR] * 20)
+    exiled = [{"instanceId": f"s{i}", "controller": "p1", "owner": "p1", "definition": SCOUT} for i in (1, 2)]
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [],
+                                "exile": exiled},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain",
+                   "permissions": [{"kind": "adventureCastPermission", "action": "play", "cardInstanceId": "s1",
+                                    "playerId": "p1", "whileInZone": "exile"}]}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking["exile:me"] == 2  # s2 was exiled some other way: not castable from there
+    assert marking["adventure:me:Scout // Boon"] == 1 and marking["adventure:me"] == 1
+    del observation["permissions"]  # the Engine omits an empty list: nothing is on an adventure
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking.get("adventure:me:Scout // Boon", 0) == 0 and marking.get("adventure:me", 0) == 0
+
+
 BEAST_FACES: dict[str, Any] = {  # a modal double-faced card: a 3/3 for {1}{G}{G}, or a land that enters tapped
     "name": "Beast // Grove", "typeLine": "Creature — Beast // Land", "manaCost": "{1}{G}{G}",
     "power": "3", "toughness": "3",
@@ -1056,6 +1074,36 @@ def test_an_equipment_moves_its_bonus_from_the_creature_it_was_on() -> None:
     assert "attach:me:Rig:stays" in net.transitions and "equip:me:Rig" in net.transitions
 
 
+BLADE: dict[str, Any] = {  # equipped creature gets +3/+0; equip {1}
+    "name": "Blade", "typeLine": "Artifact — Equipment", "manaCost": "{1}",
+    "rules": [{"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+                  {"kind": "modifyPowerToughness", "objects": {"kind": "attachedPermanent", "attachment": {"kind": "self"}},
+                   "power": {"kind": "integer", "value": 3}, "toughness": {"kind": "integer", "value": 0}}]},
+              {"kind": "keywordAbility", "source": {"kind": "self"},
+               "ability": {"kind": "equip", "costs": [{"kind": "payMana", "manaCost": "{1}"}]}}],
+}
+
+
+def test_an_open_equip_request_is_no_dead_end_for_the_relaxation_or_the_proof() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+
+    ox = {"name": "Ox", "typeLine": "Creature — Ox", "manaCost": "{1}", "power": "1", "toughness": "1", "rules": []}
+    elk = {"name": "Elk", "typeLine": "Creature — Elk", "manaCost": "{1}", "power": "1", "toughness": "1", "rules": []}
+    net = build_petri_net([BLADE] * 4 + [ox] * 8 + [elk] * 8, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    # the Blade is on a summoning-sick Ox; moved to the Elk, the Elk's attack deals the 4 left
+    marking.update({"bf:me:Blade": 1, "carry:me:Blade:Ox": 1, "boost:me:Ox": 3, "new:me:Ox": 1, "bf:me:Elk": 1,
+                    "creatures:me": 2, "perms:me": 3, "mana:me": 1, "mana:me:C": 1, "startLife:opponent": 4,
+                    "attacks:me": 1})
+    marking = net.settle(marking)
+    asked = net.settle(net.fire(marking, "equip:me:Blade"))
+    assert asked["equipReq:me:Blade"] == 1
+    assert Relaxation(net, "me").evaluate(asked).h < math.inf  # the request is answered, not a wall
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=3000, max_seconds=10)
+    assert result.status == "proven"
+    assert "attach:me:Blade:Ox>Elk" in [s.transition for steps, _ in result.line for s in steps]
+
+
 def test_the_reader_places_an_equipment_on_the_creature_it_is_attached_to() -> None:
     net = build_petri_net([RIG] * 5 + [BEAR] * 15, [BEAR] * 20)
     bear = {"instanceId": "b1", "controller": "p1", "owner": "p1", "definition": BEAR}
@@ -1175,6 +1223,11 @@ def test_a_target_opponent_discards_what_their_hand_holds() -> None:
     marking.update({"hand:me": 2})
     after = net.settle(marking)
     assert after["hand:me"] == 1 and after["gy:me"] == 1 and after["hand:opponent"] == 3
+    # a hand of named cards: the card discarded goes to the graveyard by name, never the count alone
+    marking.update({"hand:me": 1, "hand:me:Bear": 1})
+    after = net.settle(marking)
+    assert not after.get("hand:me") and not after.get("hand:me:Bear") and after["gy:me:Bear"] == 1
+    assert net.transitions["trigger:opponent:Spite:0~discard:Bear"].provenance["discards"] == "Bear"
 
 
 def test_an_ability_granting_a_keyword_the_creature_has_may_be_activated_again() -> None:

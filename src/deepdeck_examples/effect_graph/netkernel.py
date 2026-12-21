@@ -133,7 +133,7 @@ def build_net_kernel(net: PetriNet) -> Any:
     arcs: dict[str, list[Any]] = {k: [] for k in (
         "in0", "rd0", "ou0", "gd0", "rs0", "tr0", "in_place", "in_expr", "rd_place", "rd_expr", "ou_place",
         "ou_expr", "gd_place", "gd_op", "gd_expr", "rs_place", "tr_src", "tr_dst", "gen_side", "gen_expr",
-        "side_pool", "side_col", "maxf", "fired_place", "urgent", "u_list", "u_prio", "always")}
+        "side_pool", "side_col", "maxf", "fired_place", "urgent", "in_dup", "in_twice", "u_list", "u_prio", "always")}
     sides: dict[str, int] = {}
     for t in tobjs:
         for key, place_key, expr_key, items in (("in0", "in_place", "in_expr", t.inputs),
@@ -170,6 +170,12 @@ def build_net_kernel(net: PetriNet) -> Any:
         arcs["maxf"].append(float(t.max_fires) if t.max_fires is not None else -1.0)
         arcs["fired_place"].append(prog.place(f"fired:{t.id}") if t.max_fires is not None else 0)
         arcs["urgent"].append(1 if t.urgent else 0)
+        taken = [place for place, _ in t.inputs]
+        twice = {place for place in taken if taken.count(place) > 1}
+        arcs["in_dup"].append(1 if twice else 0)
+        # 1: a fixed amount, taken first; 2: a weight that reads the marking (`_input_takes`)
+        arcs["in_twice"] += [0 if place not in twice else 1 if weight.constant() is not None else 2
+                             for place, weight in t.inputs]
     if len(COLORS) != 6 or COLORS[5] != "C":
         raise Unsupported("colours")
     for key in ("in0", "rd0", "ou0", "gd0", "rs0", "tr0"):
