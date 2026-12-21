@@ -397,11 +397,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         sound = andor.sound(node)
         if not sound:
             self.counters["proof.unsoundBlocks"] += 1
-        approximations = proof_approximations(andor.proof_nodes(node))
+        approximations = andor.approximations(node)
         for place in approximations:
             # a node of the proof went through a move that approximates the rules (`approx…`: -1/-1
             # counters dropped on a kind of several, an opponent's targets capped at two, a search of
-            # hidden zones, ...)
+            # hidden zones, ...), here or in a proof another parallel worker found (an imported
+            # node's flags)
             self.counters[f"proof.{place}"] += 1
         self._proof = {"how": how, "responses": responses, "line": line, "unsoundBlocks": not sound,
                        "approximations": approximations}

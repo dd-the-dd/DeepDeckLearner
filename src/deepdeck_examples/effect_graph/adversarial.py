@@ -86,6 +86,18 @@ PROPAGATE_CAP = 5000
 """Node updates one expansion may pass up through the parents of shared positions."""
 STOP_EVERY = 32
 """Nodes between two asks of `AndOrSearch.stop`."""
+SHARED_PROVEN = 1
+SHARED_DISPROVEN = 2
+"""A solved position's status in a table shared by parallel workers (`AndOrSearch.shared`)."""
+APPROX = "approx"
+"""The prefix of the net's approximation places (`approxCounters`, ...): a position holding a
+token there was reached through a move that approximates the rules."""
+SOME_BLOCKS = 1
+"""Proof flag (bit 0): an opponent's node of the proof searched only some blocks (`Node.some_blocks`).
+Bit 1 + i: the proof holds the search's i-th approximation place (`AndOrSearch.approx_places`)."""
+APPROX_BITS = 62
+"""Approximation places with a bit of their own; the others share the last bit (`APPROX_OTHER`)."""
+APPROX_OTHER = "approxOther"
 PAYMENTS = 16
 """Distinct payments tried per move (the greedy one first)."""
 PAYMENT_SLACK = 2
@@ -620,6 +632,17 @@ class Node:
     some_blocks: bool = False
     """An opponent's node whose block answers are the natural ones only, not every block the net
     allows (`AndOrSearch.block_sets`): a proof through it does not cover every block."""
+    flags: int = -1
+    """Once solved and passed to the shared table: the flags of its proof (`SOME_BLOCKS` and one
+    bit per approximation place, `AndOrSearch.proof_flags`; 0 for a disproof); -1 before."""
+    imported: int = -1
+    """A result read from the shared table (another worker solved this position): the flags of
+    that worker's proof; -1 when not imported. Such a node has no children here: the proof
+    below it is the other worker's (`parallel.py` grafts it), its flags are kept here."""
+    source: int = -1
+    """An imported node's worker (the one that solved it)."""
+    mkey: Any = field(default=None, repr=False, compare=False)
+    """Its marking's `marking_key`, kept once computed (the table's key and the shared one)."""
     parents: list[Node] = field(default_factory=list, repr=False, compare=False)
     """The nodes that have this one as a child: one position reached by several move orders is
     one node with several parents, and a change of its numbers is passed to each of them."""
@@ -764,6 +787,17 @@ class AndOrSearch:
         self.slept = 0
         """Moves of mine left out by the reduction in the last `prove`."""
         self._places: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+        self.shared: Any = None
+        """A table of solved positions shared with other workers (`shared_table.SharedTable`,
+        set by `parallel.py`): each position this search solves is published there, and a
+        position found there is taken as solved, its flags kept (`Node.imported`)."""
+        self.approx_places = sorted(p for p in net.places if p.startswith(APPROX))
+        """The net's approximation places, in a fixed order: place i is flag bit 1 + i."""
+        self._approx_bits = [(p, 2 << min(i, APPROX_BITS - 1)) for i, p in enumerate(self.approx_places)]
+        self._tainted = False
+        """A cut that depends on the path (a node with only cycles left) or a disproof with
+        payments held back happened in this search: later disproofs may rest on it and are no
+        longer published (proofs still are: a cut only ever withholds a proof)."""
 
     # -- evaluations, cached per marking
 
@@ -1045,6 +1079,7 @@ class AndOrSearch:
             self._table: dict[Any, Node] = {self._key(root): root}
         self._tree = tree
         self._root = root
+        self._tainted = False
         nodes = 0
         if not root.evaluated:
             self._init(root, horizon)
@@ -1060,13 +1095,16 @@ class AndOrSearch:
                 pick = self._most_proving(current, on_path)
                 if pick is None:
                     current.pn, current.dn = (INF, 0.0)  # only cycles left: no progress here
+                    self._tainted = True
                     break
                 current = pick
                 path.append(current)
                 on_path.add(id(current))
             if not current.evaluated:
                 self._init(current, horizon)
-            elif current.children is None:
+            elif current.children is None and current.imported < 0 \
+                    and not (self.shared is not None and self._import(current)):
+                # (a node another worker solved, imported now or before, is not expanded here)
                 nodes += 1
                 self._expand(current, their_plan, horizon)
             self._propagate(current)
@@ -1088,6 +1126,8 @@ class AndOrSearch:
         if node.terminal is not None:
             node.pn, node.dn = INF, 0.0
             return
+        if self.shared is not None and self._import(node):
+            return
         h = self.h(node.marking).h
         node.h_me = h
         if h == INF:
@@ -1099,7 +1139,105 @@ class AndOrSearch:
 
     @staticmethod
     def _key(node: Node) -> Any:
-        return (marking_key(node.marking), node.mine, node.blocks_ok, node.after, node.outcomes is not None)
+        if node.mkey is None:
+            node.mkey = marking_key(node.marking)
+        return (node.mkey, node.mine, node.blocks_ok, node.after, node.outcomes is not None)
+
+    @staticmethod
+    def shared_key(node: Node) -> Any:
+        """`_key` with no None in it (the hash of None is its address, not the same in every process)."""
+        if node.mkey is None:
+            node.mkey = marking_key(node.marking)
+        return (node.mkey, node.mine, node.blocks_ok, node.after or "", node.outcomes is not None)
+
+    # -- the table shared by parallel workers
+
+    def _import(self, node: Node) -> bool:
+        """Take `node` as solved when the shared table holds it (another worker solved it)."""
+        if node is self._root and self.root_part is not None:
+            return False  # a split's root: another share's disproof is not this one's
+        hit = self.shared.lookup(self.shared_key(node))
+        if hit is None:
+            return False
+        status, flags, worker = hit
+        node.evaluated = True
+        node.pn, node.dn = (0.0, INF) if status == SHARED_PROVEN else (INF, 0.0)
+        node.flags = node.imported = flags if status == SHARED_PROVEN else 0
+        node.source = worker
+        return True
+
+    def _publish(self, node: Node) -> None:
+        """Write a node just solved to the shared table: a proof with its flags; a disproof only
+        when it rests on nothing path-dependent (no cycle cut so far, no partial-order reduction,
+        not a root share's)."""
+        if node.pn == 0:
+            self.shared.publish(self.shared_key(node), SHARED_PROVEN, self._proof_flags(node))
+            return
+        node.flags = 0
+        if node.held:
+            self._tainted = True  # disproven before every payment was tried
+        if self._tainted or self.reduce or (node is self._root and self.root_part is not None):
+            return
+        self.shared.publish(self.shared_key(node), SHARED_DISPROVEN, 0)
+
+    def _proof_flags(self, node: Node) -> int:
+        """The approximation flags of the proof below a proven node (itself included): my proven
+        move at my nodes, every answer at the opponent's, an imported node's own flags."""
+        if node.flags >= 0:
+            return node.flags
+        flags = self._own_flags(node)
+        node.flags = flags  # set before the children: a cycle ends here
+        if node.children and node.terminal is None:
+            if node.mine:
+                pick = self.proven_move(node)
+                if pick is not None:
+                    flags |= self._proof_flags(pick[1])
+            else:
+                for _, child in node.children:
+                    flags |= self._proof_flags(child)
+        node.flags = flags
+        return flags
+
+    def _own_flags(self, node: Node) -> int:
+        flags = SOME_BLOCKS if not node.mine and node.some_blocks else 0
+        marking = node.marking
+        for place, bit in self._approx_bits:
+            if marking.get(place, 0.0) > 0:
+                flags |= bit
+        return flags
+
+    def approximations(self, root: Node) -> list[str]:
+        """The approximation places the proof from `root` rests on, each once: those its
+        positions hold, and those an imported node's proof held (another worker's)."""
+        flags = self.proof_flags(root)
+        names = [p for i, p in enumerate(self.approx_places) if i < APPROX_BITS - 1 and flags & 2 << i]
+        if flags & 2 << (APPROX_BITS - 1):
+            last = self.approx_places[APPROX_BITS - 1:]
+            names += last if len(last) == 1 else [APPROX_OTHER]
+        return names
+
+    def proof_flags(self, root: Node) -> int:
+        """The flags of the proof from `root` as this tree holds it (`Node.flags`), every node
+        walked once, an imported node's flags included."""
+        flags = 0
+        stack, seen = [root], set()
+        while stack:
+            node = stack.pop()
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            flags |= self._own_flags(node)
+            if node.imported >= 0:
+                flags |= node.imported
+            if node.children is None or node.terminal is not None:
+                continue
+            if node.mine:
+                pick = self.proven_move(node)
+                if pick is not None:
+                    stack.append(pick[1])
+            else:
+                stack += [child for _, child in node.children]
+        return flags
 
     def chosen_draw(self, marking: Mapping[str, float]) -> bool:
         """Is my next draw mine to choose? Only when I have seen and ordered the whole library
@@ -1145,10 +1283,11 @@ class AndOrSearch:
         node.children = []
         for steps, child in children:
             # transpositions: one node per position (moves in another order reach the same one)
-            known = self._table.get(self._key(child))
+            key = self._key(child)
+            known = self._table.get(key)
             if known is not None and known is not child and known.children is None:
                 known.sleep &= child.sleep  # reached again: only what sleeps on both ways
-            child = self._table.setdefault(self._key(child), child)
+            child = self._table.setdefault(key, child)
             child.parents.append(node)
             if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
                 self._init(child, horizon)  # a finished game needs no h: its numbers are known now
@@ -1252,6 +1391,8 @@ class AndOrSearch:
             before = (node.pn, node.dn)
             self._update(node)
             updates += 1
+            if self.shared is not None and node.flags < 0 and (node.pn == 0 or node.dn == 0):
+                self._publish(node)
             if node is not start and (node.pn, node.dn) == before:
                 continue
             for parent in node.parents:
@@ -1341,6 +1482,8 @@ class AndOrSearch:
         stack, seen = [root], set()
         while stack:
             node = stack.pop()
+            if node.imported > 0 and node.imported & SOME_BLOCKS:
+                return False  # another worker's proof, over some blocks only
             if id(node) in seen or node.children is None or node.terminal is not None:
                 continue
             seen.add(id(node))
