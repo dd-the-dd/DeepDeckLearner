@@ -3827,6 +3827,9 @@ class NetBuilder:
         definition_of_aura = self.definitions.get(side, {}).get(name, {})
         if "controller" not in str(_enchant_filter(definition_of_aura)):
             owners.append(side if malus else other(side))
+        # "whenever enchanted creature deals damage, you gain that much life": its controller gains
+        # what the creature deals on whichever side it is (`_foreign_lifegain`), a line of its own
+        foreign_gain = LIFE_ON_DAMAGE in attached["keywords"]
         out: list[Transition] = []
         for (q, kind), info in sorted(self.net.kinds.items(), key=lambda item: (owners.index(item[0][0])
                                                                                if item[0][0] in owners else 9, item[0][1])):
@@ -3867,7 +3870,7 @@ class NetBuilder:
                 guards=list(base.guards),
                 outputs=[*base.outputs, *outputs], generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "enchants": kind,
-                            **({"unlikely": True} if q != owners[0] else {})},
+                            **({"unlikely": True} if q != owners[0] and not foreign_gain else {})},
             ))
         return out or [base]
 
