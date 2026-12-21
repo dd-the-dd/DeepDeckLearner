@@ -60,3 +60,43 @@ def test_the_card_put_on_top_is_drawn_next() -> None:
     assert topped["lib:me"] == 11 and not topped.get("gy:me:Thug")
     drawn = net.fire({**topped, "drawReq:me": 1}, "draw:me:Thug@top")
     assert drawn["hand:me:Thug"] == 1 and drawn["top:me:1:Priest"] == 1 and drawn["known:me"] == 1
+
+
+MIRE: dict[str, Any] = {  # when this land enters, you may put target creature card from your graveyard on top
+    "name": "Mire", "typeLine": "Land", "manaCost": "",
+    "rules": [{
+        "kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "card", "minimum": 1, "maximum": 1,
+             "candidates": {"kind": "cards", "where": {"kind": "cardTypeContains", "value": "Creature"},
+                            "zone": {"kind": "graveyard", "player": YOU}}}]},
+        "effects": [{"kind": "optionalEffects", "player": YOU, "effects": [
+            {"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "card"},
+             "to": {"kind": "library", "player": YOU, "position": "top"}}]}]}]}
+LANTERN: dict[str, Any] = {  # {T}: return target land card from your graveyard to the battlefield
+    "name": "Lantern", "typeLine": "Artifact", "manaCost": "{2}",
+    "rules": [{
+        "kind": "activatedAbility", "source": SELF, "costs": [{"kind": "tap", "object": SELF}],
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "card", "minimum": 1, "maximum": 1,
+             "candidates": {"kind": "cards", "where": {"kind": "cardTypeContains", "value": "Land"},
+                            "zone": {"kind": "graveyard", "player": YOU}}}]},
+        "effects": [{"kind": "moveCards", "cards": {"kind": "chosenTargets", "id": "card"},
+                     "to": {"kind": "battlefield", "player": YOU, "tapped": False}}]}]}
+
+
+def test_an_enter_trigger_with_no_creature_card_to_pick_is_removed_not_kept() -> None:
+    net = build_petri_net([MIRE] * 4 + [LANTERN] * 4 + [WOLF] * 12, [WOLF] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Lantern": 1, "perms:me": 1, "bf:me:Wolf": 1, "creatures:me": 1, "gy:me": 1,
+                    "gy:me:Mire": 1, "lib:me": 10, "lib:me:Wolf": 10})
+    entered = net.settle(net.fire(marking, "act:me:Lantern:0:Mire"))
+    assert entered["bf:me:Mire"] == 1 and not entered.get("trig:me:Mire:enter0")  # no target: removed
+    # the Wolf dies later: the trigger is gone, it cannot put the Wolf on top
+    died = {**entered, "bf:me:Wolf": 0, "creatures:me": 0, "gy:me": 1, "gy:me:Wolf": 1}
+    assert not [t.id for t in net.enabled_transitions(died) if t.id.startswith("trigger:me:Mire")]
+    # with a creature card there as it enters, the trigger picks it (its only choice: at once)
+    held = net.fire({**marking, "gy:me": 2, "gy:me:Wolf": 1}, "act:me:Lantern:0:Mire")
+    assert [t.id for t in net.enabled_transitions(held) if t.id.startswith("trigger:me:Mire")] == \
+        ["trigger:me:Mire:enter0:Wolf"]
+    assert net.settle(held)["top:me:1:Wolf"] == 1
