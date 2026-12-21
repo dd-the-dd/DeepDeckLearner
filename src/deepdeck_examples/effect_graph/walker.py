@@ -171,6 +171,15 @@ class CardWalker:
             # the controller of the permanent the event names ("whenever a creature an opponent
             # controls dies, that creature's controller loses 2 life"): whose the event says
             return self.sides(self.event["player"])
+        if kind in {"ownerOf", "controllerOf"} and target.get("kind") == "combatCounterpart":
+            # the other creature of a block ("that creature's controller"): an opponent's, when
+            # the event's own combatant is this permanent (CR 509.1a: a player's creatures block
+            # an opponent's attackers)
+            events = (self.event.get("events") or []) if self.event.get("kind") == "oneOf" else [self.event]
+            own = bool(events) and all(isinstance(e, Mapping) and e.get("lemma") == "block" and
+                                       ((e.get("subject") or {}).get("object") or {}).get("kind") == "self"
+                                       for e in events)
+            return [other(self.side)] if own else [self.side, other(self.side)]
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in {"chosenTarget", "target"}:
             # The chosen card may belong to either player unless its candidates say otherwise.
             zone = (self.bindings.get(str(target.get("id", ""))) or {}).get("zone") or {}
@@ -745,6 +754,15 @@ class CardWalker:
             self.effects(effect.get("else") or [], f"{path}.else", optional=optional)
         elif kind in {"forEachObject", "installDelayedStepTrigger", "installDelayedZoneChangeTrigger"}:
             self.effects(effect.get("effects") or [], f"{path}.effects", optional=optional)
+        elif kind == "installCreatedTrigger":
+            # A triggered ability the effect creates for a while (CR 603.7): its effects are walked
+            # under its own event, which names the card or permanent they act on.
+            outer = self.event
+            self.event = effect.get("event") or {}
+            try:
+                self.effects(effect.get("effects") or [], f"{path}.effects", optional=optional)
+            finally:
+                self.event = outer
         elif kind == "optionalPayCostPerformEffects":
             if isinstance(effect.get("cost"), Mapping):
                 self.cost(effect["cost"], f"{path}.cost")
@@ -1111,10 +1129,21 @@ class CardWalker:
             "anyTarget": ["life", "creatures"], "players": ["life"], "opponents": ["life"],
             "creatures": ["creatures"], "permanents": ["creatures"],
         }
+
+        def part_resources(kind: Any, where: Any) -> list[str]:
+            # permanents a filter keeps to planeswalkers or battles ("target opponent or
+            # planeswalker"): no creature among them, so no creature edge
+            types = _types_in(where)
+            if kind == "permanents" and types and types <= {"Planeswalker", "Battle"}:
+                return []
+            return table.get(str(kind), [])
+
         if candidates == "union":
-            resources = sorted({r for part in target.get("sets") or [] for r in table.get(str(part.get("kind")), [])})
+            resources = sorted({r for part in target.get("sets") or [] if isinstance(part, Mapping)
+                                for r in part_resources(part.get("kind"), part.get("where"))})
         else:
-            resources = table.get(str(candidates), ["life"] if recipient.get("kind") != "chosenTarget" else [])
+            resources = part_resources(candidates, target.get("where")) if candidates in table else \
+                ["life"] if recipient.get("kind") != "chosenTarget" else []
         if not resources:
             self.missing(f"dealDamage:{candidates}", path)
         for name in resources:
@@ -1131,6 +1160,8 @@ class CardWalker:
             return self.bindings.get(str(cards.get("id", "")))
         if kind == "cardsInZone":
             return {"zone": cards.get("zone"), "where": cards.get("where")}
+        if kind == "triggeringCard":
+            return self.event_card()
         if kind == "cardsExiledWithSource":
             # What this card exiled (Oblivion Ring): it comes back when the card leaves.
             return {"zone": {"kind": "exile"}, "where": None, "exiledWithSource": True}
@@ -1150,6 +1181,34 @@ class CardWalker:
             inner = self.bound(cards.get("objects") or {}) if kind == "filterObjects" else {"zone": cards.get("zone")}
             return None if inner is None else {**inner, "where": cards.get("where") or inner.get("where")}
         return None
+
+    def event_card(self) -> dict[str, Any] | None:
+        """The card the trigger's event names (`triggeringCard`): a permanent that died is in its
+        owner's graveyard, one put into exile is in exile (CR 400.7: the new object the ability
+        finds there). One binding per zone the event may put it in; None for another event."""
+        event = self.event
+        events = event.get("events") if event.get("kind") == "oneOf" else [event]
+        zones: list[dict[str, Any]] = []
+        for item in events or []:
+            if not isinstance(item, Mapping):
+                continue
+            kind = item.get("kind")
+            moved = ((item.get("subject") or {}).get("object") or {}) if kind == "eventPattern" else {}
+            if kind in {"permanentDied", "attachedPermanentDied"}:
+                to = "graveyard"
+            elif kind == "eventPattern" and item.get("lemma") == "move" and item.get("to") in {"graveyard", "exile"}:
+                to = str(item["to"])
+            else:
+                continue
+            player = item.get("player") if kind == "permanentDied" else moved.get("owner")
+            zone: dict[str, Any] = {"kind": to, **({"player": player} if isinstance(player, Mapping) else {})}
+            zones.append({"zone": zone, "where": item.get("where") or moved.get("where")})
+        if not zones:
+            return None
+        one = {"kind": "integer", "value": 1}
+        if len(zones) == 1:
+            return {**zones[0], "count": one, "eventCard": True}
+        return {"zones": zones, "where": None, "count": one, "eventCard": True}
 
     def move(self, effect: Mapping[str, Any], path: str, optional: bool | None) -> None:
         cards = effect.get("cards") or {}
@@ -1224,7 +1283,7 @@ class CardWalker:
                 self.emit(
                     "moves", origin, target, path, via=self.ability, quantity=quantity,
                     filter=filter_, optional=optional, chosen=source.get("chosen"),
-                    position=to.get("position"),
+                    position=to.get("position"), eventCard=source.get("eventCard"),
                 )
                 own = origin == self.b.resource(self.side, "graveyard")
                 if own and target.split(":")[-1] in {"library", "hand"}:
