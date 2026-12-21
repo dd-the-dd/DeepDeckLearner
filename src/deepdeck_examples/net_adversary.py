@@ -404,7 +404,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.counters[f"pns.{result.status}"] += 1
         if self.carry_tree and andor.resumed:
             self.counters["pns.resumed"] += 1
-        for key in ("added", "resumed"):
+        for key in ("added", "resumed", "walked"):
             self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
         result = self._verify_on(andor, marking, result, deadline)
         if result.status == "proven" and not self._adoptable(andor, result):
@@ -465,7 +465,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         search goes on from its tree (`AndOrSearch.prove` resumed: the verification goes on, and
         the search where a reply breaks the proof; after a parallel search, a search here). Each
         round must make progress (an expansion, a reply added, a leaf opened); the last result is
-        returned, proven, disproven or out of budget."""
+        returned, proven, disproven or out of budget. A round whose verification only walked
+        block declarations (a chunk settled, none beating the proof, `AndOrSearch.missing_replies`)
+        made progress too: the next round walks on."""
         while result.status == "proven" and andor.verify_proofs and not self._adoptable(andor, result):
             left = deadline - time.perf_counter()
             if left <= VERIFY_ON_MIN_S:
@@ -476,9 +478,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._split_verification(again)
             self._record(again)
             self.pns_ms.append(1000 * again.seconds)
-            for key in ("added", "resumed"):
+            for key in ("added", "resumed", "walked"):
                 self.counters[f"verify.{key}"] += int(again.verify.get(key, 0))
-            progress = again.nodes > 0 or any(int(again.verify.get(key, 0)) for key in ("added", "opened", "moved"))
+            progress = again.nodes > 0 or any(int(again.verify.get(key, 0))
+                                              for key in ("added", "opened", "moved", "walked"))
             result = again
             if not progress:
                 break
