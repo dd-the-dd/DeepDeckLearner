@@ -1855,6 +1855,9 @@ class NetBuilder:
         """The picks being expanded grant a keyword that carries a pump (`expand_picks`)."""
         self._bare_pumps: set[str] = set()
         """Untargeted bases of a mandatory pump, kept for the grant and dropped after it."""
+        self.spent_counters: set[str] = set()
+        """The `pctr:` places (`_own_counter`) a cost of their permanent's controller removes
+        counters from: the counters a proliferate adds to (`proliferates`)."""
         """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
         self._player_arcs: dict[str, dict[str, dict[str, list[tuple[str, Expr]]]]] = defaultdict(dict)
         """Per ability, per effect path: the life arc to each player an effect on a target player
@@ -2235,6 +2238,10 @@ class NetBuilder:
                             place = self.net.place(f"delayed:{owner}:{token}:{step}", "rule", owner)
                             self.delayed_exiles.add((owner, token, step))
                             outputs.append((place, amount))
+                elif resource == "counters" and (own := _own_counter(
+                        _node_at(ability_card.get("rules"), str(edge.get("provenance", {}).get("path", ""))))):
+                    # counters put on the ability's own permanent: its counters, not its controller's
+                    outputs.append((self.net.place(f"pctr:{side}:{name}:{own}", "counter", side), amount))
                 elif resource == "counters":
                     counter = str(edge.get("counter") or "")
                     outputs.append((f"poison:{owner}" if counter == "poison" else f"counters:{owner}", amount))
@@ -4001,6 +4008,11 @@ class NetBuilder:
                     inputs.append((loyalty, const(-amount)))
                 else:
                     outputs.append((loyalty, const(amount)))
+            elif kind == "removeCounters" and (own := _own_counter(cost)):
+                # "remove N counters from this permanent": from its own counters (`pctr:`)
+                place = self.net.place(f"pctr:{side}:{name}:{own}", "counter", side)
+                self.spent_counters.add(place)
+                inputs.append((place, self.quantity(cost.get("count"), side)))
             elif kind in {"removeCounters", "payPlayerCounters"}:
                 inputs.append((f"counters:{side}", self.quantity(cost.get("count"), side)))
         if rule.get("activationLimit"):
@@ -5043,9 +5055,11 @@ class NetBuilder:
     def proliferates(self) -> None:
         """A proliferate request resolves at once: one more poison counter on each opponent who
         has one, one more +1/+1 counter on each of its controller's creature kinds that have one,
-        one more -1/-1 counter on each of the opponent's that have one. A deliberate
-        under-approximation: the player chooses any subset (CR 701.27a); this is the subset that
-        helps them, never a counter that hurts them, so a proof that uses it holds."""
+        one more -1/-1 counter on each of the opponent's that have one, and one more counter of
+        each kind a cost of its controller's removes (`spent_counters`) on each of their
+        permanents' counter places that have one. A deliberate under-approximation: the player
+        chooses any subset (CR 701.27a); this is the subset that helps them, never a counter that
+        hurts them, so a proof that uses it holds."""
         from .graph import other
 
         for side in self.net.players:
@@ -5065,6 +5079,8 @@ class NetBuilder:
                 if q == foe and minus in self.net.places:
                     down = Lin(0.0, ((-1.0, minus, False),), floor=-1.0)  # -1 while it has one
                     outputs += [(minus, one(minus)), (f"boost:{q}:{kind}", down), (f"tough:{q}:{kind}", down)]
+            outputs += [(place, one(place)) for place in sorted(self.spent_counters)
+                        if place.startswith(f"pctr:{side}:")]
             self.net.add(Transition(f"proliferate:{side}", "trigger", side, None, f"{side} proliferates",
                                     inputs=[(request, const(1))], outputs=outputs, urgent=True,
                                     provenance={"path": "proliferate"}))
@@ -6556,6 +6572,7 @@ class NetBuilder:
         self.auras_leave()
         self.count_bonuses()
         self.artifacts_leave()
+        self.permanent_counters_leave()
         self.anthems_leave()
         self.left_this_turn()
         self.activation_gates()
@@ -7640,6 +7657,26 @@ class NetBuilder:
                         # -X when a copy stays: max(-X, X - X * copies there before it leaves)
                         t.outputs.append((place, Lin(amount, tuple((-amount, z, False) for z in zones), floor=-amount)))
 
+    def permanent_counters_leave(self) -> None:
+        """The counters on a card's permanents (`pctr:side:card:counter`) leave with the last of
+        them (a new object, CR 400.7): once no permanent of the card is on the battlefield, in any
+        zone or as any creature kind of it."""
+        for place in sorted(p for p in self.net.places if p.startswith("pctr:")):
+            _, side, rest = place.split(":", 2)
+            card = rest.rsplit(":", 1)[0]
+            kinds = [kind for (q, kind), info in self.net.kinds.items() if q == side and info.get("card") == card]
+            zones = [z for z in (*(f"{zone}:{side}:{card}" for zone in IDLE_ZONES),
+                                 *(f"{zone}:{side}:{kind}" for kind in kinds for zone in BATTLEFIELD_ZONES))
+                     if z in self.net.places]
+            zones = list(dict.fromkeys(zones))
+            if not zones:
+                continue
+            rest_of = tuple((-1.0, z, False) for z in zones[1:])
+            self.net.add(Transition(
+                f"{place}:leaves", "clear", side, card, f"the counters on {card} leave with it", urgent=True,
+                guards=[Guard(place, ">=", const(1e-9)), Guard(zones[0], "<=", Lin(0.0, rest_of, floor=-1e9))],
+                inputs=[(place, tokens(place))]))
+
     def artifacts_leave(self) -> None:
         """An artifact creature that leaves the battlefield (it dies in combat, it is destroyed,
         sacrificed, exiled or bounced) leaves its controller's artifact count too, as it entered
@@ -8027,6 +8064,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     "loyalty" in card["counters"]:
                 marking[f"loyalty:{side}:{name}"] = marking.get(f"loyalty:{side}:{name}", 0.0) + loyalty
                 marking[f"loyaltyKnown:{side}:{name}"] = 1.0  # `walkers_die`
+            for counter, amount in (card.get("counters") or {}).items() if isinstance(card.get("counters"), Mapping) else ():
+                if f"pctr:{side}:{name}:{counter}" in net.places:
+                    marking[f"pctr:{side}:{name}:{counter}"] += _number(amount)  # its own (`_own_counter`)
             lore = _number((card.get("counters") or {}).get("lore")) if isinstance(card.get("counters"), Mapping) else 0.0
             if lore and f"lore:{side}:{name}:{int(lore)}" in net.places:
                 marking[f"lore:{side}:{name}:{int(lore)}"] += 1  # a Saga's chapter (`sagas`)
@@ -8373,6 +8413,24 @@ def _library_effects(effects: Any, optional: bool = False) -> Iterator[tuple[Map
             continue
         yield effect, optional
         yield from _library_effects(effect.get("effects"), optional or effect.get("kind") == "optionalEffects")
+
+
+OWN_COUNTERS_ELSEWHERE = frozenset({"+1/+1", "-1/-1", "loyalty", "lore", "poison"})
+"""Counter kinds the net keeps elsewhere: in a creature kind's body and bonus (`ctr:`, `mctr:`),
+a planeswalker's loyalty, a Saga's lore, a player's poison."""
+
+
+def _own_counter(node: Any) -> str | None:
+    """The counter kind of a `putCounters` effect or a `removeCounters` cost on its own permanent
+    (`self`), one the net does not keep elsewhere (`OWN_COUNTERS_ELSEWHERE`): a charge, a spore.
+    Its counters are the permanent's own (`pctr:side:card:counter`)."""
+    if not isinstance(node, Mapping) or node.get("kind") not in {"putCounters", "removeCounters"}:
+        return None
+    on = node.get("permanent") or node.get("object") or {}
+    counter = str(node.get("counter") or "")
+    if not isinstance(on, Mapping) or on.get("kind") != "self" or not counter or counter in OWN_COUNTERS_ELSEWHERE:
+        return None
+    return counter
 
 
 def _node_at(root: Any, path: str) -> Any:
