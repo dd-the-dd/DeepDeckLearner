@@ -808,7 +808,7 @@ cdef class RelaxKernel:
         cdef int quiet = 0
         cdef bint new
         cdef double v, amount, claim, w, periods
-        cdef vector[int] agenda, nxt, batch_c, dl, on_l, cl_l, alive
+        cdef vector[int] agenda, nxt, batch_c, dl, on_l, cl_l, alive, drained
         cdef vector[long long] batch_k
         cdef bint have_alive = False
         cdef double* hi
@@ -888,12 +888,11 @@ cdef class RelaxKernel:
                         self.outnow[s] = amount
                 for j in range(self.tf0[c], self.tf0[c + 1]):
                     p = self.tf_src[j]
+                    # every transfer of the layer reads what its source held before the layer (the
+                    # order of the batch changes nothing); the source counts as moved after it
                     amount = self.hi[p] - self.moved[p]
                     if amount > 0:
-                        if not self.moved_t[p]:
-                            self.moved_t[p] = 1
-                            self.moved_l.push_back(p)
-                        self.moved[p] = self.moved[p] + amount
+                        drained.push_back(p)
                         self._delta(self.tf_dst[j], amount, dl)
                         s = self.tf_slot[j]
                         self.produced[s] = self.produced[s] + amount
@@ -908,6 +907,12 @@ cdef class RelaxKernel:
                 if self.first[c] == -1:
                     self.first[c] = layer
                     new = True
+            for p in drained:
+                if not self.moved_t[p]:
+                    self.moved_t[p] = 1
+                    self.moved_l.push_back(p)
+                self.moved[p] = self.hi[p]
+            drained.clear()
             for p in cl_l:
                 if not self.used_t[p]:
                     self.used_t[p] = 1
