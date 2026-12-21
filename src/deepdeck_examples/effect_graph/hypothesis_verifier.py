@@ -1083,9 +1083,16 @@ class Verifier:
         k_blocks = self.steps.index("declareBlockers")
         leavers = Aff()
         growing = {dst for t in transitions if t.kind != "block" for p, _ in t.outputs for dst in [p]}
-        growing |= {dst for t in transitions for _, dst in t.transfers}
-        growing |= {dst for t in self.passes[:k_blocks] for _, dst in t.transfers}
         growing |= {p for t in self.passes[:k_blocks] for p, _ in t.outputs}
+        # a transfer grows its destination only when its source can hold something: a defender's
+        # `new:` place that nothing fills moves nothing to its battlefield place as blocks begin
+        transfers = [pair for t in [*transitions, *self.passes[:k_blocks]] for pair in t.transfers]
+        while True:
+            more = {dst for src, dst in transfers
+                    if dst not in growing and (src in growing or self.m0.get(src, 0) > 0)}
+            if not more:
+                break
+            growing |= more
         blockers: dict[str, float] = defaultdict(float)
         attackers: set[str] = set()
         for g in block:
