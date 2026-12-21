@@ -1821,6 +1821,15 @@ class NetBuilder:
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         self.per_kind: set[str] = set()
+        self.from_graveyard: set[str] = set()
+        """Trigger places of a card's trigger that works from its owner's graveyard (`triggerZone`):
+        an event fills them once per copy there, not on the battlefield (`signal`)."""
+        self.filtered: set[str] = set()
+        """Trigger places split per creature kind for a filter on the entering creature: a kind
+        the filter refuses feeds none of them (`signal`)."""
+        self.graveyard_entries: list[tuple[str, str, int, str, Any, bool]] = []
+        """(side, card, ability, trigger place, filter, optional) of each "whenever a creature
+        enters, return this from your graveyard" (`graveyard_enter_returns`)."""
         self.event_amounts: dict[str, str] = {}
         """Trigger place -> the place its event fills with its value (`_event_amount`)."""
         """Trigger places split per creature kind that enters (`trig:...@kind`): an Equipment's
@@ -3422,10 +3431,19 @@ class NetBuilder:
         return out
 
     def signal(self, event: str, entering: str | None = None) -> list[tuple[str, Expr]]:
-        """The trigger places an event feeds, one token per source on the battlefield; a trigger
-        split per kind (`per_kind`) is fed on the place of the kind that `entering` is."""
-        return [(f"{place}@{entering}" if place in self.per_kind and f"{place}@{entering}" in self.net.places else place,
-                 self.on_battlefield(s, card)) for place, s, card in self.listeners.get(event, [])]
+        """The trigger places an event feeds, one token per source on the battlefield (in the
+        graveyard for a trigger that works from there, `from_graveyard`); a trigger split per kind
+        (`per_kind`) is fed on the place of the kind that `entering` is, and not at all when its
+        filter refuses that kind (`filtered`)."""
+        out: list[tuple[str, Expr]] = []
+        for place, s, card in self.listeners.get(event, []):
+            weight = Lin(0.0, ((1.0, f"gy:{s}:{card}", False),)) if place in self.from_graveyard \
+                else self.on_battlefield(s, card)
+            if place in self.per_kind and f"{place}@{entering}" in self.net.places:
+                out.append((f"{place}@{entering}", weight))
+            elif place not in self.filtered:
+                out.append((place, weight))
+        return out
 
     def on_battlefield(self, side: str, card: str) -> Lin:
         """The copies of `card` its side has on the battlefield, ready, tapped, just arrived or
@@ -4929,6 +4947,83 @@ class NetBuilder:
             cache[side] = any(rewards(definition.get("rules")) for definition in self.definitions.get(side, {}).values())
         return cache[side]
 
+    def graveyard_entry(self, place: str, side: str, name: str, index: int, where: Any, sides: list[str],
+                        optional: bool) -> None:
+        """"Whenever a creature <filter> enters, (you may) return this from your graveyard to the
+        battlefield attached to it": the trigger is split per creature kind of the watched sides
+        that the filter accepts (`trig:...@kind`, `per_kind`); a kind it refuses fills nothing
+        (`filtered`). `graveyard_enter_returns` builds the resolutions."""
+        self.per_kind.add(place)
+        self.filtered.add(place)
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            if q not in sides or kind in UNKNOWN_KINDS or info.get("parents") or kind.startswith("stolen:") or \
+                    definition is None or (where and not self.kind_accepts(definition, info, where)):
+                continue
+            self.net.place(f"{place}@{kind}", "event", side, f"{kind} enters")
+        self.graveyard_entries.append((side, name, index, place, where, optional))
+
+    def graveyard_enter_returns(self) -> None:
+        """Resolve each `graveyard_entry` trigger: the card leaves its owner's graveyard (still
+        there: a delve or another return may have taken it) and enters attached to the creature
+        that entered, in whichever kind that creature now is (the same card, a kind derived from
+        it by another Aura), ready or just arrived. An Aura that grants haste readies a creature
+        that just arrived. Declined ("you may"), or with the card gone, it does nothing."""
+        for side, name, index, place, _where, optional in self.graveyard_entries:
+            definition = self.definitions.get(side, {}).get(name) or {}
+            haste = "haste" in (self.attached.get(f"{side}:{name}") or {}).get("keywords", set())
+            provenance = {"card": name, "ability": index, "path": f"rules[{index}].effects", "zone": "graveyard"}
+            gone = Guard(f"gy:{side}:{name}", "<=", const(0))
+            for split in sorted(p for p in self.net.places if p.startswith(f"{place}@")):
+                entered = split[len(place) + 1:]
+                q = next((s for (s, k) in self.net.kinds if k == entered and f"{place}@{k}" == split
+                          and f"bf:{s}:{k}" in self.net.places), None)
+                card = (self.net.kinds.get((q, entered)) or {}).get("card") if q else None
+                label = f"{name} trigger ({entered} enters)"
+                self.net.add(Transition(
+                    f"trigger:{side}:{name}:{index}@{entered}:{'declined' if optional else 'gone'}", "trigger",
+                    side, name, f"{label}: {'declined' if optional else 'not in the graveyard'}",
+                    inputs=[(split, const(1))], guards=[] if optional else [gone],
+                    provenance={**provenance, "declined": True}))
+                if q is None or card is None:
+                    continue
+                back = [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
+                entering = self.enter_arcs(side, name, definition)
+                for kind, inputs, reads, outputs in self.attach_arcs.get((side, name)) or []:
+                    if (self.net.kinds.get((q, kind)) or {}).get("card") != card or \
+                            f"bf:{q}:{kind}" not in {p for p, _ in [*inputs, *reads]}:
+                        continue
+                    for zone in ("bf", "new"):
+                        ins, rds, outs = self._attached_in_zone(q, kind, zone, haste, inputs, reads, outputs)
+                        self.net.add(Transition(
+                            f"trigger:{side}:{name}:{index}@{entered}^{kind}{'' if zone == 'bf' else '@' + zone}",
+                            "trigger", side, name, f"{label}: returns attached to {kind}",
+                            inputs=[(split, const(1)), *back, *ins], reads=rds, outputs=[*entering, *outs],
+                            provenance={**provenance, "returns": name, "enchants": kind}))
+
+    @staticmethod
+    def _attached_in_zone(q: str, kind: str, zone: str, haste: bool, inputs: list[tuple[str, Expr]],
+                          reads: list[tuple[str, Expr]], outputs: list[tuple[str, Expr]]) -> tuple[
+            list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]]]:
+        """The arcs of an Aura's attachment (`attach_arcs`, made on a ready creature) on a
+        creature of `kind` in `zone`: one that just arrived stays so (a derived kind arrives in
+        `new` too), unless the Aura grants haste, which readies it."""
+        if zone == "bf":
+            return list(inputs), list(reads), list(outputs)
+        ready, new = f"bf:{q}:{kind}", f"new:{q}:{kind}"
+        ins = [(new if p == ready else p, w) for p, w in inputs]
+        rds = [(p, w) for p, w in reads if p != ready]
+        outs = list(outputs)
+        if any(p == ready for p, _ in reads):
+            if haste:
+                ins.append((new, const(1)))
+                outs.append((ready, const(1)))
+            else:
+                rds.append((new, const(1)))
+        elif not haste:
+            outs = [(f"new:{p[3:]}" if p.startswith(f"bf:{q}:") else p, w) for p, w in outs]
+        return ins, rds, outs
+
     def _attach_request(self, side: str, name: str) -> list[tuple[str, Expr]]:
         if (side, name) not in self.net.equipment:
             return []
@@ -5937,8 +6032,19 @@ class NetBuilder:
 
                 types = _types_in(item.get("where"))
                 event_name = "landEnters" if kind == "landPlayed" or "Land" in types else "creatureEnters"
+                if rule.get("triggerZone") == "graveyard":
+                    # it works while the card is in its owner's graveyard (CR 113.6k): one token per
+                    # copy there; "a creature enters" under any player's control when it says so
+                    self.from_graveyard.add(place)
+                    if item.get("anyController"):
+                        sides = [side, other(side)]
                 for s in sides:
                     self.listeners[f"{event_name}:{s}"].append((place, side, name))
+                if place in self.from_graveyard and event_name == "creatureEnters" and _returns_self_attached(rule):
+                    optional = _optional(rule) or any(isinstance(e, Mapping) and e.get("kind") == "optionalEffects"
+                                                      for e in rule.get("effects") or [])
+                    self.graveyard_entry(place, side, name, index, item.get("where"), sides, optional)
+                    continue  # resolved by `graveyard_enter_returns`, once the casts made the attachments
             elif kind == "attachedPermanentDied":
                 self.attached_deaths.append((place, side, name))  # `attached_death_signals`
             elif kind == "sagaChapterReached":
@@ -6570,6 +6676,7 @@ class NetBuilder:
         self.activation_gates()
         self.held_targets()
         self.exile_returns()
+        self.graveyard_enter_returns()
         self.draws_at_once()
         self.discard_requests()
         self.dredges()
@@ -7196,7 +7303,7 @@ class NetBuilder:
         pays for {1} of its generic cost. One variant of each cast per number k of cards exiled,
         from 1 to the generic cost, the generic cost lowered by k (none with a cost reducer: what is
         left to pay is then no constant). The variant needs k cards in the graveyard and asks k
-        exiles (`delveReq`), which come before anything else reads the graveyard or a step ends.
+        exiles (`delveReq`), which come before any other move.
         Mine are my choice: by name for a card with a use there (a move reads it by name, or a rule
         of its own works from the graveyard: a trigger, a cast from it, dredge), unnamed for the
         others (forced when no card with a use is there). The opponent's are forced and unnamed:
@@ -7239,10 +7346,12 @@ class NetBuilder:
             exile = self.net.place(f"exile:{side}", "zone", side)
             waits = Guard(request, "<=", const(0), ORDER)
             for t in self.net.transitions.values():
-                if t.kind == "pass" or any(p == graveyard or p.startswith(f"{graveyard}:")
-                                           for p, _ in [*t.inputs, *t.reads]):
-                    t.guards.append(waits)
-            unnamed = dict(inputs=[(request, const(1)), (graveyard, const(1))], outputs=[(exile, const(1))])
+                # the exiles pay the cast (CR 601.2h): every other move waits for them, a trigger
+                # of the spell's entering too (its "you may" would otherwise come first)
+                t.guards.append(waits)
+            # each exile is one of the request's (`request`: the relaxation spends its count only)
+            unnamed = dict(inputs=[(request, const(1)), (graveyard, const(1))], outputs=[(exile, const(1))],
+                           provenance={"request": request})
             if side != "me":
                 self.net.add(Transition(f"delve:{side}", "delve", side, None, f"{side} exiles a card (delve)",
                                         urgent=True, **unnamed))  # type: ignore[arg-type]
@@ -7261,7 +7370,7 @@ class NetBuilder:
                 self.net.add(Transition(
                     f"delve:{side}:{c}", "delve", side, c, f"{side} exiles {c} (delve)",
                     inputs=[(request, const(1)), (graveyard, const(1)), (f"{graveyard}:{c}", const(1))],
-                    outputs=[(exile, const(1))], provenance={"delves": c}))
+                    outputs=[(exile, const(1))], provenance={"delves": c, "request": request}))
 
     def _retargets(self, retarget: Mapping[str, tuple[Transition, str]], originals: Mapping[str, Transition]) -> None:
         """An enter trigger whose first target left before it was put on the stack takes another
@@ -8861,6 +8970,19 @@ def _optional(rule: Mapping[str, Any]) -> bool:
     pay"), with nothing done on a refusal."""
     return any(isinstance(e, Mapping) and e.get("kind") in OPTIONAL_EFFECTS and not e.get("declineEffects")
                for e in rule.get("effects") or [])
+
+
+def _returns_self_attached(rule: Mapping[str, Any]) -> bool:
+    """A trigger whose effects move its own card from the graveyard to the battlefield and attach
+    it to the permanent whose entering triggered it."""
+    from .cast_profile import _walk
+
+    nodes = list(_walk(rule.get("effects")))
+    return any(n.get("kind") == "moveCards" and (n.get("cards") or {}).get("kind") == "self"
+               and (n.get("from") or {}).get("kind") == "graveyard" and (n.get("to") or {}).get("kind") == "battlefield"
+               for n in nodes) and \
+        any(n.get("kind") == "attachPermanent" and (n.get("to") or {}).get("kind") == "observedEventObject"
+            for n in nodes)
 
 
 def _exile_returns(rule: Any) -> bool:

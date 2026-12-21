@@ -209,7 +209,13 @@ class Relaxation:
                     frontier.append(p)
         compiled: dict[str, _Compiled] = {}
         for t in relevant.values():
-            consumed = [(p, w, net.places[p].conserved if p in net.places else True) for p, w in t.inputs]
+            # a card a request asks for (a discard, `discard_requests`; a delve exile, `delves`):
+            # one move per card it may take, all applicable at once here, and each would spend its
+            # card's budget; only the request's count is spent, or the cards it could take are
+            # never used otherwise in the relaxed world (cast, or returned by their own trigger)
+            request = t.provenance.get("request")
+            consumed = [(p, w, (net.places[p].conserved if p in net.places else True) and (not request or p == request))
+                        for p, w in t.inputs]
             if t.generic is not None:
                 consumed.append((f"mana:{t.generic[0]}", t.generic[1], True))
             ge = [(g.place, g.rhs) for g in t.guards if g.op == ">="]
