@@ -841,6 +841,10 @@ def _protection_choices(ability: Mapping[str, Any], effects: Iterable[Any] = ())
 LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
 """Trigger events read from a permanent leaving the battlefield (`zone_change_signals`)."""
 BATTLEFIELD_ZONES = ("bf", "tapped", "new", "atk", "blocking")
+IN_PLAY_ZONES = (*BATTLEFIELD_ZONES, "struck", "done")
+"""Every place of a kind a creature on the battlefield is in, but a blocked attacker's pair place
+(`net.pairs`, `in_play_places`): between a double strike's hits (`struck`) and once it has dealt
+its combat damage (`done`) an attacker is still on the battlefield, and still attacking."""
 MADE_TOKEN: Mapping[str, Any] = {"name": "", "typeLine": "Token Creature", "types": ["Creature"], "rules": []}
 """What the net knows of a creature token a card makes with no kind of its own (`token:card:i`)."""
 UNTARGETABLE = frozenset({"hexproof", "shroud"})
@@ -872,6 +876,14 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
         net.place(f"{zone}:{side}:{kind}", "combat" if zone not in {"bf", "tapped", "new"} else "card", side,
                   conserved=zone not in BONUS_ZONES)
     return kind
+
+
+def in_play_places(net: PetriNet, side: str, kind: str) -> list[str]:
+    """The places a creature of `kind` of `side`'s is in while it is on the battlefield: its
+    kind's battlefield zones (`IN_PLAY_ZONES`) and the pair places it waits in once blocked
+    (made with combat, `add_combat`)."""
+    return [*(f"{zone}:{side}:{kind}" for zone in IN_PLAY_ZONES if zone == "bf" or f"{zone}:{side}:{kind}" in net.places),
+            *sorted(pair for pair, held in net.pairs.items() if held == (side, kind))]
 
 
 X_DECISION = "xValue"
@@ -2369,6 +2381,12 @@ class NetBuilder:
                     self.edges[end].append(edge)
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+        self.enter_suppressions: list[tuple[str, str, str, str, Any]] = []
+        self._quiet = False
+        """A cast read while a suppression stops its enter triggers (`cast`): none folded in."""
+        """(place, player whose triggers it stops, source side, source card, filter of the entering
+        object) of each "permanents entering don't cause abilities to trigger" static
+        (`suppressTriggerCreation` caused by `enterBattlefield`, `_quiet_places`)."""
         self.until_links: set[str] = set()
         """`held:` places of a card exiled "until the source leaves the battlefield" (an exile's
         `until`): it returns as soon as no copy of its source is left (`until_returns`)."""
@@ -4069,11 +4087,12 @@ class NetBuilder:
 
     def _presence_rhs(self, side: str, card: str, present: bool) -> Lin:
         anchor = f"bf:{side}:{card}"
-        places = [f"{zone}:{side}:{card}" for zone in BATTLEFIELD_ZONES]
+        # a copy attacking, blocked (its pair place) or done striking is still there
+        places = in_play_places(self.net, side, card)
         for (s, kind), info in sorted(self.net.kinds.items()):
             if kind != card and str(info.get("card") or kind) == card and \
                     (s == side and not kind.startswith("stolen:") or s != side and kind.startswith("stolen:")):
-                places += [f"{zone}:{s}:{kind}" for zone in BATTLEFIELD_ZONES]
+                places += in_play_places(self.net, s, kind)
         terms = tuple((-1.0, p, False) for p in dict.fromkeys(places) if p != anchor and p in self.net.places)
         return Lin(1.0 if present else 0.0, terms, floor=-BIG_GUARD)
 
@@ -4489,10 +4508,23 @@ class NetBuilder:
         """A permanent of card types `types` enters under `side`'s control (CR 603.6a): the
         "whenever a <filter> enters" triggers watching that side whose filter's type tests it
         passes (an artifact fires "whenever an artifact enters", not "whenever a creature enters";
-        a test the types do not settle, a colour or a power, lets it through)."""
+        a test the types do not settle, a colour or a power, lets it through). While a static says
+        that such permanents entering cause no abilities to trigger, it feeds no trigger of the
+        players it names (`_quiet_places`)."""
         kinds = frozenset(types)
-        return [arc for place, s, card, where in self.enter_listeners.get(side, [])
-                if _types_accept(kinds, where) is not False and (arc := self._fed(place, s, card, entering)) is not None]
+        out: list[tuple[str, Expr]] = []
+        for place, s, card, where in self.enter_listeners.get(side, []):
+            if _types_accept(kinds, where) is False or (arc := self._fed(place, s, card, entering)) is None:
+                continue
+            if entering is not None:
+                quiet, always = self._quiet_places(side, entering, s, land="Land" in kinds and "Creature" not in kinds)
+                if always:
+                    continue
+                weight = arc[1]
+                if quiet and isinstance(weight, Lin):
+                    arc = (arc[0], Lin(weight.const, (*weight.terms, *((-BIG_GUARD, q, False) for q in quiet))))
+            out.append(arc)
+        return out
 
     def _fed(self, place: str, side: str, card: str, entering: str | None) -> tuple[str, Expr] | None:
         """The arc a signal puts on trigger `place` of `side`'s `card` (`signal`): its per-kind
@@ -4510,10 +4542,36 @@ class NetBuilder:
                 if place.split("@", 1)[0] not in self.cast_filters
                 or self._matches(definition, self.cast_filters[place.split("@", 1)[0]])]
 
+    def _quiet_places(self, side: str, entering: str, listener: str, *, land: bool = False) -> tuple[list[str], bool]:
+        """The places of the statics that keep `entering` (a card, kind or token of `side`'s)
+        from making `listener`'s abilities trigger as it enters ("creatures entering the
+        battlefield don't cause abilities to trigger"), and whether one of them is its own: a
+        static of the permanent entering applies to its own entry, read just after the event
+        (CR 603.2, 603.6d), so with it nothing triggers."""
+        if not self.enter_suppressions:
+            return [], False
+        info = self.net.kinds.get((side, entering)) or {}
+        card = str(info.get("card") or entering).removeprefix("stolen:")
+        definition = self.definitions.get(side, {}).get(card) or self.definitions.get(_other(side), {}).get(card) or \
+            ({"name": entering, "typeLine": "Land", "types": ["Land"], "rules": []} if land else MADE_TOKEN)
+        quiet, always = [], False
+        for place, stopped, source_side, source, where in self.enter_suppressions:
+            if stopped != listener or not self._matches(definition, where):
+                continue
+            quiet.append(place)
+            always = always or (source_side, source) == (side, card)
+        return quiet, always
+
+    def _quiet_guards(self, quiet: list[str]) -> tuple[Guard, Guard]:
+        """(none of the `quiet` places holds a token, one does): the enter triggers fire or not."""
+        rest = tuple((-1.0, q, False) for q in quiet[1:])
+        return (Guard(quiet[0], "<=", Lin(0.0, rest, floor=-BIG_GUARD), "prohibition"),
+                Guard(quiet[0], ">=", Lin(1.0, rest, floor=-BIG_GUARD), "prohibition"))
+
     def on_battlefield(self, side: str, card: str) -> Lin:
         """The copies of `card` its side has on the battlefield, ready, tapped, just arrived or
         in combat: a permanent's triggers fire whatever its state (CR 603.2)."""
-        zones = [z for z in BATTLEFIELD_ZONES if z == "bf" or f"{z}:{side}:{card}" in self.net.places]
+        zones = [z for z in IN_PLAY_ZONES if z == "bf" or f"{z}:{side}:{card}" in self.net.places]
         return Lin(0.0, tuple((1.0, f"{z}:{side}:{card}", False) for z in zones))
 
     # -- casts and land plays (after the statics, which change their weights)
@@ -4727,6 +4785,18 @@ class NetBuilder:
             self.modal_casts(side, name, definition, suffix, reads, extra, mana_cost, choice,
                              zone=zone, after=after, card=card, kicker=kicker)
             return
+        permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
+        quiet, always = self._quiet_places(side, name, side) if permanent and (
+            self.etb.get(f"{side}:{name}") or self.etb_if.get(f"{side}:{name}")) else ([], False)
+        if quiet and not always and not self._quiet:
+            # its enter triggers stopped while a suppression is there (`_quiet_places`): a cast of
+            # its own, where they do nothing
+            self._quiet = True
+            try:
+                self.cast(side, name, definition, f"{suffix}~quiet", reads, extra, mana_cost,
+                          zone=zone, after=after, card=card, kicker=kicker)
+            finally:
+                self._quiet = False
         reducers = tuple(r for card_filter, r in self.reducers.get(side, []) if self._matches(definition, card_filter))
         convoke = any(a.get("kind") == "convoke" for a in _keyword_abilities(definition))
         mana_arcs, generic = self.mana_cost_arcs(side, mana_cost, reducers, convoke=convoke)
@@ -4751,7 +4821,8 @@ class NetBuilder:
         )
         t.guards += [Guard(place, "<=", const(0), "prohibition") for place in self.prohibited.get(f"cast:{side}", [])]
         t.guards += life_payable(side, [w for _, w in life])
-        permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
+        if quiet and not always:
+            t.guards.append(self._quiet_guards(quiet)[1 if self._quiet else 0])
         picks: list[tuple[Mapping[str, Any], str, str]] = []
         storm = "storm" in _keywords(definition)
         for index, rule in enumerate(rules):
@@ -4765,7 +4836,7 @@ class NetBuilder:
                 picks += more
         if permanent:
             t.outputs += self.enter_arcs(side, name, definition, cast=True)
-            for place in self.etb.get(f"{side}:{name}", []):
+            for place in [] if self._quiet or always else self.etb.get(f"{side}:{name}", []):
                 ins, outs, more = place
                 t.inputs += ins
                 t.outputs += outs
@@ -4922,7 +4993,10 @@ class NetBuilder:
         """A creature that enters with counters for the X paid (CR 107.3): one cast per useful X
         (`entering_options`), each paying X for every {X} of its cost, its counters added to its
         kind's lasting bonus. With no toughness left (CR 704.5f) it is put into its owner's
-        graveyard as it enters: no creature of it stays, its enter signals still go."""
+        graveyard as it enters: no creature of it stays, its enter signals still go. Its counters
+        are counters too: its side's count (a cost that removes one) and its kind's (`ctr`, `mctr`).
+        Its toughness is read over its kind's (at least 1), as the Engine's live toughness is
+        (`zero_toughness_dies`)."""
         options = _x_entering(definition)
         if not options:
             return [base]
@@ -4938,7 +5012,8 @@ class NetBuilder:
         for option in options:
             x = int(option["x"])
             counters = option.get("counters") or {}
-            grow = float(counters.get("+1/+1", 0) - counters.get("-1/-1", 0))
+            plus, minus = float(counters.get("+1/+1", 0)), float(counters.get("-1/-1", 0))
+            grow = plus - minus
             paid = float(per_x * x)
             generic = base.generic
             if paid and generic is None:
@@ -4952,7 +5027,10 @@ class NetBuilder:
                 outputs = [*base.outputs,
                            *([(f"boost:{side}:{name}", const(grow))] if grow else []),
                            *([(f"tough:{side}:{name}", const(printed + grow - info["toughness"]))]
-                             if printed + grow != info["toughness"] else [])]
+                             if printed + grow != info["toughness"] else []),
+                           *([(f"counters:{side}", const(plus + minus))] if plus + minus else []),
+                           *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(plus))] if plus else []),
+                           *([(self.net.place(f"mctr:{side}:{name}", "rule", side), const(minus))] if minus else [])]
             out.append(Transition(
                 f"{base.id}:x{x}", base.kind, base.side, base.card, f"{base.label} (X={x})",
                 inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards),
@@ -4983,7 +5061,7 @@ class NetBuilder:
                     not self._matches(copied, choice):
                 continue
             enters, taken = self.enter_arcs(side, kind, copied), list[tuple[str, Expr]]()
-            for ins, outs, _ in self.etb.get(f"{side}:{kind}", []):
+            for ins, outs, _ in [] if self._quiet else self.etb.get(f"{side}:{kind}", []):
                 enters, taken = [*enters, *outs], [*taken, *ins]
             out.append(Transition(
                 f"{base.id}~copy:{kind}", base.kind, base.side, base.card, f"{base.label}, as a copy of {kind}",
@@ -5015,8 +5093,10 @@ class NetBuilder:
                 continue
             if kind in UNKNOWN_KINDS or info.get("parents") or not printed.lstrip("-").isdigit() or float(printed) > 0:
                 continue
-            # tough + toughEot <= -printed
-            left = Lin(-float(printed), ((-1.0, f"toughEot:{q}:{kind}", False),), floor=-1e9)
+            # tough + toughEot <= -printed; a creature entering with X counters has its toughness
+            # read over its kind's (`x_variants`, as a live one's is): tough + toughEot <= -kind's
+            base = float(info["toughness"]) if _x_entering(definition) else float(printed)
+            left = Lin(-base, ((-1.0, f"toughEot:{q}:{kind}", False),), floor=-1e9)
             for zone in BATTLEFIELD_ZONES:
                 self.net.add(Transition(
                     f"zero:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
@@ -5036,7 +5116,7 @@ class NetBuilder:
             tuple[Transition, list[tuple[Mapping[str, Any], str, str]]]]:
         """A permanent's enter triggers that check a condition (`etb_if`): one entering where the
         condition holds (guarded, with the trigger's arcs) and one where it does not (without)."""
-        if not permanent:
+        if not permanent or self._quiet:
             return [(t, picks)]
         cases = [(t, list(picks))]
         for (ins, outs, more), (place, least) in self.etb_if.get(f"{side}:{name}", []):
@@ -5247,23 +5327,35 @@ class NetBuilder:
         sources: list[tuple[str, list[tuple[str, Expr]]]] = [("hand", [])]
         if self.permissions.get(f"landsFromGraveyard:{side}"):
             sources.append(("gy", [(self.permissions[f"landsFromGraveyard:{side}"], const(1))]))
+        quiet, always = self._quiet_places(side, name, side, land=True) if \
+            self.etb.get(f"{side}:{name}") or self.etb_if.get(f"{side}:{name}") else ([], False)
         for zone, extra_reads in sources:
-            t = Transition(
-                f"play:{side}:{name}{'' if zone == 'hand' else '@gy'}", "land", side, name, f"{side} plays {name}",
-                inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)),
-                        (f"landDrops:{side}", const(1))],
-                reads=[(sorcery_window(side), const(1)), *extra_reads],
-                outputs=self.enter_arcs(side, name, definition),
-                provenance={"card": name, "path": "typeLine"},
-            )
-            picks: list[tuple[Mapping[str, Any], str, str]] = []
-            for ins, outs, more in self.etb.get(f"{side}:{name}", []):
-                t.inputs += ins
-                t.outputs += outs
-                picks += more
-            for case, case_picks in self.conditioned(t, side, name, picks):
-                for transition in self.expand_picks(case, case_picks):
-                    self.net.add(transition)
+            for silent in (False, True) if quiet and not always else (always,):
+                t = Transition(
+                    f"play:{side}:{name}{'' if zone == 'hand' else '@gy'}{'~quiet' if silent and not always else ''}",
+                    "land", side, name, f"{side} plays {name}",
+                    inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)),
+                            (f"landDrops:{side}", const(1))],
+                    reads=[(sorcery_window(side), const(1)), *extra_reads],
+                    outputs=self.enter_arcs(side, name, definition),
+                    provenance={"card": name, "path": "typeLine"},
+                )
+                if quiet and not always:
+                    # its enter triggers fire only while no suppression is there (`_quiet_places`)
+                    t.guards.append(self._quiet_guards(quiet)[1 if silent else 0])
+                picks: list[tuple[Mapping[str, Any], str, str]] = []
+                for ins, outs, more in [] if silent else self.etb.get(f"{side}:{name}", []):
+                    t.inputs += ins
+                    t.outputs += outs
+                    picks += more
+                self._quiet = silent
+                try:
+                    cases = self.conditioned(t, side, name, picks)
+                finally:
+                    self._quiet = False
+                for case, case_picks in cases:
+                    for transition in self.expand_picks(case, case_picks):
+                        self.net.add(transition)
 
     # -- abilities
 
@@ -6357,12 +6449,19 @@ class NetBuilder:
         # the cards it puts there: one, or each of the X it picks (`name+name`)
         entering: list[tuple[str, list[Any], bool]] = []
         conditioned: list[str] = []
+        quiet: list[str] = []
         for card in self._picked_cards(str(t.side), str(name)):
             owner = next((p.split(":")[1] for p, _ in t.outputs
                           if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [card]), None)
             entries = self.etb.get(f"{owner}:{card}") if owner else None
             stolen = next((p.split(":")[1] for p, _ in t.outputs
                            if p.split(":")[0] in IDLE_ZONES and p.split(":", 2)[2:] == [f"stolen:{card}"]), None)
+            controller = owner or stolen
+            stops, always = self._quiet_places(controller, card if owner else f"stolen:{card}", controller) \
+                if controller else ([], False)
+            if always:
+                continue  # its own static stops its enter triggers (`_quiet_places`)
+            quiet += [q for q in stops if q not in quiet]
             if stolen and not entries:
                 # another player's card entering under my control: its enter triggers are mine,
                 # so what they do to "you" and "an opponent" is seen from my side (CR 603.3a)
@@ -6379,6 +6478,13 @@ class NetBuilder:
             return
         del self.net.transitions[t.id]
         t.provenance = {**t.provenance, "entered": name}
+        if quiet:
+            # while a suppression is there, the cards enter triggering nothing (`_quiet_places`)
+            off, on = self._quiet_guards(quiet)
+            self.net.add(replace(t, id=f"{t.id}~quiet", inputs=list(t.inputs), reads=list(t.reads),
+                                 outputs=list(t.outputs), guards=[*t.guards, on], resets=list(t.resets),
+                                 transfers=list(t.transfers), provenance=dict(t.provenance)))
+            t.guards = [*t.guards, off]
         t.outputs += [(place, const(1)) for place in conditioned]
         picks: list[tuple[Mapping[str, Any], str, str]] = []
         for card, entries, theirs in entering:
@@ -7971,10 +8077,17 @@ class NetBuilder:
                 elif kind in PROHIBITIONS:
                     self.net.families[f"prohibition:{kind}"] += 1
                     scope = PROHIBITIONS[kind]
-                    for s in (targets if player_kind else [other(side)]):
+                    if kind == "prohibitPlayerAction" and modifier.get("action") == "gainLife":
+                        scope = "gainLife"  # "players can't gain life" (`life_gain_prohibited`)
+                    caused = modifier.get("causedBy") or {}
+                    # a trigger suppression with no player named stops every player's triggers
+                    for s in (targets if player_kind else [side, other(side)] if scope == "trigger" else [other(side)]):
                         place = self.net.place(f"prohibit:{scope}:{s}:{name}", "prohibition", s, conserved=False)
                         self.prohibited[f"{scope}:{s}"].append(place)
                         presence.append((place, const(1)))
+                        if scope == "trigger" and isinstance(caused, Mapping) and caused.get("kind") == "enterBattlefield":
+                            self.enter_suppressions.append(
+                                (place, s, side, name, (caused.get("object") or {}).get("where")))
                         if scope == "attack":
                             objects = modifier.get("objects") or {}
                             self.attack_filters[place] = objects.get("where") if isinstance(objects, Mapping) else None
@@ -8538,6 +8651,7 @@ class NetBuilder:
         self.kind_colors()
         self.graveyard_types()
         add_control_net(self.net)
+        self.blocked_targets()
         self.convoke_taps()
         self.proliferates()
         self.sagas()
@@ -8558,6 +8672,7 @@ class NetBuilder:
         self.artifacts_leave()
         self.permanent_counters_leave()
         self.anthems_leave()
+        self.suppressions_leave()
         self.left_this_turn()
         self.activation_gates()
         keepable = self.keepable_spells()
@@ -8602,6 +8717,7 @@ class NetBuilder:
         self.conditions_read_after_costs()
         self.marks_follow()
         self.generic_splits()
+        self.life_gain_prohibited()
         for guard, side, card, present in self._presence_guards:
             guard.rhs = self._presence_rhs(side, card, present)  # every kind of the card now known
         self.draw_signals()
@@ -10692,6 +10808,10 @@ class NetBuilder:
                            and (w.constant() or 0) > 0]
             kind = next((k for k in taken_kinds if k not in back), taken_kinds[0] if taken_kinds else None)
             if kind is None:
+                # a blocked attacker taken from its pair place, or one between or after its strikes
+                kind = next((seat[1] for p, w in t.inputs if (seat := self._in_combat(p)) is not None
+                             and seat[0] == side and (w.constant() or 0) > 0), None)
+            if kind is None:
                 kind = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"dmg:{side}:")), None)
             if kind is None and t.side == side and t.card:
                 kind = t.card
@@ -10703,6 +10823,91 @@ class NetBuilder:
                                                                      for p, _ in t.outputs)), "gy")
             out.append((side, kind, zone))
         return out
+
+    def _in_combat(self, place: str) -> tuple[str, str] | None:
+        """(side, kind) of the attacker a place holds past its declaration: a blocked one's pair
+        place (`net.pairs`), `struck` or `done`."""
+        if place in self.net.pairs:
+            return self.net.pairs[place]
+        zone, _, rest = place.partition(":")
+        side, _, kind = rest.partition(":")
+        return (side, kind) if zone in {"struck", "done"} and side in self.net.players and kind else None
+
+    def blocked_targets(self) -> None:
+        """A move aimed at an attacking creature (its `:attacking` target variant, taken or read
+        from `atk:`: "target attacking creature", or removal aimed at an attacker) may aim at it
+        once blocked (its pair place), between its strikes (`struck`) or once it has struck
+        (`done`): it is still an attacking creature on the battlefield (CR 506.4) until combat
+        ends. Taken from its pair, it leaves its blockers blocking nothing (as `dooms` does). Run
+        once combat exists. Damage marked on an attacker is not read there (more moves)."""
+        for t in list(self.net.transitions.values()):
+            base = self.target_bases.get(t.id)
+            target = t.provenance.get("target")
+            if base is None or target is None or ":attacking" not in t.id:
+                continue
+            at = next(((i, p) for i, (p, _) in enumerate([*t.inputs, *t.reads])
+                       if p.startswith("atk:") and p.split(":", 2)[2] == str(target)
+                       and p.split(":")[1] in self.net.players), None)
+            if at is None:
+                continue
+            index, place = at
+            q = place.split(":")[1]
+            wheres = [f"{zone}:{q}:{target}" for zone in ("struck", "done")] + \
+                [pair for pair, held in sorted(self.net.pairs.items()) if held == (q, str(target))]
+            for where in wheres:
+                if where not in self.net.places:
+                    continue
+                blocked = [(f"blockedKind:{q}:{target}", Least(const(1), tokens(f"blockedKind:{q}:{target}")))] \
+                    if where in self.net.pairs else []
+                inputs, reads = list(t.inputs), list(t.reads)
+                if index < len(inputs):
+                    inputs[index] = (where, inputs[index][1])
+                else:
+                    reads[index - len(inputs)] = (where, reads[index - len(inputs)][1])
+                tag = where.split(":", 3)[3].replace(":", "@") if where in self.net.pairs else where.split(":")[0]
+                variant = self.net.add(replace(
+                    t, id=f"{t.id}@{tag}", label=f"{t.label} ({tag})", inputs=[*inputs, *blocked], reads=reads,
+                    outputs=list(t.outputs), guards=list(t.guards), resets=list(t.resets),
+                    transfers=list(t.transfers), provenance=dict(t.provenance)))
+                self.target_bases[variant.id] = base
+
+    def suppressions_leave(self) -> None:
+        """A static's prohibition holds while its source is on the battlefield (CR 611.3a): a
+        trigger suppression and "players can't gain life" (`prohibit:trigger:`, `prohibit:gainLife:`)
+        lose the source's token on every move that takes it off the battlefield (`_leaving`),
+        whatever took it away."""
+        sources: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for scope, places in self.prohibited.items():
+            if scope.split(":")[0] not in {"trigger", "gainLife"}:
+                continue
+            for place in places:
+                _, _, _, card = place.split(":", 3)
+                for side in self.net.players:
+                    if any(p == place for p, _ in self.net.cards.get(f"{side}:{card}", {}).get("presence", [])):
+                        sources[(side, card)].append(place)
+        if not sources:
+            return
+        for t in list(self.net.transitions.values()):
+            for side, kind, _ in self._leaving(t):
+                card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
+                for place in sources.get((side, card), []):
+                    if not any(p == place for p, _ in t.outputs):
+                        t.outputs.append((place, Lin(0.0, ((-1.0, place, False),), floor=-1.0)))
+
+    def life_gain_prohibited(self) -> None:
+        """"Players can't gain life" (`prohibitPlayerAction` of `gainLife`, CR 119.7): while it is
+        there, no move gains its player life (lifelink, gain effects) nor signals that they did."""
+        for side in self.net.players:
+            places = self.prohibited.get(f"gainLife:{side}", [])
+            if not places:
+                continue
+            gate = Lin(BIG_GUARD, tuple((-BIG_GUARD, p, False) for p in places))  # 0 once one is there
+            signalled = {place for place, _, _ in self.listeners.get(f"lifeGained:{side}", [])}
+            for t in self.net.transitions.values():
+                if not any(p == f"lifeGained:{side}" for p, _ in t.outputs):
+                    continue
+                t.outputs = [(p, Least(w, gate)) if p == f"lifeGained:{side}" or p.split("@")[0] in signalled else (p, w)
+                             for p, w in t.outputs]
 
     def _changes_control(self, t: Transition, side: str, kind: str) -> bool:
         """Whether `t` puts the permanent of `kind` on another player's battlefield: a change of
@@ -11372,10 +11577,6 @@ def _conditional_at(definition: Mapping[str, Any], path: str) -> bool:
     return False
 
 
-TRIGGERING_OBJECTS = frozenset({"triggeringPermanent", "triggeringObject"})
-"""The IR's references to the object a trigger's event names ("that creature")."""
-
-
 def _any_controller(event: Mapping[str, Any]) -> bool:
     """"Whenever a creature enters", under anyone's control (`anyController`, CR 603.2)."""
     return event.get("kind") == "permanentEntered" and bool(event.get("anyController")) and not event.get("player")
@@ -11385,6 +11586,7 @@ def _on_event_controller(effects: Any) -> bool:
     """Effects done to the controller (or owner) of the object the event names ("deals 1 damage
     to that creature's controller")."""
     from .cast_profile import _walk
+    from .walker import TRIGGERING_OBJECTS
 
     return any(node.get("kind") in {"controllerOf", "ownerOf"} and
                (node.get("object") or {}).get("kind") in TRIGGERING_OBJECTS for node in _walk(effects))
