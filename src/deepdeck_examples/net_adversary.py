@@ -256,7 +256,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._prepare(decision, net, andor, marking)
         if decision.game.raw.get("stack"):
             # the net has no stack: something waits to resolve (a trigger of the line's own
-            # move, too), Playbook v2 answers (it passes); a line in progress is kept
+            # move, too). `_priority` passes before this; here only when the Engine offers no
+            # pass. A line in progress is kept
             self.counters["search.stack"] += 1
             return net, SearchResult("stack", seconds=time.perf_counter() - started)
         if self._line is not None:
@@ -477,17 +478,19 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = [o for o in decision.game.raw.get("stack") or [] if isinstance(o, Mapping)]
-        if stack and (self._line is not None or all(str(o.get("controller")) == decision.player_id for o in stack)):
-            # the net has no stack: let my own spells and triggers resolve (a proven line goes on
-            # after), then search the position they leave; the opponent's are Playbook v2's
+        if stack:
+            # the net has no stack: let what is on it resolve (a proven line goes on after), then
+            # search the position it leaves. The opponent's objects too: Playbook v2 would act
+            # here on a plan of its own (a sacrifice in answer, say) that no proof backs
             action = decision.first("passPriority")
             if action is not None:
                 waiting = self._line is not None
-                self.counters["line.waitStack" if waiting else "stack.resolve"] += 1
+                mine = all(str(o.get("controller")) == decision.player_id for o in stack)
+                self.counters["line.waitStack" if waiting else "stack.resolve" if mine else "stack.theirs"] += 1
                 self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
                                      "reason": "Pass priority: " + ("the proven line goes on once the stack resolves."
-                                                                    if waiting else "my own objects on the stack "
-                                                                    "resolve first, then the net searches the position."),
+                                                                    if waiting else "the objects on the stack resolve "
+                                                                    "first, then the net searches the position."),
                                      "netPlan": {"model": MODEL, "proof": "waiting" if waiting else None}}
                 return decision.choose(action)
         return await super()._priority(decision)
