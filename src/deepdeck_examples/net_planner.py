@@ -33,8 +33,9 @@ from .effect_graph.petri import PetriNet, Transition, build_petri_net, marking_f
 from .effect_graph.search import NetSearch, SearchResult, Step
 
 PLANNED = frozenset({"priority", "attackers", "blockers"})
-NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim"})
-"""Plan steps the Engine does by itself (mana is paid inside a cast's action)."""
+NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim", "attach"})
+"""Plan steps the Engine does by itself (mana is paid inside a cast's action; an Equipment
+attaches as its equip ability resolves, to the creature the activation targeted)."""
 PASSES = frozenset({"pass", "resolve"})
 """Plan steps played by passing priority: a pass, or the resolution of an activation the plan
 left waiting on the stack (`held_activations`: the top one resolves once both players pass)."""
