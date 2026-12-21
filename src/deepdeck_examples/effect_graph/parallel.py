@@ -39,7 +39,7 @@ from collections.abc import Mapping
 from multiprocessing.connection import Connection, wait
 from typing import Any
 
-from .adversarial import AdversarialResult, AndOrSearch, Holdings, Node
+from .adversarial import AdversarialResult, AndOrSearch, Holdings, Node, default_memory_mb
 from .petri import PetriNet
 from .search import Step
 from .shared_table import SLOTS, SharedTable
@@ -89,7 +89,7 @@ def _encode(root: Node) -> tuple[list[tuple[Any, ...]], list[tuple[int, Any, int
                 order.append(child)
             children.append((tuple((s.transition, s.times) for s in steps), index[id(child)]))
         if node.imported >= 0 and node.children is None:
-            imports.append((len(rows), AndOrSearch._key(node), node.source))
+            imports.append((len(rows), node.hkey, node.source))  # its `shared_key`, set as it was imported
         rows.append((dict(node.marking), node.mine, node.blocks_ok, node.after, node.pn, node.dn, node.evaluated,
                      node.h_me, node.terminal, node.outcomes is not None,
                      children if node.children is not None and node.terminal is None else None,
@@ -154,22 +154,32 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
         if search.shared is not None:
             search.shared.generation = job["generation"]
             search.shared.reset_stats()
-        result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
-                              horizon=job["horizon"])
-        root = result.root
-        tree, imports = _encode(root) if root is not None and root.proven else (None, [])
+        search.memory_mb = job.get("memory_mb")
+        try:
+            result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
+                                  horizon=job["horizon"])
+            root = result.root
+            tree, imports = _encode(root) if root is not None and root.proven else (None, [])
+        except MemoryError:  # outside the search's own guard (the copy of a proof): this worker gives up
+            search._table, search._tree = {}, None
+            search.clear_caches()
+            conn.send(("done", {"status": "budget", "nodes": search.expanded, "evaluations": 0, "seconds": 0.0,
+                                "tree": None, "imports": [], "memory": True, "shared": None}))
+            continue
         if tree is not None:
             stop.set()
         conn.send(("done", {"status": result.status, "nodes": result.nodes, "evaluations": result.evaluations,
                             "seconds": result.seconds, "tree": tree, "imports": imports,
-                            "shared": None if search.shared is None else search.shared.stats()}))
+                            "memory": search.memory_stopped,
+                            "shared": None if search.shared is None else search.shared.stats(),
+                            "verified": result.verified, "verify": result.verify}))
 
 
 class ParallelProver:
     """`AndOrSearch.prove` on `workers` processes (see the module docstring)."""
 
     def __init__(self, workers: int = 2, mode: str = "split", *, share: bool | None = None,
-                 slots: int = SLOTS) -> None:
+                 slots: int = SLOTS, memory_mb: float | None = None) -> None:
         if workers < 2:
             raise ValueError("a parallel search needs at least 2 workers")
         if mode not in MODES:
@@ -179,6 +189,9 @@ class ParallelProver:
         self.share = os.environ.get("DEEPDECK_SHARE_TABLE", "1") != "0" if share is None else share
         """Whether the workers share a table of solved positions (see the module docstring)."""
         self.slots = slots
+        self.memory_mb = memory_mb
+        """Each worker's memory budget in MiB (None: `default_memory_mb(workers)`, a share of the
+        machine): a worker that reaches it stops with "budget" (`AndOrSearch.memory_mb`)."""
         self._table: SharedTable | None = None
         self._generation = 0
         self.grafted = 0
@@ -246,7 +259,8 @@ class ParallelProver:
                    "card_value": search.card_value, "marking": dict(marking), "max_nodes": max_nodes,
                    "max_seconds": max_seconds, "horizon": horizon,
                    "part": (k, self.workers) if self.mode == "split" else None,
-                   "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation}
+                   "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation,
+                   "memory_mb": self.memory_mb or default_memory_mb(self.workers)}
             conn.send(("prove", job))
         replies: dict[int, dict[str, Any]] = {}
         deadline = started + max_seconds + GRACE
@@ -266,7 +280,8 @@ class ParallelProver:
             self.close()
         self.last = [replies.get(i, {"status": "lost"}) for i in range(self.workers)]
         statuses = [r.get("status") for r in self.last]
-        rows = None if winner is None else winner["tree"]
+        proving = winner
+        rows = None if proving is None else proving["tree"]
         tree = None if rows is None else _decoded(rows)
         if tree is not None:
             status = "proven"
@@ -277,7 +292,8 @@ class ParallelProver:
         result = AdversarialResult("pns", status, root=tree, nodes=sum(int(r.get("nodes", 0)) for r in self.last),
                                    evaluations=sum(int(r.get("evaluations", 0)) for r in self.last),
                                    seconds=time.perf_counter() - started)
-        if tree is not None:
+        if tree is not None and proving is not None:
+            result.verified, result.verify = proving.get("verified"), proving.get("verify") or {}
             result.line, result.responses = search.proof_line(tree)
             result.landmarks = sorted(search.landmarks_at(settled).places)
         return result
