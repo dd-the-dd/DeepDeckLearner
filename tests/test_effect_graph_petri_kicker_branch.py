@@ -40,3 +40,30 @@ def test_an_unkicked_spell_does_its_else_branch() -> None:
     after = net.fire(marking, "cast:me:Offering@Ogre")
     assert after["bf:opponent:Ogre"] == 1 and not after.get("gy:opponent:Ogre")  # a 4/4 survives -2/-2
     assert after["boostEot:opponent:Ogre"] == -2 and after["toughEot:opponent:Ogre"] == -2
+
+
+CONTROLLER = {"kind": "controllerOf", "object": SELF}
+MARTYR: dict[str, Any] = {  # when it dies, you gain 2 life
+    "name": "Martyr", "typeLine": "Creature — Cleric", "manaCost": "{W}", "power": "1", "toughness": "1",
+    "rules": [{"kind": "triggeredAbility", "source": SELF, "event": {"kind": "permanentDied", "object": SELF},
+               "effects": [{"kind": "gainLife", "player": CONTROLLER, "amount": {"kind": "integer", "value": 2}}]}]}
+
+
+def test_a_kicker_that_sacrifices_a_creature_has_a_kicked_cast_per_creature() -> None:
+    net = build_petri_net([OFFERING] * 10 + [MARTYR] * 10, [OGRE] * 20)
+    kicked = [t for t in net.transitions.values() if t.id.startswith("cast:me:Offering@kicked")]
+    assert kicked and all(t.provenance.get("kicked") for t in kicked)
+    assert not net.unclassified.get("kicked:modifyPowerToughness")
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Offering": 1, "mana:me": 2, "mana:me:B": 2,
+                    "bf:me:Martyr": 1, "creatures:me": 1, "perms:me": 1,
+                    "bf:opponent:Ogre": 1, "creatures:opponent": 1, "perms:opponent": 1})
+    move = next(t for t in kicked if t.provenance.get("sacrifices") == "Martyr" and t.provenance.get("target") == "Ogre"
+                and any(p == "bf:opponent:Ogre" for p, _ in (*t.inputs, *t.reads)))
+    after = net.settle(net.fire(marking, move))
+    assert not after.get("bf:me:Martyr") and after.get("gy:me:Martyr") == 1  # sacrificed, it died
+    assert after.get("lifeGained:me") == 2  # its death trigger
+    assert not after.get("bf:opponent:Ogre") and after.get("gy:opponent") == 1  # -5/-5 kills a 4/4
+    # no creature to sacrifice: no kicked cast
+    bare = {**marking, "bf:me:Martyr": 0, "creatures:me": 0, "perms:me": 0}
+    assert not any(net.enabled(bare, t) for t in kicked)
