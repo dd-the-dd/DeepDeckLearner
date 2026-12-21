@@ -8341,9 +8341,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             # me): its copies by name, which a draw by name takes (the known top card's `@top`,
             # `known_library_order`); a library seen whole leaves no draw `@unseen`, so without
             # them its player could not draw. My list's count below replaces mine.
-            shown = Counter(faces.get(_card_name(c), _card_name(c)) for c in library
-                            if isinstance(c, Mapping) and not _hidden_card(c))
-            for name, copies in shown.items():
+            in_library = Counter(faces.get(_card_name(c), _card_name(c)) for c in library
+                                 if isinstance(c, Mapping) and not _hidden_card(c))
+            for name, copies in in_library.items():
                 if f"lib:{side}:{name}" in net.places:
                     marking[f"lib:{side}:{name}"] = float(copies)
         limit = player.get("maxHandSize", 7)
