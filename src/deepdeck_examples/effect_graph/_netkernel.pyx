@@ -466,6 +466,11 @@ cdef class RelaxKernel:
     cdef vector[vector[double]] h_da, h_oa, h_ca
     cdef vector[vector[long long]] h_fk
     cdef int h_head, h_len
+    # pumps (`Relaxation.set_pumps`): each one's transitions (CSR pu_c0/pu_c) and grown places
+    # (pu_p0/pu_p); per evaluation, which ones ran (pu_on) and each place's first pump (grown: 1 + it)
+    cdef list pu_ids
+    cdef vector[int] pu_c0, pu_c, pu_p0, pu_p, grown, grown_l
+    cdef vector[char] pu_on
 
     def __init__(self, NetKernel k, dict data):
         self.k = k
@@ -502,6 +507,24 @@ cdef class RelaxKernel:
         self.h_dp.resize(self.period); self.h_da.resize(self.period); self.h_fc.resize(self.period)
         self.h_fk.resize(self.period); self.h_os.resize(self.period); self.h_oa.resize(self.period)
         self.h_cp.resize(self.period); self.h_ca.resize(self.period)
+        self.set_pumps([])
+
+    def set_pumps(self, list pumps):
+        """`Relaxation.set_pumps`: [(id, [transition index], [place index])]."""
+        cdef int c, p
+        self.pu_ids = []
+        self.pu_c0.clear(); self.pu_c.clear(); self.pu_p0.clear(); self.pu_p.clear()
+        self.pu_c0.push_back(0)
+        self.pu_p0.push_back(0)
+        for pid, needs, places in pumps:
+            self.pu_ids.append(pid)
+            for c in needs:
+                self.pu_c.push_back(c)
+            for p in places:
+                self.pu_p.push_back(p)
+            self.pu_c0.push_back(<int>self.pu_c.size())
+            self.pu_p0.push_back(<int>self.pu_p.size())
+        self.pu_on.assign(len(self.pu_ids), 0)
 
     cdef void _grow(self):
         cdef int P = self.k.P
@@ -514,6 +537,7 @@ cdef class RelaxKernel:
         self.hi_t.resize(P, 0); self.moved_t.resize(P, 0); self.used_t.resize(P, 0); self.delta_t.resize(P, 0)
         self.claims_t.resize(P, 0); self.rate_t.resize(P, 0); self.supply_t.resize(P, 0); self.need_t.resize(P, 0)
         self.released.resize(P, 0); self.blocked_t_flag.resize(P, 0); self.blocked.resize(P)
+        self.grown.resize(P, 0)
 
     # -- helpers
 
@@ -583,7 +607,8 @@ cdef class RelaxKernel:
             if have < w:
                 b0[0] = self.cs_b0[j]; b1[0] = self.cs_b0[j + 1]
                 return 0
-            if self.budgets and self.cs_cons[j] and w > 0:
+            # a place grown without bound (a pump, a relaxed untap loop) spends no budget
+            if self.budgets and self.cs_cons[j] and w > 0 and have != INFINITY:
                 allowed = pymin(allowed, floor((have - self.used[p]) / w + 1e-9))
                 if allowed <= 0:
                     b0[0] = self.cs_b0[j]; b1[0] = self.cs_b0[j + 1]
@@ -723,6 +748,15 @@ cdef class RelaxKernel:
             if total <= 0:
                 continue
             need = pymax(0.0, amount - k.e_c[e])
+            if total == INFINITY:
+                # a place a pump grows without bound: the whole need on the first such term
+                for t in range(k.e_t0[e], k.e_t1[e]):
+                    coef = k.term_coef[t]
+                    if coef > 0 and not k.term_harm[t] and self.hi[k.term_place[t]] == INFINITY:
+                        qp.push_back(k.term_place[t])
+                        qk.push_back(need / coef)
+                        break
+                continue
             for t in range(k.e_t0[e], k.e_t1[e]):
                 coef = k.term_coef[t]
                 if coef > 0 and not k.term_harm[t]:
@@ -779,6 +813,17 @@ cdef class RelaxKernel:
                 self.need_l.push_back(place)
             self.need[place] = want
             deficit = want - base - self.supply[place]
+            if deficit > 1e-9 and self.grown[place] > 0:
+                # made unbounded by a pump: the pump once (one action) covers all its places
+                i = self.grown[place] - 1
+                self.plan_l.push_back(<int>NC + i)
+                for j in range(self.pu_p0[i], self.pu_p0[i + 1]):
+                    p = self.pu_p[j]
+                    if not self.supply_t[p]:
+                        self.supply_t[p] = 1
+                        self.supply_l.push_back(p)
+                    self.supply[p] = INFINITY
+                continue
             rng = ranges.get(place)
             if rng is None:
                 continue
@@ -838,10 +883,13 @@ cdef class RelaxKernel:
             self.h_cp[slot].push_back(p)
             self.h_ca[slot].push_back(self.claims[p])
 
-    def evaluate(self, marking):
-        """(h, hmax, plan [(tid, n)], layers, jumps); h is None when inf."""
+    def evaluate(self, marking, bint omega=True):
+        """(h, hmax, plan [(tid, n)], layers, jumps); h is None when inf. `omega`: with the pumps."""
         cdef NetKernel k = self.k
-        cdef int i, p, c, j, s, b0, b1, slot, r
+        cdef int i, p, c, j, s, b0, b1, slot, r, u
+        cdef int npu = len(self.pu_ids) if omega else 0
+        cdef int pending = npu
+        cdef bint ready
         cdef long long kk, layer = 0, computed = 0, jumps = 0, skip
         cdef int quiet = 0
         cdef bint new
@@ -968,6 +1016,35 @@ cdef class RelaxKernel:
                     self.blocked[p].clear()
                     self.blocked_t_flag[p] = 0
                 self._release(p, self.hi[p], nxt)
+            if new and pending > 0:
+                for u in range(npu):
+                    if self.pu_on[u]:
+                        continue
+                    ready = True
+                    for j in range(self.pu_c0[u], self.pu_c0[u + 1]):
+                        if self.fires[self.pu_c[j]] <= 0:
+                            ready = False
+                            break
+                    if not ready:
+                        continue
+                    # every move of the pump has fired: it can run any number of times
+                    self.pu_on[u] = 1
+                    pending -= 1
+                    for j in range(self.pu_p0[u], self.pu_p0[u + 1]):
+                        p = self.pu_p[j]
+                        if self.grown[p] == 0:
+                            self.grown[p] = u + 1
+                            self.grown_l.push_back(p)
+                        if not self.hi_t[p]:
+                            self.hi_t[p] = 1
+                            self.hi_l.push_back(p)
+                        self.hi[p] = INFINITY
+                        if self.blocked_t_flag[p]:
+                            for c in self.blocked[p]:
+                                self._add(c, nxt)
+                            self.blocked[p].clear()
+                            self.blocked_t_flag[p] = 0
+                        self._release(p, INFINITY, nxt)
             agenda.swap(nxt)
             # history (a deque of the last `period` layers)
             if self.h_len < self.period:
@@ -1026,6 +1103,10 @@ cdef class RelaxKernel:
             steps = []
             cost = 0
             for c in self.plan_l:
+                if c >= self.NC:
+                    steps.append((self.pu_ids[c - self.NC], 1))  # a pump: one action
+                    cost += 1
+                    continue
                 n = self.plan[c]
                 steps.append((self.tids[c], n))
                 if self.c_batch[c]:
@@ -1077,6 +1158,11 @@ cdef class RelaxKernel:
         for i in self.cond_l:
             self.held[i] = -1
         self.cond_l.clear()
+        for p in self.grown_l:
+            self.grown[p] = 0
+        self.grown_l.clear()
+        for i in range(<int>self.pu_on.size()):
+            self.pu_on[i] = 0
 
 
 from libc.math cimport fabs

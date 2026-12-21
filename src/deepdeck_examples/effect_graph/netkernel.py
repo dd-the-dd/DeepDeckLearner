@@ -227,13 +227,20 @@ def attach(net: PetriNet) -> Any:
 class RelaxationKernel:
     """`Relaxation.evaluate` through the kernel; the `HResult` is the relaxation's own `_result`."""
 
-    def __init__(self, relaxation: Any, kernel: Any) -> None:
+    def __init__(self, relaxation: Any, kernel: Any, net_kernel: Any = None) -> None:
         self.relaxation = relaxation
         self.kernel = kernel
+        self.net_kernel = net_kernel
 
-    def evaluate(self, marking: Mapping[str, float]) -> Any:
+    def set_pumps(self, pumps: list[tuple[str, tuple[str, ...], tuple[str, ...]]]) -> None:
+        """`Relaxation.set_pumps`: each pump's transitions and places as the kernel's indices."""
+        index = {tid: i for i, tid in enumerate(self.kernel.tids)}
+        self.kernel.set_pumps([(pid, [index[t] for t in needs], [self.net_kernel.intern(p) for p in places])
+                               for pid, needs, places in pumps])
+
+    def evaluate(self, marking: Mapping[str, float], omega: bool = True) -> Any:
         started = time.perf_counter()
-        h, hmax, plan, computed, jumps = self.kernel.evaluate(marking)
+        h, hmax, plan, computed, jumps = self.kernel.evaluate(marking, omega)
         if h is None:
             return self.relaxation._result(float("inf"), float("inf"), {}, computed, jumps, started)
         return self.relaxation._result(h, hmax, dict(plan), computed, jumps, started)
@@ -342,6 +349,6 @@ def attach_relaxation(relaxation: Any) -> RelaxationKernel | None:
     if net_kernel is None:
         return None
     try:
-        return RelaxationKernel(relaxation, build_relaxation_kernel(relaxation, net_kernel))
+        return RelaxationKernel(relaxation, build_relaxation_kernel(relaxation, net_kernel), net_kernel)
     except Unsupported:
         return None

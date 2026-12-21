@@ -23,16 +23,19 @@ from deepdeck_examples.effect_graph.petri import (
     instant_window,
     rules_net,
 )
+from deepdeck_examples.effect_graph.relaxed import Relaxation
 from deepdeck_examples.effect_graph.search import Step, marking_key
 
 BODY = ((Step("crank"),),)
 
 
-def _net(goal: float = 50, *, cap: float | None = None, reply: bool = False, setup: bool = False) -> PetriNet:
+def _net(goal: float = 50, *, cap: float | None = None, reply: bool = False, setup: bool = False,
+         spinner: bool = False) -> PetriNet:
     """`crank` (no cost, at instant speed) adds one to `count:me` and `used:me`; `finish` deals the opponent's 20
     life once `count:me` reaches `goal`. `cap`: `crank` only while `used:me` is at most it.
     `reply`: the opponent has an instant ability they may use at every window. `setup`: `finish`
-    also needs two permanents, each put out by a move of its own."""
+    also needs two permanents, each put out by a move of its own. `spinner`: `spin` adds one to
+    `count:me` too, while I have a Spinner."""
     net = rules_net(("me", "you"))
     guards = [] if cap is None else [Guard("used:me", "<=", const(cap))]
     # at instant speed: never in a step where nobody gets priority (there they could not answer)
@@ -41,6 +44,10 @@ def _net(goal: float = 50, *, cap: float | None = None, reply: bool = False, set
     reads = [("bf:me:A", const(1)), ("bf:me:B", const(1))] if setup else []
     net.add(Transition("finish", "activate", "me", card="Finish", label="finish", reads=reads,
                        guards=[Guard("count:me", ">=", const(goal))], outputs=[("lifeLost:you", const(20))]))
+    if spinner:
+        net.add(Transition("spin", "activate", "me", card="Spinner", label="spin",
+                           reads=[(instant_window("me"), const(1)), ("bf:me:Spinner", const(1))],
+                           outputs=[("count:me", const(1))]))
     if setup:
         for name in ("A", "B"):
             net.add(Transition(f"ready:{name}", "activate", "me", card=name, label=f"ready {name}",
@@ -49,6 +56,20 @@ def _net(goal: float = 50, *, cap: float | None = None, reply: bool = False, set
         net.add(Transition("zap", "activate", "you", card="Zap", label="zap",
                            reads=[(instant_window("you"), const(1)), ("bf:you:Zapper", const(1))],
                            outputs=[("charge:you", const(1))]))
+    add_control_net(net)
+    return net
+
+
+def _drain_net(*, watched: bool = False) -> PetriNet:
+    """`drain` (no cost, at instant speed) makes the opponent lose one life. `watched`: a move of
+    theirs reads the life they lost (a guard on it)."""
+    net = rules_net(("me", "you"))
+    net.add(Transition("drain", "activate", "me", card="Drain", label="drain",
+                       reads=[(instant_window("me"), const(1))], outputs=[("lifeLost:you", const(1))]))
+    if watched:
+        net.add(Transition("rally", "activate", "you", card="Rally", label="rally",
+                           reads=[(instant_window("you"), const(1)), ("bf:you:Rally", const(1))],
+                           guards=[Guard("lifeLost:you", ">=", const(100))], outputs=[("charge:you", const(1))]))
     add_control_net(net)
     return net
 
@@ -184,3 +205,53 @@ def test_no_loop_step_goes_past_the_cap() -> None:
     after = _play(net, marking, "crank")
     made = search._macro(after, loop_id(BODY), BODY, True, 100)
     assert made is not None and made[0][0].times == 16
+
+
+def test_a_learned_pump_costs_the_relaxed_plan_one_action() -> None:
+    net = _net(goal=50)
+    marking = _start(net)
+    relaxed = Relaxation(net, "me")
+    before = relaxed.evaluate(marking)
+    assert before.plan.get("crank") == 50  # each iteration an action
+    relaxed.set_pumps([(loop_id(BODY), ["crank"], ["count:me", "used:me"])])
+    after = relaxed.evaluate(marking)
+    assert after.plan.get(loop_id(BODY)) == 1 and "crank" not in after.plan
+    assert after.h == before.h - 50 + 1  # the pump is one action, the rest of the plan is kept
+    assert relaxed.pump_bodies == {loop_id(BODY): ("crank",)}
+    plain = relaxed.evaluate(marking, omega=False)  # without the pumps: the old value
+    assert plain.h == before.h and plain.plan == before.plan
+    # a pump whose body cannot run from here (no Spinner) changes nothing
+    spun = _net(goal=50, spinner=True)
+    relaxed = Relaxation(spun, "me")
+    relaxed.set_pumps([("loop:spin", ["spin"], ["count:me"])])
+    assert relaxed.evaluate(marking).h == relaxed.evaluate(marking, omega=False).h == before.h
+    assert relaxed.evaluate({**marking, "bf:me:Spinner": 1}).h == after.h
+
+    search = _search(net)
+    old = search.h(marking).h
+    assert old == before.h
+    search._pumps[loop_id(BODY)] = BODY
+    search._growth[loop_id(BODY)] = ("count:me", "used:me")
+    search._teach()  # the cached h is dropped
+    assert search.h(marking).h == after.h and search.h(marking, plain=True).h == old
+
+
+def test_a_drain_loop_on_their_life_lost_is_accelerated() -> None:
+    net = _drain_net()
+    marking = initial_marking(net, active="me", step="main1", life=60)
+    once = _play(net, marking, "drain")
+    search = _search(net)
+    assert search._pump_delta(marking, once) == {"lifeLost:you": 1.0}  # their counter, read by no move of theirs
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=60, max_seconds=60).status == "budget"
+
+    result = search.prove(marking, max_nodes=60, max_seconds=60)
+    assert result.status == "proven" and result.verified is True
+    assert search._growth[loop_id(((Step("drain"),),))] == ("lifeLost:you",)
+    loops = [(steps[0], child) for steps, child in _proof_moves(search, result.root)
+             if steps[0].transition.startswith(LOOP)]
+    assert len(loops) == 1 and loops[0][1].marking.get("lifeLost:you") == 59  # the last drain wins
+    assert len(result.line) < 10
+
+    watched = _drain_net(watched=True)  # a move of theirs reads it: no pump
+    start = initial_marking(watched, active="me", step="main1", life=60)
+    assert _search(watched)._pump_delta(start, _play(watched, start, "drain")) is None
