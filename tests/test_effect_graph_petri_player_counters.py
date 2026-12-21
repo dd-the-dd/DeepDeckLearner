@@ -1,6 +1,6 @@
 """Energy and loyalty pay their abilities, read from hand-built Engine IR and an observation: the
-reader puts the player's energy and the loyalty on their planeswalkers in the side's counter pool,
-and an ability that pays N of them takes N once."""
+reader puts the player's energy in the side's counter pool and a planeswalker's loyalty on it, an
+ability that pays N of them takes N once, and a planeswalker with no loyalty left dies."""
 
 from __future__ import annotations
 
@@ -53,7 +53,30 @@ def test_loyalty_pays_a_planeswalker_ability_once() -> None:
     walker = {"instanceId": "p1w", "controller": "p1", "owner": "p1", "definition": WALKER,
               "counters": {"loyalty": 3}}
     marking = _marking(net, [walker], energy=0)
-    assert marking["counters:me"] == 3
+    assert marking["loyalty:me:Walker"] == 3 and not marking.get("counters:me")
     after = net.settle(net.fire(marking, "act:me:Walker:0@Wolf"))
-    assert after["counters:me"] == 1 and after["gy:opponent:Wolf"] == 1
+    assert after["loyalty:me:Walker"] == 1 and after["gy:opponent:Wolf"] == 1 and after["bf:me:Walker"] == 1
     assert not any(net.enabled(after, t) for tid, t in net.transitions.items() if tid.startswith("act:me:Walker"))
+
+
+def test_a_planeswalker_with_no_loyalty_left_dies() -> None:
+    net = build_petri_net([WALKER] * 20, [WOLF] * 20)
+    walker = {"instanceId": "p1w", "controller": "p1", "owner": "p1", "definition": WALKER,
+              "counters": {"loyalty": 2}}
+    after = net.settle(net.fire(_marking(net, [walker], energy=0), "act:me:Walker:0@Wolf"))
+    assert after["gy:opponent:Wolf"] == 1 and not after.get("bf:me:Walker") and after["gy:me:Walker"] == 1
+
+
+def test_a_cast_planeswalker_enters_with_its_starting_loyalty() -> None:
+    from deepdeck_examples.effect_graph.petri import initial_marking
+
+    marked = {**WALKER, "loyalty": None,
+              "rules": [*WALKER["rules"], {"kind": "rulesMarker", "text": "Starting loyalty",
+                                           "startingLoyalty": {"kind": "integer", "value": 2}}]}
+    unmarked = {**WALKER, "loyalty": None}
+    for card, loyalty in ((marked, 2), (unmarked, None)):
+        net = build_petri_net([card] * 20, [WOLF] * 20)
+        marking = initial_marking(net, active="me", step="main1")
+        marking.update({"hand:me": 1, "hand:me:Walker": 1, "mana:me": 3, "mana:me:B": 3})
+        after = net.settle(net.fire(marking, "cast:me:Walker"))
+        assert after["bf:me:Walker"] == 1 and after.get("loyalty:me:Walker") == loyalty
