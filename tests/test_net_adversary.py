@@ -1585,6 +1585,19 @@ def test_a_move_that_only_keeps_me_alive_stays_among_my_moves() -> None:
     assert "cast:me:Salve" not in search.my_moves.held_out  # one Bear hit from losing: offered
 
 
+def test_an_adventure_cast_the_engine_offers_under_the_front_face_is_not_banned() -> None:
+    from test_net_planner import SQUIRE, squire_decision
+
+    net = build_petri_net([SQUIRE] * 20, [creature("Wurm", 5, 5)] * 20)
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"hand:me": 1, "hand:me:Squire // Errand": 1, "mana:me": 2, "mana:me:W": 2})
+    andor = AndOrSearch(net, "me")
+    agent = AdversarialPlannerAgent(Stub())
+    agent._ban_refused(squire_decision(), net, andor, marking)
+    assert not {"cast:me:Errand", "cast:me:Squire // Errand"} & agent._banned
+    assert agent.counters["verify.refused"] == 0
+
+
 BLOOM: dict[str, Any] = {"name": "Bloom", "typeLine": "Enchantment — Aura", "manaCost": "{G}", "rules": [
     {"kind": "keywordAbility", "source": {"kind": "self"},
      "ability": {"kind": "enchant", "where": {"kind": "cardTypeContains", "value": "Land"}}},
