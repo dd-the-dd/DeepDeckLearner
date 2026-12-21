@@ -5340,7 +5340,12 @@ class NetBuilder:
         state-based check: an urgent move from each place of a kind whose printed toughness is 0
         or less, while its bonuses leave it there (a card whose toughness is not a number, `*`,
         is left out: its toughness is not read). It dies: its dies triggers fire. A kind an
-        end-of-turn shrink or -1/-1 counters reach (`shrunk`) dies once that leaves it no toughness."""
+        end-of-turn shrink or -1/-1 counters reach (`shrunk`) dies once that leaves it no toughness.
+
+        The copies of a kind share their toughness, so they all die in the same check, in one
+        event (CR 704.3): the net takes them one at a time, and each one that died counts in
+        `dying:` until none of the kind is left, so a watcher of "another creature dies" still
+        sees the copies that died with it (CR 603.10a, `zone_change_signals`)."""
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
             printed = str(definition.get("toughness", ""))
@@ -5348,12 +5353,7 @@ class NetBuilder:
                 # toughEot <= -(its body's toughness + its lasting bonuses)
                 rhs = Lin(-float(info["toughness"]), tuple((-c, place, h) for c, place, h in _lasting(q, kind, info, "tough")),
                           floor=-1e9)
-                for zone in BATTLEFIELD_ZONES:
-                    self.net.add(Transition(
-                        f"zero:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
-                        f"{kind} dies with no toughness", urgent=True,
-                        guards=[Guard(f"toughEot:{q}:{kind}", "<=", rhs)],
-                        inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)], outputs=_to_graveyard(q, info)))
+                self._zero_dies(q, kind, info, Guard(f"toughEot:{q}:{kind}", "<=", rhs))
                 self.zero_dies_done.add((q, kind))
                 continue
             if kind in UNKNOWN_KINDS or info.get("parents") or not printed.lstrip("-").isdigit() or float(printed) > 0:
@@ -5362,12 +5362,24 @@ class NetBuilder:
             # read over its kind's (`x_variants`, as a live one's is): tough + toughEot <= -kind's
             base = float(info["toughness"]) if _x_entering(definition) else float(printed)
             left = Lin(-base, ((-1.0, f"toughEot:{q}:{kind}", False),), floor=-1e9)
-            for zone in BATTLEFIELD_ZONES:
-                self.net.add(Transition(
-                    f"zero:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
-                    f"{kind} dies with no toughness", urgent=True,
-                    guards=[Guard(f"tough:{q}:{kind}", "<=", left)],
-                    inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)], outputs=_to_graveyard(q, info)))
+            self._zero_dies(q, kind, info, Guard(f"tough:{q}:{kind}", "<=", left))
+
+    def _zero_dies(self, q: str, kind: str, info: Mapping[str, Any], zero: Guard) -> None:
+        """The urgent deaths of the copies of `kind` with no toughness (`zero`), one per zone they
+        may be in, each counted in `dying:` while copies of the kind are left; once none is,
+        the count is cleared (the event is over)."""
+        dying = self.net.place(f"dying:{q}:{kind}", "counter", q, f"{kind} dying in this check")
+        for zone in BATTLEFIELD_ZONES:
+            self.net.add(Transition(
+                f"zero:{q}:{kind}:dies{'' if zone == 'bf' else '@' + zone}", "die", q, info.get("card"),
+                f"{kind} dies with no toughness", urgent=True, guards=[zero],
+                inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)],
+                outputs=[*_to_graveyard(q, info), (dying, const(1))]))
+        others = tuple((-1.0, f"{z}:{q}:{kind}", False) for z in BATTLEFIELD_ZONES if z != "bf")
+        self.net.add(Transition(
+            f"zero:{q}:{kind}:died", "clear", q, info.get("card"), f"every {kind} with no toughness died",
+            urgent=True, guards=[Guard(dying, ">=", const(1)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others, floor=-1e9))],
+            inputs=[(dying, tokens(dying))]))
 
     def _spell_counters(self, t: Transition, side: str, definition: Mapping[str, Any]) -> list[Transition]:
         out = [t]
@@ -10798,8 +10810,12 @@ class NetBuilder:
                     where, counter = _counter_filter(w["where"])
                     if side not in w["sides"] or not self._watched(side, card, creature, where):
                         continue
+                    # the watcher's copies there as the event began: those that died with it in
+                    # the same check too (`dying:`, CR 603.10a)
+                    dying = f"dying:{w['side']}:{w['card']}"
                     presence: Expr = Lin(-1.0 if (w["another"] and leaving_self) else 0.0,
-                                         tuple((1.0, f"{z}:{w['side']}:{w['card']}", False) for z in BATTLEFIELD_ZONES),
+                                         tuple((1.0, f"{z}:{w['side']}:{w['card']}", False) for z in BATTLEFIELD_ZONES) +
+                                         (((1.0, dying, False),) if dying in self.net.places else ()),
                                          floor=0.0)
                     if counter is not None:
                         # "a creature with a counter on it": its kind's counters (`ctr:`, `mctr:`)
@@ -12841,8 +12857,14 @@ def _returns_self_attached(rule: Mapping[str, Any]) -> bool:
             for n in nodes)
 
 
-COPY_EXCEPTIONS = frozenset({"setBasePowerToughness", "removeSupertype", "removeManaCost"})
-"""The exceptions of a token copy the net reads (CR 707.9b): its body, not legendary, no mana cost."""
+COPY_EXCEPTIONS = frozenset({"setBasePowerToughness", "removeSupertype", "removeManaCost", "addSubtypes",
+                             "addCardTypes"})
+"""The exceptions of a token copy the net reads (CR 707.9b): its body, not legendary, no mana cost;
+a type or subtype added changes nothing the net reads."""
+
+EVENT_OBJECTS = frozenset({"triggeringCard", "triggeringPermanent"})
+"""The object an event names: the card, or the permanent it was as it left (CR 400.7, 707.2: a
+copy of the permanent that died is a copy of that card)."""
 
 
 def _event_card_plan(rule: Any) -> dict[str, Any] | None:
@@ -12871,13 +12893,13 @@ def _event_card_plan(rule: Any) -> dict[str, Any] | None:
                          *(effect.get("onPerformed") or [])]
                 if not visit(inner):
                     return False
-            elif kind == "moveCards" and (effect.get("cards") or {}).get("kind") == "triggeringCard" and \
+            elif kind == "moveCards" and (effect.get("cards") or {}).get("kind") in EVENT_OBJECTS and \
                     plan["to"] is None and (effect.get("to") or {}).get("kind") in {"exile", "battlefield", "hand"}:
                 plan["to"] = (effect.get("to") or {}).get("kind")
             elif kind == "createTokens" and not plan["copied"]:
                 token = effect.get("token") or {}
                 quantity = effect.get("quantity") or {"kind": "integer", "value": 1}
-                if token.get("kind") != "copyOf" or (token.get("object") or {}).get("kind") != "triggeringCard" or \
+                if token.get("kind") != "copyOf" or (token.get("object") or {}).get("kind") not in EVENT_OBJECTS or \
                         quantity.get("kind") != "integer" or _number(quantity.get("value")) != 1:
                     return False
                 for change in token.get("except") or []:
