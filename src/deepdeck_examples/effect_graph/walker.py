@@ -18,6 +18,10 @@ from .game_pieces import game_piece
 from .graph import GraphBuilder, other
 from .quantities import LAND_FILTER
 
+TRIGGERING_OBJECTS = frozenset({"triggeringPermanent", "triggeringObject", "observedEventObject"})
+"""The IR's references to the object a trigger's event names ("that creature"); an enter
+trigger may name it through the event it observes (`observedEventObject`)."""
+
 STRUCTURAL = frozenset(
     {
         "chooseOrder", "chooseCardName", "chooseColor", "revealCards", "revealHand",
@@ -169,7 +173,7 @@ class CardWalker:
         if kind == "eachPlayer":
             return [self.side, other(self.side)]
         target = player.get("object") or {}
-        if kind in {"ownerOf", "controllerOf"} and target.get("kind") in {"triggeringPermanent", "triggeringObject"} and \
+        if kind in {"ownerOf", "controllerOf"} and target.get("kind") in TRIGGERING_OBJECTS and \
                 isinstance(self.event.get("player"), Mapping):
             # the controller of the permanent the event names ("whenever a creature an opponent
             # controls dies, that creature's controller loses 2 life"): whose the event says
@@ -197,7 +201,7 @@ class CardWalker:
         """`player` is the controller (or owner) of the object an event under anyone's control
         names (`anyController`): either player, depending on whose object it is."""
         return isinstance(player, Mapping) and player.get("kind") in {"ownerOf", "controllerOf"} and \
-            (player.get("object") or {}).get("kind") in {"triggeringPermanent", "triggeringObject"} and \
+            (player.get("object") or {}).get("kind") in TRIGGERING_OBJECTS and \
             bool(self.event.get("anyController")) and not isinstance(self.event.get("player"), Mapping)
 
     def zone_resources(self, zone: Any, where: Any = None) -> list[str]:
