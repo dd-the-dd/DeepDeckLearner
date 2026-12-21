@@ -6417,15 +6417,45 @@ class NetBuilder:
         are one creature's bonus (the kind's creatures share one power): with N creatures of the
         kind on the battlefield, one creature's +X is +X/N on each (the kind's average, as an
         observation reads it). One move per count, up to `SELF_PUMP_COPIES` and more."""
+        families = ("boostEot", "toughEot", "boost", "tough")
         for t in list(self.net.transitions.values()):
             holder = t.provenance.get("selfPump")
             if not holder:
                 continue
             side, name = str(holder).split(":", 1)
-            own = {f"{zone}:{side}:{name}" for zone in ("boostEot", "toughEot", "boost", "tough")}
+            # the kind the bonus goes on: the creature's own, or the kind a keyword it gains moves
+            # it to (a derived kind)
+            name = next((place.split(":", 2)[2] for place, _ in t.outputs
+                         if place.split(":", 1)[0] in families and place.count(":") >= 2
+                         and place.split(":", 2)[1] == side), name)
+            own = {f"{zone}:{side}:{name}" for zone in families}
             zones = [f"{zone}:{side}:{name}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
                      if f"{zone}:{side}:{name}" in self.net.places]
+            if not zones:
+                continue
             first, rest = zones[0], tuple((-1.0, z, False) for z in zones[1:])
+            joins = any(place.split(":", 1)[0] in BATTLEFIELD_ZONES and place.split(":", 2)[1:] == [side, name]
+                        for place, _ in t.outputs) and \
+                not any(place.split(":", 1)[0] in BATTLEFIELD_ZONES and place.split(":", 2)[1:] == [side, name]
+                        for place, _ in t.inputs)
+            if joins:
+                # it joins N creatures of the kind: each bonus place, their average, becomes
+                # (N * b + its own) / (N + 1), its own the pump (none on the other places)
+                given = {p: (w.constant() or 0.0) for p, w in t.outputs if p in own}
+                kept = [arc for arc in t.outputs if arc[0] not in own]
+                t.guards = [*t.guards, Guard(first, "<=", Lin(0.0, rest, floor=-1e9))]  # the first of its kind
+                for n in range(1, SELF_PUMP_COPIES):
+                    last = n == SELF_PUMP_COPIES - 1
+                    shared = [(p, Lin(given.get(p, 0.0) / (n + 1), ((-1.0 / (n + 1), p, False),), floor=-1e9))
+                              for p in sorted(own) if p in self.net.places or p in given]
+                    self.net.add(replace(
+                        t, id=f"{t.id}@joins{n}", label=f"{t.label} (joining {n} of its kind)",
+                        inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets),
+                        transfers=list(t.transfers), outputs=[*kept, *shared],
+                        guards=[*t.guards[:-1], Guard(first, ">=", Lin(float(n), rest, floor=-1e9)),
+                                *([] if last else [Guard(first, "<=", Lin(float(n), rest, floor=-1e9))])],
+                        provenance={**t.provenance, "joins": n}))
+                continue
             t.guards = [*t.guards, Guard(first, "<=", Lin(1.0, rest, floor=-1e9))]  # alone (or gone)
             for n in range(2, SELF_PUMP_COPIES + 1):
                 self.net.add(replace(
