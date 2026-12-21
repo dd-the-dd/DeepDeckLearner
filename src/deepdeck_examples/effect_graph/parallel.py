@@ -171,7 +171,8 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
         conn.send(("done", {"status": result.status, "nodes": result.nodes, "evaluations": result.evaluations,
                             "seconds": result.seconds, "tree": tree, "imports": imports,
                             "memory": search.memory_stopped,
-                            "shared": None if search.shared is None else search.shared.stats()}))
+                            "shared": None if search.shared is None else search.shared.stats(),
+                            "verified": result.verified, "verify": result.verify}))
 
 
 class ParallelProver:
@@ -279,7 +280,8 @@ class ParallelProver:
             self.close()
         self.last = [replies.get(i, {"status": "lost"}) for i in range(self.workers)]
         statuses = [r.get("status") for r in self.last]
-        rows = None if winner is None else winner["tree"]
+        proving = winner
+        rows = None if proving is None else proving["tree"]
         tree = None if rows is None else _decoded(rows)
         if tree is not None:
             status = "proven"
@@ -290,7 +292,8 @@ class ParallelProver:
         result = AdversarialResult("pns", status, root=tree, nodes=sum(int(r.get("nodes", 0)) for r in self.last),
                                    evaluations=sum(int(r.get("evaluations", 0)) for r in self.last),
                                    seconds=time.perf_counter() - started)
-        if tree is not None:
+        if tree is not None and proving is not None:
+            result.verified, result.verify = proving.get("verified"), proving.get("verify") or {}
             result.line, result.responses = search.proof_line(tree)
             result.landmarks = sorted(search.landmarks_at(settled).places)
         return result

@@ -98,6 +98,14 @@ PAYMENTS = 16
 """Distinct payments tried per move (the greedy one first)."""
 PAYMENT_SLACK = 2
 """Taps a payment may have beyond the greedy one's (a filter, a source making more than one)."""
+VERIFY_PASSES = 64
+"""Verification passes over one proof (`AndOrSearch.prove`, `verify_proofs`) before the proof is
+reported unverified."""
+VERIFY_REPLIES = 20000
+"""Replies the verification may add to one search's tree before the proof is reported unverified."""
+VERIFY_BLOCK_SETS = 4096
+"""Block declarations the verification enumerates at one node (where the search took the natural
+ones only) before the proof is reported unverified."""
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -652,6 +660,10 @@ class Node:
     hkey: int = field(default=-1, repr=False, compare=False)
     """Its position's 128-bit hash (`position_hash`), the key of the transposition table and of
     the shared one; -1 before it is computed."""
+    replies_checked: bool = False
+    """An opponent's node whose children hold every reply the net allows (`AndOrSearch.verify`):
+    every enabled response in the canonical order and, at the declare-blockers step, every block
+    declaration. A later verification pass does not generate them again."""
     parents: list[Node] = field(default_factory=list, repr=False, compare=False)
     """The nodes that have this one as a child: one position reached by several move orders is
     one node with several parents, and a change of its numbers is passed to each of them."""
@@ -686,10 +698,18 @@ class AdversarialResult:
     h_me_ms: list[float] = field(default_factory=list)
     h_opp_ms: list[float] = field(default_factory=list)
     landmarks: list[str] = field(default_factory=list)
+    verified: bool | None = None
+    """pns, "proven": True when the proof was checked against every reply the net allows (a
+    verification pass added none), False when a cap or the budget stopped the check first (the
+    proof covers the replies the pruned search considered). None: not checked (off, or no proof)."""
+    verify: dict[str, Any] = field(default_factory=dict)
+    """The verification's counts: passes, replies added, proofs that fell (a pass left the root
+    unproven), the seconds spent from the first proof on."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"mode": self.mode, "status": self.status, "nodes": self.nodes, "evaluations": self.evaluations,
-                "ms": round(1000 * self.seconds, 2), "value": self.value,
+                "ms": round(1000 * self.seconds, 2), "value": self.value, "verified": self.verified,
+                "verify": self.verify,
                 "line": [[side, [f"{s.transition}x{s.times}" if s.times > 1 else s.transition for s in steps]]
                          for steps, side in self.line],
                 "responses": self.responses,
@@ -802,6 +822,16 @@ class AndOrSearch:
         """A cut that depends on the path (a node with only cycles left) or a disproof with
         payments held back happened in this search: later disproofs may rest on it and are no
         longer published (proofs still are: a cut only ever withholds a proof)."""
+        self.verify_proofs = True
+        """Check each proof against every reply the net allows (`verify`) and, when a reply the
+        pruned search left out breaks it, search on with that reply added, until a pass adds
+        nothing (`AdversarialResult.verified`). Off: the proof covers the replies considered."""
+        self.verify_passes = VERIFY_PASSES
+        self.verify_replies = VERIFY_REPLIES
+        self.verify_block_sets = VERIFY_BLOCK_SETS
+        self._every_reply: Mover | None = None
+        """The opponent's moves with nothing left out (`likely_only` off): the verification's."""
+        self._stops: dict[str, tuple[list[Transition], list[Transition]]] = {}
 
     # -- evaluations, cached per marking
 
@@ -946,14 +976,15 @@ class AndOrSearch:
         self.blocks_complete = False
         return self._natural_block_sets(marking, landmarks, [t for t in blocks if "#help" not in t.id])
 
-    def _every_block_set(self, marking: Mapping[str, float],
-                         blocks: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
+    def _every_block_set(self, marking: Mapping[str, float], blocks: Sequence[Transition], *,
+                         limit: int | None = None) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
         """Every set of blocks the net allows, each set once: blocks commute, so a set is the
         multiset of its block transitions, fired in the transitions' order (a helper joining a
         block after the blocks). Blockers of one kind are one place: two of them blocking one
         attacker kind are one transition fired twice, never two orders of two creatures
-        (symmetry). Sets that leave the same position are one answer. None past
-        `max_block_sets` positions."""
+        (symmetry). Sets that leave the same position are one answer. None past `limit`
+        positions (`max_block_sets` by default)."""
+        cap = self.max_block_sets if limit is None else limit
         # a block takes or reads places the position holds, or that another block writes (the
         # attacker a helper joins); blocks only use up the rest, so no other block becomes enabled
         needs = self._block_needs
@@ -980,7 +1011,7 @@ class AndOrSearch:
                 if key not in seen:
                     seen.add(key)
                     out.append((chosen, settled))
-                    if len(out) > self.max_block_sets:
+                    if len(out) > cap:
                         return None
                 stack.append((child, j, chosen))
         return out
@@ -1075,8 +1106,15 @@ class AndOrSearch:
                                   "next": MEMORY_EVERY}
         self.expanded = 0
         """Nodes expanded by the last `prove` (also when it stopped on a MemoryError)."""
+        deadline = started + max_seconds
+        verified: bool | None = None
+        counts: dict[str, Any] = {}
         try:
-            nodes = self._search(root, their_plan, horizon, max_nodes, started, max_seconds, memory)
+            if not root.evaluated:
+                self._init(root, horizon)
+            nodes = self._run(root, their_plan, horizon, 0, max_nodes, deadline, memory)
+            if root.proven and self.verify_proofs and not self.memory_stopped:
+                verified, nodes, counts = self._refine(root, their_plan, horizon, nodes, max_nodes, deadline, memory)
         except MemoryError:
             # a last resort (the budget is checked every MEMORY_EVERY nodes): an expansion may have
             # stopped half way, so the tree is dropped (never resumed, never published from)
@@ -1085,26 +1123,27 @@ class AndOrSearch:
             self._tree = None
             self.clear_caches()
             nodes = self.expanded
+        if root.proven and self.verify_proofs and verified is None:
+            verified = False  # the memory budget stopped the search before the check
         status = "proven" if root.proven else "disproven" if root.disproven and not self.reduce else "budget"
         if self.memory_stopped and not root.proven:
             status = "budget"
         result = AdversarialResult("pns", status, root=root, nodes=nodes, evaluations=self.evaluations,
                                    seconds=time.perf_counter() - started, h_me_ms=list(self.h_me_ms),
-                                   h_opp_ms=list(self.h_opp_ms))
+                                   h_opp_ms=list(self.h_opp_ms), verified=verified if root.proven else None,
+                                   verify=counts)
         if root.proven:
             result.line, result.responses = self.proof_line(root)
             result.landmarks = sorted(self.landmarks_at(root_marking).places)
         return result
 
-    def _search(self, root: Node, their_plan: frozenset[str], horizon: bool, max_nodes: int, started: float,
-                max_seconds: float, memory: dict[str, Any]) -> int:
+    def _run(self, root: Node, their_plan: frozenset[str], horizon: bool, nodes: int, max_nodes: int,
+             deadline: float, memory: dict[str, Any]) -> int:
         """The proof-number loop of `prove`: descend to the most proving node, expand it, pass its
-        numbers up, until the root is solved or a budget (nodes, seconds, memory) is spent."""
-        nodes = 0
-        if not root.evaluated:
-            self._init(root, horizon)
+        numbers up, until `root` is proven or disproven or a budget (`max_nodes` expansions in all,
+        the deadline, memory) is spent: the expansions made so far."""
         while not root.proven and not root.disproven:
-            if nodes >= max_nodes or time.perf_counter() - started >= max_seconds:
+            if nodes >= max_nodes or time.perf_counter() >= deadline:
                 break
             if self.stop is not None and nodes % STOP_EVERY == 0 and self.stop():
                 break
@@ -1135,6 +1174,201 @@ class AndOrSearch:
                 self._expand(current, their_plan, horizon)
             self._propagate(current)
         return nodes
+
+    # -- verification of a proof against every reply the net allows (counterexample-guided refinement)
+
+    def _refine(self, root: Node, their_plan: frozenset[str], horizon: bool, nodes: int, max_nodes: int,
+                deadline: float, memory: dict[str, Any]) -> tuple[bool, int, dict[str, Any]]:
+        """Check the proof from `root` (`verify`); while a pass adds replies the pruned search had
+        left out, search on with them (the same tree and table), then check again. Verified once a
+        pass over a proof adds nothing and every reply could be generated; not verified when the
+        root is still proven but a cap (`verify_passes`, `verify_replies`), the deadline or a node
+        whose block declarations are past `verify_block_sets` stopped the check. Returns
+        (verified, expansions so far, counts)."""
+        started = time.perf_counter()
+        passes = added = resumed = 0
+        verified = False
+        while root.proven:
+            if passes >= self.verify_passes or added >= self.verify_replies or time.perf_counter() >= deadline:
+                break
+            passes += 1
+            found = self.verify(root, horizon, deadline)
+            if found is None:
+                break  # the deadline, in the middle of a pass
+            new, whole = found
+            added += new
+            if new == 0:
+                verified = whole
+                break
+            if not root.proven:
+                resumed += 1
+                nodes = self._run(root, their_plan, horizon, nodes, max_nodes, deadline, memory)
+                if self.memory_stopped:
+                    break
+        counts = {"passes": passes, "added": added, "resumed": resumed,
+                  "seconds": round(time.perf_counter() - started, 3)}
+        return verified, nodes, counts
+
+    def verify(self, root: Node, horizon: bool = True,
+               deadline: float = math.inf) -> tuple[int, bool] | None:
+        """One verification pass over the proof from `root`: my proven move at my nodes, every
+        child at the opponent's. At each opponent's node not checked yet, every reply the net
+        allows that is no child (`missing_replies`) becomes one (a position already in the table
+        is that node), and the node's numbers are passed up. The pass stops once the root is no
+        longer proven (the search goes on first). Returns (replies added, whether every reply
+        could be generated: False when a node's block declarations are past `verify_block_sets`),
+        None at the deadline."""
+        added = 0
+        whole = True
+        stack, seen = [root], set()
+        while stack:
+            node = stack.pop()
+            if node.imported >= 0 and node.children is None:
+                whole = False  # another worker's proof (the shared table): not checked here
+            if id(node) in seen or node.children is None or node.terminal is not None:
+                continue
+            seen.add(id(node))
+            if node.mine:
+                pick = self.proven_move(node)
+                if pick is not None:
+                    stack.append(pick[1])
+                continue
+            if node.outcomes is None and not node.replies_checked:
+                if time.perf_counter() >= deadline:
+                    return None
+                replies, state = self.missing_replies(node)
+                for steps, child in replies:
+                    known = self._table.setdefault(self._key(child), child)
+                    if known is not child:
+                        if self._same(known, child):
+                            child = known
+                        else:
+                            self.collisions += 1  # another position with the same hash: kept apart
+                    child.parents.append(node)
+                    if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
+                        self._init(child, horizon)
+                    node.children.append((steps, child))
+                added += len(replies)
+                if state == "all":
+                    node.replies_checked = True
+                    node.some_blocks = False
+                elif state == "capped":
+                    whole = False
+                if replies:
+                    self._propagate(node)
+                    if not root.proven:
+                        return added, whole
+            stack += [child for _, child in node.children]
+        return added, whole
+
+    def missing_replies(self, node: Node) -> tuple[list[tuple[tuple[Step, ...], Node]], str]:
+        """The replies the net allows at an opponent's node that are none of its children: every
+        enabled response of theirs (no landmark filter, the moves `likely_only` leaves out
+        included), in the search's canonical order (`after`: a set of responses in one window is
+        fired in id order; two that leave the same position are one, the one whose id sorts
+        first), and at the declare-blockers step every block declaration (`_every_block_set`, up
+        to `verify_block_sets`) where the search took the natural ones only. There the block that
+        stops the most damage (`_stopping_blocks`) is tried first: when it is no child yet it is
+        the pass's only block answer ("partial": the declarations are enumerated on the next
+        pass, if the proof still stands). The state is "all" when every reply was generated,
+        "capped" when the declarations are past the cap."""
+        marking = node.marking
+        have = {self._key(child) for _, child in node.children or []}
+        out: list[tuple[tuple[Step, ...], Node]] = []
+
+        def offer(steps: tuple[Step, ...], child: Node) -> None:
+            key = self._key(child)
+            if key not in have:
+                have.add(key)
+                out.append((steps, child))
+
+        state = "all"
+        if node.blocks_ok and node.some_blocks and not _waiting(marking):
+            here = marking_key(marking)
+            cheap = self._stopping_blocks(marking)
+            if cheap is not None and marking_key(cheap[1]) != here:
+                offer(cheap[0], Node(cheap[1], mine=False))
+            if out:
+                state = "partial"
+            else:
+                every = self._every_block_set(marking, self._blocks, limit=self.verify_block_sets)
+                if every is None:
+                    state = "capped"
+                else:
+                    for steps, child in every:
+                        if marking_key(child) != here:
+                            offer(steps, Node(child, mine=False))
+        if self._every_reply is None:
+            self._every_reply = Mover(self.net, self.opponent, relevant=None, own_turn_moves=False)
+        mover = self._every_reply
+        choices = [t for t in mover.choices if t.kind not in {"block", "attack"}]
+        reached: dict[Any, tuple[tuple[Step, ...], dict[str, float]]] = {}
+        for steps, child in mover.moves(marking, choices=choices, forced=False, after=node.after):
+            key = marking_key(child)
+            known = reached.get(key)
+            if known is None or steps[-1].transition < known[0][-1].transition:
+                reached[key] = (steps, child)
+        reached.pop(marking_key(marking), None)
+        for steps, child in reached.values():
+            offer(steps, Node(child, mine=False, after=steps[-1].transition))
+        return out, state
+
+    def _stopping_blocks(self, marking: Mapping[str, float]) -> tuple[tuple[Step, ...], dict[str, float]] | None:
+        """A block declaration that stops much of the damage to the defender, read from the net:
+        each block is worth the damage its attacker deals the defender unblocked (its `hit`
+        transitions) minus what still goes through blocked (its pair's strikes: trample), at the
+        current marking; the best block is declared while one stops something (greedy, so the
+        most damage is not guaranteed). Evasion and menace are the net's: a block a flier's
+        blockers cannot make has no transition, a menace attacker's blocks take two blockers.
+        None when no block stops damage."""
+        current = dict(marking)
+        steps: list[Step] = []
+        for _ in range(64):
+            best: tuple[tuple[float, int, str], Transition] | None = None
+            for t in self._blocks:
+                if "#help" in t.id or not self.net.enabled(current, t):
+                    continue
+                stopped = self._stopped(current, t)
+                if stopped <= 0:
+                    continue
+                rank = (stopped, -len(block_parts(t)[3]), t.id)
+                if best is None or rank > best[0]:
+                    best = (rank, t)
+            if best is None:
+                break
+            current = self.net.fire(current, best[1])
+            steps.append(Step(best[1].id))
+        if not steps:
+            return None
+        return tuple(steps), self.their_moves.settle(current)
+
+    def _stopped(self, marking: Mapping[str, float], t: Transition) -> float:
+        """The damage to the defender block `t` stops at `marking` (`_stopping_blocks`)."""
+        hits, strikes = self._stop_arcs(t)
+        hurt = {f"lifeLost:{t.side}", f"poison:{t.side}"}
+        unblocked = sum(w.value(marking) for h in hits for place, w in h.outputs if place in hurt)
+        through = sum(w.value(marking) for s in strikes for place, w in s.outputs if place in hurt)
+        return unblocked - through
+
+    def _stop_arcs(self, t: Transition) -> tuple[list[Transition], list[Transition]]:
+        """Block `t`'s attacker's hits (the transitions taking its `atk:` or `struck:` token) and
+        the strikes of the pair `t` makes (they read its `pair:` place)."""
+        done = self._stops.get(t.id)
+        if done is not None:
+            return done
+        attacker = next((place for place, _ in t.inputs if place.startswith("atk:")), None)
+        pairs = {place for place, _ in t.outputs if place.startswith("pair:")}
+        hits: list[Transition] = []
+        strikes: list[Transition] = []
+        if attacker is not None:
+            struck = "struck:" + attacker[4:]
+            for other in self.net.transitions.values():
+                if other.kind == "hit" and any(place in {attacker, struck} for place, _ in other.inputs):
+                    hits.append(other)
+                elif other.kind == "strike" and any(place in pairs for place, _ in other.reads):
+                    strikes.append(other)
+        done = self._stops[t.id] = (hits, strikes)
+        return done
 
     def _init(self, node: Node, horizon: bool) -> None:
         node.evaluated = True
