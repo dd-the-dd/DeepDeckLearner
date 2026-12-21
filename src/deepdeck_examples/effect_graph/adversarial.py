@@ -1293,49 +1293,81 @@ class AndOrSearch:
         left out, search on with them (the same tree and table), then check again. Verified once a
         pass over a proof adds nothing and every reply could be generated; not verified when the
         root is still proven but a cap (`verify_passes`, `verify_replies`), the deadline or a node
-        whose block declarations are past `verify_block_sets` stopped the check. Returns
-        (verified, expansions so far, counts)."""
+        whose block declarations are past `verify_block_sets` stopped the check. A position another
+        worker proved (an imported leaf, the shared table) is opened and checked below like the
+        rest (`verify`): its expansions count in `max_nodes`. Returns (verified, expansions so
+        far, counts)."""
         started = time.perf_counter()
-        passes = added = resumed = 0
+        passes = added = resumed = opened = 0
         verified = False
         while root.proven:
             if passes >= self.verify_passes or added >= self.verify_replies or time.perf_counter() >= deadline:
                 break
             passes += 1
-            found = self.verify(root, horizon, deadline)
+            found = self.verify(root, horizon, deadline, their_plan=their_plan, room=max_nodes - nodes,
+                                memory=memory)
             if found is None:
                 break  # the deadline, in the middle of a pass
-            new, whole = found
+            new, whole, opens = found
             added += new
-            if new == 0:
-                verified = whole
+            opened += opens
+            nodes += opens
+            self.expanded = nodes
+            if self.memory_stopped:
                 break
             if not root.proven:
                 resumed += 1
                 nodes = self._run(root, their_plan, horizon, nodes, max_nodes, deadline, memory)
                 if self.memory_stopped:
                     break
-        counts = {"passes": passes, "added": added, "resumed": resumed,
+            elif new == 0:
+                verified = whole
+                break
+        counts = {"passes": passes, "added": added, "resumed": resumed, "opened": opened,
                   "seconds": round(time.perf_counter() - started, 3)}
         return verified, nodes, counts
 
-    def verify(self, root: Node, horizon: bool = True,
-               deadline: float = math.inf) -> tuple[int, bool] | None:
+    def verify(self, root: Node, horizon: bool = True, deadline: float = math.inf, *,
+               their_plan: frozenset[str] | None = None, room: int = 0,
+               memory: dict[str, Any] | None = None) -> tuple[int, bool, int] | None:
         """One verification pass over the proof from `root`: my proven move at my nodes, every
         child at the opponent's. At each opponent's node not checked yet, every reply the net
         allows that is no child (`missing_replies`) becomes one (a position already in the table
-        is that node), and the node's numbers are passed up. The pass stops once the root is no
-        longer proven (the search goes on first). Returns (replies added, whether every reply
-        could be generated: False when a node's block declarations are past `verify_block_sets`),
-        None at the deadline."""
-        added = 0
+        is that node), and the node's numbers are passed up.
+
+        A leaf another worker proved (`Node.imported`: the shared table holds its result, not its
+        proof) is opened (`_open`, with `their_plan`, up to `room` expansions): expanded here, its
+        children taken from the shared table where it holds them, and checked below like the
+        rest. A child the table does not hold leaves it unproven: the search goes on first.
+
+        The pass stops once the root is no longer proven (the search goes on first). Returns
+        (replies added, whether every reply could be generated, leaves opened): not every reply
+        when a node's block declarations are past `verify_block_sets` or an imported leaf could
+        not be opened (no `their_plan`, no `room` left, the memory budget). None at the deadline."""
+        added = opened = 0
         whole = True
         stack, seen = [root], set()
         while stack:
             node = stack.pop()
+            if id(node) in seen or node.terminal is not None:
+                continue
             if node.imported >= 0 and node.children is None:
-                whole = False  # another worker's proof (the shared table): not checked here
-            if id(node) in seen or node.children is None or node.terminal is not None:
+                if their_plan is None or opened >= room or self.memory_stopped:
+                    whole = False  # another worker's proof, not checked here
+                    continue
+                if time.perf_counter() >= deadline:
+                    return None
+                if memory is not None and opened and opened % MEMORY_EVERY == 0 and self._over_memory(memory):
+                    self.memory_stopped = True
+                    whole = False
+                    continue
+                opened += 1
+                self._open(node, their_plan, horizon)
+                if not root.proven:
+                    return added, whole, opened
+                if not node.proven:
+                    continue  # (another path still proves the root: this node is no longer in its proof)
+            if node.children is None:
                 continue
             seen.add(id(node))
             if node.mine:
@@ -1367,9 +1399,23 @@ class AndOrSearch:
                 if replies:
                     self._propagate(node)
                     if not root.proven:
-                        return added, whole
+                        return added, whole, opened
             stack += [child for _, child in node.children]
-        return added, whole
+        return added, whole, opened
+
+    def _open(self, node: Node, their_plan: frozenset[str], horizon: bool) -> None:
+        """Expand here a leaf another worker proved (`verify`): its children, each taken from the
+        shared table when it holds it (the other worker's proof published them), the others left
+        for the search; then its numbers are passed up. It is no longer an imported leaf: its
+        proof is this tree's, its flags are computed again."""
+        node.imported = -1
+        node.flags = -1
+        self._expand(node, their_plan, horizon)
+        if self.shared is not None:
+            for _, child in node.children or []:
+                if not child.evaluated:
+                    self._import(child)
+        self._propagate(node)
 
     def missing_replies(self, node: Node) -> tuple[list[tuple[tuple[Step, ...], Node]], str]:
         """The replies the net allows at an opponent's node that are none of its children: every
