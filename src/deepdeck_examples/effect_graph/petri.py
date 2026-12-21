@@ -3506,9 +3506,10 @@ class NetBuilder:
             if hit is not None:
                 # damage it survives is marked on its kind until the cleanup step (CR 120.3e,
                 # 514.2): marked while it stays below what its toughness has left (its body's and
-                # its bonuses: +1/+1 counters, an Aura, a pump), lethal from there (CR 704.5g).
-                # An amount counted as it resolves (CR 608.2h) is read then
-                toughness = toughness_of(q, kind, info)
+                # its bonuses: +1/+1 counters, an Aura, a pump; less the damage marked on each
+                # creature of the kind, `dmgEach`), lethal from there (CR 704.5g). An amount
+                # counted as it resolves (CR 608.2h) is read then
+                toughness = toughness_left(q, kind, info)
                 left = Lin(toughness.const - hit.const, (*toughness.terms, *((-c, p, h) for c, p, h in hit.terms)),
                            floor=-BIG_GUARD)
                 kept = [arc for arc in base.outputs if face is None or arc is not face]
