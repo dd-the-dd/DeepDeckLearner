@@ -18,6 +18,7 @@ h); the chance and opponent nodes of AO* plug into `NetSearch.successors`.
 
 from __future__ import annotations
 
+import re
 import time
 import traceback
 from collections import Counter
@@ -29,14 +30,28 @@ from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
 from .effect_graph.adversarial import block_parts
-from .effect_graph.petri import PetriNet, Transition, build_petri_net, marking_from_decision
+from .effect_graph.petri import (
+    PetriNet,
+    Transition,
+    build_petri_net,
+    known_library_depth,
+    marking_from_decision,
+)
 from .effect_graph.search import NetSearch, SearchResult, Step
+from .phase_clock import PhaseClock
 
 PLANNED = frozenset({"priority", "attackers", "blockers"})
-NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim"})
-"""Plan steps the Engine does by itself (mana is paid inside a cast's action)."""
+NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "discard", "delve", "hit", "strike", "die", "lose", "claim",
+                         "attach"})
+"""Plan steps the Engine does by itself (mana is paid inside a cast's action; an Equipment
+attaches as its equip ability resolves, to the creature the activation targeted)."""
+PASSES = frozenset({"pass", "resolve"})
+"""Plan steps played by passing priority: a pass, or the resolution of an activation the plan
+left waiting on the stack (`held_activations`: the top one resolves once both players pass)."""
 GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard")
 MODEL = "net-astar/v1"
+ALTERNATIVE = re.compile(r"@alt\d")
+"""A cast transition for one of the card's alternative costs (`casts`: `@alt<i>`)."""
 
 
 def _fold(name: str | None) -> str:
@@ -53,10 +68,31 @@ def _acting_card(net: PetriNet, t: Transition) -> str | None:
     return t.card
 
 
+def _alternative_cost(t: Transition, actions: list[Action]) -> list[Action]:
+    """A cast for an alternative cost (`@alt<i>`, evoke): only the options that use one, of the
+    same mode when the move names it (an option that names none is kept). Any other cast: the
+    options that pay the card's own cost, when some do."""
+    def used(a: Action) -> bool:
+        return bool((a.raw.get("decisions") or {}).get("useAlternativeCost"))
+
+    if not (ALTERNATIVE.search(t.id) or t.provenance.get("evoke")):
+        return [a for a in actions if not used(a)] or actions
+    mode = "evoke" if t.provenance.get("evoke") else t.provenance.get("alternativeCostMode")
+    picked = [a for a in actions if used(a)]
+    if isinstance(mode, str):
+        picked = [a for a in picked if _fold(str((a.raw.get("decisions") or {}).get("alternativeCostMode") or mode))
+                  == _fold(mode)]
+    return picked
+
+
 def _names(name: str | None) -> set[str]:
-    """A card's name and its faces' names (a net card is named by its full name)."""
+    """A card's name and its faces' names (a net card is named by its full name). A token the
+    Engine names `X Token` is `X` in the net: both names are its."""
     folded = _fold(name)
-    return {folded, *(part.strip() for part in folded.split("//"))} if folded else set()
+    if not folded:
+        return set()
+    names = {folded, *(part.strip() for part in folded.split("//"))}
+    return names | {n.removesuffix(" token") for n in names if n.endswith(" token") and n != "token"}
 
 
 class NetPlannerAgent(Agent):
@@ -70,6 +106,9 @@ class NetPlannerAgent(Agent):
         self._deck: list[Mapping[str, Any]] = []
         self._rules: dict[str, Mapping[str, Any]] = {}
         self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
+        self._known_depth = 0
+        """The deepest known library top a decision of this game has shown (`known_library_depth`):
+        it only grows, so the net is not rebuilt each time fewer cards are known."""
         self._combat: dict[str, Any] = {}
         self._explanation: dict[str, object] | None = None
         self._sacrifice: str | None = None
@@ -81,9 +120,18 @@ class NetPlannerAgent(Agent):
         self.nodes: list[int] = []
         self.plan_lengths: list[int] = []
         self.errors: list[str] = []
+        self._lookups: dict[str | None, tuple[Any, set[str]]] | None = None
+        """While a decision's moves are matched (`_looked_up`): each option's card and names by
+        instance id, looked up once (`_option`)."""
         self.unmapped: Counter[str] = Counter()
         """Plan steps with no legal Engine action, by transition kind and side (no card names)."""
         """The first planner errors (each falls back to Playbook v2)."""
+        self.clock = PhaseClock()
+        """The phases of the decision being made: `netPlan["phases"]` (ms by phase)."""
+        self.phase_ms: dict[str, float] = {}
+        """Each phase's ms over every decision with a `netPlan` (the summary's `phaseMs`)."""
+        self.phase_decisions: Counter[str] = Counter()
+        """The decisions each phase ran in."""
 
     def __getattr__(self, name: str) -> Any:
         if name == "fallback":
@@ -106,6 +154,7 @@ class NetPlannerAgent(Agent):
             self._deck = deck
             self._rules = {_fold(str(c.get("name"))): c for c in deck if c.get("rules")}
             self._nets.clear()
+            self._known_depth = 0
 
     async def analyze_starting_situation(self, observation: dict[str, object],
                                          known_deck: list[dict[str, object]]) -> None:
@@ -137,6 +186,7 @@ class NetPlannerAgent(Agent):
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         started = time.perf_counter()
+        self.clock.start()
         try:
             planned = self._planned_sacrifice(decision)
             if planned is not None:
@@ -159,13 +209,35 @@ class NetPlannerAgent(Agent):
         finally:
             if decision.kind in PLANNED:
                 self.decision_ms.append(1000 * (time.perf_counter() - started))
+            self._time_phases()
+
+    def _time_phases(self) -> None:
+        """The decision's phases (`clock`) into its `netPlan`: `phases` (ms by phase, `other` the
+        time no phase holds), `decisionMs` (the whole decision) and `phaseNotes` (cache hits)."""
+        explanation = self._explanation
+        if not isinstance(explanation, dict) or not isinstance(explanation.get("netPlan"), Mapping):
+            return
+        total, phases = self.clock.report()
+        for name, ms in phases.items():
+            self.phase_ms[name] = self.phase_ms.get(name, 0.0) + ms
+            self.phase_decisions[name] += 1
+        plan = {**explanation["netPlan"], "phases": phases, "decisionMs": total}  # type: ignore[dict-item]
+        if self.clock.notes:
+            plan["phaseNotes"] = dict(self.clock.notes)
+        # a copy: the explanation may be the fallback's own dict
+        self._explanation = {**explanation, "netPlan": plan}
+
+    async def _ask_fallback(self, decision: Decision) -> DecisionResponse:
+        """Playbook v2's answer (its time is the `playbookV2` phase)."""
+        with self.clock.phase("playbookV2"):
+            return await self.fallback.make_decision(decision)
 
     async def _fall_back(self, decision: Decision, reason: str | None,
                          search: SearchResult | None = None) -> DecisionResponse:
         if reason is not None:
             self.counters["fallback"] += 1
             self.counters[f"fallback.{reason}"] += 1
-        response = await self.fallback.make_decision(decision)
+        response = await self._ask_fallback(decision)
         explanation = getattr(self.fallback, "last_decision_explanation", None)
         self._explanation = explanation
         if reason is not None:
@@ -175,9 +247,11 @@ class NetPlannerAgent(Agent):
 
     def _search(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         net, search = self._net(decision)
-        marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
-                                        decks={"me": self._deck})
-        result = search.search(marking, max_nodes=self.max_nodes, max_seconds=self.max_ms / 1000)
+        with self.clock.phase("marking"):
+            marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
+                                            decks={"me": self._deck})
+        with self.clock.phase("search"):
+            result = search.search(marking, max_nodes=self.max_nodes, max_seconds=self.max_ms / 1000)
         self.search_ms.append(1000 * result.seconds)
         self.nodes.append(result.nodes)
         self.counters[f"search.{result.status}"] += 1
@@ -188,7 +262,7 @@ class NetPlannerAgent(Agent):
     def _net(self, decision: Decision) -> tuple[PetriNet, NetSearch]:
         """The net of my list, my tokens in play, and the opponents' cards seen so far (their rules
         read from my list when I play the same card; otherwise the visible body only). Rebuilt
-        when a new card shows."""
+        when a new card shows, or more cards on top of a library are known than it keeps."""
         seen: dict[str, Mapping[str, Any]] = {}
         mine: dict[str, Mapping[str, Any]] = {}
         for player in decision.game.raw.get("players") or []:
@@ -213,10 +287,15 @@ class NetPlannerAgent(Agent):
                     if isinstance(definition, Mapping) and definition.get("name"):
                         name = _fold(str(definition["name"]))
                         seen.setdefault(name, self._rules.get(name, definition))
-        key = frozenset(seen) | frozenset(f"token:{name}" for name in mine)
+        self._known_depth = max(self._known_depth, known_library_depth(decision.game.raw))
+        key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
         if key not in self._nets:
-            net = build_petri_net([*self._deck, *mine.values()], list(seen.values()))
-            self._nets[key] = (net, NetSearch(net, "me"))
+            with self.clock.phase("buildNet"):
+                net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)
+                self._nets[key] = (net, NetSearch(net, "me"))
+            self.clock.note("buildNet", "built")
+        elif "buildNet" not in self.clock.notes:
+            self.clock.note("buildNet", "hit")
         return self._nets[key]
 
     def _reason(self, net: PetriNet, chosen: str, result: SearchResult) -> str:
@@ -238,7 +317,7 @@ class NetPlannerAgent(Agent):
         if result.status != "found":
             return await self._fall_back(decision, result.status, result)
         step = self._first_action(net, result.plan)
-        if step is None or net.transitions[step.transition].kind == "pass":
+        if step is None or net.transitions[step.transition].kind in PASSES:
             action = decision.first("passPriority")
             if action is None:
                 self._unmapped(f"pass with no passPriority ({decision.kind})")
@@ -252,7 +331,7 @@ class NetPlannerAgent(Agent):
         # The plan picks the card; Playbook v2 picks how (payment, targets) among its actions.
         narrowed = Decision(decision.request_id, decision.player_id,
                             {**decision.raw, "options": [a.raw for a in matches]}, decision.game)
-        response = await self.fallback.make_decision(narrowed)
+        response = await self._ask_fallback(narrowed)
         base = getattr(self.fallback, "last_decision_explanation", None)
         label = next((a.label for a in matches if a.id == response.action_id), None) or str(response.action_id)
         self._explain(decision, label, net, result, base)
@@ -289,7 +368,25 @@ class NetPlannerAgent(Agent):
                 return decision.choose(action)
         return None
 
+    def _option(self, decision: Decision, action: Action) -> tuple[Any, set[str]]:
+        """The option's card (`decision.card_for`) and its names (`_names`): looked up once per
+        instance while a decision's moves are matched (`_lookups`), else each time."""
+        memo = self._lookups
+        key = action.card_instance_id
+        got = memo.get(key) if memo is not None else None
+        if got is None:
+            card = decision.card_for(action)
+            got = (card, _names(getattr(card, "name", None)))
+            if memo is not None:
+                memo[key] = got
+        return got
+
     def _matching(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
+        """The Engine's legal actions for a plan step (its time is the `matching` phase)."""
+        with self.clock.phase("matching"):
+            return self._match_actions(decision, net, step)
+
+    def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
         t = net.transitions[step.transition]
         sacrificed = t.provenance.get("sacrifices")
         info = net.kinds.get(("me", sacrificed)) if isinstance(sacrificed, str) else None
@@ -299,12 +396,13 @@ class NetPlannerAgent(Agent):
             return []
         wanted = _fold(_acting_card(net, t))
         actions = [a for a in decision.actions_of(kind)
-                   if wanted in _names(getattr(decision.card_for(a), "name", None))]
+                   if wanted in self._option(decision, a)[1]]
         if t.kind == "cast":
             zone = "graveyard" if any(s in t.id for s in GRAVEYARD_SUFFIXES) else None
             preferred = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") == zone] \
                 if zone else [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") != "graveyard"]
             actions = preferred or actions
+            actions = _alternative_cost(t, actions)
         if t.kind == "land":
             zone = "graveyard" if t.id.endswith("@gy") else "hand"
             actions = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone", "hand") == zone] \
@@ -412,4 +510,6 @@ class NetPlannerAgent(Agent):
                                "n": len(self.plan_lengths)},
                 "errors": self.errors, "unmapped": dict(self.unmapped),
                 "decisionMsList": [round(x, 1) for x in self.decision_ms],
-                "planLengths": self.plan_lengths}
+                "planLengths": self.plan_lengths,
+                "phaseMs": {name: {"total": round(ms, 2), "n": self.phase_decisions[name]}
+                            for name, ms in sorted(self.phase_ms.items(), key=lambda item: -item[1])}}

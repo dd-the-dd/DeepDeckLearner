@@ -1329,3 +1329,53 @@ async def test_chrome_mox_imprints_a_cheap_card_of_a_color_the_hand_needs() -> N
     chosen = result.card_instance_ids[0]
     # Red is the color the Swamp cannot make for the other red card.
     assert chosen in {"bolt", "fire"}
+
+
+def _menace_block_choice(attacker_rules: list, keywords: list[str], blockers: int) -> Decision:
+    defenders = [
+        card(f"blocker-{index}", f"Wall {index}", "Creature", power=4, toughness=4)
+        for index in range(blockers)
+    ]
+    attacker = card(
+        "attacker", "Brute", "Creature", controller="p2", power=5, toughness=1, rules=attacker_rules
+    )
+    current = game(battlefield=defenders, opponent_battlefield=[attacker], life=5)
+    current.raw["calculatedStats"] = {"attacker": {"keywords": keywords}}
+    options = [
+        {
+            "id": f"block-{index}",
+            "kind": "declareBlocker",
+            "attackerId": "attacker",
+            "blockerId": f"blocker-{index}",
+        }
+        for index in range(blockers)
+    ]
+    options.append({"id": "finish", "kind": "finishBlockers"})
+    return decision("blockers", options, current)
+
+
+@pytest.mark.asyncio
+async def test_never_blocks_a_menace_attacker_that_allows_at_most_one_blocker() -> None:
+    # Menace needs two blockers, "can't be blocked by more than one creature"
+    # allows one: even a lethal, favourable block can't be declared.
+    max_one = {
+        "kind": "staticAbility",
+        "source": {"kind": "self"},
+        "modifiers": [
+            {"kind": "grantKeyword", "objects": {"kind": "self"}, "keyword": "maxOneBlocker"}
+        ],
+    }
+    by_stats = _menace_block_choice([], ["menace", "maxOneBlocker"], blockers=3)
+    by_rules = _menace_block_choice([max_one], ["menace"], blockers=3)
+
+    assert (await ForgeReferenceAgent().make_decision(by_stats)).action_id == "finish"
+    assert (await ForgeReferenceAgent().make_decision(by_rules)).action_id == "finish"
+
+
+@pytest.mark.asyncio
+async def test_never_blocks_a_menace_attacker_alone_without_a_second_able_blocker() -> None:
+    alone = _menace_block_choice([], ["menace"], blockers=1)
+    paired = _menace_block_choice([], ["menace"], blockers=2)
+
+    assert (await ForgeReferenceAgent().make_decision(alone)).action_id == "finish"
+    assert (await ForgeReferenceAgent().make_decision(paired)).action_id != "finish"

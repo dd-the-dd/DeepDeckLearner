@@ -19,7 +19,13 @@ Two modes:
 - `budgets=True` (default), the same plus a firing budget: a transition that spends a conserved
   place (a card in hand, a land drop, the phase token, mana) fires at most as often as that place
   ever got tokens. Still a relaxation (any real firing sequence stays within it), much tighter:
-  turns are no longer free, a card in hand is cast once.
+  turns are no longer free, a card in hand is cast once by each way to cast it.
+
+  The budget is each transition's own, never shared between the consumers of a place: the
+  relaxed graph fires every consumer it can, so a shared budget let a consumer the plan does not
+  use (a discard for a cost, made possible a layer early by mana already in the pool) spend the
+  token a later consumer needed, and cut a line that wins (`h = inf`) or delayed it a turn. The
+  extracted plan does share them: its firings spend at most the tokens a place ever got.
 
 A batch transition (an attack, a hit: one firing per creature of a kind) costs one action per
 combat it is used in, not one per creature: the plan counts `ceil(firings / most in one layer)`.
@@ -98,7 +104,7 @@ class _Compiled:
     """The same arcs with each weight's value when it reads no place (`Expr.constant`), so the
     planning graph skips `Expr.bound` for them (None when it reads the marking), and for a need
     the places whose growth can meet it once it is unmet: the place and the places that lower the
-    weight (`_lowering`). Nothing else changes an unmet need: `hi` and the spent tokens
+    weight (`_lowering`). Nothing else changes an unmet need: `hi` and the firings
     only grow during an evaluation, and `lo` is the marking."""
 
 
@@ -209,7 +215,13 @@ class Relaxation:
                     frontier.append(p)
         compiled: dict[str, _Compiled] = {}
         for t in relevant.values():
-            consumed = [(p, w, net.places[p].conserved if p in net.places else True) for p, w in t.inputs]
+            # a card a request asks for (a discard, `discard_requests`; a delve exile, `delves`):
+            # one move per card it may take, all applicable at once here, and each would spend its
+            # card's budget; only the request's count is spent, or the cards it could take are
+            # never used otherwise in the relaxed world (cast, or returned by their own trigger)
+            request = t.provenance.get("request")
+            consumed = [(p, w, (net.places[p].conserved if p in net.places else True) and (not request or p == request))
+                        for p, w in t.inputs]
             if t.generic is not None:
                 consumed.append((f"mana:{t.generic[0]}", t.generic[1], True))
             ge = [(g.place, g.rhs) for g in t.guards if g.op == ">="]
@@ -238,13 +250,17 @@ class Relaxation:
     # -- the relaxed planning graph
 
     def _fires_allowed(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
-                       fired: int, used: Mapping[str, float]) -> int:
-        return self._try(c, hi, lo, fired, used)[0]
+                       fired: int) -> int:
+        return self._try(c, hi, lo, fired)[0]
 
     def _try(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
-             fired: int, used: Mapping[str, float]) -> tuple[int, tuple[str, ...]]:
+             fired: int) -> tuple[int, tuple[str, ...]]:
         """How often `c` fires in this layer, and when it cannot, the places whose growth may let
-        it (none: never again in this evaluation)."""
+        it (none: never again in this evaluation).
+
+        With budgets, `c` fires at most `hi / w` times in all for each conserved place it spends:
+        `w` (the optimistic weight, never above a real firing's) times its firings is at most the
+        tokens the place ever got. `fired` is its firings so far."""
         allowed: float = INF
         if c.t.max_fires is not None:
             allowed = float(c.t.max_fires - fired)
@@ -263,7 +279,7 @@ class Relaxation:
                 return 0, blockers
             # a place grown without bound (a relaxed untap loop) spends no budget, as in the kernel
             if self.budgets and conserved and w > 0 and have != INF:
-                allowed = min(allowed, math.floor((have - used.get(place, 0.0)) / w + 1e-9))
+                allowed = min(allowed, math.floor(have / w + 1e-9) - fired)
                 if allowed <= 0:
                     return 0, blockers
         if allowed == INF or not self.budgets:
@@ -312,13 +328,9 @@ class Relaxation:
         anchored = self._anchored
         compiled = self.compiled
         attempt = self._try
-        budgets = self.budgets
         fires: dict[str, int] = defaultdict(int)
         peak: dict[str, int] = defaultdict(int)
         moved: dict[str, float] = defaultdict(float)
-        used: dict[str, float] = defaultdict(float)
-        """Tokens of a conserved place spent so far: in one layer every consumer may spend what is
-        free (all outcomes of a draw at once), and the layer spends the largest claim."""
         first: dict[str, int] = {}
         produced: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
         agenda: set[str] = set(self._unanchored)
@@ -353,7 +365,7 @@ class Relaxation:
                 if not (is_alive(tid) if verdict is None else verdict):
                     continue
                 c = compiled[tid]
-                k, blockers = attempt(c, hi, lo, fires[tid], used)
+                k, blockers = attempt(c, hi, lo, fires[tid])
                 if k > 0:
                     batch.append((c, k))
                 else:
@@ -365,15 +377,9 @@ class Relaxation:
             fired_now: dict[str, int] = {}
             out_now: dict[str, dict[str, float]] = {}
             new = False
-            claims: dict[str, float] = {}
+            drained: set[str] = set()
             for c, k in batch:
                 tid = c.t.id
-                if budgets:
-                    for place, weight, conserved, value, _ in c.consumed_c:
-                        if conserved:
-                            claim = (weight.bound(hi, lo, False) if value is None else value) * k
-                            if claim > claims.get(place, 0.0):
-                                claims[place] = claim
                 made = produced[tid]
                 mine: dict[str, float] | None = None
                 for place, weight, value in c.outputs_c:
@@ -385,10 +391,12 @@ class Relaxation:
                             mine = out_now[tid] = {}
                         mine[place] = amount
                 for source, place in c.transfers:
-                    # a transfer moves what entered its source and was not moved yet
+                    # a transfer moves what entered its source and was not moved yet: every
+                    # transfer of the layer reads the source as it was before the layer (the order
+                    # of the batch changes nothing); the source counts as moved after it
                     amount = hi.get(source, 0.0) - moved[source]
                     if amount > 0:
-                        moved[source] += amount
+                        drained.add(source)
                         delta[place] += amount
                         made[place] += amount
                         if mine is None:
@@ -401,8 +409,8 @@ class Relaxation:
                 if tid not in first:
                     first[tid] = layer
                     new = True
-            for place, claim in claims.items():
-                used[place] += claim
+            for source in drained:
+                moved[source] = hi.get(source, 0.0)
             next_agenda = {c.t.id for c, _ in batch}
             for place, amount in delta.items():
                 hi[place] = hi.get(place, 0.0) + amount
@@ -411,7 +419,7 @@ class Relaxation:
                     next_agenda.update(waiting)
                 release(place, hi[place], next_agenda)
             agenda = next_agenda
-            history.append((dict(delta), fired_now, out_now, claims))
+            history.append((dict(delta), fired_now, out_now))
             quiet = 0 if new else quiet + 1
             if quiet >= self.period and hi.get(self.goal, 0.0) < 1:
                 periods = self._periods_to_next(alive(), fires, hi, lo, history)
@@ -419,11 +427,9 @@ class Relaxation:
                     return self._result(INF, INF, {}, computed, jumps, started)
                 if periods > 1:
                     skip = int(periods) - 1
-                    for d, f, out, spent in history:
+                    for d, f, out in history:
                         for place, amount in d.items():
                             hi[place] = hi.get(place, 0.0) + amount * skip
-                        for place, amount in spent.items():
-                            used[place] += amount * skip
                         for tid, k in f.items():
                             fires[tid] += k * skip
                         for tid, amounts in out.items():
@@ -445,7 +451,7 @@ class Relaxation:
         """Whole periods until some transition that never fired becomes applicable, at the growth
         of the last period; `inf` if none can."""
         rate: dict[str, float] = defaultdict(float)
-        for d, _, _, _ in history:
+        for d, _, _ in history:
             for place, amount in d.items():
                 rate[place] += amount
         best = INF
@@ -485,6 +491,9 @@ class Relaxation:
         plan: dict[str, int] = {}
         need: dict[str, float] = {}
         supply: dict[str, float] = defaultdict(float)
+        spent: dict[str, float] = defaultdict(float)
+        """Tokens of each conserved place the plan's firings spend: the plan, unlike the graph,
+        shares them (a card in hand is cast once, by one of its ways to cast it)."""
         queue: list[tuple[str, float]] = [(self.goal, 1.0)]
         steps = 0
         while queue and steps < 200000:
@@ -500,10 +509,14 @@ class Relaxation:
                     break
                 per = -neg
                 room = fires[tid] - plan.get(tid, 0)
+                if self.budgets and room > 0:
+                    room = self._room(self.compiled[tid], room, hi, lo, spent)
                 if room <= 0:
                     continue
                 add = min(room, max(1, math.ceil(deficit / per - 1e-9)))
                 plan[tid] = plan.get(tid, 0) + add
+                if self.budgets:
+                    self._spend(self.compiled[tid], add, hi, lo, spent)
                 n = fires[tid]
                 moves = {target for _, target in self.compiled[tid].transfers}
                 for out_place, amount in produced[tid].items():
@@ -514,6 +527,24 @@ class Relaxation:
                 queue += self._output_needs(self.compiled[tid], place, min(per, deficit / add), hi, lo)
                 deficit -= per * add
         return plan
+
+    def _room(self, c: _Compiled, room: int, hi: Mapping[str, float], lo: Mapping[str, float],
+              spent: Mapping[str, float]) -> int:
+        """At most `room` more firings of `c` in the plan, fewer if a conserved place it spends
+        has not that many tokens left (all it ever got, less what the plan spends already)."""
+        for place, weight, conserved, value, _ in c.consumed_c:
+            w = weight.bound(hi, lo, False) if value is None else value
+            have = hi.get(place, 0.0)
+            if conserved and w > 0 and have != INF:
+                room = min(room, math.floor((have - spent.get(place, 0.0)) / w + 1e-9))
+        return room
+
+    def _spend(self, c: _Compiled, add: int, hi: Mapping[str, float], lo: Mapping[str, float],
+               spent: dict[str, float]) -> None:
+        for place, weight, conserved, value, _ in c.consumed_c:
+            w = weight.bound(hi, lo, False) if value is None else value
+            if conserved and w > 0 and hi.get(place, 0.0) != INF:
+                spent[place] += w * add
 
     def _output_needs(self, c: _Compiled, place: str, amount: float, hi: Mapping[str, float],
                       lo: Mapping[str, float]) -> list[tuple[str, float]]:

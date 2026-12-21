@@ -41,3 +41,33 @@ def test_a_flickered_creature_comes_back_new_and_enters_again() -> None:
     after = net.settle(net.fire(marking, blink))
     assert after.get("new:me:Cleric") == 1 and not after.get("tapped:me:Cleric")  # untapped, just arrived
     assert after.get("lifeGained:me") == 2  # its enter trigger again
+
+
+def _gainer(name: str, life: int) -> dict[str, Any]:  # when it enters, you gain `life` life
+    return {"name": name, "typeLine": "Creature — Cleric", "manaCost": "{1}{W}", "power": "1", "toughness": "1",
+            "rules": [{"kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+                       "effects": [{"kind": "gainLife", "player": CONTROLLER,
+                                    "amount": {"kind": "integer", "value": life}}]}]}
+
+
+def test_a_flicker_of_up_to_two_creatures_returns_both_with_their_enter_triggers() -> None:
+    twin = {**FLICKER, "name": "Twin Blink", "rules": [{
+        **FLICKER["rules"][0],
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {**FLICKER["rules"][0]["declaration"]["decisions"][0], "maximum": 2}]}}]}
+    net = build_petri_net([twin] * 10 + [_gainer("Cleric", 2)] * 5 + [_gainer("Priest", 3)] * 5, [BEAR] * 20)
+    pairs = [t for t in net.transitions.values() if t.card == "Twin Blink" and len(t.provenance.get("targets", [])) == 2]
+    assert pairs
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Cleric": 1, "tapped:me:Priest": 1, "creatures:me": 2, "perms:me": 2,
+                    "hand:me:Twin Blink": 1, "hand:me": 1, "mana:me": 1, "mana:me:U": 1, "lib:me": 10})
+    both = next(t for t in pairs if net.enabled(marking, t))
+    after = net.settle(net.fire(marking, both))
+    assert after.get("new:me:Cleric") == 1 and after.get("new:me:Priest") == 1
+    assert not after.get("bf:me:Cleric") and not after.get("tapped:me:Priest")
+    assert after.get("lifeGained:me") == 5  # both enter triggers
+    # two of one kind: both leave and both enter again
+    marking.update({"bf:me:Cleric": 2, "tapped:me:Priest": 0})
+    same = next(t for t in pairs if net.enabled(marking, t) and t.provenance["targets"] == ["Cleric", "Cleric"])
+    after = net.settle(net.fire(marking, same))
+    assert after.get("new:me:Cleric") == 2 and after.get("lifeGained:me") == 4
