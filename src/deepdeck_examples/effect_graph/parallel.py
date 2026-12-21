@@ -15,6 +15,13 @@ The first proof stops the others (a shared event, asked every `STOP_EVERY` nodes
 holds the winner's proof tree (my proven move at each of my nodes, every answer at the
 opponent's), copied out of the worker, so a line can be followed in the parent.
 
+With `share` (the default; `DEEPDECK_SHARE_TABLE=0` turns it off), the workers share one table of
+solved positions (`shared_table.SharedTable`, in shared memory): a position one worker proves or
+disproves is a solved leaf for the others (`AndOrSearch.shared`). Only final results go there,
+with the approximation flags of their proof. A winner's proof may then end at such a leaf: the
+parent asks the worker that found it for its proof subtree and grafts it in (`_graft`), so the
+line is whole; a leaf it cannot graft keeps its flags (`Node.imported`).
+
 Each worker imports the package as the parent does: the mypyc modules when built, and the net
 kernel when `netkernel.ENABLED` (the parent's flag is passed on; `netkernel.available()` is reported
 per worker in `kernels`). The processes are started on the first search and kept until `close`.
@@ -25,6 +32,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import multiprocessing
+import os
 import pickle
 import time
 from collections.abc import Mapping
@@ -34,10 +42,16 @@ from typing import Any
 from .adversarial import AdversarialResult, AndOrSearch, Holdings, Node
 from .petri import PetriNet
 from .search import Step
+from .shared_table import SLOTS, SharedTable
 
 MODES = ("split", "portfolio")
 GRACE = 30.0
 """Seconds a worker gets beyond the budget to answer (it checks the clock every node)."""
+GRAFT_CAP = 200000
+"""Rows a proof tree may reach by grafting other workers' subtrees."""
+HASH_SEED = "0"
+"""`PYTHONHASHSEED` of the workers when the parent has none: one salt, so one key hashes alike in each."""
+_PROBE = "deepdeck shared table"
 
 
 def proof_tree(root: Node) -> Node:
@@ -49,7 +63,13 @@ def proof_tree(root: Node) -> Node:
 def _encoded(root: Node) -> list[tuple[Any, ...]]:
     """The proof below `root` in plain values (a compiled class may not unpickle): one row per
     node, the root first, each child as (its steps as (transition, times) pairs, its row)."""
+    return _encode(root)[0]
+
+
+def _encode(root: Node) -> tuple[list[tuple[Any, ...]], list[tuple[int, Any, int]]]:
+    """`_encoded`, and its imported leaves (another worker's proof): (row, key, worker) each."""
     rows: list[tuple[Any, ...]] = []
+    imports: list[tuple[int, Any, int]] = []
     index: dict[int, int] = {}
     order = [root]
     index[id(root)] = 0
@@ -68,16 +88,20 @@ def _encoded(root: Node) -> list[tuple[Any, ...]]:
                 index[id(child)] = len(order)
                 order.append(child)
             children.append((tuple((s.transition, s.times) for s in steps), index[id(child)]))
+        if node.imported >= 0 and node.children is None:
+            imports.append((len(rows), AndOrSearch._key(node), node.source))
         rows.append((dict(node.marking), node.mine, node.blocks_ok, node.after, node.pn, node.dn, node.evaluated,
                      node.h_me, node.terminal, node.outcomes is not None,
-                     children if node.children is not None and node.terminal is None else None))
-    return rows
+                     children if node.children is not None and node.terminal is None else None,
+                     node.some_blocks, node.imported, node.source))
+    return rows, imports
 
 
 def _decoded(rows: list[tuple[Any, ...]]) -> Node:
     nodes = [Node(marking, mine, blocks_ok=blocks_ok, after=after, pn=pn, dn=dn, evaluated=evaluated, h_me=h_me,
-                  terminal=terminal)
-             for marking, mine, blocks_ok, after, pn, dn, evaluated, h_me, terminal, _, _ in rows]
+                  terminal=terminal, some_blocks=some_blocks, imported=imported, source=source)
+             for marking, mine, blocks_ok, after, pn, dn, evaluated, h_me, terminal, _, _, some_blocks, imported,
+             source in rows]
     for node, row in zip(nodes, rows, strict=True):
         children = row[10]
         if children is not None:
@@ -87,19 +111,35 @@ def _decoded(rows: list[tuple[Any, ...]]) -> Node:
     return nodes[0]
 
 
-def _worker(conn: Connection, stop: Any, kernel: bool) -> None:
-    """A worker's loop: ("net", blob, player) loads a net; ("prove", job) searches; None ends."""
+def _remapped(row: tuple[Any, ...], at: Any) -> tuple[Any, ...]:
+    children = row[10]
+    if children is None:
+        return row
+    return (*row[:10], [(steps, at(i)) for steps, i in children], *row[11:])
+
+
+def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, int] | None = None) -> None:
+    """A worker's loop: ("net", blob, player) loads a net; ("prove", job) searches; ("subtree",
+    key) sends the proof below a position its last search proved (or None); None ends."""
     from . import netkernel
 
     netkernel.ENABLED = kernel
     search: AndOrSearch | None = None
-    conn.send(("ready", netkernel.available()))
+    shared = None if table is None else SharedTable(table[0], table[1], worker=table[2])
+    conn.send(("ready", netkernel.available(), hash(_PROBE)))
     while True:
         message = conn.recv()
         if message is None:
+            if shared is not None:
+                shared.close()
             return
         if message[0] == "net":
             search = AndOrSearch(pickle.loads(message[1]), message[2])
+            continue
+        if message[0] == "subtree":
+            known = None if search is None else getattr(search, "_table", {}).get(message[1])
+            ok = known is not None and known.proven and known.imported < 0
+            conn.send(("subtree", _encode(known) if known is not None and ok else None))
             continue
         job = message[1]
         assert search is not None
@@ -110,26 +150,39 @@ def _worker(conn: Connection, stop: Any, kernel: bool) -> None:
         search.root_part = job["part"]
         search.shuffle = job["shuffle"]
         search.stop = stop.is_set
+        search.shared = shared if job.get("generation") is not None else None
+        if search.shared is not None:
+            search.shared.generation = job["generation"]
+            search.shared.reset_stats()
         result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
                               horizon=job["horizon"])
         root = result.root
-        tree = _encoded(root) if root is not None and root.proven else None
+        tree, imports = _encode(root) if root is not None and root.proven else (None, [])
         if tree is not None:
             stop.set()
         conn.send(("done", {"status": result.status, "nodes": result.nodes, "evaluations": result.evaluations,
-                            "seconds": result.seconds, "tree": tree}))
+                            "seconds": result.seconds, "tree": tree, "imports": imports,
+                            "shared": None if search.shared is None else search.shared.stats()}))
 
 
 class ParallelProver:
     """`AndOrSearch.prove` on `workers` processes (see the module docstring)."""
 
-    def __init__(self, workers: int = 2, mode: str = "split") -> None:
+    def __init__(self, workers: int = 2, mode: str = "split", *, share: bool | None = None,
+                 slots: int = SLOTS) -> None:
         if workers < 2:
             raise ValueError("a parallel search needs at least 2 workers")
         if mode not in MODES:
             raise ValueError(f"mode {mode!r}: one of {MODES}")
         self.workers = workers
         self.mode = mode
+        self.share = os.environ.get("DEEPDECK_SHARE_TABLE", "1") != "0" if share is None else share
+        """Whether the workers share a table of solved positions (see the module docstring)."""
+        self.slots = slots
+        self._table: SharedTable | None = None
+        self._generation = 0
+        self.grafted = 0
+        """Subtrees of other workers grafted into the last result's proof tree."""
         self._context = multiprocessing.get_context("spawn")
         self._stop = self._context.Event()
         self._processes: list[Any] = []
@@ -143,14 +196,29 @@ class ParallelProver:
     def _start(self) -> None:
         from . import netkernel
 
-        for _ in range(self.workers):
-            mine, theirs = self._context.Pipe()
-            process = self._context.Process(target=_worker, args=(theirs, self._stop, netkernel.ENABLED),
-                                            daemon=True)
-            process.start()
-            self._processes.append(process)
-            self._conns.append(mine)
-        self.kernels = [bool(conn.recv()[1]) for conn in self._conns]
+        if self.share and self._table is None:
+            self._table = SharedTable(slots=self.slots)
+        seed = os.environ.get("PYTHONHASHSEED")
+        if self._table is not None and (seed is None or not seed.isdigit()):
+            os.environ["PYTHONHASHSEED"] = HASH_SEED  # one salt for every worker's string hashes
+        try:
+            for k in range(self.workers):
+                mine, theirs = self._context.Pipe()
+                table = None if self._table is None else (self._table.name, self.slots, k)
+                process = self._context.Process(target=_worker, args=(theirs, self._stop, netkernel.ENABLED, table),
+                                                daemon=True)
+                process.start()
+                self._processes.append(process)
+                self._conns.append(mine)
+        finally:
+            if seed is None:
+                os.environ.pop("PYTHONHASHSEED", None)
+            else:
+                os.environ["PYTHONHASHSEED"] = seed
+        ready = [conn.recv() for conn in self._conns]
+        self.kernels = [bool(r[1]) for r in ready]
+        if len({r[2] for r in ready}) > 1:  # the workers hash keys differently: no shared table
+            self.share = False
 
     def _send_net(self, net: PetriNet, player: str) -> None:
         clone = copy.copy(net)
@@ -168,6 +236,8 @@ class ParallelProver:
         if self._net is not search.net:
             self._send_net(search.net, search.player)
         self._stop.clear()
+        self._generation += 1
+        generation = self._generation if self.share and self._table is not None else None
         settled = search.net.settle(marking)
         for k, conn in enumerate(self._conns):
             holdings = search.holdings
@@ -176,7 +246,7 @@ class ParallelProver:
                    "card_value": search.card_value, "marking": dict(marking), "max_nodes": max_nodes,
                    "max_seconds": max_seconds, "horizon": horizon,
                    "part": (k, self.workers) if self.mode == "split" else None,
-                   "shuffle": k if self.mode == "portfolio" and k > 0 else None}
+                   "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation}
             conn.send(("prove", job))
         replies: dict[int, dict[str, Any]] = {}
         deadline = started + max_seconds + GRACE
@@ -188,11 +258,15 @@ class ParallelProver:
             for ready_conn in ready:
                 i = self._conns.index(ready_conn)
                 replies[i] = self._conns[i].recv()[1]
+        winner = next((r for r in replies.values() if r.get("tree") is not None), None)
+        self.grafted = 0
+        if winner is not None and winner.get("imports"):
+            self.grafted = self._graft(winner["tree"], winner["imports"], set(replies))
         if len(replies) < len(self._conns):  # a worker that does not answer: start over next time
             self.close()
         self.last = [replies.get(i, {"status": "lost"}) for i in range(self.workers)]
         statuses = [r.get("status") for r in self.last]
-        rows = next((r["tree"] for r in self.last if r.get("tree") is not None), None)
+        rows = None if winner is None else winner["tree"]
         tree = None if rows is None else _decoded(rows)
         if tree is not None:
             status = "proven"
@@ -208,6 +282,39 @@ class ParallelProver:
             result.landmarks = sorted(search.landmarks_at(settled).places)
         return result
 
+    def _graft(self, rows: list[tuple[Any, ...]], imports: list[tuple[int, Any, int]], answered: set[int]) -> int:
+        """Put in place of each imported leaf of `rows` the proof subtree of the worker that found
+        it (asked in turn; its own imported leaves too). A leaf whose worker no longer holds a
+        proof for it, or holds another position, stays a leaf with its flags. Returns the grafts."""
+        pending = list(imports)
+        grafted = 0
+        while pending and len(rows) < GRAFT_CAP:
+            index, key, worker = pending.pop()
+            if worker not in answered or worker >= len(self._conns):
+                continue
+            conn = self._conns[worker]
+            conn.send(("subtree", key))
+            if not conn.poll(GRACE):
+                answered.discard(worker)
+                continue
+            sub = conn.recv()[1]
+            if sub is None:
+                continue
+            sub_rows, sub_imports = sub
+            if sub_rows[0][0] != rows[index][0] or sub_rows[0][1] != rows[index][1]:
+                continue  # a hash collision in the table: not the same position
+            offset = len(rows) - 1
+
+            def at(i: int, index: int = index, offset: int = offset) -> int:
+                return index if i == 0 else offset + i
+
+            remapped = [_remapped(row, at) for row in sub_rows]
+            rows[index] = remapped[0]
+            rows.extend(remapped[1:])
+            pending += [(at(i), k, w) for i, k, w in sub_imports]
+            grafted += 1
+        return grafted
+
     def close(self) -> None:
         for conn in self._conns:
             with contextlib.suppress(OSError, ValueError):
@@ -217,3 +324,6 @@ class ParallelProver:
             if process.is_alive():
                 process.terminate()
         self._processes, self._conns, self._net = [], [], None
+        if self._table is not None:
+            self._table.close()
+            self._table = None
