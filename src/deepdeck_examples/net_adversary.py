@@ -144,8 +144,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         its enter trigger's choice (a `resolutionChoice` card selection) returns."""
         """The last planned step's (entering card, card it copies): the permanent its "enter as a
         copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
-        self._convoke: list[str] = []
-        """The creature cards the plan taps for convoke before its next move (`convoke_taps`)."""
+        self._convoke: tuple[Step, list[tuple[str, str]], list[tuple[str, str]]] | None = None
+        """The plan's next move and how it pays a convoke cast (`_convoke_payment`): the creatures
+        it taps for convoke (card, zone), and the mana it taps for the rest (card, colour). Read
+        only when that very move is matched: another move matched against the Engine (a refused
+        move check, a held line) has no planned payment."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
@@ -331,7 +334,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._trigger_aims = _trigger_aims(net, plan, step)
         self._trigger_players = _trigger_players(net, plan, step)
         self._dredge = _dredge_after(net, plan, step)
-        self._convoke = _convoked(net, plan, step)
+        self._convoke = _convoke_payment(net, plan, step)
         self._discards = _plan_discards(net, plan, step)
         start = next((i for i, s in enumerate(plan) if s is step), None)
         rest = [*plan[start + 1:], *self._later] if start is not None else []
@@ -965,6 +968,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             action = decision.first("passPriority")
             return [action] if action is not None else None
         self._equip = _equip_aim(net, steps, step)
+        self._convoke = _convoke_payment(net, steps, step)  # the expectimax move's own payment
         return self._matching(decision, net, step) or None
 
     def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
@@ -1051,17 +1055,22 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             delve = int(_number(t.provenance.get("delve")))
             delved = [a for a in actions if int(_number((a.raw.get("decisions") or {}).get("delveCardsCount"))) == delve]
             actions = delved or actions
-        if actions and t.provenance.get("convoke"):
-            # the creatures the plan taps for convoke: the Engine's cast with that many
-            # (`convokeCount`), those creatures among its `convokeSources` when one names them
-            tapped = len(self._convoke)
-            counted = [a for a in actions if int(_number((a.raw.get("decisions") or {}).get("convokeCount"))) == tapped]
+        planned = self._convoke if self._convoke is not None and self._convoke[0] is step else None
+        if actions and t.provenance.get("convoke") and planned is not None:
+            # the plan's own payment of its convoke cast (`_convoke_payment`): the Engine's cast
+            # with as many creatures (`convokeCount`, each paying one mana), those creatures its
+            # `convokeSources` (summoning-sick ones where the plan taps sick ones), and the
+            # mana the plan taps for the rest its `manaPayment`
+            _, creatures, paid = planned
+            counted = [a for a in actions if int(_number((a.raw.get("decisions") or {}).get("convokeCount"))) == len(creatures)]
             if not counted:
                 self.counters["line.convokeMismatch"] += 1
-            convoked = [(card, "me", None) for card in self._convoke]
-            covering = [a for a in counted if _covers(decision, convoked, {
-                str(i) for i in (a.raw.get("decisions") or {}).get("convokeSources") or [] if isinstance(i, str)})]
-            actions = covering or counted or actions
+            covering = [a for a in counted if _convokes(decision, a, creatures)]
+            if counted and not covering:
+                self.counters["line.convokeSources"] += 1  # the Engine taps other creatures than the plan
+            same = [a for a in covering if _convokes(decision, a, creatures, sick=True)] or covering
+            paying = [a for a in same if _pays_with(decision, a, paid)]
+            actions = paying or same or counted or actions
         x = t.provenance.get("x")
         if actions and isinstance(x, int | float):
             # the X the plan pays
@@ -1852,16 +1861,67 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
     return True
 
 
-def _convoked(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[str]:
-    """The cards of the creatures the plan taps for convoke (`convoke_taps`) before `step`."""
-    out: list[str] = []
+def _convoke_payment(net: PetriNet, plan: Sequence[Step], step: Step | None
+                     ) -> tuple[Step, list[tuple[str, str]], list[tuple[str, str]]] | None:
+    """How the plan pays `step`, a convoke cast (`convoke_taps`), with the taps before it: the
+    creatures it taps for convoke, (card, zone: `bf`, or `new` for a summoning-sick one), and the
+    mana it taps for the rest of the cost, (card, colour) once per mana. None for another move."""
+    if step is None or not net.transitions[step.transition].provenance.get("convoke"):
+        return None
+    creatures: list[tuple[str, str]] = []
+    paid: list[tuple[str, str]] = []
     for s in plan:
         if s is step:
             break
         t = net.transitions[s.transition]
-        if t.provenance.get("convoke") and t.kind == "mana":
-            out += [str(t.card)] * max(1, int(s.times))
-    return out
+        if t.kind != "mana" or t.side not in (None, "me"):
+            continue
+        times = max(1, int(s.times))
+        if t.provenance.get("convoke"):
+            zone = t.inputs[0][0].split(":", 1)[0] if t.inputs else "bf"
+            creatures += [(str(t.card), zone)] * times
+            continue
+        card = t.card or next((p.split(":", 2)[-1] for p, _ in t.inputs if not p.startswith("mana:")), None)
+        for place, weight in t.outputs:
+            parts = place.split(":")
+            if len(parts) == 3 and parts[0] == "mana" and parts[1] == (t.side or "me"):
+                paid += [(str(card), parts[2])] * (max(1, int(weight.constant() or 1)) * times)
+    return step, creatures, paid
+
+
+def _convokes(decision: Decision, action: Action, creatures: Sequence[tuple[str, str]], sick: bool = False) -> bool:
+    """Does the option tap for convoke (`convokeSources`) the plan's creatures: each a distinct
+    one of its sources, by card; with `sick`, summoning-sick exactly where the plan taps one
+    from `new`?"""
+    ids = {str(i) for i in (action.raw.get("decisions") or {}).get("convokeSources") or [] if isinstance(i, str)}
+    if not sick:
+        return _covers(decision, [(card, "me", None) for card, _ in creatures], ids)
+    left = set(ids)
+    for card, zone in creatures:
+        hit = next((i for i in sorted(left) if (c := decision.game.card(i)) is not None
+                    and _fold(card) in _names(c.name)
+                    and bool((getattr(c, "raw", None) or {}).get("summoningSick")) == (zone == "new")), None)
+        if hit is None:
+            return False
+        left.discard(hit)
+    return True
+
+
+def _pays_with(decision: Decision, action: Action, paid: Sequence[tuple[str, str]]) -> bool:
+    """Does the option's own payment (`manaPayment`) make the mana the plan taps for the rest of
+    the cost: each (card, colour) of `paid` from a distinct source of that card, nothing more?"""
+    made: list[tuple[set[str], str]] = []
+    for entry in (action.raw.get("decisions") or {}).get("manaPayment") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        names = _names(getattr(decision.game.card(str(entry.get("sourceId"))), "name", None))
+        made += [(names, str(colour)) for colour in entry.get("mana") or []]
+    for card, colour in paid:
+        hit = next((k for k, (names, c) in enumerate(made) if c == colour and _fold(card) in names), None)
+        if hit is None:
+            return False
+        made.pop(hit)
+    return not made
 
 
 def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str, str]]:
