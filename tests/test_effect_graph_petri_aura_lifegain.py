@@ -47,3 +47,12 @@ def test_the_reader_puts_the_enchanted_creature_in_that_kind_and_shows_no_keywor
     marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
     assert marking["bf:me:Wolf+lifeOnDamage"] == 1
     assert not any("lifeOnDamage" in key for key in view(net, marking))
+
+
+def test_on_the_other_sides_creature_it_is_a_line_of_its_own() -> None:
+    # its controller gains what that creature deals (in a fight): not a move kept only to follow
+    # the Engine, which a search for a line leaves out (`unlikely`)
+    net = build_petri_net([MANTLE] * 10 + [WOLF] * 10, [WOLF] * 20)
+    foreign = [t for t in net.transitions.values() if t.id.startswith("cast:me:Mantle")
+               and any(p.startswith("enchants:me:Mantle:opponent:") for p, _ in t.outputs)]
+    assert foreign and not any(t.provenance.get("unlikely") for t in foreign)

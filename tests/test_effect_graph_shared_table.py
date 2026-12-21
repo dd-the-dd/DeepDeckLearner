@@ -89,7 +89,7 @@ def test_an_imported_proof_keeps_its_approximation_flags() -> None:
         assert search.approx_places == ["approxCounters", "approxTargets"]
         targets = 2 << 1  # bit 1 + i for the i-th approximation place
         # another worker proved my winning move's position, through an approximation
-        table.publish(AndOrSearch.shared_key(move[1]), SHARED_PROVEN, targets | SOME_BLOCKS)
+        table.publish(search.shared_key(move[1]), SHARED_PROVEN, targets | SOME_BLOCKS)
         search.shared = SharedTable(table.name, 1 << 16, worker=0)
         result = search.prove(marking, max_nodes=2000, max_seconds=10)
         assert result.status == "proven" and result.root is not None
@@ -98,7 +98,7 @@ def test_an_imported_proof_keeps_its_approximation_flags() -> None:
         assert search.approximations(result.root) == ["approxTargets"]
         assert not search.sound(result.root)
         # the root, proven over that leaf, is published with the flags it rests on
-        assert search.shared.lookup(AndOrSearch.shared_key(result.root)) == (SHARED_PROVEN, targets | SOME_BLOCKS, 0)
+        assert search.shared.lookup(search.shared_key(result.root)) == (SHARED_PROVEN, targets | SOME_BLOCKS, 0)
         # and the flags survive the copy out of a worker
         rows, imports = _encode(result.root)
         assert [(w, rows[i][12]) for i, _, w in imports] == [(2, targets | SOME_BLOCKS)]
@@ -127,11 +127,11 @@ def test_a_disproof_after_a_cycle_cut_is_not_published() -> None:
         node = Node({"x": 1.0}, mine=True, pn=float("inf"), dn=0.0)
         search._tainted = True
         search._publish(node)
-        assert table.lookup(AndOrSearch.shared_key(node)) is None and node.flags == 0
+        assert table.lookup(search.shared_key(node)) is None and node.flags == 0
         search._tainted = False
         other = Node({"x": 2.0}, mine=True, pn=float("inf"), dn=0.0)
         search._publish(other)
-        assert table.lookup(AndOrSearch.shared_key(other)) == (SHARED_DISPROVEN, 0, 0)
+        assert table.lookup(search.shared_key(other)) == (SHARED_DISPROVEN, 0, 0)
     finally:
         table.close()
 
