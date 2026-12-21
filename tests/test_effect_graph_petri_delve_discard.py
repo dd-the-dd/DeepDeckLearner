@@ -34,11 +34,11 @@ MIRE: dict[str, Any] = {"name": "Mire", "typeLine": "Basic Land — Swamp", "man
 
 def test_a_delve_creature_is_cast_for_two_mana_by_exiling_five_cards() -> None:
     net = build_petri_net([LURKER] * 4 + [HEAP] * 8 + [MIRE] * 8)
-    variants = sorted(t for t in net.transitions if t.startswith("cast:me:Lurker+delve"))
+    variants = sorted(t for t in net.transitions if t.startswith("cast:me:Lurker+delve") and "@gen:" not in t)
     assert len(variants) == 6  # one per card its generic cost {6} can take
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me": 1, "hand:me:Lurker": 1, "gy:me": 5, "mana:me": 2, "mana:me:B": 2})
-    enabled = {t.id for t in net.enabled_transitions(marking) if t.id.startswith("cast:me:Lurker")}
+    enabled = {t.id for t in net.enabled_transitions(marking) if t.id.startswith("cast:me:Lurker") and "@gen:" not in t.id}
     assert enabled == {"cast:me:Lurker+delve5"}  # {1}{B} left to pay; six cards are not there
     after = net.settle(net.fire(marking, "cast:me:Lurker+delve5"))
     assert after["exile:me"] == 5 and not after.get("gy:me") and not after.get("mana:me")
