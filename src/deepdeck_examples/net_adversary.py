@@ -895,10 +895,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                                (stats.get(a.card_instance_id) or {}).get("keywords") or ()} == wanted]
                 actions = same or actions
         if len({len(_modes(a)) for a in actions}) > 1:
-            # a modal spell: the net plays one mode at its base cost; more modes (an escalate,
-            # a spree) are another move
+            # a modal spell: the modes the move chooses (`modes`, several at once with their
+            # escalate cost), else one mode at its base cost
+            chosen = t.provenance.get("modes")
+            count = len(chosen) if isinstance(chosen, list) else 1
+            named = [a for a in actions if isinstance(chosen, list) and sorted(map(str, _modes(a))) == chosen]
+            counted = [a for a in actions if len(_modes(a)) == count]
             fewest = min(len(_modes(a)) for a in actions)
-            actions = [a for a in actions if len(_modes(a)) == fewest]
+            actions = named or counted or [a for a in actions if len(_modes(a)) == fewest]
         if actions and t.provenance.get("convoke"):
             # the creatures the plan taps for convoke: the Engine's cast with that many
             # (`convokeCount`), those creatures among its `convokeSources` when one names them
