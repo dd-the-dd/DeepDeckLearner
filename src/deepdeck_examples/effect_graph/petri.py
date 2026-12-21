@@ -871,24 +871,35 @@ def block_requirements(net: PetriNet, p: str) -> list[Guard]:
     if able is blocked, or no creature that could still block it is left (CR 509.1c): per such
     attacker kind, its unblocked attackers (`atk`) must be 0 while the defender's untapped
     creatures able to block it number one (two with menace) or more. An `order` guard: it only
-    puts the blocks before the pass. A creature that blocks another attacker is no longer
-    untapped there, so the defender may use its blockers elsewhere (a requirement the defender
-    could still obey by blocking otherwise is not enforced: a sound subset)."""
+    puts the blocks before the pass. A creature able to block it that blocks another attacker
+    counts too (`blocking`: it could have blocked this one, CR 509.1c), less the blockers the
+    attackers that must be blocked already hold (`need` per blocked one, `blockedKind`; and the
+    helpers of one all able creatures must block, `helped`, each obeying it): one requirement
+    obeyed is as good as another. A requirement the defender could still obey by blocking
+    otherwise is not enforced beyond that: a sound subset."""
     q = defender_of(net, p)
     big = 1e6
     out: list[Guard] = []
+    needs: dict[str, tuple[float, bool]] = {}
     for (side, a), info in net.kinds.items():
         if side != p or not MUST_BE_BLOCKED & info["keywords"] or "cantAttack" in info["keywords"]:
             continue
         menace = "menace" in info["keywords"]
         if menace and "maxOneBlocker" in info["keywords"]:
             continue  # it can't be blocked
+        needs[a] = (2.0 if menace else 1.0, "allMustBlockIfAble" in info["keywords"])
+    # the blockers held by the attackers that must be blocked: they obey a requirement already
+    held = tuple(term for a, (need, all_must) in sorted(needs.items()) for term in (
+        (need * big, f"blockedKind:{p}:{a}", False), *([(big, f"helped:{p}:{a}", False)] if all_must else []))
+        if term[1] in net.places)
+    for a, (need, _) in sorted(needs.items()):
+        info = net.kinds[(p, a)]
         able = [b for (side_b, b), binfo in net.kinds.items() if side_b == q and _can_block(info, binfo)]
         if not able:
             continue
-        need = 2.0 if menace else 1.0
-        out.append(Guard(f"atk:{p}:{a}", "<=", Lin(need * big, tuple((-big, f"bf:{q}:{b}", False) for b in able),
-                                                   floor=0.0), ORDER))
+        free = tuple((-big, f"{zone}:{q}:{b}", False) for b in able for zone in ("bf", "blocking")
+                     if zone == "bf" or f"{zone}:{q}:{b}" in net.places)
+        out.append(Guard(f"atk:{p}:{a}", "<=", Lin(need * big, (*free, *held), floor=0.0), ORDER))
     return out
 
 
@@ -2933,7 +2944,8 @@ class NetBuilder:
             return [base]
 
         def mine(place: str) -> bool:
-            return place.split(":", 2)[1:] == [q, kind]
+            # where the creature is (not its pump or bookkeeping places)
+            return place.split(":", 2)[1:] == [q, kind] and place.split(":", 1)[0] in BATTLEFIELD_ZONES
 
         made = next((p for p, _ in base.outputs if mine(p)), None)
         held = next((p for p, _ in (*base.reads, *base.inputs) if mine(p)), None)
@@ -4216,7 +4228,8 @@ class NetBuilder:
                     t.provenance.get("target") == t.card:
                 continue
             side, card = str(t.side), str(t.card)
-            own = {f"{zone}:{side}:{card}" for zone in (*BATTLEFIELD_ZONES, "done", "boostEot", "toughEot")}
+            own = {f"{zone}:{side}:{card}"
+                   for zone in (*BATTLEFIELD_ZONES, "done", "struck", "blockedKind", "boostEot", "toughEot")}
             kinds = derived.get((side, card), [])
             if not any(p in own for p, _ in (*t.inputs, *t.reads)) or \
                     any(p.split(":", 2)[2:] == [k] for p, _ in (*t.inputs, *t.reads, *t.outputs) for k in kinds):
@@ -5009,7 +5022,10 @@ class NetBuilder:
         one's. Or it stays where it is: attaching it to the creature it is on does nothing
         (CR 701.3b). Base kinds only (a derived kind reads its parent's bonus). The keywords it
         gives move with it: the creature it is on is of its kind with those keywords (`worn`),
-        and back to its own kind when it moves on."""
+        and back to its own kind when it moves on. A move that takes the creature it leaves
+        (sacrificed, or losing the keywords it gave) is made too from each kind derived from the
+        carrier's (a keyword granted this turn, `lineage`) that wears what it gives: the Equipment
+        is still carried by the base kind (`carry`)."""
         for (side, name), bonus in sorted(self.net.equipment.items()):
             extra: tuple[str, ...] = tuple(bonus.get("keywords") or ())
 
@@ -5030,30 +5046,53 @@ class NetBuilder:
             once = self._not_moved_this_turn(side, name)
             moved = [(guard.place, const(1)) for guard in once]  # it has moved this turn
             sacrifices = _sacrifices_when_unattached(self.definitions.get(side, {}).get(name) or {})
+
+            def wearers(source: str, side: str = side, extra: tuple[str, ...] = extra,
+                        sacrifices: bool = sacrifices) -> list[str]:
+                """The kinds the creature carrying it may be in: `source` (worn), and, when leaving
+                it takes the creature, each kind derived from `source` that has its keywords."""
+                out = [source]
+                if sacrifices or worn(source) != source:
+                    out += [k for (q, k), info in sorted(self.net.kinds.items())
+                            if q == side and k not in {source, worn(source)} and info.get("parents")
+                            and lineage(k, info)[-1] == source and set(extra) <= set(info["keywords"])]
+                return out
+
             for targeted, only in requests[1:]:
                 # asked to attach to one kind: it moves there, or stays on the creature it is on
                 self.net.add(Transition(f"attach:{side}:{name}:stays>{only}", "attach", side, name, f"{name} stays",
                                         inputs=[(targeted, const(1))], provenance={"card": name, "attach": "stays"}))
-            for source in [None, *kinds]:
+            carriers: list[tuple[str | None, str | None]] = \
+                [(None, None), *((k, wearer) for k in kinds for wearer in wearers(k))]
+            for source, wearer in carriers:
                 held = f"loose:{side}:{name}" if source is None else \
                     self.net.place(f"carry:{side}:{name}:{source}", "rule", side, conserved=False)
                 off = [] if source is None else [(f"boost:{side}:{source}", carried_const(-bonus["power"])),
                                                  (f"tough:{side}:{source}", carried_const(-bonus["toughness"]))]
                 # its own trigger on becoming unattached sacrifices the creature it leaves (CR 603.2)
                 left: list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]]]] = [("", [], [])]
-                if source is not None and sacrifices:
+                # the kind of the creature it is on: its carrier's, wearing it, or one derived from it
+                dressed_in = None if source is None else worn(source) if wearer == source else str(wearer)
+                if source is not None and dressed_in is not None and sacrifices:
                     info = self.net.kinds[(side, source)]
                     card = str(info.get("card") or source)
                     gone: list[tuple[str, Expr]] = \
                         [] if info.get("token") else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))]
                     left = [(f"{'' if where == 'bf' else '@' + where}:sacrificed",
-                             [(f"{where}:{side}:{worn(source)}", const(1)), (f"creatures:{side}", const(1)),
+                             [(f"{where}:{side}:{dressed_in}", const(1)), (f"creatures:{side}", const(1)),
                               (f"perms:{side}", const(1))], gone) for where in IDLE_ZONES]
-                elif source is not None and worn(source) != source:
-                    # the creature it leaves loses the keywords it gave, wherever it is
-                    left = [(f"{'' if where == 'bf' else '@' + where}:off",
-                             [(f"{where}:{side}:{worn(source)}", const(1))], [(f"{where}:{side}:{source}", const(1))])
-                            for where in IDLE_ZONES]
+                elif source is not None and dressed_in is not None and worn(source) != source:
+                    # the creature it leaves loses the keywords it gave, wherever it is: the kind
+                    # of the same body without them
+                    info = self.net.kinds[(side, dressed_in)]
+                    bare = source if wearer == source else same_kind(
+                        self.net, side, info.get("card"), token=bool(info.get("token")), stolen=False,
+                        keywords=set(info["keywords"]) - set(extra), power=info["power"],
+                        toughness=info["toughness"])
+                    left = [] if bare is None else [
+                        (f"{'' if where == 'bf' else '@' + where}:off",
+                         [(f"{where}:{side}:{dressed_in}", const(1))], [(f"{where}:{side}:{bare}", const(1))])
+                        for where in IDLE_ZONES]
                 for (ask, only), kind in ((r, k) for r in requests for k in kinds):
                     if kind == source or only not in {None, kind}:
                         continue
@@ -5066,7 +5105,7 @@ class NetBuilder:
                             ([(f"{zone}:{side}:{kind}", const(1))], [], [(f"{zone}:{side}:{dressed}", const(1))])
                         for suffix, taken, dead in left:
                             self.net.add(Transition(
-                                f"attach:{side}:{name}:{source or 'loose'}{suffix}>{kind}{'' if zone == 'bf' else '@' + zone}"
+                                f"attach:{side}:{name}:{wearer or 'loose'}{suffix}>{kind}{'' if zone == 'bf' else '@' + zone}"
                                 f"{'' if only is None else ':entered'}",
                                 "attach", side, name, f"{name} moves to {kind}",
                                 inputs=[(ask, const(1)), (held, const(1)), *taken, *on[0]],
