@@ -1,6 +1,6 @@
 """Energy and loyalty pay their abilities, read from hand-built Engine IR and an observation: the
-reader puts the player's energy and the loyalty on their planeswalkers in the side's counter pool,
-and an ability that pays N of them takes N once."""
+reader puts the player's energy in the side's counter pool and a planeswalker's loyalty on it, an
+ability that pays N of them takes N once, and a planeswalker with no loyalty left dies."""
 
 from __future__ import annotations
 
@@ -53,7 +53,15 @@ def test_loyalty_pays_a_planeswalker_ability_once() -> None:
     walker = {"instanceId": "p1w", "controller": "p1", "owner": "p1", "definition": WALKER,
               "counters": {"loyalty": 3}}
     marking = _marking(net, [walker], energy=0)
-    assert marking["counters:me"] == 3
+    assert marking["loyalty:me:Walker"] == 3 and not marking.get("counters:me")
     after = net.settle(net.fire(marking, "act:me:Walker:0@Wolf"))
-    assert after["counters:me"] == 1 and after["gy:opponent:Wolf"] == 1
+    assert after["loyalty:me:Walker"] == 1 and after["gy:opponent:Wolf"] == 1 and after["bf:me:Walker"] == 1
     assert not any(net.enabled(after, t) for tid, t in net.transitions.items() if tid.startswith("act:me:Walker"))
+
+
+def test_a_planeswalker_with_no_loyalty_left_dies() -> None:
+    net = build_petri_net([WALKER] * 20, [WOLF] * 20)
+    walker = {"instanceId": "p1w", "controller": "p1", "owner": "p1", "definition": WALKER,
+              "counters": {"loyalty": 2}}
+    after = net.settle(net.fire(_marking(net, [walker], energy=0), "act:me:Walker:0@Wolf"))
+    assert after["gy:opponent:Wolf"] == 1 and not after.get("bf:me:Walker") and after["gy:me:Walker"] == 1
