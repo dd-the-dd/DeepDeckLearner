@@ -16,5 +16,5 @@ def test_a_move_on_an_unbounded_place_fires_with_no_budget() -> None:
     relaxed = Relaxation(net, "me")
     tap = relaxed.compiled["mana:me:Forest:type:G"]
     hi = {"bf:me:Forest": float("inf")}
-    assert relaxed._try(tap, hi, {}, 0, {})[0] == 1
-    assert relaxed._try(tap, {"bf:me:Forest": 3.0}, {}, 0, {})[0] == 3
+    assert relaxed._try(tap, hi, {}, 0)[0] == 1
+    assert relaxed._try(tap, {"bf:me:Forest": 3.0}, {}, 0)[0] == 3

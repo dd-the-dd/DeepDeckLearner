@@ -18,6 +18,7 @@ h); the chance and opponent nodes of AO* plug into `NetSearch.successors`.
 
 from __future__ import annotations
 
+import re
 import time
 import traceback
 from collections import Counter
@@ -49,6 +50,8 @@ PASSES = frozenset({"pass", "resolve"})
 left waiting on the stack (`held_activations`: the top one resolves once both players pass)."""
 GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard")
 MODEL = "net-astar/v1"
+ALTERNATIVE = re.compile(r"@alt\d")
+"""A cast transition for one of the card's alternative costs (`casts`: `@alt<i>`)."""
 
 
 def _fold(name: str | None) -> str:
@@ -67,10 +70,31 @@ def _acting_card(net: PetriNet, t: Transition) -> str | None:
     return t.card
 
 
+def _alternative_cost(t: Transition, actions: list[Action]) -> list[Action]:
+    """A cast for an alternative cost (`@alt<i>`, evoke): only the options that use one, of the
+    same mode when the move names it (an option that names none is kept). Any other cast: the
+    options that pay the card's own cost, when some do."""
+    def used(a: Action) -> bool:
+        return bool((a.raw.get("decisions") or {}).get("useAlternativeCost"))
+
+    if not (ALTERNATIVE.search(t.id) or t.provenance.get("evoke")):
+        return [a for a in actions if not used(a)] or actions
+    mode = "evoke" if t.provenance.get("evoke") else t.provenance.get("alternativeCostMode")
+    picked = [a for a in actions if used(a)]
+    if isinstance(mode, str):
+        picked = [a for a in picked if _fold(str((a.raw.get("decisions") or {}).get("alternativeCostMode") or mode))
+                  == _fold(mode)]
+    return picked
+
+
 def _names(name: str | None) -> set[str]:
-    """A card's name and its faces' names (a net card is named by its full name)."""
+    """A card's name and its faces' names (a net card is named by its full name). A token the
+    Engine names `X Token` is `X` in the net: both names are its."""
     folded = _fold(name)
-    return {folded, *(part.strip() for part in folded.split("//"))} if folded else set()
+    if not folded:
+        return set()
+    names = {folded, *(part.strip() for part in folded.split("//"))}
+    return names | {n.removesuffix(" token") for n in names if n.endswith(" token") and n != "token"}
 
 
 class NetPlannerAgent(Agent):
@@ -380,6 +404,7 @@ class NetPlannerAgent(Agent):
             preferred = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") == zone] \
                 if zone else [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") != "graveyard"]
             actions = preferred or actions
+            actions = _alternative_cost(t, actions)
             # a fused split spell is the Engine's fused cast of the card; a half is not
             fused = bool(t.provenance.get("fused"))
             actions = [a for a in actions if bool((a.raw.get("decisions") or {}).get("fused")) == fused]
