@@ -12,11 +12,12 @@ from deepdeck_examples.effect_graph.adversarial import (
     SOME_BLOCKS,
     AndOrSearch,
     Node,
+    position_hash,
 )
 from deepdeck_examples.effect_graph.parallel import ParallelProver, _encode
-from deepdeck_examples.effect_graph.shared_table import SLOT, SharedTable
+from deepdeck_examples.effect_graph.shared_table import SLOT, SharedTable, key_hashes
 
-KEY = ((("bf:me:Wurm", 1.0), ("life:opponent", 5.0)), True, False, "", False)
+KEY = position_hash((("bf:me:Wurm", 1.0), ("life:opponent", 5.0)), True, False, None, False)
 WIDE = 1 << 62 | 1 << 40 | SOME_BLOCKS
 """Flags past 32 bits: the table keeps all 64."""
 
@@ -47,7 +48,7 @@ def test_a_torn_slot_reads_as_empty() -> None:
     table = SharedTable(slots=1 << 10)
     try:
         table.publish(KEY, SHARED_DISPROVEN, 0)
-        home = (hash(KEY) & table.mask) * SLOT.size
+        home = (key_hashes(KEY)[0] & table.mask) * SLOT.size
         table.memory.buf[home + 24] ^= 0x10  # the payload changed, the checksum not
         assert table.lookup(KEY) is None
     finally:
