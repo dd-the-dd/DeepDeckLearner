@@ -3810,6 +3810,8 @@ class NetBuilder:
         derived kind `kind+keywords` (its body with the bonus), for as long as the Aura stays.
         A creature that grows with each Aura or Equipment attached to it (a static on itself
         counting the permanents attached to it) grows by that much more."""
+        if _enchants_land(self.definitions.get(side, {}).get(name) or {}):
+            return self.land_attach_variants(base, side, name)
         attached = getattr(self, "attached", {}).get(f"{side}:{name}")
         if not attached or (not attached["power"] and not attached["toughness"] and not attached["keywords"]
                             and not attached.get("counted")) or \
@@ -3867,6 +3869,26 @@ class NetBuilder:
                 provenance={**base.provenance, "enchants": kind,
                             **({"unlikely": True} if q != owners[0] else {})},
             ))
+        return out or [base]
+
+    def land_attach_variants(self, base: Transition, side: str, name: str) -> list[Transition]:
+        """An Aura that enchants a land (`_enchants_land`): one cast per land of its controller's,
+        by name, on one of them untapped or tapped, which links the Aura to that land
+        (`enchants:side:Aura:side:land`, which the reader also fills), so the abilities it grants
+        are the land's (`aura_abilities`). Which land of a name it is on is not told apart."""
+        out = []
+        for land, definition in sorted(self.definitions.get(side, {}).items()):
+            ready = f"bf:{side}:{land}"
+            if land in self.pieces[side] or not _is_type(definition, "Land") or ready not in self.net.places:
+                continue
+            link = self.net.place(f"enchants:{side}:{name}:{side}:{land}", "rule", side)
+            out.append(replace(
+                base, id=f"{base.id}@{land}", label=f"{base.label} on {land}", inputs=list(base.inputs),
+                reads=list(base.reads), resets=list(base.resets), transfers=list(base.transfers),
+                # a land of the name, untapped or tapped
+                guards=[*base.guards, Guard(ready, ">=", Lin(1.0, ((-1.0, f"tapped:{side}:{land}", False),),
+                                                             floor=-1e9))],
+                outputs=[*base.outputs, (link, const(1))], provenance={**base.provenance, "enchants": land}))
         return out or [base]
 
     def land_play(self, side: str, name: str, definition: Mapping[str, Any], *, card: str | None = None) -> None:
@@ -4110,7 +4132,8 @@ class NetBuilder:
         """An activated ability an Aura grants the creature it enchants (`aura_lent`): its moves,
         walked as a piece of the creature's controller, are made by each creature kind the Aura
         may enchant (`enchants:` read), the piece's places its; sacrificing "this creature" takes
-        the creature. The piece itself makes none."""
+        the creature. An Aura on a land (`land_attach_variants`) grants it to each land it may be
+        linked to, by name (tapping the piece taps the land). The piece itself makes none."""
         for (side, aura), lent in sorted(self.aura_lent.items()):
             for q, piece in lent:
                 moves = [t for t in self.net.transitions.values() if t.card == piece and t.side == q]
@@ -4118,6 +4141,10 @@ class NetBuilder:
                     del self.net.transitions[t.id]
                 kinds = [kind for (s, kind) in sorted(self.net.kinds) if s == q
                          and f"enchants:{side}:{aura}:{q}:{kind}" in self.net.places]
+                lands = {land for land, definition in self.definitions.get(q, {}).items()
+                         if _is_type(definition, "Land") and (q, land) not in self.net.kinds
+                         and f"enchants:{side}:{aura}:{q}:{land}" in self.net.places}
+                kinds += sorted(lands)
                 for t in moves:
                     for kind in kinds:
                         mine = {f"{zone}:{q}:{piece}": f"{zone}:{q}:{kind}"
@@ -4127,14 +4154,15 @@ class NetBuilder:
                             return [(to.get(p, p), w) for p, w in arcs]
 
                         inputs = moved(t.inputs)
-                        if any(p in mine for p, _ in t.inputs) and f"creatures:{q}" not in {p for p, _ in inputs}:
+                        if kind not in lands and any(p in mine for p, _ in t.inputs) and \
+                                f"creatures:{q}" not in {p for p, _ in inputs}:
                             inputs.append((f"creatures:{q}", const(1)))  # the creature itself is sacrificed
                         made = replace(
                             t, id=f"{t.id}@by:{kind}", inputs=inputs, outputs=moved(t.outputs),
                             reads=[*moved(t.reads), (f"enchants:{side}:{aura}:{q}:{kind}", const(1))],
                             guards=list(t.guards), resets=list(t.resets),
                             provenance={**t.provenance, "grantedTo": kind, "grantedBy": aura})
-                        for variant in self._self_keywords(made, q, kind, piece):
+                        for variant in [made] if kind in lands else self._self_keywords(made, q, kind, piece):
                             self.net.add(variant)
 
     def _self_keywords(self, t: Transition, q: str, kind: str, piece: str) -> list[Transition]:
@@ -7604,6 +7632,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     attacking = {str(a.get("attackerId")) for a in combat.get("attackers") or [] if isinstance(a, Mapping)}
     blocking = {str(b.get("blockerId")) for b in combat.get("blockers") or [] if isinstance(b, Mapping)}
     placed: dict[str, tuple[str, str]] = {}
+    permanents: dict[str, tuple[str, str]] = {}  # every permanent's, a land an Aura is on too
     attachments: list[tuple[str, str, str]] = []
     auras: list[tuple[str, str, str]] = []
     turn = observation.get("turnNumber")
@@ -7768,6 +7797,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 and "haste" not in _keywords(definition)
             zone = "tapped" if tapped else "new" if sick else "bf"
             instance = str(card.get("instanceId") or "")
+            permanents[instance] = (side, kind)
             if creature and instance in attacking:
                 zone = "atk"
             elif creature and instance in blocking:
@@ -7878,8 +7908,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         if place in net.places:
             marking[place] += 1
     for side, name, holder in auras:
-        # an Aura on a creature of a kind (`auras_fall` sends it to the graveyard with it)
-        carrier = placed.get(holder)
+        # an Aura on a creature of a kind (`auras_fall` sends it to the graveyard with it), or on
+        # a land by name (`land_attach_variants`)
+        carrier = placed.get(holder) or permanents.get(holder)
         place = f"enchants:{side}:{name}:{carrier[0]}:{carrier[1]}" if carrier else ""
         if place in net.places:
             marking[place] += 1
@@ -8591,6 +8622,12 @@ def _poison_condition(condition: Any) -> float | None:
         return None
     least = _number(right.get("value"))
     return {">=": least, ">": least + 1}.get(str(inner.get("operator")))
+
+
+def _enchants_land(definition: Mapping[str, Any]) -> bool:
+    """An Aura that may enchant any land ("enchant land")."""
+    return "Aura" in str(definition.get("typeLine") or "") and \
+        _enchant_filter(definition) == {"kind": "cardTypeContains", "value": "Land"}
 
 
 def _enchant_filter(definition: Mapping[str, Any]) -> Any:
