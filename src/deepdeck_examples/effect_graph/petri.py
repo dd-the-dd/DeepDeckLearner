@@ -4247,13 +4247,6 @@ class NetBuilder:
                 if place.split("@", 1)[0] not in self.cast_filters
                 or self._matches(definition, self.cast_filters[place.split("@", 1)[0]])]
 
-    def cast_signal(self, side: str, definition: Mapping[str, Any]) -> list[tuple[str, Expr]]:
-        """The spell-cast triggers a cast of `definition` by `side` feeds: those whose spell filter
-        ("an instant or sorcery spell", `cast_filters`) accepts it."""
-        return [(place, weight) for place, weight in self.signal(f"spellCast:{side}")
-                if place.split("@", 1)[0] not in self.cast_filters
-                or self._matches(definition, self.cast_filters[place.split("@", 1)[0]])]
-
     def on_battlefield(self, side: str, card: str) -> Lin:
         """The copies of `card` its side has on the battlefield, ready, tapped, just arrived or
         in combat: a permanent's triggers fire whatever its state (CR 603.2)."""
