@@ -193,6 +193,9 @@ class _Prover:
         root = Node(dict(marking), mine=True, pn=INF, dn=0.0, evaluated=True, cut=self.status == UNPROVEN)
         return AdversarialResult("pns", self.status, root=root, nodes=5)
 
+    def load(self, net: Any, side: str) -> None:
+        pass  # (the workers' net load, `ParallelProver.load`)
+
     def close(self) -> None:
         pass
 
