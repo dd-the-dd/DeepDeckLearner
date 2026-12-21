@@ -119,3 +119,27 @@ def test_a_second_sweep_kills_every_creature_of_the_kind() -> None:
     marking = net.settle(net.fire(marking, "cast:me:Ping"))
     assert not marking.get("bf:opponent:Wall") and marking.get("gy:opponent:Wall") == 2
     assert not marking.get("dmgEach:opponent:Wall")
+
+
+def test_targeted_damage_counts_the_damage_on_each_creature_of_the_kind() -> None:
+    bolt: dict[str, Any] = {  # 1 damage to target creature
+        "name": "Bolt", "typeLine": "Instant", "manaCost": "{R}",
+        "rules": [{"kind": "spellAbility", "source": SELF,
+                   "declaration": {"kind": "castingDeclaration", "decisions": [
+                       {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1,
+                        "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+                   "effects": [{"kind": "dealDamage", "source": SELF, "amount": {"kind": "integer", "value": 1},
+                                "recipient": {"id": "target", "kind": "chosenTarget"}}]}]}
+    net = build_petri_net([bolt], [WALL])
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Bolt": 1, "mana:me": 1, "mana:me:R": 1,
+                    "bf:opponent:Wall": 2, "creatures:opponent": 2, "perms:opponent": 2})
+
+    def bolts(m: dict[str, float]) -> set[str]:
+        return {t.id for t in net.enabled_transitions(m) if t.id.startswith("cast:me:Bolt@Wall")}
+
+    assert bolts(marking) == {"cast:me:Bolt@Wall:marked"}  # a 1/2 survives 1 damage
+    marking["dmgEach:opponent:Wall"] = 1  # each Wall already took 1 damage: 1 more is lethal
+    assert bolts(marking) == {"cast:me:Bolt@Wall"}
+    after = net.settle(net.fire(marking, "cast:me:Bolt@Wall"))
+    assert after["bf:opponent:Wall"] == 1 and after["gy:opponent:Wall"] == 1

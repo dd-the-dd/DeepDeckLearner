@@ -25,7 +25,7 @@ BEAR, OGRE, RAT = creature("Bear", 2, 2), creature("Ogre", 6, 6), creature("Rat"
 def _combat(net: Any, marking: dict[str, float], blocks: list[str]) -> dict[str, float]:
     for block in blocks:
         marking = net.settle(net.fire(marking, block))
-    for step in ("declareBlockers", "firstStrikeDamage", "combatDamage"):
+    for step in ("declareBlockers", "combatDamage"):  # no first strike: no first-strike step
         marking = net.settle(net.fire(marking, f"pass:me:{step}"))
     return marking
 
