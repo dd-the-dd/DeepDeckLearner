@@ -772,10 +772,11 @@ def test_a_minus_one_on_a_target_kills_a_one_toughness_creature() -> None:
     net = build_petri_net([WITHER] * 5 + [elf] * 5, [BEAR] * 10 + [elf] * 10)
     wither = {t for t in net.transitions if t.startswith("cast:me:Wither")}
     assert "cast:me:Wither@Elf" in wither and "cast:me:Wither@Elf:mine" in wither  # either side's X/1
-    shrunk = net.transitions["cast:me:Wither@Bear"]  # a 2/2 survives -1/-1, smaller until end of turn
+    # a 2/2 survives -1/-1, smaller until end of turn: that creature, not its kind (the opponent
+    # has several), read as damage marked on it
+    shrunk = net.transitions["cast:me:Wither@Bear:marked"]
     assert ("bf:opponent:Bear", 1.0) in [(p, w.value({})) for p, w in shrunk.reads]
-    assert {p: w.value({}) for p, w in shrunk.outputs if "Eot:" in p} == {"boostEot:opponent:Bear": -1.0,
-                                                                         "toughEot:opponent:Bear": -1.0}
+    assert {p: w.value({}) for p, w in shrunk.outputs if "Eot:" in p or p.startswith("dmg:")} == {"dmg:opponent:Bear": 1.0}
     assert "cast:me:Wither" not in net.transitions  # it must have a target: no move without one
     assert not any(p.startswith("powerEot:") for p, _ in shrunk.outputs)  # no pump
     marking = initial_marking(net, active="me", step="main1")

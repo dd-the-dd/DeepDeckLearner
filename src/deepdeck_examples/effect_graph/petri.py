@@ -1983,11 +1983,22 @@ def _no_op(t: Transition) -> bool:
     return {p: w.constant() for p, w in taken if w.constant()} == {p: w.constant() for p, w in given if w.constant()}
 
 
-def _target_zones(variants: Sequence[Transition], base: Transition, q: str, kind: str) -> list[str]:
-    """The battlefield places of the target `q:kind` that the variants of a move take or read."""
-    present = [f"{zone}:{q}:{kind}" for zone in BATTLEFIELD_ZONES]
+def _target_zones(variants: Sequence[Transition], base: Transition, q: str, kind: str,
+                  pairs: Mapping[str, tuple[str, str]] | None = None) -> list[str]:
+    """The battlefield places of the target `q:kind` that the variants of a move take or read, a
+    blocked attacker's pair places (`pairs`, `PetriNet.pairs`) included."""
+    present = {f"{zone}:{q}:{kind}" for zone in BATTLEFIELD_ZONES} | \
+        {pair for pair, attacker in (pairs or {}).items() if attacker == (q, kind)}
     return sorted({p for t in variants for p, _ in (*_arc_difference(t.inputs, base.inputs),
                                                      *_arc_difference(t.reads, base.reads)) if p in present})
+
+
+def _zone_suffix(place: str, pairs: Mapping[str, tuple[str, str]]) -> str:
+    """The id suffix of a move on a target found at `place`: none on the battlefield, else its
+    zone, or the blockers of a blocked attacker's pair."""
+    if place.startswith("bf:"):
+        return ""
+    return f"@blocked:{place.split(':', 3)[3]}" if place in pairs else f"@{place.split(':', 1)[0]}"
 
 
 def _card_move_place(place: str, side: str, card: str) -> bool:
@@ -3477,7 +3488,14 @@ class NetBuilder:
                         provenance={**base.provenance, "target": kind, "effect": effect}))
                 continue
             finish: list[Guard] = []
-            if damage is not None and effect == "modifyPowerToughness":
+            # -X/-X on one of the opponent's creatures of a kind that may have several: that
+            # creature's own toughness, not the kind's (CR 613.1: the effect is on one object). Read
+            # as damage marked on one creature of the kind is (`dmg`), lethal from the same point
+            # (CR 704.5f, 704.5g); its power is left as it was (a smaller effect than the real one
+            # on the opponent's creature, never a larger one on the other creatures of the kind)
+            apart = damage is not None and effect == "modifyPowerToughness" and q != "me" and \
+                self._several(q, kind, info)
+            if damage is not None and effect == "modifyPowerToughness" and not apart:
                 # -X/-X kills it when X reaches its toughness, its bonuses included (counters, an
                 # Aura, a pump: CR 704.5f); below, it survives smaller until end of turn: the
                 # kind's end-of-turn bonus, like a pump
@@ -3500,7 +3518,7 @@ class NetBuilder:
                 finish = [Guard(bonus[0][1], "<=", Lin(damage - info["toughness"], tuple((-c, p, h) for c, p, h in bonus[1:]),
                                                        floor=-BIG_GUARD))]
             hit = variable if variable is not None else \
-                const(damage) if damage is not None and effect == "dealDamage" else None
+                const(damage) if damage is not None and (effect == "dealDamage" or apart) else None
             if variable is not None and effect != "dealDamage":
                 continue
             if hit is not None:
@@ -3523,6 +3541,8 @@ class NetBuilder:
                         max_fires=base.max_fires, outputs=[*kept, (f"dmg:{q}:{kind}", hit)],
                         provenance={**base.provenance, "target": kind, "effect": effect}))
                 finish = [Guard(f"dmg:{q}:{kind}", ">=", left)]
+                if apart:
+                    out += self._shrink_another(base, kept, q, kind, info, hit, effect)
             ready = f"bf:{q}:{kind}"
             leave = [(ready, const(1)), (f"creatures:{q}", const(1)), (f"perms:{q}", const(1))]
             outputs: list[tuple[str, Expr]]
@@ -3562,6 +3582,12 @@ class NetBuilder:
                 # one of my own, ready, tapped or just arrived
                 variants = [(f"{'' if zone == 'bf' else '@' + zone}:mine", [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]])
                             for zone in IDLE_ZONES]
+            if inputs is leave and effect == "modifyPowerToughness":
+                # -X/-X kills a creature in combat as it kills one at rest (CR 704.5f): a blocker
+                # stops blocking as one that dies of its damage does (`fallen`), an attacker of
+                # mine stops attacking (a blocked attacker: `blocked_attacker_shrinks`)
+                variants += [(f"@{zone}:mine" if q == side else f":{zone}", [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]])
+                             for zone in (("atk", "blocking") if q == side else ("blocking",))]
             for suffix, taken in variants:
                 if q != side and suffix in {"", ":tapped"} and not finish and effect in PAIRED_EFFECTS \
                         and returned is None or returned is not None and not finish:
@@ -3570,7 +3596,8 @@ class NetBuilder:
                     f"{base.id}@{kind}{suffix}", base.kind, base.side, base.card,
                     f"{base.label} -> {kind}{' (' + suffix.lstrip(':@') + ')' if suffix else ''}",
                     inputs=[*base.inputs, *taken, *marked], reads=list(base.reads), guards=[*base.guards, *finish],
-                    outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
+                    outputs=[*arcs, *outputs, *self._fell(taken[0][0], q, kind)], generic=base.generic,
+                    max_fires=base.max_fires,
                     provenance={**base.provenance, "target": kind, "effect": effect,
                                 **({"picks": returned} if returned else {})},
                 ))
@@ -3591,6 +3618,71 @@ class NetBuilder:
         # bonus would land on no creature the Engine lets it choose)
         return out[1:] if mandatory and len(out) > 1 and not (pump is not None and self._grant_pump) \
             else out
+
+    def _several(self, side: str, kind: str, info: Mapping[str, Any]) -> bool:
+        """Whether `side` may have more than one creature of a kind: a token, or a card its list
+        does not hold exactly once."""
+        counts = self.counts.get(side)
+        return bool(info.get("token")) or counts is None or counts[str(info.get("card") or kind)] != 1
+
+    def _shrink_another(self, base: Transition, kept: list[tuple[str, Expr]], q: str, kind: str,
+                        info: Mapping[str, Any], hit: Lin, effect: str) -> list[Transition]:
+        """-X/-X on a creature of the opponent's kind other than the one already shrunk or damaged
+        (`dmg` is on one creature only, CR 613.1): it needs a second creature of the kind and
+        survives when X is below the kind's toughness. The kind's places track one creature, so
+        this one's loss is not kept: it reads as bigger than it is, never smaller (a proof over
+        it holds)."""
+        zones = [f"{zone}:{q}:{kind}" for zone in BATTLEFIELD_ZONES]
+        toughness = toughness_left(q, kind, info)
+        first, rest = toughness.terms[0], toughness.terms[1:]
+        # the kind's toughness above X: first bonus place >= X + 1 - body - the other terms
+        lives = Guard(first[1], ">=", Lin((hit.const + 1.0 - toughness.const) / first[0],
+                                          tuple((-c / first[0], p, h) for c, p, h in rest), floor=-BIG_GUARD))
+        out: list[Transition] = []
+        for zone in (*IDLE_ZONES, "atk", "blocking"):
+            place = f"{zone}:{q}:{kind}"
+            two = Guard(place, ">=", Lin(2.0, tuple((-1.0, z, False) for z in zones if z != place), floor=-BIG_GUARD))
+            out.append(Transition(
+                f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}:another", base.kind, base.side, base.card,
+                f"{base.label} -> another {kind}", inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
+                guards=[*base.guards, Guard(f"dmg:{q}:{kind}", ">=", const(1)), two, lives], generic=base.generic,
+                max_fires=base.max_fires, outputs=list(kept),
+                provenance={**base.provenance, "target": kind, "effect": effect}))
+        return out
+
+    def _fell(self, taken: str, q: str, kind: str) -> list[tuple[str, Expr]]:
+        """A blocker taken off the battlefield (`taken`, the place it is taken from) has fallen
+        for the attacking player's combat, as one that dies of its damage (`add_combat`): it takes
+        no more of a trampler's damage."""
+        from .graph import other
+
+        if not taken.startswith("blocking:"):
+            return []
+        return [(self.net.place(f"fallen:{other(q)}:{q}:{kind}", "combat", other(q)), const(1))]
+
+    def blocked_attacker_shrinks(self) -> None:
+        """-X/-X that kills an attacking creature kills a blocked one too (CR 704.5f): a blocked
+        attacker waits in its pair place (`pair:`, `add_combat`), not with the unblocked ones
+        (`atk`). Per such lethal variant, one per pair place of its kind: it takes the pair (no
+        more strikes from it) and one of the kind's blocked attackers, as its death of damage
+        does. Run once combat is made."""
+        for t in list(self.net.transitions.values()):
+            if t.provenance.get("effect") != "modifyPowerToughness" or t.id not in self.target_bases:
+                continue
+            at = next((i for i, (p, _) in enumerate(t.inputs) if p.startswith("atk:")), None)
+            if at is None:
+                continue
+            _, q, kind = t.inputs[at][0].split(":", 2)
+            blocked = f"blockedKind:{q}:{kind}"
+            for pair in sorted(p for p, attacker in self.net.pairs.items() if attacker == (q, kind)):
+                variant = replace(
+                    t, id=f"{t.id}#blocked:{pair.split(':', 3)[3]}", label=f"{t.label} (blocked)",
+                    inputs=[*t.inputs[:at], (pair, const(1)), *t.inputs[at + 1:],
+                            (blocked, Least(const(1), tokens(blocked)))],
+                    reads=list(t.reads), guards=list(t.guards), outputs=list(t.outputs), resets=list(t.resets),
+                    transfers=list(t.transfers), provenance={**t.provenance, "blocked": pair})
+                self.net.add(variant)
+                self.target_bases[variant.id] = self.target_bases[t.id]
 
     def _target_pairs(self, base: Transition, decision: Mapping[str, Any], effect: str, side: str,
                       singles: list[tuple[str, str, list[tuple[str, Expr]], list[tuple[str, Expr]], str | None]],
@@ -7313,6 +7405,7 @@ class NetBuilder:
         self.add_land_untaps()
         self.poison_grants()
         add_control_net(self.net)
+        self.blocked_attacker_shrinks()
         self.proliferates()
         self.sagas()
         self.edicts()
@@ -7363,6 +7456,8 @@ class NetBuilder:
         self.attacks_declared_first()
         self.generic_splits()
         self.draw_signals()
+        self.stack_waits()
+        self.draws_atomic()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
@@ -7803,10 +7898,10 @@ class NetBuilder:
             for t in variants:
                 del self.net.transitions[t.id]
             # the cast: the costs, the target there now (any zone a variant reads it in)
-            zones = _target_zones(variants, base, q, kind)
+            zones = _target_zones(variants, base, q, kind, self.net.pairs)
             for place in zones:
                 self.net.add(Transition(
-                    f"{base.id}@{kind}~cast{'' if place.startswith('bf:') else '@' + place.split(':', 1)[0]}",
+                    f"{base.id}@{kind}~cast{_zone_suffix(place, self.net.pairs)}",
                     first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
                     guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],
@@ -7937,7 +8032,8 @@ class NetBuilder:
         if base is None or aimed is None or t.side != "me" or t.kind not in {"cast", "activate", "trigger"}:
             return None
         target = next((p for p, _ in (*_arc_difference(t.inputs, base.inputs), *_arc_difference(t.reads, base.reads))
-                       if p.split(":", 2)[2:] == [str(aimed)] and p.split(":", 1)[0] in BATTLEFIELD_ZONES), None)
+                       if p.split(":", 2)[2:] == [str(aimed)] and p.split(":", 1)[0] in BATTLEFIELD_ZONES
+                       or self.net.pairs.get(p, ("", ""))[1] == str(aimed)), None)  # a blocked attacker
         if target is None:
             return None
         q = target.split(":", 2)[1]
@@ -7998,7 +8094,7 @@ class NetBuilder:
                 # its target nobody answers: atomic casts as before, and the resolutions of the
                 # kept one once released
                 steps = self._resolutions(mark, variants, base)
-                zones = _target_zones(variants, base, q, kind)
+                zones = _target_zones(variants, base, q, kind, self.net.pairs)
                 own = [(p, w) for p, w in base.outputs if _own_place(p, side, str(base.card or ""))]
                 steps.append(Transition(
                     f"{base.id}@{kind}~fizzle", "resolve", side, base.card, f"{base.label} -> {kind} (fizzles)",
@@ -8015,9 +8111,9 @@ class NetBuilder:
             if not near:
                 continue
             source = Guard(near[0], ">=", Lin(1.0, tuple((-1.0, p, False) for p in near[1:]), floor=-BIG_GUARD))
-            for place in _target_zones(variants, base, q, kind):
+            for place in _target_zones(variants, base, q, kind, self.net.pairs):
                 self.net.add(Transition(
-                    f"{base.id}@{kind}~keep{'' if place.startswith('bf:') else '@' + place.split(':', 1)[0]}",
+                    f"{base.id}@{kind}~keep{_zone_suffix(place, self.net.pairs)}",
                     base.kind, side, base.card, f"{base.label} -> {kind} (kept on the stack)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
                     guards=[*base.guards, Guard(lock, "<=", const(0), ORDER), source],
@@ -8127,6 +8223,53 @@ class NetBuilder:
         for t in self.net.transitions.values():
             if t.kind == "pass":
                 t.guards.extend(waits)
+
+    def draws_atomic(self) -> None:
+        """The cards one request asks a player to draw are drawn as one event (CR 121.2, 608.2c:
+        "draw two cards" is not a draw, another move, then a draw): once the first card of a
+        request is drawn, no other move is made until the request is done. Each move that spends
+        a draw request of a player (a draw, a dredge in its place) marks `drawing:{player}`; while
+        it is marked, every other move that is not urgent waits for the request to be done (no
+        card asked of that player), and clears the mark as it is made. Before the first card, the
+        request waits only for the passes (`draws_at_once`). Run last: every move is made."""
+        locks: list[tuple[str, str]] = []
+        for q in self.net.players:
+            request = f"drawReq:{q}"
+            if request not in self.net.places:
+                continue
+            drawers = [t for t in self.net.transitions.values()
+                       if not t.urgent and any(p == request for p, _ in t.inputs)]
+            if not drawers:
+                continue
+            lock = self.net.place(f"drawing:{q}", "rule", q)
+            for t in drawers:
+                t.outputs.append((lock, const(1)))
+            locks.append((request, lock))
+        if not locks:
+            return
+        # the request done (none asked) while the mark is on: request <= big * (1 - mark), at least 0
+        big = 1e6
+        waits = [Guard(request, "<=", Lin(big, ((-big, lock, False),)), ORDER) for request, lock in locks]
+        for t in self.net.transitions.values():
+            if t.urgent or any(p.startswith("drawReq:") for p, _ in t.inputs):
+                continue
+            t.guards.extend(waits)
+            t.resets += [lock for _, lock in locks]
+
+    def stack_waits(self) -> None:
+        """No step ends while a move of a player waits on the stack (CR 117.4, 500.2), whatever put
+        it there: a held move (`held_targets`), a kept spell let go (`kept_spells`), a held
+        activation (`held_activations`). Each `stack:{side}` lock guards every pass, so a waiting
+        move none of whose resolutions can fire is a line that cannot go on, not a spell that
+        stays on the stack, its effect never done, while the turn goes by."""
+        locks = sorted(p for p in self.net.places if p.startswith("stack:"))
+        if not locks:
+            return
+        for t in self.net.transitions.values():
+            if t.kind != "pass":
+                continue
+            guarded = {g.place for g in t.guards if g.op == "<="}
+            t.guards += [Guard(lock, "<=", const(0), ORDER) for lock in locks if lock not in guarded]
 
     def _retargets(self, retarget: Mapping[str, tuple[Transition, str]], originals: Mapping[str, Transition]) -> None:
         """An enter trigger whose first target left before it was put on the stack takes another
