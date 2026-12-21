@@ -157,3 +157,42 @@ def test_a_double_strike_trampler_strikes_once_per_damage_step() -> None:
     marking = net.settle(to_step(net, marking, "combatDamage"))
     assert marking.get("lifeLost:opponent") == 3 + 4  # the dead blocker absorbs nothing
     assert marking.get("lifeGained:me") == 2  # the trigger once per damage step
+
+
+BAIT = creature("Bait", 2, 2, granted=("allMustBlockIfAble",))
+BLOCKED_BY = {"kind": "eventPattern", "lemma": "block", "subject": {"role": "attacker", "object": SELF},
+              "counterpart": {"role": "blocker", "where": {"kind": "cardTypeContains", "value": "Creature"}}}
+BLOCKER_DRAWS = {"kind": "triggeredAbility", "source": SELF, "event": BLOCKED_BY, "effects": [
+    {"kind": "drawCards", "count": {"kind": "integer", "value": 1},
+     "player": {"kind": "controllerOf", "object": {"kind": "combatCounterpart"}}}]}
+
+
+def test_every_creature_able_to_block_an_all_must_block_attacker_blocks_it() -> None:
+    net, marking = at_blocks(BAIT, {"Ground": 3})
+    passing = net.transitions["pass:me:declareBlockers"]
+    assert not net.enabled(marking, passing)
+    marking = net.fire(marking, "block:me:Bait:opponent:Ground")
+    for _ in range(2):
+        assert not net.enabled(marking, passing)  # an untapped creature able to block it is left
+        marking = net.fire(marking, "block:me:Bait:opponent:Ground#help")
+    assert marking.get("blocking:opponent:Ground") == 3 and net.enabled(marking, passing)
+
+
+def test_the_search_offers_only_declarations_where_all_able_creatures_block() -> None:
+    net, marking = at_blocks(BAIT, {"Ground": 3})
+    answers = AndOrSearch(net, "me").their_children(Node(marking, mine=False, blocks_ok=True), Landmarks(), frozenset())
+    assert answers and all(child.marking.get("blocking:opponent:Ground") == 3 for _, child in answers)
+
+
+def test_becoming_blocked_by_each_creature_draws_a_card_for_the_blocker_controller() -> None:
+    bait = {**BAIT, "rules": [*BAIT["rules"], BLOCKER_DRAWS]}
+    net, marking = at_blocks(bait, {"Ground": 3})
+    assert not net.unclassified.get("trigger:eventPattern")
+    marking = net.fire(marking, "block:me:Bait:opponent:Ground")
+    for _ in range(2):
+        marking = net.fire(marking, "block:me:Bait:opponent:Ground#help")
+    trigger = next(t for t in net.transitions.values() if t.kind == "trigger" and t.card == "Bait")
+    assert marking.get(trigger.inputs[0][0]) == 3  # one per blocking creature
+    for _ in range(3):
+        marking = net.fire(marking, trigger.id)
+    assert marking.get("drawReq:opponent") == 3 and not marking.get("drawReq:me")
