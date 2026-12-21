@@ -209,7 +209,13 @@ class Relaxation:
                     frontier.append(p)
         compiled: dict[str, _Compiled] = {}
         for t in relevant.values():
-            consumed = [(p, w, net.places[p].conserved if p in net.places else True) for p, w in t.inputs]
+            # a card a request asks for (a discard, `discard_requests`; a delve exile, `delves`):
+            # one move per card it may take, all applicable at once here, and each would spend its
+            # card's budget; only the request's count is spent, or the cards it could take are
+            # never used otherwise in the relaxed world (cast, or returned by their own trigger)
+            request = t.provenance.get("request")
+            consumed = [(p, w, (net.places[p].conserved if p in net.places else True) and (not request or p == request))
+                        for p, w in t.inputs]
             if t.generic is not None:
                 consumed.append((f"mana:{t.generic[0]}", t.generic[1], True))
             ge = [(g.place, g.rhs) for g in t.guards if g.op == ">="]
@@ -366,6 +372,7 @@ class Relaxation:
             out_now: dict[str, dict[str, float]] = {}
             new = False
             claims: dict[str, float] = {}
+            drained: set[str] = set()
             for c, k in batch:
                 tid = c.t.id
                 if budgets:
@@ -385,10 +392,12 @@ class Relaxation:
                             mine = out_now[tid] = {}
                         mine[place] = amount
                 for source, place in c.transfers:
-                    # a transfer moves what entered its source and was not moved yet
+                    # a transfer moves what entered its source and was not moved yet: every
+                    # transfer of the layer reads the source as it was before the layer (the order
+                    # of the batch changes nothing); the source counts as moved after it
                     amount = hi.get(source, 0.0) - moved[source]
                     if amount > 0:
-                        moved[source] += amount
+                        drained.add(source)
                         delta[place] += amount
                         made[place] += amount
                         if mine is None:
@@ -401,6 +410,8 @@ class Relaxation:
                 if tid not in first:
                     first[tid] = layer
                     new = True
+            for source in drained:
+                moved[source] = hi.get(source, 0.0)
             for place, claim in claims.items():
                 used[place] += claim
             next_agenda = {c.t.id for c, _ in batch}
