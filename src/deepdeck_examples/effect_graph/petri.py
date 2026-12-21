@@ -5730,6 +5730,15 @@ class NetBuilder:
                 provenance={"card": name, "ability": index, "path": f"rules[{index}].event"},
             )
             self.self_pumps(t, side, name, rule)  # "this creature gets +N/+N": on its own kind
+            counted = _creature_count_guards(rule.get("condition"), side)
+            if counted is not None:
+                # "if <a player> controls no creatures" (an intervening if, CR 603.4): the trigger
+                # resolves only while it holds, and otherwise does nothing
+                t.guards += counted[0]
+                self.net.add(Transition(
+                    f"{t.id}:unmet", "trigger", side, name, f"{name} trigger (its condition fails)",
+                    inputs=[(place, const(1))], guards=counted[1],
+                    provenance={"card": name, "ability": index, "path": f"rules[{index}].condition"}))
             from .cast_profile import _walk
 
             attach = [node for node in _walk(rule.get("effects")) if node.get("kind") == "attachPermanent"
@@ -8278,6 +8287,29 @@ def _condition_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guar
         return [Guard(f"creaturesDied:{side}", ">=", Lin(least, theirs, floor=-BIG_GUARD))], \
             [Guard(f"creaturesDied:{side}", "<=", Lin(least - 1, theirs, floor=-BIG_GUARD))]
     return None
+
+
+def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guard]] | None:
+    """Guards for a condition comparing the creatures a player controls with a number ("if
+    your opponents control no creatures": `countPermanentsControlledByOpponents` of creatures)
+    holding and not holding, on the player's `creatures` count; None for another condition."""
+    from .graph import other
+
+    if not isinstance(condition, Mapping) or condition.get("kind") != "compare":
+        return None
+    left, right, op = condition.get("left") or {}, condition.get("right") or {}, condition.get("operator")
+    where = left.get("where") or {}
+    player = (left.get("player") or {}).get("kind")
+    if left.get("kind") != "countPermanentsControlledByOpponents" or player not in {"controllerOf", "you"} or \
+            where != {"kind": "cardTypeContains", "value": "Creature"} or right.get("kind") != "integer":
+        return None
+    n, place = _number(right.get("value")), f"creatures:{other(side)}"
+    bounds = {"<=": (("<=", n), (">=", n + 1)), "<": (("<=", n - 1), (">=", n)),
+              ">=": ((">=", n), ("<=", n - 1)), ">": ((">=", n + 1), ("<=", n))}.get(str(op))
+    if bounds is None:
+        return None
+    (hold_op, hold), (fail_op, fail) = bounds
+    return [Guard(place, hold_op, const(hold))], [Guard(place, fail_op, const(fail))]
 
 
 def _events_this_turn(condition: Mapping[str, Any], side: str) -> tuple[str, float] | None:
