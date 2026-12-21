@@ -63,6 +63,8 @@ from .net_planner import NOT_ACTIONS, PASSES, NetPlannerAgent, _acting_card, _fo
 MODEL = "net-andor/v2"
 PLAYSET = 4
 """Copies assumed of an opponent card seen but not in my list (a constructed playset)."""
+HARMFUL_COUNTERS = frozenset({"-1/-1", "stun", "poison"})
+"""Counters on a permanent of mine that one more of hurts (proliferate leaves it out)."""
 MAX_DIVERGENCES = 200
 """Divergences kept for the summary (the most recent)."""
 
@@ -146,6 +148,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
+        self._discards: list[tuple[str | None, str, bool]] = []
+        """The discards the plan makes as its next move resolves (`_plan_discards`): (the card
+        whose effect asks them, None for any; the card discarded; discarded instead of the whole
+        count, "unless you discard ..."), in order."""
+        self._held_node: Node | None = None
+        """The line's node `_held_line` found, for the decision being answered."""
         self.expectimax_ms = expectimax_ms
         self.depth = depth
         self.margin = margin
@@ -155,8 +163,6 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         fire (`effect_graph.prune`: a guard-free place closure, hidden cards counted as present)."""
         self._pruned: dict[int, Pruned] = {}
         self._line: dict[str, Any] | None = None
-        self._held_node: Node | None = None
-        """The line's node `_held_line` found, for the decision being answered."""
         self._banned: set[str] = set()
         self._banned_turn: Any = None
         self.h_me_ms: list[float] = []
@@ -263,7 +269,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         paying, self._paying = self._paying, None
         if paying is not None and paying["turn"] == decision.game.turn and \
                 (not decision.game.raw.get("stack") or self._line is not None):
-            # (with a stack only while the line holds activations on it: `_priority`)
+            # (with a stack only while the line holds activations on it or keeps my spell on it: `_priority`)
             started = time.perf_counter()
             net, steps = paying["net"], list(paying["steps"])
             self.counters["pay.step"] += 1
@@ -289,8 +295,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if not self._matching(decision, net, plan[0]):
             self.counters["pay.engine"] += 1  # the Engine shows no such mana ability: it pays
             return
-        # the rest of the plan, not the move alone: the move's triggers, colours and dredge come
-        # after it (`_first_action`)
+        # the rest of the plan, not the move alone: the move's triggers, colours, dredge and
+        # discards come after it (`_first_action`)
         self._paying = {"turn": decision.game.turn, "net": net, "steps": list(plan[1:])}
 
     def _first_action(self, net: PetriNet, plan: Sequence[Step]) -> Step | None:  # type: ignore[override]
@@ -303,6 +309,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._trigger_players = _trigger_players(net, plan, step)
         self._dredge = _dredge_after(net, plan, step)
         self._convoke = _convoked(net, plan, step)
+        self._discards = _plan_discards(net, plan, step)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
@@ -315,7 +322,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._prepare(decision, net, andor, marking)
         held, self._held_node = self._held_node, None
         if held is not None and self._line is not None and decision.game.raw.get("stack"):
-            # my own activations wait on the stack, and the line holds another or resolves one
+            # my own activations wait on the stack (the line holds another or resolves one), or
+            # my spell kept there (`kept_spells`) and the line goes on above it
             self.counters["line.followed"] += 1
             self.counters["line.heldStack"] += 1
             self._line["node"] = held
@@ -637,8 +645,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = [o for o in decision.game.raw.get("stack") or [] if isinstance(o, Mapping)]
         if stack and self._line is not None and (self._paying is not None or self._held_line(decision, stack)):
-            # the line holds activations on the stack (`held_activations`): it goes on (another
-            # activation, its payment, or a pass that resolves the top one)
+            # the line holds activations on the stack (`held_activations`) or keeps my spell on it
+            # (`kept_spells`): it goes on (another move, its payment, or a pass that resolves the
+            # top activation)
             return await super()._priority(decision)
         if stack and (self._line is not None or all(str(o.get("controller")) == decision.player_id for o in stack)):
             # the net has no stack: let my own spells and triggers resolve (a proven line goes on
@@ -656,8 +665,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return await super()._priority(decision)
 
     def _held_line(self, decision: Decision, stack: Sequence[Mapping[str, Any]]) -> bool:
-        """With only my abilities on the stack: is the Engine at a node of the line whose next
-        move is made at once? The node is kept for `_search_plan`.
+        """With only my spells and abilities on the stack: is the Engine at a node of the line
+        whose next move is made at once? The node is kept for `_search_plan`.
+        - My spell kept there (`kept:{player}`, `kept_spells`), no trigger of mine: the next move
+          is made now, above it (not a pass, nor the release that lets it resolve).
         - My activated abilities only: the next move holds another activation or resolves one
           (`held_activations`), or any move while the node holds my stack lock (`stack:me`): no
           pass fires in the net while an activation waits, so the line's next step (an instant
@@ -666,16 +677,29 @@ class AdversarialPlannerAgent(NetPlannerAgent):
           node whose next step of mine is a move (not a pass, nor the draw or trigger the Engine
           is about to resolve) that the Engine offers now."""
         line = self._line
-        if line is None or not all(str(o.get("controller")) == decision.player_id
-                                   and o.get("abilityKind") is not None for o in stack):
+        if line is None or not all(str(o.get("controller")) == decision.player_id for o in stack):
             return False
         triggers = any(o.get("abilityKind") == "triggeredAbility" for o in stack)
+        spells = any(o.get("abilityKind") is None for o in stack)
+        if triggers and spells:
+            return False
         andor: AndOrSearch = line["andor"]
         node, _ = self._follow(andor, line, decision, self._marking(line["net"], decision))
         if node is None or not node.proven:
             return False
         net = andor.net
         plan = [s for steps, side in andor.proof_line(node)[0] if side == "me" for s in steps]
+        if not triggers and node.marking.get(f"kept:{andor.player}", 0) > 0:
+            step = NetPlannerAgent._first_action(net, plan)
+            if step is None:
+                return False
+            t = net.transitions[step.transition]
+            if t.kind == "pass" or t.provenance.get("release"):
+                return False
+            self._held_node = node
+            return True
+        if spells:
+            return False
         if triggers:
             step = next((s for s in plan if net.transitions[s.transition].kind != "mana"), None)
             if step is None or net.transitions[step.transition].kind in NOT_ACTIONS | PASSES or \
@@ -871,10 +895,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                                (stats.get(a.card_instance_id) or {}).get("keywords") or ()} == wanted]
                 actions = same or actions
         if len({len(_modes(a)) for a in actions}) > 1:
-            # a modal spell: the net plays one mode at its base cost; more modes (an escalate,
-            # a spree) are another move
+            # a modal spell: the modes the move chooses (`modes`, several at once with their
+            # escalate cost), else one mode at its base cost
+            chosen = t.provenance.get("modes")
+            count = len(chosen) if isinstance(chosen, list) else 1
+            named = [a for a in actions if isinstance(chosen, list) and sorted(map(str, _modes(a))) == chosen]
+            counted = [a for a in actions if len(_modes(a)) == count]
             fewest = min(len(_modes(a)) for a in actions)
-            actions = [a for a in actions if len(_modes(a)) == fewest]
+            actions = named or counted or [a for a in actions if len(_modes(a)) == fewest]
         if actions and t.provenance.get("convoke"):
             # the creatures the plan taps for convoke: the Engine's cast with that many
             # (`convokeCount`), those creatures among its `convokeSources` when one names them
@@ -1069,9 +1097,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
-            self._planned_colour(decision) or self._planned_return(decision) or \
-            self._planned_trigger_target(decision) or self._planned_trigger_player(decision) or \
-            self._planned_dredge(decision)
+            self._planned_colour(decision) or self._planned_trigger_target(decision) or \
+            self._planned_trigger_player(decision) or self._planned_dredge(decision) or \
+            self._planned_return(decision) or self._planned_discards(decision) or \
+            self._planned_proliferate(decision)
         if planned is None and decision.kind == "resolutionChoice" and self._aimed is not None:
             planned = self._planned_aimed(decision)
             if planned is not None:
@@ -1243,6 +1272,99 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return self._aimed_choice(decision, action, "planned.copy",
                                           f"{action.label or action.id}: the plan's move copies {card}.")
         return None
+
+    def _planned_discards(self, decision: Decision) -> DecisionResponse | None:
+        """The discards the plan makes as its move resolves (`_discards`): the card selection, or
+        the option, that holds exactly the plan's cards for that source; and its "unless you
+        discard ..." offer (`tryPayCost`), paid only when the plan discards one card instead."""
+        if not self._discards or decision.kind != "resolutionChoice":
+            return None
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        mine = [d for d in self._discards if d[0] is None or source is None or d[0] in _names(source)]
+        if not mine:
+            return None
+        asked = _asked(decision)
+        decline = next((a for a in decision.actions if _declines(a)), None)
+        if "trypaycost" in asked or decline is not None and "discardcards" not in asked:
+            instead = next((d for d in mine if d[2]), None)
+            if instead is None:
+                if decline is None:
+                    return None
+                return self._aimed_choice(decision, decline, "planned.declineInstead",
+                                          f"{decline.label or decline.id}: the plan discards the whole count.")
+            pays = [a for a in decision.actions if not _declines(a)]
+            named = [a for a in pays if any(instead[1] in _names(_card_name(decision, i))
+                                            for i in _named_ids(a.raw.get("decisions")))]
+            if not (named or pays):
+                return None
+            action = (named or pays)[0]
+            # paid: the whole count is gone; the card, when the option does not name it, is
+            # chosen next (a selection of one)
+            self._discards = [(d[0], d[1], False) if d is instead and not named else d
+                              for d in self._discards if d is instead and not named or d[0] != instead[0]]
+            return self._aimed_choice(decision, action, "planned.payInstead",
+                                      f"{action.label or action.id}: the plan discards {instead[1]} instead.")
+        if "discard" not in asked:
+            return None
+        wanted = Counter(card for _, card, instead in mine if not instead)
+        if not wanted:
+            return None
+
+        def names(ids: Iterable[str]) -> Counter[str]:
+            return Counter(_fold(_card_name(decision, i)) for i in ids)
+
+        choice = decision.choice or {}
+        if choice.get("kind") == "cardSelection":
+            left, picked = Counter(wanted), []
+            for i in (str(c) for c in choice.get("candidateCardInstanceIds") or []):
+                name = _fold(_card_name(decision, i))
+                if left[name] > 0:
+                    left[name] -= 1
+                    picked.append(i)
+            if +left:
+                return None
+            self._discards = [d for d in self._discards if d not in mine or d[2]]
+            self.counters["planned.discard"] += 1
+            self._explanation = {"kind": decision.kind, "choice": ", ".join(sorted(wanted.elements())),
+                                 "reason": "The plan's discards.", "netPlan": {"model": MODEL}}
+            return decision.choose_cards(*picked)
+        for action in decision.actions:
+            if names(_named_ids(action.raw.get("decisions"))) == wanted:
+                self._discards = [d for d in self._discards if d not in mine or d[2]]
+                return self._aimed_choice(decision, action, "planned.discard",
+                                          f"{action.label or action.id}: the plan's discards.")
+        return None
+
+    def _planned_proliferate(self, decision: Decision) -> DecisionResponse | None:
+        """A proliferate choice (of permanents, of players) as the net proliferates
+        (`PetriNet.proliferates`): each opponent with poison counters, my permanents with counters
+        I want (none with -1/-1), the opponent's with -1/-1 counters; never my own with -1/-1, nor
+        a counter that hurts me."""
+        if decision.kind != "resolutionChoice" or "proliferat" not in _asked(decision):
+            return None
+        wanted, unwanted = _proliferated(decision)
+        choice = decision.choice or {}
+        if choice.get("kind") == "cardSelection":
+            candidates = [str(c) for c in choice.get("candidateCardInstanceIds") or []]
+            picked = [i for i in candidates if i in wanted]
+            if not int(choice.get("minimum", 0)) <= len(picked) <= int(choice.get("maximum", len(candidates))):
+                return None
+            self.counters["planned.proliferate"] += 1
+            self._explanation = {"kind": decision.kind, "choice": ", ".join(picked) or "none",
+                                 "reason": "Proliferate what helps me, as the net does.", "netPlan": {"model": MODEL}}
+            return decision.choose_cards(*picked)
+        best: tuple[int, int, Action] | None = None
+        for action in decision.actions:
+            ids = _named_ids(action.raw.get("decisions"), players=True)
+            if ids & unwanted:
+                continue
+            score = (len(ids & wanted), -len(ids - wanted))
+            if best is None or score > best[:2]:
+                best = (*score, action)
+        if best is None:
+            return None
+        return self._aimed_choice(decision, best[2], "planned.proliferate",
+                                  f"{best[2].label or best[2].id}: proliferate what helps me, as the net does.")
 
     def _aimed_choice(self, decision: Decision, action: Action, counter: str, reason: str) -> DecisionResponse:
         self._aimed = None
@@ -1553,6 +1675,85 @@ def _plus_counters(card: Any) -> float:
 def _holder(card: Any) -> str:
     """Who holds a card: its controller, else its owner (a card in a graveyard)."""
     return str(getattr(card, "controller", "") or getattr(card, "owner", "") or "")
+
+
+def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str | None, str, bool]]:
+    """My discards right after `step` in `plan` (before my next move): the ones its effect asks
+    as it resolves (`discard_requests`), each as (the card whose effect asks it, None for any;
+    the card; discarded instead of the whole count)."""
+    out: list[tuple[str | None, str, bool]] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    if start is None:
+        return out
+    for s in plan[start + 1:]:
+        t = net.transitions[s.transition]
+        if t.kind not in NOT_ACTIONS:
+            break
+        card = t.provenance.get("discards")
+        if t.kind != "discard" or t.side != "me" or not isinstance(card, str):
+            continue
+        request = str(t.provenance.get("request") or "")
+        source = _fold(request.split(":", 1)[1].split("@", 1)[0]) if request.startswith("discardUnless:") else None
+        out += [(source, _fold(card), bool(t.provenance.get("instead")))] * max(1, s.times)
+    return out
+
+
+def _asked(decision: Decision) -> str:
+    """What a choice asks, folded: its request's id, its choice's id and its options' decision keys."""
+    keys = [str(k) for a in decision.actions for k in (a.raw.get("decisions") or {})]
+    return " ".join([decision.request_id, str((decision.choice or {}).get("id") or ""), *keys]).casefold()
+
+
+def _declines(action: Action) -> bool:
+    return action.kind == "declinePayment" or (action.label or "").casefold().startswith(("decline", "don't", "do not"))
+
+
+def _named_ids(value: Any, *, players: bool = False) -> set[str]:
+    """The instance ids (and player ids, with `players`) an option's decisions name, as objects
+    (`instanceId`, `playerId`) or as bare ids in a list."""
+    out: set[str] = set()
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key in ("instanceId", "playerId" if players else "instanceId") and isinstance(item, str):
+                out.add(item)
+            elif key != "manaPayment":
+                out |= _named_ids(item, players=players)
+    elif isinstance(value, list):
+        for item in value:
+            out |= {item} if isinstance(item, str) else _named_ids(item, players=players)
+    return out
+
+
+def _proliferated(decision: Decision) -> tuple[set[str], set[str]]:
+    """(what to proliferate, what never to): the opponents with poison counters (never me with
+    poison); my permanents with counters other than -1/-1, the opponent's with -1/-1 counters
+    (never my permanents with -1/-1, nor theirs with +1/+1 and no -1/-1)."""
+    wanted: set[str] = set()
+    unwanted: set[str] = set()
+    for player in decision.game.raw.get("players") or []:
+        if not isinstance(player, Mapping):
+            continue
+        pid = str(player.get("id"))
+        counters = _mapping(player.get("counters"))
+        mine = pid == decision.player_id
+        if mine and _number(counters.get("poison")) > 0 or not mine and _number(counters.get("poison")) <= 0:
+            unwanted.add(pid)
+        elif not mine or any(_number(v) > 0 for v in counters.values()):
+            wanted.add(pid)
+        else:
+            unwanted.add(pid)
+        for card in player.get("battlefield") or []:
+            if not isinstance(card, Mapping) or not isinstance(card.get("instanceId"), str):
+                continue
+            ctrs = {str(k): _number(v) for k, v in _mapping(card.get("counters")).items() if _number(v) > 0}
+            controller = str(card.get("controller") or pid)
+            if not ctrs:
+                continue
+            if controller == decision.player_id:
+                (unwanted if "-1/-1" in ctrs or set(ctrs) & HARMFUL_COUNTERS else wanted).add(card["instanceId"])
+            else:
+                (wanted if "-1/-1" in ctrs else unwanted).add(card["instanceId"])
+    return wanted, unwanted
 
 
 def _adds(action: Action, colour: str) -> bool:
