@@ -1415,19 +1415,24 @@ def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return []
 
 
-def _granted_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The activated abilities a card's spell grants a chosen target until end of turn."""
+def _granted_abilities(definition: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], set[str]]]:
+    """The activated abilities a card's spell grants a chosen target creature until end of turn,
+    each with whose creature the target may be ("own", "foe": its candidates' controller; its
+    controller activates the ability, CR 113.6)."""
     from .cast_profile import _walk
 
-    found: list[Mapping[str, Any]] = []
-    for rule in definition.get("rules") or []:
+    found: list[tuple[Mapping[str, Any], set[str]]] = []
+    for index, rule in enumerate(definition.get("rules") or []):
         if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
             continue
-        for effect in _walk(rule.get("effects")):
-            ability = effect.get("ability") if effect.get("kind") == "grantAbility" else None
-            if isinstance(ability, Mapping) and ability.get("kind") == "activatedAbility" and \
-                    (effect.get("object") or {}).get("kind") == "chosenTarget" and effect.get("duration"):
-                found.append(ability)
+        for position, effect in enumerate(rule.get("effects") or []):
+            for node in _walk(effect):
+                ability = node.get("ability") if node.get("kind") == "grantAbility" else None
+                if isinstance(ability, Mapping) and ability.get("kind") == "activatedAbility" and \
+                        (node.get("object") or {}).get("kind") == "chosenTarget" and node.get("duration"):
+                    holders = _target_controllers(definition, f"rules[{index}].effects[{position}]") \
+                        if node is effect else {"own"}
+                    found.append((ability, holders))
     return found
 
 
@@ -1700,15 +1705,20 @@ class NetBuilder:
         """(side, presence place, filter, source left out) of each "...you control have hexproof"."""
         """A pending damage to each creature place -> the IR filter of the creatures it hits."""
         self.lent: dict[str, dict[str, list[str]]] = {side: defaultdict(list) for side in self.decks}
-        """Per side, a card's name to its granted abilities' pieces."""
+        """Per side holding the creature, a card's name to its granted abilities' pieces."""
+        self.lent_by: dict[tuple[str, str], str] = {}
+        """(holding side, card) -> the side that casts the card."""
         for side, deck in self.decks.items():
             for definition in deck:
-                for ability in _granted_abilities(definition):
-                    lent = f"{definition.get('name')}:granted:{len(self.lent[side][str(definition.get('name'))])}"
-                    self.lent[side][str(definition.get("name"))].append(lent)
-                    self.definitions[side][lent] = {"name": lent, "typeLine": "Ability", "manaCost": "",
-                                                    "rules": [ability]}
-                    self.pieces[side].add(lent)
+                for ability, holders in _granted_abilities(definition):
+                    for holder in sorted(side if h == "own" else _other(side) for h in holders):
+                        name = str(definition.get("name"))
+                        lent = f"{name}:granted:{len(self.lent[holder][name])}"
+                        self.lent[holder][name].append(lent)
+                        self.lent_by[(holder, name)] = side
+                        self.definitions[holder][lent] = {"name": lent, "typeLine": "Ability", "manaCost": "",
+                                                          "rules": [ability]}
+                        self.pieces[holder].add(lent)
         # an activated ability an Aura grants the creature it enchants (CR 613.1f): walked as a
         # piece of each side, whose creature it may enchant (its controller activates it)
         self.aura_lent: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
@@ -4060,29 +4070,39 @@ class NetBuilder:
         return out
 
     def granted_abilities(self) -> None:
-        """An activated ability a spell grants a target creature of its caster's until end of
-        turn (CR 613.1f): the cast has a variant per creature kind of that side, which leaves a
-        `granted` token on the kind; the ability, walked as a piece, is activated by a creature of
-        that kind (its {T} taps it) and uses the token up. The tokens go at the cleanup step."""
+        """An activated ability a spell grants a target creature until end of turn (CR 613.1f):
+        the cast has a variant per creature kind the target may be (its caster's, and the other
+        player's when the candidates allow it), which leaves a `granted` token on the kind; the
+        ability, walked as a piece of the creature's controller (who activates it, CR 113.6), is
+        activated by a creature of that kind (its {T} taps it) and uses the token up. The tokens go
+        at the cleanup step."""
+        held: dict[tuple[str, str], list[tuple[str, list[str]]]] = defaultdict(list)
+        for holder, granted in self.lent.items():
+            for card, pieces in granted.items():
+                held[(self.lent_by.get((holder, card), holder), card)].append((holder, pieces))
+        for (caster, card), holders in sorted(held.items()):
+            for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == caster
+                      and t.card == card]:
+                variants = []
+                for holder, pieces in holders:
+                    theirs = "" if holder == caster else ":theirs"
+                    for kind in [k for (q, k) in sorted(self.net.kinds) if q == holder and k not in UNKNOWN_KINDS]:
+                        for piece in pieces:
+                            self.net.place(f"granted:{holder}:{piece}:{kind}", "rule", holder)
+                        variants += [Transition(
+                            f"{t.id}@granted:{kind}{'' if zone == 'bf' else '@' + zone}{theirs}", t.kind, t.side,
+                            t.card, f"{t.label} -> {kind}", inputs=list(t.inputs),
+                            reads=[*t.reads, (f"{zone}:{holder}:{kind}", const(1))], guards=list(t.guards),
+                            outputs=[*t.outputs, *((f"granted:{holder}:{piece}:{kind}", const(1)) for piece in pieces)],
+                            resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
+                            provenance={**t.provenance, "granted": kind}) for zone in BATTLEFIELD_ZONES]
+                if variants:
+                    del self.net.transitions[t.id]
+                    for variant in variants:
+                        self.net.add(variant)
         for side, granted in self.lent.items():
             kinds = [kind for (q, kind) in sorted(self.net.kinds) if q == side and kind not in UNKNOWN_KINDS]
-            for card, pieces in granted.items():
-                for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == side
-                          and t.card == card]:
-                    if not kinds:
-                        break
-                    del self.net.transitions[t.id]
-                    for kind in kinds:
-                        for piece in pieces:
-                            self.net.place(f"granted:{side}:{piece}:{kind}", "rule", side)
-                        for zone in BATTLEFIELD_ZONES:
-                            self.net.add(Transition(
-                                f"{t.id}@granted:{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
-                                f"{t.label} -> {kind}", inputs=list(t.inputs),
-                                reads=[*t.reads, (f"{zone}:{side}:{kind}", const(1))], guards=list(t.guards),
-                                outputs=[*t.outputs, *((f"granted:{side}:{piece}:{kind}", const(1)) for piece in pieces)],
-                                resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
-                                provenance={**t.provenance, "granted": kind}))
+            for pieces in granted.values():
                 for piece in pieces:
                     for t in [t for t in self.net.transitions.values() if t.card == piece and t.side == side]:
                         del self.net.transitions[t.id]
