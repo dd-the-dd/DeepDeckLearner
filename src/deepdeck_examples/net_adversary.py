@@ -105,6 +105,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._colours: list[tuple[str, str]] = []
         """The colours the plan's mana triggers add after its next move (card, colour), in order:
         the "add one mana of any colour" choice each asks as it resolves."""
+        self._picks: tuple[frozenset[str], Counter[str], str] | None = None
+        """The last planned step's (acting cards, cards it picks by name with their counts, its label): the
+        targets its card chooses as it is cast or activated (a `resolutionChoice`, `castingTargets`
+        or `activationTargets`) are those cards, e.g. X cards returned from a graveyard."""
+        self._picks_miss: str | None = None
+        """Why `_planned_picks` could not map the plan's cards to an option (logged in the
+        explanation of Playbook v2's answer)."""
         self._copy: tuple[frozenset[str], str] | None = None
         """The last planned step's (entering card, card it copies): the permanent its "enter as a
         copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
@@ -493,6 +500,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         response = await super()._fall_back(decision, reason, search)
         if reason is not None and isinstance(self._explanation, dict):
             self._explanation["netPlan"] = {**_mapping(self._explanation.get("netPlan")), "model": MODEL}
+        if self._picks_miss is not None:
+            self._explanation = {**(self._explanation or {}), "netPlan": {
+                **_mapping((self._explanation or {}).get("netPlan")), "model": MODEL,
+                "unmapped": self._picks_miss}}
+            self._picks_miss = None
         return response
 
     async def _vetoed(self, decision: Decision, reason: str, search: SearchResult | None) -> DecisionResponse:
@@ -578,6 +590,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         actions = super()._matching(decision, net, step)
         self._aimed = None
         self._copy = None
+        self._picks = None
         copies = t.provenance.get("copies")
         if isinstance(copies, str):
             copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
@@ -590,10 +603,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["line.sacrificeMismatch"] += 1
                 return []
         picked = t.provenance.get("picks")
-        if actions and isinstance(picked, str):
-            # the card the move takes by name (from a graveyard, a library): the option naming it
-            named = [a for a in actions if any(_fold(picked) in _names(_card_name(decision, i))
-                                               for i in _target_ids(a.raw.get("decisions")))]
+        if isinstance(picked, str) and t.side in (None, "me"):
+            # the cards the move takes by name (from a graveyard, a library; `A+2xB` for X of them):
+            # the option naming them, or the targets the Engine asks for once the move is chosen
+            picks = _pick_names(picked)
+            self._picks = (frozenset({_fold(str(_acting_card(net, t)))}), picks, picked)
+            named = [a for a in actions if _holds(decision, _card_ids(decision, a.raw.get("decisions")), picks)]
+            if named:
+                self._picks = None  # the options already name them: no target choice follows
             actions = named or actions
         if actions and t.kind == "activate" and t.provenance.get("grant") and isinstance(t.provenance.get("kind"), str):
             # an ability of the source on itself: the copy that is the move's kind now (one an
@@ -691,7 +708,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
-            self._planned_colour(decision)
+            self._planned_colour(decision) or self._planned_picks(decision)
         if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
@@ -716,6 +733,53 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return self._aimed_choice(decision, on_side[0], "planned.targetGone",
                                       f"{on_side[0].label or on_side[0].id}: {card}, the plan's target, is gone; "
                                       f"a target on the same side instead.")
+        return None
+
+    def _planned_picks(self, decision: Decision) -> DecisionResponse | None:
+        """The targets the planned card chooses once it is cast or activated (`castingTargets`,
+        `activationTargets`): the cards the plan's step picks by name, as a multiset. Any instance
+        of a name will do (the net does not tell copies of a card apart). When no option holds
+        them, the reason is logged and Playbook v2 chooses."""
+        if self._picks is None or decision.kind != "resolutionChoice":
+            return None
+        sources, wanted, shown = self._picks
+        source_card = decision.raw.get("sourceCard") or {}
+        source = (source_card.get("definition") or {}).get("name") if isinstance(source_card, Mapping) else None
+        options = [a for a in decision.actions
+                   if sources & (_names(getattr(decision.card_for(a), "name", None)) | _names(source))]
+        if not options:
+            return None  # another card's choice (a trigger of an earlier move): not this step's
+        self._picks = None
+        choice = decision.choice or {}
+        slot = choice.get("decisionId")
+        for action in options:
+            decisions = action.raw.get("decisions") or {}
+            ids = _card_ids(decision, decisions.get(slot) if isinstance(slot, str) and slot in decisions else decisions)
+            if not ids or not _exactly(decision, ids, wanted):
+                continue
+            self.counters["planned.picks"] += 1
+            self._explanation = {"kind": decision.kind, "choice": action.label or action.id,
+                                 "reason": f"{action.label or action.id}: the plan's step picks {shown}.",
+                                 "netPlan": {"model": MODEL}}
+            if choice.get("kind") == "cardSelection":
+                return decision.choose_cards(*ids)  # a card selection is answered with its cards
+            return decision.choose(action)
+        if choice.get("kind") == "cardSelection" and not options[0].raw.get("decisions"):
+            # the candidates alone (no option per combination): the plan's cards among them
+            candidates = [str(i) for i in choice.get("candidateCardInstanceIds") or []]
+            chosen: list[str] = []
+            for name, count in sorted(wanted.items()):
+                chosen += [i for i in candidates if name in _names(_card_name(decision, i))][:count]
+            if _exactly(decision, chosen, wanted) and \
+                    int(choice.get("minimum", 0)) <= len(chosen) <= int(choice.get("maximum", len(chosen))):
+                self.counters["planned.picks"] += 1
+                self._explanation = {"kind": decision.kind, "choice": ", ".join(chosen),
+                                     "reason": f"The plan's step picks {shown}.", "netPlan": {"model": MODEL}}
+                return decision.choose_cards(*chosen)
+        # the plan named the cards but no option holds them: say why, then Playbook v2 chooses
+        self.counters["planned.picksUnmapped"] += 1
+        self._picks_miss = (f"The plan's step picks {shown}, but no option of {decision.request_id} holds exactly "
+                            f"those cards: Playbook v2 chooses.")
         return None
 
     def _planned_colour(self, decision: Decision) -> DecisionResponse | None:
@@ -1099,6 +1163,55 @@ def _target_ids(value: Any) -> set[str]:
         for item in value:
             out |= _target_ids(item)
     return out
+
+
+def _pick_names(label: str) -> Counter[str]:
+    """The cards a move picks by name (its `picks` provenance: `Name`, or `A+2xB` for X cards),
+    folded, with their counts."""
+    out: Counter[str] = Counter()
+    for part in label.split("+"):
+        count, _, name = part.partition("x")
+        if name and count.isdigit():
+            out[_fold(name)] += int(count)
+        else:
+            out[_fold(part)] += 1
+    return out
+
+
+def _card_ids(decision: Decision, value: Any) -> list[str]:
+    """The cards an option's decisions name, in order, once each: an `instanceId` or a bare id
+    in a list (a card selection's targets); mana payments name their sources under another key."""
+    out: list[str] = []
+
+    def walk(item: Any, listed: bool) -> None:
+        if isinstance(item, Mapping):
+            for key, sub in item.items():
+                if key == "instanceId" and isinstance(sub, str):
+                    walk(sub, True)
+                elif key != "manaPayment":
+                    walk(sub, False)
+        elif isinstance(item, list):
+            for sub in item:
+                walk(sub, True)
+        elif listed and isinstance(item, str) and item not in out and decision.game.card(item) is not None:
+            out.append(item)
+
+    walk(value, False)
+    return out
+
+
+def _exactly(decision: Decision, ids: Sequence[str], wanted: Counter[str]) -> bool:
+    """The cards `ids` are the cards of `wanted`, no more, no fewer."""
+    return len(ids) == sum(wanted.values()) and _holds(decision, ids, wanted)
+
+
+def _holds(decision: Decision, ids: Sequence[str], wanted: Counter[str]) -> bool:
+    """The cards `ids` include every card of `wanted` (a face's name counts for its card)."""
+    got: Counter[str] = Counter()
+    for i in ids:
+        for name in _names(_card_name(decision, i)):
+            got[name] += 1
+    return all(got[name] >= count for name, count in wanted.items())
 
 
 def _them(label: str) -> str:
