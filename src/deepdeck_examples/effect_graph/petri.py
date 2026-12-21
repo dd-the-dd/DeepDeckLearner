@@ -59,6 +59,9 @@ ENGINE_STEPS = {
     "main2": "main2", "end": "end", "endStep": "end", "endOfTurn": "end", "cleanup": "cleanup",
 }
 """The Engine's step names to the control net's."""
+UNOFFERED_STEPS = frozenset({"endOfCombat"})
+"""Steps an Engine window may name but where the Engine gives no priority: an ability limited to
+them is never offered there."""
 
 
 # -- arc expressions ------------------------------------------------------------------------------
@@ -7149,48 +7152,119 @@ class NetBuilder:
                     provenance={**t.provenance, "copies": n}))
 
     def activation_gates(self) -> None:
-        """"Activate only if you control N permanents a filter accepts" (an `activationCondition`
-        comparing a count of permanents with a number): every activation of the ability is guarded
-        on that count, read on the battlefield places of the cards and creature kinds the filter
-        accepts (a kind derived by a grant or an Aura with the keywords it gained). Run once every
-        kind is registered. A condition of another shape is counted unread and left open."""
-        from .graph import other
-
+        """An ability's `activationCondition` (CR 602.5b) guards every activation of it. The
+        condition is read as the conjunction of its `and` operands; each one the net can read
+        becomes a guard, any other is counted unread and left open:
+        - "only if you control N permanents a filter accepts" (`compare` of `countPermanents` with
+          a number): the count, read on the battlefield places of the cards and creature kinds the
+          filter accepts (a kind derived by a grant or an Aura with the keywords it gained);
+        - a timing window ("only during your turn", "only before attackers are declared":
+          `duringControllerTurn`, `notYourTurn`, `duringControllerMainPhase`, `duringSteps`, and
+          `and` / `or` / `not` of them): the phase token in one of the steps it admits;
+        - `sorceryTiming`: the controller's sorcery window.
+        Run once every kind is registered."""
         for side, name, index, condition in self.activation_conditions:
-            left, right = condition.get("left") or {}, condition.get("right") or {}
-            op = condition.get("operator")
-            if condition.get("kind") != "compare" or left.get("kind") != "countPermanents" or \
-                    right.get("kind") != "integer" or op not in {">=", ">"}:
-                self.net.unclassified[f"activationCondition:{condition.get('kind')}"] += 1
+            guards: list[Guard] = []
+            for part in _conjuncts(condition):
+                guard = self._activation_gate(side, name, index, part)
+                if guard is None:
+                    self.net.unclassified[f"activationCondition:{part.get('kind')}"] += 1
+                else:
+                    guards.append(guard)
+            if not guards:
                 continue
-            need = _number(right.get("value")) + (1.0 if op == ">" else 0.0)
-            who = (left.get("player") or {}).get("kind")
-            q = other(side) if who in {"opponentsOf", "opponent"} else side
-            where = left.get("where")
-            terms: list[tuple[float, str, bool]] = []
-            for place in sorted(self.net.places):
-                zone, _, rest = place.partition(":")
-                owner, _, kind = rest.partition(":")
-                if zone not in BATTLEFIELD_ZONES or owner != q or not kind:
-                    continue
-                info = self.net.kinds.get((q, kind))
-                card = str((info or {}).get("card") or kind)
-                definition = self.definitions.get(q, {}).get(card)
-                if definition is None or (left.get("excludeSource") and card == name and q == side):
-                    continue
-                if (self.kind_accepts(definition, info, where) if info is not None
-                        else where is None or self._matches(definition, where)):
-                    terms.append((1.0, place, False))
-            self.net.families["activationCondition:count"] += 1
-            if terms:
-                first, rest_terms = terms[0][1], tuple((-c, p, h) for c, p, h in terms[1:])
-                guard = Guard(first, ">=", Lin(need, rest_terms, floor=0.0))
-            else:
-                guard = Guard(self.net.place(f"never:{side}:{name}:{index}", "rule", side), ">=", const(1))
             for t in self.net.transitions.values():
                 if t.kind == "activate" and t.side == side and t.provenance.get("card") == name and \
                         t.provenance.get("ability") == index:
-                    t.guards.append(guard)
+                    t.guards.extend(guards)
+
+    def _activation_gate(self, side: str, name: str, index: int, condition: Mapping[str, Any]) -> Guard | None:
+        """The guard of one conjunct of an `activationCondition`, or None when the net cannot read it."""
+        if condition.get("kind") == "sorceryTiming":
+            self.net.families["activationCondition:sorceryTiming"] += 1
+            return Guard(sorcery_window(side), ">=", const(1))
+        window = self._timing_window(side, condition)
+        if window is not None:
+            self.net.families["activationCondition:window"] += 1
+            phases = sorted(phase_place(p, step) for p, step in window if phase_place(p, step) in self.net.places)
+            if not phases:
+                return Guard(self.net.place(f"never:{side}:{name}:{index}", "rule", side), ">=", const(1))
+            # one phase token runs through the turns: it lies in one of the admitted steps
+            return Guard(phases[0], ">=", Lin(1.0, tuple((-1.0, p, False) for p in phases[1:]), floor=0.0))
+        return self._count_gate(side, name, index, condition)
+
+    def _timing_window(self, side: str, condition: Mapping[str, Any]) -> set[tuple[str, str]] | None:
+        """The (active player, step) pairs a timing condition admits, as the Engine reads it
+        (`duringSteps` names its steps; the end of combat step is not one it offers), or None when
+        the condition is not only about the turn and the step."""
+        from .graph import other
+
+        players = tuple(self.net.players)
+        kind = condition.get("kind")
+        if kind == "duringControllerTurn":
+            who = (condition.get("player") or {}).get("kind")
+            if who not in {None, "controller", "controllerOf", "you"}:
+                return None
+            return {(side, step) for step in STEPS}
+        if kind == "notYourTurn":
+            return {(other(side), step) for step in STEPS}
+        if kind == "duringControllerMainPhase":
+            return {(side, step) for step in SORCERY_STEPS}
+        if kind == "duringSteps":
+            named = [str(step) for step in condition.get("steps") or []]
+            steps = {ENGINE_STEPS[step] for step in named if step in ENGINE_STEPS and step not in UNOFFERED_STEPS}
+            for step in named:
+                if step not in ENGINE_STEPS and step not in UNOFFERED_STEPS:
+                    self.net.unclassified[f"activationCondition:duringSteps:{step}"] += 1
+            return {(p, step) for p in players for step in steps}
+        if kind == "not":
+            inner = condition.get("operand")
+            window = self._timing_window(side, inner) if isinstance(inner, Mapping) else None
+            return None if window is None else {(p, step) for p in players for step in STEPS} - window
+        if kind in {"and", "or"}:
+            windows: list[set[tuple[str, str]]] = []
+            for operand in condition.get("operands") or []:
+                window = self._timing_window(side, operand) if isinstance(operand, Mapping) else None
+                if window is None:
+                    return None
+                windows.append(window)
+            if not windows:
+                return None
+            return set.intersection(*windows) if kind == "and" else set.union(*windows)
+        return None
+
+    def _count_gate(self, side: str, name: str, index: int, condition: Mapping[str, Any]) -> Guard | None:
+        """"Activate only if you control N permanents a filter accepts"."""
+        from .graph import other
+
+        left, right = condition.get("left") or {}, condition.get("right") or {}
+        op = condition.get("operator")
+        if condition.get("kind") != "compare" or left.get("kind") != "countPermanents" or \
+                right.get("kind") != "integer" or op not in {">=", ">"}:
+            return None
+        need = _number(right.get("value")) + (1.0 if op == ">" else 0.0)
+        who = (left.get("player") or {}).get("kind")
+        q = other(side) if who in {"opponentsOf", "opponent"} else side
+        where = left.get("where")
+        terms: list[tuple[float, str, bool]] = []
+        for place in sorted(self.net.places):
+            zone, _, rest = place.partition(":")
+            owner, _, kind = rest.partition(":")
+            if zone not in BATTLEFIELD_ZONES or owner != q or not kind:
+                continue
+            info = self.net.kinds.get((q, kind))
+            card = str((info or {}).get("card") or kind)
+            definition = self.definitions.get(q, {}).get(card)
+            if definition is None or (left.get("excludeSource") and card == name and q == side):
+                continue
+            if (self.kind_accepts(definition, info, where) if info is not None
+                    else where is None or self._matches(definition, where)):
+                terms.append((1.0, place, False))
+        self.net.families["activationCondition:count"] += 1
+        if terms:
+            first, rest_terms = terms[0][1], tuple((-c, p, h) for c, p, h in terms[1:])
+            return Guard(first, ">=", Lin(need, rest_terms, floor=0.0))
+        return Guard(self.net.place(f"never:{side}:{name}:{index}", "rule", side), ">=", const(1))
 
     def power_block_restrictions(self) -> None:
         """A creature that creatures with less power can't block (`smaller_cant_block`): each
@@ -9278,6 +9352,15 @@ def _live_toughness(card: Mapping[str, Any], definition: Mapping[str, Any]) -> f
     plus = _number(counters.get("+1/+1")) if isinstance(counters, Mapping) else 0.0
     minus = _number(counters.get("-1/-1")) if isinstance(counters, Mapping) else 0.0
     return base + _number(card.get("toughnessModifier")) + plus - minus
+
+
+def _conjuncts(condition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The operands of a condition read as a conjunction (nested `and` flattened): each becomes
+    its own guard, and the guards together admit what all of them admit."""
+    if condition.get("kind") != "and":
+        return [condition]
+    return [part for operand in condition.get("operands") or [] if isinstance(operand, Mapping)
+            for part in _conjuncts(operand)]
 
 
 def _number(value: Any) -> float:
