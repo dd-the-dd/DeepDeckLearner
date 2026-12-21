@@ -1,10 +1,17 @@
-"""The cards known on top of a library, in order: a draw takes the known top card as itself."""
+"""The cards known on top of a library, in order: a draw takes the known top card as itself, and
+the net keeps as many known as the decision shows, with room for one put on top of them."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, marking_from_decision
+from test_effect_graph_petri_graveyard_to_top import THUG
+
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    known_library_depth,
+    marking_from_decision,
+)
 
 BEAR: dict[str, Any] = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{1}{G}", "power": "2",
                         "toughness": "2", "rules": []}
@@ -70,3 +77,25 @@ def test_the_opponent_draws_the_top_card_of_a_library_known_to_me() -> None:
     after = net.fire(marking, "draw:opponent:Elk@top")
     assert after["hand:opponent:Elk"] == 1 and after["lib:opponent:Elk"] == 1 and after["lib:opponent"] == 2
     assert after["top:opponent:1:Bear"] == 1 and after["known:opponent"] == 2
+
+
+def test_a_card_put_on_top_of_four_known_cards_keeps_all_five_known() -> None:
+    hidden = {"instanceId": "hidden:1", "owner": "p1"}
+    library = [hidden] * 6 + [_card("Elk", 4), _card("Bear", 3), _card("Elk", 2), _card("Bear", 1)]  # the top last
+    observation = {"players": [{"id": "p1", "library": library}, {"id": "p2", "library": []}]}
+    depth = known_library_depth(observation)
+    assert depth == 5  # the four shown, and one more for a card put on top of them
+    net = build_petri_net([THUG] * 4 + [BEAR] * 8 + [ELK] * 8, [BEAR] * 20, known_depth=depth)
+    marking = _marking(net, library)
+    assert marking["known:me"] == 4 and marking["top:me:4:Elk"] == 1
+    marking.update({"trig:me:Thug:0": 1, "gy:me": 1, "gy:me:Thug": 1, "lib:me:Bear": 4, "lib:me:Elk": 4,
+                    "lib:me:Thug": 3})
+    marking = net.fire(marking, "trigger:me:Thug:0:Thug")  # the Thug on top: five known
+    drawn = []
+    for _ in range(5):
+        marking["drawReq:me"] = 1
+        draws = _draws(net, marking)
+        assert len(draws) == 1 and draws[0].endswith("@top"), draws
+        drawn.append(draws[0])
+        marking = net.fire(marking, draws[0])
+    assert drawn == ["draw:me:Thug@top", "draw:me:Bear@top", "draw:me:Elk@top", "draw:me:Bear@top", "draw:me:Elk@top"]
