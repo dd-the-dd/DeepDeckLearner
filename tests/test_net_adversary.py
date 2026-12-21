@@ -79,6 +79,22 @@ def test_proof_numbers_prove_a_win_through_every_block() -> None:
     assert {"opponent blocks Wurm with Bear", "opponent blocks Ox with Bear"} <= answered
 
 
+def test_an_attack_that_pays_a_tax_taps_a_land_for_it() -> None:
+    from dataclasses import replace
+
+    from deepdeck_examples.effect_graph.petri import Lin
+
+    net, marking = position(["Wurm"], lands=1)
+    attack = net.transitions["attack:me:Wurm"]
+    net.transitions[attack.id] = replace(attack, generic=("me", Lin(1.0)))  # {1} to attack
+    search = AndOrSearch(net, "me")
+    marking = net.settle({**marking, "phase:me:main1": 0, "phase:me:declareAttackers": 1, "attacks:me": 1})
+    assert not net.enabled(marking, net.transitions[attack.id])  # nothing in the pool yet
+    paid = [[s.transition for s in steps] for steps, _ in search.my_moves.moves(marking)
+            if steps[-1].transition == attack.id]
+    assert paid and all(net.transitions[t].kind == "mana" for t in paid[0][:-1]) and len(paid[0]) == 2
+
+
 def test_proof_numbers_disprove_the_attack_a_block_stops_that_a_star_calls_lethal() -> None:
     net, marking = position(["Wurm"])
     assert NetSearch(net, "me").search(marking, max_nodes=500, max_seconds=10).status == "found"  # passive opponent
@@ -1232,6 +1248,24 @@ def test_the_search_stops_before_the_engines_deadline() -> None:
     response = asyncio.run(agent.make_decision(asked))
     assert clock.perf_counter() - started < 3.0
     assert agent.counters["pns.deadlineCapped"] == 1 and response.action_id in {"attack:w1", "attack:o1", "finish"}
+
+
+def test_a_move_that_only_keeps_me_alive_stays_among_my_moves() -> None:
+    salve = {"name": "Salve", "typeLine": "Instant", "manaCost": "{W}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"},
+        "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 3},
+                     "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    net = build_petri_net([WURM, salve, MOUNTAIN], [BEAR])
+    search = AndOrSearch(net, "me")
+    assert "cast:me:Salve" in {t.id for t in search.my_moves.choices}
+    calm = initial_marking(net, active="me", step="main1", life=20)
+    calm.update({"hand:me": 1, "hand:me:Salve": 1})
+    search.prove(calm, max_nodes=50)
+    assert "cast:me:Salve" in search.my_moves.held_out  # nothing threatens me: not offered
+    assert not search.my_moves.held_out & set(search.me.compiled)  # a move relevant anyway stays
+    near = {**calm, "lifeLost:me": 19.0, "bf:opponent:Bear": 1, "creatures:opponent": 1, "perms:opponent": 1}
+    search.prove(near, max_nodes=50)
+    assert "cast:me:Salve" not in search.my_moves.held_out  # one Bear hit from losing: offered
 
 
 def test_the_target_a_trigger_of_the_plan_picks_after_its_move() -> None:

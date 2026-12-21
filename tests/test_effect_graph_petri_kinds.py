@@ -80,3 +80,14 @@ def test_one_kind_per_card_keywords_and_body_whatever_the_order() -> None:
     reach = derive_kind(net, "me", "Ox", ["reach"], power=1, toughness=3)
     assert derive_kind(net, "me", reach, ["flying"], power=1, toughness=3) == both
     assert net.kinds[("me", both)]["parents"][-1] == "Ox"  # the card's kind stays the root
+
+
+def test_a_pump_until_end_of_turn_stays_on_a_creature_moved_to_a_derived_kind() -> None:
+    from deepdeck_examples.effect_graph.petri import power_of, toughness_of
+
+    net = build_petri_net([BEAR] * 20, [OX] * 20)
+    strong = derive_kind(net, "me", "Bear", ["firstStrike"], power=2, toughness=2)
+    marking = {"boostEot:me:Bear": 1.0, "toughEot:me:Bear": 1.0, "boostEot:me:" + strong: 2.0}
+    info = net.kinds[("me", strong)]
+    assert power_of("me", strong, info).value(marking) == 5  # 2, the pump before the grant, the one after
+    assert toughness_of("me", strong, info).value(marking) == 3
