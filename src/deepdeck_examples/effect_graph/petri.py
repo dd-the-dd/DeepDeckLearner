@@ -3619,7 +3619,11 @@ class NetBuilder:
             choices = choices[:1]
         binding, least, most, offset = choices[0]
         placeholder = f"bound:chosen:{binding}"
-        out = []
+        out: list[tuple[Transition, dict[str, float]]] = []
+        idle: list[tuple[Transition, dict[str, float]]] = []
+        """Choices that take and make nothing (X = 0 of an ability with no other cost): a free move
+        back to the same position, a cycle the proof numbers grow on without end, and never better
+        than not acting. Left out, unless every choice is one."""
         for n in range(least, most + 1):
             stats = {placeholder: const(float(n))}
             inputs = _bind_arcs(base.inputs, stats)
@@ -3652,14 +3656,16 @@ class NetBuilder:
                 # net does not have, so a proof through its largest X is flagged (`approx` places)
                 outputs = [*outputs, (self.net.place("approxXCap", "rule", None, conserved=False), const(1))]
                 approximate = {"approximate": f"X stops at {MAX_CHOSEN}"}
-            out.append((Transition(
+            noop = generic is None and not base.resets and not base.transfers and \
+                all(w.constant() == 0 for _, w in [*inputs, *outputs])
+            (idle if noop else out).append((Transition(
                 f"{base.id}:n{n}", base.kind, base.side, base.card, f"{base.label} (chooses {n})",
                 inputs=inputs, reads=_bind_arcs(base.reads, stats),
                 guards=[Guard(g.place, g.op, _bind_expr(g.rhs, stats), g.family) for g in base.guards],
                 outputs=outputs, generic=generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "chosen": n, **approximate},
             ), {binding: float(n)}))
-        return out
+        return out or idle
 
     def x_variants(self, base: Transition, side: str, name: str, definition: Mapping[str, Any]) -> list[Transition]:
         """A creature that enters with counters for the X paid (CR 107.3): one cast per useful X
