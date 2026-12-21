@@ -1120,10 +1120,21 @@ class CardWalker:
             "anyTarget": ["life", "creatures"], "players": ["life"], "opponents": ["life"],
             "creatures": ["creatures"], "permanents": ["creatures"],
         }
+
+        def part_resources(kind: Any, where: Any) -> list[str]:
+            # permanents a filter keeps to planeswalkers or battles ("target opponent or
+            # planeswalker"): no creature among them, so no creature edge
+            types = _types_in(where)
+            if kind == "permanents" and types and types <= {"Planeswalker", "Battle"}:
+                return []
+            return table.get(str(kind), [])
+
         if candidates == "union":
-            resources = sorted({r for part in target.get("sets") or [] for r in table.get(str(part.get("kind")), [])})
+            resources = sorted({r for part in target.get("sets") or [] if isinstance(part, Mapping)
+                                for r in part_resources(part.get("kind"), part.get("where"))})
         else:
-            resources = table.get(str(candidates), ["life"] if recipient.get("kind") != "chosenTarget" else [])
+            resources = part_resources(candidates, target.get("where")) if candidates in table else \
+                ["life"] if recipient.get("kind") != "chosenTarget" else []
         if not resources:
             self.missing(f"dealDamage:{candidates}", path)
         for name in resources:
