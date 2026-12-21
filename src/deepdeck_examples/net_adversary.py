@@ -958,13 +958,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return narrowed or actions
 
     def _exact_targets(self, decision: Decision, t: Transition, narrowed: list[Action], slot: str,
-                       aimed_at: Any, costs: Mapping[str, set[str]], others: Sequence[tuple[str, str]],
+                       aimed_at: Any, costs: Mapping[str, set[str]], others: Sequence[tuple[str, str, int | None]],
                        both: Any, net: PetriNet) -> list[Action]:
         """The options with the aimed card in the move's own target slot (`targetId`), the
         fewest other targets the plan does not name first. A spell whose casting copies it for
         each other creature (`copiesForEach`: its trigger reads a spell that targets only that
         creature) takes no other target at all: no option fits otherwise."""
-        named = {_fold(n) for n, _ in others}
+        named = {_fold(n) for n, *_ in others}
         if isinstance(both, list) and len(both) > 1:
             named |= {_fold(str((net.kinds.get(("opponent", k)) or {}).get("card") or k)) for k in both}
 
