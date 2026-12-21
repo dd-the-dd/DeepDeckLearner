@@ -90,7 +90,9 @@ def test_a_source_that_dies_to_its_own_sweep_holds_both_activations() -> None:
     assert result.status == "proven"
     mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
     spark = [t for t in mine if t.startswith("act:me:Spark")]
-    holds = [t.split("@", 1)[0] for t in spark if t.endswith("~hold")]
+    # the activation each hold is of, with neither its `~hold` nor its variant tags (`@kind`): a
+    # variant built twice with the plain move's arcs is one move (`merge_duplicates`)
+    holds = [t.removesuffix("~hold").split("@", 1)[0] for t in spark if t.endswith("~hold")]
     assert holds == ["act:me:Spark:0:n2", "act:me:Spark:0:n1"]
     first = next(i for i, t in enumerate(spark) if t.endswith("~resolve"))
     assert all(t.endswith("~hold") for t in spark[:first]) and len(spark[:first]) == 2

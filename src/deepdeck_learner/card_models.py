@@ -108,6 +108,9 @@ def oracle_request(card: dict[str, Any]) -> dict[str, Any]:
         "oracleText": card.get("oracleText"),
         "layout": card.get("layout"),
         "faces": faces if isinstance(faces, list) else [],
+        # a planeswalker's printed loyalty, for the Engine's `startingLoyalty` marker; left out
+        # otherwise, so other cards keep their cached rules
+        **({"loyalty": card["loyalty"]} if card.get("loyalty") is not None else {}),
     }
 
 

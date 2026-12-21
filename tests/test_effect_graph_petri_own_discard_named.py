@@ -21,11 +21,14 @@ ROCK: dict[str, Any] = {"name": "Rock", "typeLine": "Instant", "manaCost": "{1}"
 
 def test_the_controller_discards_the_card_they_choose() -> None:
     net = build_petri_net([BRUTE] * 8 + [SPARK] * 6 + [ROCK] * 6)
-    cast = next(t for t in net.transitions if t.startswith("cast:me:Brute") and "-" not in t)
-    assert f"{cast}-Spark" in net.transitions and f"{cast}-Rock" in net.transitions
+    # one cast per card discarded (`discards`), named once (not by two expansions)
+    named = {card: [t for t, m in net.transitions.items() if t.startswith("cast:me:Brute") and "@" not in t
+                    and m.provenance.get("discards") == card] for card in ("Spark", "Rock")}
+    assert all(len(ids) == 1 for ids in named.values()), named
+    spark = named["Spark"][0]
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me": 3, "hand:me:Brute": 1, "hand:me:Spark": 1, "hand:me:Rock": 1,
                     "mana:me": 2, "mana:me:R": 2})
-    after = net.settle(net.fire(marking, f"{cast}-Spark"))
+    after = net.settle(net.fire(marking, spark))
     assert after["gy:me:Spark"] == 1 and not after.get("hand:me:Spark") and after["hand:me:Rock"] == 1
     assert after["hand:me"] == 1 and after["gy:me"] == 1
