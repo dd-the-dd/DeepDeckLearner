@@ -1107,7 +1107,24 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
 - "Whenever a creature enters" under anyone's control (`anyController`) listens to both players.
   An effect on "that creature's controller" gets one trigger place per player, so the damage goes
   to whoever controls the creature that entered. Every such listener is registered before any
-  move is read, so tokens and returns made by triggers feed it too.
+  move is read, so tokens and returns made by triggers feed it too. "That creature" may be named
+  through the event the trigger observes (`observedEventObject`).
+- "Creatures entering don't cause abilities to trigger" (`suppressTriggerCreation` caused by
+  `enterBattlefield`) gives a `prohibit:trigger:` place per player it names (every player when it
+  names none). While one holds a token, an entering permanent its filter accepts feeds no listener
+  of that player, and a cast, land play or return of a permanent with enter triggers has a `~quiet`
+  variant without them (the other variant waits for no suppression). The suppressor's own entry
+  triggers nothing: the event is checked with its static already there (CR 603.2, 603.6d; enter
+  triggers are not among the look-back exceptions of CR 603.10). The place loses its source's token
+  on every move that takes the source off the battlefield, as "players can't gain life" does
+  (`prohibitPlayerAction` of `gainLife`), which stops every life gain and its "whenever you gain
+  life" signals, lifelink included.
+- A creature entering with X +1/+1 counters puts them on its side's counters (a cost that removes
+  one can be paid) and its kind's `ctr`; its toughness is read over its kind's, so with X = 1 it is
+  a 1/1 that stays.
+- A blocked attacker (its `pair:` place), one between its strikes (`struck`) and one that has dealt
+  its damage (`done`) is still on the battlefield and still attacking: a guard that a source is
+  there counts them, and an `:attacking` target variant has one variant per such place.
 - A targeted creature on the other side that is destroyed, exiled, bounced, tapped, stolen or dealt
   lethal constant damage gives one variant per creature kind the IR's target filter accepts. A
   creature that is removed may also be attacking, and then deals no combat damage. An ability that
