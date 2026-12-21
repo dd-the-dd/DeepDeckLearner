@@ -55,7 +55,7 @@ from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_fro
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
 from .forge_reference import target_players as _target_players
-from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
+from .net_planner import NOT_ACTIONS, PASSES, NetPlannerAgent, _acting_card, _fold, _names
 
 MODEL = "net-andor/v2"
 PLAYSET = 4
@@ -146,6 +146,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         fire (`effect_graph.prune`: a guard-free place closure, hidden cards counted as present)."""
         self._pruned: dict[int, Pruned] = {}
         self._line: dict[str, Any] | None = None
+        self._held_node: Node | None = None
+        """The line's node `_held_line` found, for the decision being answered."""
         self._banned: set[str] = set()
         self._banned_turn: Any = None
         self.h_me_ms: list[float] = []
@@ -250,7 +252,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """A move being paid for goes on (its next tap, or its action once the mana is made);
         otherwise the line or the search's plan, whose first move's taps are then played first."""
         paying, self._paying = self._paying, None
-        if paying is not None and paying["turn"] == decision.game.turn and not decision.game.raw.get("stack"):
+        if paying is not None and paying["turn"] == decision.game.turn and \
+                (not decision.game.raw.get("stack") or self._line is not None):
+            # (with a stack only while the line holds activations on it: `_priority`)
             started = time.perf_counter()
             net, steps = paying["net"], list(paying["steps"])
             self.counters["pay.step"] += 1
@@ -299,6 +303,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         net, andor = self._searcher(decision)
         marking = self._marking(net, decision)
         self._prepare(decision, net, andor, marking)
+        held, self._held_node = self._held_node, None
+        if held is not None and self._line is not None and decision.game.raw.get("stack"):
+            # my own activations wait on the stack, and the line holds another or resolves one
+            self.counters["line.followed"] += 1
+            self.counters["line.heldStack"] += 1
+            self._line["node"] = held
+            return self._line["net"], self._as_search(self._line["andor"], held, "followed", started)
         if decision.game.raw.get("stack"):
             # the net has no stack: something waits to resolve (a trigger of the line's own
             # move, too), Playbook v2 answers (it passes); a line in progress is kept
@@ -562,6 +573,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = [o for o in decision.game.raw.get("stack") or [] if isinstance(o, Mapping)]
+        if stack and self._line is not None and (self._paying is not None or self._held_line(decision, stack)):
+            # the line holds activations on the stack (`held_activations`): it goes on (another
+            # activation, its payment, or a pass that resolves the top one)
+            return await super()._priority(decision)
         if stack and (self._line is not None or all(str(o.get("controller")) == decision.player_id for o in stack)):
             # the net has no stack: let my own spells and triggers resolve (a proven line goes on
             # after), then search the position they leave; the opponent's are Playbook v2's
@@ -576,6 +591,25 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                      "netPlan": {"model": MODEL, "proof": "waiting" if waiting else None}}
                 return decision.choose(action)
         return await super()._priority(decision)
+
+    def _held_line(self, decision: Decision, stack: Sequence[Mapping[str, Any]]) -> bool:
+        """With only my activated abilities on the stack: is the Engine at a node of the line
+        whose next move holds another activation or resolves one (`held_activations`)? The node
+        is kept for `_search_plan`."""
+        line = self._line
+        if line is None or not all(str(o.get("controller")) == decision.player_id
+                                   and o.get("abilityKind") not in (None, "triggeredAbility") for o in stack):
+            return False
+        andor: AndOrSearch = line["andor"]
+        node, _ = self._follow(andor, line, decision, self._marking(line["net"], decision))
+        if node is None or not node.proven:
+            return False
+        plan = [s for steps, side in andor.proof_line(node)[0] if side == "me" for s in steps]
+        step = NetPlannerAgent._first_action(andor.net, plan)
+        if step is None or not andor.net.transitions[step.transition].provenance.get("pending"):
+            return False
+        self._held_node = node
+        return True
 
     # -- not proven: Playbook v2, with the expectimax's veto
 
@@ -675,7 +709,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return False
         t = net.transitions[step.transition]
         if action.kind == "passPriority":
-            return t.kind == "pass"
+            return t.kind in PASSES
         kind = {"castSpell": "cast", "playLand": "land", "activateAbility": "activate"}.get(action.kind)
         return kind == t.kind and t.side in (None, "me") and \
             _fold(_acting_card(net, t)) in _names(getattr(decision.card_for(action), "name", None))
@@ -684,7 +718,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         step = self._action_step(net, steps)
         if step is None:
             return None
-        if net.transitions[step.transition].kind == "pass":
+        if net.transitions[step.transition].kind in PASSES:
             action = decision.first("passPriority")
             return [action] if action is not None else None
         return self._matching(decision, net, step) or None

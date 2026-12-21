@@ -1818,6 +1818,9 @@ class NetBuilder:
                  seed_kinds: Mapping[tuple[str, str], Mapping[str, Any]] | None = None) -> None:
         self.seed_kinds = dict(seed_kinds or {})
         self.target_bases: dict[str, Transition] = {}
+        self.holdable: set[tuple[str, str, int]] = set()
+        """Activated abilities paid with mana alone whose effects take nothing and pick nothing:
+        the ones `held_activations` may leave waiting on the stack."""
         self.enter_targets: set[str] = set()
         """Creature kinds a previous build derived (`build_petri_net`): registered before any move
         is expanded, so a move that enumerates kinds sees every one, whatever order made them."""
@@ -4418,6 +4421,9 @@ class NetBuilder:
         inputs, outputs, reads, generic, _ = self.costs(side, name, rule)
         ins, outs, picks = self.effect_arcs(side, name, index)
         sorcery = any(c.get("kind") == "payLoyalty" for c in rule.get("costs") or [] if isinstance(c, Mapping))
+        if not ins and not picks and all(isinstance(c, Mapping) and c.get("kind") == "payMana"
+                                         for c in rule.get("costs") or []):
+            self.holdable.add((side, name, index))
         t = Transition(
             f"act:{side}:{name}:{index}", "activate", side, name, f"{side} activates {name} ({index})",
             inputs=[*inputs, *ins], outputs=[*outputs, *outs],
@@ -6924,6 +6930,7 @@ class NetBuilder:
         self.left_this_turn()
         self.activation_gates()
         self.held_targets()
+        self.held_activations()
         self.exile_returns()
         self.draws_at_once()
         self.dredges()
@@ -7544,6 +7551,76 @@ class NetBuilder:
                 if t.kind == "pass":
                     t.guards.append(Guard(lock, "<=", const(0), ORDER))
         self._retargets(retarget, originals)
+
+    def held_activations(self) -> None:
+        """An activated ability whose own effects can reach its source (damage to each creature
+        on a creature) may be activated again while it waits on the stack (CR 117.3c: its
+        controller holds priority), and it resolves even once its source is gone (CR 113.7a).
+        Next to the immediate move (now only while nothing waits), each such activation of mine
+        (`holdable`: mana its only cost, no target) gets two transitions:
+        `~hold` pays the costs, reads the source and the window as the move does, and adds a token
+        to `pending:{side}:{card}:{index}[:n{X}]` (and to the `stack:{side}` lock);
+        `~resolve` (kind `resolve`, a choice of mine: `Mover`) takes one token and gives the move's
+        outputs, without reading the source. Several may wait at once, and any of them may resolve
+        next (the stack's order is the order they were held in: a line holds them in the reverse
+        of the order it resolves them). No step ends, and no sorcery-speed move is made, while one
+        waits (CR 117.4, 307.1). An ability that cannot hit its own source stays atomic."""
+        sources: dict[tuple[str, str], set[str]] = defaultdict(set)  # each card's kinds
+        for (q, kind), info in self.net.kinds.items():
+            sources[(q, str(info.get("card") or kind))].add(kind)
+        made: dict[str, list[tuple[Transition, str]]] = defaultdict(list)
+        for t in list(self.net.transitions.values()):
+            side, card, index = t.side, t.card, t.provenance.get("ability")
+            if t.kind != "activate" or side != "me" or card is None or not isinstance(index, int) or \
+                    (side, card, index) not in self.holdable or t.provenance.get("target") is not None:
+                continue
+            kinds = sources.get((side, str(card)), set())
+            hits = [p for p, w in t.outputs if p.split(":", 1)[0] in {"swept", "dmg"}
+                    and p.split(":", 2)[1:2] == [side] and p.split(":", 2)[2:] and p.split(":", 2)[2] in kinds
+                    and not (isinstance(w, Lin) and not w.terms and w.const <= 0)]
+            if not hits:
+                continue
+            chosen = t.provenance.get("chosen")
+            pending = f"pending:{side}:{card}:{index}" + (f":n{chosen}" if chosen is not None else "")
+            outputs = sorted(t.outputs, key=repr)
+            group = made[pending]
+            known = next((p for u, p in group if sorted(u.outputs, key=repr) == outputs), None)
+            if known is None:  # the same activation with other effects (a derived kind's self-pump)
+                known = pending if not group else f"{pending}#{len(group)}"
+            group.append((t, known))
+        lock = ""
+        for group in made.values():
+            resolved: set[str] = set()
+            for t, pending in group:
+                side = str(t.side)
+                lock = f"stack:{side}"
+                self.net.place(pending, "rule", side)
+                self.net.place(lock, "rule", side)
+                # on top of one that waits, it is held too (the same as its immediate move, and
+                # each step is one the Engine shows: an activation, then a pass that resolves it)
+                t.guards.append(Guard(lock, "<=", const(0), ORDER))
+                self.net.add(Transition(
+                    f"{t.id}~hold", "activate", t.side, t.card, f"{t.label} (on the stack)",
+                    inputs=list(t.inputs), reads=list(t.reads), guards=t.guards[:-1],
+                    outputs=[(pending, const(1)), (lock, const(1))], generic=t.generic, max_fires=t.max_fires,
+                    priority=t.priority, provenance={**t.provenance, "pending": pending, "hold": True}))
+                if pending in resolved:
+                    continue
+                resolved.add(pending)
+                self.net.add(Transition(
+                    f"act:{pending.split(':', 1)[1]}~resolve", "resolve",
+                    t.side, t.card, f"{t.label} (resolves)", inputs=[(pending, const(1)), (lock, const(1))],
+                    outputs=list(t.outputs), transfers=list(t.transfers), resets=list(t.resets),
+                    provenance={**t.provenance, "pending": pending}))
+        if not lock:
+            return
+        sorcery = sorcery_window(lock.split(":", 1)[1])
+        for t in self.net.transitions.values():
+            # nothing ends the step and no sorcery-speed move is made while an activation waits
+            if t.side == lock.split(":", 1)[1] and (t.kind in {"pass", "attack", "land"} or any(
+                    p == sorcery for p, _ in (*t.inputs, *t.reads))) and \
+                    not any(g.place == lock and g.op == "<=" for g in t.guards):
+                t.guards.append(Guard(lock, "<=", const(0), ORDER))
 
     def dredges(self) -> None:
         """Dredge N (CR 702.52): a draw of its owner's may be replaced by milling N cards and

@@ -36,6 +36,9 @@ from .phase_clock import PhaseClock
 PLANNED = frozenset({"priority", "attackers", "blockers"})
 NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim"})
 """Plan steps the Engine does by itself (mana is paid inside a cast's action)."""
+PASSES = frozenset({"pass", "resolve"})
+"""Plan steps played by passing priority: a pass, or the resolution of an activation the plan
+left waiting on the stack (`held_activations`: the top one resolves once both players pass)."""
 GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard")
 MODEL = "net-astar/v1"
 
@@ -274,7 +277,7 @@ class NetPlannerAgent(Agent):
         if result.status != "found":
             return await self._fall_back(decision, result.status, result)
         step = self._first_action(net, result.plan)
-        if step is None or net.transitions[step.transition].kind == "pass":
+        if step is None or net.transitions[step.transition].kind in PASSES:
             action = decision.first("passPriority")
             if action is None:
                 self._unmapped(f"pass with no passPriority ({decision.kind})")

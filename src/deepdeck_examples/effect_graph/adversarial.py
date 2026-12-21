@@ -263,9 +263,11 @@ class Mover:
         self.net = net
         self.player = player
         self.choices = [t for t in net.transitions.values()
-                        if not t.urgent and t.kind in CHOICES and t.side == player and t.kind != "mana"
-                        and (relevant is None or t.id in relevant or t.kind == "block")
-                        and not (likely_only and t.provenance.get("unlikely"))]
+                        if not t.urgent and t.side == player and (
+                            (t.kind in CHOICES and t.kind != "mana"
+                             and (relevant is None or t.id in relevant or t.kind == "block")
+                             and not (likely_only and t.provenance.get("unlikely")))
+                            or _held_resolution(t))]
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
         bonus on the other side's creature): a search for a line does without them."""
         self.forced = [t for t in net.transitions.values()
@@ -2150,6 +2152,12 @@ class Expectimax:
                 out.append((-(H_CAP if h == INF else h), p_holds, steps, Node(child, mine=False, after=t.id)))
         out.sort(key=lambda e: e[0])
         return [(p, steps, child) for _, p, steps, child in out[:HYPOTHESES]]
+
+
+def _held_resolution(t: Transition) -> bool:
+    """The resolution of an activation I left waiting on the stack (`held_activations`): mine
+    to choose, which one next, since nothing ends the step while it waits."""
+    return t.kind == "resolve" and bool(t.provenance.get("pending"))
 
 
 MAX_BLOCK_SETS = 256
