@@ -129,6 +129,58 @@ def _card_value(card: Card | None) -> int:
     return value
 
 
+_HELPS_PLAYER = frozenset({"gainLife", "drawCards", "drawCard", "createTokens", "investigate"})
+_HURTS_PLAYER = frozenset({
+    "loseLife", "dealDamage", "discard", "discardCard", "discardCards", "discardHand", "mill",
+    "sacrifice", "sacrificePermanents",
+})
+
+
+def target_players(value: object) -> set[str]:
+    """The player ids an action's decisions target (`{"player": {"playerId": ...}}`)."""
+    out: set[str] = set()
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key == "player" and isinstance(item, Mapping) and isinstance(item.get("playerId"), str):
+                out.add(str(item["playerId"]))
+            elif key != "manaPayment":
+                out |= target_players(item)
+    elif isinstance(value, list):
+        for item in value:
+            out |= target_players(item)
+    return out
+
+
+def _effect_helps(rules: object, targets: set[str]) -> bool | None:
+    """Whether the effects on the chosen targets `targets` (their declaration ids) help the
+    player chosen (True), hurt it (False), or neither or both (None): the IR effects whose
+    fields name `{"kind": "chosenTarget", "id": <one of them>}`."""
+    kinds: set[str] = set()
+
+    def names_target(value: object) -> bool:
+        if isinstance(value, Mapping):
+            if value.get("kind") == "chosenTarget" and value.get("id") in targets:
+                return True
+            return any(names_target(item) for item in value.values())
+        return isinstance(value, list) and any(names_target(item) for item in value)
+
+    def walk(value: object) -> None:
+        if isinstance(value, Mapping):
+            kind = value.get("kind")
+            if isinstance(kind, str) and (kind in _HELPS_PLAYER or kind in _HURTS_PLAYER) and \
+                    any(names_target(item) for key, item in value.items() if key != "kind"):
+                kinds.add(kind)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    walk(rules)
+    helps, hurts = bool(kinds & _HELPS_PLAYER), bool(kinds & _HURTS_PLAYER)
+    return None if helps == hurts else helps
+
+
 def _opponent_target_value(decision: Decision, action: Action) -> int:
     opponents = {player.id for player in decision.game.opponents}
     return sum(
@@ -980,7 +1032,38 @@ class ForgeReferenceAgent(Agent):
                 labels["perform the optional effects"],
                 "Optional effects of our own spells help us.",
             )
-        return None
+        return self._choose_target_player(decision)
+
+    def _choose_target_player(self, decision: Decision) -> Action | None:
+        """A target player chosen for our own effect (a trigger's "target player loses 1 life"):
+        the opponent, unless every effect on that player helps it (gains life, draws), read
+        from the source card's rules."""
+        players = [(action, target_players(action.raw.get("decisions"))) for action in decision.actions]
+        if not players or any(len(chosen) != 1 for _, chosen in players):
+            return None
+        keys = {
+            key
+            for action, _ in players
+            for key, value in (action.raw.get("decisions") or {}).items()
+            if key != "manaPayment" and target_players(value)
+        }
+        source = decision.raw.get("sourceCard") or {}
+        rules = (source.get("definition") or source).get("rules") if isinstance(source, Mapping) else None
+        helps = _effect_helps(rules, keys)
+        if helps is None:
+            return None
+        mine = [action for action, chosen in players if decision.player_id in chosen]
+        theirs = [action for action, chosen in players if decision.player_id not in chosen]
+        chosen_side = mine if helps else theirs
+        if not chosen_side or not (mine and theirs):
+            return None
+        return self._explain_option(
+            decision,
+            chosen_side[0],
+            "The effect helps the player it targets: aim it at us."
+            if helps
+            else "The effect hurts the player it targets: aim it at the opponent.",
+        )
 
     def _explain_option(self, decision: Decision, action: Action, reason: str) -> Action:
         self.last_decision_explanation = {

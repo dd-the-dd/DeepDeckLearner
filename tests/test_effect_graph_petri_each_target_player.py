@@ -53,8 +53,8 @@ def _move(net: Any, prefix: str) -> str:
 def test_the_opponent_aimed_at_loses_life_and_a_creature_the_cost_two_of_mine() -> None:
     net, marking = _setup()
     fired = net.fire(marking, _move(net, "act:me:Priest:0@opponent"))
-    assert fired["edict:opponent"] == 1  # the opponent's choice, settled at once
-    after = net.settle(fired)
+    assert fired["edict:opponent"] == 1  # the opponent's choice: theirs to make
+    after = net.settle(net.fire(net.settle(fired), "edict:opponent:Wolf"))
     assert after["bf:me:Bear"] == 1 and after["creatures:me"] == 2 and after["tapped:me:Priest"] == 1
     assert after["lifeLost:opponent"] == 2 and not after.get("lifeLost:me")
     assert not after.get("bf:opponent:Wolf") and not after.get("creatures:opponent") and not after.get("edict:opponent")
@@ -64,6 +64,7 @@ def test_the_opponent_aimed_at_loses_life_and_a_creature_the_cost_two_of_mine() 
 def test_aimed_at_both_each_loses_and_sacrifices() -> None:
     net, marking = _setup()
     after = net.settle(net.fire(marking, _move(net, "act:me:Priest:0@each~me:Bear")))
+    after = net.settle(net.fire(after, "edict:opponent:Wolf"))
     assert not after.get("bf:me:Bear") and after["creatures:me"] == 1 and after["perms:me"] == 1
     assert after["lifeLost:opponent"] == 2 and after["lifeLost:me"] == 2 and not after.get("creatures:opponent")
 
