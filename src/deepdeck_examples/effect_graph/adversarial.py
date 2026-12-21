@@ -439,6 +439,45 @@ class Mover:
                 return False
         return True
 
+    def _pool(self, marking: Mapping[str, float], choices: Sequence[Transition] | None,
+              forced: bool) -> tuple[list[Transition], set[str]]:
+        """The moves `moves` looks at (the triggers waiting first, when any can go on the stack),
+        and the places holding tokens."""
+        pool = self.candidates(marking, forced=forced) if choices is None \
+            else list(choices) + (self.forced if forced else [])
+        held = {p for p, v in marking.items() if v > 0}
+        triggers = self.triggers_first(marking, held) if choices is None else []
+        return (triggers or pool), held
+
+    def _open(self, t: Transition, after: str | None) -> bool:
+        """Neither banned nor held out, and after `after` (a choice)."""
+        if t.id in self.banned or t.id in self.held_out:
+            return False
+        return after is None or t.kind not in CHOICES or t.id > after
+
+    def payable(self, marking: Mapping[str, float], *, forced: bool = True) -> list[Transition]:
+        """The transitions `moves(marking, forced=forced)` makes at least one move of, in its
+        order, each once: those some mana makes enabled (`with_mana`), whatever the payments.
+        A move's payments are [] exactly when its greedy payment is None (`payments`)."""
+        pool, held = self._pool(marking, None, forced)
+        return [t for t in pool if self.needs.get(t.id, frozenset()) <= held and self._open(t, None)
+                and self.with_mana(marking, t) is not None]
+
+    def lone_pass(self, marking: Mapping[str, float]) -> bool:
+        """Whether a pass is the one transition `moves(marking)` makes moves of: False as soon as
+        another one (or a move other than a pass) is payable, before any payment is listed."""
+        pool, held = self._pool(marking, None, True)
+        found = False
+        for t in pool:
+            if not self.needs.get(t.id, frozenset()) <= held or not self._open(t, None):
+                continue
+            if self.with_mana(marking, t) is None:
+                continue
+            if found or t.kind != "pass":
+                return False
+            found = True
+        return found
+
     def moves(self, marking: Mapping[str, float], *, choices: Sequence[Transition] | None = None,
               forced: bool = True, after: str | None = None,
               greedy_only: bool = False) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
@@ -448,12 +487,7 @@ class Mover:
         greedy payment alone (`held_back` says whether there were others)."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         self.held_back = False
-        pool = self.candidates(marking, forced=forced) if choices is None \
-            else list(choices) + (self.forced if forced else [])
-        held = {p for p, v in marking.items() if v > 0}
-        triggers = self.triggers_first(marking, held) if choices is None else []
-        if triggers:
-            pool = triggers
+        pool, held = self._pool(marking, choices, forced)
         ids = {t.id for t in pool} if greedy_only else set()
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held:
@@ -464,9 +498,7 @@ class Mover:
                 # move (`generic_splits`): held back like the other payments, the base paying greedily
                 self.held_back = True
                 continue
-            if t.id in self.banned or t.id in self.held_out:
-                continue
-            if after is not None and t.kind in CHOICES and t.id <= after:
+            if not self._open(t, after):
                 continue
             if self.all_payments:
                 payments = self.payments(marking, t)
@@ -880,6 +912,10 @@ class AndOrSearch:
             if child.get(self.goal, 0.0) >= 1 or not self.my_turn(child):
                 break
             if self.net.transitions[chain[-1].transition].kind != "pass":
+                break
+            if not self.my_moves.lone_pass(child):
+                # another transition (or none) has a move: `moves(child)` is not one pass, so the
+                # chain stops here without listing every payment of every move
                 break
             after = self.my_moves.moves(child)
             if len(after) != 1 or self.net.transitions[after[0][0][-1].transition].kind != "pass":
