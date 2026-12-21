@@ -1061,7 +1061,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # with as many creatures (`convokeCount`, each paying one mana), those creatures its
             # `convokeSources` (summoning-sick ones where the plan taps sick ones), and the
             # mana the plan taps for the rest its `manaPayment`
-            _, creatures, paid = planned
+            _, creatures, mana = planned
             counted = [a for a in actions if int(_number((a.raw.get("decisions") or {}).get("convokeCount"))) == len(creatures)]
             if not counted:
                 self.counters["line.convokeMismatch"] += 1
@@ -1069,7 +1069,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if counted and not covering:
                 self.counters["line.convokeSources"] += 1  # the Engine taps other creatures than the plan
             same = [a for a in covering if _convokes(decision, a, creatures, sick=True)] or covering
-            paying = [a for a in same if _pays_with(decision, a, paid)]
+            paying = [a for a in same if _pays_with(decision, a, mana)]
             actions = paying or same or counted or actions
         x = t.provenance.get("x")
         if actions and isinstance(x, int | float):
