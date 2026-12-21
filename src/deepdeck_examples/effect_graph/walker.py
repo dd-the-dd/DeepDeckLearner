@@ -171,11 +171,22 @@ class CardWalker:
             # the controller of the permanent the event names ("whenever a creature an opponent
             # controls dies, that creature's controller loses 2 life"): whose the event says
             return self.sides(self.event["player"])
+        if self.event_controlled(player):
+            # a permanent entering under anyone's control ("whenever another creature enters,
+            # ... that creature's controller"): either player, the net splits the trigger per side
+            return [self.side, other(self.side)]
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in {"chosenTarget", "target"}:
             # The chosen card may belong to either player unless its candidates say otherwise.
             zone = (self.bindings.get(str(target.get("id", ""))) or {}).get("zone") or {}
             return self.sides(zone.get("player")) if zone.get("player") else [self.side, other(self.side)]
         return [self.side]
+
+    def event_controlled(self, player: Any) -> bool:
+        """`player` is the controller (or owner) of the object an event under anyone's control
+        names (`anyController`): either player, depending on whose object it is."""
+        return isinstance(player, Mapping) and player.get("kind") in {"ownerOf", "controllerOf"} and \
+            (player.get("object") or {}).get("kind") in {"triggeringPermanent", "triggeringObject"} and \
+            bool(self.event.get("anyController")) and not isinstance(self.event.get("player"), Mapping)
 
     def zone_resources(self, zone: Any, where: Any = None) -> list[str]:
         if not isinstance(zone, Mapping) or zone.get("kind") not in ZONES:
@@ -944,7 +955,9 @@ class CardWalker:
             each = self.players.get(str(performer.get("id", ""))) if performer.get("kind") == "boundValue" else None
             loser = performer if each is not None else effect.get("player")
             where = each.get("where") if isinstance(each, Mapping) and each.get("kind") == "filterPlayers" else None
-            extra = {"playerWhere": where} if where else {}
+            extra: dict[str, Any] = {"playerWhere": where} if where else {}
+            if self.event_controlled(loser):
+                extra["eventController"] = True
             for s in self.sides(loser):
                 if s == me:
                     self.emit("consumes", res(s, "life"), self.ability, path, quantity=effect.get("amount"), **extra)
@@ -1081,12 +1094,13 @@ class CardWalker:
                 self.emit("targets", self.ability, self.b.resource(s, "creatures"), path, effect="damageByPower")
             return
         if recipient.get("kind") in {"boundValue", "controllerOf", "opponentsOf", "eachPlayer"}:
+            aimed = {"eventController": True} if self.event_controlled(recipient) else {}
             for s in self.sides(recipient):
                 if s == self.side:
-                    self.emit("consumes", self.b.resource(s, "life"), self.ability, path, quantity=quantity)
+                    self.emit("consumes", self.b.resource(s, "life"), self.ability, path, quantity=quantity, **aimed)
                 else:
                     self.emit("targets", self.ability, self.b.resource(s, "life"), path, quantity=quantity,
-                              effect="dealDamage", powerOf=power_of)
+                              effect="dealDamage", powerOf=power_of, **aimed)
             return
         if recipient.get("kind") == "eachPermanent":
             # damage to each permanent of a filter (a sweep, "each other creature with that name"):
