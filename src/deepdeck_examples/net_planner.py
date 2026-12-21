@@ -29,7 +29,13 @@ from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
 from .effect_graph.adversarial import block_parts
-from .effect_graph.petri import PetriNet, Transition, build_petri_net, marking_from_decision
+from .effect_graph.petri import (
+    PetriNet,
+    Transition,
+    build_petri_net,
+    known_library_depth,
+    marking_from_decision,
+)
 from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
 
@@ -76,6 +82,9 @@ class NetPlannerAgent(Agent):
         self._deck: list[Mapping[str, Any]] = []
         self._rules: dict[str, Mapping[str, Any]] = {}
         self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
+        self._known_depth = 0
+        """The deepest known library top a decision of this game has shown (`known_library_depth`):
+        it only grows, so the net is not rebuilt each time fewer cards are known."""
         self._combat: dict[str, Any] = {}
         self._explanation: dict[str, object] | None = None
         self._sacrifice: str | None = None
@@ -118,6 +127,7 @@ class NetPlannerAgent(Agent):
             self._deck = deck
             self._rules = {_fold(str(c.get("name"))): c for c in deck if c.get("rules")}
             self._nets.clear()
+            self._known_depth = 0
 
     async def analyze_starting_situation(self, observation: dict[str, object],
                                          known_deck: list[dict[str, object]]) -> None:
@@ -225,7 +235,7 @@ class NetPlannerAgent(Agent):
     def _net(self, decision: Decision) -> tuple[PetriNet, NetSearch]:
         """The net of my list, my tokens in play, and the opponents' cards seen so far (their rules
         read from my list when I play the same card; otherwise the visible body only). Rebuilt
-        when a new card shows."""
+        when a new card shows, or more cards on top of a library are known than it keeps."""
         seen: dict[str, Mapping[str, Any]] = {}
         mine: dict[str, Mapping[str, Any]] = {}
         for player in decision.game.raw.get("players") or []:
@@ -250,10 +260,11 @@ class NetPlannerAgent(Agent):
                     if isinstance(definition, Mapping) and definition.get("name"):
                         name = _fold(str(definition["name"]))
                         seen.setdefault(name, self._rules.get(name, definition))
-        key = frozenset(seen) | frozenset(f"token:{name}" for name in mine)
+        self._known_depth = max(self._known_depth, known_library_depth(decision.game.raw))
+        key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
         if key not in self._nets:
             with self.clock.phase("buildNet"):
-                net = build_petri_net([*self._deck, *mine.values()], list(seen.values()))
+                net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)
                 self._nets[key] = (net, NetSearch(net, "me"))
             self.clock.note("buildNet", "built")
         elif "buildNet" not in self.clock.notes:

@@ -1815,8 +1815,11 @@ class NetBuilder:
 
     def __init__(self, deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
                  *, zero_test_library: bool = False,
-                 seed_kinds: Mapping[tuple[str, str], Mapping[str, Any]] | None = None) -> None:
+                 seed_kinds: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+                 known_depth: int = 0) -> None:
         self.seed_kinds = dict(seed_kinds or {})
+        self.known_depth = min(KNOWN_DEPTH_CAP, max(KNOWN_DEPTH, known_depth))
+        """How many cards on top of a library the net keeps known in order (`known_library_order`)."""
         self.target_bases: dict[str, Transition] = {}
         self.holdable: set[tuple[str, str, int]] = set()
         """Activated abilities paid with mana alone whose effects take nothing and pick nothing:
@@ -3595,6 +3598,8 @@ class NetBuilder:
         if not out:
             self.net.unclassified[f"pick:{source}->{target}:noMatch"] += 1
             return [base]
+        if zone == "gy" and base.kind == "trigger":
+            self._no_card_picked(base, out, zone, owner)
         if zone != "lib" and _mentions_x(edge.get("quantity")):
             return self._x_picks(base, out, owner)
         if zone == "lib":
@@ -3616,6 +3621,20 @@ class NetBuilder:
                 outputs=list(base.outputs), generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "picks": None}))
         return out
+
+    def _no_card_picked(self, base: Transition, picked: list[Transition], zone: str, owner: str) -> None:
+        """A trigger that picks a card from a graveyard, with no card there its filter accepts: it
+        has no legal target, so it is removed as it would be put on the stack (CR 603.3d). An
+        urgent move that takes only its `trig:` token while none of those cards is there; left
+        pending, the token would let it fire on a card that reached the graveyard later."""
+        trig = next((arc for arc in base.inputs if arc[0].startswith("trig:")), None)
+        if trig is None or f"{base.id}:nothing" in self.net.transitions:
+            return
+        names = sorted({str(t.provenance["picks"]) for t in picked})
+        self.net.add(Transition(
+            f"{base.id}:nothing", base.kind, base.side, base.card, f"{base.label}: no card to pick, removed",
+            inputs=[trig], guards=[Guard(f"{zone}:{owner}:{name}", "<=", const(0)) for name in names],
+            urgent=True, provenance={**base.provenance, "picks": None, "noTarget": True}))
 
     def _x_picks(self, base: Transition, singles: list[Transition], owner: str) -> list[Transition]:
         """A spell that moves X chosen cards, X paid in its cost (CR 107.3, 601.2b): one cast
@@ -6295,7 +6314,14 @@ class NetBuilder:
         return out
 
     def add_land_untaps(self) -> None:
+        """Each chosen land untaps (`untapLand:side:L`, one `untapLands` token); `untapLands:side:done`
+        drops the tokens left, the choice made. All are chosen as the spell resolves
+        (`untaps_at_once`): no token waits for a land tapped later."""
         for side in sorted(self.untapped_lands):
+            self.net.add(Transition(
+                f"untapLands:{side}:done", "untap", side, None, f"{side} untaps no more lands",
+                guards=[Guard(f"untapLands:{side}", ">=", const(1))], resets=[f"untapLands:{side}"],
+                provenance={"path": "untapPermanents"}))
             for card, definition in sorted(self.definitions.get(side, {}).items()):
                 if _is_type(definition, "Land"):
                     self.net.add(Transition(
@@ -7095,6 +7121,7 @@ class NetBuilder:
         self.unseen_draws()
         self.forced_triggers()
         self.attach_at_once()
+        self.untaps_at_once()
         self.colors_spent_counters()
         self.own_discards_named()
         self.target_controller_draws()
@@ -8037,6 +8064,20 @@ class NetBuilder:
             if not t.urgent and not any(p in answered for p, _ in t.inputs):
                 t.guards += guards
 
+    def untaps_at_once(self) -> None:
+        """"Untap up to N lands" is chosen in full as the spell resolves (CR 608.2): while its
+        tokens (`untapLands`) are left, the moves of its controller wait but the untaps, the
+        `:done` that drops the rest and the urgent ones. A token kept for later would untap a land
+        tapped after the spell resolved. Prohibition guards (none left): the relaxation ignores
+        them. Run last."""
+        for side in sorted(self.untapped_lands):
+            place = f"untapLands:{side}"
+            guard = Guard(place, "<=", const(0), "prohibition")
+            for t in self.net.transitions.values():
+                if t.side == side and not t.urgent and not any(p == place for p, _ in t.inputs) and \
+                        not any(g.place == place for g in t.guards):
+                    t.guards.append(guard)
+
     def library_seen_leaves(self) -> None:
         """The cards a player has looked at and ordered on top of their library (`libSeen`) are
         the first to leave it: a move that takes cards from the library (a draw, a mill) takes
@@ -8102,13 +8143,14 @@ class NetBuilder:
 
     def known_library_order(self) -> None:
         """The cards a player knows on top of their library, in order (`top:side:depth:name`,
-        `KNOWN_DEPTH` deep, `known:side` of them; the reader fills them from the Engine's ordered
+        `known_depth` deep, `known:side` of them; the reader fills them from the Engine's ordered
         library): a draw takes the known top card as itself (CR 121.1), the next one rising to the
         top; with none known, a draw is the chance it was. A move that takes a set number of cards
         from the top (a mill) moves the known ones up by that many; one that takes a card from
         anywhere in the library (a search, then a shuffle, CR 701.20) or an unset number forgets
         the order, and a search forgets the seen cards too (`libSeen`). Run once every transition
         exists."""
+        depth_of = self.known_depth
         for side in self.net.players:
             library = f"lib:{side}"
             names = sorted(p.split(":", 2)[2] for p in self.net.places if p.startswith(f"{library}:"))
@@ -8116,14 +8158,14 @@ class NetBuilder:
                 continue
             known = self.net.place(f"known:{side}", "rule", side)
             stack = [[self.net.place(f"top:{side}:{depth}:{name}", "rule", side) for name in names]
-                     for depth in range(1, KNOWN_DEPTH + 1)]
+                     for depth in range(1, depth_of + 1)]
             gone = self.net.place(f"topGone:{side}", "rule", side)
 
-            def shift(k: int, stack: list[list[str]] = stack, gone: str = gone,
-                      width: int = len(names)) -> tuple[list[tuple[str, str]], list[str]]:
+            def shift(k: int, stack: list[list[str]] = stack, gone: str = gone, width: int = len(names),
+                      depth_of: int = depth_of) -> tuple[list[tuple[str, str]], list[str]]:
                 """The known cards moved up by `k`: the top `k` leave, the rest rise."""
                 transfers = [(place, gone) for level in stack[:k] for place in level]
-                transfers += [(stack[depth + k][i], stack[depth][i]) for depth in range(KNOWN_DEPTH - k)
+                transfers += [(stack[depth + k][i], stack[depth][i]) for depth in range(depth_of - k)
                               for i in range(width)]
                 return transfers, [gone]
 
@@ -8133,11 +8175,11 @@ class NetBuilder:
                 if top in names and any(p == library for p, _ in t.outputs):
                     # a card put on top of the library: the known cards one deeper, it the known top
                     t.transfers += [(place, gone) for place in stack[-1]]
-                    t.transfers += [(stack[depth][i], stack[depth + 1][i]) for depth in range(KNOWN_DEPTH - 2, -1, -1)
+                    t.transfers += [(stack[depth][i], stack[depth + 1][i]) for depth in range(depth_of - 2, -1, -1)
                                     for i in range(len(names))]
                     t.resets.append(gone)
                     t.outputs += [(stack[0][names.index(str(top))], const(1)),
-                                  (known, Least(const(1), Lin(float(KNOWN_DEPTH), ((-1.0, known, False),), floor=0.0)))]
+                                  (known, Least(const(1), Lin(float(depth_of), ((-1.0, known, False),), floor=0.0)))]
                     continue
                 reordered = self._library_reordered(t) if t.side == side else None
                 if reordered:
@@ -8166,7 +8208,7 @@ class NetBuilder:
                 count = taken[0].a if isinstance(taken[0], Least) else taken[0]
                 fixed = int(count.const) if isinstance(count, Lin) and not count.terms else 0
                 if milled and fixed >= 1:
-                    k = min(fixed, KNOWN_DEPTH)
+                    k = min(fixed, depth_of)
                     if any(p == f"gy:{side}" for p, _ in t.outputs):
                         # the known cards among those milled reach the graveyard as themselves
                         for level in stack[:k]:
@@ -8195,6 +8237,7 @@ class NetBuilder:
                 if place.startswith("trig:"):
                     consumers[place].append(t)
         for ts in consumers.values():
+            ts = [t for t in ts if not t.provenance.get("noTarget")]  # its no-target removal waits on none
             # the card a discard takes (`_named_discards`) is no choice of the trigger's: the
             # discarding player's, which the net leaves to the hand's order
             if len({t.id.split("~discard:", 1)[0] for t in ts}) == 1 and \
@@ -8643,7 +8686,7 @@ class NetBuilder:
 
 
 def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
-                    *, zero_test_library: bool = False) -> PetriNet:
+                    *, zero_test_library: bool = False, known_depth: int = 0) -> PetriNet:
     """Pure function: two compiled decklists (with Engine `rules`) to an executable Petri net.
     `deck_a` is side "me", `deck_b` side "opponent".
 
@@ -8652,15 +8695,19 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
     that enumerates kinds (a target, a grant, a sweep) must see every kind of the lattice, but a
     derived kind is made while some move is expanded, possibly after a move that enumerated the
     kinds. So the net is built again with the kinds the last build made, until no build makes a
-    new one (at most `KIND_PASSES` builds)."""
+    new one (at most `KIND_PASSES` builds).
+
+    `known_depth`: how many cards on top of a library the net keeps known in order, at least
+    `KNOWN_DEPTH` and at most `KNOWN_DEPTH_CAP` (`known_library_depth` reads it from a decision)."""
     seed: dict[tuple[str, str], Mapping[str, Any]] | None = None
-    net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library).build()
+    net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, known_depth=known_depth).build()
     for _ in range(KIND_PASSES - 1):
         known = set(seed) if seed is not None else set(net.builder_base_kinds)
         if set(net.kinds) <= known:
             break
         seed = {key: dict(info) for key, info in net.kinds.items()}
-        net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed).build()
+        net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
+                         known_depth=known_depth).build()
     return net
 
 
@@ -8844,7 +8891,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             depth = 0
             for card in reversed(library[len(library) - top:]):
                 place = f"top:{side}:{depth + 1}:{_card_name(card)}"
-                if depth >= KNOWN_DEPTH or place not in net.places:
+                if depth >= KNOWN_DEPTH_CAP or place not in net.places:
                     break
                 marking[place] = 1
                 depth += 1
@@ -10118,7 +10165,30 @@ def _entering_power(definition: Mapping[str, Any]) -> float:
 
 
 KNOWN_DEPTH = 3
-"""How many cards on top of a library the net keeps known in order (`known_library_order`)."""
+"""How many cards on top of a library the net keeps known in order (`known_library_order`), at
+least: `known_library_depth` makes room for the cards a decision shows."""
+KNOWN_DEPTH_CAP = 8
+"""How many at most: each level is a place per card name of the library, and each move that puts
+a card on top moves every level down."""
+
+
+def known_library_depth(observation: Mapping[str, Any]) -> int:
+    """The depth of the known cards on top of a library a net needs for this observation (the
+    `observation` of a decision): the most known top cards of a player (the reader's
+    `libSeen`), and one more for a card put on top of them, so it does not push the last known one
+    out; `KNOWN_DEPTH` at least, `KNOWN_DEPTH_CAP` at most."""
+    known = 0
+    for player in observation.get("players") or []:
+        library = player.get("library") if isinstance(player, Mapping) else None
+        if not isinstance(library, list):
+            continue
+        top = 0
+        for card in reversed(library):  # the top last
+            if not isinstance(card, Mapping) or _hidden_card(card):
+                break
+            top += 1
+        known = max(known, top)
+    return min(KNOWN_DEPTH_CAP, max(KNOWN_DEPTH, known + 1))
 
 
 def _hidden_card(card: Mapping[str, Any]) -> bool:
