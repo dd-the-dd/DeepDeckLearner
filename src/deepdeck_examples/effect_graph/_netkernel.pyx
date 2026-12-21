@@ -438,6 +438,7 @@ cdef class RelaxKernel:
 
     cdef NetKernel k
     cdef int NC, goal, period, budgets, P
+    cdef long long max_layers
     cdef public list tids
     cdef vector[int] rank, c_cond0, cond_ids, cond_kind, cond_place, cond_expr
     cdef vector[double] cond_val
@@ -477,6 +478,7 @@ cdef class RelaxKernel:
         self.tids = data["tids"]
         self.NC = len(self.tids)
         self.goal = data["goal"]; self.period = data["period"]; self.budgets = data["budgets"]
+        self.max_layers = data.get("max_layers", 20000)  # relaxed.MAX_LAYERS
         self.rank = data["rank"]; self.c_maxf = data["maxf"]; self.c_batch = data["batch"]
         self.c_cond0 = data["c_cond0"]; self.cond_ids = data["cond_ids"]
         self.cond_kind = data["cond_kind"]; self.cond_place = data["cond_place"]
@@ -918,7 +920,9 @@ cdef class RelaxKernel:
             self.h_oa[slot].push_back(self.outnow[s])
 
     def evaluate(self, marking, bint omega=True):
-        """(h, hmax, plan [(tid, n)], layers, jumps); h is None when inf. `omega`: with the pumps."""
+        """(h, hmax, plan [(tid, n)], layers, jumps, capped); h is None when inf; capped: the
+        layer limit (`max_layers`, `relaxed.MAX_LAYERS`) stopped it, so inf proves nothing.
+        `omega`: with the pumps."""
         cdef NetKernel k = self.k
         cdef int i, p, c, j, s, b0, b1, slot, r, u
         cdef int npu = len(self.pu_ids) if omega else 0
@@ -935,6 +939,7 @@ cdef class RelaxKernel:
         cdef double* lo
         cdef object result = None
         cdef bint inf = False
+        cdef bint capped = False
         for key, value in marking.items():
             k._place(key)
         self._grow()
@@ -957,8 +962,9 @@ cdef class RelaxKernel:
         self.h_head = 0
         self.h_len = 0
         while self.hi[self.goal] < 1:
-            if computed >= 20000:
+            if computed >= self.max_layers:
                 inf = True
+                capped = True
                 break
             layer += 1
             computed += 1
@@ -1122,9 +1128,9 @@ cdef class RelaxKernel:
                     cost += <long long>ceil(<double>n / (self.peak[c] if self.peak[c] > 1 else 1))
                 else:
                     cost += n
-            result = (cost, float(layer), steps, computed, jumps)
+            result = (cost, float(layer), steps, computed, jumps, False)
         else:
-            result = (None, None, [], computed, jumps)
+            result = (None, None, [], computed, jumps, bool(capped))
         self._reset()
         return result
 
