@@ -698,11 +698,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
             narrowed = [a for a in narrowed if names_all(a)] or narrowed
         if len(narrowed) > 1 and kind == t.provenance.get("enchants"):
-            # copies of the card, some tapped: the Aura goes on an untapped one, whose abilities (a
-            # mana ability the Aura grants it) and attack are still there to use this turn
-            untapped = [a for a in narrowed if any(aimed_at(i) and not _tapped(decision, i)
+            # copies of the card, some tapped: the Aura goes on one in the state the plan's variant
+            # names (`enchantsTapped`), else on an untapped one, whose abilities (a mana ability
+            # the Aura grants it) and attack are still there to use this turn
+            tapped = bool(t.provenance.get("enchantsTapped"))
+            in_state = [a for a in narrowed if any(aimed_at(i) and _tapped(decision, i) == tapped
                                                    for i in _target_ids(_without(a, costs.get(a.id, set()))))]
-            narrowed = untapped or narrowed
+            narrowed = in_state or narrowed
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:

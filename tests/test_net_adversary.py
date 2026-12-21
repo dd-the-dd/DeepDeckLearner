@@ -1309,6 +1309,11 @@ def test_an_aura_cast_on_a_land_by_name_enchants_an_untapped_copy() -> None:
     # every copy tapped: any of them, not a mismatch
     decision_ = _lands_decision({"f1": True, "f3": True})
     assert [a.id for a in agent._matching(decision_, net, step)] == ["cast-f1", "cast-f3"]
+    # the plan's variant on a tapped Forest (the net's `enchantsTapped`): a tapped one
+    net.add(Transition("cast:me:Bloom@Forest:tapped", "cast", side="me", card="Bloom",
+                       provenance={"enchants": "Forest", "enchantsTapped": True}))
+    decision_ = _lands_decision({"f2": False, "f3": True})
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Bloom@Forest:tapped"))] == ["cast-f3"]
 
 
 def test_a_move_naming_a_permanent_to_untap_takes_a_tapped_copy() -> None:
