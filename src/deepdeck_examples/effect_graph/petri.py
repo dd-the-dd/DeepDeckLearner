@@ -675,6 +675,29 @@ def protected_colors(keywords: Iterable[str]) -> set[str]:
     return {c for k in keywords if k.startswith(PROTECTION) for c in k[len(PROTECTION):]}
 
 
+def merged_keywords(keywords: Iterable[str]) -> frozenset[str]:
+    """A kind's keywords with its protections from colours as one keyword (`protection:RG` for
+    protection from red and from green, gained in either order): one set of qualities, one kind."""
+    keywords = set(keywords)
+    colors = protected_colors(keywords)
+    return frozenset({k for k in keywords if not k.startswith(PROTECTION)} |
+                     ({protection_keyword(colors)} if colors else set()))
+
+
+def has_keyword(keywords: Iterable[str], keyword: str) -> bool:
+    """Whether a kind's keywords hold `keyword` (protection from colours: from each of them)."""
+    keywords = set(keywords)
+    if keyword.startswith(PROTECTION):
+        return protected_colors([keyword]) <= protected_colors(keywords)
+    return keyword in keywords
+
+
+STACKED_PROTECTIONS = 2
+"""The most colours a creature's protections from its own "the colour of your choice" ability
+may cover in the net (each activation a colour): a kind per set of colours, so the bound keeps
+the kinds and moves few (16 kinds per creature)."""
+
+
 def _protection_choices(ability: Mapping[str, Any], effects: Iterable[Any] = ()) -> list[str] | None:
     """The kind keywords an IR `protection` ability may give, one per outcome: protection from
     fixed colours is one keyword; "the color of your choice" (a `chosenColor` quality whose
@@ -705,7 +728,7 @@ MADE_TOKEN: Mapping[str, Any] = {"name": "", "typeLine": "Token Creature", "type
 UNTARGETABLE = frozenset({"hexproof", "shroud"})
 """Keywords that keep another player's spells and abilities from targeting a permanent."""
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
-                            "tapPermanent", "gainControlPermanent", "damageByPower"})
+                            "tapPermanent", "gainControlPermanent", "damageByPower", "installLoseAllAbilities"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
 UNKNOWN_KIND = "unlisted"
 """The kind of a creature on the battlefield that no list names (a card no deck shows): power 0,
@@ -723,7 +746,7 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
     sick), Attacking (`atk`, then `struck` between the two hits of double strike, `done` once it
     dealt damage), Blocking, and its DamageMarked place `dmg`."""
     net.kinds[(side, kind)] = {"power": float(power), "toughness": float(max(1.0, toughness)),
-                               "keywords": frozenset(k for k in keywords if is_combat_keyword(k)),
+                               "keywords": merged_keywords(k for k in keywords if is_combat_keyword(k)),
                                "card": card or (None if kind in UNKNOWN_KINDS else kind),
                                "cardCopy": not kind.startswith("token:") and kind not in UNKNOWN_KINDS,
                                "token": kind.startswith("token:") or kind == UNKNOWN_TOKEN}
@@ -764,8 +787,9 @@ def same_kind(net: PetriNet, side: str, card: Any, *, token: bool, stolen: bool,
     stolen or not, the same keywords, power and toughness (reached another way)."""
     key = (card, token, stolen, frozenset(keywords), float(power), float(max(1.0, toughness)))
     for (q, other), info in net.kinds.items():
-        if q == side and (info.get("card"), bool(info.get("token")), other.startswith("stolen:"),
-                          info["keywords"], info["power"], info["toughness"]) == key:
+        if q == side and not info.get("blank") and \
+                (info.get("card"), bool(info.get("token")), other.startswith("stolen:"),
+                 info["keywords"], info["power"], info["toughness"]) == key:
             return other
     return None
 
@@ -777,7 +801,7 @@ def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, po
     creature that gained a keyword, a keyword gained by an enchanted one): an equal kind already
     made is that kind, its parents joined (`lineage`)."""
     info = net.kinds[(side, kind)]
-    keywords = frozenset({*info["keywords"], *(k for k in added if is_combat_keyword(k))})
+    keywords = merged_keywords({*info["keywords"], *(k for k in added if is_combat_keyword(k))})
     parents = lineage(kind, info)
     root = parents[-1]
     other = same_kind(net, side, info.get("card"), token=bool(info.get("token")), stolen=kind.startswith("stolen:"),
@@ -1506,6 +1530,47 @@ def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return []
 
 
+FUSED = " (fused)"
+"""The suffix of a split card's fused spell: `<card> (fused)` (`_fused_definition`)."""
+
+
+def _namespaced(node: Any, ids: Mapping[str, str]) -> Any:
+    """`node` with every string equal to a decision id of `ids` renamed."""
+    if isinstance(node, str):
+        return ids.get(node, node)
+    if isinstance(node, Mapping):
+        return {key: _namespaced(value, ids) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_namespaced(value, ids) for value in node]
+    return node
+
+
+def _fused_definition(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """A split card whose halves all have fuse (CR 702.102), as the one spell its fused cast is:
+    both halves' mana costs, and their rules in order, each half's decisions renamed
+    `fuse<i>:<id>` so its targets stay its own (as the Engine does). A sorcery half makes it a
+    sorcery (CR 702.102d). None for any other card."""
+    faces = _split_faces(definition)
+    if len(faces) < 2 or not all(any(
+            isinstance(r, Mapping) and r.get("kind") == "keywordAbility"
+            and (r.get("ability") or {}).get("kind") == "fuse" for r in face.get("rules") or []) for face in faces):
+        return None
+    rules: list[Any] = []
+    for index, face in enumerate(faces):
+        for rule in face.get("rules") or []:
+            if not isinstance(rule, Mapping):
+                continue
+            ids = {str(d["id"]): f"fuse{index}:{d['id']}"
+                   for d in (rule.get("declaration") or {}).get("decisions") or []
+                   if isinstance(d, Mapping) and isinstance(d.get("id"), str)}
+            rules.append(_namespaced(rule, ids))
+    sorcery = any("Sorcery" in str(face.get("typeLine") or "") for face in faces)
+    return {"name": f"{definition.get('name')}{FUSED}",
+            "typeLine": "Sorcery" if sorcery else str(faces[0].get("typeLine") or "Instant"),
+            "manaCost": "".join(str(face.get("manaCost") or "") for face in faces), "rules": rules,
+            "fusedFrom": str(definition.get("name"))}
+
+
 def _granted_abilities(definition: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], set[str]]]:
     """The activated abilities a card's spell grants a chosen target creature until end of turn,
     each with whose creature the target may be ("own", "foe": its candidates' controller; its
@@ -1767,6 +1832,12 @@ class NetBuilder:
                             **{key: face.get(key) for key in ("name", "typeLine", "manaCost", "power", "toughness")},
                             "rules": list(face.get("rules") or [])}
                         self.faces[side][face_name] = str(definition.get("name"))
+                fused = _fused_definition(definition)
+                if fused is not None and str(fused["name"]) not in self.definitions[side]:
+                    # fuse (CR 702.102): both halves cast from the hand as one spell, a face of
+                    # its own cast as the card (`face_play`)
+                    self.definitions[side][str(fused["name"])] = fused
+                    self.faces[side][str(fused["name"])] = str(definition.get("name"))
                 for rule in definition.get("rules") or []:
                     spell = rule.get("spell") if isinstance(rule, Mapping) and rule.get("kind") == "adventureSpell" else None
                     if not isinstance(spell, Mapping) or not spell.get("name"):
@@ -2242,6 +2313,11 @@ class NetBuilder:
                     card = self.definitions.get(side, {}).get(name) or {}
                     if _target_pump(card, at) is not None and "foe" in _target_controllers(card, at):
                         picks.append((edge, "target", resource))  # or on an opponent's creature
+                elif resource == "creatures" and edge.get("effect") == "setBasePowerToughness" and \
+                        ((_node_at((self.definitions.get(side, {}).get(name) or {}).get("rules"),
+                                   str(edge.get("provenance", {}).get("path", ""))) or {}).get("object")
+                         or {}).get("kind") == "chosenTarget":
+                    continue  # a target's new body: the kind it becomes (`_becomes`, `expand_targets`)
                 elif resource == "creatures":
                     power = edge.get("power")
                     power_expr = self.quantity(power, owner) if power is not None else const(0)
@@ -2559,7 +2635,16 @@ class NetBuilder:
         # from the untargeted base: the target variants leave both to it
         self._grant_pump = any(effect.get("pump") for effect, _, _ in grants[:2])
         self._bare_pumps = set()
-        if targets:
+        if targets and base.provenance.get("fused"):
+            # a fused split spell: each half's target chosen as its own (CR 702.102c), one
+            # variant per pair; the first target edge of each half's rule
+            halves: dict[str, Mapping[str, Any]] = {}
+            for edge, _, _ in targets:
+                head = re.match(r"rules\[\d+\]", str(edge.get("provenance", {}).get("path", "")))
+                halves.setdefault(head.group(0) if head else "", edge)
+            for edge in halves.values():
+                out = [variant for t in out for variant in self.expand_targets(t, edge)]
+        elif targets:
             edges = self._modal_target_edges(base, [p[0] for p in targets])
             # each mode's variants; the base once. A creature two modes may target (destroy it or
             # return it) gets a variant per mode: the later mode's carries its name
@@ -2575,12 +2660,17 @@ class NetBuilder:
         for effect, _, keyword in grants[:2]:
             if effect.get("choices"):
                 # one keyword chosen as it resolves (a colour): a variant per choice, the moves
-                # every choice shares (the base kept) once
+                # every choice shares (the base kept) once. On its own source, again on each kind
+                # the choices made, until no new kind: one creature may gain a second colour
                 chosen: dict[str, Transition] = {}
-                for t in out:
-                    for choice in effect["choices"]:
-                        for variant in self.expand_grant(t, effect, choice):
-                            chosen.setdefault(variant.id, variant)
+                while True:
+                    known = len(self.net.kinds)
+                    for t in out:
+                        for choice in effect["choices"]:
+                            for variant in self.expand_grant(t, effect, choice):
+                                chosen.setdefault(variant.id, variant)
+                    if len(self.net.kinds) == known or (effect.get("object") or {}).get("kind") != "self":
+                        break
                 out = list(chosen.values())
                 continue
             out = [variant for t in out for variant in self.expand_grant(t, effect, keyword)]
@@ -2744,8 +2834,10 @@ class NetBuilder:
             if keyword in info["keywords"]:
                 continue
             if q == side and own and keyword != "cantBlock" and (info.get("base") or kind) == effect.get("source"):
-                # the source itself, ready, tapped or just arrived: it keeps its place
-                out += self._grant_self(base, q, kind, info, keyword, pump)
+                # the source itself, ready, tapped or just arrived: it keeps its place (a kind of
+                # it that has the keyword already: below; one that lost its abilities has none)
+                if not info.get("blank") and not has_keyword(info["keywords"], keyword):
+                    out += self._grant_self(base, q, kind, info, keyword, pump)
                 continue
             moved = list(base.outputs)
             if keyword == "cantBlock":
@@ -2795,8 +2887,8 @@ class NetBuilder:
             # or it has it printed): the ability may still be activated, its costs paid, with
             # nothing to move; its pump lands on that kind
             for (q, kind), info in sorted(self.net.kinds.items()):
-                if q != side or kind in UNKNOWN_KINDS or keyword not in info["keywords"] or \
-                        (info.get("base") or kind) != effect.get("source"):
+                if q != side or kind in UNKNOWN_KINDS or not has_keyword(info["keywords"], keyword) or \
+                        info.get("blank") or (info.get("base") or kind) != effect.get("source"):
                     continue
                 source_kind = str(info.get("base") or kind)
                 # the source is this kind now: its presence, its tap and its pump read this kind
@@ -2821,10 +2913,26 @@ class NetBuilder:
         (ready, tapped, or just arrived, as a trigger may find it): haste readies it when it just
         arrived and leaves it where it is otherwise; another keyword moves it to its derived kind
         in the same zone, the ability's pump on it following. The place it ends in is recorded
-        (`granted`), so a second keyword from the same ability acts on it (`_grant_again`)."""
+        (`granted`), so a second keyword from the same ability acts on it (`_grant_again`). A kind
+        derived from the source (a keyword it gained before) is the source now: the move's reads
+        of the source (its presence, its tap, its pump) read that kind, as a kind that has the
+        keyword already does in `expand_grant`."""
+        source_kind = str(info.get("base") or kind)
+        if keyword.startswith(PROTECTION) and \
+                len(protected_colors([*info["keywords"], keyword])) > STACKED_PROTECTIONS:
+            return []  # past the colours the net stacks (`STACKED_PROTECTIONS`)
+        here = {f"{zone}:{q}:{source_kind}": f"{zone}:{q}:{kind}"
+                for zone in (*BATTLEFIELD_ZONES, "boostEot", "toughEot")} if source_kind != kind else {}
+        unmoved = base
         out = []
         for zone in IDLE_ZONES:
             place = f"{zone}:{q}:{kind}"
+            if here:
+                # its presence is read where it is (the base kind's, `untapped_source`)
+                present = {**here, f"bf:{q}:{source_kind}": place}
+                base = replace(unmoved, inputs=[(here.get(p, p), w) for p, w in unmoved.inputs],
+                               reads=[(present.get(p, p), w) for p, w in unmoved.reads],
+                               outputs=[(here.get(p, p), w) for p, w in unmoved.outputs])
             moved = list(base.outputs)
             if keyword == "haste":
                 ending = f"bf:{q}:{kind}" if zone == "new" else place
@@ -2857,7 +2965,7 @@ class NetBuilder:
         moved = list(base.outputs)
         if keyword == "haste":
             ending = f"bf:{q}:{kind}" if zone == "new" else granted
-        elif keyword not in info.get("keywords", ()):
+        elif not has_keyword(info.get("keywords", ()), keyword):
             derived = self._keyword_derived(q, kind, info, keyword)
             ending = f"{zone}:{q}:{derived}"
             pumped = {f"{eot}:{q}:{kind}": f"{eot}:{q}:{derived}" for eot in ("boostEot", "toughEot")}
@@ -2868,6 +2976,25 @@ class NetBuilder:
             inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards), outputs=moved,
             generic=base.generic, max_fires=base.max_fires,
             provenance={**base.provenance, "grant": keyword, "kind": ending.split(":", 2)[2], "granted": ending})
+
+    def _blank_kind(self, q: str, kind: str, info: Mapping[str, Any], colors: str | None, power: float | None,
+                    toughness: float | None) -> str:
+        """The kind a creature of `kind` is in once it lost all abilities until end of turn (CR
+        613.1f) and became `colors` (mana letters; None: its own) with base `power`/`toughness`
+        (None: its own): no keywords, its colours set (`colorsSet`, read by `kind_colors` for
+        protection in blocks), its body the new one; its bonuses read on the kinds it came from
+        (`lineage`, CR 613.4c), its base kind again in the cleanup step. Its abilities are not
+        the source's own any more (`blank`)."""
+        p = float(info["power"] if power is None else power)
+        t = float(info["toughness"] if toughness is None else toughness)
+        name = f"{kind}+blank:{'' if colors is None else colors or 'C'}:{p:g}/{t:g}"
+        if (q, name) not in self.net.kinds:
+            register_kind(self.net, q, name, power=p, toughness=t, keywords=(), card=info.get("card"))
+            self.net.kinds[(q, name)].update(
+                cardCopy=info.get("cardCopy", False), token=info.get("token", False), parents=lineage(kind, info),
+                base=info.get("base") or kind, blank=True,
+                **({"colorsSet": frozenset(colors)} if colors is not None else {}))
+        return name
 
     def _keyword_derived(self, q: str, kind: str, info: Mapping[str, Any], keyword: str) -> str:
         """The kind `kind+keyword`: the same body with the keyword (a node of the kind lattice,
@@ -2891,7 +3018,7 @@ class NetBuilder:
         moves: dict[str, str] = {}
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
-            if q not in sides or kind in UNKNOWN_KINDS or keyword in info["keywords"] or \
+            if q not in sides or kind in UNKNOWN_KINDS or has_keyword(info["keywords"], keyword) or \
                     (target.get("where") and definition is not None and not self.kind_accepts(definition, info, target["where"])):
                 continue
             if keyword == "haste":
@@ -2916,7 +3043,7 @@ class NetBuilder:
             return [base]
         q, kind = str(where[0]), str(where[1])
         info = self.net.kinds.get((q, kind))
-        if info is None or keyword in info["keywords"]:
+        if info is None or has_keyword(info["keywords"], keyword):
             return [base]
 
         def mine(place: str) -> bool:
@@ -3010,6 +3137,12 @@ class NetBuilder:
                                               (side, "own" in controllers and not grant)) if allowed}
                 if mandatory and grant:
                     self._bare_pumps.add(base.id)  # the grant's base: gone once the grant is made
+        becomes: tuple[str | None, float | None, float | None] | None = None
+        if effect == "installLoseAllAbilities":
+            becomes = _becomes(source, path)
+            if becomes is None:
+                self.net.unclassified["target:loseAllAbilities"] += 1
+                return [base]
         if not sides:
             return [base]
         # the opponent's creatures a variant takes, untapped or tapped, for "up to N targets" pairs
@@ -3020,6 +3153,22 @@ class NetBuilder:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if edge.get("filter") and not self.kind_accepts(definition, info, edge["filter"]):
+                continue
+            if becomes is not None:
+                # it loses all abilities and becomes the colour and body given until end of turn:
+                # it moves to a kind of its own (`_blank_kind`), where it is, its base kind again
+                # in the cleanup step
+                blank = self._blank_kind(q, kind, info, *becomes)
+                for zone in (*IDLE_ZONES, "atk"):
+                    out.append(Transition(
+                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}{':mine' if q == side else ''}",
+                        base.kind, base.side, base.card, f"{base.label} -> {kind}",
+                        inputs=[*base.inputs, (f"{zone}:{q}:{kind}", const(1))], reads=list(base.reads),
+                        guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
+                        outputs=[*base.outputs, (f"{zone}:{q}:{blank}", const(1))],
+                        provenance={**base.provenance, "target": kind, "effect": effect,
+                                    **({"targetId": str(decision["id"]), "targetKind": (q, blank)}
+                                       if decision.get("id") else {})}))
                 continue
             if effect == "damageByPower":
                 # the creature stays; its controller loses life equal to its power
@@ -3618,7 +3767,8 @@ class NetBuilder:
             inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)), *mana_arcs, *extra],
             reads=reads, generic=generic,
             outputs=[(f"storm:{side}", const(1)), *[(f"lifeLost:{side}", w) for _, w in life]],
-            provenance={"card": name, "path": "manaCost", **({"mode": self._only_mode[1]} if self._only_mode else {})},
+            provenance={"card": name, "path": "manaCost", **({"mode": self._only_mode[1]} if self._only_mode else {}),
+                        **({"fused": definition["fusedFrom"]} if definition.get("fusedFrom") else {})},
         )
         t.guards += [Guard(place, "<=", const(0), "prohibition") for place in self.prohibited.get(f"cast:{side}", [])]
         permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
@@ -5914,6 +6064,23 @@ class NetBuilder:
                 self.net.unclassified["untap:noTarget"] += 1
         return out or [base]
 
+    def _enter_mana(self, side: str, name: str, index: int, added: list[tuple[str | None, Counter[str]]]) -> str:
+        """The place of an enter trigger that adds mana of a colour its controller chooses
+        (`trig:side:name:enterMana<index>`) and its resolutions, one per colour (CR 106.4: the
+        mana stays in the pool until the step ends)."""
+        place = f"trig:{side}:{name}:enterMana{index}"
+        if place not in self.net.places:
+            self.net.place(place, "event", side, "enters (mana)")
+            for choice, units in added:
+                self.net.add(Transition(
+                    f"trigger:{side}:{name}:enterMana{index}:{choice}", "trigger", side, name,
+                    f"{name} trigger (enters, adds {choice})", inputs=[(place, const(1))],
+                    outputs=[*[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
+                             (f"mana:{side}", const(sum(units.values())))],
+                    provenance={"card": name, "ability": index, "path": f"rules[{index}].effects",
+                                "color": choice}))
+        return place
+
     def trigger(self, side: str, name: str, index: int, rule: Mapping[str, Any]) -> None:
         """Enter triggers fold into the card's entering; step and event triggers get a token place
         the control net or the signalling transitions fill, and a transition that resolves it."""
@@ -5939,7 +6106,11 @@ class NetBuilder:
                     arcs = (arcs[0], [*arcs[1], *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
                                       (f"mana:{side}", const(sum(units.values())))], arcs[2])
                 elif added:
-                    self.net.unclassified["enters:addMana:choice"] += 1
+                    # one mana of a colour chosen as it resolves: the entering leaves the trigger
+                    # waiting (`trig:`, put on the stack before its controller acts, CR 603.3),
+                    # and one resolution per colour adds that mana (as an "any colour" mana
+                    # ability has one move per colour)
+                    arcs = (arcs[0], [*arcs[1], (self._enter_mana(side, name, index, added), const(1))], arcs[2])
                 condition = rule.get("condition")
                 if condition is None:
                     self.etb[f"{side}:{name}"].append(arcs)
@@ -6512,6 +6683,9 @@ class NetBuilder:
         from .cast_profile import card_colors
 
         for (q, kind), info in self.net.kinds.items():
+            if info.get("colorsSet") is not None:
+                info["colors"] = info["colorsSet"]  # an effect set its colours (`_blank_kind`)
+                continue
             card = str(info.get("card") or kind)
             definition = None if info.get("token") or kind in UNKNOWN_KINDS else \
                 self.definitions.get(q, {}).get(card) or \
@@ -8377,6 +8551,37 @@ def _node_at(root: Any, path: str) -> Any:
         if node is None:
             return None
     return node
+
+
+def _becomes(definition: Mapping[str, Any], path: str) -> tuple[str | None, float | None, float | None] | None:
+    """What a target creature becomes with "loses all abilities" until end of turn (the
+    `installLoseAllAbilities` at `path`), read on the effects beside it on the same target: its
+    new colours (`setColors`, mana letters; None: its own) and base power and toughness
+    (`setBasePowerToughness`, constants; None: its own). None when the loss lasts otherwise, or
+    a change beside it is not one the net reads."""
+    effect = _node_at(definition.get("rules"), path)
+    siblings = _node_at(definition.get("rules"), path.rsplit("[", 1)[0]) if "[" in path else None
+    if not isinstance(effect, Mapping) or not isinstance(siblings, list) or \
+            (effect.get("duration") or {}).get("kind") != "untilEndOfCurrentTurn":
+        return None
+    colors: str | None = None
+    power: float | None = None
+    toughness: float | None = None
+    for other in siblings:
+        if not isinstance(other, Mapping) or other is effect or other.get("object") != effect.get("object"):
+            continue
+        if (other.get("duration") or {}).get("kind") != "untilEndOfCurrentTurn":
+            return None
+        if other.get("kind") == "setColors" and isinstance(other.get("colors"), list):
+            colors = "".join(c for c in "WUBRG" if c in {str(x) for x in other["colors"]})
+        elif other.get("kind") == "setBasePowerToughness":
+            values = [other.get(key) or {} for key in ("power", "toughness")]
+            if not all(isinstance(v, Mapping) and v.get("kind") == "integer" for v in values):
+                return None
+            power, toughness = _number(values[0].get("value")), _number(values[1].get("value"))
+        elif other.get("kind") not in {"modifySubtypeSet", "setCardTypes", "addCardType"}:
+            return None  # another change on the same creature: not read with this one
+    return colors, power, toughness
 
 
 PLAYER_EVENTS = {"cardDrawn": "a card drawn", "lifeGained": "life gained", "playerDiscardedCard": "a card discarded"}
