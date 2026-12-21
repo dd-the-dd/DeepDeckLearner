@@ -267,9 +267,11 @@ class Mover:
         self.net = net
         self.player = player
         self.choices = [t for t in net.transitions.values()
-                        if not t.urgent and t.kind in CHOICES and t.side == player and t.kind != "mana"
-                        and (relevant is None or t.id in relevant or t.kind == "block")
-                        and not (likely_only and t.provenance.get("unlikely"))]
+                        if not t.urgent and t.side == player and (
+                            (t.kind in CHOICES and t.kind != "mana"
+                             and (relevant is None or t.id in relevant or t.kind == "block")
+                             and not (likely_only and t.provenance.get("unlikely")))
+                            or _held_resolution(t))]
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
         bonus on the other side's creature): a search for a line does without them."""
         self.forced = [t for t in net.transitions.values()
@@ -384,18 +386,24 @@ class Mover:
         current = dict(marking)
         steps: list[Step] = []
         colours = [(p, w) for p, w in t.inputs if p.startswith(f"mana:{self.player}:")]
+        sources = self.sources(t)
         while len(steps) < 40:
             # first the abilities making a colour `t` still lacks (not the mana count every
-            # ability adds to), those paid by no mana before the filters; the other abilities of a
-            # permanent that could make it last (a land making {C}, or any colour for {1}, is
-            # kept for the colour); the sources with the fewest choices first; then by id
+            # ability adds to; a creature tapped for convoke pays a colour too), those paid by no
+            # mana before the filters; the other abilities of a permanent that could make it last
+            # (a land making {C}, or any colour for {1}, is kept for the colour); a creature
+            # tapped for convoke after the mana abilities, for {1} unless it pays a colour still
+            # lacking; the sources with the fewest choices first; then by id
             missing = {p for p, w in colours if current.get(p, 0.0) < w.value(current)}
-            makers = [m for m in self.mana if any(p in missing for p, _ in m.outputs)]
+            makers = [m for m in sources if any(p in missing or p.replace("cvk:", "mana:", 1) in missing
+                                                for p, _ in m.outputs)]
             kept = {p for m in makers for p, _ in m.inputs if not p.startswith("mana:")}
-            ready = [m for m in self.mana if self.net.enabled(current, m)]
+            ready = [m for m in sources if self.net.enabled(current, m)]
             if not ready:
                 return None
-            m = min(ready, key=lambda m: (m not in makers, any(p.startswith("mana:") for p, _ in m.inputs),
+            m = min(ready, key=lambda m: (m not in makers, bool(m.provenance.get("convoke")),
+                                          m.provenance.get("pays") not in (None, "generic"),
+                                          any(p.startswith("mana:") for p, _ in m.inputs),
                                           any(p in kept for p, _ in m.inputs),
                                           max((self.flexibility[p] for p, _ in m.inputs), default=0),
                                           len(m.inputs), m.id))
@@ -404,6 +412,13 @@ class Mover:
             if self.net.enabled(current, t):
                 return steps
         return None
+
+    def sources(self, t: Transition) -> list[Transition]:
+        """The mana abilities that may pay for `t`: a creature tapped for convoke
+        (`convoke_taps`) pays for a convoke spell only."""
+        if t.provenance.get("convoke"):
+            return self.mana
+        return [m for m in self.mana if not m.provenance.get("convoke")]
 
     def payments(self, marking: Mapping[str, float], t: Transition) -> list[list[Step]]:
         """Every distinct way to make the mana `t` needs, the greedy one (`with_mana`) first: []
@@ -419,8 +434,11 @@ class Mover:
         seen = {self._payment_key(greedy)}
         limit = len(greedy) + PAYMENT_SLACK
 
+        convoke = bool(t.provenance.get("convoke"))
+
         def tap(current: Mapping[str, float], group: int) -> Transition | None:
-            return next((m for m in self.groups[group] if self.net.enabled(current, m)), None)
+            return next((m for m in self.groups[group] if (convoke or not m.provenance.get("convoke"))
+                         and self.net.enabled(current, m)), None)
 
         def walk(current: dict[str, float], first: int, taps: list[Transition]) -> None:
             for group in range(first, len(self.groups)):
@@ -2375,6 +2393,12 @@ class Expectimax:
                 out.append((-(H_CAP if h == INF else h), p_holds, steps, Node(child, mine=False, after=t.id)))
         out.sort(key=lambda e: e[0])
         return [(p, steps, child) for _, p, steps, child in out[:HYPOTHESES]]
+
+
+def _held_resolution(t: Transition) -> bool:
+    """The resolution of an activation I left waiting on the stack (`held_activations`): mine
+    to choose, which one next, since nothing ends the step while it waits."""
+    return t.kind == "resolve" and bool(t.provenance.get("pending"))
 
 
 MAX_BLOCK_SETS = 256
