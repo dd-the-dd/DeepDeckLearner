@@ -99,6 +99,21 @@ def _gained(net: PetriNet, side: str, kind: str) -> frozenset[str]:
     return frozenset((net.kinds[(side, kind)]["keywords"] - own) & SHOWN_KEYWORDS)
 
 
+def _land_mana(net: PetriNet, side: str, land: str) -> float:
+    """The mana a land's own ability makes when it taps (two for a land that adds {U}{R}; one
+    for most), read once from its mana moves and kept on the card's entry."""
+    card = net.cards.get(f"{side}:{land}")
+    if card is None:
+        return 1.0
+    if "manaMade" not in card:
+        ready, pool = f"bf:{side}:{land}", f"mana:{side}"
+        made = [w.constant() or 1.0 for t in net.transitions.values()
+                if t.kind == "mana" and t.card == land and any(p == ready for p, _ in t.inputs)
+                for p, w in t.outputs if p == pool]
+        card["manaMade"] = max(made, default=1.0)
+    return float(card["manaMade"])
+
+
 def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
     """The comparable quantities of a net marking."""
     out: dict[str, float] = defaultdict(float)
@@ -109,8 +124,8 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         out[f"lost:{side}"] = get(f"Lost:{side}", 0.0)
         for family in COUNTED:
             out[f"{family}:{side}"] = get(f"{family}:{side}", 0.0)
-        # mana left: the pool plus the untapped lands (the net makes mana before a cast, the
-        # Engine as it pays; which lands it taps is the Engine's choice)
+        # mana left: the pool plus the untapped lands, each the mana it makes (the net makes mana
+        # before a cast, the Engine as it pays; which lands it taps is the Engine's choice)
         out[f"manaLeft:{side}"] = get(f"mana:{side}", 0.0) + get(f"lands:{side}", 0.0)
     paired: dict[tuple[str, str], float] = defaultdict(float)
     for place, value in marking.items():
@@ -150,6 +165,9 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
                     out[f"manaLeft:{side}"] -= value
                 else:
                     out[f"tapped:{side}:{base}"] += value
+            elif land:
+                # an untapped land is worth the mana it makes (`lands` counted it as one)
+                out[f"manaLeft:{side}"] += (_land_mana(net, side, base) - 1.0) * value
             if zone in {"atk", "struck", "done", "blocking"}:
                 out[f"{'blocking' if zone == 'blocking' else 'attacking'}:{side}:{base}"] += value
         elif zone == "dmg":
@@ -260,8 +278,12 @@ def compare(predicted: Mapping[str, float], observed: Mapping[str, float], *,
     compared as changes from it. `skip` lists key prefixes neither side can see."""
     skipped = tuple(skip)
     out: list[Divergence] = []
-    for key in sorted(set(predicted) | set(observed)):
-        if skipped and key.startswith(skipped):
+    keys = set(predicted) | set(observed)
+    # a player both sides show lost: the game is over (CR 104.1), and what the Engine does with
+    # the loser's objects after it is no play to compare; only who lost is
+    over = any(k.startswith("lost:") and predicted.get(k, 0.0) >= 1 and observed.get(k, 0.0) >= 1 for k in keys)
+    for key in sorted(keys):
+        if skipped and key.startswith(skipped) or over and not key.startswith("lost:"):
             continue
         p, o = predicted.get(key, 0.0), observed.get(key, 0.0)
         if baseline is not None and key.split(":", 1)[0] in CHANGES:
@@ -495,11 +517,22 @@ def _successors(net: PetriNet, movers: Iterable[Any],
                 marking: Mapping[str, float]) -> Iterator[tuple[tuple[Any, ...], dict[str, float]]]:
     """Every player's moves, and the resolution of the move of mine waiting on the stack, the
     last one first (`PetriNet.resolve_held`): the movers leave `resolve` steps out (the search
-    resolves them as the opponent passes), and no step ends before they resolve."""
+    resolves them as the opponent passes), and no step ends before they resolve. Also a mana
+    ability on its own, one per class of interchangeable abilities (`adversarial.mana_classes`):
+    the movers make mana only for a move that spends it, and the Engine may tap a land alone."""
     from .search import Step
 
+    if any(v >= 1 and p.startswith(("edict:", "owed:")) for p, v in marking.items()):
+        for t in net.transitions.values():
+            # a sacrifice the opponent owes to an edict, theirs to choose (`edicts`)
+            if (t.provenance.get("edict") or t.provenance.get("owes")) and not t.urgent and net.enabled(marking, t):
+                yield (Step(t.id),), net.settle(net.fire(marking, t))
     for mover in movers:
         yield from mover.moves(marking)
+        for group in mover.groups:
+            m = next((m for m in group if net.enabled(marking, m)), None)
+            if m is not None:
+                yield (Step(m.id),), net.settle(net.fire(marking, m))
     waiting = net.waiting(marking)
     for t in net.resolvers.get(waiting[0], ()) if waiting else ():
         if net.enabled(marking, t):
@@ -529,7 +562,8 @@ def complete_hidden(net: PetriNet, start: Mapping[str, float], target: Mapping[s
                     sides: Iterable[str] = ("opponent",)) -> dict[str, float]:
     """`start` with the hidden cards the step reveals put in their hidden hand: a card of a side
     whose hand is hidden that appears on the battlefield or in a graveyard in `target` more often
-    than `start` holds it anywhere came from that hand."""
+    than `start` holds it anywhere came from that hand; one that appears in its hand came from
+    its library (the library's cards `start` does not name)."""
     out = dict(start)
     for side in sides:
         hand = out.get(f"hand:{side}", 0.0)
@@ -541,6 +575,16 @@ def complete_hidden(net: PetriNet, start: Mapping[str, float], target: Mapping[s
             extra = min(max(0.0, shown - held), hand - sum(v for k, v in out.items() if k.startswith(f"hand:{side}:")))
             if extra > 0:
                 out[f"hand:{side}:{name}"] = out.get(f"hand:{side}:{name}", 0.0) + extra
+        # a card the step shows in the side's hand that it held nowhere was drawn: it was among
+        # the library's cards the start does not name
+        for name in sorted({k.split(":", 2)[2] for k in target if k.startswith(f"hand:{side}:")}):
+            if f"lib:{side}:{name}" not in net.places:
+                continue
+            held = sum(out.get(f"{zone}:{side}:{name}", 0.0) for zone in (*ON_BATTLEFIELD, "hand", "gy", "lib"))
+            unnamed = out.get(f"lib:{side}", 0.0) - sum(v for k, v in out.items() if k.startswith(f"lib:{side}:"))
+            extra = min(max(0.0, target[f"hand:{side}:{name}"] - held), unnamed)
+            if extra > 0:
+                out[f"lib:{side}:{name}"] = out.get(f"lib:{side}:{name}", 0.0) + extra
     return out
 
 
