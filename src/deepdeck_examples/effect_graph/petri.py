@@ -673,95 +673,140 @@ def add_control_net(net: PetriNet) -> None:
     the mana pools (every step), untaps and ends summoning sickness (turn start), resets the land
     drops to 1 + the extra-land permissions and the attack, draws (draw step), and in cleanup
     discards down to the hand limit, ends "until end of turn" effects and the storm count.
-    Combat (`add_combat`) is added first: the passes also carry its arcs."""
+    Combat (`add_combat`) is added first: the passes also carry its arcs.
+
+    The first-strike combat damage step happens only when an attacking or blocking creature has
+    first strike or double strike as the combat damage step begins (CR 510.4); else the Engine
+    goes from declare blockers straight to the combat damage step, and nobody gets priority in
+    between. So the pass out of declare blockers is two moves: `pass:{p}:declareBlockers` into the
+    combat damage step while no first or double striker is in combat, and
+    `pass:{p}:declareBlockers#firstStrike` into the first-strike step while one is (only in a net
+    with such a kind: else the first is the only one, unguarded)."""
     add_combat(net)
     players = net.players
     cycle = [(p, s) for p in players for s in STEPS]
+    early = first_strikers_in_combat(net)
     for index, (player, step) in enumerate(cycle):
         nxt_player, nxt_step = cycle[(index + 1) % len(cycle)]
-        t = Transition(
-            f"pass:{player}:{step}", "pass", player, label=f"pass {player} {step} -> {nxt_player} {nxt_step}",
-            inputs=[(phase_place(player, step), const(1))],
-            outputs=[(phase_place(nxt_player, nxt_step), const(1))],
-        )
-        # mana empties at the end of each step
-        t.resets += [f"mana:{q}" for q in players] + [f"mana:{q}:{c}" for q in players for c in COLORS]
-        # windows: sorcery speed in the active player's main phases, instant speed with priority
-        if step in SORCERY_STEPS:
-            t.inputs.append((sorcery_window(player), const(1)))
-        if nxt_step in SORCERY_STEPS:
-            t.outputs.append((sorcery_window(nxt_player), const(1)))
-        if step in PRIORITY_STEPS and nxt_step not in PRIORITY_STEPS:
-            t.inputs += [(instant_window(q), const(1)) for q in players]
-        if step not in PRIORITY_STEPS and nxt_step in PRIORITY_STEPS:
-            t.outputs += [(instant_window(q), const(1)) for q in players]
-        if nxt_step == "untap":
-            # turn start: land drops back to 1 + extra-land permissions, one attack
-            p = nxt_player
-            t.resets.append(f"landDrops:{p}")
-            t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
-            t.resets += [f"leftThisTurn:{q}" for q in players]
-            t.resets += [f"creaturesDied:{q}" for q in players]
-            # the life each player has lost so far: "life lost this turn" counts from here
-            # (`lifeLost` less this snapshot; outputs read the marking before the resets)
-            t.resets += [f"lostAtTurn:{q}" for q in players]
-            t.outputs += [(f"lostAtTurn:{q}", tokens(f"lifeLost:{q}")) for q in players]
-            t.outputs.append((f"landDrops:{p}", Lin(1.0, ((1.0, f"extraLand:{p}", False),))))
-            for place in list(net.places):
-                if place.startswith((f"tapped:{p}:", f"new:{p}:")):
-                    t.transfers.append((place, f"bf:{p}:{place.split(':', 2)[2]}"))
-                elif place.startswith(f"once:{p}:"):
-                    t.resets.append(place)
-                    t.outputs.append((place, const(1)))
-                elif place.startswith(f"fresh:{p}:"):
-                    t.resets.append(place)  # its lands entered before this turn (`animated_variants`)
-        if nxt_step == "declareBlockers":
-            # summoning sickness keeps a creature from attacking and from {T}, not from blocking
-            # (CR 302.6): the defending player's creatures that entered this turn (an undying
-            # return, a flash creature) block as the others do
-            for q in players:
-                if q != nxt_player:
-                    t.transfers += [(place, f"bf:{q}:{place.split(':', 2)[2]}") for place in list(net.places)
-                                    if place.startswith(f"new:{q}:")]
-        if nxt_step == "draw":
-            t.outputs.append((f"drawReq:{nxt_player}", const(1)))
-        if step == "cleanup":
-            # discard down to the hand limit (no limit with the permission), end of turn
-            hand = f"hand:{player}"
-            excess = Unless(f"noMaxHand:{player}",
-                            Lin(0.0, ((1.0, hand, False), (-1.0, f"handLimit:{player}", False))))
-            t.inputs.append((hand, excess))
-            t.outputs.append((f"gy:{player}", excess))
-            t.resets += [f"powerEot:{q}" for q in players] + [f"storm:{q}" for q in players]
-            # damage wears off, like the mana pool
-            t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("dmg", "dmgEach")]
-            t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
-            t.resets += [place for place in net.places if place.startswith("shield:")]  # regeneration shields
-            t.resets += [place for place in net.places
-                         if place.startswith(("untapLands:", "granted:", "equipped:", "installed:"))]
-            # a keyword granted until end of turn ends: the creature is its base kind again
-            for (side, kind), info in net.kinds.items():
-                if info.get("base"):
-                    # (a permanent that was a creature is no summoning-sick one: it is ready again)
-                    t.transfers += [(f"{zone}:{side}:{kind}",
-                                     f"{'bf' if zone == 'new' and info.get('animated') else zone}:{side}:{info['base']}")
-                                    for zone in ("bf", "tapped", "new")]
-                if info.get("animated"):
-                    # and it is no creature any more
-                    t.inputs.append((f"creatures:{side}", Lin(0.0, tuple((1.0, f"{zone}:{side}:{kind}", False)
-                                                                        for zone in ("bf", "tapped", "new")))))
-        if step == "declareBlockers":
-            t.guards += block_requirements(net, player)
-        combat_pass_arcs(net, t, player, step, nxt_step)
-        for q in players:
-            for event_place in list(net.places):
-                if event_place.startswith(f"trig:{q}:") and net.places[event_place].label == f"step:{nxt_step}":
-                    owner = event_place.split(":")[1]
-                    if owner == nxt_player:
-                        card = event_place.split(":")[2]
-                        t.outputs.append((event_place, tokens(f"bf:{owner}:{card}")))
-        net.add(t)
+        if step != "declareBlockers":
+            net.add(_step_pass(net, player, step, nxt_player, nxt_step, f"pass:{player}:{step}"))
+            continue
+        direct = _step_pass(net, player, step, player, "combatDamage", f"pass:{player}:{step}")
+        if early:
+            # some first or double striker in combat (their count >= 1), or none (<= 0)
+            rest = tuple((-1.0, place, False) for place in early[1:])
+            first = _step_pass(net, player, step, nxt_player, nxt_step, f"pass:{player}:{step}{FIRST_STRIKE_PASS}")
+            first.guards.append(Guard(early[0], ">=", Lin(1.0, rest, floor=-1e9), ORDER))
+            direct.guards.append(Guard(early[0], "<=", Lin(0.0, rest, floor=-1e9), ORDER))
+            net.add(direct)
+            net.add(first)
+        else:
+            net.add(direct)
     lasting_counters(net)
+
+
+FIRST_STRIKE_PASS = "#firstStrike"
+"""The suffix of the pass out of declare blockers into the first-strike damage step (`add_control_net`)."""
+
+
+def first_strikers_in_combat(net: PetriNet) -> list[str]:
+    """The places that hold a creature with first strike or double strike in combat as the
+    declare-blockers step ends: an unblocked or a blocked attacker (`atk`, its BlockedBy pair)
+    and a blocker (`blocking`), for every kind with either keyword (CR 510.4)."""
+    out: list[str] = []
+    for (side, kind), info in net.kinds.items():
+        if {"firstStrike", "doubleStrike"} & set(info["keywords"]):
+            out += [place for place in (f"atk:{side}:{kind}", f"blocking:{side}:{kind}") if place in net.places]
+    out += [place for place, (side, kind) in net.pairs.items()
+            if {"firstStrike", "doubleStrike"} & set(net.kinds[(side, kind)]["keywords"])]
+    return sorted(set(out))
+
+
+def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step: str, tid: str) -> Transition:
+    """The pass of `player`'s `step` into `nxt_player`'s `nxt_step` with its arcs (`add_control_net`)."""
+    players = net.players
+    t = Transition(
+        tid, "pass", player, label=f"pass {player} {step} -> {nxt_player} {nxt_step}",
+        inputs=[(phase_place(player, step), const(1))],
+        outputs=[(phase_place(nxt_player, nxt_step), const(1))],
+    )
+    # mana empties at the end of each step
+    t.resets += [f"mana:{q}" for q in players] + [f"mana:{q}:{c}" for q in players for c in COLORS]
+    # windows: sorcery speed in the active player's main phases, instant speed with priority
+    if step in SORCERY_STEPS:
+        t.inputs.append((sorcery_window(player), const(1)))
+    if nxt_step in SORCERY_STEPS:
+        t.outputs.append((sorcery_window(nxt_player), const(1)))
+    if step in PRIORITY_STEPS and nxt_step not in PRIORITY_STEPS:
+        t.inputs += [(instant_window(q), const(1)) for q in players]
+    if step not in PRIORITY_STEPS and nxt_step in PRIORITY_STEPS:
+        t.outputs += [(instant_window(q), const(1)) for q in players]
+    if nxt_step == "untap":
+        # turn start: land drops back to 1 + extra-land permissions, one attack
+        p = nxt_player
+        t.resets.append(f"landDrops:{p}")
+        t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
+        t.resets += [f"leftThisTurn:{q}" for q in players]
+        t.resets += [f"creaturesDied:{q}" for q in players]
+        # the life each player has lost so far: "life lost this turn" counts from here
+        # (`lifeLost` less this snapshot; outputs read the marking before the resets)
+        t.resets += [f"lostAtTurn:{q}" for q in players]
+        t.outputs += [(f"lostAtTurn:{q}", tokens(f"lifeLost:{q}")) for q in players]
+        t.outputs.append((f"landDrops:{p}", Lin(1.0, ((1.0, f"extraLand:{p}", False),))))
+        for place in list(net.places):
+            if place.startswith((f"tapped:{p}:", f"new:{p}:")):
+                t.transfers.append((place, f"bf:{p}:{place.split(':', 2)[2]}"))
+            elif place.startswith(f"once:{p}:"):
+                t.resets.append(place)
+                t.outputs.append((place, const(1)))
+            elif place.startswith(f"fresh:{p}:"):
+                t.resets.append(place)  # its lands entered before this turn (`animated_variants`)
+    if nxt_step == "declareBlockers":
+        # summoning sickness keeps a creature from attacking and from {T}, not from blocking
+        # (CR 302.6): the defending player's creatures that entered this turn (an undying
+        # return, a flash creature) block as the others do
+        for q in players:
+            if q != nxt_player:
+                t.transfers += [(place, f"bf:{q}:{place.split(':', 2)[2]}") for place in list(net.places)
+                                if place.startswith(f"new:{q}:")]
+    if nxt_step == "draw":
+        t.outputs.append((f"drawReq:{nxt_player}", const(1)))
+    if step == "cleanup":
+        # discard down to the hand limit (no limit with the permission), end of turn
+        hand = f"hand:{player}"
+        excess = Unless(f"noMaxHand:{player}",
+                        Lin(0.0, ((1.0, hand, False), (-1.0, f"handLimit:{player}", False))))
+        t.inputs.append((hand, excess))
+        t.outputs.append((f"gy:{player}", excess))
+        t.resets += [f"powerEot:{q}" for q in players] + [f"storm:{q}" for q in players]
+        # damage wears off, like the mana pool
+        t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("dmg", "dmgEach")]
+        t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
+        t.resets += [place for place in net.places if place.startswith("shield:")]  # regeneration shields
+        t.resets += [place for place in net.places
+                     if place.startswith(("untapLands:", "granted:", "equipped:", "installed:"))]
+        # a keyword granted until end of turn ends: the creature is its base kind again
+        for (side, kind), info in net.kinds.items():
+            if info.get("base"):
+                # (a permanent that was a creature is no summoning-sick one: it is ready again)
+                t.transfers += [(f"{zone}:{side}:{kind}",
+                                 f"{'bf' if zone == 'new' and info.get('animated') else zone}:{side}:{info['base']}")
+                                for zone in ("bf", "tapped", "new")]
+            if info.get("animated"):
+                # and it is no creature any more
+                t.inputs.append((f"creatures:{side}", Lin(0.0, tuple((1.0, f"{zone}:{side}:{kind}", False)
+                                                                    for zone in ("bf", "tapped", "new")))))
+    if step == "declareBlockers":
+        t.guards += block_requirements(net, player)
+    combat_pass_arcs(net, t, player, step, nxt_step)
+    for q in players:
+        for event_place in list(net.places):
+            if event_place.startswith(f"trig:{q}:") and net.places[event_place].label == f"step:{nxt_step}":
+                owner = event_place.split(":")[1]
+                if owner == nxt_player:
+                    card = event_place.split(":")[2]
+                    t.outputs.append((event_place, tokens(f"bf:{owner}:{card}")))
+    return t
 
 
 BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"

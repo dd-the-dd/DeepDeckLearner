@@ -42,10 +42,9 @@ def fight(net: Any, marking: dict[str, float], attacker: str, blockers: str | No
     marking = to_step(net, marking, "declareBlockers")
     if blockers:
         marking = net.fire(marking, f"block:me:{attacker}:opponent:{blockers}")
-    for step in ("firstStrikeDamage", "combatDamage"):
-        # damage is urgent: settling deals all of a step's damage, then the deaths
-        marking = net.settle(to_step(net, marking, step))
-    return marking
+    # damage is urgent: settling deals all of a step's damage, then the deaths (`to_step` settles
+    # in the first-strike step too, when it happens: a first or double striker in combat)
+    return net.settle(to_step(net, marking, "combatDamage"))
 
 
 def test_flying_needs_flying_or_reach_to_block() -> None:

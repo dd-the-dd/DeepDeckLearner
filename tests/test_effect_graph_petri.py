@@ -192,7 +192,7 @@ def test_the_comparator_reaches_a_double_block() -> None:
     start = net.settle(marking_from_decision(net, _ogre_attacks([])))
     end = start
     for t in ("block:me:Ogre:opponent:Bear", "block:me:Ogre:opponent:Wall#help", "assign:me:Ogre:opponent:Wall:rest",
-              "pass:me:declareBlockers", "pass:me:firstStrikeDamage"):
+              "pass:me:declareBlockers"):
         end = net.settle(net.fire(end, t))
     assert end["gy:opponent"] == 1 and end["blocking:opponent:Bear"] == 1 and end["dmg:me:Ogre"] == 2
     found = C.reach(net, start, C.view(net, end))  # the blocks in their one canonical order

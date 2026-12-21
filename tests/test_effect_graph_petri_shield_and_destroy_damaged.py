@@ -38,7 +38,7 @@ def _combat(blocker: str) -> dict[str, float]:
     marking.update({"atk:me:Wurm": 1, "creatures:me": 1, "perms:me": 1, f"bf:opponent:{blocker}": 1,
                     "creatures:opponent": 1, "perms:opponent": 1, "shield:me:Wurm": 1})
     marking = net.settle(net.fire(marking, f"block:me:Wurm:opponent:{blocker}"))
-    for step in ("declareBlockers", "firstStrikeDamage", "combatDamage", "endCombat"):
+    for step in ("declareBlockers", "combatDamage", "endCombat"):  # no first strike: no first-strike step
         marking = net.settle(net.fire(marking, f"pass:me:{step}"))
     return marking
 
