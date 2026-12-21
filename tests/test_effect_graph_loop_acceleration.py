@@ -29,14 +29,15 @@ BODY = ((Step("crank"),),)
 
 
 def _net(goal: float = 50, *, cap: float | None = None, reply: bool = False, setup: bool = False) -> PetriNet:
-    """`crank` (no cost) adds one to `count:me` and `used:me`; `finish` deals the opponent's 20
+    """`crank` (no cost, at instant speed) adds one to `count:me` and `used:me`; `finish` deals the opponent's 20
     life once `count:me` reaches `goal`. `cap`: `crank` only while `used:me` is at most it.
     `reply`: the opponent has an instant ability they may use at every window. `setup`: `finish`
     also needs two permanents, each put out by a move of its own."""
     net = rules_net(("me", "you"))
     guards = [] if cap is None else [Guard("used:me", "<=", const(cap))]
+    # at instant speed: never in a step where nobody gets priority (there they could not answer)
     net.add(Transition("crank", "activate", "me", card="Crank", label="crank", guards=guards,
-                       outputs=[("count:me", const(1)), ("used:me", const(1))]))
+                       reads=[(instant_window("me"), const(1))], outputs=[("count:me", const(1)), ("used:me", const(1))]))
     reads = [("bf:me:A", const(1)), ("bf:me:B", const(1))] if setup else []
     net.add(Transition("finish", "activate", "me", card="Finish", label="finish", reads=reads,
                        guards=[Guard("count:me", ">=", const(goal))], outputs=[("lifeLost:you", const(20))]))
