@@ -1360,6 +1360,66 @@ def test_a_move_that_only_keeps_me_alive_stays_among_my_moves() -> None:
     assert "cast:me:Salve" not in search.my_moves.held_out  # one Bear hit from losing: offered
 
 
+BLOOM: dict[str, Any] = {"name": "Bloom", "typeLine": "Enchantment — Aura", "manaCost": "{G}", "rules": [
+    {"kind": "keywordAbility", "source": {"kind": "self"},
+     "ability": {"kind": "enchant", "where": {"kind": "cardTypeContains", "value": "Land"}}},
+    {"kind": "staticAbility", "source": {"kind": "self"},
+     "activeWhile": {"kind": "inZone", "object": {"kind": "self"}, "zone": {"kind": "battlefield"}},
+     "modifiers": [{"kind": "grantActivatedAbility",
+                    "objects": {"kind": "attachedPermanent", "attachment": {"kind": "self"}},
+                    "ability": {"kind": "manaAbility", "source": {"kind": "self"},
+                                "costs": [{"kind": "tap", "object": {"kind": "self"}}],
+                                "effects": [{"kind": "addMana", "mana": {"kind": "chooseColor", "amount": 1},
+                                             "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}}]}]}
+FOREST: dict[str, Any] = {"name": "Forest", "typeLine": "Basic Land — Forest", "manaCost": "", "rules": []}
+
+
+def _lands_decision(tapped: dict[str, bool]) -> Decision:
+    """Bloom in hand, Forests on my battlefield (some tapped): one cast option per Forest."""
+    lands = [{"instanceId": i, "controller": ME, "owner": ME, "tapped": t, "definition": FOREST}
+             for i, t in tapped.items()]
+    raw = {"turnNumber": 3, "step": "precombatMain", "activePlayer": 0,
+           "players": [{"id": ME, "life": 20, "library": [], "hand": [{"instanceId": "a1", "definition": BLOOM}],
+                        "battlefield": lands, "graveyard": [], "landPlaysRemaining": 0},
+                       {"id": THEM, "life": 20, "libraryCount": 40, "handCount": 3, "battlefield": [],
+                        "graveyard": []}]}
+    options = [{"id": f"cast-{i}", "kind": "castSpell", "cardInstanceId": "a1", "label": "Cast Bloom from hand",
+                "decisions": {"targetPermanent": [{"permanent": {"instanceId": i}}]}} for i in tapped]
+    return Decision("d", ME, {"id": "d", "kind": "priority", "options": options, "playerId": ME}, Game(raw, ME))
+
+
+def test_an_aura_cast_on_a_land_by_name_enchants_an_untapped_copy() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net = build_petri_net([BLOOM] * 10 + [FOREST] * 10, [FOREST] * 20)
+    # the plan's move: Bloom on a Forest of mine, by name (the land is no kind of the net)
+    net.add(Transition("cast:me:Bloom@Forest", "cast", side="me", card="Bloom", provenance={"enchants": "Forest"}))
+    agent = AdversarialPlannerAgent(Stub())
+    step = Step("cast:me:Bloom@Forest")
+    decision_ = _lands_decision({"f1": True, "f2": False, "f3": True})
+    assert [a.id for a in agent._matching(decision_, net, step)] == ["cast-f2"]
+    # every copy tapped: any of them, not a mismatch
+    decision_ = _lands_decision({"f1": True, "f3": True})
+    assert [a.id for a in agent._matching(decision_, net, step)] == ["cast-f1", "cast-f3"]
+    # the plan's variant on a tapped Forest (the net's `enchantsTapped`): a tapped one
+    net.add(Transition("cast:me:Bloom@Forest:tapped", "cast", side="me", card="Bloom",
+                       provenance={"enchants": "Forest", "enchantsTapped": True}))
+    decision_ = _lands_decision({"f2": False, "f3": True})
+    assert [a.id for a in agent._matching(decision_, net, Step("cast:me:Bloom@Forest:tapped"))] == ["cast-f3"]
+
+
+def test_a_move_naming_a_permanent_to_untap_takes_a_tapped_copy() -> None:
+    from deepdeck_examples.net_adversary import _in_state
+
+    net = build_petri_net([BLOOM] * 10 + [FOREST] * 10, [FOREST] * 20)
+    untap = Transition("act:me:Bloom:untap", "activate", side="me", card="Bloom", provenance={"untaps": "Forest"})
+    decision_ = _lands_decision({"f1": False, "f2": True})
+    assert not _in_state(decision_, net, untap, {"f1"})
+    assert _in_state(decision_, net, untap, {"f2"})
+    attach = Transition("act:me:Bloom:attach", "activate", side="me", card="Bloom", provenance={"attachTo": "Forest"})
+    assert _in_state(decision_, net, attach, {"f1"}) and not _in_state(decision_, net, attach, {"f2"})
+
+
 def test_the_target_a_trigger_of_the_plan_picks_after_its_move() -> None:
     from deepdeck_examples.effect_graph.search import Step
 
