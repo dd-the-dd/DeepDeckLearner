@@ -878,6 +878,10 @@ class AndOrSearch:
         """The defender's block transitions."""
         self._block_needs: dict[str, frozenset[str]] | None = None
         """Each block's places that it needs a token from and that no block writes (computed once)."""
+        passing = net.transitions.get(f"pass:{player}:declareBlockers")
+        self._must_block = [g for g in (passing.guards if passing else []) if g.place.startswith("atk:")]
+        """The block requirements (`petri.block_requirements`): the defender's declaration ends
+        only once they hold."""
         self.defer_payments = True
         """A node of mine is expanded first with each move's greedy payment; the others are added
         only if every child is disproven (a proof stands as it is; a disproof has tried every
@@ -1096,6 +1100,13 @@ class AndOrSearch:
                 out.append((steps, Node(child, mine=False, after=steps[-1].transition)))
             elif at >= 0 and steps[-1].transition < out[at][0][-1].transition:
                 out[at] = (steps, Node(child, mine=False, after=steps[-1].transition))
+        if node.blocks_ok and self._must_block:
+            # every answer here ends the declaration of blockers (no block comes after another
+            # answer): one that leaves a block requirement unmet is not a legal declaration
+            # (CR 509.1c); if none is left, all are kept (the defender keeps more options)
+            legal = [(steps, child) for steps, child in out
+                     if all(g.holds(child.marking) for g in self._must_block)]
+            out = legal or out
         return out
 
     def block_sets(self, marking: Mapping[str, float],
