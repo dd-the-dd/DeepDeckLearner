@@ -1091,6 +1091,23 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
 ### Interaction the net now reads from the IR
 
 - Damage to a player is life lost; "any target" gets both a face variant and a creature variant.
+  The creature may be the caster's own: one variant per own creature kind for marked damage, on
+  any creature of the kind there.
+- "Target attacking or blocking creature" (`isAttacking`, `isBlocking` in the filter) has variants
+  only on creatures in those places (`atk`, `blocking`), so the move exists only in combat. "If it
+  was a <filter>" after the target left (`departedObjectMatches`) is done only on the variants
+  whose target's card the filter accepts.
+- "Exile ... until this leaves the battlefield" (`until: sourceLeavesBattlefield`) holds the card
+  in a `held:` place; an urgent move returns it under its owner's control as soon as no copy of
+  the source is on the battlefield, whatever took it away, and its enter triggers fire. A trigger
+  or ability resolving after its source left exiles nothing (CR 610.3c).
+- "Whenever this creature is dealt damage" (`permanentDealtDamage`) is fed by every move that
+  deals it damage: combat strikes and assigned shares, fights, pings and burn (marked or lethal),
+  damage to each creature. `combatOnly` and `noncombatOnly` split combat strikes from the rest.
+- "Whenever a creature enters" under anyone's control (`anyController`) listens to both players.
+  An effect on "that creature's controller" gets one trigger place per player, so the damage goes
+  to whoever controls the creature that entered. Every such listener is registered before any
+  move is read, so tokens and returns made by triggers feed it too.
 - A targeted creature on the other side that is destroyed, exiled, bounced, tapped, stolen or dealt
   lethal constant damage gives one variant per creature kind the IR's target filter accepts. A
   creature that is removed may also be attacking, and then deals no combat damage. An ability that
