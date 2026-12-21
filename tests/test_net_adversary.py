@@ -508,11 +508,14 @@ def test_v31_declares_a_proven_attack_and_says_which_responses_it_survives() -> 
     assert "against every response considered" in str(explanation["reason"])
     assert "if they blocks" in str(explanation["reason"]) or "Bear" in str(explanation["reason"])
     assert explanation["netPlan"]["proof"] == "proven"  # type: ignore[index]
+    assert explanation["proofVerified"] is True  # the bench counts a win only from a verified proof
+    assert explanation["netPlan"]["proofVerified"] is True  # type: ignore[index]
     other = "attack:o1" if first.action_id == "attack:w1" else "attack:w1"
     second = asyncio.run(agent.make_decision(decision(
         "attackers", "declareAttackers", [attack(other[7:], "Ox" if other == "attack:o1" else "Wurm"), FINISH],
         mine, [first.action_id[7:]])))
     assert second.action_id == other
+    assert (agent.last_decision_explanation or {})["proofVerified"] is True  # the line followed
     assert agent.counters["pns.proven"] == 1 and agent.counters["fallback"] == 0
 
 
@@ -525,6 +528,7 @@ def test_v31_keeps_playbook_v2_when_nothing_is_proven_and_values_its_move() -> N
     assert response.action_id == "pass" and stub.calls == 1
     assert agent.counters["pns.disproven"] == 1 and agent.counters["veto.kept"] == 1
     plan = (agent.last_decision_explanation or {})["netPlan"]
+    assert (agent.last_decision_explanation or {})["proofVerified"] is None  # no proof used
     assert plan["fallback"] == "dead" and plan["expectimax"]["mode"] == "expectimax"  # type: ignore[index]
     assert "Playbook v2's choice stands: expected P(win)" in plan["reason"]  # type: ignore[index]
     summary = agent.summary()

@@ -780,6 +780,31 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                             **({"unsoundBlocks": True} if proof.get("unsoundBlocks") else {}),
                                             **({"verified": proof["verified"]} if "verified" in proof else {})}
 
+    async def make_decision(self, decision: Decision) -> DecisionResponse:
+        response = await super().make_decision(decision)
+        if isinstance(self._explanation, dict):
+            # at the top and in `netPlan` (a bench trace keeps only `netPlan`)
+            verified = self._proof_verified()
+            self._explanation["proofVerified"] = verified
+            self._explanation["netPlan"] = {**_mapping(self._explanation.get("netPlan")), "proofVerified": verified}
+        return response
+
+    def _proof_verified(self) -> bool | None:
+        """Whether the decision just made came from a proof checked against every reply the net
+        allows (`AdversarialResult.verified`): True or False when it came from a proof (proved
+        here, a line followed, or a step of a line in progress: a target, a payment, a wait for
+        the stack), None when no proof was used (Playbook v2, the expectimax, the move closest to
+        a proof). A proof never checked counts as not verified."""
+        plan = _mapping(self._explanation.get("netPlan")) if isinstance(self._explanation, dict) else {}
+        how = plan.get("proof")
+        if how in {"proven", "followed"}:
+            return (getattr(self, "_proof", None) or {}).get("verified") is True
+        if how is None and "fallback" not in plan and self._line is not None:
+            return self._line["result"].verified is True
+        if how == "waiting" and self._line is not None:
+            return self._line["result"].verified is True
+        return None
+
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._line = None
         self._distrust = None
