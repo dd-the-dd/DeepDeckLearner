@@ -162,6 +162,24 @@ resources makes it ask a `loopIterations` number (0 to this), and once that allo
 the action is refused (another one is played in its place)."""
 LOOP_WINDOW_RESERVE = 32
 """Priority actions of a window kept for the moves around the loops (`LoopBudget.window`)."""
+ENGINE_SHORTCUT_CYCLES = 1000
+"""The most cycles one Engine loop shortcut replays (its `MAX_LOOP_SHORTCUT_ITERATIONS`, CR 732.2a):
+the looping player proposes a count, the opponent accepts or shortens it, and the Engine replays
+the recorded cycle in process. Replayed iterations are not priority actions the window counts (nor
+repeats of the `loopIterations` allowance), and the Engine still executes every step."""
+ENGINE_LOOP_PERIOD = 4
+"""The longest cycle the Engine detects for its shortcut (its `MAX_LOOP_PERIOD`), in the looping
+player's priority decisions with an empty stack (`AndOrSearch.loop_period`)."""
+SHORTCUT_SHOWN = 2
+"""Iterations played one by one before the Engine offers its shortcut: it offers a cycle once the
+last one repeated the one before (the same decisions, the same change to the game)."""
+LOOP_REPLAY_WEIGHT = 0.05
+"""A replayed priority action's game time, in Engine decisions answered over the wire
+(`LoopBudget.decisions`): the replay runs in the Engine's process, without a round trip."""
+NOT_PROMPTS = frozenset({"trigger", "draw", "discard", "delve", "hit", "strike", "die", "lose", "claim", "attach",
+                         "pass", "resolve"})
+"""Step kinds that are no priority action of mine with an empty stack (`AndOrSearch.loop_period`):
+what the Engine does by itself, and passes."""
 LOOP_LOOKBACK = 32
 """Earlier nodes of mine on the descent path a node is compared with to find a pumping cycle."""
 LOOP_PUMPS = 64
@@ -181,20 +199,55 @@ class LoopBudget:
     - `repeats`: the extra repeats of one action the Engine grants in a window
       (`ENGINE_LOOP_REPEATS`): the first play is free, so one action is played at most
       `repeats + 1` times;
-    - `decisions`: the Engine decisions the follower's time budget allows (None: no limit)."""
+    - `decisions`: the Engine decisions the follower's time budget allows (None: no limit);
+    - `shortcut`: the most cycles one Engine loop shortcut replays (`ENGINE_SHORTCUT_CYCLES`), 0
+      while the Engine has not offered one (the follower sets it): a loop whose cycle the Engine
+      detects (`period` up to `ENGINE_LOOP_PERIOD`) is then played `SHORTCUT_SHOWN` iterations
+      by hand and the rest in one shortcut, whose replayed actions the window and the repeat
+      allowance do not count, the time only at `replay_weight` a decision each;
+    - `unoffered`: loop step ids whose cycle the Engine did not offer to shortcut (played by hand)."""
 
     window: int = ENGINE_WINDOW_ACTIONS - LOOP_WINDOW_RESERVE
     repeats: int = ENGINE_LOOP_REPEATS
     decisions: int | None = None
+    shortcut: int = 0
+    replay_weight: float = LOOP_REPLAY_WEIGHT
+    unoffered: frozenset[str] = frozenset()
 
-    def cap(self, cost: int, repeated: int = 1) -> int:
+    def manual(self, cost: int, repeated: int = 1) -> int:
         """The most iterations of a body costing `cost` priority actions, each of its actions played
-        at most `repeated` times an iteration."""
+        at most `repeated` times an iteration, played one by one."""
         cost, repeated = max(1, cost), max(1, repeated)
         k = min((self.repeats + 1) // repeated, self.window // cost)
         if self.decisions is not None:
             k = min(k, self.decisions // cost)
         return max(0, k)
+
+    def shortcuts(self, period: int) -> bool:
+        """Whether a body of `period` priority decisions of mine an iteration (0: not one the Engine
+        detects) is played through the Engine's shortcut."""
+        return self.shortcut > 0 and 0 < period <= ENGINE_LOOP_PERIOD
+
+    def cap(self, cost: int, repeated: int = 1, period: int = 0) -> int:
+        """The most iterations of such a body: `manual`, or with the shortcut (`shortcuts`), the
+        iterations shown by hand and up to `shortcut` replayed, within the time left."""
+        manual = self.manual(cost, repeated)
+        if not self.shortcuts(period) or manual < SHORTCUT_SHOWN:
+            return manual
+        cost = max(1, cost)
+        replayed = self.shortcut
+        if self.decisions is not None:
+            left = self.decisions - SHORTCUT_SHOWN * cost
+            replayed = min(replayed, int(left / (cost * max(self.replay_weight, 1e-9))))
+        return max(manual, SHORTCUT_SHOWN + max(0, replayed))
+
+    def charge(self, cost: int, repeated: int, times: int, period: int = 0) -> tuple[int, int, float]:
+        """What `times` iterations of such a body take: the window's priority actions, the repeats
+        of one action, and the Engine decisions (a replayed one at `replay_weight`)."""
+        cost, repeated = max(1, cost), max(1, repeated)
+        by_hand = min(times, SHORTCUT_SHOWN) if self.shortcuts(period) and times > self.manual(cost, repeated) \
+            else times
+        return cost * by_hand, repeated * by_hand, cost * by_hand + cost * (times - by_hand) * self.replay_weight
 
 
 def loop_id(body: Sequence[Sequence[Step]]) -> str:
@@ -2502,12 +2555,28 @@ class AndOrSearch:
                 seen[s.transition] += s.times
         return max(seen.values(), default=1)
 
+    def loop_period(self, body: Sequence[Sequence[Step]]) -> int:
+        """The priority decisions of mine with an empty stack one iteration of `body` takes, at most
+        (each action and each mana ability; the follower may tap mana as its own decision): the
+        Engine's shortcut detects cycles of up to `ENGINE_LOOP_PERIOD` of them. 0 when the
+        Engine did not offer the shortcut for this body (`LoopBudget.unoffered`)."""
+        if self.loop_budget is not None and loop_id(body) in self.loop_budget.unoffered:
+            return 0
+        period = 0
+        for move in body:
+            for s in move:
+                t = self.net.transitions.get(s.transition)
+                if t is not None and t.kind not in NOT_PROMPTS:
+                    period += s.times
+        return max(1, period)
+
     def loop_limit(self, body: Sequence[Sequence[Step]]) -> int:
         """The most iterations a loop step over `body` may stand for: `loop_k_max`, and what
         `loop_budget` lets the follower play of it."""
         if self.loop_budget is None:
             return self.loop_k_max
-        return min(self.loop_k_max, self.loop_budget.cap(self.loop_cost(body), self.loop_repeated(body)))
+        return min(self.loop_k_max, self.loop_budget.cap(self.loop_cost(body), self.loop_repeated(body),
+                                                         self.loop_period(body)))
 
     def loops_fit(self, root: Node) -> bool:
         """Whether the follower can play the proof from `root`'s loops (`loop_budget`): every loop
@@ -2526,7 +2595,7 @@ class AndOrSearch:
                         return False
         used: Counter[str] = Counter()
         repeats: Counter[tuple[str, str]] = Counter()
-        decisions = 0
+        decisions = 0.0
         node = root
         for _ in range(200):
             if node.children is None or node.terminal is not None:
@@ -2542,10 +2611,12 @@ class AndOrSearch:
                 if not s.transition.startswith(LOOP):
                     continue
                 body = self._pumps.get(s.transition) or loop_body(s.transition)
-                cost = self.loop_cost(body) * s.times
-                used[window] += cost
-                repeats[(window, s.transition)] += s.times * self.loop_repeated(body)
-                decisions += cost
+                # the iterations shown by hand and those the Engine's shortcut replays (`charge`)
+                actions, repeated, spent = budget.charge(self.loop_cost(body), self.loop_repeated(body), s.times,
+                                                         self.loop_period(body))
+                used[window] += actions
+                repeats[(window, s.transition)] += repeated
+                decisions += spent
                 if used[window] > budget.window or repeats[(window, s.transition)] > budget.repeats + 1 or \
                         budget.decisions is not None and decisions > budget.decisions:
                     return False

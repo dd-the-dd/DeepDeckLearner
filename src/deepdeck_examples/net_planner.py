@@ -290,6 +290,10 @@ class NetPlannerAgent(Agent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         net, result = self._search(decision)
+        return await self._act(decision, net, result)
+
+    async def _act(self, decision: Decision, net: PetriNet, result: SearchResult) -> DecisionResponse:
+        """The priority action the search's `result` plays (its plan's first action), or Playbook v2's."""
         if result.status != "found":
             return await self._fall_back(decision, result.status, result)
         step = self._first_action(net, result.plan)

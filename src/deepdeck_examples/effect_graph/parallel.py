@@ -173,7 +173,7 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
         search.accelerate = bool(job.get("accelerate", search.accelerate))
         search.loop_k_max = int(job.get("loop_k_max", search.loop_k_max))
         budget = job.get("loop_budget")
-        search.loop_budget = None if budget is None else LoopBudget(*budget)
+        search.loop_budget = budget if isinstance(budget, LoopBudget) else None
         try:
             result = search.prove(job["marking"], max_nodes=job["max_nodes"], max_seconds=job["max_seconds"],
                                   horizon=job["horizon"])
@@ -281,8 +281,7 @@ class ParallelProver:
                    "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation,
                    "memory_mb": self.memory_mb or default_memory_mb(self.workers),
                    "accelerate": search.accelerate, "loop_k_max": search.loop_k_max,
-                   "loop_budget": None if search.loop_budget is None else (
-                       search.loop_budget.window, search.loop_budget.repeats, search.loop_budget.decisions)}
+                   "loop_budget": search.loop_budget}  # a frozen dataclass: pickled whole
             conn.send(("prove", job))
         replies: dict[int, dict[str, Any]] = {}
         deadline = started + max_seconds + GRACE
