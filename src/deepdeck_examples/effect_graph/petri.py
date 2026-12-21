@@ -2835,6 +2835,8 @@ class NetBuilder:
                     self._bare_pumps.add(base.id)  # the grant's base: gone once the grant is made
         if not sides:
             return [base]
+        # the opponent's creatures a variant takes, untapped or tapped, for "up to N targets" pairs
+        singles: list[tuple[str, str, list[tuple[str, Expr]], list[tuple[str, Expr]]]] = []
         for (q, kind), info in sorted(self.net.kinds.items()):
             returned: str | None = None
             if q not in sides or kind in UNKNOWN_KINDS or another and q == side and info.get("card") == base.card:
@@ -2955,6 +2957,9 @@ class NetBuilder:
                 variants = [(f"{'' if zone == 'bf' else '@' + zone}:mine", [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]])
                             for zone in IDLE_ZONES]
             for suffix, taken in variants:
+                if q != side and suffix in {"", ":tapped"} and not finish and effect in PAIRED_EFFECTS \
+                        and returned is None:
+                    singles.append((kind, suffix, list[tuple[str, Expr]](taken), outputs))
                 out.append(Transition(
                     f"{base.id}@{kind}{suffix}", base.kind, base.side, base.card,
                     f"{base.label} -> {kind}{' (' + suffix.lstrip(':@') + ')' if suffix else ''}",
@@ -2964,6 +2969,7 @@ class NetBuilder:
                                 **({"picks": returned} if returned else {})},
                 ))
         self._follow_target(out[1:], decision, effect, sides, side)
+        out += self._target_pairs(base, decision, effect, side, singles, face)
         if resource in {"permanents", "artifacts"} and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
             out += self._noncreature_targets(base, edge, effect, sides, side, another)
         rule = _node_at(source.get("rules"), path.split(".", 1)[0])
@@ -2979,6 +2985,38 @@ class NetBuilder:
         # bonus would land on no creature the Engine lets it choose)
         return out[1:] if mandatory and len(out) > 1 and not (pump is not None and self._grant_pump) \
             else out
+
+    def _target_pairs(self, base: Transition, decision: Mapping[str, Any], effect: str, side: str,
+                      singles: list[tuple[str, str, list[tuple[str, Expr]], list[tuple[str, Expr]]]],
+                      face: Any) -> list[Transition]:
+        """"Up to N target creatures" (a `chooseTargets` of a maximum of 2 or more): beside the
+        single targets, one move per pair of the opponent's creatures it takes, untapped or tapped
+        (two of one kind while the kind has two), their arcs added up. Two at most: a cap that only
+        narrows the caster's options. For my own spells that loses proofs and never makes a false
+        one. On the opponent's, with more than two, it narrows their answers, so the moves count
+        `approxTargets`, for a proof to say it rests on that (CR 115.1, 601.2c)."""
+        most = decision.get("maximum")
+        most = most.get("value") if isinstance(most, Mapping) else most
+        if decision.get("kind") != "chooseTargets" or not isinstance(most, int | float) or most < 2 or len(singles) < 1:
+            return []
+        capped = most > 2 and side != "me"
+        arcs = [arc for arc in base.outputs if face is None or arc is not face]
+        out: list[Transition] = []
+        for i, (k1, s1, taken1, outs1) in enumerate(singles):
+            for k2, s2, taken2, outs2 in singles[i:]:
+                out.append(Transition(
+                    f"{base.id}@{k1}{s1}+{k2}{s2}", base.kind, base.side, base.card,
+                    f"{base.label} -> {k1}{s1} and {k2}{s2}",
+                    inputs=[*base.inputs, *_summed([*taken1, *taken2])], reads=list(base.reads),
+                    guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
+                    outputs=[*arcs, *_summed([*outs1, *outs2]),
+                             *([(self.net.place("approxTargets", "rule", None, conserved=False), const(1))]
+                               if capped else [])],
+                    provenance={**base.provenance, "target": k1, "targets": [k1, k2], "effect": effect}))
+        if capped:
+            for t in out:
+                t.provenance["approx"] = "targets"
+        return out
 
     def _returned_from_exile(self, source: Mapping[str, Any], path: str, effect: str, q: str, kind: str,
                              info: Mapping[str, Any]) -> tuple[list[tuple[str, Expr]], str] | None:
@@ -8086,6 +8124,23 @@ def _exile_returns(rule: Any) -> bool:
     return any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "battlefield" and
                (e.get("cards") or {}).get("kind") == "boundObjects" and (e.get("cards") or {}).get("binding") in bound
                for e in effects)
+
+
+PAIRED_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "tapPermanent"})
+"""The effects an "up to N targets" move may take two creatures with (`_target_pairs`)."""
+
+
+def _summed(arcs: Iterable[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
+    """Constant arcs on the same place added up (two creatures of one kind take 2 of its place)."""
+    total: dict[str, float] = {}
+    other: list[tuple[str, Expr]] = []
+    for place, weight in arcs:
+        value = weight.constant()
+        if value is None:
+            other.append((place, weight))
+        else:
+            total[place] = total.get(place, 0.0) + value
+    return [*((place, const(value)) for place, value in total.items()), *other]
 
 
 def _walk_effects(node: Any) -> Iterator[Mapping[str, Any]]:
