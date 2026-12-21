@@ -498,6 +498,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._record(result)
             self.pns_ms.append(1000 * result.seconds)
             self.counters[f"pns.{result.status}"] += 1
+            for source, n in result.disproofs.items():
+                # where the search's disproven leaves came from (`DISPROOF_SOURCES`): all but
+                # "real" are cuts, a disproof resting on one is unproven
+                self.counters[f"disproof.source.{source}"] += n
             if self.carry_tree and andor.resumed:
                 self.counters["pns.resumed"] += 1
             for key in VERIFY_COUNTS:
@@ -515,7 +519,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self.counters["loop.overCap"] += 1
             return net, SearchResult("budget", nodes=result.nodes, seconds=result.seconds)
         if result.status == UNPROVEN:
-            # disproven only through cycle cuts (a loop the net cannot represent may still win):
+            # disproven only through cuts (`DISPROOF_SOURCES`; a loop the net cannot represent may still win):
             # not a certain loss, so handled as a budget (best play), never as a dead position
             self.counters["root.unprovenDisproof"] += 1
         if result.status in (BUDGET, UNPROVEN) and self.carry_tree and self.play_most_proving \

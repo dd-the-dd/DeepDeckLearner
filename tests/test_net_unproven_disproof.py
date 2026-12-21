@@ -1,5 +1,6 @@
-"""Disproven with proof or without: a disproof that rests on a cycle cut (or on a relaxation that
-ran out of layers) is `UNPROVEN`, never a certain loss (`effect_graph/adversarial.py`)."""
+"""Disproven with proof or without: a disproof that rests on a cut (a cycle cut, a relaxation whose
+inf proves nothing, my moves filtered down to none, the turn's end with a win left) is `UNPROVEN`,
+never a certain loss (`effect_graph/adversarial.py`, `DISPROOF_SOURCES`)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,11 @@ from test_net_adversary import ME, WURM, Stub, card, decision, position
 from deepdeck_examples.effect_graph import relaxed
 from deepdeck_examples.effect_graph.adversarial import (
     DISPROVEN,
+    EXTRAPOLATION,
+    FILTERED,
+    HORIZON,
     INF,
+    REAL,
     SHARED_DISPROVEN,
     UNPROVEN,
     AdversarialResult,
@@ -21,6 +26,7 @@ from deepdeck_examples.effect_graph.adversarial import (
     Node,
 )
 from deepdeck_examples.effect_graph.parallel import ParallelProver
+from deepdeck_examples.effect_graph.petri import PetriNet, Transition, const, phase_place
 from deepdeck_examples.effect_graph.relaxed import Relaxation
 from deepdeck_examples.effect_graph.shared_table import SharedTable
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
@@ -215,3 +221,99 @@ def test_the_follower_plays_on_after_an_unproven_disproof(status: str, fallback:
     assert agent.counters[f"fallback.{fallback}"] >= 1 and stub.calls >= 1
     plan = (agent.last_decision_explanation or {})["netPlan"]
     assert plan["fallback"] == fallback and plan["expectimax"]["mode"] == "expectimax"  # type: ignore[index]
+
+
+# -- every disproof that is no proof is flagged (`DISPROOF_SOURCES`) ---------------------------------
+
+EVERY = 52
+"""Two rounds of the two-player turn (`Relaxation.period` = 26 layers): a producer spending this
+much of a clock that grows by one a layer fires once every other round."""
+
+
+def slow_producer(*, tick: bool = True, reachable: bool = True) -> tuple[PetriNet, dict[str, float]]:
+    """A clock that grows by one each time `tick` fires (free: it only reads a source), a producer
+    spending `EVERY` of it per coin, and the win once five coins are there (`reachable`: or a
+    token nothing makes is needed too). In the relaxed graph the producer fires once every
+    `EVERY` layers: the round after its first coin grows the clock and no coin."""
+    net = PetriNet(["me", "you"])
+    if tick:
+        net.add(Transition("tick", "activate", "me", reads=[("source:me", const(1))],
+                           outputs=[("clock:me", const(1))]))
+    net.add(Transition("slow", "activate", "me", inputs=[("clock:me", const(EVERY))],
+                       outputs=[("coin:me", const(1))]))
+    needs = [("coin:me", const(5))] + ([] if reachable else [("gem:me", const(1))])
+    net.add(Transition("finish", "activate", "me", reads=needs, outputs=[("Victory:me", const(1))]))
+    return net, {"source:me": 1.0, phase_place("me", "main1"): 1.0}
+
+
+def test_a_producer_firing_every_other_round_is_capped_not_a_sound_inf() -> None:
+    net, marking = slow_producer()
+    relaxation = Relaxation(net, "me")
+    assert relaxation.period * 2 == EVERY
+    result = relaxation.evaluate(marking)
+    # the last round grew the clock and no coin: the extrapolation finds nothing to unblock, but
+    # the producer still fires (the goal is five coins away, a few hundred layers)
+    assert result.h == INF and result.capped and result.capped_by == relaxed.CAPPED_EXTRAPOLATION
+    assert result.to_dict()["cappedBy"] == "extrapolation"
+
+
+def test_an_unreachable_goal_stays_a_sound_inf() -> None:
+    # nothing fires at all
+    net, marking = slow_producer(tick=False)
+    result = Relaxation(net, "me").evaluate(marking)
+    assert result.h == INF and not result.capped and result.capped_by == ""
+    # the clock grows for ever, but the win needs a token nothing makes: the round's
+    # extrapolation is a proof (nothing that can still fire leads to the goal)
+    net, marking = slow_producer(reachable=False)
+    result = Relaxation(net, "me").evaluate(marking)
+    assert result.h == INF and not result.capped and result.jumps == 0
+
+
+def test_a_pump_whose_goal_is_past_the_search_is_unproven() -> None:
+    net, marking = slow_producer()
+    search = AndOrSearch(net, "me")
+    result = search.prove(marking, max_nodes=50, max_seconds=10)
+    # a real win (260 ticks, five coins), past the relaxation's extrapolation and the budget
+    assert result.status == UNPROVEN and result.root is not None and result.root.cut
+    assert result.disproofs == {EXTRAPOLATION: 1}
+
+
+def test_a_position_with_no_win_at_all_stays_disproven() -> None:
+    for net, marking in (slow_producer(tick=False), slow_producer(reachable=False)):
+        result = AndOrSearch(net, "me").prove(marking, max_nodes=50, max_seconds=10)
+        assert result.status == DISPROVEN and result.root is not None and not result.root.cut
+        assert result.disproofs == {REAL: 1}
+
+
+def _one_move(**provenance: Any) -> tuple[PetriNet, dict[str, float]]:
+    """My one move, and it wins."""
+    net = PetriNet(["me", "you"])
+    net.add(Transition("win", "activate", "me", inputs=[("key:me", const(1))],
+                       outputs=[("Victory:me", const(1))], provenance=dict(provenance)))
+    return net, {"key:me": 1.0, phase_place("me", "main1"): 1.0}
+
+
+def test_my_moves_filtered_down_to_none_are_no_proof_of_the_loss() -> None:
+    # the search leaves the move out (`likely_only`) while it is legal: no proof
+    net, marking = _one_move(unlikely=True)
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=50, max_seconds=10)
+    assert result.status == UNPROVEN and result.disproofs == {FILTERED: 1}
+    # the Engine refused it (`banned`): no legal move at all, a real loss
+    net, marking = _one_move()
+    search = AndOrSearch(net, "me")
+    search.ban(["win"])
+    result = search.prove(marking, max_nodes=50, max_seconds=10)
+    assert result.status == DISPROVEN and result.disproofs == {REAL: 1}
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=50, max_seconds=10).status == "proven"
+
+
+def test_the_turn_end_is_a_cut_unless_no_win_is_left() -> None:
+    net, marking = _one_move()
+    search = AndOrSearch(net, "me")
+    later = Node({"key:me": 1.0}, mine=False)  # not my turn any more, and a win is still there
+    search._init(later, True)
+    assert later.terminal == HORIZON and later.disproven and later.cut
+    over = Node({}, mine=False)  # not my turn, and nothing wins any more
+    search._init(over, True)
+    assert over.terminal == HORIZON and over.disproven and not over.cut
+    assert search.disproofs == {HORIZON: 1, REAL: 1}
