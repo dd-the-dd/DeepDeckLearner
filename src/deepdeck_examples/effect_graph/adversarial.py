@@ -49,7 +49,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
-from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless, instant_window, phase_place
+from .petri import (
+    STEPS,
+    Expr,
+    Least,
+    Lin,
+    PetriNet,
+    Transition,
+    Unless,
+    instant_window,
+    phase_place,
+)
 from .relaxed import CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 
@@ -238,6 +248,9 @@ class Mover:
         self.makes = {m.id: [p for p, _ in m.outputs if p.startswith(f"mana:{player}:")] for m in self.mana}
         """Each mana ability's colour places."""
         self.banned: set[str] = set()
+        self.held_out: set[str] = set()
+        """Moves left out of this search like banned ones (`AndOrSearch.survival` while nothing
+        threatens me), set per `prove`."""
         """Transitions the Engine refused (no legal action for them where the net had them
         enabled): left out of the search."""
         self.needs = {t.id: frozenset(p for p, w in [*t.inputs, *t.reads]
@@ -288,7 +301,7 @@ class Mover:
         if not self.pending:
             return []
         out = {t.id: t for place in held if place in self.pending for t in self.pending[place]
-               if t.id not in self.banned and self.with_mana(marking, t) is not None}
+               if t.id not in self.banned and t.id not in self.held_out and self.with_mana(marking, t) is not None}
         return [out[k] for k in sorted(out)]
 
     def with_mana(self, marking: Mapping[str, float], t: Transition) -> list[Step] | None:
@@ -428,7 +441,7 @@ class Mover:
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held:
                 continue
-            if t.id in self.banned:
+            if t.id in self.banned or t.id in self.held_out:
                 continue
             if after is not None and t.kind in CHOICES and t.id <= after:
                 continue
@@ -658,8 +671,19 @@ class AndOrSearch:
                             if t.kind in CHOICES and t.side == player
                             and any(p.split(":")[1:2] == [self.opponent] and p.startswith(("bf:", "new:"))
                                     for p, _ in t.inputs)}
-        self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction, own_turn_moves=True,
-                              likely_only=True)
+        # and what keeps me alive: the relaxation never removes a token, so I never lose there and
+        # a move that only puts my loss further away (life gained before I pay life) is not on its
+        # route; my choices that grow a place my loss thresholds count against the loss stay,
+        # offered only while my loss is near (`threatened`)
+        safe = {place for t in net.transitions.values() if t.kind == "lose" and t.side == player
+                for g in t.guards if g.op == ">=" and isinstance(g.rhs, Lin)
+                for c, place, _ in g.rhs.terms if c > 0}
+        self.survival = {t.id for t in net.transitions.values()
+                         if t.kind in CHOICES and t.side == player and any(p in safe for p, _ in t.outputs)}
+        self.survival_only = self.survival - set(self.me.compiled) - self.interaction
+        """The survival moves no other reason keeps: held out while nothing threatens me."""
+        self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction | self.survival,
+                              own_turn_moves=True, likely_only=True)
         self.all_my_moves = Mover(net, player, relevant=None, own_turn_moves=True, likely_only=True)
         """Every choice of mine, relevant to my goal or not: the expectimax's root (so a move of
         Playbook v2's that does not lead to my goal is valued too)."""
@@ -763,6 +787,23 @@ class AndOrSearch:
         return None
 
     # -- children
+
+    def threatened(self, marking: Mapping[str, float]) -> bool:
+        """Is my loss near, so a move that only keeps me alive is worth a try (`survival`)? Either
+        my own relevant moves can cost me the life I have left (each card's dearest move, added
+        up: an ability that makes me pay life, a sweep that hits me too), or the opponent's relaxed
+        plan wins within one round."""
+        me = self.player
+        left = marking.get(f"startLife:{me}", 0.0) + marking.get(f"lifeGained:{me}", 0.0) - \
+            marking.get(f"lifeLost:{me}", 0.0)
+        dearest: dict[str, float] = {}
+        for t in self.my_moves.choices:
+            cost = sum(w.constant() or 0.0 for p, w in t.outputs if p == f"lifeLost:{me}")
+            key = str(t.card or t.id)
+            dearest[key] = max(dearest.get(key, 0.0), cost)
+        if sum(dearest.values()) >= left:
+            return True
+        return self.h(marking, theirs=True).h <= self.pass_turn
 
     def ban(self, transitions: Iterable[str]) -> None:
         self.my_moves.banned = set(transitions)
@@ -979,8 +1020,9 @@ class AndOrSearch:
         self.h_me_ms, self.h_opp_ms = [], []
         root_marking = self.net.settle(marking)
         their_plan = frozenset(self.h(root_marking, theirs=True).plan)
+        self.my_moves.held_out = set() if self.threatened(root_marking) else set(self.survival_only)
         fresh = Node(root_marking, mine=True)
-        tree = (frozenset(self.my_moves.banned), horizon, self.holdings)
+        tree = (frozenset(self.my_moves.banned | self.my_moves.held_out), horizon, self.holdings)
         root: Node | None = None
         if resume and getattr(self, "_tree", None) == tree and len(self._table) < TREE_CAP:
             root = self._table.get(self._key(fresh))

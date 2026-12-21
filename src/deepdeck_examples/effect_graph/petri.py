@@ -758,7 +758,8 @@ def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> 
 
 def lineage(kind: str, info: Mapping[str, Any]) -> tuple[str, ...]:
     """A kind and the kinds it was derived from (a keyword grant, an Aura with keywords): a
-    derived creature keeps the lasting bonuses of the kinds it came from, read in place."""
+    derived creature keeps the bonuses of the kinds it came from, lasting and until end of turn,
+    read in place."""
     return (kind, *info.get("parents", ()))
 
 
@@ -769,16 +770,18 @@ def _lasting(side: str, kind: str, info: Mapping[str, Any], zone: str) -> tuple[
 
 
 def power_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
-    """A kind's power: its body's, its side's anthem, its lasting bonuses (its own and its
-    parents') and its end-of-turn bonus."""
+    """A kind's power: its body's, its side's anthem, its lasting bonuses and its end-of-turn
+    bonuses, its own and its parents' (a pump before a keyword grant moved it to a derived kind
+    stays on it: CR 611.2c, the effect follows the object)."""
     return Lin(float(info["power"]), ((1.0, f"anthem:{side}", False), *_lasting(side, kind, info, "boost"),
-                                      (1.0, f"boostEot:{side}:{kind}", False)))
+                                      *_lasting(side, kind, info, "boostEot")))
 
 
 def toughness_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
     """A kind's toughness: its body's, plus its `tough` and `toughEot` places (the live bonus or
     malus the Engine shows, an Aura's toughness, a pump until end of turn)."""
-    return Lin(float(info["toughness"]), (*_lasting(side, kind, info, "tough"), (1.0, f"toughEot:{side}:{kind}", False)), floor=0.0)
+    return Lin(float(info["toughness"]), (*_lasting(side, kind, info, "tough"), *_lasting(side, kind, info, "toughEot")),
+               floor=0.0)
 
 
 def carried_const(value: float) -> Lin:
@@ -1814,7 +1817,7 @@ class NetBuilder:
         self._bare_pumps: set[str] = set()
         """Untargeted bases of a mandatory pump, kept for the grant and dropped after it."""
         """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
-        self._player_arcs: dict[str, dict[str, dict[str, tuple[str, Expr]]]] = defaultdict(dict)
+        self._player_arcs: dict[str, dict[str, dict[str, list[tuple[str, Expr]]]]] = defaultdict(dict)
         """Per ability, per effect path: the life arc to each player an effect on a target player
         gives (one of them is chosen: `player_variants`)."""
         """The card whose ability `effect_arcs` reads: its bound values (`_bindings`)."""
@@ -2145,7 +2148,9 @@ class NetBuilder:
                 _, owner, resource = str(edge["to"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
                 if resource == "hand":
-                    outputs.append((f"drawReq:{owner}", amount))
+                    arc = (f"drawReq:{owner}", amount)
+                    outputs.append(arc)
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "creatures" and edge.get("effect") == "modifyPowerToughness" and \
                         _shrink(self.definitions.get(side, {}).get(name) or {},
                                 str(edge.get("provenance", {}).get("path", ""))) is not None:
@@ -2181,6 +2186,10 @@ class NetBuilder:
                         ready = "haste" in self.net.kinds[(owner, token)]["keywords"]
                         outputs += [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
                                     (f"{'bf' if ready else 'new'}:{owner}:{token}", amount)]
+                        spec = (made or {}).get("token") if isinstance(made, Mapping) else None
+                        if isinstance(spec, Mapping) and "Artifact" in (spec.get("types") or []):
+                            outputs.append((f"artifacts:{owner}", amount))  # an artifact creature token
+                        outputs += self._tokens_enter(owner, token, amount)
                         step = _delayed_exile_step(ability_card, str(edge.get("provenance", {}).get("path", "")))
                         if step is not None:
                             # "exile them at the beginning of the next end step": the tokens owed (`delayed_exiles`)
@@ -2247,7 +2256,9 @@ class NetBuilder:
                                and str(e["to"]).startswith(f"res:{other_side}:") for e in edges):
                         picks.append((edge, "target", resource))
                 elif resource == "hand" and (f"res:{owner}:library", edge["provenance"].get("path")) in draw_paths:
-                    outputs.append((f"drawReq:{owner}", amount))
+                    arc = (f"drawReq:{owner}", amount)
+                    outputs.append(arc)
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "hand" and edge.get("effect") == "discardCards":
                     # another player discards: as many as the hand holds, up to the count
                     taken = Least(amount, tokens(f"hand:{owner}"))
@@ -2351,32 +2362,41 @@ class NetBuilder:
     def _note_player_arc(self, ability: str, side: str, name: str, edge: Mapping[str, Any], owner: str,
                          arc: tuple[str, Expr]) -> None:
         path = str(edge.get("provenance", {}).get("path", ""))
-        if _targets_a_player(self.definitions.get(side, {}).get(name) or {}, path):
-            self._player_arcs[ability].setdefault(path, {})[owner] = arc
+        definition = self.definitions.get(side, {}).get(name) or {}
+        if _targets_a_player(definition, path):
+            # the effects aimed at one chosen player (its life loss, its draws) move together
+            decision = _target_decision(definition, path, "player", "recipient") or {}
+            key = f"{path.split('.', 1)[0]}#{decision.get('id', path)}"
+            self._player_arcs[ability].setdefault(key, {}).setdefault(owner, []).append(arc)
 
     def player_variants(self, t: Transition, side: str, name: str) -> list[Transition]:
-        """An effect on a target player (damage to any target, "target player loses life")
-        reaches the one player chosen (CR 115.1): the move hits the opponent, and a variant
-        hits its controller instead. The walker gives the opponent's arc, and both players'
-        when it reads the target as either: the variant keeps one of them."""
+        """An effect on a target player (damage to any target, "target player loses life",
+        "target player draws") reaches the one player chosen (CR 115.1): the move hits the
+        opponent, and a variant hits its controller instead. The walker gives the opponent's arc,
+        and both players' when it reads the target as either: the variant keeps one of them. The
+        effects aimed at one chosen player move together (one variant, not one per effect)."""
         out = [t]
         prefix = f"ability:{side}:{name}"
         groups = [group for ability, paths in self._player_arcs.items() if ability.rsplit(":", 1)[0] == prefix
                   for group in paths.values()]
         for group in groups:
-            foe = group.get("opponent" if side == "me" else "me")
-            if foe is None:
+            foes = group.get("opponent" if side == "me" else "me") or []
+            if not foes:
                 continue
-            own = group.get(side)
+            owns = group.get(side) or []
             variants = []
             for base in out:
-                if not any(arc is foe for arc in base.outputs):
+                there = [f for f in foes if any(arc is f for arc in base.outputs)]
+                if not there:
                     variants.append(base)  # a variant aimed at a creature dropped the player's arc
                     continue
-                kept = [arc for arc in base.outputs if own is None or arc is not own]
-                aimed = [arc for arc in base.outputs if arc is not foe]
-                if own is None or not any(arc is own for arc in base.outputs):
-                    aimed.append((f"lifeLost:{side}", foe[1]))
+                kept = [arc for arc in base.outputs if not any(arc is o for o in owns)]
+                aimed = [arc for arc in base.outputs if not any(arc is f for f in foes)]
+                for foe in there:
+                    # the same effect on its controller: the walker's own arc, else the foe's mirrored
+                    place = f"{foe[0].rsplit(':', 1)[0]}:{side}"
+                    if not any(arc[0] == place and any(arc is o for o in owns) for arc in base.outputs):
+                        aimed.append((place, foe[1]))
                 variants.append(Transition(
                     base.id, base.kind, base.side, base.card, base.label, inputs=list(base.inputs),
                     reads=list(base.reads), guards=list(base.guards), outputs=kept, generic=base.generic,
@@ -3334,6 +3354,22 @@ class NetBuilder:
         if event:
             arcs += self.signal(f"{event}:{side}", name)
         return arcs
+
+    def _tokens_enter(self, side: str, token: str, amount: Expr) -> list[tuple[str, Expr]]:
+        """Creature tokens made by an effect enter the battlefield (CR 111.1): "whenever a
+        creature enters" triggers fire once per token. A constant number of them is exact; a number
+        read as the move fires (X) fires them that many times while a listener is there."""
+        out: list[tuple[str, Expr]] = []
+        count = amount.constant()
+        for place, weight in self.signal(f"creatureEnters:{side}", token):
+            if not isinstance(weight, Lin):
+                continue
+            if count is not None:
+                if count > 0:
+                    out.append((place, Lin(weight.const * count, tuple((c * count, p, h) for c, p, h in weight.terms))))
+            else:
+                out.append((place, Least(amount, Lin(weight.const * 1e6, tuple((c * 1e6, p, h) for c, p, h in weight.terms)))))
+        return out
 
     def signal(self, event: str, entering: str | None = None) -> list[tuple[str, Expr]]:
         """The trigger places an event feeds, one token per source on the battlefield; a trigger
