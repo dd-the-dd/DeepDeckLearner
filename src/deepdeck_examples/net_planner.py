@@ -37,10 +37,15 @@ from .effect_graph.petri import (
     marking_from_decision,
 )
 from .effect_graph.search import NetSearch, SearchResult, Step
+from .phase_clock import PhaseClock
 
 PLANNED = frozenset({"priority", "attackers", "blockers"})
-NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim"})
-"""Plan steps the Engine does by itself (mana is paid inside a cast's action)."""
+NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim", "attach"})
+"""Plan steps the Engine does by itself (mana is paid inside a cast's action; an Equipment
+attaches as its equip ability resolves, to the creature the activation targeted)."""
+PASSES = frozenset({"pass", "resolve"})
+"""Plan steps played by passing priority: a pass, or the resolution of an activation the plan
+left waiting on the stack (`held_activations`: the top one resolves once both players pass)."""
 GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard")
 MODEL = "net-astar/v1"
 
@@ -93,6 +98,12 @@ class NetPlannerAgent(Agent):
         self.unmapped: Counter[str] = Counter()
         """Plan steps with no legal Engine action, by transition kind and side (no card names)."""
         """The first planner errors (each falls back to Playbook v2)."""
+        self.clock = PhaseClock()
+        """The phases of the decision being made: `netPlan["phases"]` (ms by phase)."""
+        self.phase_ms: dict[str, float] = {}
+        """Each phase's ms over every decision with a `netPlan` (the summary's `phaseMs`)."""
+        self.phase_decisions: Counter[str] = Counter()
+        """The decisions each phase ran in."""
 
     def __getattr__(self, name: str) -> Any:
         if name == "fallback":
@@ -147,6 +158,7 @@ class NetPlannerAgent(Agent):
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         started = time.perf_counter()
+        self.clock.start()
         try:
             planned = self._planned_sacrifice(decision)
             if planned is not None:
@@ -169,13 +181,35 @@ class NetPlannerAgent(Agent):
         finally:
             if decision.kind in PLANNED:
                 self.decision_ms.append(1000 * (time.perf_counter() - started))
+            self._time_phases()
+
+    def _time_phases(self) -> None:
+        """The decision's phases (`clock`) into its `netPlan`: `phases` (ms by phase, `other` the
+        time no phase holds), `decisionMs` (the whole decision) and `phaseNotes` (cache hits)."""
+        explanation = self._explanation
+        if not isinstance(explanation, dict) or not isinstance(explanation.get("netPlan"), Mapping):
+            return
+        total, phases = self.clock.report()
+        for name, ms in phases.items():
+            self.phase_ms[name] = self.phase_ms.get(name, 0.0) + ms
+            self.phase_decisions[name] += 1
+        plan = {**explanation["netPlan"], "phases": phases, "decisionMs": total}  # type: ignore[dict-item]
+        if self.clock.notes:
+            plan["phaseNotes"] = dict(self.clock.notes)
+        # a copy: the explanation may be the fallback's own dict
+        self._explanation = {**explanation, "netPlan": plan}
+
+    async def _ask_fallback(self, decision: Decision) -> DecisionResponse:
+        """Playbook v2's answer (its time is the `playbookV2` phase)."""
+        with self.clock.phase("playbookV2"):
+            return await self.fallback.make_decision(decision)
 
     async def _fall_back(self, decision: Decision, reason: str | None,
                          search: SearchResult | None = None) -> DecisionResponse:
         if reason is not None:
             self.counters["fallback"] += 1
             self.counters[f"fallback.{reason}"] += 1
-        response = await self.fallback.make_decision(decision)
+        response = await self._ask_fallback(decision)
         explanation = getattr(self.fallback, "last_decision_explanation", None)
         self._explanation = explanation
         if reason is not None:
@@ -185,9 +219,11 @@ class NetPlannerAgent(Agent):
 
     def _search(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         net, search = self._net(decision)
-        marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
-                                        decks={"me": self._deck})
-        result = search.search(marking, max_nodes=self.max_nodes, max_seconds=self.max_ms / 1000)
+        with self.clock.phase("marking"):
+            marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
+                                            decks={"me": self._deck})
+        with self.clock.phase("search"):
+            result = search.search(marking, max_nodes=self.max_nodes, max_seconds=self.max_ms / 1000)
         self.search_ms.append(1000 * result.seconds)
         self.nodes.append(result.nodes)
         self.counters[f"search.{result.status}"] += 1
@@ -226,8 +262,12 @@ class NetPlannerAgent(Agent):
         self._known_depth = max(self._known_depth, known_library_depth(decision.game.raw))
         key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
         if key not in self._nets:
-            net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)
-            self._nets[key] = (net, NetSearch(net, "me"))
+            with self.clock.phase("buildNet"):
+                net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)
+                self._nets[key] = (net, NetSearch(net, "me"))
+            self.clock.note("buildNet", "built")
+        elif "buildNet" not in self.clock.notes:
+            self.clock.note("buildNet", "hit")
         return self._nets[key]
 
     def _reason(self, net: PetriNet, chosen: str, result: SearchResult) -> str:
@@ -249,7 +289,7 @@ class NetPlannerAgent(Agent):
         if result.status != "found":
             return await self._fall_back(decision, result.status, result)
         step = self._first_action(net, result.plan)
-        if step is None or net.transitions[step.transition].kind == "pass":
+        if step is None or net.transitions[step.transition].kind in PASSES:
             action = decision.first("passPriority")
             if action is None:
                 self._unmapped(f"pass with no passPriority ({decision.kind})")
@@ -263,7 +303,7 @@ class NetPlannerAgent(Agent):
         # The plan picks the card; Playbook v2 picks how (payment, targets) among its actions.
         narrowed = Decision(decision.request_id, decision.player_id,
                             {**decision.raw, "options": [a.raw for a in matches]}, decision.game)
-        response = await self.fallback.make_decision(narrowed)
+        response = await self._ask_fallback(narrowed)
         base = getattr(self.fallback, "last_decision_explanation", None)
         label = next((a.label for a in matches if a.id == response.action_id), None) or str(response.action_id)
         self._explain(decision, label, net, result, base)
@@ -301,6 +341,11 @@ class NetPlannerAgent(Agent):
         return None
 
     def _matching(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
+        """The Engine's legal actions for a plan step (its time is the `matching` phase)."""
+        with self.clock.phase("matching"):
+            return self._match_actions(decision, net, step)
+
+    def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
         t = net.transitions[step.transition]
         sacrificed = t.provenance.get("sacrifices")
         info = net.kinds.get(("me", sacrificed)) if isinstance(sacrificed, str) else None
@@ -423,4 +468,6 @@ class NetPlannerAgent(Agent):
                                "n": len(self.plan_lengths)},
                 "errors": self.errors, "unmapped": dict(self.unmapped),
                 "decisionMsList": [round(x, 1) for x in self.decision_ms],
-                "planLengths": self.plan_lengths}
+                "planLengths": self.plan_lengths,
+                "phaseMs": {name: {"total": round(ms, 2), "n": self.phase_decisions[name]}
+                            for name, ms in sorted(self.phase_ms.items(), key=lambda item: -item[1])}}
