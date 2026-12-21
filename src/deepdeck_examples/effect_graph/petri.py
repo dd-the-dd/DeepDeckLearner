@@ -9832,11 +9832,13 @@ class NetBuilder:
         that player copies that spell for each other creature [a player] controls that the spell
         could target; each copy targets a different one" (`target_cast_triggers`, CR 707.10c). A
         cast of one target aimed at a creature of a kind with that trigger does the copies too,
-        with it: its effect on each other creature of the copies' side that the spell and the
-        copy's filter accept. A change of control takes every such creature over (their places
-        moved to their stolen kinds, their counts with them); an effect on the creature where it
-        stays ("+N/+N") lands on each other kind there; another effect is not built
-        (`copyForEach:` unclassified). The copies resolve with the cast."""
+        with it: its effect on each other creature of the copies' side (the caster's, as the Engine
+        does it) that the spell and the copy's filter accept. A change of control takes every such
+        creature not the caster's already over (their places
+        moved to their stolen kinds, their counts with them); any other effect the spell's own
+        single-target variants resolve (damage marked or lethal, a pump, a removal, ...) is one
+        copy per other kind, resolved as that kind's variant (`_copy_each`); a spell with no
+        variant aimed at any other kind is not built (`copyForEach:` unclassified)."""
         from .graph import other
 
         for side, name, casters, item, rule in self.target_cast_triggers:
@@ -9860,8 +9862,10 @@ class NetBuilder:
                 copies: list[tuple[str, str, list[str]]] = []  # (side, kind, its battlefield places)
                 for alternative in alternatives:
                     controller = alternative.get("controller")
-                    holders = [side] if _controller_of_self(controller) else \
-                        [caster] if isinstance(controller, Mapping) else [side, other(side)]
+                    # "each other creature that player controls": the Engine aims the copies at
+                    # the casting player's creatures (the copies' controller), whatever player the
+                    # IR names (the trigger's controller included); no controller: either side
+                    holders = [caster] if isinstance(controller, Mapping) else [side, other(side)]
                     for (q, k), info in sorted(self.net.kinds.items()):
                         definition = self.definitions.get(q, {}).get(str(info.get("card")))
                         if q not in holders or q not in allowed or k in UNKNOWN_KINDS or \
@@ -9875,20 +9879,53 @@ class NetBuilder:
                 effect = str(t.provenance.get("effect"))
                 if effect == "gainControlPermanent":
                     self._steal_each(t, caster, copies)
-                elif t.provenance.get("targetKind") == (side, kind) and \
-                        not _arc_difference(t.inputs, base.inputs):
-                    added = [(p, w) for p, w in _arc_difference(t.outputs, base.outputs)
-                             if p.split(":", 2)[1:] == [side, str(kind)]]
-                    for q, k, zones in copies:
-                        if (q, k) == (side, kind):
-                            continue  # the kind's bonus is each of its creatures'
-                        there = Lin(0.0, tuple((BIG_GUARD, z, False) for z in zones))
-                        t.outputs += [(f"{p.split(':', 1)[0]}:{q}:{k}",
-                                       Least(w, there) if (w.constant() or 0) > 0 else w) for p, w in added]
-                else:
+                elif not self._copy_each(t, base, caster, (side, str(kind)), copies):
                     self.net.unclassified[f"copyForEach:{effect}"] += 1
                     continue
                 t.provenance = {**t.provenance, "copiesForEach": name}
+
+    def _copy_each(self, t: Transition, base: Transition, caster: str, aimed: tuple[str, str],
+                   copies: Sequence[tuple[str, str, list[str]]]) -> bool:
+        """The copies of a cast `t` of one target (`copies_for_each_target`), each its spell's own
+        effect on one other creature: per other kind of `copies` that a variant of the same spell
+        (`target_bases`) is aimed at, `t` puts a pending copy `copy:{caster}:{base.id}@{q}:{k}`
+        while a creature of that kind is there (CR 707.10c), which resolves at once (urgent) as
+        one of those variants does on its target: its target arcs and what it adds to its base
+        (damage marked or lethal, a pump, a removal, ...), not the spell's costs nor its card's
+        moves (a copy is not cast, CR 707.10). One copy per kind: what the net tracks of a kind
+        (its marked damage, its bonus) is one creature's. With its target gone, the copy fizzles
+        (CR 608.2b). False when no other kind has a variant."""
+        variants = [v for v in self.net.transitions.values()
+                    if self.target_bases.get(v.id) is base and v.kind == base.kind
+                    and not v.provenance.get("targets") and not v.provenance.get("copiesForEach")]
+        made = False
+        for q, k, zones in copies:
+            if (q, k) == aimed:
+                continue  # the creature it targets, and the others of its kind with it
+            own = [v for v in variants if v.provenance.get("target") == k and any(
+                p in zones for p, _ in (*_arc_difference(v.inputs, base.inputs), *_arc_difference(v.reads, base.reads)))]
+            if not own:
+                continue
+            pending = f"copy:{caster}:{base.id}@{q}:{k}"
+            t.outputs.append((pending, Least(const(1), Lin(0.0, tuple((BIG_GUARD, z, False) for z in zones)))))
+            made = True
+            if pending in self.net.places:
+                continue  # its resolutions made for another variant of the same cast
+            self.net.place(pending, "rule", caster)
+            for v in own:
+                self.net.add(Transition(
+                    f"{v.id}~copy", "resolve", caster, base.card, f"{v.label} (a copy)",
+                    inputs=[(pending, const(1)), *_arc_difference(v.inputs, base.inputs)],
+                    reads=_arc_difference(v.reads, base.reads), guards=_guard_difference(v.guards, base.guards),
+                    outputs=_arc_difference(v.outputs, base.outputs),
+                    transfers=[m for m in v.transfers if m not in base.transfers],
+                    resets=[r for r in v.resets if r not in base.resets], urgent=True,
+                    provenance={**v.provenance, "copyOf": base.id}))
+            self.net.add(Transition(
+                f"{base.id}@{q}:{k}~copy~fizzle", "resolve", caster, base.card, f"{base.label} -> {k} (a copy fizzles)",
+                inputs=[(pending, const(1))], guards=[Guard(z, "<=", const(0)) for z in zones], urgent=True,
+                provenance={"card": base.card, "copyOf": base.id, "fizzle": True}))
+        return made
 
     def _steal_each(self, t: Transition, caster: str, copies: Sequence[tuple[str, str, list[str]]]) -> None:
         """The copies of a change of control: each other creature of `copies` not the caster's

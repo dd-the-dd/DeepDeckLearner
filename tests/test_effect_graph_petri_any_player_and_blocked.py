@@ -38,7 +38,7 @@ BEAR: dict[str, Any] = {"name": "Bear", "typeLine": "Creature — Bear", "manaCo
                         "toughness": "2", "rules": []}
 
 
-def test_a_spell_of_mine_aimed_at_their_creature_is_copied_for_each_other_creature_of_theirs() -> None:
+def test_a_spell_of_mine_aimed_at_their_creature_triggers_their_copy_for_each_trigger() -> None:
     net = build_petri_net([STEAL] * 20, [MIRROR] * 10 + [BEAR] * 10)
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me:Steal": 1, "hand:me": 1, "mana:me": 1, "mana:me:U": 1,
@@ -46,7 +46,10 @@ def test_a_spell_of_mine_aimed_at_their_creature_is_copied_for_each_other_creatu
     move = next(t for t in net.transitions.values() if t.card == "Steal" and t.provenance.get("copiesForEach")
                 and net.enabled(marking, t) and any(p == "bf:opponent:Mirror" for p, _ in t.inputs))
     after = net.settle(net.fire(marking, move))
-    assert after.get("creatures:me") == 3 and not after.get("creatures:opponent")
+    # my spell fires their trigger ("a player"); its copies go to my own creatures (the caster's, as
+    # the Engine aims them), so only the targeted creature changes control
+    assert move.provenance.get("copiesForEach") == "Mirror"
+    assert after.get("creatures:me") == 1 and after.get("creatures:opponent") == 2 and after.get("bf:opponent:Bear") == 2
     assert not net.unclassified.get("trigger:spellCast:targets")
 
 
