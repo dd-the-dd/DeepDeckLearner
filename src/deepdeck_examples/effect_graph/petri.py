@@ -2154,6 +2154,9 @@ class NetBuilder:
         """Per creature kind: the flags of a dies-return trigger granted to it, and whether it
         returns tapped (`granted_returns`)."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
+        self.owed_picks: dict[str, tuple[Mapping[str, Any], str, str, str]] = {}
+        """Each pick a move of mine leaves the other player to make among their own cards (its
+        `owed:` place): (the `moves` edge, its source zone, its target, the card whose move it is)."""
         """Per pending `eachDestroy:` place: the sides, the filter, and the mode it belongs to."""
         self.untargetable: list[tuple[str, str, Any, str | None]] = []
         """(side, presence place, filter, source left out) of each "...you control have hexproof"."""
@@ -2760,6 +2763,14 @@ class NetBuilder:
                 _, owner, source = str(edge["from"]).split(":", 2)
                 _, owner_to, target = str(edge["to"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
+                if edge.get("chooser") not in {None, side} and owner == owner_to == edge.get("chooser") and \
+                        source == "graveyard" and target in {"creatures", "permanents"}:
+                    # the other player's own pick ("each player returns a creature card from their
+                    # graveyard"): theirs to make as the move resolves (`owed_pick_moves`)
+                    owed = self.net.place(f"owed:{owner}:pick:{name}:{index}", "rule", owner)
+                    outputs.append((owed, const(1)))
+                    self.owed_picks[owed] = (edge, source, target, name)
+                    continue
                 if source == "library" and target == "graveyard":
                     # mill: cards removed from the library, a counter that only grows
                     taken = Least(amount, tokens(f"lib:{owner}"))
@@ -5575,6 +5586,30 @@ class NetBuilder:
                 urgent=True, guards=[Guard(swept, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", gone)],
                 inputs=[(swept, tokens(swept))]))
 
+    def owed_pick_moves(self) -> None:
+        """A card the other player picks among their own as a move of mine resolves ("each player
+        returns a creature card from their graveyard to the battlefield", `owed_picks`): one move
+        of theirs per card of their list it may take, an owed choice (`owes`: the search branches
+        on each at their AND node), its card entering with its enter triggers (`picked_enters`);
+        none when they have no such card (urgent). No step ends before they pick (CR 608.2)."""
+        for owed, (edge, source, target, card) in sorted(self.owed_picks.items()):
+            owner = owed.split(":")[1]
+            base = Transition(f"pick:{owner}:{card}:{owed.rsplit(':', 1)[1]}", "trigger", owner, card,
+                              f"{owner} picks for {card}", inputs=[(owed, const(1))],
+                              provenance={"card": card, "owes": owed})
+            picked = [t for t in self._expand_picked(base, [(edge, source, target)]) if t is not base]
+            for t in picked:
+                self.net.add(t)
+            named = sorted({p for t in picked for p, _ in t.inputs if p.startswith(f"gy:{owner}:")})
+            none = [Guard(named[0], "<=", Lin(0.0, tuple((-1.0, p, False) for p in named[1:]), floor=-BIG_GUARD))] \
+                if named else []
+            self.net.add(Transition(
+                f"{base.id}:none", "clear", owner, card, f"{owner} has no card to pick for {card}", urgent=True,
+                inputs=[(owed, tokens(owed))], guards=[Guard(owed, ">=", const(1)), *none]))
+            for t in self.net.transitions.values():
+                if t.kind == "pass":
+                    t.guards.append(Guard(owed, "<=", const(0), ORDER))
+
     def picked_enters(self, only: Iterable[Transition] | None = None) -> None:
         """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
         a library) has its enter triggers there, as when it is cast (`self.etb`): its arcs, and a
@@ -7389,6 +7424,7 @@ class NetBuilder:
                     self.basic_mana(side, name, definition, rules)
         self.casts()
         self.animated_variants()
+        self.owed_pick_moves()
         self.picked_enters()
         self.granted_abilities()
         self.granted_returns()

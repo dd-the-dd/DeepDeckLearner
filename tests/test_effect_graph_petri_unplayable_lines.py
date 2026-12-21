@@ -180,3 +180,51 @@ def test_a_one_damage_ping_does_not_kill_either_of_two_creatures_shrunk_once() -
                                  "cast:me:Wither@Brute:another"))
     pings = [t for t in net.enabled_transitions(shrunk) if t.id.startswith("cast:me:Ping@Brute")]
     assert pings and not any(_kills(net, t, "bf:opponent:Brute") for t in pings)  # each is a 2/2 now
+
+
+# -- each player returns a creature card from their graveyard -----------------------------------------
+
+THEIR_GRAVEYARD = {"kind": "cardsInZone", "where": CREATURE, "zone": {"kind": "graveyard", "player": CONTROLLER}}
+ROUSE: dict[str, Any] = {  # each player returns a creature card from their graveyard to the battlefield
+    "name": "Rouse", "typeLine": "Sorcery", "manaCost": "{1}{B}",
+    "rules": [{"kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "forEachPlayer", "bind": "performer0", "players": {"kind": "eachPlayer"}, "effects": [
+            {"kind": "chooseCards", "id": "chosenZoneCards", "from": THEIR_GRAVEYARD, "player": CONTROLLER,
+             "performer": {"kind": "boundValue", "id": "performer0"},
+             "count": {"kind": "minimum", "operands": [ONE, {"kind": "countObjects", "objects": THEIR_GRAVEYARD}]}},
+            {"kind": "moveCards", "bind": "movedOntoBattlefield",
+             "cards": {"kind": "decisionResult", "decisionId": "chosenZoneCards"},
+             "performer": {"kind": "boundValue", "id": "performer0"},
+             "to": {"kind": "battlefield", "player": CONTROLLER, "tapped": False}}]}]}]}
+
+
+def _enters(effect: dict[str, Any]) -> dict[str, Any]:
+    return {"kind": "triggeredAbility", "source": SELF, "event": {"kind": "enterBattlefield", "object": SELF},
+            "effects": [effect]}
+
+
+DRAINER = _creature("Drainer", 1, 1, [_enters({"kind": "loseLife", "amount": {"kind": "integer", "value": 2},
+                                               "player": {"kind": "opponentsOf", "player": CONTROLLER}})])
+MENDER = _creature("Mender", 1, 1, [_enters({"kind": "gainLife", "player": CONTROLLER,
+                                             "amount": {"kind": "integer", "value": 3}})])
+FLYER = _creature("Flyer", 2, 2, [{"kind": "keywordAbility", "source": SELF, "ability": {"kind": "flying"}}])
+
+
+def test_each_player_returns_a_creature_card_the_opponents_one_is_their_pick() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+
+    net = build_petri_net([ROUSE] * 6 + [DRAINER] * 7 + [FLYER] * 7, [MENDER] * 10 + [BEAR] * 10)
+    theirs = {tid: t for tid, t in net.transitions.items() if t.side == "opponent" and t.provenance.get("owes")
+              and t.provenance.get("card") == "Rouse"}
+    assert {t.provenance.get("picks") for t in theirs.values()} >= {"Mender", "Bear"}  # one per card of theirs
+    mender = next(t for t in theirs.values() if t.provenance.get("picks") == "Mender")
+    assert ("lifeGained:opponent", 3.0) in [(p, w.value({})) for p, w in mender.outputs]  # its enter trigger
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Rouse": 1, "mana:me": 2, "mana:me:B": 2,
+                    "gy:me:Drainer": 1, "gy:me": 1, "bf:me:Flyer": 1, "creatures:me": 1, "perms:me": 1,
+                    "startLife:opponent": 4, "gy:opponent:Mender": 1, "gy:opponent": 1})
+    # my Drainer takes 2, my flyer 2 more: 4, unless their Mender comes back and gains them 3
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=3000, max_seconds=30)
+    assert result.status != "proven"
+    alone = {**marking, "gy:opponent:Mender": 0, "gy:opponent": 0}  # nothing of theirs to return
+    assert AndOrSearch(net, "me").prove(alone, max_nodes=3000, max_seconds=30).status == "proven"

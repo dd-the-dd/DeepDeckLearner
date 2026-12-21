@@ -139,6 +139,9 @@ class CardWalker:
         """The event of the trigger being walked: whose permanent it is, for "that creature's controller"."""
         self.ability = ""
         self.index: int | None = None
+        self.chooser: str | None = None
+        """The player who picks the cards a `moveCards` moves, when it is not the card's
+        controller (the opponent's own pick under "each player"): kept on its `moves` edges."""
 
     # -- helpers --------------------------------------------------------------
 
@@ -706,6 +709,7 @@ class CardWalker:
         elif kind == "forEachPlayer":
             self.players[str(effect.get("bind", ""))] = effect.get("players")
             self.effects(effect.get("effects") or [], f"{path}.effects", optional=optional)
+            self.each_player_picks(effect, path, optional)
         elif kind == "drawCards":
             count, power_of = self.scaled(effect.get("count"))
             for s in self.sides(effect.get("player")):
@@ -1162,6 +1166,27 @@ class CardWalker:
             return None if inner is None else {**inner, "where": cards.get("where") or inner.get("where")}
         return None
 
+    def each_player_picks(self, effect: Mapping[str, Any], path: str, optional: bool) -> None:
+        """"Each player returns a creature card from their graveyard": a `chooseCards` and a
+        `moveCards` that the player bound by `forEachPlayer` performs (`performer`), whose
+        "controllerOf self" is that player. Walked once as mine (`effects`), then once more as
+        the opponent's: their zones, their pick (`chooser`)."""
+        bind = str(effect.get("bind", ""))
+        if other(self.side) not in self.sides(effect.get("players")) or \
+                self.side not in self.sides(effect.get("players")):
+            return
+        theirs = {"kind": "opponentsOf", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}
+        for e, inner in enumerate(effect.get("effects") or []):
+            performer = inner.get("performer") if isinstance(inner, Mapping) else None
+            if not isinstance(performer, Mapping) or performer.get("kind") != "boundValue" or \
+                    str(performer.get("id", "")) != bind or inner.get("kind") not in {"chooseCards", "moveCards"}:
+                continue
+            self.chooser = other(self.side)
+            try:
+                self.effect(_as_player(inner, theirs), f"{path}.effects[{e}]", optional)
+            finally:
+                self.chooser = None
+
     def move(self, effect: Mapping[str, Any], path: str, optional: bool | None) -> None:
         cards = effect.get("cards") or {}
         where = None
@@ -1235,7 +1260,7 @@ class CardWalker:
                 self.emit(
                     "moves", origin, target, path, via=self.ability, quantity=quantity,
                     filter=filter_, optional=optional, chosen=source.get("chosen"),
-                    position=to.get("position"),
+                    position=to.get("position"), **({"chooser": self.chooser} if self.chooser else {}),
                 )
                 own = origin == self.b.resource(self.side, "graveyard")
                 if own and target.split(":")[-1] in {"library", "hand"}:
@@ -1243,6 +1268,17 @@ class CardWalker:
                     # (Mystic Sanctuary puts a spell on top, Life from the Loam returns lands).
                     self.emit("recurs", self.ability, origin, path, to=target, filter=filter_,
                               position=to.get("position"))
+
+
+def _as_player(node: Any, player: Mapping[str, Any]) -> Any:
+    """`node` with each "controllerOf self" read as `player` (an effect a bound player performs)."""
+    if isinstance(node, Mapping):
+        if node.get("kind") == "controllerOf" and (node.get("object") or {}).get("kind") == "self":
+            return player
+        return {key: _as_player(value, player) for key, value in node.items()}
+    if isinstance(node, list):
+        return [_as_player(value, player) for value in node]
+    return node
 
 
 def walk_card(builder: GraphBuilder, side: str, definition: Mapping[str, Any]) -> None:
