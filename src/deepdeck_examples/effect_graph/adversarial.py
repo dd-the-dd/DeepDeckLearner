@@ -36,6 +36,15 @@ the net says I have seen and ordered the whole library left (`libSeen:{player}` 
 (an AND node over the outcomes). The opponent's hand is what the net knows of it: puzzles are full
 information, where everything is 0 or 1. Next: determinization (sample whole hidden hands and
 vote) instead of independent per-card probabilities.
+
+Loop acceleration (`AndOrSearch.accelerate`, off by default): a cycle of my moves after which
+every live place is at least where it was and one is higher (Karp and Miller 1969's covering
+test), the step, the windows and the opponent's places unchanged, is a pump. Played one move at
+a time, a pump run hundreds of times is a line no proof-number budget reaches. Once a pump is
+seen on the descent path, each node of mine where it runs gets a loop child: the position after
+it ran K times, fired for real (no symbolic marking enters the tree), the pass being the
+opponent's only reply at each of its windows (checked with the verification's reply generator).
+The tree records it as one step, `Step(loop_id(body), K)`, at most `LOOP_K_MAX` iterations.
 """
 
 from __future__ import annotations
@@ -161,6 +170,46 @@ WALK_CHECK = 16
 """Block declarations walked between two looks at the walk's clock."""
 COMBAT_PASSES = 16
 """Passes a block declaration is followed through to the end of combat (`AndOrSearch._survives_combat`)."""
+LOOP = "loop:"
+"""The id prefix of a loop step (`AndOrSearch.accelerate`): `Step(loop_id(body), K)` stands for the
+body's moves played K times in a row, the opponent passing at each of its windows. It is no
+transition of the net."""
+LOOP_MOVES = " || "
+LOOP_STEPS = " ++ "
+LOOP_TIMES = "*"
+"""How a loop step's id spells its body (`loop_id`, `loop_body`): moves, then each move's steps,
+then a step fired more than once."""
+LOOP_K_MAX = 1024
+"""The most iterations one loop step may stand for (`AndOrSearch.loop_k_max`). The follower plays
+each iteration through the Engine (about ten decisions each), so a proof needing more is refused:
+no loop step above it is ever made. Provisional: the follower derives it from the Engine's limits."""
+LOOP_LOOKBACK = 32
+"""Earlier nodes of mine on the descent path a node is compared with to find a pumping cycle."""
+LOOP_PUMPS = 64
+"""Pumping cycles one search keeps (`AndOrSearch._pumps`)."""
+CONTROL_PLACES = ("phase:", "window:", "held:", "stack:", "trig:")
+"""Places a pumping cycle must leave as they were: the step, the windows, nothing waiting on the
+stack, no trigger waiting to go there."""
+
+
+def loop_id(body: Sequence[Sequence[Step]]) -> str:
+    """The id of a loop step over `body` (my moves, each its steps: mana first, the action, the
+    forced passes)."""
+    return LOOP + LOOP_MOVES.join(
+        LOOP_STEPS.join(s.transition if s.times == 1 else f"{s.transition}{LOOP_TIMES}{s.times}" for s in move)
+        for move in body)
+
+
+def loop_body(step_id: str) -> tuple[tuple[Step, ...], ...]:
+    """The body a loop step's id spells (`loop_id`)."""
+    moves: list[tuple[Step, ...]] = []
+    for move in step_id[len(LOOP):].split(LOOP_MOVES):
+        steps: list[Step] = []
+        for part in move.split(LOOP_STEPS):
+            head, sep, tail = part.rpartition(LOOP_TIMES)
+            steps.append(Step(head, int(tail)) if sep and tail.isdigit() else Step(part))
+        moves.append(tuple(steps))
+    return tuple(moves)
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -810,6 +859,9 @@ class Node:
     below it is the other worker's (`parallel.py` grafts it), its flags are kept here."""
     source: int = -1
     """An imported node's worker (the one that solved it)."""
+    via_flags: int = 0
+    """The approximation flags of the positions a loop step went through to reach this node
+    (`AndOrSearch.accelerate`): they are no nodes of the tree, so their flags are kept here."""
     hkey: int = field(default=-1, repr=False, compare=False)
     """Its position's 128-bit hash (`position_hash`), the key of the transposition table and of
     the shared one; -1 before it is computed."""
@@ -1083,6 +1135,33 @@ class AndOrSearch:
         """Whether the last `prove`'s block walk stopped at its time budget (`missing_replies`)."""
         self._attacked: dict[str, str] = {}
         """Each block transition's attacker kind (`block_parts`)."""
+        self.accelerate = os.environ.get("DEEPDECK_LOOP_ACCELERATION", "") == "1"
+        """Loop acceleration (off by default, `DEEPDECK_LOOP_ACCELERATION=1` turns it on): a cycle
+        of my moves that leaves every place it changes higher (a pump, `_pump_delta`) is learned
+        from the descent path (`_learn`), and every node of mine where it can run gets one more
+        child: the position after the cycle played K times for real (`_macro`), the opponent's
+        only reply at each of its windows being the pass. K is the smallest count past which the
+        relaxed h of the predicted position stops improving (`_choose_k`); a disproven loop child
+        brings one with 2K (`_escalate`), up to `loop_k_max`. A loop child only adds a move, so a
+        proof through it is a proof (its positions are real) and it never makes a disproof. Off
+        until the follower can play a loop step through the Engine."""
+        self.loop_k_max = LOOP_K_MAX
+        self._pumps: dict[str, tuple[tuple[Step, ...], ...]] = {}
+        """The pumping cycles learned (`_learn`), by loop step id: offered at every node of mine."""
+        self._escalated: set[tuple[int, str, int]] = set()
+        """(node, loop, K) whose disproof already brought a loop child with more iterations."""
+        self._disproved = False
+        """Whether a node expanded in this search is disproven: a pump learned after it may be a
+        child that node lacks (`_loop_cut`)."""
+        self._loop_cut = False
+        """A disproof in the kept tree may rest on loop acceleration's limits: a pump learned
+        after a node was disproven (`_learn`), or a disproven loop child already at `loop_k_max`
+        (`_escalate`). Like a cut below the root (`Node.cut`), it makes a disproof `UNPROVEN`
+        (`verdict`) and keeps it unpublished (`_publish`); proofs still stand."""
+        self._horizon = True
+        self._my_ids: frozenset[str] | None = None
+        self._reply_choices: list[Transition] | None = None
+        self._theirs: dict[str, bool] = {}
 
     # -- evaluations, cached per marking
 
@@ -1481,9 +1560,10 @@ class AndOrSearch:
             root = self._table.get(self._key(fresh))
             if root is not None and not self._same(root, fresh):
                 root = None  # another position with the same hash
-            elif root is not None and root.disproven and root.cut:
+            elif root is not None and root.disproven and (root.cut or self._loop_cut):
                 # disproven through cycle cuts made on the old root's paths: not a loss, and the
                 # new root's paths differ; search it afresh (as a budget's tree goes on searching)
+                # (a disproof resting on loop acceleration's limits too, `_loop_cut`)
                 root = None
         self.resumed = root is not None
         """Whether the last `prove` went on from the kept tree."""
@@ -1494,6 +1574,11 @@ class AndOrSearch:
         self._tree: tuple[frozenset[str], bool, Holdings | None] | None = tree
         self._root = root
         self.cuts = 0
+        self._horizon = horizon
+        self._disproved = self.resumed  # the kept tree may hold disproofs
+        if not self.resumed:
+            self._escalated = set()
+            self._loop_cut = False
         self.disproofs = Counter()
         nodes = 0
         self.memory_stopped = False
@@ -1542,13 +1627,13 @@ class AndOrSearch:
 
     def verdict(self, root: Node) -> str:
         """The search's status at `root`: `PROVEN`; `DISPROVEN` when every line was refuted;
-        `UNPROVEN` when the disproof rests on a cut (`Node.cut`, `DISPROOF_SOURCES`); else
-        `BUDGET` (also a disproof under the partial-order reduction, which may leave out an
-        answer's window)."""
+        `UNPROVEN` when the disproof rests on a cut (`Node.cut`, `DISPROOF_SOURCES`) or on loop
+        acceleration's limits (`_loop_cut`); else `BUDGET` (also a disproof under the partial-order
+        reduction, which may leave out an answer's window)."""
         if root.proven:
             return PROVEN
         if root.disproven and not self.reduce:
-            return UNPROVEN if root.cut else DISPROVEN
+            return UNPROVEN if root.cut or self._loop_cut else DISPROVEN
         return BUDGET
 
     def _run(self, root: Node, their_plan: frozenset[str], horizon: bool, nodes: int, max_nodes: int,
@@ -1592,7 +1677,7 @@ class AndOrSearch:
                 # (a node another worker solved, imported now or before, is not expanded here)
                 nodes += 1
                 self.expanded = nodes
-                self._expand(current, their_plan, horizon)
+                self._expand(current, their_plan, horizon, path)
             self._propagate(current)
         return nodes
 
@@ -1799,9 +1884,7 @@ class AndOrSearch:
                 have.add(key)
                 out.append((steps, child))
 
-        if self._every_reply is None:
-            self._every_reply = Mover(self.net, self.opponent, relevant=None, own_turn_moves=False)
-        mover = self._every_reply
+        mover = self._reply_mover()
         choices = [t for t in mover.choices if t.kind not in {"block", "attack"}]
         reached: dict[Any, tuple[tuple[Step, ...], dict[str, float]]] = {}
         for steps, child in mover.moves(marking, choices=choices, forced=False, after=node.after):
@@ -1829,6 +1912,12 @@ class AndOrSearch:
         for steps, child in reached.values():
             offer(steps, Node(child, mine=False, after=steps[-1].transition))
         return out, state
+
+    def _reply_mover(self) -> Mover:
+        """The opponent's moves with nothing left out: the verification's reply generator."""
+        if self._every_reply is None:
+            self._every_reply = Mover(self.net, self.opponent, relevant=None, own_turn_moves=False)
+        return self._every_reply
 
     def _walk_over(self) -> bool:
         """Whether the block walk is past its time budget (`walk_budget`, `verify_walk_share`)."""
@@ -2154,7 +2243,8 @@ class AndOrSearch:
         if node.pn == 0:
             self.shared.publish(self.shared_key(node), SHARED_PROVEN, self._proof_flags(node))
             return
-        if node.cut or node.held or self.reduce or (node is self._root and self.root_part is not None):
+        if node.cut or self._loop_cut or node.held or self.reduce or \
+                (node is self._root and self.root_part is not None):
             return
         node.flags = 0
         self.shared.publish(self.shared_key(node), SHARED_DISPROVEN, 0)
@@ -2179,7 +2269,11 @@ class AndOrSearch:
 
     def _own_flags(self, node: Node) -> int:
         flags = SOME_BLOCKS if not node.mine and node.some_blocks else 0
-        marking = node.marking
+        return flags | node.via_flags | self._marking_flags(node.marking)
+
+    def _marking_flags(self, marking: Mapping[str, float]) -> int:
+        """The bits of the approximation places `marking` holds tokens in."""
+        flags = 0
         for place, bit in self._approx_bits:
             if marking.get(place, 0.0) > 0:
                 flags |= bit
@@ -2239,7 +2333,10 @@ class AndOrSearch:
                 if self.net.transitions[steps[-1].transition].kind != "draw"]
         return [*rest, (draws[0][0], chance)]
 
-    def _expand(self, node: Node, their_plan: frozenset[str], horizon: bool) -> None:
+    def _expand(self, node: Node, their_plan: frozenset[str], horizon: bool,
+                path: Sequence[Node] = ()) -> None:
+        """Make `node`'s children. `path`: the descent from the root to it (itself last), where
+        loop acceleration looks for a pumping cycle (`_learn`)."""
         if node.outcomes is not None:
             children = node.outcomes
         elif node.mine:
@@ -2249,6 +2346,8 @@ class AndOrSearch:
             node.held = first and self.held_back
             if self.reduce:
                 children = self._asleep(node, children)
+            if self.accelerate:
+                children = [*children, *self._loop_children(node, path, horizon)]
         else:
             children = self.their_children(node, self.landmarks_at(node.marking), their_plan)
             if node.sleep and children and not children[0][0]:
@@ -2262,22 +2361,7 @@ class AndOrSearch:
         node.children = []
         node.loops = None  # (a node expanded again: its cycle cuts are found again)
         for steps, child in children:
-            # transpositions: one node per position (moves in another order reach the same one)
-            key = self._key(child)
-            known = self._table.get(key)
-            if known is None:
-                self._table[key] = child
-            elif known is not child:
-                if self._same(known, child):
-                    if known.children is None:
-                        known.sleep &= child.sleep  # reached again: only what sleeps on both ways
-                    child = known
-                else:
-                    self.collisions += 1  # another position with the same hash: kept apart
-            child.parents.append(node)
-            if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
-                self._init(child, horizon)  # a finished game needs no h: its numbers are known now
-            node.children.append((steps, child))
+            self._attach(node, steps, child, horizon)
         if not node.children:
             node.pn, node.dn = (INF, 0.0) if node.mine else (0.0, INF)
             if node.mine:
@@ -2301,9 +2385,359 @@ class AndOrSearch:
         here = marking_key(node.marking)
         return any(marking_key(child) != here for _, child in mover.moves(node.marking))
 
+    def _attach(self, node: Node, steps: tuple[Step, ...], child: Node, horizon: bool) -> None:
+        """Add `child` to `node`'s children: the table's node when it holds that position."""
+        # transpositions: one node per position (moves in another order reach the same one)
+        key = self._key(child)
+        known = self._table.get(key)
+        if known is None:
+            self._table[key] = child
+        elif known is not child:
+            if self._same(known, child):
+                if known.children is None:
+                    known.sleep &= child.sleep  # reached again: only what sleeps on both ways
+                if child.via_flags:
+                    # reached through a loop step: its positions' approximations count too
+                    known.via_flags |= child.via_flags
+                    if known.flags >= 0:
+                        known.flags |= child.via_flags
+                child = known
+            else:
+                self.collisions += 1  # another position with the same hash: kept apart
+        child.parents.append(node)
+        if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
+            self._init(child, horizon)  # a finished game needs no h: its numbers are known now
+        assert node.children is not None
+        node.children.append((steps, child))
+
+    # -- loop acceleration (`accelerate`)
+
+    def _loop_children(self, node: Node, path: Sequence[Node], horizon: bool) -> list[tuple[tuple[Step, ...], Node]]:
+        """At one of my nodes: learn a pumping cycle from the descent path (`_learn`), then one
+        loop child per pump learned that runs here (`_macro`)."""
+        if node.outcomes is not None or not node.mine:
+            return []
+        if path and path[-1] is node:
+            self._learn(node, path)
+        out: list[tuple[tuple[Step, ...], Node]] = []
+        for step_id, body in list(self._pumps.items()):
+            made = self._macro(node.marking, step_id, body, horizon)
+            if made is not None:
+                out.append(made)
+        return out
+
+    def _learn(self, node: Node, path: Sequence[Node]) -> None:
+        """Compare `node` with the earlier nodes of mine on `path` (the newest first, up to
+        `LOOP_LOOKBACK`): the first whose position it covers (`_pump_delta`) along a body of my
+        moves and the opponent's passes (`_body`) is a pump, kept in `_pumps`."""
+        seen = 0
+        for j in range(len(path) - 2, -1, -1):
+            earlier = path[j]
+            if not earlier.mine or earlier.outcomes is not None:
+                continue
+            seen += 1
+            if seen > LOOP_LOOKBACK:
+                return
+            if self._pump_delta(earlier.marking, node.marking) is None:
+                continue
+            body = self._body(path, j)
+            if body is None:
+                continue
+            step_id = loop_id(body)
+            if step_id not in self._pumps and len(self._pumps) < LOOP_PUMPS:
+                self._pumps[step_id] = body
+                if self._disproved:
+                    # a node disproven before may lack this pump's loop child: a disproof from now
+                    # on may rest on that: unproven, never published (a proof still is)
+                    self._loop_cut = True
+            return
+
+    def _body(self, path: Sequence[Node], start: int) -> tuple[tuple[Step, ...], ...] | None:
+        """My moves along `path` from its node `start` to its last one, the opponent passing at
+        each of its windows: None when the way holds anything else (an answer of theirs, a block
+        window, a draw I do not choose, a loop step)."""
+        moves: list[tuple[Step, ...]] = []
+        for i in range(start, len(path) - 1):
+            here, there = path[i], path[i + 1]
+            steps = next((s for s, c in here.children or [] if c is there), None)
+            if steps is None:
+                return None
+            if not here.mine:
+                if steps or not there.mine or here.outcomes is not None or here.blocks_ok:
+                    return None
+                continue
+            if not steps or there.outcomes is not None or (not there.mine and there.blocks_ok):
+                return None
+            for s in steps:
+                t = self.net.transitions.get(s.transition)
+                if t is None or t.kind == "draw":
+                    return None
+            moves.append(tuple(steps))
+        return tuple(moves) if moves else None
+
+    def _pump_delta(self, before: Mapping[str, float], after: Mapping[str, float]) -> dict[str, float] | None:
+        """`after - before` on the live places (`_dead` left out) when it is a pump's: no place
+        lower, some place higher, the control places (`CONTROL_PLACES`) and the opponent's places
+        as they were, nothing waiting on the stack. None otherwise."""
+        if self.net.waiting(before) or self.net.waiting(after):
+            return None
+        dead = self._dead()
+        delta: dict[str, float] = {}
+        for place in set(before) | set(after):
+            if place in dead:
+                continue
+            d = after.get(place, 0.0) - before.get(place, 0.0)
+            if -1e-9 <= d <= 1e-9:
+                continue
+            if d < 0 or place.startswith(CONTROL_PLACES) or self._their_place(place):
+                return None
+            delta[place] = d
+        return delta or None
+
+    def _their_place(self, place: str) -> bool:
+        known = self._theirs.get(place)
+        if known is None:
+            known = self._theirs[place] = self.opponent in place.split(":")[1:]
+        return known
+
+    def _macro(self, marking: Mapping[str, float], step_id: str, body: tuple[tuple[Step, ...], ...],
+               horizon: bool, k: int | None = None) -> tuple[tuple[Step, ...], Node] | None:
+        """A loop child at a node of mine: the position after `body` played K times for real
+        from `marking` (`_unroll`), K chosen by `_choose_k` (or `k`), capped by what the guards
+        allow (`_ray_cap`) and by `loop_k_max`. None when the body does not pump at least twice
+        from here (or K would be below 2)."""
+        once, done, flags = self._unroll(marking, body, 1, horizon)
+        if done < 1:
+            return None
+        delta = self._pump_delta(marking, once)
+        if delta is None:
+            return None
+        kmax = min(self.loop_k_max, self._ray_cap(marking, once, body))
+        if kmax < 2:
+            return None
+        if k is None:
+            k = self._choose_k(marking, delta, kmax)
+            if k < 2:
+                return None
+        k = min(k, kmax)
+        end, more, rest = self._unroll(once, body, k - 1, horizon)
+        if 1 + more < 2:
+            return None
+        child = Node(end, mine=True)
+        child.via_flags = flags | rest
+        return (Step(step_id, 1 + more),), child
+
+    def _choose_k(self, marking: Mapping[str, float], delta: Mapping[str, float], kmax: int) -> int:
+        """The smallest K at which the relaxed h of the predicted position `marking + K * delta`
+        stops improving: doubled from 1 while h improves (up to `kmax`), then a binary search
+        below the last K that improved. 0 when one iteration does not improve h."""
+
+        def value(times: int) -> float:
+            predicted = dict(marking)
+            for place, d in delta.items():
+                predicted[place] = predicted.get(place, 0.0) + times * d
+            return self.h(predicted).h
+
+        low, k, best = 0, 0, value(0)
+        while True:
+            nxt = max(1, min(2 * k, kmax))
+            if nxt <= k:
+                if k >= self.loop_k_max:
+                    self._loop_cut = True  # still improving at the cap: a disproof may rest on it
+                break
+            got = value(nxt)
+            if got >= best:
+                break
+            low, k, best = k, nxt, got
+        while k - low > 1:
+            mid = (low + k) // 2
+            if value(mid) <= best:
+                k = mid
+            else:
+                low = mid
+        return k
+
+    def _ray_cap(self, marking: Mapping[str, float], once: Mapping[str, float],
+                 body: tuple[tuple[Step, ...], ...]) -> int:
+        """How many iterations the guards, weights and once-only limits (`max_fires`) of the
+        body's moves allow along the ray `marking + k * (once - marking)`: each test whose slack
+        shrinks each iteration (an upper bound on a growing place, a weight that grows) caps K at
+        its slack over its rate. A prediction: the unroll is the proof (`_unroll`)."""
+        cap = self.loop_k_max
+        seen: set[str] = set()
+        for move in body:
+            for step in move:
+                t = self.net.transitions.get(step.transition)
+                if t is None or t.id in seen:
+                    continue
+                seen.add(t.id)
+                if t.max_fires is not None:
+                    place = f"fired:{t.id}"
+                    rate = once.get(place, 0.0) - marking.get(place, 0.0)
+                    if rate > 1e-9:
+                        left = t.max_fires - marking.get(place, 0.0)
+                        cap = min(cap, int(math.floor(left / rate + 1e-9)))
+                for before, after in self._slacks(t, marking, once):
+                    if after < before - 1e-9:
+                        cap = min(cap, int(math.floor(max(0.0, before) / (before - after) + 1e-9)) + 1)
+        return max(0, cap)
+
+    @staticmethod
+    def _slacks(t: Transition, marking: Mapping[str, float],
+                once: Mapping[str, float]) -> list[tuple[float, float]]:
+        """Each test of `t` (guard, input, read) as its slack at `marking` and at `once`."""
+        out: list[tuple[float, float]] = []
+        for g in t.guards:
+            if g.op == ">=":
+                out.append((marking.get(g.place, 0.0) - g.rhs.value(marking),
+                            once.get(g.place, 0.0) - g.rhs.value(once)))
+            else:
+                out.append((g.rhs.value(marking) - marking.get(g.place, 0.0),
+                            g.rhs.value(once) - once.get(g.place, 0.0)))
+        for place, w in [*t.inputs, *t.reads]:
+            if w.constant() is None:
+                out.append((marking.get(place, 0.0) - w.value(marking), once.get(place, 0.0) - w.value(once)))
+        return out
+
+    def _unroll(self, marking: Mapping[str, float], body: tuple[tuple[Step, ...], ...], k: int,
+                horizon: bool) -> tuple[dict[str, float], int, int]:
+        """`body` played up to `k` times for real from `marking` (`_iterate`), stopping at the
+        first iteration that fails or is no pump's (`_pump_delta` against the iteration before):
+        the position reached, the iterations played, the approximation flags of the positions
+        gone through."""
+        current = dict(marking)
+        done = flags = 0
+        for _ in range(max(0, k)):
+            step = self._iterate(current, body, horizon)
+            if step is None:
+                break
+            after, more = step
+            if self._pump_delta(current, after) is None:
+                break
+            current = after
+            flags |= more
+            done += 1
+        return current, done, flags
+
+    def _iterate(self, marking: Mapping[str, float], body: tuple[tuple[Step, ...], ...],
+                 horizon: bool) -> tuple[dict[str, float], int] | None:
+        """One iteration of `body` (`_replay`), or None when a move of it fails."""
+        current = dict(marking)
+        flags = 0
+        for move in body:
+            step = self._replay(current, move, horizon)
+            if step is None:
+                return None
+            current, more = step
+            flags |= more
+        return current, flags
+
+    def _replay(self, marking: Mapping[str, float], steps: tuple[Step, ...],
+                horizon: bool) -> tuple[dict[str, float], int] | None:
+        """My move `steps` from `marking` as the tree's edge plays it (`my_children`): a legal
+        move of the search's (not banned, not held out, a waiting trigger of mine first), each
+        step enabled, mana first, the action, the settle, then the forced passes (`_follow`, which
+        must take the same ones). Unless it is a land or an attack, the opponent then answers at
+        the verification's standard: the pass must be their only reply (no choice they owe, no
+        block window, no response that changes the position: `_only_pass`); a move waiting on
+        the stack then resolves. None when anything fails, or a game end comes on the way.
+        Returns the position reached (mine to move) and the approximation flags gone through."""
+        net = self.net
+        at = next((i for i, s in enumerate(steps)
+                   if s.transition not in net.transitions or net.transitions[s.transition].kind != "mana"), None)
+        if at is None:
+            return None
+        action = steps[at]
+        t = net.transitions.get(action.transition)
+        if t is None or t.kind == "draw":
+            return None
+        if self._my_ids is None:
+            self._my_ids = frozenset(x.id for x in [*self.my_moves.choices, *self.my_moves.forced])
+        mover = self.my_moves
+        if t.id not in self._my_ids or t.id in mover.banned or t.id in mover.held_out:
+            return None
+        triggers = mover.triggers_first(marking, {p for p, v in marking.items() if v > 0})
+        if triggers and all(x.id != t.id for x in triggers):
+            return None
+        current = dict(marking)
+        for s in steps[:at]:
+            m = net.transitions[s.transition]
+            if not net.enabled(current, m):
+                return None
+            current = net.fire(current, m)
+        for _ in range(action.times):
+            if not net.enabled(current, t):
+                return None
+            current = net.fire(current, t)
+        child = net.settle(current)
+        if marking_key(child) == marking_key(marking):
+            return None  # the tree has no such move (`my_children`)
+        flags = self._marking_flags(child)
+        if t.kind in {"attack", "land"}:
+            if at + 1 != len(steps) or self.terminal(child, horizon=horizon) is not None:
+                return None
+            return child, flags
+        chain, child = self._follow(steps[:at + 1], child)
+        if chain != tuple(steps) or self.terminal(child, horizon=horizon) is not None:
+            return None
+        if net.transitions[chain[-1].transition].kind == "pass" and \
+                child.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1:
+            return None  # a block window
+        if not self._only_pass(child):
+            return None
+        passed = net.resolve_held(child) if net.waiting(child) else dict(child)
+        if self.terminal(passed, horizon=horizon) is not None:
+            return None
+        return passed, flags | self._marking_flags(child) | self._marking_flags(passed)
+
+    def _only_pass(self, marking: Mapping[str, float]) -> bool:
+        """At an opponent's window after a move of mine: is the pass their only reply? No choice
+        they owe, and no response (`missing_replies`' generator, nothing left out) that changes
+        the position."""
+        if any(marking.get(p, 0.0) >= 1 for p in self._owed_places):
+            return False
+        mover = self._reply_mover()
+        if self._reply_choices is None:
+            self._reply_choices = [t for t in mover.choices if t.kind not in {"block", "attack"}]
+        # the moves whose anchor holds tokens: every other one lacks a token it needs
+        ready = {t.id for t in mover.candidates(marking, forced=False)}
+        choices = [t for t in self._reply_choices if t.id in ready]
+        if not choices:
+            return True
+        here = marking_key(marking)
+        return all(marking_key(child) == here
+                   for _, child in mover.moves(marking, choices=choices, forced=False))
+
+    def _escalate(self, node: Node) -> None:
+        """At one of my nodes: each loop whose longest child here is disproven gets one with
+        twice the iterations (`_macro`), up to `loop_k_max` (past it `_loop_cut`: a
+        disproof may rest on the cap)."""
+        longest: dict[str, tuple[int, Node]] = {}
+        for steps, child in node.children or []:
+            if len(steps) == 1 and steps[0].transition.startswith(LOOP):
+                known = longest.get(steps[0].transition)
+                if known is None or steps[0].times > known[0]:
+                    longest[steps[0].transition] = (steps[0].times, child)
+        for step_id, (k, child) in longest.items():
+            if not child.disproven:
+                continue
+            key = (self._key(node), step_id, k)
+            if key in self._escalated:
+                continue
+            self._escalated.add(key)
+            if k >= self.loop_k_max:
+                self._loop_cut = True
+                continue
+            body = self._pumps.get(step_id) or loop_body(step_id)
+            made = self._macro(node.marking, step_id, body, self._horizon, min(2 * k, self.loop_k_max))
+            if made is not None and made[0][0].times > k:
+                self._attach(node, made[0], made[1], self._horizon)
+
     def _action(self, steps: Sequence[Step]) -> str | None:
-        """A move's action: its first step that is no mana ability (a draw has none)."""
-        return next((s.transition for s in steps if self.net.transitions[s.transition].kind != "mana"), None)
+        """A move's action: its first step that is no mana ability (a draw has none; a loop step
+        is its own)."""
+        return next((s.transition for s in steps if s.transition.startswith(LOOP)
+                     or self.net.transitions[s.transition].kind != "mana"), None)
 
     def _arcs(self, steps: Sequence[Step]) -> tuple[frozenset[str], frozenset[str]]:
         """The places a move changes and the places it reads (guards and weights too), over its
@@ -2401,7 +2835,11 @@ class AndOrSearch:
             node = queue.popleft()
             queued.discard(id(node))
             before = (node.pn, node.dn)
+            if self._pumps and node.mine and node.children:
+                self._escalate(node)  # a disproven loop child: one with more iterations
             self._update(node)
+            if node.dn == 0 and node.children is not None:
+                self._disproved = True
             updates += 1
             if self.shared is not None and node.flags < 0 and (node.pn == 0 or node.dn == 0):
                 self._publish(node)
@@ -2551,8 +2989,13 @@ class AndOrSearch:
         return out
 
     def _label(self, steps: Sequence[Step]) -> str:
-        shown = [self.net.transitions[s.transition].label + (f" x{s.times}" if s.times > 1 else "")
-                 for s in steps if self.net.transitions[s.transition].kind != "mana"]
+        shown: list[str] = []
+        for s in steps:
+            if s.transition.startswith(LOOP):
+                body = self._pumps.get(s.transition) or loop_body(s.transition)
+                shown.append(f"repeat x{s.times}: " + " then ".join(self._label(move) for move in body))
+            elif self.net.transitions[s.transition].kind != "mana":
+                shown.append(self.net.transitions[s.transition].label + (f" x{s.times}" if s.times > 1 else ""))
         return "; ".join(shown)
 
 
