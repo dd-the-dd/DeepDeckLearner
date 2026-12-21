@@ -759,7 +759,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         for action in decision.actions:
             if not sources & _names(getattr(decision.card_for(action), "name", None)):
                 continue
-            targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
+            targets = [decision.game.card(i) for i in _chosen_ids(decision, action)]
             if not targets or not all(target is not None and (_holder(target) != decision.player_id) == theirs
                                       for target in targets):
                 continue
@@ -854,6 +854,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.counters[counter] += 1
         self._explanation = {"kind": decision.kind, "choice": action.label or action.id, "reason": reason,
                              "netPlan": {"model": MODEL}}
+        if (decision.choice or {}).get("kind") == "cardSelection":
+            return decision.choose_cards(*sorted(_chosen_ids(decision, action)))  # answered with its cards
         return decision.choose(action)
 
     # -- explanations
@@ -1242,6 +1244,17 @@ def _keyword(name: object) -> str:
 def _modes(action: Action) -> list[Any]:
     modes = (action.raw.get("decisions") or {}).get("chosenModes")
     return list(modes) if isinstance(modes, list) else []
+
+
+def _chosen_ids(decision: Decision, action: Action) -> set[str]:
+    """The instance ids an option chooses: its targets, and the cards of a card selection (named
+    as bare ids under the choice's own decision id: "choose a permanent you control")."""
+    decisions = action.raw.get("decisions") or {}
+    chosen = _target_ids(decisions)
+    selected = decisions.get((decision.choice or {}).get("decisionId")) if isinstance(decisions, Mapping) else None
+    if (decision.choice or {}).get("kind") == "cardSelection" and isinstance(selected, list):
+        chosen |= {i for i in selected if isinstance(i, str)}
+    return chosen
 
 
 def _target_ids(value: Any) -> set[str]:
