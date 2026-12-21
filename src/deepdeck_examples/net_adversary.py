@@ -38,6 +38,7 @@ from deepdeck_agent.decisions import Action
 
 from .effect_graph.adversarial import (
     CARD_VALUE,
+    VERIFY_WALK_SHARE,
     AdversarialResult,
     AndOrSearch,
     Expectimax,
@@ -204,6 +205,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             with self.clock.phase("searchObject"):
                 cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
             self.clock.note("searchObject", "built")
+            if self.workers > 1:
+                # the workers load the new net now, beside this process's work before the
+                # search, not on the search's clock (`ParallelProver.load`)
+                with self.clock.phase("workerLoad"):
+                    self._parallel_prover().load(net, "me")
         elif "searchObject" not in self.clock.notes:
             self.clock.note("searchObject", "hit")
         return net, cached[1]
@@ -359,7 +365,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self.counters["line.followed"] += 1
             self.counters["line.heldStack"] += 1
             self._line["node"] = held
-            return self._line["net"], self._as_search(self._line["andor"], held, "followed", started)
+            followed = self._as_search(self._line["andor"], held, "followed", started)
+            self._proof["verified"] = self._line.get("verified") is True  # `_as_search` resets the proof
+            return self._line["net"], followed
         if decision.game.raw.get("stack"):
             # the net has no stack: something waits to resolve (a trigger of the line's own
             # move, too). `_priority` passes before this; here only when the Engine offers no
@@ -426,28 +434,31 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 budget = cap
                 self.counters["pns.deadlineCapped"] += 1
         deadline = time.perf_counter() + budget / 1000
-        if self.workers > 1:
-            if self._prover is None:
-                with self.clock.phase("workerStart"):
-                    from .effect_graph.parallel import ParallelProver
-
-                    self._prover = ParallelProver(self.workers, self.parallel)
-            andor.resumed = False
-            with self.clock.phase("pns"):
-                result = self._prover.prove(andor, marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
-        else:
-            with self.clock.phase("pns"):
-                result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000,
-                                     resume=self.carry_tree)
-        self._split_verification(result)
-        self._record(result)
-        self.pns_ms.append(1000 * result.seconds)
-        self.counters[f"pns.{result.status}"] += 1
-        if self.carry_tree and andor.resumed:
-            self.counters["pns.resumed"] += 1
-        for key in ("added", "resumed", "walked"):
-            self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
-        result = self._verify_on(andor, marking, result, deadline)
+        # the walk through block declarations gets one share of this decision's budget, across
+        # the search and every round of `_verify_on`: past it the proof stays unverified
+        andor.walk_budget, andor.walk_spent = VERIFY_WALK_SHARE * budget / 1000, 0.0
+        try:
+            if self.workers > 1:
+                prover = self._parallel_prover()
+                andor.resumed = False
+                with self.clock.phase("pns"):
+                    result = prover.prove(andor, marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
+                self._record_workers(prover)
+            else:
+                with self.clock.phase("pns"):
+                    result = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=budget / 1000,
+                                         resume=self.carry_tree)
+            self._split_verification(result)
+            self._record(result)
+            self.pns_ms.append(1000 * result.seconds)
+            self.counters[f"pns.{result.status}"] += 1
+            if self.carry_tree and andor.resumed:
+                self.counters["pns.resumed"] += 1
+            for key in VERIFY_COUNTS:
+                self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
+            result = self._verify_on(andor, marking, result, deadline)
+        finally:
+            andor.walk_budget = None
         if result.status == "proven" and not self._adoptable(andor, result):
             # a proof over some of their blocks only, not checked against the others: their
             # natural blocks may still beat it, so it is not played (as when the budget runs out)
@@ -484,6 +495,26 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.plan_lengths.append(len(found.plan))
         return net, found
 
+    def _parallel_prover(self) -> Any:
+        """The `ParallelProver` of `workers` processes, made on first use (kept across searches)."""
+        if self._prover is None:
+            with self.clock.phase("workerStart"):
+                from .effect_graph.parallel import ParallelProver
+
+                self._prover = ParallelProver(self.workers, self.parallel)
+        return self._prover
+
+    def _record_workers(self, prover: Any) -> None:
+        """Each worker's part of the last parallel search in the counters: its setup before the
+        search (`parallel.setupMs`: the net load and the wait for it), its expansions
+        (`parallel.nodes`), and the workers that answered after the deadline (`parallel.late`)."""
+        for reply in prover.last:
+            if reply.get("status") == "lost":
+                self.counters["parallel.late"] += 1
+                continue
+            self.counters["parallel.setupMs"] += int(reply.get("setupMs", 0))
+            self.counters["parallel.nodes"] += int(reply.get("nodes", 0))
+
     def _split_verification(self, result: AdversarialResult) -> None:
         """The proof's verification (and refine rounds) runs inside `prove`: when the result says
         how long it took (`verify["seconds"]`), that time is the `verify` phase, not `pns`."""
@@ -508,10 +539,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         round must make progress (an expansion, a reply added, a leaf opened); the last result is
         returned, proven, disproven or out of budget. A round whose verification only walked
         block declarations (a chunk settled, none beating the proof, `AndOrSearch.missing_replies`)
-        made progress too: the next round walks on."""
+        made progress too: the next round walks on, unless the walk ran out of its time
+        (`walkCapped`: the decision's walk budget, `AndOrSearch.walk_budget`, is spent)."""
         while result.status == "proven" and andor.verify_proofs and not self._adoptable(andor, result):
             left = deadline - time.perf_counter()
-            if left <= VERIFY_ON_MIN_S:
+            if left <= VERIFY_ON_MIN_S or int(result.verify.get("walkCapped", 0)):
                 break
             self.counters["verify.goneOn"] += 1
             with self.clock.phase("pns"):
@@ -519,7 +551,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._split_verification(again)
             self._record(again)
             self.pns_ms.append(1000 * again.seconds)
-            for key in ("added", "resumed", "walked"):
+            for key in VERIFY_COUNTS:
                 self.counters[f"verify.{key}"] += int(again.verify.get(key, 0))
             progress = again.nodes > 0 or any(int(again.verify.get(key, 0))
                                               for key in ("added", "opened", "moved", "walked"))
@@ -1307,19 +1339,23 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         counters first, when the kind is counted)."""
         if not self._trigger_aims or decision.kind != "resolutionChoice":
             return None
+        source_card = decision.raw.get("sourceCard")
+        source = _names(((source_card.get("definition") or {}).get("name") or source_card.get("name"))
+                        if isinstance(source_card, Mapping) else None)
         for k, (sources, card, theirs, counted) in enumerate(self._trigger_aims):
             named: list[Action] = []
             for action in decision.actions:
-                if not sources & _names(getattr(decision.card_for(action), "name", None)):
+                if not sources & (_names(getattr(decision.card_for(action), "name", None)) | source):
                     continue
-                targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
+                # a target, or the card of a card selection (the permanent a returned Aura enchants)
+                targets = [decision.game.card(i) for i in _chosen_ids(decision, action)]
                 if targets and all(target is not None and (_holder(target) != decision.player_id) == theirs
                                    and _same_card(card, target.name) for target in targets):
                     named.append(action)
             if not named:
                 continue
             exact = [a for a in named if counted is None or all(
-                _plus_counters(decision.game.card(i)) == counted for i in _target_ids(a.raw.get("decisions")))]
+                _plus_counters(decision.game.card(i)) == counted for i in _chosen_ids(decision, a))]
             del self._trigger_aims[k]
             self._aimed = None
             chosen = (exact or named)[0]
@@ -1890,8 +1926,10 @@ def _dredge_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> str
 
 def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], str, bool, int | None]]:
     """The targets the triggers right after `step` in `plan` (before its next move) pick
-    (`trigger:...@<kind>`, provenance `target`): (their card, the target kind's card, it is the
-    other side's, the kind's counters when counted), in order."""
+    (`trigger:...@<kind>`, provenance `target`), and the permanent an Aura a trigger returns to
+    the battlefield enchants (provenance `returns` + `enchants`, the Engine's card selection as
+    the trigger resolves): (their card, the target kind's card, it is the other side's, the
+    kind's counters when counted), in order."""
     out: list[tuple[frozenset[str], str, bool, int | None]] = []
     start = next((i for i, s in enumerate(plan) if s is step), None)
     if start is None:
@@ -1900,15 +1938,17 @@ def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> lis
         t = net.transitions[s.transition]
         if t.kind not in NOT_ACTIONS:
             break
-        kind = t.provenance.get("target")
+        returned, enchants = t.provenance.get("returns"), t.provenance.get("enchants")
+        attaches = isinstance(returned, str) and isinstance(enchants, str)
+        kind = enchants if attaches else t.provenance.get("target")
         if t.kind != "trigger" or not isinstance(kind, str):
             continue
         side = _target_side(net, t, kind)
         info = net.kinds.get((side, kind)) if side is not None else None
         if info is None:
             continue
-        out.append((frozenset({_fold(str(_acting_card(net, t)))}), str(info.get("card") or kind),
-                    side != (t.side or "me"), _counted(info)))
+        sources = {_fold(str(_acting_card(net, t))), *([_fold(str(returned))] if attaches else [])}
+        out.append((frozenset(sources), str(info.get("card") or kind), side != (t.side or "me"), _counted(info)))
     return out
 
 
@@ -2272,6 +2312,8 @@ def _covers(decision: Decision, named: Sequence[tuple[str, str, int | None]], id
     return True
 
 
+VERIFY_COUNTS = ("added", "resumed", "walked", "walkCapped")
+"""The verification's counts (`AdversarialResult.verify`) summed in the counters as `verify.<key>`."""
 VERIFY_ON_MIN_S = 0.01
 """Seconds of budget a proof not yet playable needs left for the search to go on (`_verify_on`)."""
 DEADLINE_MARGIN_MS = 2000.0
