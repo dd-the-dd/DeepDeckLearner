@@ -77,7 +77,7 @@ from .petri import (
     instant_window,
     phase_place,
 )
-from .relaxed import CHOICES, INF, HResult, Relaxation
+from .relaxed import CAPPED_EXTRAPOLATION, CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 
 GENERIC_FIRST = "@gen:"
@@ -123,13 +123,31 @@ SHARED_DISPROVEN = 2
 """A solved position's status in a table shared by parallel workers (`AndOrSearch.shared`)."""
 PROVEN = "proven"
 DISPROVEN = "disproven"
-"""A disproof with proof: every line of mine was refuted (no cycle cut below it)."""
+"""A disproof with proof: every line of mine was refuted (no cut below it, `Node.cut`)."""
 UNPROVEN = "unproven"
-"""A disproof without proof: the root's dn = 0 rests on a cycle cut (`Node.cut`), a line that
-came back to an earlier position and was counted as a loss on that path only. Not a certain loss:
-a loop the net cannot represent (a pump) may still win. A relaxation that ran out of layers
-(`HResult.capped`) is such a cut too: its inf h proves nothing."""
+"""A disproof without proof: the root's dn = 0 rests on a cut (`Node.cut`), a loss that holds on
+the search's terms only. Not a certain loss: a loop the net cannot represent (a pump) may still
+win. The cuts (`DISPROOF_SOURCES`): a line that came back to an earlier position (a cycle cut); a
+relaxation whose inf h proves nothing (`HResult.capped`: out of layers, or an unsure
+extrapolation); a node of mine whose moves were all filtered out (relevance, `likely_only`, the
+survival moves held out) while a legal move was left; the turn's end (`horizon`) reached in a
+position whose relaxation still wins later."""
 BUDGET = "budget"
+CUT = "cut"
+CAPPED = "capped"
+EXTRAPOLATION = "extrapolation"
+FILTERED = "filtered"
+HORIZON = "horizon"
+REAL = "real"
+LOOP_CUT = "loop"
+DISPROOF_SOURCES = (CUT, CAPPED, EXTRAPOLATION, FILTERED, HORIZON, LOOP_CUT, REAL)
+"""Where a disproven leaf's dn = 0 came from (`AndOrSearch.disproofs`): `CUT` a cycle cut (`_run`),
+`CAPPED` a relaxation out of layers, `EXTRAPOLATION` a relaxation's unsure extrapolation,
+`FILTERED` my moves filtered down to none, `HORIZON` the turn's end with a later win still possible
+in the relaxation; `REAL` a proof of the loss (a lost game, a sound inf h, no legal move, the
+turn's end with no win left in the relaxation). Every source but `REAL` sets `Node.cut`, except
+`LOOP_CUT`: loop acceleration's limits (a pump learned after a disproof, a loop at its cap), counted
+once each time one taints the search, which sets `AndOrSearch._loop_cut` for the whole search."""
 APPROX = "approx"
 """The prefix of the net's approximation places (`approxCounters`, ...): a position holding a
 token there was reached through a move that approximates the rules."""
@@ -877,10 +895,10 @@ class Node:
     """The nodes that have this one as a child: one position reached by several move orders is
     one node with several parents, and a change of its numbers is passed to each of them."""
     cut: bool = False
-    """Its disproof (dn = 0) rests on a cut somewhere below it (a cycle cut, or a relaxation out of
-    layers, `HResult.capped`): not a proof of the loss
-    (`UNPROVEN`). An OR node is cut when any child's disproof is; an AND node takes the flag of
-    its disproven children (cut only when every disproven child is). Kept on the node, so the
+    """Its disproof (dn = 0) rests on a cut somewhere below it (`DISPROOF_SOURCES` other than
+    `REAL`: a cycle cut, a relaxation whose inf proves nothing, my moves filtered down to none,
+    the turn's end with a later win left): not a proof of the loss (`UNPROVEN`). An OR node is
+    cut when any child's disproof is; an AND node takes the flag of its disproven children (cut only when every disproven child is). Kept on the node, so the
     transposition table never hands it out as a proven disproof, and it is never published."""
     loops: frozenset[int] | None = None
     """The children (their `id`) that led back to a node on the search's path when the search
@@ -941,11 +959,13 @@ class AdversarialResult:
     verify: dict[str, Any] = field(default_factory=dict)
     """The verification's counts: passes, replies added, proofs that fell (a pass left the root
     unproven), the seconds spent from the first proof on."""
+    disproofs: dict[str, int] = field(default_factory=dict)
+    """pns: the disproven leaves of the search by source (`DISPROOF_SOURCES`, `AndOrSearch.disproofs`)."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"mode": self.mode, "status": self.status, "nodes": self.nodes, "evaluations": self.evaluations,
                 "ms": round(1000 * self.seconds, 2), "value": self.value, "verified": self.verified,
-                "verify": self.verify,
+                "verify": self.verify, "disproofs": self.disproofs,
                 "line": [[side, [f"{s.transition}x{s.times}" if s.times > 1 else s.transition for s in steps]]
                          for steps, side in self.line],
                 "responses": self.responses,
@@ -1098,6 +1118,12 @@ class AndOrSearch:
         """Cycle cuts in the last `prove` (a node with only cycles left, `_run`). Each is kept
         on its node (`Node.loops`) and passed up (`Node.cut`): a disproof that rests on one is
         `UNPROVEN` and never published (proofs still are: a cut only ever withholds a proof)."""
+        self.disproofs: Counter[str] = Counter()
+        """The disproven leaves of the last `prove` by source (`DISPROOF_SOURCES`): every source
+        but `REAL` is a cut (`Node.cut`)."""
+        self._every_move: Mover | None = None
+        """My moves with nothing filtered out (only the Engine's refused ones, `banned`): whether
+        a node of mine left with no move had a legal one (`_filtered_out`)."""
         self.dead_keys = True
         """The table's key leaves out the net's dead places (`_key`); off: the whole marking."""
         self._dead_set: frozenset[str] = frozenset()
@@ -1583,6 +1609,7 @@ class AndOrSearch:
         if not self.resumed:
             self._escalated = set()
             self._loop_cut = False
+        self.disproofs = Counter()
         nodes = 0
         self.memory_stopped = False
         self.collisions = 0
@@ -1622,7 +1649,7 @@ class AndOrSearch:
         result = AdversarialResult("pns", status, root=root, nodes=nodes, evaluations=self.evaluations,
                                    seconds=time.perf_counter() - started, h_me_ms=list(self.h_me_ms),
                                    h_opp_ms=list(self.h_opp_ms), verified=verified if root.proven else None,
-                                   verify=counts)
+                                   verify=counts, disproofs=dict(self.disproofs))
         if root.proven:
             result.line, result.responses = self.proof_line(root)
             result.landmarks = sorted(self.landmarks_at(root_marking).places)
@@ -1630,9 +1657,9 @@ class AndOrSearch:
 
     def verdict(self, root: Node) -> str:
         """The search's status at `root`: `PROVEN`; `DISPROVEN` when every line was refuted;
-        `UNPROVEN` when the disproof rests on a cycle cut (`Node.cut`) or on loop acceleration's
-        limits (`_loop_cut`); else `BUDGET` (also a disproof under the partial-order reduction,
-        which may leave out an answer's window)."""
+        `UNPROVEN` when the disproof rests on a cut (`Node.cut`, `DISPROOF_SOURCES`) or on loop
+        acceleration's limits (`_loop_cut`); else `BUDGET` (also a disproof under the partial-order
+        reduction, which may leave out an answer's window)."""
         if root.proven:
             return PROVEN
         if root.disproven and not self.reduce:
@@ -1668,6 +1695,7 @@ class AndOrSearch:
                     if back:
                         current.loops = back if current.loops is None else current.loops | back
                         self.cuts += 1
+                        self.disproofs[CUT] += 1
                     break
                 current = pick
                 path.append(current)
@@ -2121,6 +2149,15 @@ class AndOrSearch:
             return
         if node.terminal is not None:
             node.pn, node.dn = INF, 0.0
+            if node.terminal == "horizon":
+                # the turn ended without a win: a loss on the search's terms only, unless not even
+                # the relaxed world wins from here (a sound inf h)
+                result = self.h(node.marking)
+                node.h_me = result.h
+                node.cut = result.h != INF or result.capped
+                self.disproofs[HORIZON if node.cut else REAL] += 1
+            else:
+                self.disproofs[REAL] += 1  # a lost game
             return
         if self.shared is not None and self._import(node):
             return
@@ -2129,8 +2166,11 @@ class AndOrSearch:
         node.h_me = h
         if h == INF:
             node.pn, node.dn = INF, 0.0  # not even the relaxed world wins: a safe cut
-            # ... unless the relaxation only ran out of layers (`HResult.capped`): no proof
+            # ... unless the relaxation stopped before it knew (`HResult.capped`: out of layers,
+            # or an unsure extrapolation): no proof
             node.cut = result.capped
+            self.disproofs[(EXTRAPOLATION if result.capped_by == CAPPED_EXTRAPOLATION else CAPPED)
+                           if result.capped else REAL] += 1
             return
         # both sides start at h: an AND node's pass child holds the same marking, so h is as good
         # an estimate of its proof as of an OR node's (it was computed for it anyway)
@@ -2356,6 +2396,26 @@ class AndOrSearch:
             self._attach(node, steps, child, horizon)
         if not node.children:
             node.pn, node.dn = (INF, 0.0) if node.mine else (0.0, INF)
+            if node.mine:
+                # no move left: a proof of the loss only when no legal move was left out
+                node.cut = self._filtered_out(node)
+                self.disproofs[FILTERED if node.cut else REAL] += 1
+
+    def _filtered_out(self, node: Node) -> bool:
+        """Whether a node of mine left with no move had a legal move that the search left out:
+        a move the relevance filter, `likely_only` or the held-out survival moves dropped, or one
+        the partial-order reduction put to sleep. Only the Engine's refused moves (`banned`) and
+        moves that change nothing count as no move at all. A root share's moves left to the other
+        shares are not left out: the shares' verdicts are put together (`ParallelProver.verdict`)."""
+        if node.outcomes is not None or (node is self._root and self.root_part is not None):
+            return False
+        if self._every_move is None:
+            self._every_move = Mover(self.net, self.player, relevant=None, own_turn_moves=True)
+            self._every_move.all_payments = False  # (one payment is enough to know a move is legal)
+        mover = self._every_move
+        mover.banned = self.my_moves.banned
+        here = marking_key(node.marking)
+        return any(marking_key(child) != here for _, child in mover.moves(node.marking))
 
     def _attach(self, node: Node, steps: tuple[Step, ...], child: Node, horizon: bool) -> None:
         """Add `child` to `node`'s children: the table's node when it holds that position."""
@@ -2425,6 +2485,7 @@ class AndOrSearch:
                     # a node disproven before may lack this pump's loop child: a disproof from now
                     # on may rest on that: unproven, never published (a proof still is)
                     self._loop_cut = True
+                    self.disproofs[LOOP_CUT] += 1
             return
 
     def _teach(self) -> None:
@@ -2554,6 +2615,7 @@ class AndOrSearch:
             if nxt <= k:
                 if k >= self.loop_k_max:
                     self._loop_cut = True  # still improving at the cap: a disproof may rest on it
+                    self.disproofs[LOOP_CUT] += 1
                 break
             got = value(nxt)
             if got >= best:
@@ -2737,6 +2799,7 @@ class AndOrSearch:
             self._escalated.add(key)
             if k >= self.loop_k_max:
                 self._loop_cut = True
+                self.disproofs[LOOP_CUT] += 1
                 continue
             body = self._pumps.get(step_id) or loop_body(step_id)
             made = self._macro(node.marking, step_id, body, self._horizon, min(2 * k, self.loop_k_max))

@@ -34,5 +34,9 @@ def test_an_attacking_creature_of_mine_gets_the_keyword_and_keeps_attacking() ->
     marking = main_phase(net, **{"atk:me:Knight": 1, "creatures:me": 1, "perms:me": 1, "hand:me": 1,
                                  "hand:me:Rally": 1, "mana:me": 1, "mana:me:R": 1})
     after = net.fire(marking, "cast:me:Rally+firstStrike@Knight@atk")
-    assert after["atk:me:Knight+firstStrike"] == 1 and not after.get("atk:me:Knight")
-    assert after["boostEot:me:Knight+firstStrike"] == 1 and after["toughEot:me:Knight+firstStrike"] == 1
+    # several Knights may be there: the pump is on that one alone, its pumped kind with the keyword
+    pumped = next(p.split(":", 2)[2] for p, v in after.items() if p.startswith("atk:me:Knight+firstStrike") and v)
+    assert after[f"atk:me:{pumped}"] == 1 and not after.get("atk:me:Knight")
+    info = net.kinds[("me", pumped)]
+    assert "firstStrike" in info["keywords"] and (info["power"], info["toughness"]) == (3.0, 3.0)
+    assert not after.get("boostEot:me:Knight+firstStrike")

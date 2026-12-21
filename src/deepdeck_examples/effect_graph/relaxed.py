@@ -40,7 +40,11 @@ When nothing new fires for a whole round of the turn (every step of every player
 misses growth that comes once a turn, such as creatures losing summoning sickness), the round's
 growth is extrapolated linearly to the next transition that becomes applicable, so a clock of 2
 damage a turn against 20 life costs a few rounds of work, not ten; if no transition that never
-fired can become applicable at that growth, `h = inf`.
+fired can become applicable at that growth, `h = inf`. That inf is a proof only when the round
+grew nothing, or when nothing that can still fire leads to `Victory(me)` (`_goal_may_grow`: the
+transitions that fire now, then every one a place they grow may unblock, at any growth). Otherwise
+it is `capped` (`capped_by = "extrapolation"`): a producer held by its budget, which fires once
+every few rounds, shows no growth in the last round and still grows.
 
 Pumps (`set_pumps`, loop acceleration's library in `adversarial.py`): a cycle of moves the search
 has seen leave every place it changes higher can run any number of times. Once every move of its
@@ -67,6 +71,11 @@ CHOICES = frozenset({"cast", "land", "mana", "activate", "trigger", "attack", "b
 """Transitions a player chooses to fire (or that need their choices first). The control net's
 passes, draws, losses and the claim are not choices of the side they belong to."""
 MAX_LAYERS = 20000
+CAPPED_LAYERS = "layers"
+"""`HResult.capped_by`: the layer limit (`MAX_LAYERS`) stopped the graph."""
+CAPPED_EXTRAPOLATION = "extrapolation"
+"""`HResult.capped_by`: the round's extrapolation found no transition to unblock, while a place
+still grew and something that can still fire leads to the goal (`Relaxation._goal_may_grow`)."""
 
 
 @dataclass
@@ -85,13 +94,17 @@ class HResult:
     jumps: int = 0
     seconds: float = 0.0
     capped: bool = False
-    """`h` is inf because the layer limit (`MAX_LAYERS`) stopped the graph, not because the goal
-    is out of reach: it proves nothing (a search counts such a cut as no proof of the loss)."""
+    """`h` is inf because the graph stopped before it knew (`capped_by`), not because the goal is
+    out of reach: it proves nothing (a search counts such a cut as no proof of the loss)."""
+    capped_by: str = ""
+    """Why `capped`: `CAPPED_LAYERS` (the layer limit) or `CAPPED_EXTRAPOLATION` (an unsure round's
+    extrapolation); "" when not capped."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"h": self.h, "hmax": self.hmax, "actions": self.actions, "passes": self.passes,
                 "relevantCards": self.relevant_cards, "layers": self.layers, "jumps": self.jumps,
-                "seconds": round(self.seconds, 6), "plan": self.plan, "capped": self.capped}
+                "seconds": round(self.seconds, 6), "plan": self.plan, "capped": self.capped,
+                "cappedBy": self.capped_by}
 
 
 @dataclass
@@ -394,7 +407,7 @@ class Relaxation:
         jumps = 0
         while hi.get(self.goal, 0.0) < 1:
             if computed >= MAX_LAYERS:
-                return self._result(INF, INF, {}, computed, jumps, started, capped=True)
+                return self._result(INF, INF, {}, computed, jumps, started, capped_by=CAPPED_LAYERS)
             layer += 1
             computed += 1
             batch: list[tuple[_Compiled, int]] = []
@@ -477,7 +490,11 @@ class Relaxation:
             if quiet >= self.period and hi.get(self.goal, 0.0) < 1:
                 periods = self._periods_to_next(alive(), fires, hi, lo, history)
                 if periods == INF:
-                    return self._result(INF, INF, {}, computed, jumps, started)
+                    # a proof only when the round grew nothing or nothing leads to the goal now
+                    grew = any(amount > 0 for d, _, _ in history for amount in d.values())
+                    unsure = grew and self._goal_may_grow(alive(), fires, hi, lo)
+                    return self._result(INF, INF, {}, computed, jumps, started,
+                                        capped_by=CAPPED_EXTRAPOLATION if unsure else "")
                 if periods > 1:
                     skip = int(periods) - 1
                     for d, f, out in history:
@@ -526,6 +543,45 @@ class Relaxation:
                 need = max(need, math.ceil(gap / rate[place] - 1e-9))
             best = min(best, need)
         return best
+
+    def _goal_may_grow(self, alive: list[_Compiled], fires: Mapping[str, int], hi: Mapping[str, float],
+                       lo: Mapping[str, float]) -> bool:
+        """Whether `Victory(me)` may still grow, at any growth: the places the transitions that
+        fire now grow, then those of every transition one of these places may unblock (a need
+        unmet, or a budget spent, that its growth may meet: `_try`'s blockers), and so on. A
+        transition left out can never fire again (`hi` only grows, a need is only met through its
+        blockers), so a goal left out is out of reach for good; the closure is an
+        over-approximation (any output counts, whatever its weight), so a goal in it is only
+        maybe reachable."""
+        grown: set[str] = set()
+        opened: set[str] = set()
+        waiting: dict[str, list[_Compiled]] = defaultdict(list)
+        queue: list[str] = []
+        for c in alive:
+            k, blockers = self._try(c, hi, lo, fires.get(c.t.id, 0))
+            if k > 0:
+                self._open_growth(c, opened, grown, queue)
+            else:
+                for place in blockers:
+                    waiting[place].append(c)
+        while queue:
+            for c in waiting.pop(queue.pop(), []):
+                if c.t.id not in opened:
+                    self._open_growth(c, opened, grown, queue)
+        return self.goal in grown
+
+    @staticmethod
+    def _open_growth(c: _Compiled, opened: set[str], grown: set[str], queue: list[str]) -> None:
+        """`c` may fire: every place it grows may grow (a constant weight of 0 grows nothing)."""
+        opened.add(c.t.id)
+        for place, _, value in c.outputs_c:
+            if (value is None or value > 0) and place not in grown:
+                grown.add(place)
+                queue.append(place)
+        for _, place in c.transfers:
+            if place not in grown:
+                grown.add(place)
+                queue.append(place)
 
     # -- FF-style plan extraction
 
@@ -654,13 +710,14 @@ class Relaxation:
         return out
 
     def _result(self, h: float, hmax: float, plan: dict[str, int], computed: int, jumps: int,
-                started: float, capped: bool = False) -> HResult:
+                started: float, capped_by: str = "") -> HResult:
         transitions = self.net.transitions  # a pump (`set_pumps`) is no transition
         passes = sum(n for tid, n in plan.items() if tid in transitions and transitions[tid].kind == "pass")
         cards = sorted({card for tid in plan if tid in transitions and (card := transitions[tid].card)})
         return HResult(h=h, hmax=hmax, actions=(h - passes) if h != INF else INF,
                        passes=passes if h != INF else INF, plan=plan, relevant_cards=cards,
-                       layers=computed, jumps=jumps, seconds=time.perf_counter() - started, capped=capped)
+                       layers=computed, jumps=jumps, seconds=time.perf_counter() - started,
+                       capped=bool(capped_by), capped_by=capped_by)
 
 
 def heuristic(net: PetriNet, marking: Mapping[str, float], player: str | None = None, *,

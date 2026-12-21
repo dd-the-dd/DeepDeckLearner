@@ -112,4 +112,4 @@ def test_only_keeping_the_blink_for_the_copy_wins() -> None:
     assert any("~keep" in s.transition for s in result.line[0][0])  # the first move keeps it
     for t in [t for t in net.transitions if "~keep" in t or "~release" in t]:
         del net.transitions[t]  # no keeping: the blink resolves before the copy can see it
-    assert AndOrSearch(net, "me").prove(marking, max_nodes=3000, max_seconds=30).status == "disproven"
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=3000, max_seconds=30).status == "unproven"  # (no win this turn)

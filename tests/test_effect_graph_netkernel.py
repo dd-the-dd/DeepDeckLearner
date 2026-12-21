@@ -113,7 +113,7 @@ def _compare_net(net: PetriNet, markings: list[dict[str, float]]) -> None:
 
 def _signature(r: Any) -> tuple[Any, ...]:
     return (r.h, r.hmax, r.actions, r.passes, list(r.plan.items()), r.relevant_cards, r.layers, r.jumps,
-            r.capped)
+            r.capped, r.capped_by)
 
 
 def _compare_relaxation(net: PetriNet, markings: list[dict[str, float]], monkeypatch: pytest.MonkeyPatch,
@@ -176,6 +176,17 @@ def test_a_built_net_walks_and_evaluates_as_in_python(kernel_on: None, monkeypat
     markings = _walk(net, marking, 80, seed=3)
     _compare_net(net, markings[::4])
     _compare_relaxation(net, markings[::8], monkeypatch)
+
+
+@built
+def test_an_unsure_extrapolation_is_capped_as_in_python(kernel_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from test_net_unproven_disproof import slow_producer
+
+    for options in ({}, {"tick": False}, {"reachable": False}):
+        net, marking = slow_producer(**options)
+        _compare_relaxation(net, [marking], monkeypatch)
+    net, marking = slow_producer()
+    assert Relaxation(net, "me").evaluate(marking).capped_by == "extrapolation"  # (the kernel's)
 
 
 @built

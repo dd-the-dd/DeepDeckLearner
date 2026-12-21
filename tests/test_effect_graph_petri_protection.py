@@ -76,7 +76,7 @@ def test_protection_from_the_blockers_colour_wins_and_a_blocker_of_another_colou
     assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
     net, marking = position(granting_land("red"), "Sprout")  # a fixed colour the blocker has not
     assert ("me", "Giant+protection:R") in net.kinds
-    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "disproven"
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "unproven"  # (no win this turn: a later one may)
 
 
 def test_a_granted_keyword_ability_the_net_cannot_read_is_counted() -> None:

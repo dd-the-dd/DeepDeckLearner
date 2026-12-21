@@ -240,11 +240,12 @@ class RelaxationKernel:
 
     def evaluate(self, marking: Mapping[str, float], omega: bool = True) -> Any:
         started = time.perf_counter()
-        h, hmax, plan, computed, jumps, capped = self.kernel.evaluate(marking, omega)
+        h, hmax, plan, computed, jumps, capped_by = self.kernel.evaluate(marking, omega)
         if h is None:
-            # capped: the layer limit stopped it (inf proves nothing, `HResult.capped`)
+            # capped_by: the layer limit or an unsure extrapolation stopped it (inf proves
+            # nothing, `HResult.capped`)
             return self.relaxation._result(float("inf"), float("inf"), {}, computed, jumps, started,
-                                           capped=bool(capped))
+                                           capped_by=str(capped_by))
         return self.relaxation._result(h, hmax, dict(plan), computed, jumps, started)
 
 
