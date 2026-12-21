@@ -314,6 +314,26 @@ def test_a_spell_that_untaps_chosen_lands_readies_that_many() -> None:
     assert not net.enabled(twice, net.transitions["untapLand:me:Mountain"])
 
 
+def test_the_lands_a_spell_untaps_are_all_chosen_as_it_resolves() -> None:
+    lands = {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Land"}}
+    snap = {"name": "Snap", "typeLine": "Instant", "manaCost": "{1}", "rules": [{
+        "kind": "spellAbility", "source": SELF, "effects": [
+            {"kind": "choosePermanents", "id": "lands", "candidates": lands, "minimum": number(0),
+             "maximum": number(2), "player": CONTROLLER},
+            {"kind": "untapPermanents", "objects": {"kind": "decisionResult", "decisionId": "lands"}}]}]}
+    net = build_petri_net([snap, MOUNTAIN], [BEAR])
+    marking = main_phase(net, **{"hand:me:Snap": 1, "hand:me": 1, "mana:me": 1, "mana:me:R": 1,
+                                 "tapped:me:Mountain": 1, "lands:me": 1})
+    once = net.fire(net.fire(marking, "cast:me:Snap"), "untapLand:me:Mountain")
+    assert once["untapLands:me"] == 1 and once["bf:me:Mountain"] == 1
+    # the token left waits for no land tapped later: the other moves wait for the choice to end
+    enabled = {t.id for t in net.enabled_transitions(once)}
+    assert "mana:me:Mountain:type:R" not in enabled and "untapLands:me:done" in enabled
+    tapped = net.fire(net.fire(once, "untapLands:me:done"), "mana:me:Mountain:type:R")
+    assert not tapped.get("untapLands:me") and tapped["tapped:me:Mountain"] == 1
+    assert not net.enabled(tapped, net.transitions["untapLand:me:Mountain"])
+
+
 def test_a_spell_that_returns_x_chosen_cards_pays_x_and_returns_them_all() -> None:
     x = {"kind": "decisionResult", "decisionId": "xValue"}
     recall = {"name": "Recall", "typeLine": "Sorcery", "manaCost": "{X}{W}{W}", "rules": [{
