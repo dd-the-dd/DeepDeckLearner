@@ -170,6 +170,21 @@ def test_a_search_resumed_on_a_position_of_its_tree_goes_on_from_that_node() -> 
     assert not search.resumed
 
 
+def test_the_table_key_leaves_out_places_no_outcome_reads() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    search = AndOrSearch(net, "me")
+    dead = search._dead()
+    assert {"storm:me", "creaturesDied:opponent", "gy:me:Wurm"} <= dead  # written, never read
+    assert not {"bf:me:Wurm", "atk:me:Wurm", "Victory:me", "Alive:opponent", "phase:me:main1"} & dead
+    counted = Node({**marking, "storm:me": 3, "creaturesDied:opponent": 1}, mine=True)
+    assert search._key(counted) == search._key(Node(dict(marking), mine=True))  # one node
+    assert search._key(Node({**marking, "bf:me:Wurm": 2}, mine=True)) != search._key(Node(dict(marking), mine=True))
+    assert search.prove(counted.marking, max_nodes=2000, max_seconds=10).status == "proven"
+    whole = AndOrSearch(net, "me")
+    whole.dead_keys = False
+    assert whole._key(counted) != whole._key(Node(dict(marking), mine=True))
+
+
 def test_carry_tree_plays_the_most_proving_move_when_the_budget_runs_out() -> None:
     stub = Stub()
     agent = AdversarialPlannerAgent(stub, pns_nodes=1, first_pns_ms=10000, pns_ms=10000, carry_tree=True,

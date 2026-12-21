@@ -58,6 +58,7 @@ from .petri import (
     PetriNet,
     Transition,
     Unless,
+    dead_places,
     instant_window,
     phase_place,
 )
@@ -67,6 +68,9 @@ from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 GENERIC_FIRST = "@gen:"
 """The id tag of a move paying its generic with one colour first (`generic_splits`): its base
 move's id, then the tag and the colour."""
+
+KEY_SEEDS = ("phase:", "held:", "stack:", "lib:", "libSeen:", "hand:")
+"""Places the search reads by name, never left out of the table's key (`AndOrSearch._dead`)."""
 
 H_CAP = 999.0
 """An unreachable goal (h = inf) ranks as this many actions (h counts the passes too: a round of
@@ -849,6 +853,10 @@ class AndOrSearch:
         """A cut that depends on the path (a node with only cycles left) or a disproof with
         payments held back happened in this search: later disproofs may rest on it and are no
         longer published (proofs still are: a cut only ever withholds a proof)."""
+        self.dead_keys = True
+        """The table's key leaves out the net's dead places (`_key`); off: the whole marking."""
+        self._dead_set: frozenset[str] = frozenset()
+        self._dead_for: tuple[int, bool] = (-1, False)
 
     # -- evaluations, cached per marking
 
@@ -1133,6 +1141,7 @@ class AndOrSearch:
         self.my_moves.held_out = set() if self.threatened(root_marking) else set(self.survival_only)
         fresh = Node(root_marking, mine=True)
         tree = (frozenset(self.my_moves.banned | self.my_moves.held_out), horizon, self.holdings)
+        self._dead()  # first: dead places that changed (transitions added) drop the kept tree
         root: Node | None = None
         if resume and getattr(self, "_tree", None) == tree and len(self._table) < TREE_CAP:
             root = self._table.get(self._key(fresh))
@@ -1234,27 +1243,49 @@ class AndOrSearch:
         # an estimate of its proof as of an OR node's (it was computed for it anyway)
         node.pn, node.dn = max(1.0, h), 1.0
 
-    @staticmethod
-    def _key(node: Node) -> int:
-        """The node's position as a 128-bit hash (`position_hash`), computed once. The table keys
-        nodes by it (a hash is 16 bytes where the marking's key tuple is kilobytes); a hit is
-        checked against the full position (`_same`), so two positions are never merged."""
+    def _key(self, node: Node) -> int:
+        """The node's position as a 128-bit hash (`position_hash`), computed once: its marking
+        without the net's dead places (`_live_key`), side, window and kind. The table keys nodes by
+        it (a hash is 16 bytes where the marking's key tuple is kilobytes); a hit is checked
+        against the same reduced position (`_same`), so two positions that differ on a live place
+        are never merged, and two that differ only on dead places are one node."""
         if node.hkey < 0:
-            node.hkey = position_hash(marking_key(node.marking), node.mine, node.blocks_ok, node.after,
+            node.hkey = position_hash(self._live_key(node), node.mine, node.blocks_ok, node.after,
                                       node.outcomes is not None)
         return node.hkey
 
-    @staticmethod
-    def shared_key(node: Node) -> int:
+    def shared_key(self, node: Node) -> int:
         """The key of the table shared by parallel workers: `_key` (the workers share one string
-        hash salt, so a position hashes alike in each)."""
-        return AndOrSearch._key(node)
+        hash salt and one net, so a position hashes alike in each)."""
+        return self._key(node)
 
-    @staticmethod
-    def _same(a: Node, b: Node) -> bool:
-        """The same position: marking, side, window and kind (the fields `_key` hashes)."""
+    def _same(self, a: Node, b: Node) -> bool:
+        """The same position as `_key` reads it: live marking, side, window and kind."""
         return (a.mine == b.mine and a.blocks_ok == b.blocks_ok and a.after == b.after
-                and (a.outcomes is None) == (b.outcomes is None) and marking_key(a.marking) == marking_key(b.marking))
+                and (a.outcomes is None) == (b.outcomes is None) and self._live_key(a) == self._live_key(b))
+
+    def _live_key(self, node: Node) -> tuple[tuple[str, float], ...]:
+        """The node's `marking_key` without its dead places (`dead_places`: no transition that
+        can change the outcome reads them), so positions that differ only there are one node."""
+        dead = self._dead()
+        key = marking_key(node.marking)
+        if dead:
+            key = tuple(item for item in key if item[0] not in dead)
+        return key
+
+    def _dead(self) -> frozenset[str]:
+        """`dead_places` of the net, computed again when transitions are added. Seeds: the places
+        the search reads by name (steps, moves waiting on the stack, libraries and hands for the
+        chance nodes and holdings), and the approximation places (`approx…`) a proof's flags are
+        read from (`_own_flags`), so a proof never stands for a position whose approximations differ."""
+        size = (len(self.net.transitions), self.dead_keys)
+        if self._dead_for != size:
+            dead = dead_places(self.net, (*KEY_SEEDS, APPROX)) if self.dead_keys else frozenset()
+            if dead != self._dead_set and getattr(self, "_tree", None) is not None:
+                self._tree = None  # the kept tree's keys read other places: it is not resumed
+            self._dead_set = dead
+            self._dead_for = size
+        return self._dead_set
 
     # -- memory
 
