@@ -1162,20 +1162,23 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
 
     One helper block per (attacker kind, blocker kind), not per group of blockers: it reads that
     the attacker kind is blocked, and the helper strikes the attacker like a first blocker. The
-    attacker's controller divides the damage: once a helper joined, it may assign a blocker
-    lethal damage or the rest (`assign`, once per blocker kind). An assignment makes the attacker's
+    attacker's controller divides the damage: once a helper joined, it may assign a blocker of
+    the attacker kind lethal damage or the rest (`assign`, once per blocker of the kind blocking
+    that attacker kind: in a pair, `firstB`, or helping, `help`). The search makes all of one
+    combat's assignments in one move (`Mover.assignments`, CR 510.1c). An assignment makes the attacker's
     strike put all its damage in a pool, which the assigned blockers take, lethal first; damage
     left in the pool is lost, as if assigned beyond lethal to a blocker, or goes to the player
     with trample.
     Bounded approximation: blocks, assignments and the pool are per kind, so with two attackers of
     one kind blocked, an assignment may land on the other one; a blocker kind takes as many shares
-    as creatures of the kind block (any attacker)."""
+    as creatures of the kind block the attacker kind (any attacker of the kind)."""
     share = const(1.0) if "deathtouch" in info["keywords"] else toughness_left(q, b, binfo)
     help_place = net.place(f"help:{p}:{a}:{q}:{b}", "combat", q)
     owed = net.place(f"owedH:{p}:{a}:{q}:{b}", "combat", q)
     pool = net.place(f"pool:{p}:{a}", "combat", p)
     split = net.place(f"split:{p}:{a}", "combat", p)
     assigned = net.place(f"assigned:{p}:{a}:{q}:{b}", "combat", p)
+    first = net.place(f"firstB:{p}:{a}:{q}:{b}", "combat", p)
     net.add(Transition(
         f"block:{p}:{a}:{q}:{b}#help", "block", q, binfo["card"], f"{q} also blocks {a} with {b}",
         inputs=[(f"bf:{q}:{b}", const(1))], guards=list(guards),
@@ -1218,10 +1221,13 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             f"{a} assigns {mode} damage to {b}",
             reads=[(phase_place(p, "declareBlockers"), const(1)), (f"helped:{p}:{a}", const(1)),
                    (f"blocking:{q}:{b}", const(1))],
-            # one share per blocker of the kind (two of a kind blocking take two lethal shares)
-            guards=[Guard(assigned, "<=", Lin(-1.0, ((1.0, f"blocking:{q}:{b}", False),), floor=-1.0))],
+            # one share per blocker of the kind blocking this attacker kind (two of a kind
+            # blocking take two lethal shares); none for a kind that blocks another attacker
+            guards=[Guard(assigned, "<=", Lin(-1.0, ((1.0, first, False), (1.0, help_place, False)),
+                                              floor=-1.0))],
             outputs=[(assigned, const(1)), *((take, const(1)) for take in takes.values()),
                      (split, const(len(steps)))],
+            provenance={"split": split},
         ))
         for step, take in takes.items():
             net.add(Transition(
