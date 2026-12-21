@@ -57,6 +57,28 @@ def test_with_nothing_known_a_draw_is_any_card() -> None:
     assert _draws(net, marking) == ["draw:me:Bear", "draw:me:Elk"]
 
 
+def test_the_opponent_draws_the_top_card_of_a_library_known_to_me() -> None:
+    net = build_petri_net([BEAR] * 20, [BEAR] * 10 + [ELK] * 10)
+
+    def theirs(name: str, i: int) -> dict[str, Any]:
+        return {"instanceId": f"p2:{name.lower()}:{i}", "definition": {"name": name}, "owner": "p2"}
+
+    observation = {"turnNumber": 3, "activePlayer": 1, "step": "precombatMain", "events": [],
+                   "players": [{"id": "p1", "life": 20, "battlefield": [], "hand": [], "graveyard": [],
+                                "library": []},
+                               {"id": "p2", "life": 20, "battlefield": [], "hand": [], "graveyard": [],
+                                "library": [theirs("Elk", 3), theirs("Bear", 2), theirs("Elk", 1)]}]}
+    marking = net.settle(marking_from_decision(net, {"playerId": "p1", "observation": observation}))
+    # the whole library is seen, top first: Elk, Bear, Elk
+    assert marking["lib:opponent:Elk"] == 2 and marking["lib:opponent:Bear"] == 1
+    assert marking["libSeen:opponent"] == 3 and marking["top:opponent:1:Elk"] == 1
+    marking["drawReq:opponent"] = 1
+    assert _draws(net, marking) == ["draw:opponent:Elk@top"]
+    after = net.fire(marking, "draw:opponent:Elk@top")
+    assert after["hand:opponent:Elk"] == 1 and after["lib:opponent:Elk"] == 1 and after["lib:opponent"] == 2
+    assert after["top:opponent:1:Bear"] == 1 and after["known:opponent"] == 2
+
+
 def test_a_card_put_on_top_of_four_known_cards_keeps_all_five_known() -> None:
     hidden = {"instanceId": "hidden:1", "owner": "p1"}
     library = [hidden] * 6 + [_card("Elk", 4), _card("Bear", 3), _card("Elk", 2), _card("Bear", 1)]  # the top last
