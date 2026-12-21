@@ -803,6 +803,24 @@ def test_two_lands_making_one_colour_are_one_class_and_payments_differ_by_colour
     assert len(mover.moves(marking, choices=[bolt], forced=False)) == 1
 
 
+def test_interchangeable_taps_before_a_cast_are_one_move_not_one_per_order() -> None:
+    """Five lands making {R} under four names, a {3}{R} spell: one payment (four taps of one class),
+    so one move, not one per order or per choice of the four lands."""
+    peak, crag, cliff = ({"name": n, "typeLine": "Land — Mountain", "manaCost": "", "rules": []}
+                         for n in ("Peak", "Crag", "Cliff"))
+    fireball = {**BOLT, "name": "Fireball", "manaCost": "{3}{R}"}
+    net = build_petri_net([fireball, MOUNTAIN, peak, crag, cliff], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"bf:me:Mountain": 2, "bf:me:Peak": 1, "bf:me:Crag": 1, "bf:me:Cliff": 1, "lands:me": 5,
+                    "hand:me:Fireball": 1, "hand:me": 1})
+    cast = next(t for t in net.transitions.values() if t.kind == "cast" and t.card == "Fireball")
+    mover = AndOrSearch(net, "me").my_moves
+    assert len({mover.mana_group[f"mana:me:{n}:type:R"] for n in ("Mountain", "Peak", "Crag", "Cliff")}) == 1
+    assert len(mover.payments(marking, cast)) == 1
+    moves = [steps for steps, _ in mover.moves(marking, choices=[cast], forced=False)]
+    assert len(moves) == 1 and len(moves[0]) == 5  # four taps, then the cast
+
+
 def test_a_land_with_another_use_is_its_own_class() -> None:
     net, _, _ = _lands()
     net.transitions["act:me:Coast:0"] = Transition("act:me:Coast:0", "activate", "me", "Coast",
@@ -1583,6 +1601,19 @@ def test_a_move_that_only_keeps_me_alive_stays_among_my_moves() -> None:
     near = {**calm, "lifeLost:me": 19.0, "bf:opponent:Bear": 1, "creatures:opponent": 1, "perms:opponent": 1}
     search.prove(near, max_nodes=50)
     assert "cast:me:Salve" not in search.my_moves.held_out  # one Bear hit from losing: offered
+
+
+def test_an_adventure_cast_the_engine_offers_under_the_front_face_is_not_banned() -> None:
+    from test_net_planner import SQUIRE, squire_decision
+
+    net = build_petri_net([SQUIRE] * 20, [creature("Wurm", 5, 5)] * 20)
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"hand:me": 1, "hand:me:Squire // Errand": 1, "mana:me": 2, "mana:me:W": 2})
+    andor = AndOrSearch(net, "me")
+    agent = AdversarialPlannerAgent(Stub())
+    agent._ban_refused(squire_decision(), net, andor, marking)
+    assert not {"cast:me:Errand", "cast:me:Squire // Errand"} & agent._banned
+    assert agent.counters["verify.refused"] == 0
 
 
 BLOOM: dict[str, Any] = {"name": "Bloom", "typeLine": "Enchantment — Aura", "manaCost": "{G}", "rules": [
