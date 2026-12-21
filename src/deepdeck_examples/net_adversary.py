@@ -25,6 +25,7 @@ and the expected value of each candidate move.
 
 from __future__ import annotations
 
+import os
 import time
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -52,6 +53,7 @@ from .effect_graph.comparator import (
     view,
 )
 from .effect_graph.petri import PetriNet, Transition, marking_from_decision
+from .effect_graph.reachable import Reach, pruned, reachable
 from .effect_graph.search import SearchResult, Step
 from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
 
@@ -60,6 +62,10 @@ PLAYSET = 4
 """Copies assumed of an opponent card seen but not in my list (a constructed playset)."""
 MAX_DIVERGENCES = 200
 """Divergences kept for the summary (the most recent)."""
+PRUNE_REACHABLE = os.environ.get("DEEPDECK_NET_PRUNE", "1").strip().lower() not in {"0", "false", "off", "no"}
+"""The default of `AdversarialPlannerAgent.prune_reachable`: on unless `DEEPDECK_NET_PRUNE=0`."""
+MAX_VIEWS = 4
+"""Pruned views kept per net (the most recent)."""
 
 
 class AdversarialPlannerAgent(NetPlannerAgent):
@@ -68,8 +74,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def __init__(self, fallback: Agent, *, pns_nodes: int = 3000, pns_ms: float = 400.0,
                  first_pns_ms: float = 1500.0, expectimax_ms: float = 300.0, depth: int = 2,
                  margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False,
-                 pay_as_planned: bool = True, workers: int = 1, parallel: str = "split") -> None:
+                 pay_as_planned: bool = True, workers: int = 1, parallel: str = "split",
+                 prune_reachable: bool | None = None) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
+        self.prune_reachable = PRUNE_REACHABLE if prune_reachable is None else prune_reachable
+        """The proof search runs on the net cut to the transitions that can ever fire from the
+        position (`effect_graph/reachable.py`): the same search, on a smaller net. A view serves
+        every later decision whose marking it covers; one outside it gets a new view, joined to
+        the last one's intervals."""
+        self._views: dict[int, tuple[PetriNet, list[tuple[Reach, AndOrSearch]]]] = {}
+        self._marked: tuple[Any, PetriNet, dict[str, float]] | None = None
         self.workers = workers
         """Processes for the proof search: 1 (default) searches here; more run a
         `ParallelProver` (`effect_graph/parallel.py`), whose first proof wins. Its tree stays in
@@ -127,7 +141,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     # -- the search: follow a proven line, else prove one
 
     def _searcher(self, decision: Decision) -> tuple[PetriNet, AndOrSearch]:
+        """The net of the decision and its proof search: on the net's pruned view for this
+        position when `prune_reachable` (the net returned is the whole one: the marking, the
+        Engine matching and the views read it)."""
         net, _ = self._net(decision)
+        if self.prune_reachable:
+            return net, self._pruned_search(decision, net)
         cached = self._andor.get(id(net))
         if cached is None or cached[0] is not net:
             if len(self._andor) > 16:
@@ -135,10 +154,37 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
         return net, cached[1]
 
+    def _pruned_search(self, decision: Decision, net: PetriNet) -> AndOrSearch:
+        marking = self._marking(net, decision)
+        unbounded: list[str] = []
+        if self._holdings(decision, net, marking) is not None:
+            # the hidden hand's hypotheses put a card of its in the opponent's hand (`Hypotheses`)
+            unbounded = [f"hand:opponent:{key.partition(':')[2]}" for key in net.cards if key.startswith("opponent:")]
+        cached = self._views.get(id(net))
+        if cached is None or cached[0] is not net:
+            if len(self._views) > 16:
+                self._views.clear()
+            cached = self._views[id(net)] = (net, [])
+        views = cached[1]
+        for reach, andor in views:
+            if reach.covers(marking, unbounded):
+                return andor
+        reach = reachable(net, marking, unbounded=unbounded, start=views[-1][0] if views else None)
+        andor = AndOrSearch(pruned(net, reach, marking), "me")
+        views.append((reach, andor))
+        del views[:-MAX_VIEWS]
+        self.counters["net.prunedView"] += 1
+        return andor
+
     def _marking(self, net: PetriNet, decision: Decision) -> dict[str, float]:
+        marked = self._marked
+        if marked is not None and marked[0] is decision and marked[1] is net:
+            return dict(marked[2])
         marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
                                         decks={"me": self._deck})
-        return net.settle(marking)
+        marking = net.settle(marking)
+        self._marked = (decision, net, marking)
+        return dict(marking)
 
     def _holdings(self, decision: Decision, net: PetriNet, marking: Mapping[str, float]) -> Holdings | None:
         """The opponent's hidden cards: None when its hand is shown (full information). Each card
