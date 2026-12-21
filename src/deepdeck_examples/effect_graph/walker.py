@@ -171,6 +171,15 @@ class CardWalker:
             # the controller of the permanent the event names ("whenever a creature an opponent
             # controls dies, that creature's controller loses 2 life"): whose the event says
             return self.sides(self.event["player"])
+        if kind in {"ownerOf", "controllerOf"} and target.get("kind") == "combatCounterpart":
+            # the other creature of a block ("that creature's controller"): an opponent's, when
+            # the event's own combatant is this permanent (CR 509.1a: a player's creatures block
+            # an opponent's attackers)
+            events = (self.event.get("events") or []) if self.event.get("kind") == "oneOf" else [self.event]
+            own = bool(events) and all(isinstance(e, Mapping) and e.get("lemma") == "block" and
+                                       ((e.get("subject") or {}).get("object") or {}).get("kind") == "self"
+                                       for e in events)
+            return [other(self.side)] if own else [self.side, other(self.side)]
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in {"chosenTarget", "target"}:
             # The chosen card may belong to either player unless its candidates say otherwise.
             zone = (self.bindings.get(str(target.get("id", ""))) or {}).get("zone") or {}
@@ -1120,10 +1129,21 @@ class CardWalker:
             "anyTarget": ["life", "creatures"], "players": ["life"], "opponents": ["life"],
             "creatures": ["creatures"], "permanents": ["creatures"],
         }
+
+        def part_resources(kind: Any, where: Any) -> list[str]:
+            # permanents a filter keeps to planeswalkers or battles ("target opponent or
+            # planeswalker"): no creature among them, so no creature edge
+            types = _types_in(where)
+            if kind == "permanents" and types and types <= {"Planeswalker", "Battle"}:
+                return []
+            return table.get(str(kind), [])
+
         if candidates == "union":
-            resources = sorted({r for part in target.get("sets") or [] for r in table.get(str(part.get("kind")), [])})
+            resources = sorted({r for part in target.get("sets") or [] if isinstance(part, Mapping)
+                                for r in part_resources(part.get("kind"), part.get("where"))})
         else:
-            resources = table.get(str(candidates), ["life"] if recipient.get("kind") != "chosenTarget" else [])
+            resources = part_resources(candidates, target.get("where")) if candidates in table else \
+                ["life"] if recipient.get("kind") != "chosenTarget" else []
         if not resources:
             self.missing(f"dealDamage:{candidates}", path)
         for name in resources:
