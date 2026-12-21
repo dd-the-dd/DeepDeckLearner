@@ -79,6 +79,57 @@ def test_proof_numbers_prove_a_win_through_every_block() -> None:
     assert {"opponent blocks Wurm with Bear", "opponent blocks Ox with Bear"} <= answered
 
 
+SLAY = damage_spell("Slay", 5, {"kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}})
+
+
+def _against_slay(wurms: int) -> tuple[Any, dict[str, float]]:
+    """My Wurms in main 1, the opponent at 5 life with Slay (5 damage to a creature) and a Mountain."""
+    net = build_petri_net([WURM, MOUNTAIN], [BEAR, SLAY, MOUNTAIN])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"bf:me:Wurm": wurms, "creatures:me": wurms, "perms:me": wurms, "startLife:opponent": 5,
+                    "hand:opponent:Slay": 1, "hand:opponent": 1, "bf:opponent:Mountain": 1, "lands:opponent": 1,
+                    "perms:opponent": 1})
+    return net, marking
+
+
+@pytest.mark.parametrize(("wurms", "status"), [(1, "disproven"), (2, "proven")])
+def test_a_reply_the_pruning_left_out_is_found_and_searched(wurms: int, status: str) -> None:
+    # the filter misses their Slay (forced here): one Wurm "wins"; the verification adds the reply,
+    # and the search resumed from it ends with no proof (one Wurm) or the real one (two Wurms)
+    net, marking = _against_slay(wurms)
+    pruned = AndOrSearch(net, "me")
+    pruned.responses = lambda *_: []  # type: ignore[method-assign]
+    pruned.verify_proofs = False
+    assert pruned.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+    search = AndOrSearch(net, "me")
+    search.responses = lambda *_: []  # type: ignore[method-assign]
+    result = search.prove(marking, max_nodes=2000, max_seconds=10)
+    assert result.status == status and result.verify["added"] >= 1 and result.verify["resumed"] >= 1
+    if status == "proven":
+        assert result.verified is True
+        assert any("Slay" in r["response"] for r in result.responses)
+
+
+def test_a_block_the_natural_sets_miss_breaks_the_proof() -> None:
+    # 10 power into 6 life and a Bear: with no block answer searched the attack "wins"; the block
+    # that stops the most damage (read from the net) keeps them alive
+    net, marking = position(["Wurm", "Ox"], their_life=6)
+    search = AndOrSearch(net, "me")
+    search.max_block_sets = 0
+    search._natural_block_sets = lambda *_: []  # type: ignore[method-assign]
+    search.verify_proofs = False
+    assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+    search.verify_proofs = True
+    assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "disproven"
+
+
+def test_a_proof_through_every_reply_is_verified_in_one_pass() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
+    assert result.status == "proven" and result.verified is True
+    assert result.verify["passes"] == 1 and result.verify["added"] == 0
+
+
 def test_proof_numbers_disprove_the_attack_a_block_stops_that_a_star_calls_lethal() -> None:
     net, marking = position(["Wurm"])
     assert NetSearch(net, "me").search(marking, max_nodes=500, max_seconds=10).status == "found"  # passive opponent

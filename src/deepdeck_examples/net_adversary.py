@@ -243,7 +243,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if node is not None and node.proven:
                 self.counters["line.followed"] += 1
                 self._line["node"] = node
-                return line_net, self._as_search(line_andor, node, "followed", started)
+                followed = self._as_search(line_andor, node, "followed", started)
+                self._proof["verified"] = self._line["result"].verified
+                return line_net, followed
             self.counters["line.mismatch"] += 1
             for d in divergences:
                 self.counters[f"divergence.{d.primitive or 'line'}"] += 1
@@ -318,6 +320,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._line = {"net": net, "andor": andor, "node": result.root, "result": result, "root": result.root,
                       "baseline": (view(net, marking), self._observed(net, decision, marking))}
         found = self._as_search(andor, result.root, "proven", started)
+        # a proof checked against every reply the net allows, or one that covers only the
+        # replies the pruned search considered (`AndOrSearch.verify_proofs`)
+        self._proof["verified"] = result.verified
+        self.counters[f"pns.{'verified' if result.verified else 'unverified'}"] += 1
+        for key in ("added", "resumed"):
+            self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
         self.plan_lengths.append(len(found.plan))
         return net, found
 
@@ -769,7 +777,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if isinstance(self._explanation, dict):
             self._explanation["netPlan"] = {**_mapping(self._explanation.get("netPlan")), "model": MODEL,
                                             "proof": proof.get("how"), "responses": proof.get("responses", [])[:10],
-                                            **({"unsoundBlocks": True} if proof.get("unsoundBlocks") else {})}
+                                            **({"unsoundBlocks": True} if proof.get("unsoundBlocks") else {}),
+                                            **({"verified": proof["verified"]} if "verified" in proof else {})}
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._line = None
