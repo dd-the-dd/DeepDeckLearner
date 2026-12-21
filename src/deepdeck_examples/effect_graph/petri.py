@@ -4551,36 +4551,59 @@ class NetBuilder:
         """"Choose a card name; search target opponent's graveyard, hand and library for up to N
         cards with that name and exile them; they shuffle and draw a card for each one exiled from
         their hand" (`_named_search`). Finding none is always a choice (CR 701.19b): the cast
-        itself, exiling and drawing nothing. Then one move per card name of that player's list,
-        exiling the copies in their graveyard (up to N). Approximation, flagged on the moves
-        (`approximate`): copies in their hidden hand and library are not searched, so neither
-        are their exile and the draw."""
+        itself, exiling and drawing nothing. Then, per card name of that player's list, one move
+        per zone searched that holds a copy the net knows (`hand:foe:name`, `lib:foe:name` that
+        the reader fills from a hand or library shown to me, `gy:foe:name`): it exiles up to N
+        copies, from that zone first, then from the zones after it in the order hand, library,
+        graveyard. Each copy exiled from the hand is a draw request of theirs when the spell says
+        so; each one exiled from the library is a card removed from it (`libOut`). The exiled
+        copies are counted by name (`exile:foe:name`) and their library is shuffled (its known top
+        and seen cards are forgotten, `known_library_order`). Approximation, flagged on the moves
+        (`approximate`): copies in the part of their hand or library the net does not know are
+        not searched (no card is assumed there)."""
         from .graph import other
 
         for t in [t for t in self.net.transitions.values() if t.kind == "cast"]:
             side = str(t.side)
-            most = _named_search(self.definitions.get(side, {}).get(str(t.card)) or {})
-            if most is None:
+            found = _named_search(self.definitions.get(side, {}).get(str(t.card)) or {})
+            if found is None:
                 continue
+            most, searched, draws = found
             foe = other(side)
             # the walker's reading of the search: a fixed exile and draw, dropped
             t.outputs = [(p, w) for p, w in t.outputs
                          if p not in {f"exile:{foe}", f"libOut:{foe}", f"drawReq:{side}", f"drawReq:{foe}"}]
             t.inputs = [(p, w) for p, w in t.inputs
                         if p not in {f"gy:{foe}", f"hand:{foe}", f"lib:{foe}", f"libSeen:{foe}"}]
-            t.provenance = {**t.provenance, "named": None}
-            self.net.unclassified["chooseCardName:hiddenZones"] += 1
+            t.provenance = {**t.provenance, "named": None, "shuffles": foe}
             for name in sorted(self.counts.get(foe, {})):
-                place = f"gy:{foe}:{name}"
-                if place not in self.net.places:
-                    continue
-                taken = Least(const(most), tokens(place))
-                self.net.add(mark_approximate(self.net, replace(
-                    t, id=f"{t.id}#named:{name}", label=f"{t.label}, naming {name}", inputs=[
-                        *t.inputs, (place, taken), (f"gy:{foe}", taken)],
-                    guards=[*t.guards, Guard(place, ">=", const(1))], outputs=[*t.outputs, (f"exile:{foe}", taken)],
-                    provenance={**t.provenance, "named": name}),
-                    "NamedSearch", "copies in the hidden hand and library are not searched"))
+                exiled = self.net.place(f"exile:{foe}:{name}", "card", foe)
+                zones = [(zone, f"{zone}:{foe}:{name}") for zone in ("hand", "lib", "gy")
+                         if zone in searched and f"{zone}:{foe}:{name}" in self.net.places]
+                for first in range(len(zones)):
+                    arcs: list[tuple[str, Expr]] = []
+                    out: list[tuple[str, Expr]] = []
+                    before: list[str] = []  # the zones emptied first, greedily: N less theirs is left
+                    for zone, place in zones[first:]:
+                        rest = Lin(float(most), tuple((-1.0, p, False) for p in before), floor=0.0)
+                        taken: Expr = Least(rest, tokens(place))
+                        arcs += [(place, taken), (f"{zone}:{foe}", taken)]
+                        out += [(f"exile:{foe}", taken), (exiled, taken)]
+                        if zone == "hand" and draws:
+                            out.append((f"drawReq:{foe}", taken))
+                        if zone == "lib":
+                            # a card out of the library, its own weight object: no mill from the top
+                            # (`known_library_order` tells one by its weight), the library is shuffled
+                            out.append((f"libOut:{foe}", Least(rest, tokens(place))))
+                        before.append(place)
+                    zone, place = zones[first]
+                    suffix = "" if zone == "gy" else f"@{zone}"
+                    self.net.add(mark_approximate(self.net, replace(
+                        t, id=f"{t.id}#named:{name}{suffix}",
+                        label=f"{t.label}, naming {name}{'' if zone == 'gy' else ' (' + zone + ')'}",
+                        inputs=[*t.inputs, *arcs], guards=[*t.guards, Guard(place, ">=", const(1))],
+                        outputs=[*t.outputs, *out], provenance={**t.provenance, "named": name}),
+                        "NamedSearch", "copies in the unknown hand and library are not searched"))
 
     def fights(self) -> None:
         """A spell that has a creature of its caster's fight a creature of another player's
@@ -7675,6 +7698,10 @@ class NetBuilder:
                     # shuffles: which card is on top is no longer known (`libSeen` stays for a
                     # reorder, the same cards still on top)
                     t.resets += [*forget, *([f"libSeen:{side}"] if reordered == "shuffle" else [])]
+                elif t.provenance.get("shuffles") == side:
+                    # another player's spell shuffles this library (`named_searches`)
+                    t.resets += [*forget, f"libSeen:{side}"]
+                    continue
                 taken = [w for p, w in t.inputs if p == library]
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
@@ -8309,6 +8336,16 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 depth += 1
             if depth:
                 marking[f"known:{side}"] = float(depth)
+        if isinstance(library, list):
+            # the cards of a library the reader is shown (the opponent's too, when it is known to
+            # me): its copies by name, which a draw by name takes (the known top card's `@top`,
+            # `known_library_order`); a library seen whole leaves no draw `@unseen`, so without
+            # them its player could not draw. My list's count below replaces mine.
+            shown = Counter(faces.get(_card_name(c), _card_name(c)) for c in library
+                            if isinstance(c, Mapping) and not _hidden_card(c))
+            for name, copies in shown.items():
+                if f"lib:{side}:{name}" in net.places:
+                    marking[f"lib:{side}:{name}"] = float(copies)
         limit = player.get("maxHandSize", 7)
         if limit is None:
             marking[f"noMaxHand:{side}"] = max(marking[f"noMaxHand:{side}"], 1)
@@ -9277,10 +9314,12 @@ def _condition_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guar
     return None
 
 
-def _named_search(definition: Mapping[str, Any]) -> int | None:
+def _named_search(definition: Mapping[str, Any]) -> tuple[int, frozenset[str], bool] | None:
     """A spell that chooses a card name, then searches its target opponent's zones for up to N
     cards with that name (`chooseCards` from cards in their zones of the chosen name) and
-    exiles them: N, else None."""
+    exiles them: (N, the zones searched as the net names them: `hand`, `lib`, `gy`, whether
+    they draw a card for each card exiled from their hand: a `drawCards` counting the exiled
+    cards bound `#from:hand`), else None."""
     for rule in definition.get("rules") or []:
         if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
             continue
@@ -9304,7 +9343,15 @@ def _named_search(definition: Mapping[str, Any]) -> int | None:
                          (e.get("cards") or {}).get("decisionId") == choose.get("id") for e in effects)
             maximum = choose.get("maximum")
             if exiled:
-                return int(_number(maximum.get("value") if isinstance(maximum, Mapping) else maximum) or 1)
+                bound = {str(e.get("bind")) for e in effects if e.get("kind") == "moveCards"
+                         and (e.get("cards") or {}).get("decisionId") == choose.get("id") and e.get("bind")}
+                draws = any(e.get("kind") == "drawCards" and str((e.get("player") or {}).get("id")) in players
+                            and ((e.get("count") or {}).get("objects") or {}).get("binding")
+                            in {f"{b}#from:hand" for b in bound} for e in effects)
+                short = {"hand": "hand", "library": "lib", "graveyard": "gy"}
+                searched = frozenset(short[str(zone.get("kind"))] for zone in zones if zone.get("kind") in short)
+                return (int(_number(maximum.get("value") if isinstance(maximum, Mapping) else maximum) or 1),
+                        searched, draws)
     return None
 
 
