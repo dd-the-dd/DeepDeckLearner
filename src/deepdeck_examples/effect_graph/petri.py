@@ -7554,17 +7554,18 @@ class NetBuilder:
         """An Equipment's attach is chosen as its equip or trigger resolves, as the Engine asks
         for it: while a request (`equipReq`) is open, only the moves that answer one (a carrier,
         or staying put) and the urgent ones are enabled. A request left open would let the attach
-        fire between any other moves, one search position per order. A prohibition guard (0 at
-        least the open requests): the relaxation ignores it. Run last."""
+        fire between any other moves, one search position per order. One prohibition guard per
+        request (no request open): the relaxation ignores them, as it ignores every prohibition,
+        since it never takes the request's token away and would hold every other move closed for
+        good once an equip fired. Run last."""
         requests = sorted(p for p in self.net.places if p.startswith("equipReq:"))
         answered = {p for t in self.net.transitions.values() for p, _ in t.inputs if p in requests}
         if not requests or set(requests) - answered:
             return  # a request nothing answers would hold the game: leave the net as it is
-        nothing = self.net.place("attaching:none", "rule", None, conserved=False)  # never holds a token
-        guard = Guard(nothing, ">=", Lin(0.0, tuple((1.0, p, False) for p in requests)), family="prohibition")
+        guards = [Guard(p, "<=", const(0), "prohibition") for p in requests]
         for t in self.net.transitions.values():
             if not t.urgent and not any(p in answered for p, _ in t.inputs):
-                t.guards.append(guard)
+                t.guards += guards
 
     def library_seen_leaves(self) -> None:
         """The cards a player has looked at and ordered on top of their library (`libSeen`) are
