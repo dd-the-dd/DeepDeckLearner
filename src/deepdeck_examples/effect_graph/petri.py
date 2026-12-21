@@ -764,14 +764,15 @@ def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, po
 
 def counted_kind(net: PetriNet, side: str, kind: str, counters: int) -> str:
     """The kind of a creature of `kind` that entered with `counters` +1/+1 counters (as many as
-    the colours spent to cast it): a kind of its own, its body the card's plus the counters."""
+    the colours spent to cast it), or with -`counters` -1/-1 counters when it is below 0 (persist):
+    a kind of its own, its body the card's plus the counters. `uncounted` is `kind`."""
     name = f"{kind} [{counters}]"
     if (side, name) not in net.kinds:
         info = net.kinds[(side, kind)]
         register_kind(net, side, name, power=info["power"] + counters, toughness=info["toughness"] + counters,
                       keywords=info["keywords"], card=info.get("card"))
         net.kinds[(side, name)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
-                                       counted=counters)
+                                       counted=counters, uncounted=kind)
     return name
 
 
@@ -6564,6 +6565,7 @@ class NetBuilder:
         self.dredges()
         self.delayed_exile_moves()
         self.undying_returns()
+        self.persist_returns()
         self.zone_change_signals()
         self.attached_death_signals()
         self.combat_signals()
@@ -7430,7 +7432,7 @@ class NetBuilder:
                     continue
                 place = self.net.place(f"trig:{side}:{card}:undying", "event", side, "dies without counters")
                 self.watchers.append({"place": place, "side": side, "card": card, "self": True, "sides": None,
-                                      "where": None, "another": False, "died": True, "bare": True})
+                                      "where": None, "another": False, "died": True, "bare": "+1/+1"})
                 back = counted_kind(self.net, side, card, 1)
                 self.net.add(Transition(
                     f"trigger:{side}:{card}:undying", "trigger", side, card, f"{card} returns (undying)",
@@ -7438,6 +7440,54 @@ class NetBuilder:
                     outputs=[(f"new:{side}:{back}", const(1)), (f"perms:{side}", const(1)),
                              (f"creatures:{side}", const(1))],
                     provenance={"card": card, "keyword": "undying", "path": "rules.keywordAbility"}))
+
+    def persist_returns(self) -> None:
+        """Persist (CR 702.79a): when a creature with persist dies, if it had no -1/-1 counters on
+        it, it returns to the battlefield under its owner's control with a -1/-1 counter. Like
+        undying (`undying_returns`), it returns as `counted_kind` -1, a kind of its own with the
+        counter in its body; a death of that kind fires nothing (`zone_change_signals`), nor one
+        of a kind holding -1/-1 counters (`mctr:`) put by an effect. A +1/+1 counter put on the
+        returned kind cancels its -1/-1 counter (CR 704.5q, `persist_cancels`): the creature is
+        of its card's kind again, and persists again. A card with toughness 1 would return as a
+        0/0 and die at once: the net does not build its return (a kind's toughness is at least 1)."""
+        for side in self.net.players:
+            for card, definition in self.definitions.get(side, {}).items():
+                if (side, card) not in self.net.kinds or self.net.kinds[(side, card)].get("counted") or \
+                        not any(a.get("kind") == "persist" for a in _keyword_abilities(definition)):
+                    continue
+                if self.net.kinds[(side, card)]["toughness"] <= 1:
+                    self.net.unclassified["persist:toughness1"] += 1
+                    continue
+                place = self.net.place(f"trig:{side}:{card}:persist", "event", side, "dies without -1/-1 counters")
+                self.watchers.append({"place": place, "side": side, "card": card, "self": True, "sides": None,
+                                      "where": None, "another": False, "died": True, "bare": "-1/-1"})
+                back = counted_kind(self.net, side, card, -1)
+                self.net.add(Transition(
+                    f"trigger:{side}:{card}:persist", "trigger", side, card, f"{card} returns (persist)",
+                    inputs=[(place, const(1)), (f"gy:{side}:{card}", const(1)), (f"gy:{side}", const(1))],
+                    outputs=[(f"new:{side}:{back}", const(1)), (f"perms:{side}", const(1)),
+                             (f"creatures:{side}", const(1))],
+                    provenance={"card": card, "keyword": "persist", "path": "rules.keywordAbility"}))
+                self.persist_cancels(side, back)
+
+    def persist_cancels(self, side: str, kind: str) -> None:
+        """A +1/+1 counter on a creature of a kind with a -1/-1 counter in its body (`counted_kind`
+        -1) and a -1/-1 counter cancel (CR 704.5q, a state-based action): the creature moves to
+        the kind it was counted from, the +1/+1 counter (`ctr:`) and the bonus it gave (`boost`,
+        `tough`) gone with the -1/-1 counter. One creature per firing, in each zone it may be in."""
+        info = self.net.kinds[(side, kind)]
+        base = str(info.get("uncounted") or "")
+        if (side, base) not in self.net.kinds or (info.get("counted") or 0) >= 0:
+            return
+        plus = self.net.place(f"ctr:{side}:{kind}", "rule", side)
+        for zone in IDLE_ZONES:  # in combat, once it leaves it (a block pair holds its kind)
+            self.net.add(Transition(
+                f"cancel:{side}:{kind}@{zone}", "clear", side, info.get("card"),
+                f"a +1/+1 and a -1/-1 counter on {kind} cancel", urgent=True,
+                inputs=[(f"{zone}:{side}:{kind}", const(1)), (plus, const(1)),
+                        (f"boost:{side}:{kind}", const(1)), (f"tough:{side}:{kind}", const(1))],
+                outputs=[(f"{zone}:{side}:{base}", const(1))],
+                provenance={"card": info.get("card"), "path": "counterAnnihilation", "kind": kind}))
 
     def zone_change_signals(self) -> None:
         """A permanent leaving the battlefield fires the dies / leaves triggers that watch it.
@@ -7461,11 +7511,13 @@ class NetBuilder:
                     if w["died"] and not died:
                         continue
                     leaving_self = side == w["side"] and card == w["card"]
-                    if w.get("bare") and info is not None and info.get("counted"):
-                        continue  # it had +1/+1 counters on it: undying does not return it
+                    if w.get("bare") and info is not None and (info.get("counted") or 0) * (1 if w["bare"] == "+1/+1" else -1) > 0:
+                        continue  # it had +1/+1 counters (undying) or -1/-1 counters (persist) on it
                     if w["self"]:
                         if leaving_self:
-                            t.outputs.append((w["place"], const(1)))
+                            held = f"mctr:{side}:{kind}"
+                            t.outputs.append((w["place"], Unless(held, const(1))
+                                              if w.get("bare") == "-1/-1" and held in self.net.places else const(1)))
                         continue
                     where, counter = _counter_filter(w["where"])
                     if side not in w["sides"] or not self._watched(side, card, creature, where):
@@ -7932,8 +7984,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             for aura_side, aura in auras_on.get(str(card.get("instanceId") or ""), []):
                 kind = derived_by.get((aura_side, aura, side, kind), kind)
             plus_on = _number((card.get("counters") or {}).get("+1/+1")) if isinstance(card.get("counters"), Mapping) else 0.0
+            minus_on = _number((card.get("counters") or {}).get("-1/-1")) if isinstance(card.get("counters"), Mapping) else 0.0
             if creature and plus_on and (side, f"{kind} [{int(plus_on)}]") in net.kinds:
                 kind = f"{kind} [{int(plus_on)}]"  # entered with its counters (`counted_kind`)
+            elif creature and minus_on == 1 and not plus_on and (side, f"{kind} [-1]") in net.kinds:
+                kind = f"{kind} [-1]"  # returned with its -1/-1 counter (persist)
             engine_stats = stats.get(str(card.get("instanceId") or ""))
             keywords_on = [*((engine_stats.get("keywords") or ()) if isinstance(engine_stats, Mapping) else ()),
                            *worn.get(str(card.get("instanceId") or ""), ())]
@@ -7963,7 +8018,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if plus and f"ctr:{side}:{kind}" in net.places:
                     marking[f"ctr:{side}:{kind}"] += plus
                 minus = _number((card.get("counters") or {}).get("-1/-1")) if isinstance(card.get("counters"), Mapping) else 0.0
-                if minus and f"mctr:{side}:{kind}" in net.places:
+                # the counters in a counted kind's body (`counted_kind`) are not counted again
+                minus -= max(0.0, -float((net.kinds[(side, kind)].get("counted") or 0)))
+                if minus > 0 and f"mctr:{side}:{kind}" in net.places:
                     marking[f"mctr:{side}:{kind}"] += minus
             loyalty = _number((card.get("counters") or {}).get("loyalty")) if isinstance(card.get("counters"), Mapping) else 0.0
             if f"loyalty:{side}:{name}" in net.places and isinstance(card.get("counters"), Mapping) and \
