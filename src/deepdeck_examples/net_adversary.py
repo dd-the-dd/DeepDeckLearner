@@ -1146,9 +1146,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if how in {"proven", "followed"}:
             return (getattr(self, "_proof", None) or {}).get("verified") is True
         if how is None and "fallback" not in plan and self._line is not None:
-            return self._line["result"].verified is True
+            return getattr(self._line.get("result"), "verified", None) is True
         if how == "waiting" and self._line is not None:
-            return self._line["result"].verified is True
+            return getattr(self._line.get("result"), "verified", None) is True
         return None
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
