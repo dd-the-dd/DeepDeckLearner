@@ -108,6 +108,15 @@ _M64 = (1 << 64) - 1
 SHARED_PROVEN = 1
 SHARED_DISPROVEN = 2
 """A solved position's status in a table shared by parallel workers (`AndOrSearch.shared`)."""
+PROVEN = "proven"
+DISPROVEN = "disproven"
+"""A disproof with proof: every line of mine was refuted (no cycle cut below it)."""
+UNPROVEN = "unproven"
+"""A disproof without proof: the root's dn = 0 rests on a cycle cut (`Node.cut`), a line that
+came back to an earlier position and was counted as a loss on that path only. Not a certain loss:
+a loop the net cannot represent (a pump) may still win. A relaxation that ran out of layers
+(`HResult.capped`) is such a cut too: its inf h proves nothing."""
+BUDGET = "budget"
 APPROX = "approx"
 """The prefix of the net's approximation places (`approxCounters`, ...): a position holding a
 token there was reached through a move that approximates the rules."""
@@ -796,6 +805,16 @@ class Node:
     parents: list[Node] = field(default_factory=list, repr=False, compare=False)
     """The nodes that have this one as a child: one position reached by several move orders is
     one node with several parents, and a change of its numbers is passed to each of them."""
+    cut: bool = False
+    """Its disproof (dn = 0) rests on a cut somewhere below it (a cycle cut, or a relaxation out of
+    layers, `HResult.capped`): not a proof of the loss
+    (`UNPROVEN`). An OR node is cut when any child's disproof is; an AND node takes the flag of
+    its disproven children (cut only when every disproven child is). Kept on the node, so the
+    transposition table never hands it out as a proven disproof, and it is never published."""
+    loops: frozenset[int] | None = None
+    """The children (their `id`) that led back to a node on the search's path when the search
+    came down through here with nothing else open (`AndOrSearch._run`): counted as cut losses
+    (`cut`) unless proven. None: no such child."""
 
     @property
     def proven(self) -> bool:
@@ -827,7 +846,8 @@ class AdversarialResult:
     mode: str
     """"pns" or "expectimax"."""
     status: str
-    """pns: "proven", "disproven", "budget"; expectimax: "done" or "budget" (best line so far)."""
+    """pns: "proven", "disproven" (with proof), "unproven" (disproven through a cycle cut only:
+    no proof of the loss, `UNPROVEN`), "budget"; expectimax: "done" or "budget" (best line so far)."""
     line: list[tuple[tuple[Step, ...], str]] = field(default_factory=list)
     """The principal line: (steps, "me" or "them"), the opponent's moves being the responses the
     line was checked against (a pass when it passes)."""
@@ -1003,10 +1023,10 @@ class AndOrSearch:
         """Whether the last `prove` stopped on its memory budget (or on a MemoryError)."""
         self.collisions = 0
         """Positions whose hash was another position's in the table (kept apart, never merged)."""
-        self._tainted = False
-        """A cut that depends on the path (a node with only cycles left) or a disproof with
-        payments held back happened in this search: later disproofs may rest on it and are no
-        longer published (proofs still are: a cut only ever withholds a proof)."""
+        self.cuts = 0
+        """Cycle cuts in the last `prove` (a node with only cycles left, `_run`). Each is kept
+        on its node (`Node.loops`) and passed up (`Node.cut`): a disproof that rests on one is
+        `UNPROVEN` and never published (proofs still are: a cut only ever withholds a proof)."""
         self.dead_keys = True
         """The table's key leaves out the net's dead places (`_key`); off: the whole marking."""
         self._dead_set: frozenset[str] = frozenset()
@@ -1040,11 +1060,6 @@ class AndOrSearch:
         """Whether the last `prove`'s block walk stopped at its time budget (`missing_replies`)."""
         self._attacked: dict[str, str] = {}
         """Each block transition's attacker kind (`block_parts`)."""
-        self._cut: dict[int, Node] = {}
-        """The nodes this `prove` found with only cycles left (every child on the descent's
-        path): they stay disproven for the rest of the search (`_propagate`), unless a child
-        proves them. Recomputing one from its children at once would hand it the numbers of the
-        cycle back, and the next descent would take the same path again without end."""
 
     # -- evaluations, cached per marking
 
@@ -1443,6 +1458,10 @@ class AndOrSearch:
             root = self._table.get(self._key(fresh))
             if root is not None and not self._same(root, fresh):
                 root = None  # another position with the same hash
+            elif root is not None and root.disproven and root.cut:
+                # disproven through cycle cuts made on the old root's paths: not a loss, and the
+                # new root's paths differ; search it afresh (as a budget's tree goes on searching)
+                root = None
         self.resumed = root is not None
         """Whether the last `prove` went on from the kept tree."""
         if root is None:
@@ -1451,10 +1470,7 @@ class AndOrSearch:
             self._walks = {}
         self._tree: tuple[frozenset[str], bool, Holdings | None] | None = tree
         self._root = root
-        self._tainted = False
-        cut, self._cut = list(self._cut.values()), {}
-        for node in cut if self.resumed else ():
-            self._propagate(node)  # cut on the last search's paths: numbers from the children again
+        self.cuts = 0
         nodes = 0
         self.memory_stopped = False
         self.collisions = 0
@@ -1488,9 +1504,9 @@ class AndOrSearch:
             nodes = self.expanded
         if root.proven and self.verify_proofs and verified is None:
             verified = False  # the memory budget stopped the search before the check
-        status = "proven" if root.proven else "disproven" if root.disproven and not self.reduce else "budget"
+        status = self.verdict(root)
         if self.memory_stopped and not root.proven:
-            status = "budget"
+            status = BUDGET
         result = AdversarialResult("pns", status, root=root, nodes=nodes, evaluations=self.evaluations,
                                    seconds=time.perf_counter() - started, h_me_ms=list(self.h_me_ms),
                                    h_opp_ms=list(self.h_opp_ms), verified=verified if root.proven else None,
@@ -1499,6 +1515,16 @@ class AndOrSearch:
             result.line, result.responses = self.proof_line(root)
             result.landmarks = sorted(self.landmarks_at(root_marking).places)
         return result
+
+    def verdict(self, root: Node) -> str:
+        """The search's status at `root`: `PROVEN`; `DISPROVEN` when every line was refuted;
+        `UNPROVEN` when the disproof rests on a cycle cut (`Node.cut`); else `BUDGET` (also a
+        disproof under the partial-order reduction, which may leave out an answer's window)."""
+        if root.proven:
+            return PROVEN
+        if root.disproven and not self.reduce:
+            return UNPROVEN if root.cut else DISPROVEN
+        return BUDGET
 
     def _run(self, root: Node, their_plan: frozenset[str], horizon: bool, nodes: int, max_nodes: int,
              deadline: float, memory: dict[str, Any]) -> int:
@@ -1521,9 +1547,14 @@ class AndOrSearch:
             while current.children is not None and current.evaluated:
                 pick = self._most_proving(current, on_path)
                 if pick is None:
-                    current.pn, current.dn = (INF, 0.0)  # only cycles left: no progress here
-                    self._cut[id(current)] = current
-                    self._tainted = True
+                    # only cycles left (children back on the path): no progress here. They count
+                    # as losses from now on, flagged as cuts (`Node.loops`, `Node.cut`): a
+                    # disproof resting on them is no proof. (No child on the path: the numbers
+                    # were stale, `_propagate` below brings them up to date.)
+                    back = frozenset(id(c) for _, c in current.children or [] if id(c) in on_path)
+                    if back:
+                        current.loops = back if current.loops is None else current.loops | back
+                        self.cuts += 1
                     break
                 current = pick
                 path.append(current)
@@ -1976,10 +2007,13 @@ class AndOrSearch:
             return
         if self.shared is not None and self._import(node):
             return
-        h = self.h(node.marking).h
+        result = self.h(node.marking)
+        h = result.h
         node.h_me = h
         if h == INF:
             node.pn, node.dn = INF, 0.0  # not even the relaxed world wins: a safe cut
+            # ... unless the relaxation only ran out of layers (`HResult.capped`): no proof
+            node.cut = result.capped
             return
         # both sides start at h: an AND node's pass child holds the same marking, so h is as good
         # an estimate of its proof as of an OR node's (it was computed for it anyway)
@@ -2076,16 +2110,15 @@ class AndOrSearch:
 
     def _publish(self, node: Node) -> None:
         """Write a node just solved to the shared table: a proof with its flags; a disproof only
-        when it rests on nothing path-dependent (no cycle cut so far, no partial-order reduction,
-        not a root share's)."""
+        when it is a proof of the loss: no cut below it (`Node.cut`), every payment tried (not
+        `held`), no partial-order reduction, not a root share's. A disproof that is no proof is
+        left unpublished with its flags unset, so a later change of its numbers is looked at again."""
         if node.pn == 0:
             self.shared.publish(self.shared_key(node), SHARED_PROVEN, self._proof_flags(node))
             return
-        node.flags = 0
-        if node.held:
-            self._tainted = True  # disproven before every payment was tried
-        if self._tainted or self.reduce or (node is self._root and self.root_part is not None):
+        if node.cut or node.held or self.reduce or (node is self._root and self.root_part is not None):
             return
+        node.flags = 0
         self.shared.publish(self.shared_key(node), SHARED_DISPROVEN, 0)
 
     def _proof_flags(self, node: Node) -> int:
@@ -2189,6 +2222,7 @@ class AndOrSearch:
             children = list(children)
             random.Random(self.shuffle * 1_000_003 + len(self._table)).shuffle(children)
         node.children = []
+        node.loops = None  # (a node expanded again: its cycle cuts are found again)
         for steps, child in children:
             # transpositions: one node per position (moves in another order reach the same one)
             key = self._key(child)
@@ -2284,7 +2318,9 @@ class AndOrSearch:
 
     @staticmethod
     def _most_proving(node: Node, on_path: set[int]) -> Node | None:
-        children = [c for _, c in node.children or [] if id(c) not in on_path]
+        loops = node.loops
+        children = [c for _, c in node.children or []
+                    if id(c) not in on_path and (loops is None or id(c) not in loops or c.proven)]
         if not children:
             return None
         if node.mine:
@@ -2308,11 +2344,6 @@ class AndOrSearch:
             queued.discard(id(node))
             before = (node.pn, node.dn)
             self._update(node)
-            if id(node) in self._cut:
-                if node.pn == 0 or node.children is None:
-                    del self._cut[id(node)]  # proven by a child, or to be expanded again
-                else:
-                    node.pn, node.dn = INF, 0.0  # still cut (`_cut`)
             updates += 1
             if self.shared is not None and node.flags < 0 and (node.pn == 0 or node.dn == 0):
                 self._publish(node)
@@ -2330,18 +2361,41 @@ class AndOrSearch:
             return
         if not node.children:
             return
-        pns = [c.pn for _, c in node.children]
-        dns = [c.dn for _, c in node.children]
+        loops = node.loops
+        pns: list[float] = []
+        dns: list[float] = []
+        cut_any = False  # a disproven child's disproof rests on a cut
+        sure_any = False  # a disproven child's disproof is a proof
+        for _, c in node.children:
+            if loops is not None and id(c) in loops and c.pn != 0:
+                # back to a node of the path: a cut loss (a proof through it stands, it is one)
+                pns.append(INF)
+                dns.append(0.0)
+                cut_any = True
+                continue
+            pns.append(c.pn)
+            dns.append(c.dn)
+            if c.dn == 0:
+                if c.cut:
+                    cut_any = True
+                else:
+                    sure_any = True
         if node.mine:
             node.pn = min(pns)
             node.dn = INF if any(d == INF for d in dns) else sum(dns)
+            # an OR node is disproven only when every child is: no proof if any of them is a cut
+            node.cut = node.dn == 0 and cut_any
             if node.pn == INF and node.held:
                 # the greedy payments lose: expand again with every payment
                 node.children = None
+                node.loops = None
+                node.cut = False
                 node.pn, node.dn = max(1.0, node.h_me or 1.0), 1.0
         else:
             node.pn = INF if any(p == INF for p in pns) else sum(pns)
             node.dn = min(dns)
+            # an AND node is disproven by one disproven child: a proof if one of them is one
+            node.cut = node.dn == 0 and not sure_any
 
     def proof_line(self, root: Node) -> tuple[list[tuple[tuple[Step, ...], str]], list[dict[str, Any]]]:
         """The proven line where the opponent passes, and every response the proof answers (an AND

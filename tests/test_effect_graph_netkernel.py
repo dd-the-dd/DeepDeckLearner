@@ -112,7 +112,8 @@ def _compare_net(net: PetriNet, markings: list[dict[str, float]]) -> None:
 
 
 def _signature(r: Any) -> tuple[Any, ...]:
-    return (r.h, r.hmax, r.actions, r.passes, list(r.plan.items()), r.relevant_cards, r.layers, r.jumps)
+    return (r.h, r.hmax, r.actions, r.passes, list(r.plan.items()), r.relevant_cards, r.layers, r.jumps,
+            r.capped)
 
 
 def _compare_relaxation(net: PetriNet, markings: list[dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:

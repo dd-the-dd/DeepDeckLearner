@@ -37,7 +37,11 @@ from deepdeck_agent import Agent, Decision, DecisionResponse
 from deepdeck_agent.decisions import Action
 
 from .effect_graph.adversarial import (
+    BUDGET,
     CARD_VALUE,
+    DISPROVEN,
+    PROVEN,
+    UNPROVEN,
     VERIFY_WALK_SHARE,
     AdversarialResult,
     AndOrSearch,
@@ -468,8 +472,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # natural blocks may still beat it, so it is not played (as when the budget runs out)
             self.counters["proof.unsoundRefused"] += 1
             return net, SearchResult("budget", nodes=result.nodes, seconds=result.seconds)
-        if result.status == "budget" and self.carry_tree and self.play_most_proving and andor.holdings is None \
-                and result.root is not None:
+        if result.status == UNPROVEN:
+            # disproven only through cycle cuts (a loop the net cannot represent may still win):
+            # not a certain loss, so handled as a budget (best play), never as a dead position
+            self.counters["root.unprovenDisproof"] += 1
+        if result.status in (BUDGET, UNPROVEN) and self.carry_tree and self.play_most_proving \
+                and andor.holdings is None and result.root is not None:
             move = andor.most_proving_move(result.root)
             if move is not None:
                 steps, child = move
@@ -477,8 +485,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self._proof = {"how": "mostProving", "responses": [], "line": [(steps, "me")],
                                "pn": child.pn, "h": child.h_me, "nodes": result.nodes}
                 return net, SearchResult("found", list(steps), nodes=result.nodes, seconds=result.seconds)
-        if result.status != "proven" or result.root is None:
-            status = "dead" if result.status == "disproven" else "budget"
+        if result.status != PROVEN or result.root is None:
+            # only a disproof with proof is a dead position; an unproven one falls back as a budget
+            status = "dead" if result.status == DISPROVEN else "budget"
             return net, SearchResult(status, nodes=result.nodes, seconds=result.seconds)
         with self.clock.phase("hiddenRisk"):
             risk = self._hidden_risk(andor, result, marking)
