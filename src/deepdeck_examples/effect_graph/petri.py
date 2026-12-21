@@ -3715,12 +3715,14 @@ class NetBuilder:
         mana_arcs, generic = self.mana_cost_arcs(side, mana_cost, reducers)
         life = [a for a in extra if a[0] == "life"]
         extra = [a for a in extra if a[0] != "life"]
+        player = _mode_player(rules, self._only_mode[1]) if self._only_mode else None
         t = Transition(
             f"cast:{side}:{name}{suffix}", "cast", side, name, f"{side} casts {name}{suffix}",
             inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)), *mana_arcs, *extra],
             reads=reads, generic=generic,
             outputs=[(f"storm:{side}", const(1)), *[(f"lifeLost:{side}", w) for _, w in life]],
             provenance={"card": name, "path": "manaCost", **({"mode": self._only_mode[1]} if self._only_mode else {}),
+                        **({"modePlayers": {self._only_mode[1]: player}} if self._only_mode and player else {}),
                         **({"kicked": True} if self._kicked else {})},
         )
         t.guards += [Guard(place, "<=", const(0), "prohibition") for place in self.prohibited.get(f"cast:{side}", [])]
@@ -9284,6 +9286,37 @@ def _mirrored_arcs(entry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
     return [(_mirrored_place(p), w) for p, w in inputs], [(_mirrored_place(p), w) for p, w in outputs], [({**edge, "from": _mirrored_place(str(edge.get("from"))),
                                            "to": _mirrored_place(str(edge.get("to")))}, how, what)
                                           for edge, how, what in picks]
+
+
+HELPFUL_EFFECTS = frozenset({"grantKeyword", "modifyPowerToughness", "putCounters", "untapPermanent"})
+"""Effects on each permanent of a chosen player that help that player (a mode aimed at me)."""
+
+
+def _mode_player(rules: Sequence[Mapping[str, Any]], mode: str) -> str | None:
+    """The player a mode of a modal spell is aimed at when the mode chooses a target player whose
+    permanents its effects reach (`eachPermanent` of that `chosenTarget`, a "possessor" target):
+    the opponent when only an opponent may be chosen, or when the effect harms them (damage, a
+    destruction); me for a grant, a pump, +1/+1 counters, an untap (the walker puts those on the
+    caster's own permanents). None when the mode chooses no such player."""
+    for rule in rules:
+        for choice in (rule.get("declaration") or {}).get("decisions") or []:
+            candidates = choice.get("candidates") if isinstance(choice, Mapping) else None
+            if not isinstance(candidates, Mapping) or candidates.get("kind") != "players" or \
+                    (choice.get("condition") or {}).get("value") != mode:
+                continue
+            if (candidates.get("where") or {}).get("kind") == "isOpponentOf":
+                return "opponent"
+            for effect in _walk_effects(rule.get("effects")):
+                for key in ("object", "recipient", "permanent", "permanents"):
+                    reached = effect.get(key)
+                    player = reached.get("player") if isinstance(reached, Mapping) else None
+                    if not isinstance(player, Mapping) or player.get("kind") != "chosenTarget" or \
+                            player.get("id") != choice.get("id"):
+                        continue
+                    helps = effect.get("kind") in HELPFUL_EFFECTS and effect.get("counter") != "-1/-1" and \
+                        all(_number((effect.get(k) or {}).get("value")) >= 0 for k in ("power", "toughness"))
+                    return "me" if helps else "opponent"
+    return None
 
 
 def _several_modes(rules: Sequence[Mapping[str, Any]]) -> tuple[str, list[str]] | None:
