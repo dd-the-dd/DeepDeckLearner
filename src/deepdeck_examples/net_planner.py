@@ -33,7 +33,7 @@ from .effect_graph.petri import PetriNet, Transition, build_petri_net, marking_f
 from .effect_graph.search import NetSearch, SearchResult, Step
 
 PLANNED = frozenset({"priority", "attackers", "blockers"})
-NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim"})
+NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "discard", "delve", "hit", "strike", "die", "lose", "claim"})
 """Plan steps the Engine does by itself (mana is paid inside a cast's action)."""
 GRAVEYARD_SUFFIXES = ("@flashback", "@escape", "@jumpStart", "@retrace", "@graveyardCastWithDiscard")
 MODEL = "net-astar/v1"
