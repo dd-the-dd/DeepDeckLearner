@@ -54,7 +54,15 @@ from .effect_graph.comparator import (
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
-from .net_planner import NOT_ACTIONS, NetPlannerAgent, _acting_card, _fold, _names
+from .net_planner import (
+    NOT_ACTIONS,
+    NetPlannerAgent,
+    _acting_card,
+    _fold,
+    _names,
+    _same_card,
+    _same_face,
+)
 
 MODEL = "net-andor/v2"
 PLAYSET = 4
@@ -429,7 +437,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         found: Node | None = None
         closest: tuple[int, list[Divergence], list[str]] | None = None
         current = line.get("node")
-        blocks = _observed_blocks(decision)
+        blocks = _observed_blocks(decision, net)
         for candidate, path, chain in _proof_paths(andor, line["root"]):
             if not candidate.mine:
                 continue
@@ -584,7 +592,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return t.kind == "pass"
         kind = {"castSpell": "cast", "playLand": "land", "activateAbility": "activate"}.get(action.kind)
         return kind == t.kind and t.side in (None, "me") and \
-            _fold(_acting_card(net, t)) in _names(getattr(decision.card_for(action), "name", None))
+            _same_card(_acting_card(net, t), getattr(decision.card_for(action), "name", None)) and \
+            _same_face(t, action)
 
     def _action_for(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
         step = self._action_step(net, steps)
@@ -607,7 +616,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         copies = t.provenance.get("copies")
         if isinstance(copies, str):
             copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
-            self._copy = (frozenset({_fold(str(_acting_card(net, t)))}), str(copied))
+            self._copy = (frozenset(_names(str(_acting_card(net, t)))), str(copied))
         costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
@@ -618,7 +627,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         picked = t.provenance.get("picks")
         if actions and isinstance(picked, str):
             # the card the move takes by name (from a graveyard, a library): the option naming it
-            named = [a for a in actions if any(_fold(picked) in _names(_card_name(decision, i))
+            named = [a for a in actions if any(_same_card(picked, _card_name(decision, i))
                                                for i in _target_ids(a.raw.get("decisions")))]
             actions = named or actions
         if actions and t.kind == "activate" and t.provenance.get("grant") and isinstance(t.provenance.get("kind"), str):
@@ -679,14 +688,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # onto the battlefield (`entered`, `picks`)
             sources = {str(_acting_card(net, t)), *(str(t.provenance[k]) for k in ("entered", "picks")
                                                      if isinstance(t.provenance.get(k), str))}
-            self._aimed = (frozenset(_fold(n) for n in sources), str(card), found == "opponent")
+            self._aimed = (frozenset(face for n in sources for face in _names(n)), str(card), found == "opponent")
         mine_only = bool(t.provenance.get("granted")) or holder == "me"  # a creature of mine, not the opponent's
         theirs_only = holder == "opponent"
 
         def aimed_at(i: str) -> bool:
             target = decision.game.card(i)
             controller = getattr(target, "controller", None)
-            return _fold(str(card)) in _names(getattr(target, "name", None)) and \
+            return _same_card(str(card), getattr(target, "name", None)) and \
                 (not mine_only or controller == decision.player_id) and \
                 (not theirs_only or controller not in {None, decision.player_id})
 
@@ -703,14 +712,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if narrowed and isinstance(both, list) and len(both) > 1:
             # "up to N targets", two taken: the action that names a creature of each kind (two of
             # one kind when the pair is), not one of them alone
-            pair_names = Counter(_fold(str((net.kinds.get(("opponent", k)) or {}).get("card") or k)) for k in both)
+            pair_names = Counter(str((net.kinds.get(("opponent", k)) or {}).get("card") or k) for k in both)
 
             def names_all(a: Any) -> bool:
-                got: Counter[str] = Counter()
-                for i in _target_ids(_without(a, costs.get(a.id, set()))):
-                    for name in _names(getattr(decision.game.card(i), "name", None)):
-                        got[name] += 1
-                return all(got[name] >= count for name, count in pair_names.items())
+                named = [getattr(decision.game.card(i), "name", None)
+                         for i in _target_ids(_without(a, costs.get(a.id, set())))]
+                return all(sum(_same_card(wanted, name) for name in named) >= count
+                           for wanted, count in pair_names.items())
 
             narrowed = [a for a in narrowed if names_all(a)] or narrowed
         return narrowed or actions
@@ -732,7 +740,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                       for target in targets):
                 continue
             on_side.append(action)
-            if all(target is not None and _fold(card) in _names(target.name) for target in targets):
+            if all(target is not None and _same_card(card, target.name) for target in targets):
                 return self._aimed_choice(decision, action, "planned.target",
                                           f"{action.label or action.id}: the plan's step aimed at {card}.")
         if on_side:
@@ -753,7 +761,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         for k, (card, colour) in enumerate(self._colours):
             for action in decision.actions:
                 entering = getattr(decision.card_for(action), "name", None) or source
-                if card not in _names(entering) or not _adds(action, colour):
+                if not _same_card(card, entering) or not _adds(action, colour):
                     continue
                 del self._colours[k]
                 return self._aimed_choice(decision, action, "planned.colour",
@@ -772,7 +780,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             entering = getattr(decision.card_for(action), "name", None) or source
             if not isinstance(chosen, list) or not sources & _names(entering):
                 continue
-            if any(_fold(card) in _names(_card_name(decision, i)) for i in chosen):
+            if any(_same_card(card, _card_name(decision, i)) for i in chosen):
                 self._copy = None
                 return self._aimed_choice(decision, action, "planned.copy",
                                           f"{action.label or action.id}: the plan's move copies {card}.")
@@ -904,7 +912,7 @@ def _mana_actions(decision: Decision, net: PetriNet, t: Transition) -> list[Acti
         if not chosen.get("manaAbility"):
             continue
         made = {str(c) for c in chosen.get("manaProduced") or []}
-        if colours <= made and _fold(source) in _names(getattr(decision.card_for(action), "name", None)):
+        if colours <= made and _same_card(source, getattr(decision.card_for(action), "name", None)):
             out.append(action)
     return out
 
@@ -942,7 +950,7 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
         return True
     for i in chosen:
         permanent = decision.game.card(i)
-        if _fold(card) not in _names(getattr(permanent, "name", None)) or \
+        if not _same_card(card, getattr(permanent, "name", None)) or \
                 getattr(permanent, "controller", None) != decision.player_id:
             return False
     return True
@@ -989,17 +997,21 @@ def _blocks(net: PetriNet, marking: Mapping[str, float]) -> Counter[tuple[str, t
     return out
 
 
-def _observed_blocks(decision: Decision) -> Counter[tuple[str, tuple[str, ...]]]:
+def _observed_blocks(decision: Decision, net: PetriNet | None = None) -> Counter[tuple[str, tuple[str, ...]]]:
     """The blocks the Engine shows (`combat.blockers`, attacker id -> blocker id): (attacker's
-    card, its blockers' cards), folded, as `_blocks` reads a node's."""
+    card, its blockers' cards), folded, as `_blocks` reads a node's: a card the Engine calls by
+    one face is read under the net's full name."""
     combat = decision.game.raw.get("combat")
     by: dict[str, list[str]] = {}
     for block in (combat.get("blockers") or []) if isinstance(combat, Mapping) else []:
         if isinstance(block, Mapping):
             by.setdefault(str(block.get("attackerId")), []).append(str(block.get("blockerId")))
 
+    cards = sorted({str(info["card"]) for info in net.kinds.values() if info.get("card")}) if net is not None else []
+
     def name(instance: str) -> str:
-        return _fold(str(getattr(decision.game.card(instance), "name", None) or ""))
+        shown = str(getattr(decision.game.card(instance), "name", None) or "")
+        return _fold(next((card for card in cards if _same_card(card, shown)), shown))
 
     return Counter((name(attacker), tuple(sorted(name(b) for b in blockers))) for attacker, blockers in by.items())
 
@@ -1059,7 +1071,7 @@ def _covers(decision: Decision, named: Sequence[tuple[str, str]], ids: set[str])
         hit = None
         for i in sorted(left):
             target = decision.game.card(i)
-            if target is None or _fold(name) not in _names(target.name):
+            if target is None or not _same_card(name, target.name):
                 continue
             holder = target.controller or target.owner
             if not holder or (holder == decision.player_id) == (q == "me"):
