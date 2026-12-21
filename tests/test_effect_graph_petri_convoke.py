@@ -53,6 +53,28 @@ def test_two_lands_and_five_green_creatures_cast_a_convoke_spell() -> None:
     assert any(sum(s.transition.startswith("convoke:") for s in p) == 5 for p in mover.payments(marking, cast))
 
 
+def test_each_creature_tapped_pays_one_mana_of_the_cost() -> None:
+    # as the Engine counts them: a creature pays {1} or a pip of its colour, never a mana the cost
+    # no longer asks (its `convokeCount` is at most the cost's symbols, each creature paying one)
+    net, marking = _position()
+    cast = net.transitions["cast:me:Gather"]
+    exact = marking
+    for tap in ["convoke:me:Elf:G@bf", "convoke:me:Elf:G@bf", "convoke:me:Elf@bf", "convoke:me:Elf@new",
+                "convoke:me:Elf@new"]:
+        exact = net.fire(exact, tap)
+    assert net.enabled(exact, cast)  # two creatures for the pips, three for {3}
+    wasted = marking
+    for tap in ["convoke:me:Elf:G@bf", "convoke:me:Elf:G@bf", "convoke:me:Elf:G@bf", "convoke:me:Elf@new",
+                "convoke:me:Elf@new", "mana:me:Forest:type:G"]:
+        wasted = net.fire(wasted, tap)
+    assert not net.enabled(wasted, cast)  # a third creature for {G}: the spell has two {G}
+    mover = Mover(net, "me", relevant=None, own_turn_moves=True)
+    for payment in mover.payments(marking, cast):
+        creatures = sum(s.transition.startswith("convoke:") for s in payment)
+        lands = sum(s.transition.startswith("mana:me:Forest") for s in payment)
+        assert creatures + lands == 5  # one mana of {3}{G}{G} each
+
+
 def test_creatures_pay_only_the_convoke_spell() -> None:
     net, marking = _position()
     mover = Mover(net, "me", relevant=None, own_turn_moves=True)

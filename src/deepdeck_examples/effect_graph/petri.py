@@ -2862,6 +2862,23 @@ class NetBuilder:
             generic = (side, Lin(float(cost["generic"]), reducers, floor=0.0))
         return arcs, generic
 
+    def convoke_guards(self, side: str, mana_cost: Any,
+                       reducers: Iterable[tuple[float, str, bool]] = ()) -> list[Guard]:
+        """What the creatures tapped for a convoke cast may pay, as the Engine counts them (CR
+        702.51a): each creature one mana of the cost, {1} or a pip of its colour. So no more
+        credit for {1} (`cvk:side`) than the generic part the `reducers` leave, and no more for a
+        colour (`cvk:side:C`) than the spell's pips of it: a creature tapped for a mana the cost
+        no longer asks is no payment the Engine offers (its `convokeCount` is at most the cost's
+        symbols, each creature it taps paying one), and the follower would ask it for a cast
+        with more creatures than the plan's mana leaves to pay. `order` guards: the relaxation,
+        where credits only grow, ignores them."""
+        from .cast_profile import parse_cost
+
+        cost = parse_cost(mana_cost)
+        guards = [Guard(f"cvk:{side}", "<=", Lin(float(cost["generic"]), tuple(reducers), floor=0.0), ORDER)]
+        guards += [Guard(f"cvk:{side}:{c}", "<=", const(float(cost["pips"].get(c, 0))), ORDER) for c in "WUBRG"]
+        return guards
+
     def convoke_resets(self, side: str) -> list[str]:
         """The convoke places of a side (`mana_cost_arcs`): what a convoke cast spends, and what
         a step's end empties like the mana pool."""
@@ -5242,6 +5259,8 @@ class NetBuilder:
         )
         t.guards += [Guard(place, "<=", const(0), "prohibition") for place in self.prohibited.get(f"cast:{side}", [])]
         t.guards += life_payable(side, [w for _, w in life])
+        if convoke:
+            t.guards += self.convoke_guards(side, mana_cost, reducers)
         if quiet and not always:
             t.guards.append(self._quiet_guards(quiet)[1 if self._quiet else 0])
         picks: list[tuple[Mapping[str, Any], str, str]] = []
