@@ -375,7 +375,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         approximations = proof_approximations(andor.proof_nodes(node))
         for place in approximations:
             # a node of the proof went through a move that approximates the rules (`approx…`: -1/-1
-            # counters dropped on a kind of several, a search of hidden zones, ...)
+            # counters dropped on a kind of several, an opponent's targets capped at two, a search of
+            # hidden zones, ...)
             self.counters[f"proof.{place}"] += 1
         self._proof = {"how": how, "responses": responses, "line": line, "unsoundBlocks": not sound,
                        "approximations": approximations}
@@ -672,6 +673,20 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             fit = [a for a in narrowed if any(aimed_at(i) and _dressed(decision, i, own) == derived
                                               for i in _target_ids(_without(a, costs.get(a.id, set()))))]
             narrowed = fit or narrowed
+        both = t.provenance.get("targets")
+        if narrowed and isinstance(both, list) and len(both) > 1:
+            # "up to N targets", two taken: the action that names a creature of each kind (two of
+            # one kind when the pair is), not one of them alone
+            pair_names = Counter(_fold(str((net.kinds.get(("opponent", k)) or {}).get("card") or k)) for k in both)
+
+            def names_all(a: Any) -> bool:
+                got: Counter[str] = Counter()
+                for i in _target_ids(_without(a, costs.get(a.id, set()))):
+                    for name in _names(getattr(decision.game.card(i), "name", None)):
+                        got[name] += 1
+                return all(got[name] >= count for name, count in pair_names.items())
+
+            narrowed = [a for a in narrowed if names_all(a)] or narrowed
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
