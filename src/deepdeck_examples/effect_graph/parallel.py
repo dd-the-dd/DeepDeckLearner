@@ -24,7 +24,10 @@ below it as in the rest of the proof. A verified proof therefore has no imported
 the verification could not finish (deadline, node or memory budget) may still end at one: the
 parent asks the worker that found it for its proof subtree and grafts it in (`_graft`), so the
 line is whole; a leaf it cannot graft keeps its flags (`Node.imported`). That proof stays
-unverified. When several workers return a proof, a verified one wins.
+unverified: a grafted subtree is the other worker's proof, never checked against every reply.
+The parent reports a proof verified only when its worker verified it, no imported leaf is left
+in it, and it answers every block (`AndOrSearch.sound`). When several workers return a proof, a
+verified one wins.
 
 Each worker imports the package as the parent does: the mypyc modules when built, and the net
 kernel when `netkernel.ENABLED` (the parent's flag is passed on; `netkernel.available()` is reported
@@ -277,7 +280,8 @@ class ParallelProver:
                 i = self._conns.index(ready_conn)
                 replies[i] = self._conns[i].recv()[1]
         proofs = [replies[i] for i in sorted(replies) if replies[i].get("tree") is not None]
-        winner = next((r for r in proofs if r.get("verified")), proofs[0] if proofs else None)
+        winner = next((r for r in proofs if r.get("verified") and not r.get("imports")),
+                      proofs[0] if proofs else None)
         self.grafted = 0
         if winner is not None and winner.get("imports"):
             self.grafted = self._graft(winner["tree"], winner["imports"], set(replies))
@@ -299,6 +303,10 @@ class ParallelProver:
                                    seconds=time.perf_counter() - started)
         if tree is not None and proving is not None:
             result.verified, result.verify = proving.get("verified"), proving.get("verify") or {}
+            if result.verified and (proving.get("imports") or not search.sound(tree)):
+                # another worker's proof below a leaf left closed (grafted or not), or a node
+                # that answered some blocks only: never reported as checked against every reply
+                result.verified = False
             result.line, result.responses = search.proof_line(tree)
             result.landmarks = sorted(search.landmarks_at(settled).places)
         return result
