@@ -779,9 +779,11 @@ other side's creature first)."""
 COUNTER_DAMAGE = frozenset({"infect", "wither"})
 """Keywords whose damage to a creature is dealt as -1/-1 counters (CR 702.80, 702.90): lasting,
 not marked damage. Infect also deals its damage to a player as poison counters."""
-MUST_BE_BLOCKED = frozenset({"mustBeBlockedIfAble", "allMustBlockIfAble"})
+ALL_MUST_BLOCK = "allMustBlockIfAble"
+"""The kind's keyword for "all creatures able to block it do so" (CR 509.1c, `block_requirements`)."""
+MUST_BE_BLOCKED = frozenset({"mustBeBlockedIfAble", ALL_MUST_BLOCK})
 """Block requirements on an attacker (CR 509.1c): it must be blocked if able; all creatures able
-to block it do so (read as the weaker "blocked by at least one", `block_requirements`)."""
+to block it do so (`block_requirements`)."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
                              "doubleStrike", "vigilance", "haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE,
                              DESTROYS_DAMAGED, *RESTRICTIONS, *COUNTER_DAMAGE, *MUST_BE_BLOCKED})
@@ -1065,10 +1067,13 @@ def block_requirements(net: PetriNet, p: str) -> list[Guard]:
     """The declare-blockers step of `p`'s combat ends only once each attacker that must be blocked
     if able is blocked, or no creature that could still block it is left (CR 509.1c): per such
     attacker kind, its unblocked attackers (`atk`) must be 0 while the defender's untapped
-    creatures able to block it number one (two with menace) or more. An `order` guard: it only
-    puts the blocks before the pass. A creature that blocks another attacker is no longer
-    untapped there, so the defender may use its blockers elsewhere (a requirement the defender
-    could still obey by blocking otherwise is not enforced: a sound subset)."""
+    creatures able to block it number one (two with menace) or more. For an attacker that all
+    creatures able to block it must block (`ALL_MUST_BLOCK`), besides: once the kind is blocked
+    (`blockedKind`), each untapped creature of the defender able to block it is 0 (it joins the
+    block, `_add_helper`). `order` guards: they only put the blocks before the pass. A creature
+    that blocks another attacker is no longer untapped there, so the defender may use its
+    blockers elsewhere (a requirement the defender could still obey by blocking otherwise is not
+    enforced: a sound subset)."""
     q = defender_of(net, p)
     big = 1e6
     out: list[Guard] = []
@@ -1076,7 +1081,8 @@ def block_requirements(net: PetriNet, p: str) -> list[Guard]:
         if side != p or not MUST_BE_BLOCKED & info["keywords"] or "cantAttack" in info["keywords"]:
             continue
         menace = "menace" in info["keywords"]
-        if menace and "maxOneBlocker" in info["keywords"]:
+        alone = "maxOneBlocker" in info["keywords"]
+        if menace and alone:
             continue  # it can't be blocked
         able = [b for (side_b, b), binfo in net.kinds.items() if side_b == q and _can_block(info, binfo)]
         if not able:
@@ -1084,6 +1090,12 @@ def block_requirements(net: PetriNet, p: str) -> list[Guard]:
         need = 2.0 if menace else 1.0
         out.append(Guard(f"atk:{p}:{a}", "<=", Lin(need * big, tuple((-big, f"bf:{q}:{b}", False) for b in able),
                                                    floor=0.0), ORDER))
+        # every able creature joins the block: not when no more than one creature may block it
+        # (`maxOneBlocker`, or given by a counter while its source is there, `one_if`)
+        if ALL_MUST_BLOCK in info["keywords"] and not alone and \
+                not any(keyword == "maxOneBlocker" for keyword, _ in net.counter_grants.get(p, [])):
+            blocked = Lin(big, ((-big, f"blockedKind:{p}:{a}", False),), floor=0.0)
+            out += [Guard(f"bf:{q}:{b}", "<=", blocked, ORDER) for b in able]
     return out
 
 
@@ -1919,6 +1931,36 @@ def _destroys_damaged(rule: Any) -> bool:
                                   and (e.get("permanent") or {}).get("kind") == "triggeringPermanent" for e in effects)
 
 
+def _block_event(item: Any) -> tuple[str, Any, bool] | None:
+    """A block event of this permanent's own (an `eventPattern` of the lemma "block" whose subject
+    is the permanent itself): ("blockedBy", filter, once) for "whenever this becomes blocked by a
+    creature" (one event per blocker, CR 509.3d; `once` for "by one or more"), ("blocks",
+    filter, once) for "whenever this blocks (a creature)"; the filter is on the other creature.
+    None for another event."""
+    if not isinstance(item, Mapping) or item.get("kind") != "eventPattern" or item.get("lemma") != "block":
+        return None
+    subject, counterpart = item.get("subject") or {}, item.get("counterpart") or {}
+    if (subject.get("object") or {}).get("kind") != "self":
+        return None
+    if subject.get("role") == "attacker" and counterpart.get("role") == "blocker":
+        return "blockedBy", counterpart.get("where"), bool(counterpart.get("oneOrMore"))
+    if subject.get("role") == "blocker" and counterpart.get("role") in {None, "attacker"}:
+        return "blocks", counterpart.get("where"), True
+    return None
+
+
+def _counterpart_as_player(node: Any, parent: Any = None) -> bool:
+    """Whether every `combatCounterpart` in the effects is read for its player only ("that
+    creature's controller"): the net does not name the creature."""
+    if isinstance(node, Mapping):
+        if node.get("kind") == "combatCounterpart":
+            return isinstance(parent, Mapping) and parent.get("kind") in {"controllerOf", "ownerOf"}
+        return all(_counterpart_as_player(v, node) for v in node.values())
+    if isinstance(node, list):
+        return all(_counterpart_as_player(v, parent) for v in node)
+    return True
+
+
 def _keywords(definition: Mapping[str, Any]) -> set[str]:
     """Its keyword abilities, and the combat keywords a static of its own gives itself."""
     found = {str(a.get("kind")) for a in _keyword_abilities(definition)}
@@ -2307,6 +2349,8 @@ class NetBuilder:
         """A discard request with a way out ("discard two unless you discard a land"): its place
         to the discarding player, the count and the filter of the one card discarded instead."""
         self.combat_triggers: list[tuple[str, str, str, str]] = []
+        self.block_triggers: list[tuple[str, str, str, tuple[str, Any, bool]]] = []
+        """(trigger place, side, card, `_block_event`): the block triggers `block_signals` fills."""
         """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
         permanents (its controller's, the opponents', anyone's; a filter; "another")."""
@@ -5426,36 +5470,55 @@ class NetBuilder:
         """"Choose a card name; search target opponent's graveyard, hand and library for up to N
         cards with that name and exile them; they shuffle and draw a card for each one exiled from
         their hand" (`_named_search`). Finding none is always a choice (CR 701.19b): the cast
-        itself, exiling and drawing nothing. Then one move per card name of that player's list,
-        exiling the copies in their graveyard (up to N). Approximation, flagged on the moves
-        (`approximate`): copies in their hidden hand and library are not searched, so neither
-        are their exile and the draw."""
+        itself, exiling and drawing nothing. Then, per card name of that player's list, a move
+        exiling the copies in their graveyard (up to N) and, when their hand is searched, one
+        exiling the copies the net knows in their hand first (`hand:foe:name`, up to N), then
+        graveyard copies up to N; each copy exiled from the hand is a draw request of theirs when
+        the spell says so. The exiled copies are counted by name (`exile:foe:name`, which
+        `unseen_draws` reads) and their library is shuffled (its known top is forgotten,
+        `known_library_order`). Approximation, flagged on the moves (`approximate`): the copies
+        in their library and in the part of their hand the net does not know are not searched
+        (no card is assumed there)."""
         from .graph import other
 
         for t in [t for t in self.net.transitions.values() if t.kind == "cast"]:
             side = str(t.side)
-            most = _named_search(self.definitions.get(side, {}).get(str(t.card)) or {})
-            if most is None:
+            found = _named_search(self.definitions.get(side, {}).get(str(t.card)) or {})
+            if found is None:
                 continue
+            most, hand_searched, draws = found
             foe = other(side)
             # the walker's reading of the search: a fixed exile and draw, dropped
             t.outputs = [(p, w) for p, w in t.outputs
                          if p not in {f"exile:{foe}", f"libOut:{foe}", f"drawReq:{side}", f"drawReq:{foe}"}]
             t.inputs = [(p, w) for p, w in t.inputs
                         if p not in {f"gy:{foe}", f"hand:{foe}", f"lib:{foe}", f"libSeen:{foe}"}]
-            t.provenance = {**t.provenance, "named": None}
+            t.provenance = {**t.provenance, "named": None, "shuffles": foe}
             self.net.unclassified["chooseCardName:hiddenZones"] += 1
             for name in sorted(self.counts.get(foe, {})):
-                place = f"gy:{foe}:{name}"
-                if place not in self.net.places:
-                    continue
-                taken = Least(const(most), tokens(place))
-                self.net.add(mark_approximate(self.net, replace(
-                    t, id=f"{t.id}#named:{name}", label=f"{t.label}, naming {name}", inputs=[
-                        *t.inputs, (place, taken), (f"gy:{foe}", taken)],
-                    guards=[*t.guards, Guard(place, ">=", const(1))], outputs=[*t.outputs, (f"exile:{foe}", taken)],
-                    provenance={**t.provenance, "named": name}),
-                    "NamedSearch", "copies in the hidden hand and library are not searched"))
+                place, held = f"gy:{foe}:{name}", f"hand:{foe}:{name}"
+                exiled = self.net.place(f"exile:{foe}:{name}", "card", foe)
+                variants: list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], Guard]] = []
+                if place in self.net.places:
+                    taken: Expr = Least(const(most), tokens(place))
+                    variants.append(("", [(place, taken), (f"gy:{foe}", taken)],
+                                     [(f"exile:{foe}", taken), (exiled, taken)], Guard(place, ">=", const(1))))
+                if hand_searched and held in self.net.places:
+                    from_hand: Expr = Least(const(most), tokens(held))
+                    arcs: list[tuple[str, Expr]] = [(held, from_hand), (f"hand:{foe}", from_hand)]
+                    out: list[tuple[str, Expr]] = [(f"exile:{foe}", from_hand), (exiled, from_hand),
+                           *([(f"drawReq:{foe}", from_hand)] if draws else [])]
+                    if place in self.net.places:
+                        rest = Least(Lin(float(most), ((-1.0, held, False),), floor=0.0), tokens(place))
+                        arcs += [(place, rest), (f"gy:{foe}", rest)]
+                        out += [(f"exile:{foe}", rest), (exiled, rest)]
+                    variants.append(("@hand", arcs, out, Guard(held, ">=", const(1))))
+                for suffix, arcs, out, guard in variants:
+                    self.net.add(mark_approximate(self.net, replace(
+                        t, id=f"{t.id}#named:{name}{suffix}", label=f"{t.label}, naming {name}{suffix and ' (hand)'}",
+                        inputs=[*t.inputs, *arcs], guards=[*t.guards, guard], outputs=[*t.outputs, *out],
+                        provenance={**t.provenance, "named": name}),
+                        "NamedSearch", "copies in the library and the unknown hand are not searched"))
 
     def fights(self) -> None:
         """A spell that has a creature of its caster's fight a creature of another player's
@@ -7217,6 +7280,7 @@ class NetBuilder:
         for item in events or []:
             kind = item.get("kind")
             obj = (item.get("object") or {}).get("kind")
+            block: tuple[str, Any, bool] | None = None
             if kind == "enterBattlefield" and obj == "self":
                 added = _mana_added(rule)
                 if len(added) == 1:
@@ -7264,6 +7328,8 @@ class NetBuilder:
                 label = "deals combat damage to a player"
             elif kind == "attachedPermanentDied":
                 label = "the creature it is attached to dies"
+            elif (block := _block_event(item)) is not None and _counterpart_as_player(rule.get("effects")):
+                label = "becomes blocked" if block[0] == "blockedBy" else "blocks"
             elif _destroys_damaged(rule):
                 continue  # read as its kind's keyword in combat (`DESTROYS_DAMAGED`)
             elif kind == "sagaChapterReached" and obj == "self":
@@ -7275,6 +7341,8 @@ class NetBuilder:
             place = self.net.place(f"trig:{side}:{name}:{index}", "event", side, label or str(kind))
             if kind in {"declaredAttacker", "combatDamageToPlayer"}:
                 self.combat_triggers.append((place, side, name, str(kind)))
+            elif block is not None:
+                self.block_triggers.append((place, side, name, block))
             elif kind in PLAYER_EVENTS:
                 for s in sides:
                     self.listeners[f"{kind}:{s}"].append((place, side, name))
@@ -8904,8 +8972,11 @@ class NetBuilder:
         card, so the draw may be any card of its list, each a draw of its own. The search makes a
         chance node of draws of different cards, and a proof must answer every one of them (the
         worst card for me). No copies are counted, so the opponent may draw a card more often than
-        it has copies: more choices for it, never fewer, so a proof stays sound. Its cards seen on
-        top are drawn first (`known_library_order`)."""
+        it has copies (one exiled by name, `exile:side:name`, included): more choices for it,
+        never fewer, so a proof stays sound. The list is not a count to trust: it may be a guess
+        from the cards seen (`net_planner` gives one copy of each). Its cards seen on top are
+        drawn first (`known_library_order`). Each draw fires the triggers on that player's draws
+        (`player_signals` ran before these moves were made)."""
         for side in self.net.players:
             if side == "me" or f"drawReq:{side}" not in self.net.places:
                 continue
@@ -8921,7 +8992,8 @@ class NetBuilder:
                     inputs=[(f"drawReq:{side}", const(1)), (library, const(1))],
                     guards=[unseen, *known],
                     outputs=[(f"hand:{side}", const(1)), (f"libOut:{side}", const(1)),
-                             (self.net.place(f"hand:{side}:{name}", "card", side), const(1))],
+                             (self.net.place(f"hand:{side}:{name}", "card", side), const(1)),
+                             *self.signal(f"cardDrawn:{side}")],
                     provenance={"card": name, "unseen": True}))
 
     def draws_at_once(self) -> None:
@@ -9268,6 +9340,9 @@ class NetBuilder:
                     # shuffles: which card is on top is no longer known (`libSeen` stays for a
                     # reorder, the same cards still on top)
                     t.resets += [*forget, *([f"libSeen:{side}"] if reordered == "shuffle" else [])]
+                elif t.provenance.get("shuffles") == side:
+                    # another player's spell shuffles this library (`named_searches`)
+                    t.resets += [*forget, f"libSeen:{side}"]
                 taken = [w for p, w in t.inputs if p == library]
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
@@ -9425,6 +9500,47 @@ class NetBuilder:
                     excess = [w for p, w in t.outputs if p.startswith("lifeLost:") and p != f"lifeLost:{side}"]
                     if excess:
                         t.outputs.append((place, Least(const(1), excess[0])))
+        self.block_signals()
+
+    def block_signals(self) -> None:
+        """A creature's own block triggers (`_block_event`) get tokens from the blocks: "whenever
+        this becomes blocked by a creature" one per creature blocking it (CR 509.3d), from the
+        first block (one creature, two with menace) and from each creature that joins it
+        (`#help`), "by one or more" once, from the first block; "whenever this blocks" one per
+        creature of the card that blocks. A filter on the
+        other creature counts only the blockers (or the attacker) it accepts."""
+        for place, side, name, (role, where, once) in self.block_triggers:
+            for t in self.net.transitions.values():
+                if t.kind != "block":
+                    continue
+                attacker = next((p.split(":", 2) for p, _ in (*t.inputs, *t.reads)
+                                 if p.startswith(("atk:", "blockedKind:"))), None)
+                if attacker is None:
+                    continue
+                _, p, a = attacker
+                blockers = [(p_b.split(":", 2)[1], p_b.split(":", 2)[2], w.constant() or 0.0)
+                            for p_b, w in t.inputs if p_b.startswith("bf:")]
+                if role == "blockedBy":
+                    if p != side or self.net.kinds.get((p, a), {}).get("card") != name:
+                        continue
+                    count = sum(n for q, b, n in blockers if self._block_partner(q, b, where))
+                    if once:
+                        count = min(count, 0.0 if t.id.endswith("#help") else 1.0)
+                else:
+                    count = sum(n for q, b, n in blockers if q == side and
+                                self.net.kinds.get((q, b), {}).get("card") == name)
+                    count = count if self._block_partner(p, a, where) else 0.0
+                if count:
+                    t.outputs.append((place, const(count)))
+
+    def _block_partner(self, side: str, kind: str, where: Any) -> bool:
+        """Whether the creature of `kind` passes a block trigger's filter on the other creature
+        (no filter: any creature; a kind no list defines: only with no filter)."""
+        if not where:
+            return True
+        info = self.net.kinds.get((side, kind), {})
+        definition = self.definitions.get(side, {}).get(str(info.get("card") or kind))
+        return definition is not None and self._matches(definition, where)
 
     def undying_returns(self) -> None:
         """Undying (CR 702.93a): when a creature with undying dies, if it had no +1/+1 counters on
@@ -11112,10 +11228,12 @@ def _condition_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guar
     return None
 
 
-def _named_search(definition: Mapping[str, Any]) -> int | None:
+def _named_search(definition: Mapping[str, Any]) -> tuple[int, bool, bool] | None:
     """A spell that chooses a card name, then searches its target opponent's zones for up to N
     cards with that name (`chooseCards` from cards in their zones of the chosen name) and
-    exiles them: N, else None."""
+    exiles them: (N, whether their hand is searched, whether they draw a card for each card
+    exiled from their hand: a `drawCards` counting the exiled cards bound `#from:hand`), else
+    None."""
     for rule in definition.get("rules") or []:
         if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
             continue
@@ -11139,7 +11257,13 @@ def _named_search(definition: Mapping[str, Any]) -> int | None:
                          (e.get("cards") or {}).get("decisionId") == choose.get("id") for e in effects)
             maximum = choose.get("maximum")
             if exiled:
-                return int(_number(maximum.get("value") if isinstance(maximum, Mapping) else maximum) or 1)
+                bound = {str(e.get("bind")) for e in effects if e.get("kind") == "moveCards"
+                         and (e.get("cards") or {}).get("decisionId") == choose.get("id") and e.get("bind")}
+                draws = any(e.get("kind") == "drawCards" and (e.get("player") or {}).get("id") in players and
+                            ((e.get("count") or {}).get("objects") or {}).get("binding") in {f"{b}#from:hand" for b in bound}
+                            for e in effects)
+                return (int(_number(maximum.get("value") if isinstance(maximum, Mapping) else maximum) or 1),
+                        any(zone.get("kind") == "hand" for zone in zones), draws)
     return None
 
 
