@@ -32,6 +32,7 @@ from .strategic_graph import (
     WeightedDecisionGraph,
     analyze_deck,
     available_colors,
+    block_cannot_complete,
     card_tags,
     card_type_line,
     mulligan_bottom_value,
@@ -758,7 +759,13 @@ class ForgeReferenceAgent(Agent):
 
     async def choose_blockers(self, decision: Decision) -> DecisionResult:
         graph = WeightedDecisionGraph(self._policy_for(decision))
-        scores = [graph.score_block(decision, action) for action in decision.actions]
+        # A block on a menace attacker that can never get its second blocker
+        # leaves the declaration unable to end (CR 509.1b-c): never offer it.
+        scores = [
+            graph.score_block(decision, action)
+            for action in decision.actions
+            if not block_cannot_complete(decision, action)
+        ]
         if not scores:
             return self._safe_default(decision)
         planner = self._block_planner
