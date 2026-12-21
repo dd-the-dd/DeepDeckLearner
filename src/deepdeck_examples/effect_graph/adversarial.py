@@ -87,6 +87,9 @@ H_CACHE = 20000
 """Relaxed evaluations kept per search (a full cache is cleared)."""
 SETTLE_CACHE = 50000
 """Settled markings kept per move generator (a full cache is cleared)."""
+BLOCK_CACHE = 50000
+"""Block declarations kept per search, on the blocks' own places (`AndOrSearch._block_declarations`;
+a full cache is cleared)."""
 TREE_CAP = 200000
 """Nodes a kept proof tree may hold before a search starts a new one."""
 PROPAGATE_CAP = 5000
@@ -911,6 +914,15 @@ class AndOrSearch:
         """The defender's block transitions."""
         self._block_needs: dict[str, frozenset[str]] | None = None
         """Each block's places that it needs a token from and that no block writes (computed once)."""
+        self._block_places: frozenset[str] | None = None
+        """Every place a block reads or writes (`_block_places_of`, computed once)."""
+        self._declared: dict[tuple[Any, int], list[tuple[tuple[Step, ...], dict[str, float]]] | None] = {}
+        """`_block_declarations` by the marking on the blocks' places and the cap."""
+        self._declared_size = 0
+        """Declarations held in `_declared` (a None counts one)."""
+        self.block_declarations = 0
+        """Distinct block declarations the last `_block_declarations` built: at most its cap + 1
+        (it stops there), 0 when its answer came from the cache."""
         passing = net.transitions.get(f"pass:{player}:declareBlockers")
         required = block_requirements(net, player) if passing else []
         self._must_block = [g for g in (passing.guards if passing else []) if g in required]
@@ -1043,12 +1055,25 @@ class AndOrSearch:
         moves = mover.moves(node.marking, greedy_only=greedy_only)
         self.held_back = mover.held_back  # before `_follow` asks for moves again
         here = marking_key(node.marking)
+        reached: set[tuple[Any, str]] = set()
         for steps, child in moves:
-            if marking_key(child) == here:
+            key = marking_key(child)
+            if key == here:
                 # a move that changes nothing (an X ability paid with X = 0) proves nothing; with
                 # the opponent's pass back to this node it would be a cycle whose numbers grow
                 continue
             action = self.net.transitions[steps[-1].transition].kind  # mana first, then the action
+            # two moves that reach one settled position (cast variants: a mode, a target or a
+            # payment with the same effect) are one child, the first in the moves' order: the
+            # child is the same node whichever is taken (the table would merge them), so the other
+            # is never followed, keyed nor evaluated. The node's kind follows the action (a
+            # declaration or a land is answered by none; a pass is followed), so it is in the key.
+            # Draws are left as they are: they are the outcomes of a chance node (`_chance`)
+            if action != "draw":
+                shape = action if action in {"attack", "land", "pass"} else ""
+                if (key, shape) in reached:
+                    continue
+                reached.add((key, shape))
             if action in {"attack", "land"}:
                 # declarations are one batch; a land uses no stack: no answer to either
                 out.append((steps, Node(child, mine=True)))
@@ -1176,8 +1201,78 @@ class AndOrSearch:
         block after the blocks). Blockers of one kind are one place: two of them blocking one
         attacker kind are one transition fired twice, never two orders of two creatures
         (symmetry). Sets that leave the same position are one answer. None past `limit`
-        positions (`max_block_sets` by default)."""
+        positions (`max_block_sets` by default).
+
+        Counted before built: the declarations are enumerated first on the places the blocks
+        read and write alone (`_block_declarations`, small markings, nothing settled, cached per
+        such part), and past `limit` distinct ones the answer is None before any is settled.
+        Only under the cap is each declaration put back into the whole marking and settled, in
+        the same order, so the list is the one the whole-marking enumeration gave. The count is
+        of positions before settling: where settling makes two of them one position, the cap may
+        trip a little earlier than on settled positions, never later (past the cap on settled
+        positions is past it here)."""
         cap = self.max_block_sets if limit is None else limit
+        places = self._block_places_of(blocks)
+        part: dict[str, float] = {}
+        for p in places:
+            v = marking.get(p, 0.0)
+            if v != 0.0:
+                part[p] = v
+        declared = self._block_declarations(part, blocks, cap)
+        if declared is None:
+            return None
+        rest = {p: v for p, v in marking.items() if v != 0.0 and p not in places}
+        out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        seen: set[Any] = set()
+        for chosen, after in declared:
+            whole = dict(rest)
+            whole.update(after)
+            settled = self.their_moves.settle(whole)
+            key = marking_key(settled)
+            if key not in seen:
+                seen.add(key)
+                out.append((chosen, settled))
+        return out
+
+    def _block_places_of(self, blocks: Sequence[Transition]) -> frozenset[str]:
+        """Every place a block reads or writes: its arcs, guards, weights, resets, transfers, its
+        firing count and, for a cost's generic part, its side's mana. `enabled` and `fire` of a
+        block look at these alone, so a declaration enumerated on them is the one enumerated on
+        the whole marking (computed once)."""
+        done = self._block_places
+        if done is not None:
+            return done
+        places: set[str] = set()
+        for t in blocks:
+            for p, w in (*t.inputs, *t.reads, *t.outputs):
+                places.add(p)
+                places |= expr_places(w)
+            for g in t.guards:
+                places.add(g.place)
+                places |= expr_places(g.rhs)
+            places.update(t.resets)
+            for a, b in t.transfers:
+                places.add(a)
+                places.add(b)
+            if t.max_fires is not None:
+                places.add(f"fired:{t.id}")
+            if t.generic is not None:
+                side = t.generic[0]
+                places |= {p for p in self.net.places if p == f"mana:{side}" or p.startswith(f"mana:{side}:")}
+                places |= expr_places(t.generic[1])
+        done = self._block_places = frozenset(places)
+        return done
+
+    def _block_declarations(self, part: dict[str, float], blocks: Sequence[Transition],
+                            cap: int) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
+        """The distinct block declarations from `part` (the marking on `_block_places_of`), each
+        with its part after the blocks, in the enumeration's order (depth first, blocks in the
+        transitions' order, a helper after the blocks); None as soon as there are more than `cap`
+        of them. Cached per part and cap (`BLOCK_CACHE` declarations kept)."""
+        cache_key = (marking_key(part), cap)
+        if cache_key in self._declared:
+            self.block_declarations = 0
+            return self._declared[cache_key]
         # a block takes or reads places the position holds, or that another block writes (the
         # attacker a helper joins); blocks only use up the rest, so no other block becomes enabled
         needs = self._block_needs
@@ -1186,12 +1281,13 @@ class AndOrSearch:
             needs = self._block_needs = {
                 t.id: frozenset(p for p, w in (*t.inputs, *t.reads) if (w.constant() or 0.0) > 0 and p not in made)
                 for t in blocks}
-        held = {p for p, v in marking.items() if v > 0}
+        held = {p for p, v in part.items() if v > 0}
         order = sorted((t for t in blocks if needs[t.id] <= held), key=lambda t: ("#help" in t.id, t.id))
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         seen: set[Any] = set()
-        stack: list[tuple[dict[str, float], int, tuple[Step, ...]]] = [(dict(marking), 0, ())]
-        while stack:
+        over = False
+        stack: list[tuple[dict[str, float], int, tuple[Step, ...]]] = [(dict(part), 0, ())]
+        while stack and not over:
             current, first, steps = stack.pop()
             for j in range(first, len(order)):
                 t = order[j]
@@ -1199,15 +1295,22 @@ class AndOrSearch:
                     continue
                 child = self.net.fire(current, t)
                 chosen = (*steps, Step(t.id))
-                settled = self.their_moves.settle(child)
-                key = marking_key(settled)
+                key = marking_key(child)
                 if key not in seen:
                     seen.add(key)
-                    out.append((chosen, settled))
+                    out.append((chosen, child))
                     if len(out) > cap:
-                        return None
+                        over = True
+                        break
                 stack.append((child, j, chosen))
-        return out
+        self.block_declarations = len(out)
+        result = None if over else out
+        if self._declared_size + len(out) > BLOCK_CACHE:
+            self._declared.clear()
+            self._declared_size = 0
+        self._declared[cache_key] = result
+        self._declared_size += 1 if result is None else len(out)
+        return result
 
     def _natural_block_sets(self, marking: Mapping[str, float], landmarks: Landmarks,
                             blocks: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
@@ -1855,8 +1958,11 @@ class AndOrSearch:
         return float(getattr(info, "private", info.rss)) / 2**20
 
     def clear_caches(self) -> None:
-        """Drop the caches (relaxed evaluations, settled markings): they fill again on demand."""
+        """Drop the caches (relaxed evaluations, settled markings, block declarations): they fill
+        again on demand."""
         self._h.clear()
+        self._declared.clear()
+        self._declared_size = 0
         for mover in (self.my_moves, self.all_my_moves, self.their_moves):
             mover._settled.clear()
 
