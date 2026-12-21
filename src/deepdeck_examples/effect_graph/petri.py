@@ -6921,7 +6921,7 @@ class NetBuilder:
             return {(side, step) for step in SORCERY_STEPS}
         if kind == "duringSteps":
             named = [str(step) for step in condition.get("steps") or []]
-            steps = {ENGINE_STEPS[step] for step in named if step in ENGINE_STEPS}
+            steps = {ENGINE_STEPS[step] for step in named if step in ENGINE_STEPS and step not in UNOFFERED_STEPS}
             for step in named:
                 if step not in ENGINE_STEPS and step not in UNOFFERED_STEPS:
                     self.net.unclassified[f"activationCondition:duringSteps:{step}"] += 1
@@ -6931,13 +6931,15 @@ class NetBuilder:
             window = self._timing_window(side, inner) if isinstance(inner, Mapping) else None
             return None if window is None else {(p, step) for p in players for step in STEPS} - window
         if kind in {"and", "or"}:
-            windows = [self._timing_window(side, o) if isinstance(o, Mapping) else None
-                       for o in condition.get("operands") or []]
-            if not windows or any(w is None for w in windows):
+            windows: list[set[tuple[str, str]]] = []
+            for operand in condition.get("operands") or []:
+                window = self._timing_window(side, operand) if isinstance(operand, Mapping) else None
+                if window is None:
+                    return None
+                windows.append(window)
+            if not windows:
                 return None
-            first, *rest = windows
-            assert first is not None
-            return first.intersection(*rest) if kind == "and" else first.union(*rest)
+            return set.intersection(*windows) if kind == "and" else set.union(*windows)
         return None
 
     def _count_gate(self, side: str, name: str, index: int, condition: Mapping[str, Any]) -> Guard | None:
