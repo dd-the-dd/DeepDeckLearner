@@ -35,7 +35,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import product
+from itertools import combinations, product
 from typing import Any
 
 SCHEMA = "deepdeck-effect-graph/v2"
@@ -705,6 +705,8 @@ MAX_X_PICKS = 6
 """The most cards a spell that moves X chosen cards is read moving (`_x_picks`)."""
 MAX_X_VARIANTS = 128
 """The most casts read for a spell that moves X chosen cards (`_x_picks`)."""
+MAX_MODE_SETS = 16
+"""The most casts of several modes at once read for a spell of "choose one or more" (`modal_casts`)."""
 SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
 """Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
 (before or after its combat damage; it then deals none). A blocked or blocking creature is held by
@@ -1744,8 +1746,8 @@ class NetBuilder:
         self.shrunk: set[tuple[str, str]] = set()
         """Kinds an end-of-turn shrink on each creature of a filter reaches (`_team_pump`)."""
         self.zero_dies_done: set[tuple[str, str]] = set()
-        self._only_mode: tuple[str, str] | None = None
-        """While a spell of several modes is cast one mode at a time: its decision and the mode."""
+        self._only_mode: tuple[str, frozenset[str]] | None = None
+        """While a spell of several modes is cast for some of its modes: its decision and the modes."""
         self.each_destroys: dict[str, tuple[tuple[str, ...], Any, str | None]] = {}
         """Per pending `eachDestroy:` place: the sides, the filter, and the mode it belongs to."""
         self.untargetable: list[tuple[str, str, Any, str | None]] = []
@@ -2359,12 +2361,28 @@ class NetBuilder:
         outputs += self._proliferate(side, name, index)
         return inputs, outputs, picks
 
+    def _chosen_effects(self, rule: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+        """A rule's effects as the move being built does them: those of each mode it chooses
+        (`self._only_mode`) in place of their conditional, none of the modes it does not choose.
+        Built for no mode in particular, a modal conditional stays whole."""
+        out: list[Mapping[str, Any]] = []
+        for effect in rule.get("effects") or []:
+            if not isinstance(effect, Mapping):
+                continue
+            selection = _selection_mode([{"effects": [effect]}], "rules[0].effects[0]")
+            if selection is None or self._only_mode is None or selection[0] != self._only_mode[0]:
+                out.append(effect)
+            elif selection[1] in self._only_mode[1]:
+                out += [e for e in effect.get("then") or [] if isinstance(e, Mapping)]
+        return out
+
     def _proliferate(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """Proliferate (CR 701.27): a request `prolif:side`, which `proliferates` turns into one
         more of each kind of counter its controller chooses."""
         rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
         rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
-        count = sum(1 for e in _walk_effects(rule) if e.get("kind") == "proliferate")
+        count = sum(1 for effect in self._chosen_effects(rule) for e in _walk_effects(effect)
+                    if e.get("kind") == "proliferate")
         return [(self.net.place(f"prolif:{side}", "event", side), const(float(count)))] if count else []
 
     def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
@@ -2374,7 +2392,7 @@ class NetBuilder:
         library holds. The proof search then chooses the next draws (CR 401.2: the order is known)."""
         rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
         rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
-        effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+        effects = self._chosen_effects(rule)
         out: list[tuple[str, Expr]] = []
         for look in effects:
             count, zone = look.get("count") or {}, look.get("zone") or {}
@@ -2427,13 +2445,16 @@ class NetBuilder:
                     place = f"{foe[0].rsplit(':', 1)[0]}:{side}"
                     if not any(arc[0] == place and any(arc is o for o in owns) for arc in base.outputs):
                         aimed.append((place, foe[1]))
+                # a keyword granted to a team (its transfers) and the resets go with each variant
                 variants.append(Transition(
                     base.id, base.kind, base.side, base.card, base.label, inputs=list(base.inputs),
                     reads=list(base.reads), guards=list(base.guards), outputs=kept, generic=base.generic,
+                    resets=list(base.resets), transfers=list(base.transfers),
                     max_fires=base.max_fires, provenance={**base.provenance, "targetPlayer": "opponent"}))
                 variants.append(Transition(
                     f"{base.id}^self", base.kind, base.side, base.card, f"{base.label}, aimed at its controller",
                     inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards), outputs=aimed,
+                    resets=list(base.resets), transfers=list(base.transfers),
                     generic=base.generic, max_fires=base.max_fires,
                     provenance={**base.provenance, "targetPlayer": "me"}))
             out = variants
@@ -2455,14 +2476,20 @@ class NetBuilder:
 
     def grants(self, side: str, name: str, index: int) -> list[tuple[Mapping[str, Any], str, str]]:
         """Keywords an ability grants until end of turn, read from the rule's effects (the v1
-        graph keeps no edge for them): to a chosen creature or to the source itself."""
+        graph keeps no edge for them): to a chosen creature or to the source itself. A grant in the
+        branch of a chosen mode counts when the move being built chooses that mode
+        (`self._only_mode`), with the pumps of its branch."""
         rules = [r for r in self.definitions.get(side, {}).get(name, {}).get("rules") or [] if isinstance(r, Mapping)]
         if index >= len(rules):
             return []
         out: list[tuple[Mapping[str, Any], str, str]] = []
-        for effect in rules[index].get("effects") or []:
-            if not isinstance(effect, Mapping) or effect.get("kind") != "grantKeyword":
+        effects = list(_modal_effects(rules[index].get("effects")))
+        for effect, selection in effects:
+            if effect.get("kind") != "grantKeyword":
                 continue
+            if selection is not None and (self._only_mode is None or selection[0] != self._only_mode[0] or
+                                          selection[1] not in self._only_mode[1]):
+                continue  # a mode this move does not choose (or a modal ability the net does not split)
             keyword = GRANTED.get(str(effect.get("keyword")), str(effect.get("keyword")))
             target = str((effect.get("object") or {}).get("kind"))
             if (effect.get("duration") or {}).get("kind") != "untilEndOfCurrentTurn" or \
@@ -2471,7 +2498,7 @@ class NetBuilder:
                     (target == "eachPermanent" and keyword == "cantBlock"):
                 self.net.unclassified[f"grant:{keyword}:{target}"] += 1
                 continue
-            same = [e for e in rules[index].get("effects") or [] if isinstance(e, Mapping) and
+            same = [e for e, mode in effects if mode in {None, selection} and
                     e.get("kind") == "modifyPowerToughness" and target == "chosenTarget" and
                     (e.get("object") or {}).get("id") == (effect.get("object") or {}).get("id") and
                     (e.get("duration") or {}).get("kind") == "untilEndOfCurrentTurn"]
@@ -2603,8 +2630,8 @@ class NetBuilder:
         return out or [base]
 
     def _other_mode(self, definition: Mapping[str, Any], path: str) -> bool:
-        """The effect at `path` belongs to a mode other than the one the move being built chooses
-        (`self._only_mode`: the decision and the mode), under its `selectionContains` condition."""
+        """The effect at `path` belongs to a mode other than those the move being built chooses
+        (`self._only_mode`: the decision and the modes), under its `selectionContains` condition."""
         if self._only_mode is None:
             return False
         head = re.match(r"(rules\[\d+\]\.effects\[\d+\])", path)
@@ -2612,7 +2639,7 @@ class NetBuilder:
         condition = (node or {}).get("condition") or {} if isinstance(node, Mapping) else {}
         selection = condition.get("selection") or {}
         return condition.get("kind") == "selectionContains" and \
-            selection.get("decisionId") == self._only_mode[0] and str(condition.get("value")) != self._only_mode[1]
+            selection.get("decisionId") == self._only_mode[0] and str(condition.get("value")) not in self._only_mode[1]
 
     def _edge_mode(self, base: Transition, edge: Mapping[str, Any]) -> str | None:
         """The mode (a `selectionContains` value) whose conditional holds the effect of `edge`."""
@@ -2812,6 +2839,10 @@ class NetBuilder:
 
         target = effect.get("object") or {}
         player = (target.get("player") or {}).get("kind")
+        if player == "chosenTarget":
+            # "creatures target player controls": the player the keyword serves, the caster for a
+            # combat keyword, the other player for a restriction ("can't attack")
+            player = "opponent" if keyword in RESTRICTIONS else "you"
         sides = [side] if player in {"controllerOf", "you"} else [other(side)] if player in {"opponentsOf", "opponent"} \
             else [side, other(side)]
         transfers = list(base.transfers)
@@ -2828,8 +2859,10 @@ class NetBuilder:
             moves.update({f"{zone}:{q}:{kind}": f"{zone}:{q}:{derived}"
                           for zone in (*IDLE_ZONES, "dmg", "boostEot", "toughEot")})
         transfers += list(moves.items())
-        # outputs are added after the transfers: the pump lands where its creatures went
-        outputs = [(moves.get(p, p) if p.startswith(("boostEot:", "toughEot:")) else p, w) for p, w in base.outputs]
+        # outputs are added after the transfers: the pump lands where its creatures went (the other
+        # arcs kept as they are: `player_variants` knows the arcs aimed at a player by identity)
+        outputs = [(moves[arc[0]], arc[1]) if arc[0].startswith(("boostEot:", "toughEot:")) and arc[0] in moves
+                   else arc for arc in base.outputs]
         return replace(base, inputs=list(base.inputs), reads=list(base.reads), guards=list(base.guards),
                        outputs=outputs, transfers=transfers, provenance={**base.provenance, "grant": keyword})
 
@@ -3516,25 +3549,96 @@ class NetBuilder:
         self.cast(side, name, definition, f"@{kind}", [(window, const(1))], extra, mana_cost, zone="gy",
                   after=GRAVEYARD_CASTS[kind])
 
+    def modal_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
+                    reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any,
+                    choice: tuple[str, list[str], int, int], *, zone: str, after: str, card: str | None) -> None:
+        """"Choose one or more" (CR 700.2): one cast per mode, with that mode's effects only, and
+        one per set of several modes, up to the most the spell lets its caster choose, with the
+        effects of each mode chosen. Escalate makes each mode beyond the first cost its cost once
+        more (CR 702.120a), read from the IR. Branching stays bounded: a set joins only modes that
+        change something the net reads (an effect the walker gives, a keyword granted), at most
+        `MAX_MODE_SETS` sets. An escalate cost the net cannot pay leaves the one-mode casts only."""
+        decision, options, least, most = choice
+        sets: list[tuple[str, ...]] = [(mode,) for mode in options] if least <= 1 else []
+        escalate = self._escalate_cost(side, definition)
+        if escalate is not None:
+            useful = [mode for mode in options if self._mode_reads(side, name, definition, decision, mode)]
+            sets += [chosen for k in range(max(2, least), min(most, len(useful)) + 1)
+                     for chosen in combinations(useful, k)][:MAX_MODE_SETS]
+        for chosen in sets:
+            more = float(len(chosen) - 1)
+            mana, paid, discarded = escalate if escalate is not None and more else ("", [], [])
+            self._only_mode = (decision, frozenset(chosen))
+            try:
+                self.cast(side, name, definition, f"{suffix}#{'+'.join(chosen)}", reads,
+                          [*extra, *((place, const(n * more)) for place, n in paid)],
+                          f"{mana_cost or ''}{mana * int(more)}" if mana else mana_cost,
+                          zone=zone, after=after, card=card,
+                          paid_out=[(place, const(n * more)) for place, n in discarded])
+            finally:
+                self._only_mode = None
+
+    def _escalate_cost(self, side: str, definition: Mapping[str, Any]) -> tuple[
+            str, list[tuple[str, float]], list[tuple[str, float]]] | None:
+        """What each mode beyond the first costs: nothing without escalate; with it, the cost of
+        its `keywordAbility` (CR 702.120a): mana (`payMana`), life (`payLife`, a constant), a card
+        discarded from the hand (`discardCard`), or several of them (`compositeCost`). As (mana
+        symbols, input arcs, output arcs); None for a cost the net does not read."""
+        costs = [(r.get("ability") or {}).get("cost") for r in definition.get("rules") or []
+                 if isinstance(r, Mapping) and r.get("kind") == "keywordAbility"
+                 and (r.get("ability") or {}).get("kind") == "escalate"]
+        if not costs:
+            return "", [], []
+        mana, ins, outs = "", [], []
+        parts: list[Any] = [costs[0]]
+        while parts:
+            cost = parts.pop(0)
+            if not isinstance(cost, Mapping):
+                self.net.unclassified["escalate:unread"] += 1
+                return None
+            kind = cost.get("kind")
+            if kind == "compositeCost":
+                parts += list(cost.get("costs") or [])
+            elif kind == "payMana" and isinstance(cost.get("manaCost"), str):
+                mana += cost["manaCost"]
+            elif kind == "payLife" and (cost.get("amount") or {}).get("kind") == "integer":
+                ins.append(("life", _number(cost["amount"].get("value"))))
+            elif kind == "discardCard":
+                ins.append((f"hand:{side}", 1.0))
+                outs += [(f"gy:{side}", 1.0), (f"discarded:{side}", 1.0)]
+            else:
+                self.net.unclassified[f"escalate:{kind}"] += 1
+                return None
+        return mana, ins, outs
+
+    def _mode_reads(self, side: str, name: str, definition: Mapping[str, Any], decision: str, mode: str) -> bool:
+        """A mode changes something the net reads: an effect under its `selectionContains`
+        condition gives an edge of the walker, or grants a keyword `grants` reads."""
+        rules = definition.get("rules") or []
+        for index, rule in enumerate(rules):
+            if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+                continue
+            for edge in self.edges.get(f"ability:{side}:{name}:{index}", []):
+                if _selection_mode(rules, str(edge.get("provenance", {}).get("path", ""))) == (decision, mode):
+                    return True
+            if any(selection == (decision, mode) and effect.get("kind") == "grantKeyword"
+                   for effect, selection in _modal_effects(rule.get("effects"))):
+                return True
+        return False
+
     def cast(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
              reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any, *,
-             zone: str = "hand", after: str = "graveyard", card: str | None = None) -> None:
+             zone: str = "hand", after: str = "graveyard", card: str | None = None,
+             paid_out: Sequence[tuple[str, Expr]] = ()) -> None:
         """One way to cast a card: from `zone` (hand or graveyard), then to `after` if it is no
-        permanent. With storm, each effect of the spell repeats once per spell cast before it this
+        permanent; `paid_out` are what paying its additional costs makes (a discarded card's
+        graveyard). With storm, each effect of the spell repeats once per spell cast before it this
         turn (the copies), read on the storm count before this cast adds to it."""
         rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
-        modes = _several_modes(rules) if self._only_mode is None else None
-        if modes is not None:
-            # "choose one or more": one cast per mode, each with that mode's effects only (more
-            # modes at once, and what escalate makes them cost, are not built)
-            decision, options = modes
-            for mode in options:
-                self._only_mode = (decision, mode)
-                try:
-                    self.cast(side, name, definition, f"{suffix}#{mode}", reads, extra, mana_cost,
-                              zone=zone, after=after, card=card)
-                finally:
-                    self._only_mode = None
+        choice = _mode_choice(rules) if self._only_mode is None else None
+        if choice is not None:
+            self.modal_casts(side, name, definition, suffix, reads, extra, mana_cost, choice,
+                             zone=zone, after=after, card=card)
             return
         reducers = tuple(r for card_filter, r in self.reducers.get(side, []) if self._matches(definition, card_filter))
         mana_arcs, generic = self.mana_cost_arcs(side, mana_cost, reducers)
@@ -3544,8 +3648,11 @@ class NetBuilder:
             f"cast:{side}:{name}{suffix}", "cast", side, name, f"{side} casts {name}{suffix}",
             inputs=[(f"{zone}:{side}:{card or name}", const(1)), (f"{zone}:{side}", const(1)), *mana_arcs, *extra],
             reads=reads, generic=generic,
-            outputs=[(f"storm:{side}", const(1)), *[(f"lifeLost:{side}", w) for _, w in life]],
-            provenance={"card": name, "path": "manaCost", **({"mode": self._only_mode[1]} if self._only_mode else {})},
+            outputs=[(f"storm:{side}", const(1)), *[(f"lifeLost:{side}", w) for _, w in life], *paid_out],
+            provenance={"card": name, "path": "manaCost",
+                        **({"mode": "+".join(sorted(self._only_mode[1]))} if self._only_mode else {}),
+                        **({"modes": sorted(self._only_mode[1])} if self._only_mode and len(self._only_mode[1]) > 1
+                           else {})},
         )
         t.guards += [Guard(place, "<=", const(0), "prohibition") for place in self.prohibited.get(f"cast:{side}", [])]
         permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
@@ -5139,12 +5246,17 @@ class NetBuilder:
     def untapped_source(self, t: Transition, side: str, name: str) -> list[Transition]:
         """An ability with no {T} in its cost, whose source only has to be on the battlefield:
         the source may as well be tapped, have just arrived (CR 302.6 binds {T} only), attack or
-        block, one variant per place it may be in."""
+        block, one variant per place it may be in. An attacker blocked is held by its block pair:
+        the variant reads that its kind has one (`blockedKind`); a pump on it then reaches the
+        power its strike deals (`power_of` reads the kind's bonuses as it strikes). An attacker
+        between the two hits of double strike is `struck`."""
         ready = next((arc for arc in t.reads if arc[0] == f"bf:{side}:{name}"), None)
         if ready is None:
             return [t]
-        zones = [z for z in (*SACRIFICE_ZONES, "blocking") if z != "bf"] if (side, name) in self.net.kinds \
-            else ["tapped"]
+        zones = [z for z in (*SACRIFICE_ZONES, "struck", "blocking", "blockedKind") if z != "bf"] \
+            if (side, name) in self.net.kinds else ["tapped"]
+        if "blockedKind" in zones:
+            self.net.place(f"blockedKind:{side}:{name}", "combat", side)
         return [t, *(Transition(
             f"{t.id}@source:{zone}", t.kind, t.side, t.card, f"{t.label} ({zone})",
             inputs=list(t.inputs), reads=[(f"{zone}:{side}:{name}", const(1)) if arc is ready else arc for arc in t.reads],
@@ -8507,21 +8619,50 @@ def _mirrored_arcs(entry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
                                           for edge, how, what in picks]
 
 
-def _several_modes(rules: Sequence[Mapping[str, Any]]) -> tuple[str, list[str]] | None:
+def _mode_choice(rules: Sequence[Mapping[str, Any]]) -> tuple[str, list[str], int, int] | None:
     """A spell whose caster chooses one or more of its modes (a `chooseModes` of a maximum above
-    1, its effects conditioned on the choice): the decision's id and its modes, else None."""
+    1, its effects conditioned on the choice): the decision's id, its modes, and the fewest and
+    most modes chosen (the most no more than the modes, none repeated), else None."""
     for rule in rules:
         if rule.get("kind") != "spellAbility":
             continue
         for decision in (rule.get("declaration") or {}).get("decisions") or []:
             if not isinstance(decision, Mapping) or decision.get("kind") != "chooseModes":
                 continue
-            maximum = decision.get("maximum")
+            maximum, minimum = decision.get("maximum"), decision.get("minimum")
             top = _number(maximum.get("value")) if isinstance(maximum, Mapping) else _number(maximum)
+            low = _number(minimum.get("value")) if isinstance(minimum, Mapping) else _number(minimum)
             options = [str(o) for o in decision.get("options") or []]
             if top > 1 and len(options) > 1:
-                return str(decision.get("id")), options
+                return str(decision.get("id")), options, max(1, int(low)), min(int(top), len(options))
     return None
+
+
+def _selection_mode(rules: Any, path: str) -> tuple[str, str] | None:
+    """The (decision, mode) of the `selectionContains` conditional whose branch holds the effect
+    at `path` (`rules[i].effects[j]...`), else None."""
+    head = re.match(r"rules\[\d+\]\.effects\[\d+\]", path)
+    node = _node_at(rules, head.group(0)) if head else None
+    condition = (node.get("condition") or {}) if isinstance(node, Mapping) else {}
+    if node is None or node.get("kind") != "conditional" or condition.get("kind") != "selectionContains" or \
+            "value" not in condition:
+        return None
+    return str((condition.get("selection") or {}).get("decisionId")), str(condition["value"])
+
+
+def _modal_effects(effects: Any) -> Iterator[tuple[Mapping[str, Any], tuple[str, str] | None]]:
+    """A rule's top-level effects, and those in the `then` of a conditional on a chosen mode (a
+    `selectionContains`), each with the (decision, mode) it needs (None at the top)."""
+    for effect in effects or []:
+        if not isinstance(effect, Mapping):
+            continue
+        condition = effect.get("condition") or {}
+        if effect.get("kind") == "conditional" and condition.get("kind") == "selectionContains" and \
+                "value" in condition:
+            selection = (str((condition.get("selection") or {}).get("decisionId")), str(condition["value"]))
+            yield from ((e, selection) for e in effect.get("then") or [] if isinstance(e, Mapping))
+        else:
+            yield effect, None
 
 
 def _delayed_exile_step(definition: Mapping[str, Any], path: str) -> str | None:
