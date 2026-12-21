@@ -177,6 +177,8 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         if count:
             out[f"power:{side}"] += count * power_of(side, kind, info).value(marking)
             out[f"toughness:{side}"] += count * toughness_of(side, kind, info).value(marking)
+            # the damage on each creature of the kind, summed as the Engine's is
+            out[f"dmg:{side}:{kind.split('+', 1)[0]}"] += count * get(f"dmgEach:{side}:{kind}", 0.0)
             for keyword in _gained(net, side, kind):
                 out[f"keyword:{side}:{kind.split('+', 1)[0]}:{keyword}"] += count
     for side in net.players:
@@ -437,7 +439,7 @@ def _keys_of_place(net: PetriNet, place: str) -> set[str]:
         return {f"toughness:{side}"}
     if zone == "boostEot":
         return {f"power:{side}"}
-    if zone == "dmg":
+    if zone in {"dmg", "dmgEach"}:
         return {f"dmg:{side}:{base}"}
     if zone in {"lib", "exile"}:
         return {f"{zone}:{side}"}
@@ -522,13 +524,18 @@ def _successors(net: PetriNet, movers: Iterable[Any],
     the movers make mana only for a move that spends it, and the Engine may tap a land alone."""
     from .search import Step
 
+    if any(v >= 1 and p.startswith(("edict:", "owed:")) for p, v in marking.items()):
+        for t in net.transitions.values():
+            # a sacrifice the opponent owes to an edict, theirs to choose (`edicts`)
+            if (t.provenance.get("edict") or t.provenance.get("owes")) and not t.urgent and net.enabled(marking, t):
+                yield (Step(t.id),), net.settle(net.fire(marking, t))
     for mover in movers:
         yield from mover.moves(marking)
         for group in mover.groups:
             m = next((m for m in group if net.enabled(marking, m)), None)
             if m is not None:
                 yield (Step(m.id),), net.settle(net.fire(marking, m))
-    waiting = sorted((p for p, v in marking.items() if v > 0 and p.startswith("held:")), reverse=True)
+    waiting = net.waiting(marking)
     for t in net.resolvers.get(waiting[0], ()) if waiting else ():
         if net.enabled(marking, t):
             yield (Step(t.id),), net.settle(net.fire(marking, t))
