@@ -52,9 +52,10 @@ BIG = 10 ** 6
 POISON = 10
 ENGINE_STEPS = {
     "untap": "untap", "upkeep": "upkeep", "draw": "draw", "precombatMain": "main1", "main1": "main1",
-    "beginCombat": "beginCombat", "declareAttackers": "declareAttackers",
+    "beginCombat": "beginCombat", "beginningOfCombat": "beginCombat", "declareAttackers": "declareAttackers",
     "declareBlockers": "declareBlockers", "combatDamage": "combatDamage", "firstStrikeDamage": "firstStrikeDamage",
-    "combatDamageFirstStrike": "firstStrikeDamage", "endCombat": "endCombat", "postcombatMain": "main2",
+    "combatDamageFirstStrike": "firstStrikeDamage", "endCombat": "endCombat", "endOfCombat": "endCombat",
+    "postcombatMain": "main2",
     "main2": "main2", "end": "end", "endStep": "end", "endOfTurn": "end", "cleanup": "cleanup",
 }
 """The Engine's step names to the control net's."""
@@ -6573,6 +6574,7 @@ class NetBuilder:
         self.walkers_die()
         self.self_pumps_shared()
         self.lost_players_triggers()
+        self.attacks_declared_first()
         self.generic_splits()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
@@ -6803,6 +6805,21 @@ class NetBuilder:
         for t in self.net.transitions.values():
             if t.kind == "trigger" and t.side in self.net.players:
                 t.guards = [*t.guards, Guard(f"Lost:{t.side}", "<=", const(0))]
+
+    def attacks_declared_first(self) -> None:
+        """Attackers are declared as the declare-attackers step begins, before any player gets
+        priority (CR 508.1, 508.2): a move made at instant speed in that step comes after the
+        declaration, so it ends the attacks its player has left (`attacks:<side>`, filled as the
+        step begins and emptied as it ends: 0 in every other step, where the reset does nothing).
+        A move meant before the attacks is made in the beginning of combat. Mana abilities need
+        no priority and keep them."""
+        for t in self.net.transitions.values():
+            if t.kind not in {"cast", "activate"} or t.side not in self.net.players or \
+                    any(p == sorcery_window(t.side) for p, _ in (*t.inputs, *t.reads)):
+                continue
+            place = f"attacks:{t.side}"
+            if place not in t.resets:
+                t.resets.append(place)
 
     def self_pumps_shared(self) -> None:
         """A creature's pump or counters on itself (`self_pumps`) go on its kind, whose bonus places
@@ -8041,8 +8058,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         declared = sum(1 for c in sides.get(active, {}).get("battlefield") or []
                        if isinstance(c, Mapping) and str(c.get("instanceId") or "") in attacking)
         marking[f"attacks:{active}"] = max(0.0, marking[f"creatures:{active}"] - declared)
-        if not any(isinstance(e, Mapping) and e.get("kind") == "attackDeclared" and e.get("turnNumber") == turn
-                   for e in observation.get("events") or []):
+        if any(isinstance(e, Mapping) and e.get("kind") == "attackDeclared" and e.get("turnNumber") == turn
+               for e in observation.get("events") or []):
+            # the declaration is done (`attacks_declared_first`): priority in the step, no attack left
+            marking[f"attacks:{active}"] = 0.0
+        else:
             # not finished yet: the attack triggers of the creatures declared so far are still to
             # come (the Engine puts them on the stack once the declaration is done, CR 508.3a)
             for instance in sorted(attacking):
