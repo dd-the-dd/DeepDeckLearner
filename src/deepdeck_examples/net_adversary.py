@@ -350,7 +350,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self.counters["line.followed"] += 1
             self.counters["line.heldStack"] += 1
             self._line["node"] = held
-            return self._line["net"], self._as_search(self._line["andor"], held, "followed", started)
+            followed = self._as_search(self._line["andor"], held, "followed", started)
+            self._proof["verified"] = self._line.get("verified") is True  # `_as_search` resets the proof
+            return self._line["net"], followed
         if decision.game.raw.get("stack"):
             # the net has no stack: something waits to resolve (a trigger of the line's own
             # move, too). `_priority` passes before this; here only when the Engine offers no
@@ -1298,19 +1300,23 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         counters first, when the kind is counted)."""
         if not self._trigger_aims or decision.kind != "resolutionChoice":
             return None
+        source_card = decision.raw.get("sourceCard")
+        source = _names(((source_card.get("definition") or {}).get("name") or source_card.get("name"))
+                        if isinstance(source_card, Mapping) else None)
         for k, (sources, card, theirs, counted) in enumerate(self._trigger_aims):
             named: list[Action] = []
             for action in decision.actions:
-                if not sources & _names(getattr(decision.card_for(action), "name", None)):
+                if not sources & (_names(getattr(decision.card_for(action), "name", None)) | source):
                     continue
-                targets = [decision.game.card(i) for i in _target_ids(action.raw.get("decisions"))]
+                # a target, or the card of a card selection (the permanent a returned Aura enchants)
+                targets = [decision.game.card(i) for i in _chosen_ids(decision, action)]
                 if targets and all(target is not None and (_holder(target) != decision.player_id) == theirs
                                    and _fold(card) in _names(target.name) for target in targets):
                     named.append(action)
             if not named:
                 continue
             exact = [a for a in named if counted is None or all(
-                _plus_counters(decision.game.card(i)) == counted for i in _target_ids(a.raw.get("decisions")))]
+                _plus_counters(decision.game.card(i)) == counted for i in _chosen_ids(decision, a))]
             del self._trigger_aims[k]
             self._aimed = None
             chosen = (exact or named)[0]
@@ -1881,8 +1887,10 @@ def _dredge_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> str
 
 def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], str, bool, int | None]]:
     """The targets the triggers right after `step` in `plan` (before its next move) pick
-    (`trigger:...@<kind>`, provenance `target`): (their card, the target kind's card, it is the
-    other side's, the kind's counters when counted), in order."""
+    (`trigger:...@<kind>`, provenance `target`), and the permanent an Aura a trigger returns to
+    the battlefield enchants (provenance `returns` + `enchants`, the Engine's card selection as
+    the trigger resolves): (their card, the target kind's card, it is the other side's, the
+    kind's counters when counted), in order."""
     out: list[tuple[frozenset[str], str, bool, int | None]] = []
     start = next((i for i, s in enumerate(plan) if s is step), None)
     if start is None:
@@ -1891,15 +1899,17 @@ def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> lis
         t = net.transitions[s.transition]
         if t.kind not in NOT_ACTIONS:
             break
-        kind = t.provenance.get("target")
+        returned, enchants = t.provenance.get("returns"), t.provenance.get("enchants")
+        attaches = isinstance(returned, str) and isinstance(enchants, str)
+        kind = enchants if attaches else t.provenance.get("target")
         if t.kind != "trigger" or not isinstance(kind, str):
             continue
         side = _target_side(net, t, kind)
         info = net.kinds.get((side, kind)) if side is not None else None
         if info is None:
             continue
-        out.append((frozenset({_fold(str(_acting_card(net, t)))}), str(info.get("card") or kind),
-                    side != (t.side or "me"), _counted(info)))
+        sources = {_fold(str(_acting_card(net, t))), *([_fold(str(returned))] if attaches else [])}
+        out.append((frozenset(sources), str(info.get("card") or kind), side != (t.side or "me"), _counted(info)))
     return out
 
 
