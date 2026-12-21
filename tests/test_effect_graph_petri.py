@@ -1075,6 +1075,36 @@ def test_an_equipment_moves_its_bonus_from_the_creature_it_was_on() -> None:
     assert "attach:me:Rig:stays" in net.transitions and "equip:me:Rig" in net.transitions
 
 
+BLADE: dict[str, Any] = {  # equipped creature gets +3/+0; equip {1}
+    "name": "Blade", "typeLine": "Artifact — Equipment", "manaCost": "{1}",
+    "rules": [{"kind": "staticAbility", "source": {"kind": "self"}, "modifiers": [
+                  {"kind": "modifyPowerToughness", "objects": {"kind": "attachedPermanent", "attachment": {"kind": "self"}},
+                   "power": {"kind": "integer", "value": 3}, "toughness": {"kind": "integer", "value": 0}}]},
+              {"kind": "keywordAbility", "source": {"kind": "self"},
+               "ability": {"kind": "equip", "costs": [{"kind": "payMana", "manaCost": "{1}"}]}}],
+}
+
+
+def test_an_open_equip_request_is_no_dead_end_for_the_relaxation_or_the_proof() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+
+    ox = {"name": "Ox", "typeLine": "Creature — Ox", "manaCost": "{1}", "power": "1", "toughness": "1", "rules": []}
+    elk = {"name": "Elk", "typeLine": "Creature — Elk", "manaCost": "{1}", "power": "1", "toughness": "1", "rules": []}
+    net = build_petri_net([BLADE] * 4 + [ox] * 8 + [elk] * 8, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    # the Blade is on a summoning-sick Ox; moved to the Elk, the Elk's attack deals the 4 left
+    marking.update({"bf:me:Blade": 1, "carry:me:Blade:Ox": 1, "boost:me:Ox": 3, "new:me:Ox": 1, "bf:me:Elk": 1,
+                    "creatures:me": 2, "perms:me": 3, "mana:me": 1, "mana:me:C": 1, "startLife:opponent": 4,
+                    "attacks:me": 1})
+    marking = net.settle(marking)
+    asked = net.settle(net.fire(marking, "equip:me:Blade"))
+    assert asked["equipReq:me:Blade"] == 1
+    assert Relaxation(net, "me").evaluate(asked).h < math.inf  # the request is answered, not a wall
+    result = AndOrSearch(net, "me").prove(marking, max_nodes=3000, max_seconds=10)
+    assert result.status == "proven"
+    assert "attach:me:Blade:Ox>Elk" in [s.transition for steps, _ in result.line for s in steps]
+
+
 def test_the_reader_places_an_equipment_on_the_creature_it_is_attached_to() -> None:
     net = build_petri_net([RIG] * 5 + [BEAR] * 15, [BEAR] * 20)
     bear = {"instanceId": "b1", "controller": "p1", "owner": "p1", "definition": BEAR}
