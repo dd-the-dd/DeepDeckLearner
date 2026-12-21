@@ -203,7 +203,7 @@ def test_a_creature_that_becomes_red_can_no_longer_block_a_creature_with_protect
     assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
     del marking["hand:me:Hex"]
     marking["hand:me"] = 0
-    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "disproven"
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "unproven"  # (no win this turn)
 
 
 # -- the size of the blank kinds

@@ -674,6 +674,60 @@ cdef class RelaxKernel:
         self.rate_l.clear()
         return best
 
+    cdef bint _grew(self) noexcept:
+        """Whether a place grew in the last period's history."""
+        cdef int r, slot, j
+        for r in range(self.h_len):
+            slot = (self.h_head + r) % self.period
+            for j in range(<int>self.h_da[slot].size()):
+                if self.h_da[slot][j] > 0:
+                    return True
+        return False
+
+    cdef bint _goal_may_grow(self, vector[int]& alive) noexcept:
+        """`Relaxation._goal_may_grow`: the closure of the places that may still grow, from the
+        transitions that fire now through the ones their places may unblock (`_attempt`'s
+        blockers). Uses `blocked` (cleared first) as the waiting lists, `mark` (a new stamp) as
+        the opened transitions and `need_t` (unused before the extraction) as the grown places."""
+        cdef int c, j, p, b0, b1, i
+        cdef vector[int] queue
+        self._clear_blocked()
+        self.stamp += 1
+        for c in alive:
+            if self._attempt(c, &b0, &b1) > 0:
+                self._open_growth(c, queue)
+            else:
+                for j in range(b0, b1):
+                    self._block(self.blk[j], c)
+        while queue.size() > 0:
+            p = queue.back()
+            queue.pop_back()
+            if not self.blocked_t_flag[p]:
+                continue
+            for i in range(<int>self.blocked[p].size()):
+                c = self.blocked[p][i]
+                if self.mark[c] != self.stamp:
+                    self._open_growth(c, queue)
+            self.blocked[p].clear()
+        return self.need_t[self.goal] != 0
+
+    cdef void _open_growth(self, int c, vector[int]& queue) noexcept:
+        """`Relaxation._open_growth`."""
+        cdef int j
+        self.mark[c] = self.stamp
+        for j in range(self.ou0[c], self.ou0[c + 1]):
+            if self.ou_hasc[j] and self.ou_cval[j] <= 0:
+                continue
+            self._may_grow(self.ou_place[j], queue)
+        for j in range(self.tf0[c], self.tf0[c + 1]):
+            self._may_grow(self.tf_dst[j], queue)
+
+    cdef inline void _may_grow(self, int p, vector[int]& queue) noexcept:
+        if not self.need_t[p]:
+            self.need_t[p] = 1
+            self.need_l.push_back(p)
+            queue.push_back(p)
+
     cdef inline double _gap(self, double need, int p, double w) noexcept:
         cdef double gap = w - self.hi[p]
         if gap <= 0:
@@ -875,8 +929,10 @@ cdef class RelaxKernel:
             self.h_oa[slot].push_back(self.outnow[s])
 
     def evaluate(self, marking):
-        """(h, hmax, plan [(tid, n)], layers, jumps, capped); h is None when inf; capped: the
-        layer limit (`max_layers`, `relaxed.MAX_LAYERS`) stopped it, so inf proves nothing."""
+        """(h, hmax, plan [(tid, n)], layers, jumps, capped_by); h is None when inf; capped_by
+        (`HResult.capped_by`): "layers" when the layer limit (`max_layers`, `relaxed.MAX_LAYERS`)
+        stopped it, "extrapolation" when the period's extrapolation found nothing to unblock while
+        a place still grew and the goal may still grow (`_goal_may_grow`): inf proves nothing."""
         cdef NetKernel k = self.k
         cdef int i, p, c, j, s, b0, b1, slot, r
         cdef long long kk, layer = 0, computed = 0, jumps = 0, skip
@@ -890,7 +946,7 @@ cdef class RelaxKernel:
         cdef double* lo
         cdef object result = None
         cdef bint inf = False
-        cdef bint capped = False
+        cdef int capped = 0
         for key, value in marking.items():
             k._place(key)
         self._grow()
@@ -915,7 +971,7 @@ cdef class RelaxKernel:
         while self.hi[self.goal] < 1:
             if computed >= self.max_layers:
                 inf = True
-                capped = True
+                capped = 1
                 break
             layer += 1
             computed += 1
@@ -1013,6 +1069,9 @@ cdef class RelaxKernel:
                 periods = self._periods(alive)
                 if periods == INFINITY:
                     inf = True
+                    # a proof only when the period grew nothing or nothing leads to the goal now
+                    if self._grew() and self._goal_may_grow(alive):
+                        capped = 2
                     break
                 if periods > 1:
                     skip = <long long>periods - 1
@@ -1046,9 +1105,10 @@ cdef class RelaxKernel:
                     cost += <long long>ceil(<double>n / (self.peak[c] if self.peak[c] > 1 else 1))
                 else:
                     cost += n
-            result = (cost, float(layer), steps, computed, jumps, False)
+            result = (cost, float(layer), steps, computed, jumps, "")
         else:
-            result = (None, None, [], computed, jumps, bool(capped))
+            result = (None, None, [], computed, jumps,
+                      "layers" if capped == 1 else "extrapolation" if capped == 2 else "")
         self._reset()
         return result
 
