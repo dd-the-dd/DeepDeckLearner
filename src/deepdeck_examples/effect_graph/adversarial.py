@@ -861,7 +861,12 @@ class AndOrSearch:
         mover = self.all_my_moves if every else self.my_moves
         moves = mover.moves(node.marking, greedy_only=greedy_only)
         self.held_back = mover.held_back  # before `_follow` asks for moves again
+        here = marking_key(node.marking)
         for steps, child in moves:
+            if marking_key(child) == here:
+                # a move that changes nothing (an X ability paid with X = 0) proves nothing; with
+                # the opponent's pass back to this node it would be a cycle whose numbers grow
+                continue
             action = self.net.transitions[steps[-1].transition].kind  # mana first, then the action
             if action in {"attack", "land"}:
                 # declarations are one batch; a land uses no stack: no answer to either
