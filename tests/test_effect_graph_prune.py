@@ -50,7 +50,7 @@ def position(mine: list[str], *, hand: tuple[str, ...] = (), lands: int = 0,
 
 @pytest.mark.parametrize(("mine", "hand", "lands", "status"), [
     (["Wurm", "Ox"], (), 0, "proven"),
-    (["Wurm"], (), 0, "disproven"),
+    (["Wurm"], (), 0, "unproven"),  # no win this turn (a later one may): no proof of the loss
     (["Wurm"], ("Zap",), 1, "proven"),
 ])
 def test_the_pruned_net_proves_and_disproves_what_the_full_net_does(

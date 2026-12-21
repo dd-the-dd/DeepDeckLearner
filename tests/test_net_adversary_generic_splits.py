@@ -65,7 +65,7 @@ def test_a_proof_through_a_split_is_found() -> None:
 def test_a_disproof_has_tried_the_splits() -> None:
     net, marking = _position(7)  # two Bolts deal 6: out of reach whatever pays
     search = AndOrSearch(net, "me")
-    assert search.prove(marking, max_nodes=5000, max_seconds=20).status == "disproven"
+    assert search.prove(marking, max_nodes=5000, max_seconds=20).status == "unproven"  # (no win this turn: a later one may)
     assert any("@gen:" in t for t in _casts(search))
 
 

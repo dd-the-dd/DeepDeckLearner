@@ -64,7 +64,7 @@ def test_one_activation_leaves_a_returned_blocker_and_proves_nothing() -> None:
         once = net.settle(net.fire(paid, f"act:me:Furnace:0:n{x}"))
         assert once.get("gy:opponent:Pup", 0) == 0 and once["new:opponent:Pup [1]"] == 1
         result = AndOrSearch(net, "me").prove(once, max_nodes=20000, max_seconds=30)
-        assert result.status == "disproven", x
+        assert result.status == "unproven", x  # (no win this turn: a later one may)
 
 
 SPARK: dict[str, Any] = {  # Furnace's ability on a 1/1 creature: its first activation kills it
@@ -104,7 +104,7 @@ def test_without_holding_the_dying_source_proves_nothing() -> None:
     for tid in [tid for tid in net.transitions if tid.endswith(("~hold", "~resolve"))]:
         del net.transitions[tid]
     result = AndOrSearch(net, "me").prove(marking, max_nodes=20000, max_seconds=30)
-    assert result.status == "disproven"
+    assert result.status == "unproven"  # (no win this turn: a later one may)
 
 
 def test_the_follower_activates_to_hold_and_passes_priority_to_resolve() -> None:
