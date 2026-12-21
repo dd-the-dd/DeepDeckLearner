@@ -497,6 +497,20 @@ def test_v31_keeps_playbook_v2_when_nothing_is_proven_and_values_its_move() -> N
     assert summary["expectimaxMs"]["n"] == 1
 
 
+def test_with_the_opponents_ability_on_the_stack_and_no_line_the_answer_is_to_pass() -> None:
+    stub = Stub()
+    agent = AdversarialPlannerAgent(stub, first_pns_ms=2000, pns_ms=2000, expectimax_ms=2000)
+    agent.use_deck([{**WURM, "quantity": 1}])
+    options = [{"id": "act", "kind": "activateAbility", "cardInstanceId": "w1", "label": "Sacrifice Wurm"},
+               {"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    asked = decision("priority", "precombatMain", options, [card("w1", WURM, ME)])
+    asked.game.raw["stack"] = [{"id": "s1", "kind": "ability", "controller": THEM, "sourceCardId": "b1"}]
+    assert agent._line is None
+    response = asyncio.run(agent.make_decision(asked))
+    assert response.action_id == "pass" and stub.calls == 0  # Playbook v2 (the first action) is not asked
+    assert agent.counters["stack.theirs"] == 1
+
+
 def test_the_v31_seat_variant_is_named() -> None:
     assert playbook_variant("v3.1") == "v3.1"
     assert with_playbook_suffix("Tempo", "v3.1") == "Tempo · Playbook v3.1"

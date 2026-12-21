@@ -4647,8 +4647,19 @@ class NetBuilder:
                     outputs = list(t.outputs)
                     if pump[0] and (f"powerEot:{side}", const(pump[0])) in outputs:
                         outputs.remove((f"powerEot:{side}", const(pump[0])))  # on the fighter's kind instead
+                    # counters the spell puts on the fighter's target go on the fighter (the same
+                    # decision): that kind fights, with them; a variant without them (a fighter
+                    # that does not meet their condition) is for the kinds that would not get them
+                    bound = t.provenance.get("countersTarget") == fight["first"]
+                    on = (t.provenance.get("countersSide"), t.provenance.get("counters")) \
+                        if bound and t.provenance.get("counters") else None
+                    unmet = set(t.provenance.get("uncountered") or ()) if bound else set()
+                    placed = float(t.provenance.get("countersPlaced") or 0.0) if on is not None else 0.0
                     for (a, a_info), (b, b_info) in ((x, y) for x in mine for y in theirs):
-                        hit_b = Lin(a_info["power"] + pump[0], power_of(side, a, a_info).terms)  # with its pump
+                        if on is not None and on != (side, a) or f"{side}:{a}" in unmet:
+                            continue
+                        # with its pump and its counters (the counters are put before the fight)
+                        hit_b = Lin(a_info["power"] + pump[0] + placed, power_of(side, a, a_info).terms)
                         hit_a = power_of(foe, b, b_info)
                         marked_b = _deathtouch_mark(hit_b, a_info, toughness_of(foe, b, b_info))
                         marked_a = _deathtouch_mark(hit_a, b_info, toughness_of(side, a, a_info))
@@ -4965,7 +4976,8 @@ class NetBuilder:
 
     def untargetable_targets(self) -> None:
         """Hexproof and shroud (CR 702.11b, 702.18a): a move that targets another player's creature
-        of a kind with either keyword (printed or granted to the kind) is not made; one on a
+        (a removal or a fight's target, or the target its counters go on) of a kind with either
+        keyword (printed or granted to the kind) is not made; one on a
         creature a static grants it to ("other creatures you control have hexproof") waits until
         the static's source leaves (`untargetable:` empty). Run once the targets and fights are
         expanded."""
@@ -4980,8 +4992,11 @@ class NetBuilder:
             elif isinstance(target, str):
                 aimed += [(parts[1], target) for parts in (p.split(":", 2) for p, _ in (*t.inputs, *t.reads))
                           if len(parts) == 3 and parts[0] in BATTLEFIELD_ZONES and parts[2] == target
-                          and parts[1] != side]
-            for q, kind in aimed[:1]:
+                          and parts[1] != side][:1]
+            held = t.provenance.get("countersSide")
+            if t.provenance.get("countersTarget") is not None and held not in (None, side):
+                aimed.append((str(held), str(t.provenance.get("counters"))))  # counters on a target of theirs
+            for q, kind in aimed:
                 info = self.net.kinds.get((q, kind))
                 if info is None:
                     continue
@@ -5528,13 +5543,20 @@ class NetBuilder:
         kind the filter accepts (either side unless the filter names a controller), whose lasting
         `boost` and `tough` change by the count, in place of the side's counter count. A choice
         of the creature with the least (or most) toughness or power (bolster) is guarded: no
-        creature of another kind beats the chosen one on the battlefield."""
+        creature of another kind beats the chosen one on the battlefield.
+
+        Counters on a target keep its decision (`countersTarget`, with the side and the count):
+        another effect on the same target (a fight) takes the same creature. Counters under a
+        condition on that target ("if it is legendary", `_target_conditions`) go only on the
+        kinds that meet it; a variant without them (`uncountered`: the kinds that got them) is
+        the target that does not."""
         from .cast_profile import _walk
         from .graph import other
 
         decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
                      if isinstance(d, Mapping)}
         chosen = {str(e.get("id")): e for e in _walk(rule.get("effects")) if e.get("kind") == "choosePermanents"}
+        conditions = _target_conditions(rule.get("effects"))
         out = [base]
         for effect in _walk(rule.get("effects")):
             if effect.get("kind") != "putCounters" or effect.get("counter") not in {"+1/+1", "-1/-1"} or \
@@ -5555,41 +5577,64 @@ class NetBuilder:
                 continue
             amount = _number(count.get("value")) * sign
             candidates = decision.get("candidates") or {}
-            where = candidates.get("where")
             sides = [side] if candidates.get("controller") else [side, other(side)]
+            aimed = str(target.get("id")) if target.get("kind") == "chosenTarget" else None
+            condition = conditions.get(id(effect)) if aimed is not None else None
             variants = []
-            for t, (suffix, extra, plus) in ((t, case) for t in out for case in self._plus_cases(sides)):
+            for t in out:
                 counted = [arc for arc in t.outputs if arc[0].startswith("counters:")]
                 kept = [arc for arc in t.outputs if arc not in counted[:1]]
-                for (q, kind), info in sorted(self.net.kinds.items()):
-                    if q not in sides or kind in UNKNOWN_KINDS:
-                        continue
-                    definition = self.definitions.get(q, {}).get(str(info.get("card")))
-                    if where and definition is not None and not self.kind_accepts(definition, info, where):
-                        continue
-                    if candidates.get("excludeSource") and info.get("card") == t.card:
-                        continue
-                    extreme = self._extremum_guards(q, kind, candidates)
-                    if any(extra.get(s) for s in extra if s != q):
-                        continue  # a bonus case of the other side: the same as its own case 0
-                    placed = amount + (1 if amount > 0 else -1) * extra.get(q, 0.0)
-                    for zone in IDLE_ZONES:
-                        variants.append(Transition(
-                            f"{t.id}#{q}:{kind}{'' if zone == 'bf' else '@' + zone}{suffix}", t.kind, t.side, t.card,
-                            f"{t.label}, counters on {kind}",
-                            inputs=list(t.inputs), reads=[*t.reads, (f"{zone}:{q}:{kind}", const(1))],
-                            guards=[*t.guards, *extreme, *[g for g in plus if g.place == f"ctrPlus:{q}"]],
-                            generic=t.generic, max_fires=t.max_fires,
-                            outputs=[*kept, (f"boost:{q}:{kind}", carried_const(placed)),
-                                     (f"tough:{q}:{kind}", carried_const(placed)),
-                                     *([(self.net.place(f"ctr:{q}:{kind}", "rule", q), const(placed))]
-                                       if placed > 0 else
-                                       [(self.net.place(f"mctr:{q}:{kind}", "rule", q), const(-placed))])],
-                            provenance={**t.provenance, "counters": kind},
-                        ))
+                countered: set[str] = set()
+                for suffix, extra, plus in self._plus_cases(sides):
+                    variants += self._counters_on_kinds(t, kept, sides, suffix, extra, plus, candidates, amount,
+                                                        aimed, condition, countered)
+                if condition is not None and condition[2]:
+                    # the target does not meet the condition: no counters, on any other kind
+                    variants.append(replace(t, id=f"{t.id}#unmet", outputs=kept, provenance={
+                        **t.provenance, "countersTarget": aimed, "uncountered": sorted(countered)}))
             out = variants or out
         # a regeneration shield on the same move's target (they share the target's variants)
         return [variant for t in out for variant in self.shield_variants(t, side, rule)]
+
+    def _counters_on_kinds(self, t: Transition, kept: list[tuple[str, Expr]], sides: list[str], suffix: str,
+                           extra: Mapping[str, float], plus: list[Guard], candidates: Mapping[str, Any],
+                           amount: float, aimed: str | None, condition: tuple[Any, bool, bool] | None,
+                           countered: set[str]) -> list[Transition]:
+        """`_counter_variants_of`'s variants of `t` for one bonus case: one per kind and zone of
+        the creatures that may take the counters (`countered` gets each kind, `side:kind`)."""
+        where = candidates.get("where")
+        variants = []
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            if q not in sides or kind in UNKNOWN_KINDS:
+                continue
+            definition = self.definitions.get(q, {}).get(str(info.get("card")))
+            if where and definition is not None and not self.kind_accepts(definition, info, where):
+                continue
+            if condition is not None and self.kind_accepts(definition, info, condition[0]) != condition[1]:
+                continue  # the condition on the target ("if it is legendary") does not hold for it
+            if candidates.get("excludeSource") and info.get("card") == t.card:
+                continue
+            extreme = self._extremum_guards(q, kind, candidates)
+            if any(extra.get(s) for s in extra if s != q):
+                continue  # a bonus case of the other side: the same as its own case 0
+            placed = amount + (1 if amount > 0 else -1) * extra.get(q, 0.0)
+            countered.add(f"{q}:{kind}")
+            bound = {} if aimed is None else {"countersTarget": aimed, "countersSide": q, "countersPlaced": placed}
+            for zone in IDLE_ZONES:
+                variants.append(Transition(
+                    f"{t.id}#{q}:{kind}{'' if zone == 'bf' else '@' + zone}{suffix}", t.kind, t.side, t.card,
+                    f"{t.label}, counters on {kind}",
+                    inputs=list(t.inputs), reads=[*t.reads, (f"{zone}:{q}:{kind}", const(1))],
+                    guards=[*t.guards, *extreme, *[g for g in plus if g.place == f"ctrPlus:{q}"]],
+                    generic=t.generic, max_fires=t.max_fires,
+                    outputs=[*kept, (f"boost:{q}:{kind}", carried_const(placed)),
+                             (f"tough:{q}:{kind}", carried_const(placed)),
+                             *([(self.net.place(f"ctr:{q}:{kind}", "rule", q), const(placed))]
+                               if placed > 0 else
+                               [(self.net.place(f"mctr:{q}:{kind}", "rule", q), const(-placed))])],
+                    provenance={**t.provenance, "counters": kind, **bound},
+                ))
+        return variants
 
     def shield_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
         """A regeneration shield on a target creature (`installRegenerationShield`, CR 701.15):
@@ -9088,7 +9133,7 @@ def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
             if e.get("kind") == "modifyPowerToughness" and (e.get("object") or {}).get("id") == first.get("id") and \
                     all(v.get("kind") == "integer" for v in values):
                 pump = (_number(values[0].get("value")), _number(values[1].get("value")))
-        return {"pump": pump}
+        return {"pump": pump, "first": str(first.get("id"))}
     return None
 def _deathtouch_mark(dealt: Lin, info: Mapping[str, Any], toughness: Lin) -> Lin:
     """The damage a fighter marks: its power, and for a deathtouch one the other's toughness too
@@ -9496,6 +9541,33 @@ def _enchant_filter(definition: Mapping[str, Any]) -> Any:
         if isinstance(rule, Mapping) and (rule.get("ability") or {}).get("kind") == "enchant":
             return (rule.get("ability") or {}).get("where")
     return None
+
+
+def _target_conditions(effects: Any) -> dict[int, tuple[Any, bool, bool]]:
+    """Counters put under a condition on their own target ("if target creature is legendary,
+    put a +1/+1 counter on it": a `conditional` whose condition is `objectMatchesFilter` of the
+    chosen target the `putCounters` names): per such effect (by `id`), the filter, whether it
+    must hold (the `then` branch) or not (`else`), and whether the other branch puts no
+    counters (a target that does not meet it gets none)."""
+    from .cast_profile import _walk
+
+    out: dict[int, tuple[Any, bool, bool]] = {}
+    for node in _walk(effects):
+        condition = node.get("condition")
+        if node.get("kind") not in {"conditional", "conditionalEffect"} or not isinstance(condition, Mapping) or \
+                condition.get("kind") != "objectMatchesFilter":
+            continue
+        aimed = condition.get("object") or {}
+        if not isinstance(aimed, Mapping) or aimed.get("kind") != "chosenTarget":
+            continue
+        for branch, other_branch in (("then", "else"), ("else", "then")):
+            alone = not any(x.get("kind") == "putCounters" for x in _walk(node.get(other_branch)))
+            for x in _walk(node.get(branch)):
+                on = x.get("permanent") or {}
+                if x.get("kind") == "putCounters" and on.get("kind") == "chosenTarget" and \
+                        str(on.get("id")) == str(aimed.get("id")):
+                    out[id(x)] = (condition.get("where"), branch == "then", alone)
+    return out
 
 
 def _condition_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guard]] | None:
