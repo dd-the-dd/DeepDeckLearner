@@ -169,6 +169,11 @@ class CardWalker:
             return [self.side, other(self.side)]
         if kind == "eachPlayer":
             return [self.side, other(self.side)]
+        if kind == "triggeringPlayer" and self.event.get("kind") == "permanentBecameBlocked" and \
+                (self.event.get("object") or {}).get("kind") == "self":
+            # "whenever this becomes blocked, defending player ...": the player whose creatures
+            # block this attacker, an opponent (CR 509.1a)
+            return [other(self.side)]
         target = player.get("object") or {}
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in TRIGGERING_OBJECTS and \
                 isinstance(self.event.get("player"), Mapping):
