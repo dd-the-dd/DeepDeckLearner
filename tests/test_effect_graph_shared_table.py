@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from test_net_adversary import position
+from test_net_adversary import _against_slay, position
 
 from deepdeck_examples.effect_graph.adversarial import (
     SHARED_DISPROVEN,
@@ -12,11 +12,12 @@ from deepdeck_examples.effect_graph.adversarial import (
     SOME_BLOCKS,
     AndOrSearch,
     Node,
+    position_hash,
 )
 from deepdeck_examples.effect_graph.parallel import ParallelProver, _encode
-from deepdeck_examples.effect_graph.shared_table import SLOT, SharedTable
+from deepdeck_examples.effect_graph.shared_table import SLOT, SharedTable, key_hashes
 
-KEY = ((("bf:me:Wurm", 1.0), ("life:opponent", 5.0)), True, False, "", False)
+KEY = position_hash((("bf:me:Wurm", 1.0), ("life:opponent", 5.0)), True, False, None, False)
 WIDE = 1 << 62 | 1 << 40 | SOME_BLOCKS
 """Flags past 32 bits: the table keeps all 64."""
 
@@ -47,7 +48,7 @@ def test_a_torn_slot_reads_as_empty() -> None:
     table = SharedTable(slots=1 << 10)
     try:
         table.publish(KEY, SHARED_DISPROVEN, 0)
-        home = (hash(KEY) & table.mask) * SLOT.size
+        home = (key_hashes(KEY)[0] & table.mask) * SLOT.size
         table.memory.buf[home + 24] ^= 0x10  # the payload changed, the checksum not
         assert table.lookup(KEY) is None
     finally:
@@ -63,6 +64,7 @@ def test_a_position_one_search_proves_is_solved_for_the_other() -> None:
         alone = first.prove(marking, max_nodes=2000, max_seconds=10)
         assert alone.status == "proven" and table.published > 0
         second = AndOrSearch(net, "me")
+        second.verify_proofs = False  # the imported root stays a leaf (the verification would open it)
         second.shared = SharedTable(table.name, 1 << 16, worker=1)
         again = second.prove(marking, max_nodes=2000, max_seconds=10)
         assert again.status == "proven" and again.nodes < alone.nodes
@@ -83,10 +85,11 @@ def test_an_imported_proof_keeps_its_approximation_flags() -> None:
     table = SharedTable(slots=1 << 16, worker=2)
     try:
         search = AndOrSearch(net, "me")
+        search.verify_proofs = False  # the imported leaf stays one, with its flags
         assert search.approx_places == ["approxCounters", "approxTargets"]
         targets = 2 << 1  # bit 1 + i for the i-th approximation place
         # another worker proved my winning move's position, through an approximation
-        table.publish(AndOrSearch.shared_key(move[1]), SHARED_PROVEN, targets | SOME_BLOCKS)
+        table.publish(search.shared_key(move[1]), SHARED_PROVEN, targets | SOME_BLOCKS)
         search.shared = SharedTable(table.name, 1 << 16, worker=0)
         result = search.prove(marking, max_nodes=2000, max_seconds=10)
         assert result.status == "proven" and result.root is not None
@@ -95,7 +98,7 @@ def test_an_imported_proof_keeps_its_approximation_flags() -> None:
         assert search.approximations(result.root) == ["approxTargets"]
         assert not search.sound(result.root)
         # the root, proven over that leaf, is published with the flags it rests on
-        assert search.shared.lookup(AndOrSearch.shared_key(result.root)) == (SHARED_PROVEN, targets | SOME_BLOCKS, 0)
+        assert search.shared.lookup(search.shared_key(result.root)) == (SHARED_PROVEN, targets | SOME_BLOCKS, 0)
         # and the flags survive the copy out of a worker
         rows, imports = _encode(result.root)
         assert [(w, rows[i][12]) for i, _, w in imports] == [(2, targets | SOME_BLOCKS)]
@@ -124,11 +127,72 @@ def test_a_disproof_after_a_cycle_cut_is_not_published() -> None:
         node = Node({"x": 1.0}, mine=True, pn=float("inf"), dn=0.0)
         search._tainted = True
         search._publish(node)
-        assert table.lookup(AndOrSearch.shared_key(node)) is None and node.flags == 0
+        assert table.lookup(search.shared_key(node)) is None and node.flags == 0
         search._tainted = False
         other = Node({"x": 2.0}, mine=True, pn=float("inf"), dn=0.0)
         search._publish(other)
-        assert table.lookup(AndOrSearch.shared_key(other)) == (SHARED_DISPROVEN, 0, 0)
+        assert table.lookup(search.shared_key(other)) == (SHARED_DISPROVEN, 0, 0)
+    finally:
+        table.close()
+
+
+def test_a_proof_through_another_workers_subtree_is_verified_below_it() -> None:
+    # the root itself comes from the table (worker 1 proved it): the verification opens it and
+    # every imported position below, and checks each against every reply the net allows
+    net, marking = position(["Wurm", "Ox"])
+    table = SharedTable(slots=1 << 16, worker=1)
+    try:
+        publisher = AndOrSearch(net, "me")
+        publisher.shared = table
+        assert publisher.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+        consumer = AndOrSearch(net, "me")
+        consumer.shared = SharedTable(table.name, 1 << 16, worker=0)
+        result = consumer.prove(marking, max_nodes=2000, max_seconds=10)
+        assert result.status == "proven" and result.verified is True
+        assert result.verify["opened"] >= 1 and result.verify["added"] == 0
+        assert _encode(result.root)[1] == []  # type: ignore[arg-type]  # no imported leaf left
+        assert consumer.proof_line(result.root) == (result.line, result.responses)  # type: ignore[arg-type]
+        consumer.shared.close()
+    finally:
+        table.close()
+
+
+def test_a_reply_missing_from_another_workers_proof_breaks_it() -> None:
+    # both workers' searches leave their Slay out (a pruned reply): worker 1 published a "proof" of
+    # one Wurm's attack; worker 0's verification opens the imported positions, adds Slay where it
+    # is missing, and the search resumed from there finds no proof
+    net, marking = _against_slay(1)
+    table = SharedTable(slots=1 << 16, worker=1)
+    try:
+        publisher = AndOrSearch(net, "me")
+        publisher.responses = lambda *_: []  # type: ignore[method-assign]
+        publisher.verify_proofs = False
+        publisher.shared = table
+        assert publisher.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+        consumer = AndOrSearch(net, "me")
+        consumer.responses = lambda *_: []  # type: ignore[method-assign]
+        consumer.shared = SharedTable(table.name, 1 << 16, worker=0)
+        result = consumer.prove(marking, max_nodes=2000, max_seconds=10)
+        assert consumer.shared.hits > 0
+        assert result.status == "disproven" and result.verified is None
+        assert result.verify["opened"] >= 1 and result.verify["added"] >= 1 and result.verify["resumed"] >= 1
+        consumer.shared.close()
+    finally:
+        table.close()
+
+
+def test_an_imported_leaf_the_budget_leaves_closed_is_not_verified() -> None:
+    net, marking = position(["Wurm", "Ox"])
+    table = SharedTable(slots=1 << 16, worker=1)
+    try:
+        publisher = AndOrSearch(net, "me")
+        publisher.shared = table
+        assert publisher.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+        consumer = AndOrSearch(net, "me")
+        consumer.shared = SharedTable(table.name, 1 << 16, worker=0)
+        result = consumer.prove(marking, max_nodes=0, max_seconds=10)  # no expansion left to open it
+        assert result.status == "proven" and result.verified is False and result.verify["opened"] == 0
+        consumer.shared.close()
     finally:
         table.close()
 
@@ -159,6 +223,7 @@ def test_the_parent_grafts_the_publishers_subtree_in_place_of_an_imported_leaf()
         publisher.shared = table
         assert publisher.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
         consumer = AndOrSearch(net, "me")
+        consumer.verify_proofs = False  # an unverified proof keeps its imported leaves for the parent
         consumer.shared = SharedTable(table.name, 1 << 16, worker=0)
         result = consumer.prove(marking, max_nodes=2000, max_seconds=10)
         rows, imports = _encode(result.root)  # type: ignore[arg-type]
@@ -183,6 +248,7 @@ def test_four_workers_sharing_a_table_prove_and_report_it() -> None:
     try:
         result = prover.prove(search, marking, max_nodes=2000, max_seconds=30)
         assert result.status == "proven" and result.line and prover.share
+        assert result.verified is True  # every imported position checked by the winner too
         assert all(r.get("shared") is not None for r in prover.last if r.get("status") != "lost")
         # the line is whole: no leaf of the tree is another worker's proof left ungrafted
         assert search.proof_line(result.root) == (result.line, result.responses)  # type: ignore[arg-type]
