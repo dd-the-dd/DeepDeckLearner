@@ -171,6 +171,12 @@ class Relaxation:
         for t in net.transitions.values():
             if t.kind in CHOICES and t.side not in (None, self.player):
                 continue  # the opponents' choices are theirs: never relaxed in my favour
+            if t.provenance.get("unseen") and t.side not in (None, self.player):
+                # an opponent's draw from a library I have not seen: the search answers every card
+                # (the worst for me), never chosen in my favour here. Left out, the relaxed world
+                # wins less (an h = inf cut only disproves, never makes a false proof), and an
+                # unseen library is not a route for it to deck them turn after turn
+                continue
             for place, _ in t.outputs:
                 producers[place].append(t)
             for _, place in t.transfers:
@@ -360,6 +366,7 @@ class Relaxation:
             out_now: dict[str, dict[str, float]] = {}
             new = False
             claims: dict[str, float] = {}
+            drained: set[str] = set()
             for c, k in batch:
                 tid = c.t.id
                 if budgets:
@@ -379,10 +386,12 @@ class Relaxation:
                             mine = out_now[tid] = {}
                         mine[place] = amount
                 for source, place in c.transfers:
-                    # a transfer moves what entered its source and was not moved yet
+                    # a transfer moves what entered its source and was not moved yet: every
+                    # transfer of the layer reads the source as it was before the layer (the order
+                    # of the batch changes nothing); the source counts as moved after it
                     amount = hi.get(source, 0.0) - moved[source]
                     if amount > 0:
-                        moved[source] += amount
+                        drained.add(source)
                         delta[place] += amount
                         made[place] += amount
                         if mine is None:
@@ -395,6 +404,8 @@ class Relaxation:
                 if tid not in first:
                     first[tid] = layer
                     new = True
+            for source in drained:
+                moved[source] = hi.get(source, 0.0)
             for place, claim in claims.items():
                 used[place] += claim
             next_agenda = {c.t.id for c, _ in batch}
