@@ -70,11 +70,14 @@ class HResult:
     """Layers actually computed (jumps excluded)."""
     jumps: int = 0
     seconds: float = 0.0
+    capped: bool = False
+    """`h` is inf because the layer limit (`MAX_LAYERS`) stopped the graph, not because the goal
+    is out of reach: it proves nothing (a search counts such a cut as no proof of the loss)."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"h": self.h, "hmax": self.hmax, "actions": self.actions, "passes": self.passes,
                 "relevantCards": self.relevant_cards, "layers": self.layers, "jumps": self.jumps,
-                "seconds": round(self.seconds, 6), "plan": self.plan}
+                "seconds": round(self.seconds, 6), "plan": self.plan, "capped": self.capped}
 
 
 @dataclass
@@ -344,7 +347,7 @@ class Relaxation:
         jumps = 0
         while hi.get(self.goal, 0.0) < 1:
             if computed >= MAX_LAYERS:
-                return self._result(INF, INF, {}, computed, jumps, started)
+                return self._result(INF, INF, {}, computed, jumps, started, capped=True)
             layer += 1
             computed += 1
             batch: list[tuple[_Compiled, int]] = []
@@ -558,12 +561,12 @@ class Relaxation:
         return out
 
     def _result(self, h: float, hmax: float, plan: dict[str, int], computed: int, jumps: int,
-                started: float) -> HResult:
+                started: float, capped: bool = False) -> HResult:
         passes = sum(n for tid, n in plan.items() if self.net.transitions[tid].kind == "pass")
         cards = sorted({card for tid in plan if (card := self.net.transitions[tid].card)})
         return HResult(h=h, hmax=hmax, actions=(h - passes) if h != INF else INF,
                        passes=passes if h != INF else INF, plan=plan, relevant_cards=cards,
-                       layers=computed, jumps=jumps, seconds=time.perf_counter() - started)
+                       layers=computed, jumps=jumps, seconds=time.perf_counter() - started, capped=capped)
 
 
 def heuristic(net: PetriNet, marking: Mapping[str, float], player: str | None = None, *,

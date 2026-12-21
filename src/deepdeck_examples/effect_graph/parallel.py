@@ -6,7 +6,8 @@ with the search's settings (banned moves, holdings, the value of a card):
 
 - `split`: worker k keeps the root's children k, k + n, k + 2n, ... (`AndOrSearch.root_part`). A
   proof of a share is a proof of the root (one move of mine that wins against every answer); the
-  root is disproven only when every share is.
+  root is disproven only when every share is (without proof, `UNPROVEN`, when one share's disproof
+  rests on a cycle cut).
 - `portfolio`: every worker searches the whole tree, worker 0 in the usual order, the others with
   each node's children shuffled by their own seed (`AndOrSearch.shuffle`). Any proof or disproof
   is the root's.
@@ -46,7 +47,17 @@ from collections.abc import Mapping
 from multiprocessing.connection import Connection, wait
 from typing import Any
 
-from .adversarial import AdversarialResult, AndOrSearch, Holdings, Node, default_memory_mb
+from .adversarial import (
+    BUDGET,
+    DISPROVEN,
+    PROVEN,
+    UNPROVEN,
+    AdversarialResult,
+    AndOrSearch,
+    Holdings,
+    Node,
+    default_memory_mb,
+)
 from .petri import PetriNet
 from .search import Step
 from .shared_table import SLOTS, SharedTable
@@ -292,12 +303,7 @@ class ParallelProver:
         proving = winner
         rows = None if proving is None else proving["tree"]
         tree = None if rows is None else _decoded(rows)
-        if tree is not None:
-            status = "proven"
-        elif all(s == "disproven" for s in statuses) or (self.mode == "portfolio" and "disproven" in statuses):
-            status = "disproven"
-        else:
-            status = "budget"
+        status = self.verdict(statuses, tree is not None)
         result = AdversarialResult("pns", status, root=tree, nodes=sum(int(r.get("nodes", 0)) for r in self.last),
                                    evaluations=sum(int(r.get("evaluations", 0)) for r in self.last),
                                    seconds=time.perf_counter() - started)
@@ -343,6 +349,21 @@ class ParallelProver:
             pending += [(at(i), k, w) for i, k, w in sub_imports]
             grafted += 1
         return grafted
+
+    def verdict(self, statuses: list[Any], proven: bool) -> str:
+        """The root's status from the workers' (`AndOrSearch.verdict`). A split's root is
+        disproven when every share is: with proof when every share's disproof is one, else
+        `UNPROVEN` (a share rests on a cycle cut). A portfolio's root takes any worker's disproof
+        (each searched the whole tree), with proof first."""
+        if proven:
+            return PROVEN
+        if self.mode == "portfolio":
+            if DISPROVEN in statuses:
+                return DISPROVEN
+            return UNPROVEN if UNPROVEN in statuses else BUDGET
+        if statuses and all(s in (DISPROVEN, UNPROVEN) for s in statuses):
+            return UNPROVEN if UNPROVEN in statuses else DISPROVEN
+        return BUDGET
 
     def close(self) -> None:
         for conn in self._conns:
