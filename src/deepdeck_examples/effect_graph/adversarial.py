@@ -201,8 +201,9 @@ class LoopBudget:
       `repeats + 1` times;
     - `decisions`: the Engine decisions the follower's time budget allows (None: no limit);
     - `shortcut`: the most cycles one Engine loop shortcut replays (`ENGINE_SHORTCUT_CYCLES`), 0
-      while the Engine has not offered one (the follower sets it): a loop whose cycle the Engine
-      detects (`period` up to `ENGINE_LOOP_PERIOD`) is then played `SHORTCUT_SHOWN` iterations
+      without it (the follower sets it from its first search unless the shortcut is off): a
+      loop whose cycle the Engine detects (`period` up to `ENGINE_LOOP_PERIOD`) is then played
+      `SHORTCUT_SHOWN` iterations
       by hand and the rest in one shortcut, whose replayed actions the window and the repeat
       allowance do not count, the time only at `replay_weight` a decision each;
     - `unoffered`: loop step ids whose cycle the Engine did not offer to shortcut (played by hand)."""

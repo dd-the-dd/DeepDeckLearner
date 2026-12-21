@@ -28,13 +28,14 @@ own route to victory, cut to the responses that touch my plan's landmarks)?
   stop only where the Engine already shows the position after the loop (or a node below it). A
   reply of the opponent inside the loop drops the line, and the search starts again from the
   Engine's position. A proof whose loops the Engine cannot take (its priority actions per
-  window, its repeat allowance, the time left: `LoopBudget`) is not played. Once the Engine has
-  offered its loop shortcut (CR 732.2a), the cursor proposes the loop's remaining cycles in one
-  go at the offer (after two iterations by hand: the Engine offers a cycle that repeated the one
-  before), the Engine replays them, and the cap on a loop step rises to the shortcut's 1000 cycles
-  (`_loop_shortcut`). An opponent who shortens the count leaves the rest to the cursor; one who
-  refuses it, or an Engine that never offers it, sends a loop the hand cannot finish back to the
-  search. The opponent's own shortcut is accepted with every breakpoint kept.
+  window, its repeat allowance, the time left: `LoopBudget`) is not played. With the Engine's
+  loop shortcut (CR 732.2a, on by default), the cap on a loop step is the shortcut's 1000 cycles
+  from the first search, and the cursor proposes the loop's remaining cycles in one go at the
+  offer (after two iterations by hand: the Engine offers a cycle that repeated the one before),
+  the Engine replays them (`_loop_shortcut`). An opponent who shortens the count leaves the rest
+  to the cursor; one who refuses it, or an Engine that never offers it, sends a loop the hand
+  cannot finish back to the search, which plays it by hand (`LoopBudget.unoffered`).
+  The opponent's own shortcut is accepted with every breakpoint kept.
 
 Every decision says which responses were considered, the answer feared with its probability,
 and the expected value of each candidate move.
@@ -131,13 +132,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if loop_shortcut is None:
             loop_shortcut = os.environ.get("DEEPDECK_LOOP_SHORTCUT", "") != "0"
         self.loop_shortcut = loop_shortcut
-        """On by default (`DEEPDECK_LOOP_SHORTCUT=0` or `loop_shortcut=False` turns it off): once the
-        Engine has offered its loop shortcut (`_shortcut_offered`), a loop step is capped by what
-        the shortcut replays (`LoopBudget.shortcut`), and the loop cursor proposes the loop's
-        remaining cycles in one go when the Engine offers it (`_loop_shortcut`)."""
+        """On by default (`DEEPDECK_LOOP_SHORTCUT=0` or `loop_shortcut=False` turns it off): from the
+        first search, a loop step is capped by what the Engine's shortcut replays
+        (`LoopBudget.shortcut`), and the loop cursor proposes the loop's remaining cycles in one go
+        when the Engine offers it (`_loop_shortcut`). A loop the Engine does not offer to shortcut
+        (or the opponent refuses) is searched again by hand (`_unoffered`)."""
         self._shortcut_offered = False
         """Whether the Engine has shown its loop-shortcut protocol (a proposal option, one of its
-        decisions or its `loopShortcutCompleted` event): an Engine capability, kept across games."""
+        decisions or its `loopShortcutCompleted` event): an Engine capability, kept across games
+        (counted in `loop.shortcutSeen`; the cap does not wait for it)."""
         self._unoffered: set[str] = set()
         """Loop step ids the Engine did not shortcut this game (no offer after the cycles that
         should show it, or the opponent refused it): played by hand (`LoopBudget.unoffered`)."""
@@ -530,16 +533,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """What the Engine lets the follower play of a proof's loops (`LoopBudget`): the priority
         actions of a window and the repeats of one action (the Engine's own caps), and the
         decisions `loop_seconds` allows at `LOOP_DECISION_MS` each, less when the Engine's decision
-        clock has less time left (`clock.remainingMs`). Once the Engine has offered its loop
-        shortcut (`_shortcut_offered`), also the cycles one shortcut replays
-        (`ENGINE_SHORTCUT_CYCLES`), for the loops it did not refuse this game (`_unoffered`)."""
+        clock has less time left (`clock.remainingMs`). With `loop_shortcut` on, also the cycles
+        one Engine shortcut replays (`ENGINE_SHORTCUT_CYCLES`) from the first search, for the
+        loops the Engine did not leave unoffered or the opponent refuse this game (`_unoffered`)."""
         self._note_shortcut(decision)
         seconds = self.loop_seconds
         clock = decision.raw.get("clock") or decision.game.raw.get("clock")
         remaining = clock.get("remainingMs") if isinstance(clock, Mapping) else None
         if isinstance(remaining, int | float) and not isinstance(remaining, bool):
             seconds = min(seconds, float(remaining) / 1000)
-        shortcut = ENGINE_SHORTCUT_CYCLES if self.loop_shortcut and self._shortcut_offered else 0
+        shortcut = ENGINE_SHORTCUT_CYCLES if self.loop_shortcut else 0
         return LoopBudget(decisions=max(0, int(1000 * seconds / LOOP_DECISION_MS)), shortcut=shortcut,
                           unoffered=frozenset(self._unoffered))
 
@@ -883,7 +886,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                f"has {total - int(cursor['done'])} moves left); the Engine replays them."),
                     "netPlan": {"model": MODEL, "proof": "followed"}}
                 return decision.choose(offer)
-        if offer is None and self.loop_shortcut and self._shortcut_offered and self._line is not None \
+        if offer is None and self.loop_shortcut and self._line is not None \
                 and len(log) > 2 * ENGINE_LOOP_PERIOD and log[-1] - log[0] >= 2 * len(body) \
                 and not self._hand_finishes(cursor):
             # the Engine had the cycles it needs to offer the shortcut and did not: this loop is

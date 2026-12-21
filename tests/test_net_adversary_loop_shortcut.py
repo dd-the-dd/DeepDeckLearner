@@ -2,8 +2,9 @@
 `AdversarialPlannerAgent._loop_shortcut`): once the Engine offers it, the cursor proposes the
 loop's remaining cycles in one go; an opponent who shortens the count leaves the rest to the
 cursor (which proposes again), one who refuses it sends the line back to the search; with no
-offer the cursor plays every iteration. The cap on a loop step rises only once the Engine has
-offered its shortcut (`LoopBudget.shortcut`).
+offer the cursor plays every iteration it can, and a loop the hand cannot finish goes back to
+the search. The cap on a loop step is the shortcut's from the first search
+(`LoopBudget.shortcut`), unless the shortcut is turned off.
 
 The fake Engine follows the protocol's decision shapes: it offers the shortcut once the last
 cycle repeated the one before (two body moves by hand), asks the count, lets the opponent accept
@@ -140,18 +141,23 @@ def test_with_no_shortcut_offered_the_cursor_plays_every_iteration() -> None:
     assert played == ["crank"] * 20 + ["finish"] and proposals == []
     assert agent.counters["loop.played"] == 1 and not agent.counters["loop.shortcutProposed"]
 
-    # a loop the cap gave the shortcut, which the Engine does not offer: once it had the cycles to
-    # offer it, the hand cannot finish it, so the line is searched again without its shortcut
+    # a loop the cap gave the shortcut from the first search, which the Engine never offers: once
+    # it had the cycles to offer it, the hand cannot finish it, so the line is dropped and searched
+    # again without its shortcut
     net, search, root, _ = _proof(300)
     engine = {}
     agent = _follower(net, search, root, engine)
-    agent._shortcut_offered = True
+    assert not agent._shortcut_offered
     played, proposals = _run(agent, search, engine, offers=False)
     assert played == ["crank"] * 8 and proposals == []
     assert agent.counters["loop.unoffered"] == 1 and agent._unoffered == {loop_id(BODY)}
+    assert agent._line is None
+    # the next search keeps the shortcut's cap, but plays this loop by hand
+    budget = agent._loop_budget(_priority([PASS], []))
+    assert budget.shortcut == ENGINE_SHORTCUT_CYCLES and loop_id(BODY) in budget.unoffered
 
 
-def test_the_cap_rises_only_once_the_engine_offers_its_shortcut() -> None:
+def test_the_cap_is_the_shortcuts_from_the_first_search_unless_it_is_off() -> None:
     assert LoopBudget().cap(10) == 48  # by hand: the window's 512 priority actions
     assert LoopBudget(shortcut=ENGINE_SHORTCUT_CYCLES).cap(10, period=1) == 2 + ENGINE_SHORTCUT_CYCLES
     assert LoopBudget(shortcut=ENGINE_SHORTCUT_CYCLES).cap(10, period=5) == 48  # a cycle it does not detect
@@ -164,14 +170,17 @@ def test_the_cap_rises_only_once_the_engine_offers_its_shortcut() -> None:
     agent = AdversarialPlannerAgent(Stub())
     search = AndOrSearch(_net(goal=300), "me")
     plain = _priority([PASS], [])
+    # before any offer: the bench Engine ships the protocol, so a long loop is provable at once
     budget = search.loop_budget = agent._loop_budget(plain)
-    assert budget.shortcut == 0 and search.loop_limit(BODY) == 101  # the repeat allowance
+    assert not agent._shortcut_offered
+    assert budget.shortcut == ENGINE_SHORTCUT_CYCLES and search.loop_limit(BODY) == 2 + ENGINE_SHORTCUT_CYCLES
     offered = _priority([PASS, PROPOSAL], [])
-    budget = search.loop_budget = agent._loop_budget(offered)
-    assert budget.shortcut == ENGINE_SHORTCUT_CYCLES
-    assert search.loop_limit(BODY) == 2 + ENGINE_SHORTCUT_CYCLES
-    assert agent._loop_budget(plain).shortcut == ENGINE_SHORTCUT_CYCLES  # an Engine capability: it stays
+    assert agent._loop_budget(offered).shortcut == ENGINE_SHORTCUT_CYCLES and agent._shortcut_offered
+    assert agent._loop_budget(plain).shortcut == ENGINE_SHORTCUT_CYCLES
+    # turned off: by hand only, offered or not
     off = AdversarialPlannerAgent(Stub(), loop_shortcut=False)
+    budget = search.loop_budget = off._loop_budget(plain)
+    assert budget.shortcut == 0 and search.loop_limit(BODY) == 101  # the repeat allowance
     assert off._loop_budget(offered).shortcut == 0
 
 
