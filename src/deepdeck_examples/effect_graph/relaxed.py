@@ -45,6 +45,14 @@ grew nothing, or when nothing that can still fire leads to `Victory(me)` (`_goal
 transitions that fire now, then every one a place they grow may unblock, at any growth). Otherwise
 it is `capped` (`capped_by = "extrapolation"`): a producer held by its budget, which fires once
 every few rounds, shows no growth in the last round and still grows.
+
+Pumps (`set_pumps`, loop acceleration's library in `adversarial.py`): a cycle of moves the search
+has seen leave every place it changes higher can run any number of times. Once every move of its
+body has fired in the graph (the body is reachable), the places it grows are unbounded (`hi = inf`,
+Karp and Miller's omega), so a need on them costs the plan one action, the pump, however large it
+is: a few hundred iterations no longer read as a few hundred actions. A place at `inf` spends no
+budget (`_try`). `evaluate(marking, omega=False)` leaves the pumps out (the loop's own count is
+chosen on that h).
 """
 
 from __future__ import annotations
@@ -52,7 +60,7 @@ from __future__ import annotations
 import math
 import time
 from collections import defaultdict, deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -183,6 +191,10 @@ class Relaxation:
         for items in self._anchored.values():
             items.sort(key=lambda tv: tv[1])  # released in order of need as the place grows
         self._all = list(self.compiled.values())
+        self.pumps: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+        """(id, the body's transitions the graph must fire, the places it grows): `set_pumps`."""
+        self.pump_bodies: dict[str, tuple[str, ...]] = {}
+        """Each pump's transitions, all of them (the plan's landmarks read them)."""
         from .netkernel import attach_relaxation
         self.kernel: Any = attach_relaxation(self)
         """The compiled integer net's evaluation (`netkernel`, off by default); None: Python."""
@@ -263,6 +275,23 @@ class Relaxation:
                 outputs_c=tuple((p, w, w.constant()) for p, w in outputs))
         return compiled
 
+    def set_pumps(self, pumps: Iterable[tuple[str, Iterable[str], Iterable[str]]]) -> None:
+        """The pumps `evaluate` may run: (id, the body's transitions, the places one iteration
+        grows). A pump none of whose transitions leads to the goal is left out."""
+        kept: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+        bodies: dict[str, tuple[str, ...]] = {}
+        for pid, body, places in pumps:
+            moves = tuple(dict.fromkeys(t for t in body if t in self.net.transitions))
+            needs = tuple(t for t in moves if t in self.compiled)
+            grows = tuple(dict.fromkeys(places))
+            if needs and grows and pid not in bodies:
+                kept.append((pid, needs, grows))
+                bodies[pid] = moves
+        self.pumps = kept
+        self.pump_bodies = bodies
+        if self.kernel is not None:
+            self.kernel.set_pumps(kept)
+
     # -- the relaxed planning graph
 
     def _fires_allowed(self, c: _Compiled, hi: Mapping[str, float], lo: Mapping[str, float],
@@ -302,9 +331,10 @@ class Relaxation:
             return 1, ()
         return int(allowed), ()
 
-    def evaluate(self, marking: Mapping[str, float]) -> HResult:
+    def evaluate(self, marking: Mapping[str, float], omega: bool = True) -> HResult:
+        """h at `marking`; `omega`: with the pumps (`set_pumps`)."""
         if self.kernel is not None:
-            return self.kernel.evaluate(marking)  # type: ignore[no-any-return]
+            return self.kernel.evaluate(marking, omega)  # type: ignore[no-any-return]
         started = time.perf_counter()
         lo = dict(marking)
         hi = dict(marking)
@@ -350,6 +380,11 @@ class Relaxation:
         first: dict[str, int] = {}
         produced: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
         agenda: set[str] = set(self._unanchored)
+        pumps = self.pumps if omega else []
+        pending = list(range(len(pumps)))
+        """The pumps whose body has not fired in full yet."""
+        grown: dict[str, int] = {}
+        """A place made unbounded by a pump: the first such pump."""
 
         def release(place: str, amount: float, into: set[str]) -> None:
             items = anchored.get(place)
@@ -434,6 +469,21 @@ class Relaxation:
                 if waiting:
                     next_agenda.update(waiting)
                 release(place, hi[place], next_agenda)
+            if new and pending:
+                for i in list(pending):
+                    _, body, places = pumps[i]
+                    if any(fires.get(tid, 0) <= 0 for tid in body):
+                        continue
+                    # every move of the pump has fired: it can run any number of times
+                    pending.remove(i)
+                    for place in places:
+                        if place not in grown:
+                            grown[place] = i
+                        hi[place] = INF
+                        waiting = blocked.pop(place, None)
+                        if waiting:
+                            next_agenda.update(waiting)
+                        release(place, INF, next_agenda)
             agenda = next_agenda
             history.append((dict(delta), fired_now, out_now))
             quiet = 0 if new else quiet + 1
@@ -461,8 +511,9 @@ class Relaxation:
                     blocked.clear()
                 history.clear()
                 quiet = 0
-        plan = self._extract(marking, hi, lo, fires, first, produced)
-        cost = sum(math.ceil(n / max(1, peak[tid])) if self.net.transitions[tid].batch else n
+        plan = self._extract(marking, hi, lo, fires, first, produced, grown, pumps)
+        transitions = self.net.transitions
+        cost = sum(math.ceil(n / max(1, peak[tid])) if tid in transitions and transitions[tid].batch else n
                    for tid, n in plan.items())
         return self._result(cost, float(layer), plan, computed, jumps, started)
 
@@ -536,7 +587,10 @@ class Relaxation:
 
     def _extract(self, marking: Mapping[str, float], hi: Mapping[str, float], lo: Mapping[str, float],
                  fires: Mapping[str, int], first: Mapping[str, int],
-                 produced: Mapping[str, Mapping[str, float]]) -> dict[str, int]:
+                 produced: Mapping[str, Mapping[str, float]], grown: Mapping[str, int] | None = None,
+                 pumps: list[tuple[str, tuple[str, ...], tuple[str, ...]]] | None = None) -> dict[str, int]:
+        """The plan: `grown`'s places (made unbounded by `pumps`) cost the pump once, one action
+        for all its places, before any other achiever."""
         achievers: dict[str, list[tuple[int, float, str]]] = defaultdict(list)
         for tid, outputs in produced.items():
             n = fires.get(tid, 0)
@@ -563,6 +617,12 @@ class Relaxation:
                 continue
             need[place] = k
             deficit = k - base - supply[place]
+            if deficit > 1e-9 and grown and pumps is not None and place in grown:
+                pid, _, places = pumps[grown[place]]
+                plan[pid] = 1
+                for q in places:
+                    supply[q] = INF
+                continue
             for _, neg, tid in achievers.get(place, []):
                 if deficit <= 1e-9:
                     break
@@ -621,6 +681,13 @@ class Relaxation:
             if total <= 0:
                 continue
             need = max(0.0, amount - getattr(inner, "const", 0.0))
+            if total == INF:
+                # a place a pump grows without bound: the whole need on the first such term
+                for coef, q in terms:
+                    if hi.get(q, 0.0) == INF:
+                        out.append((q, need / coef))
+                        break
+                continue
             for coef, q in terms:
                 share = coef * hi.get(q, 0.0) / total
                 if share > 0:
@@ -644,8 +711,9 @@ class Relaxation:
 
     def _result(self, h: float, hmax: float, plan: dict[str, int], computed: int, jumps: int,
                 started: float, capped_by: str = "") -> HResult:
-        passes = sum(n for tid, n in plan.items() if self.net.transitions[tid].kind == "pass")
-        cards = sorted({card for tid in plan if (card := self.net.transitions[tid].card)})
+        transitions = self.net.transitions  # a pump (`set_pumps`) is no transition
+        passes = sum(n for tid, n in plan.items() if tid in transitions and transitions[tid].kind == "pass")
+        cards = sorted({card for tid in plan if tid in transitions and (card := transitions[tid].card)})
         return HResult(h=h, hmax=hmax, actions=(h - passes) if h != INF else INF,
                        passes=passes if h != INF else INF, plan=plan, relevant_cards=cards,
                        layers=computed, jumps=jumps, seconds=time.perf_counter() - started,
