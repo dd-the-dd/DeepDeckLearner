@@ -967,7 +967,8 @@ def add_combat(net: PetriNet) -> None:
             net.add(Transition(
                 f"die:{p}:{a}:blocking{suffix}", "die", p, card, f"{a} dies blocking", urgent=True, guards=guards,
                 inputs=[(f"dmg:{p}:{a}", damage), (f"blocking:{p}:{a}", const(1)), *_dies(p)],
-                outputs=_to_graveyard(p, info),
+                # it absorbs no more damage from the attacker it blocked (a later damage step)
+                outputs=[*_to_graveyard(p, info), (net.place(f"fallen:{q}:{p}:{a}", "combat", q), const(1))],
             ))
     for p in net.players:
         q = defender_of(net, p)
@@ -1074,20 +1075,21 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
         # (CR 702.19c): the blockers of the pair (two with menace) and the helpers that joined
         # (`helpTough`); unassigned, the lethal shares past the first blocker's are left out.
         # A blocker's share is its toughness less the damage marked on it, and nothing once it
-        # left combat (a blocker that died in the first-strike step): per blocker kind, its
-        # toughness per creature of the kind still blocking (`blocking`, less those helping).
-        # Per kind: a creature of the kind blocking another attacker counts too (more held back)
+        # died blocking (a blocker that died in the first-strike step, `fallen`), both as the
+        # damage step began (`marked`, `gone`: taken by the passes into the damage steps, so a
+        # strike never reads what its own step did). Per kind: a creature of the kind that died
+        # blocking another attacker counts too
         shares: list[tuple[float, str, bool]] = []
+        base = 0.0
         for b, count in Counter(names).items():
             binfo = infos[names.index(b)]
             unit = 1.0 if "deathtouch" in keywords else float(binfo["toughness"])
-            shares += [(unit, f"blocking:{q}:{b}", False),
-                       (-unit, net.place(f"help:{p}:{a}:{q}:{b}", "combat", q), False)]
+            base += count * unit
+            shares.append((-unit, net.place(f"gone:{p}:{q}:{b}", "combat", p), False))
             if "deathtouch" not in keywords:
-                bonus = toughness_of(q, b, binfo)
-                shares += [(count * c, place, h) for c, place, h in bonus.terms]
-                shares.append((-1.0, f"dmg:{q}:{b}", False))
-        excess = Lin(power.const, (*power.terms, *((-c, place, h) for c, place, h in shares),
+                shares += [(count * c, place, h) for c, place, h in toughness_of(q, b, binfo).terms]
+                shares.append((-1.0, net.place(f"marked:{p}:{q}:{b}", "combat", p), False))
+        excess = Lin(power.const - base, (*power.terms, *((-c, place, h) for c, place, h in shares),
                                    (-1.0, net.place(f"helpTough:{p}:{a}", "combat", p), False)),
                      floor=0.0)
         strike_out.append((_player_damage(keywords, q), shielded(net, excess, q, p, True)))
@@ -1138,8 +1140,8 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
         ))
 
 
-COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "helpTough", "firstB", "assigned", "takeLethal",
-                  "takeRest", "split", "pool", "blockedKind")
+COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "helpTough", "firstB", "fallen", "gone",
+                  "marked", "assigned", "takeLethal", "takeRest", "split", "pool", "blockedKind")
 """The combat bookkeeping places of an attacking player, dropped at the end of combat."""
 
 
@@ -1309,6 +1311,15 @@ def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_s
         t.outputs.append((f"attacks:{player}", tokens(f"creatures:{player}")))
     if step == "declareAttackers":
         t.resets.append(f"attacks:{player}")
+    if step in ("declareBlockers", "firstStrikeDamage"):
+        # as a damage step begins: the damage marked on each blocker kind a trampler's pair
+        # reads, and how many of the kind died blocking (`_add_blocked_pair`)
+        for (side, kind) in list(net.kinds):
+            for snapshot, source in (("marked", f"dmg:{side}:{kind}"), ("gone", f"fallen:{player}:{side}:{kind}")):
+                place = f"{snapshot}:{player}:{side}:{kind}"
+                if place in net.places:
+                    t.resets.append(place)
+                    t.outputs.append((place, tokens(source)))
     if step == "endCombat":
         for (side, kind) in list(net.kinds):
             wilt = f"wilt:{side}:{kind}"
