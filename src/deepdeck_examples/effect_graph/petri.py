@@ -1002,6 +1002,21 @@ def carried(place: str) -> Lin:
     return Lin(0.0, ((1.0, place, False),), floor=-1e9)
 
 
+def life_payable(side: str, amounts: Iterable[Expr]) -> list[Guard]:
+    """A cost that pays life is paid only with that much life (CR 119.4: a player may pay life
+    equal to their life total, not more; CR 601.2h): life, `startLife + lifeGained - lifeLost`,
+    at least the total paid, as a guard on `lifeLost`. A payment that is no plain count (none here
+    is) adds no guard."""
+    paid = [a for a in amounts if isinstance(a, Lin)]
+    if not paid:
+        return []
+    total = sum(a.const for a in paid)
+    terms = tuple((-c, p, h) for a in paid for c, p, h in a.terms)
+    return [Guard(f"lifeLost:{side}", "<=", Lin(-total, ((1.0, f"startLife:{side}", False),
+                                                         (1.0, f"lifeGained:{side}", False), *terms),
+                                                 floor=-BIG_GUARD))]
+
+
 def defender_of(net: PetriNet, player: str) -> str:
     """Who a player's creatures attack: the next player (the opponent, with two)."""
     index = net.players.index(player)
@@ -3581,14 +3596,16 @@ class NetBuilder:
                 if q != side and suffix in {"", ":tapped"} and not finish and effect in PAIRED_EFFECTS \
                         and returned is None:
                     singles.append((kind, suffix, list[tuple[str, Expr]](taken), outputs))
-                out.append(Transition(
+                made = Transition(
                     f"{base.id}@{kind}{suffix}", base.kind, base.side, base.card,
                     f"{base.label} -> {kind}{' (' + suffix.lstrip(':@') + ')' if suffix else ''}",
                     inputs=[*base.inputs, *taken], reads=list(base.reads), guards=[*base.guards, *finish],
                     outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
                     provenance={**base.provenance, "target": kind, "effect": effect,
                                 **({"picks": returned} if returned else {})},
-                ))
+                )
+                out += self._new_controller_statics(made, side, q, kind, info) \
+                    if effect == "gainControlPermanent" and q != side else [made]
         self._follow_target(out[1:], decision, effect, sides, side)
         out += self._target_pairs(base, decision, effect, side, singles, face)
         if resource in {"permanents", "artifacts"} and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
@@ -3657,6 +3674,87 @@ class NetBuilder:
             return None
         return [(self.net.place(f"new:{owner}:{card}", "zone", owner), const(1)),
                 (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1))], card
+
+    def _new_controller_statics(self, t: Transition, side: str, owner: str, kind: str,
+                                info: Mapping[str, Any]) -> list[Transition]:
+        """`t`, a move that gains `side` control of a creature of `owner`'s `kind`, with what the
+        creature's own conditional statics give it read for its new controller (CR 611.3a, 613:
+        "you" in a static is its source's controller, whoever that is now). The kind's lasting
+        bonus carried over (`boost`, `tough`: the live value, read for its old controller) loses
+        a static's bonus where its condition held for the old controller and gains it where it
+        holds for the new one: one variant per outcome of each condition for each of them. A
+        condition the net does not read leaves the carried bonus as it is."""
+        definition = self.definitions.get(owner, {}).get(str(info.get("card") or kind)) or {}
+        statics: list[tuple[tuple[list[Guard], list[Guard]], tuple[list[Guard], list[Guard]], float, float]] = []
+        for rule in definition.get("rules") or []:
+            if not isinstance(rule, Mapping) or rule.get("kind") != "staticAbility" or not rule.get("condition"):
+                continue
+            power = toughness = 0.0
+            for modifier in rule.get("modifiers") or []:
+                if isinstance(modifier, Mapping) and modifier.get("kind") in CONTINUOUS and \
+                        (modifier.get("objects") or {}).get("kind") == "self":
+                    for key, value in (("power", modifier.get("power")), ("toughness", modifier.get("toughness"))):
+                        if isinstance(value, Mapping) and value.get("kind") == "integer":
+                            if key == "power":
+                                power += _number(value.get("value"))
+                            else:
+                                toughness += _number(value.get("value"))
+            if not power and not toughness:
+                continue
+            before, after = (self._controller_condition(rule["condition"], p) for p in (owner, side))
+            if before is None or after is None:
+                self.net.unclassified["stolen:conditionNotRead"] += 1
+                continue
+            statics.append((before, after, power, toughness))
+        if not statics or len(statics) > 2:
+            return [t]
+        stolen = next((p.split(":", 2)[2] for p, _ in t.outputs if p.startswith(f"bf:{side}:")), None)
+        if stolen is None:
+            return [t]
+        out: list[Transition] = []
+        for outcomes in product(*([(True, True), (True, False), (False, True), (False, False)] for _ in statics)):
+            guards: list[Guard] = []
+            power = toughness = 0.0
+            for (before, after, p, tough), (held, holds) in zip(statics, outcomes, strict=True):
+                guards += before[0 if held else 1] + after[0 if holds else 1]
+                power += p * (holds - held)
+                toughness += tough * (holds - held)
+            shifted = {f"boost:{side}:{stolen}": power, f"tough:{side}:{stolen}": toughness}
+            outputs = [(p, Lin(w.const + shifted[p], w.terms, floor=-1e9) if p in shifted and isinstance(w, Lin) else w)
+                       for p, w in t.outputs]
+            tag = "".join(f"{int(held)}{int(holds)}" for held, holds in outcomes)
+            out.append(replace(t, id=f"{t.id}#rule{tag}", inputs=list(t.inputs), reads=list(t.reads),
+                               guards=[*t.guards, *guards], outputs=outputs,
+                               provenance={**t.provenance, "newController": tag,
+                                           "readAfter": sorted({g.place for g in guards})}))
+        return out
+
+    def conditions_read_after_costs(self) -> None:
+        """A gain of control's conditions read for the creature's controllers (`_new_controller_statics`)
+        hold as the move resolves (CR 608.2h), once its costs are paid: a guard on a count the
+        move itself changes (the spell's card leaving its caster's hand) reads that count after
+        the change. A move held on the stack (`held_targets`) is cast first: its resolution's own
+        arcs change nothing of it. Run once the held moves are split."""
+        for t in self.net.transitions.values():
+            places = set(t.provenance.get("readAfter") or ())
+            if not places:
+                continue
+            change: dict[str, float] = defaultdict(float)
+            for sign, arcs in ((-1.0, t.inputs), (1.0, t.outputs)):
+                for place, weight in arcs:
+                    if place in places and (value := weight.constant()) is not None:
+                        change[place] += sign * value
+            t.guards = [Guard(g.place, g.op, Lin(g.rhs.const - change[g.place], g.rhs.terms, floor=-BIG_GUARD), g.family)
+                        if change[g.place] and isinstance(g.rhs, Lin) else g for g in t.guards]
+
+    def _controller_condition(self, condition: Any, player: str) -> tuple[list[Guard], list[Guard]] | None:
+        """A static's condition read for `player` as its source's controller: the guards that hold
+        while it does and while it does not (its controller's life, cards in a zone, the
+        creatures its opponents control); None for a condition the net does not read."""
+        life = self._life_gate(player, condition)
+        if life is not None:
+            return [life[0]], [life[1]]
+        return _creature_count_guards(condition, player) or _own_card_count_guards(condition, player)
 
     def stolen_kind(self, side: str, owner: str, kind: str) -> str:
         """The kind on `side` of a creature of `owner`'s `kind` that `side` gains control of: an
@@ -4111,6 +4209,7 @@ class NetBuilder:
             resets=self.convoke_resets(side) if convoke else [],
         )
         t.guards += [Guard(place, "<=", const(0), "prohibition") for place in self.prohibited.get(f"cast:{side}", [])]
+        t.guards += life_payable(side, [w for _, w in life])
         permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
         picks: list[tuple[Mapping[str, Any], str, str]] = []
         storm = "storm" in _keywords(definition)
@@ -4665,6 +4764,11 @@ class NetBuilder:
                 reads.append((f"{here}:{side}:{name}", const(1)))
         return inputs, outputs, reads, generic, here
 
+    def life_costs(self, side: str, rule: Mapping[str, Any]) -> list[Guard]:
+        """The guard that its controller has the life its rule's life costs pay (`life_payable`)."""
+        return life_payable(side, [self.quantity(cost.get("amount"), side) for cost in rule.get("costs") or []
+                                   if isinstance(cost, Mapping) and cost.get("kind") == "payLife"])
+
     def mana_ability(self, side: str, name: str, index: int, rule: Mapping[str, Any],
                      definition: Mapping[str, Any]) -> None:
         inputs, outputs, reads, generic, _ = self.costs(side, name, rule)
@@ -4685,7 +4789,7 @@ class NetBuilder:
             t = Transition(
                 f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}", "mana", side, name,
                 f"{name} adds {''.join(c * n for c, n in added.items()) if amount is None else 'X ' + str(choice)}",
-                inputs=[*inputs, *ins], reads=list(reads), generic=generic,
+                inputs=[*inputs, *ins], reads=list(reads), generic=generic, guards=self.life_costs(side, rule),
                 outputs=[*outputs, *outs, *[(f"mana:{side}:{c}", w) for c, w in weights.items()],
                          (f"mana:{side}", weights[choice] if amount is not None and choice is not None
                           else const(sum(added.values())))],
@@ -4724,6 +4828,7 @@ class NetBuilder:
             generic=generic, provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
         )
         t.guards += [Guard(p, "<=", const(0), "prohibition") for p in self.prohibited.get(f"activate:{side}", [])]
+        t.guards += self.life_costs(side, rule)
         condition = rule.get("activationCondition")
         if isinstance(condition, Mapping):
             self.activation_conditions.append((side, name, index, condition))
@@ -5424,6 +5529,81 @@ class NetBuilder:
                     outputs=[(f"boost:{q}:{holder}", carried_const(-power)),
                              (f"tough:{q}:{holder}", carried_const(-toughness))]))
 
+    def _same_object_moved(self, a: tuple[str, str], b: tuple[str, str]) -> bool:
+        """Whether a creature leaving kind `a` for kind `b` is the same object changing kind: a
+        keyword or an Aura, an Equipment or a static moving it along its lineage (either way), or
+        a change of control moving it to or from a stolen kind. A new object (a card entering as
+        another kind) is none of these."""
+        first, second = self.net.kinds.get(a), self.net.kinds.get(b)
+        if a == b or first is None or second is None or first.get("card") is None or \
+                first.get("card") != second.get("card") or a[1] in UNKNOWN_KINDS or b[1] in UNKNOWN_KINDS:
+            return False
+        if a[0] == b[0]:
+            return a[1] in lineage(b[1], second) or b[1] in lineage(a[1], first)
+        return a[1].startswith("stolen:") != b[1].startswith("stolen:")
+
+    def marks_follow(self) -> None:
+        """A creature that changes kind stays the same object (CR 613: a grant, an Aura, an
+        Equipment or a change of control does not make a new one): what is marked on it per kind
+        goes with it. Its damage (`dmg`, and `wilt`, the part dealt as -1/-1 counters this combat)
+        and its counters (`ctr`, `mctr`) leave its old kind for its new one. A move of one
+        creature (arcs) takes the damage one creature of the old kind can hold alive, at most its
+        toughness less 1 (CR 704.5g): all of it with one creature of the kind, never more than
+        the moved one can carry with more. A move of every creature of a kind (transfers) takes
+        all of it. Its tapped or attacking state is its zone, which every kind move keeps; its
+        lasting bonuses are read from the kinds it came from (`lineage`). Run once every move is
+        made."""
+        zones = (*BATTLEFIELD_ZONES, "struck", "done")
+
+        def kind_of(place: str) -> tuple[str, str] | None:
+            parts = place.split(":", 2)
+            return (parts[1], parts[2]) if len(parts) == 3 and parts[0] in zones else None
+
+        for t in list(self.net.transitions.values()):
+            if t.kind == "die":
+                continue
+            touched = {p for p, _ in (*t.inputs, *t.outputs)} | set(t.resets) | \
+                {p for pair in t.transfers for p in pair}
+            taken = list(dict.fromkeys(k for p, _ in t.inputs if (k := kind_of(p)) is not None))
+            put = list(dict.fromkeys(k for p, _ in t.outputs if (k := kind_of(p)) is not None))
+            paired: set[tuple[str, str]] = set()
+            for a in taken:
+                b = next((k for k in put if k not in taken and k not in paired and self._same_object_moved(a, k)), None)
+                if b is None:
+                    continue
+                paired.add(b)
+                (q, kind), (to_q, to_kind) = a, b
+                marked, carried_to = f"dmg:{q}:{kind}", f"dmg:{to_q}:{to_kind}"
+                if marked in touched or carried_to in touched:
+                    continue
+                toughness = toughness_of(q, kind, self.net.kinds[a])
+                alive = Lin(toughness.const - 1.0, toughness.terms, floor=0.0)
+                for place, to_place in ((marked, carried_to), (f"wilt:{q}:{kind}", f"wilt:{to_q}:{to_kind}")):
+                    if place not in self.net.places:
+                        continue
+                    weight = Least(tokens(place), alive)
+                    self.net.place(to_place, self.net.places[place].kind, to_q)
+                    t.inputs.append((place, weight))
+                    t.outputs.append((to_place, weight))
+                for counter in ("ctr", "mctr"):
+                    place, to_place = f"{counter}:{q}:{kind}", f"{counter}:{to_q}:{to_kind}"
+                    if place in self.net.places and place not in touched and to_place not in touched:
+                        self.net.place(to_place, "rule", to_q)
+                        t.inputs.append((place, tokens(place)))
+                        t.outputs.append((to_place, tokens(place)))
+            moved: dict[tuple[str, str], tuple[str, str]] = {}
+            for source, target in t.transfers:
+                left, entered = kind_of(source), kind_of(target)
+                if left is not None and entered is not None and self._same_object_moved(left, entered):
+                    moved.setdefault(left, entered)
+            sources = {p for p, _ in t.transfers}
+            for (q, kind), (to_q, to_kind) in moved.items():
+                for mark in ("dmg", "wilt", "ctr", "mctr"):
+                    place, to_place = f"{mark}:{q}:{kind}", f"{mark}:{to_q}:{to_kind}"
+                    if place in self.net.places and place not in sources and place not in t.resets:
+                        self.net.place(to_place, self.net.places[place].kind, to_q)
+                        t.transfers.append((place, to_place))
+
     def untargetable_targets(self) -> None:
         """Hexproof and shroud (CR 702.11b, 702.18a): a move that targets another player's creature
         of a kind with either keyword (printed or granted to the kind) is not made; one on a
@@ -5934,7 +6114,7 @@ class NetBuilder:
             f"equip:{side}:{name}", "activate", side, name, f"{side} equips {name}",
             inputs=inputs, outputs=[*outputs, *self._attach_request(side, name)],
             reads=[*reads, (sorcery_window(side), const(1)), (f"creatures:{side}", const(1))],
-            guards=self._not_moved_this_turn(side, name),
+            guards=[*self._not_moved_this_turn(side, name), *self.life_costs(side, {"costs": costs})],
             generic=generic, provenance={"card": name, "ability": index, "path": f"rules[{index}].ability"},
         )
         out = [t]
@@ -7500,6 +7680,8 @@ class NetBuilder:
         self.lost_players_triggers()
         self.delves()
         self.attacks_declared_first()
+        self.conditions_read_after_costs()
+        self.marks_follow()
         self.generic_splits()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
@@ -10408,6 +10590,29 @@ def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
             where != {"kind": "cardTypeContains", "value": "Creature"} or right.get("kind") != "integer":
         return None
     n, place = _number(right.get("value")), f"creatures:{other(side)}"
+    bounds = {"<=": (("<=", n), (">=", n + 1)), "<": (("<=", n - 1), (">=", n)),
+              ">=": ((">=", n), ("<=", n - 1)), ">": ((">=", n + 1), ("<=", n))}.get(str(op))
+    if bounds is None:
+        return None
+    (hold_op, hold), (fail_op, fail) = bounds
+    return [Guard(place, hold_op, const(hold))], [Guard(place, fail_op, const(fail))]
+
+
+def _own_card_count_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guard]] | None:
+    """Guards for a condition comparing the cards in a zone of the source's controller with a
+    number ("as long as you have one or fewer cards in hand", "seven or more cards in your
+    graveyard"), holding and not holding, on that player's zone count; None for another."""
+    if not isinstance(condition, Mapping) or condition.get("kind") != "compare":
+        return None
+    left, right, op = condition.get("left") or {}, condition.get("right") or {}, condition.get("operator")
+    zone = left.get("zone") or {}
+    player = zone.get("player") or {}
+    short = {"hand": "hand", "graveyard": "gy", "library": "lib"}.get(str(zone.get("kind")))
+    if left.get("kind") != "countCards" or left.get("where") or short is None or right.get("kind") != "integer" or \
+            player.get("kind") not in {"controllerOf", "you"} or \
+            (player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") != "self"):
+        return None
+    n, place = _number(right.get("value")), f"{short}:{side}"
     bounds = {"<=": (("<=", n), (">=", n + 1)), "<": (("<=", n - 1), (">=", n)),
               ">=": ((">=", n), ("<=", n - 1)), ">": ((">=", n + 1), ("<=", n))}.get(str(op))
     if bounds is None:
