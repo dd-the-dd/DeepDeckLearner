@@ -195,6 +195,9 @@ class Place:
 
 ORDER = "order"
 """The family of a guard that only puts moves in order (`Guard`)."""
+PRIORITY_MOVES = frozenset({"cast", "land", "activate", "mana", "attack", "block"})
+"""The kinds of a player's own moves, made only with priority (or as attackers and blockers are
+declared): none comes while an effect still resolves (`discard_requests`)."""
 
 
 @dataclass
@@ -8986,7 +8989,9 @@ class NetBuilder:
                         inputs=[(place, way_out[1]), *named_in], outputs=list(named_out), guards=list(after),
                         provenance={**prov, "discards": c, "instead": True}))
         for t in self.net.transitions.values():
-            if t.kind == "pass":
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+                # the discards are made as the effect resolves: no player gets priority (CR
+                # 608.2) until the last one, so no land, cast, activation or tap comes between
                 t.guards.extend(waits)
 
     def _named_request_discards(self, place: str, q: str, names: list[str]) -> None:
