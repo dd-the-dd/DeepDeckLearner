@@ -51,6 +51,7 @@ from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
 from .petri import (
+    BATTLEFIELD_ZONES,
     STEPS,
     Expr,
     Least,
@@ -119,7 +120,10 @@ VERIFY_REPLIES = 20000
 """Replies the verification may add to one search's tree before the proof is reported unverified."""
 VERIFY_BLOCK_SETS = 4096
 """Block declarations the verification enumerates at one node (where the search took the natural
-ones only) before the proof is reported unverified."""
+ones only) at once; past it, it walks them in chunks of this many, one chunk per pass, each set
+settled through combat damage (`AndOrSearch.missing_replies`)."""
+COMBAT_PASSES = 16
+"""Passes a block declaration is followed through to the end of combat (`AndOrSearch._survives_combat`)."""
 
 
 # -- landmarks ------------------------------------------------------------------------------------
@@ -701,6 +705,22 @@ class Node:
         return self.dn == 0
 
 
+class BlockWalk:
+    """The block declarations at one opponent's node, enumerated a few at a time across
+    verification passes (`AndOrSearch._next_block_set`): the depth-first walk of
+    `AndOrSearch._every_block_set`, in its order, stopped and resumed. `walked` counts the sets
+    settled so far; `finished` once each was taken."""
+
+    def __init__(self, node: Node, order: list[Transition]) -> None:
+        self.node = node
+        self.order = order
+        self.stack: list[tuple[dict[str, float], int, tuple[Step, ...]]] = [(dict(node.marking), 0, ())]
+        self.ready: deque[tuple[tuple[Step, ...], dict[str, float]]] = deque()
+        self.seen: set[Any] = set()
+        self.walked = 0
+        self.finished = False
+
+
 @dataclass
 class AdversarialResult:
     mode: str
@@ -769,8 +789,11 @@ class AndOrSearch:
                          if t.kind in CHOICES and t.side == player and any(p in safe for p, _ in t.outputs)}
         self.survival_only = self.survival - set(self.me.compiled) - self.interaction
         """The survival moves no other reason keeps: held out while nothing threatens me."""
-        self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction | self.survival,
-                              own_turn_moves=True, likely_only=True)
+        self.unlockers = unlockers(net, player)
+        """My moves that take one of my own permanents away to open something (`unlockers`): the
+        relaxation never takes a token away, so it never needs them."""
+        self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction | self.survival
+                              | self.unlockers, own_turn_moves=True, likely_only=True)
         self.all_my_moves = Mover(net, player, relevant=None, own_turn_moves=True, likely_only=True)
         """Every choice of mine, relevant to my goal or not: the expectimax's root (so a move of
         Playbook v2's that does not lead to my goal is valued too)."""
@@ -868,6 +891,13 @@ class AndOrSearch:
         self._every_reply: Mover | None = None
         """The opponent's moves with nothing left out (`likely_only` off): the verification's."""
         self._stops: dict[str, tuple[list[Transition], list[Transition]]] = {}
+        self._walks: dict[int, BlockWalk] = {}
+        """Each capped opponent's node's walk through its block declarations (`missing_replies`),
+        by the node's id (the walk keeps the node: an id reused by another node starts over)."""
+        self.walked = 0
+        """Block declarations the verification settled through combat damage (`missing_replies`)."""
+        self._attacked: dict[str, str] = {}
+        """Each block transition's attacker kind (`block_parts`)."""
 
     # -- evaluations, cached per marking
 
@@ -1150,6 +1180,7 @@ class AndOrSearch:
         if root is None:
             root = fresh
             self._table: dict[Any, Node] = {self._key(root): root}
+            self._walks = {}
         self._tree: tuple[frozenset[str], bool, Holdings | None] | None = tree
         self._root = root
         self._tainted = False
@@ -1248,11 +1279,13 @@ class AndOrSearch:
         (verified, expansions so far, counts)."""
         started = time.perf_counter()
         passes = added = resumed = opened = moved = 0
+        walked_before = self.walked
         verified = False
         while root.proven:
             if passes >= self.verify_passes or added >= self.verify_replies or time.perf_counter() >= deadline:
                 break
             passes += 1
+            walking = self.walked
             found = self.verify(root, horizon, deadline, their_plan=their_plan, room=max_nodes - nodes,
                                 memory=memory)
             if found is None:
@@ -1271,10 +1304,12 @@ class AndOrSearch:
                 if self.memory_stopped:
                     break
             elif new == 0 and not shifted:
+                if self.walked > walking:
+                    continue  # a chunk of block declarations settled, none beat the proof: the next one
                 verified = whole and self.sound(root) and not self.imported_leaves(root)
                 break
         counts = {"passes": passes, "added": added, "resumed": resumed, "opened": opened, "moved": moved,
-                  "seconds": round(time.perf_counter() - started, 3)}
+                  "walked": self.walked - walked_before, "seconds": round(time.perf_counter() - started, 3)}
         return verified, nodes, counts
 
     def verify(self, root: Node, horizon: bool = True, deadline: float = math.inf, *,
@@ -1349,7 +1384,7 @@ class AndOrSearch:
                 if state == "all":
                     node.replies_checked = True
                     node.some_blocks = False
-                elif state == "capped":
+                elif state in {"capped", "walking"}:
                     whole = False
                 if replies:
                     self._propagate(node)
@@ -1402,12 +1437,20 @@ class AndOrSearch:
         enabled response of theirs (no landmark filter, the moves `likely_only` leaves out
         included), in the search's canonical order (`after`: a set of responses in one window is
         fired in id order; two that leave the same position are one, the one whose id sorts
-        first), and at the declare-blockers step every block declaration (`_every_block_set`, up
-        to `verify_block_sets`) where the search took the natural ones only. There the block that
-        stops the most damage (`_stopping_blocks`) is tried first: when it is no child yet it is
-        the pass's only block answer ("partial": the declarations are enumerated on the next
-        pass, if the proof still stands). The state is "all" when every reply was generated,
-        "capped" when the declarations are past the cap."""
+        first), and at the declare-blockers step every block declaration where the search took
+        the natural ones only.
+
+        There the cheap blocks come first: each attacker's gang block (every able blocker on it,
+        `_gang_blocks`), then the block that stops the most damage (`_stopping_blocks`). Those
+        that are no child yet are the pass's only block answers ("partial": the declarations are
+        enumerated on the next pass, if the proof still stands). Then every declaration, when
+        there are at most `verify_block_sets`; past that they are walked in chunks of that many,
+        one chunk per pass (`BlockWalk`), each settled through combat damage
+        (`_survives_combat`): the first the opponent survives is the pass's answer ("partial"),
+        a chunk with none is "walking" (the next pass walks on). Once every declaration is
+        walked and the opponent survives none, every block is answered ("all") when they have no
+        reply but blocks here (the walk follows their passes only), else "capped". The state is
+        "all" when every reply was generated."""
         marking = node.marking
         have = {self._key(child) for _, child in node.children or []}
         out: list[tuple[tuple[Step, ...], Node]] = []
@@ -1418,22 +1461,6 @@ class AndOrSearch:
                 have.add(key)
                 out.append((steps, child))
 
-        state = "all"
-        if node.blocks_ok and node.some_blocks and not _waiting(marking):
-            here = marking_key(marking)
-            cheap = self._stopping_blocks(marking)
-            if cheap is not None and marking_key(cheap[1]) != here:
-                offer(cheap[0], Node(cheap[1], mine=False))
-            if out:
-                state = "partial"
-            else:
-                every = self._every_block_set(marking, self._blocks, limit=self.verify_block_sets)
-                if every is None:
-                    state = "capped"
-                else:
-                    for steps, child in every:
-                        if marking_key(child) != here:
-                            offer(steps, Node(child, mine=False))
         if self._every_reply is None:
             self._every_reply = Mover(self.net, self.opponent, relevant=None, own_turn_moves=False)
         mover = self._every_reply
@@ -1444,10 +1471,142 @@ class AndOrSearch:
             known = reached.get(key)
             if known is None or steps[-1].transition < known[0][-1].transition:
                 reached[key] = (steps, child)
-        reached.pop(marking_key(marking), None)
+        here = marking_key(marking)
+        reached.pop(here, None)
+        state = "all"
+        if node.blocks_ok and node.some_blocks and not _waiting(marking):
+            cheap = self._gang_blocks(marking)
+            stopping = self._stopping_blocks(marking)
+            if stopping is not None:
+                cheap.append(stopping)
+            for steps, child in cheap:
+                if marking_key(child) != here:
+                    offer(steps, Node(child, mine=False))
+            if out:
+                state = "partial"
+            else:
+                walk = self._walks.get(id(node))
+                if walk is None or walk.node is not node:
+                    # the first pass: every declaration when there are at most the cap
+                    walk = self._walks[id(node)] = self._block_walk(node)
+                    first: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+                    while len(first) <= self.verify_block_sets:
+                        found = self._next_block_set(walk)
+                        if found is None:
+                            walk.finished = True
+                            break
+                        first.append(found)
+                    if walk.finished:
+                        for steps, child in first:
+                            if marking_key(child) != here:
+                                offer(steps, Node(child, mine=False))
+                    else:
+                        walk.ready.extendleft(reversed(first))
+                if not walk.finished or walk.walked:
+                    state = self._walk_blocks(walk, here, have, offer, bool(reached))
         for steps, child in reached.values():
             offer(steps, Node(child, mine=False, after=steps[-1].transition))
         return out, state
+
+    def _walk_blocks(self, walk: BlockWalk, here: Any, have: set[Any],
+                     offer: Callable[[tuple[Step, ...], Node], None], answers: bool) -> str:
+        """One chunk (`verify_block_sets`) of `walk` through its node's block declarations
+        (`missing_replies`): each declaration that is no child is settled through combat damage;
+        the first the opponent survives is offered and ends the chunk ("partial"). "walking"
+        when the chunk found none and more are left; once all are walked, "all" (every block
+        loses them) unless they have `answers` but blocks here, then "capped"."""
+        for _ in range(max(1, self.verify_block_sets)):
+            found = self._next_block_set(walk)
+            if found is None:
+                walk.finished = True
+                return "capped" if answers else "all"
+            steps, child = found
+            walk.walked += 1
+            self.walked += 1
+            key = marking_key(child)
+            if key == here:
+                continue
+            candidate = Node(child, mine=False)
+            if self._key(candidate) in have:
+                continue  # a child already: the search answers it
+            if self._survives_combat(child):
+                offer(steps, candidate)
+                return "partial"
+        return "walking"
+
+    def _block_walk(self, node: Node) -> BlockWalk:
+        """A walk through the block declarations at `node`, in `_every_block_set`'s order."""
+        needs = self._block_needs
+        if needs is None:
+            made = {p for t in self._blocks for p, _ in t.outputs}
+            needs = self._block_needs = {
+                t.id: frozenset(p for p, w in (*t.inputs, *t.reads) if (w.constant() or 0.0) > 0 and p not in made)
+                for t in self._blocks}
+        held = {p for p, v in node.marking.items() if v > 0}
+        order = sorted((t for t in self._blocks if needs[t.id] <= held), key=lambda t: ("#help" in t.id, t.id))
+        return BlockWalk(node, order)
+
+    def _next_block_set(self, walk: BlockWalk) -> tuple[tuple[Step, ...], dict[str, float]] | None:
+        """The walk's next block declaration (settled, as `_every_block_set` gives it), None once
+        every one was given."""
+        while not walk.ready and walk.stack:
+            current, first, steps = walk.stack.pop()
+            for j in range(first, len(walk.order)):
+                t = walk.order[j]
+                if not self.net.enabled(current, t):
+                    continue
+                child = self.net.fire(current, t)
+                chosen = (*steps, Step(t.id))
+                settled = self.net.settle(child)
+                key = marking_key(settled)
+                if key not in walk.seen:
+                    walk.seen.add(key)
+                    walk.ready.append((chosen, settled))
+                walk.stack.append((child, j, chosen))
+        if not walk.ready:
+            return None
+        return walk.ready.popleft()
+
+    def _survives_combat(self, marking: Mapping[str, float]) -> bool:
+        """Whether the opponent is still in the game at the end of combat when, from a block
+        declaration, both sides only pass (a draw waiting is made first): combat damage, deaths
+        and losses settle on the way. A step with no pass (a choice of mine left to make) counts
+        as survived."""
+        current: Mapping[str, float] = marking
+        end = phase_place(self.player, "endCombat")
+        for _ in range(COMBAT_PASSES):
+            if self.terminal(current, horizon=False) == "win":
+                return False
+            if current.get(end, 0.0) >= 1 or not self.my_turn(current):
+                return True
+            ready = self.net.enabled_transitions(current)
+            step = next((t for t in ready if t.kind == "draw"), None) or next((t for t in ready if t.kind == "pass"), None)
+            if step is None:
+                return True
+            current = self.net.settle(self.net.fire(current, step))
+        return self.terminal(current, horizon=False) != "win"
+
+    def _gang_blocks(self, marking: Mapping[str, float]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
+        """For each attacking kind, every able blocker on it: its blocks fired while one is
+        enabled (a helper joining after the blocks), settled. A lone attacker that only many
+        blockers stop (a trampler, a big creature) is answered this way."""
+        if not self._attacked:
+            self._attacked = {t.id: block_parts(t)[1] for t in self._blocks}
+        order = sorted(self._blocks, key=lambda t: ("#help" in t.id, t.id))
+        out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        for kind in sorted({self._attacked[t.id] for t in order}):
+            mine = [t for t in order if self._attacked[t.id] == kind]
+            current = dict(marking)
+            steps: list[Step] = []
+            for _ in range(64):
+                t = next((t for t in mine if self.net.enabled(current, t)), None)
+                if t is None:
+                    break
+                current = self.net.fire(current, t)
+                steps.append(Step(t.id))
+            if steps:
+                out.append((tuple(steps), self.their_moves.settle(current)))
+        return out
 
     def _stopping_blocks(self, marking: Mapping[str, float]) -> tuple[tuple[Step, ...], dict[str, float]] | None:
         """A block declaration that stops much of the damage to the defender, read from the net:
@@ -2162,6 +2321,46 @@ def _waiting(marking: Mapping[str, float]) -> bool:
 MAX_BLOCK_SETS = 256
 """Past this many distinct block declarations at one AND node, only the natural ones are searched
 (`AndOrSearch._natural_block_sets`), and a proof through it is marked (`AndOrSearch.sound`)."""
+
+
+def unlockers(net: PetriNet, player: str) -> set[str]:
+    """`player`'s choices that open something by taking one of their own permanents away, or
+    that end a prohibition. The relaxation never takes a token away, so its plan never needs
+    them: a move that takes away my permanent that a `<=` guard reads (a source whose leaving
+    returns what it exiled "until it leaves", a source-gone branch, a suppressor whose presence
+    closes a move), or the source of a card it holds in exile (`held:`), or a move that resets a
+    `prohibit:` place."""
+    mine: set[str] = set()
+
+    def own(place: str) -> None:
+        parts = place.split(":", 2)
+        if len(parts) == 3 and parts[0] in BATTLEFIELD_ZONES and parts[1] == player:
+            mine.add(place)
+
+    for t in net.transitions.values():
+        if not t.outputs and not t.transfers:
+            continue  # bookkeeping (marked damage cleared as a creature leaves) opens nothing
+        for g in t.guards:
+            # an absence test (`place <= 0`, or at most what the other zones lack): not a cap
+            if g.op != "<=" or not isinstance(g.rhs, Lin) or g.rhs.const > 0:
+                continue
+            own(g.place)
+            for _, place, _ in g.rhs.terms:
+                own(place)
+    for place in net.places:
+        if place.startswith(f"held:{player}:"):
+            card = place.split(":", 3)[2]
+            for zone in BATTLEFIELD_ZONES:
+                own(f"{zone}:{player}:{card}")
+
+    def takes_away(t: Transition) -> bool:
+        # a permanent it takes that stays on the battlefield in no zone (not an attack, a tap)
+        kept = {place.split(":", 1)[1] for place, _ in t.outputs if place.split(":", 1)[0] in BATTLEFIELD_ZONES}
+        return any(place in mine and place.split(":", 1)[1] not in kept for place, _ in t.inputs)
+
+    return {t.id for t in net.transitions.values()
+            if t.kind in CHOICES and t.side == player and not t.urgent
+            and (takes_away(t) or any(q.startswith("prohibit:") for q in t.resets))}
 
 
 def block_parts(t: Transition) -> tuple[str, str, str, tuple[str, ...]]:
