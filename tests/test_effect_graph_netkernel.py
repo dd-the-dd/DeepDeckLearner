@@ -116,7 +116,11 @@ def _signature(r: Any) -> tuple[Any, ...]:
             r.capped, r.capped_by)
 
 
-def _compare_relaxation(net: PetriNet, markings: list[dict[str, float]], monkeypatch: pytest.MonkeyPatch) -> None:
+def _compare_relaxation(net: PetriNet, markings: list[dict[str, float]], monkeypatch: pytest.MonkeyPatch,
+                        pumps: list[tuple[str, list[str], list[str]]] | None = None) -> set[str]:
+    """Both evaluations of every marking, for both players and both modes (with `pumps`: with
+    and without them). Returns the pumps some plan used."""
+    used: set[str] = set()
     for budgets in (True, False):
         for player in net.players:
             monkeypatch.setattr(netkernel, "ENABLED", False)
@@ -124,8 +128,15 @@ def _compare_relaxation(net: PetriNet, markings: list[dict[str, float]], monkeyp
             monkeypatch.setattr(netkernel, "ENABLED", True)
             compiled = Relaxation(net, player, budgets=budgets)
             assert python.kernel is None and compiled.kernel is not None
+            if pumps is not None:
+                python.set_pumps(pumps)
+                compiled.set_pumps(pumps)
             for marking in markings:
-                assert _signature(compiled.evaluate(marking)) == _signature(python.evaluate(marking))
+                for omega in (True, False) if pumps is not None else (True,):
+                    expected = python.evaluate(marking, omega)
+                    assert _signature(compiled.evaluate(marking, omega)) == _signature(expected)
+                    used |= {pid for pid, _, _ in pumps or [] if pid in expected.plan}
+    return used
 
 
 @built
@@ -141,6 +152,19 @@ def test_relaxed_evaluations_match_python(kernel_on: None, monkeypatch: pytest.M
     net = _features_net()
     markings = _walk(net, _features_marking(net), 30, seed=2)
     _compare_relaxation(net, markings, monkeypatch)
+
+
+@built
+def test_relaxed_evaluations_with_pumps_match_python(kernel_on: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pump (`Relaxation.set_pumps`) makes the places it grows unbounded once its body has fired:
+    the kernel reads it as Python does (budgets, weights reading an unbounded place, the plan)."""
+    net = _features_net()
+    markings = _walk(net, _features_marking(net), 30, seed=2)
+    pumps = [("loop:ramp", ["ramp"], ["boost:me", "mana:me"]),
+             ("loop:big", ["big", "ramp"], ["dmg:you", "gy:me", "boost:me"]),
+             ("loop:shock", ["shock"], ["tax:me"])]
+    used = _compare_relaxation(net, markings, monkeypatch, pumps)
+    assert {"loop:ramp", "loop:big"} & used  # a pump ran in some plan
 
 
 @built

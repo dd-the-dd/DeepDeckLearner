@@ -40,12 +40,16 @@ vote) instead of independent per-card probabilities.
 Loop acceleration (`AndOrSearch.accelerate`; off in a bare search, on in the net adversary agent,
 whose follower plays a loop step iteration by iteration): a cycle of my moves after which
 every live place is at least where it was and one is higher (Karp and Miller 1969's covering
-test), the step, the windows and the opponent's places unchanged, is a pump. Played one move at
+test), the step and the windows unchanged, and of the opponent's places only counters none of
+their moves reads grown (the life they lost, their poison: a drain loop), is a pump. Played one move at
 a time, a pump run hundreds of times is a line no proof-number budget reaches. Once a pump is
 seen on the descent path, each node of mine where it runs gets a loop child: the position after
 it ran K times, fired for real (no symbolic marking enters the tree), the pass being the
 opponent's only reply at each of its windows (checked with the verification's reply generator).
 The tree records it as one step, `Step(loop_id(body), K)`, at most `LOOP_K_MAX` iterations.
+A learned pump also enters the relaxed h (`Relaxation.set_pumps`): once its body is reachable, the
+places it grows are unbounded and the pump costs one action, so a node from which a long loop wins
+is no longer ranked as hundreds of moves away.
 """
 
 from __future__ import annotations
@@ -136,12 +140,15 @@ EXTRAPOLATION = "extrapolation"
 FILTERED = "filtered"
 HORIZON = "horizon"
 REAL = "real"
-DISPROOF_SOURCES = (CUT, CAPPED, EXTRAPOLATION, FILTERED, HORIZON, REAL)
+LOOP_CUT = "loop"
+DISPROOF_SOURCES = (CUT, CAPPED, EXTRAPOLATION, FILTERED, HORIZON, LOOP_CUT, REAL)
 """Where a disproven leaf's dn = 0 came from (`AndOrSearch.disproofs`): `CUT` a cycle cut (`_run`),
 `CAPPED` a relaxation out of layers, `EXTRAPOLATION` a relaxation's unsure extrapolation,
 `FILTERED` my moves filtered down to none, `HORIZON` the turn's end with a later win still possible
 in the relaxation; `REAL` a proof of the loss (a lost game, a sound inf h, no legal move, the
-turn's end with no win left in the relaxation). Every source but `REAL` sets `Node.cut`."""
+turn's end with no win left in the relaxation). Every source but `REAL` sets `Node.cut`, except
+`LOOP_CUT`: loop acceleration's limits (a pump learned after a disproof, a loop at its cap), counted
+once each time one taints the search, which sets `AndOrSearch._loop_cut` for the whole search."""
 APPROX = "approx"
 """The prefix of the net's approximation places (`approxCounters`, ...): a position holding a
 token there was reached through a move that approximates the rules."""
@@ -349,7 +356,10 @@ def plan_landmarks(relaxation: Relaxation, result: HResult) -> Landmarks:
     net = relaxation.net
     places: set[str] = {relaxation.goal}
     harmful: set[str] = set()
+    plan: list[str] = []
     for tid in result.plan:
+        plan += relaxation.pump_bodies.get(tid, (tid,))  # a pump (`set_pumps`): its body's moves
+    for tid in plan:
         t = net.transitions[tid]
         for p, w in [*t.inputs, *t.reads]:
             places.add(p)
@@ -367,7 +377,19 @@ def plan_landmarks(relaxation: Relaxation, result: HResult) -> Landmarks:
                 harmful.add(g.place)
         for _, w in t.outputs:
             harmful |= _inhibitors(w)
-    return Landmarks(frozenset(places), frozenset(harmful - places), frozenset(result.plan))
+    return Landmarks(frozenset(places), frozenset(harmful - places), frozenset(plan))
+
+
+def _read_places(weight: Any) -> set[str]:
+    """Every place `weight` reads, its tax terms and an `Unless` place included."""
+    out = {place for _, place, _ in getattr(weight, "terms", ())}
+    if isinstance(weight, Unless):
+        out.add(weight.place)
+    for part in ("inner", "a", "b"):
+        inner = getattr(weight, part, None)
+        if inner is not None:
+            out |= _read_places(inner)
+    return out
 
 
 def _harmful_terms(weight: Any) -> set[str]:
@@ -1233,18 +1255,23 @@ class AndOrSearch:
         from the descent path (`_learn`), and every node of mine where it can run gets one more
         child: the position after the cycle played K times for real (`_macro`), the opponent's
         only reply at each of its windows being the pass. K is the smallest count past which the
-        relaxed h of the predicted position stops improving (`_choose_k`); a disproven loop child
-        brings one with 2K (`_escalate`), up to `loop_k_max`. A loop child only adds a move, so a
-        proof through it is a proof (its positions are real) and it never makes a disproof. The
-        net adversary agent turns it on (its follower plays a loop step one iteration at a time,
-        `AdversarialPlannerAgent.loop_acceleration`)."""
+        relaxed h (without the pumps) of the predicted position stops improving (`_choose_k`); a
+        disproven loop child brings one with 2K (`_escalate`), up to `loop_k_max`. A loop child only
+        adds a move, so a proof through it is a proof (its positions are real) and it never makes a
+        disproof. The net adversary agent turns it on (its follower plays a loop step one iteration
+        at a time, `AdversarialPlannerAgent.loop_acceleration`)."""
         self.loop_k_max = LOOP_K_MAX
         self.loop_budget: LoopBudget | None = None
         """What the Engine lets the follower play (`LoopBudget`): each loop step is capped by its
         body's cost (`loop_limit`), and a proof whose loops do not fit is not played
         (`loops_fit`). None: `loop_k_max` only."""
         self._pumps: dict[str, tuple[tuple[Step, ...], ...]] = {}
-        """The pumping cycles learned (`_learn`), by loop step id: offered at every node of mine."""
+        """The pumping cycles learned (`_learn`), by loop step id: offered at every node of mine,
+        and run by my relaxed h (`Relaxation.set_pumps`)."""
+        self._growth: dict[str, tuple[str, ...]] = {}
+        """The places each pump grows (`_pump_delta` where it was learned)."""
+        self._their_reads: frozenset[str] | None = None
+        """The places a move of the opponent's reads (`_their_count`)."""
         self._escalated: set[tuple[int, str, int]] = set()
         """(node, loop, K) whose disproof already brought a loop child with more iterations."""
         self._disproved = False
@@ -1262,13 +1289,16 @@ class AndOrSearch:
 
     # -- evaluations, cached per marking
 
-    def h(self, marking: Mapping[str, float], *, theirs: bool = False) -> HResult:
-        key = ("them" if theirs else "me", marking_key(marking))
+    def h(self, marking: Mapping[str, float], *, theirs: bool = False, plain: bool = False) -> HResult:
+        """The relaxed h (`Relaxation.evaluate`), mine or `theirs`; `plain`: mine without the
+        pumps learned (`_teach`)."""
+        plain = plain and not theirs and bool(self.me.pumps)
+        key = ("them" if theirs else "plain" if plain else "me", marking_key(marking))
         cached = self._h.get(key)
         if cached is not None:
             return cached
         started = time.perf_counter()
-        result = (self.them if theirs else self.me).evaluate(marking)
+        result = self.them.evaluate(marking) if theirs else self.me.evaluate(marking, not plain)
         (self.h_opp_ms if theirs else self.h_me_ms).append(1000 * (time.perf_counter() - started))
         self.evaluations += 1
         if len(self._h) >= H_CACHE:
@@ -2444,7 +2474,9 @@ class AndOrSearch:
             if self.reduce:
                 children = self._asleep(node, children)
             if self.accelerate:
-                children = [*children, *self._loop_children(node, path, horizon)]
+                # first: with the pumps in h (`_teach`) a loop child and the move that starts the
+                # loop may look as close to the goal, and a tie goes to the first child
+                children = [*self._loop_children(node, path, horizon), *children]
         else:
             children = self.their_children(node, self.landmarks_at(node.marking), their_plan)
             if node.sleep and children and not children[0][0]:
@@ -2535,7 +2567,8 @@ class AndOrSearch:
             seen += 1
             if seen > LOOP_LOOKBACK:
                 return
-            if self._pump_delta(earlier.marking, node.marking) is None:
+            delta = self._pump_delta(earlier.marking, node.marking)
+            if delta is None:
                 continue
             body = self._body(path, j)
             if body is None:
@@ -2543,11 +2576,22 @@ class AndOrSearch:
             step_id = loop_id(body)
             if step_id not in self._pumps and len(self._pumps) < LOOP_PUMPS:
                 self._pumps[step_id] = body
+                self._growth[step_id] = tuple(sorted(delta))
+                self._teach()
                 if self._disproved:
                     # a node disproven before may lack this pump's loop child: a disproof from now
                     # on may rest on that: unproven, never published (a proof still is)
                     self._loop_cut = True
+                    self.disproofs[LOOP_CUT] += 1
             return
+
+    def _teach(self) -> None:
+        """Give my relaxation the pumps learned (`Relaxation.set_pumps`): from a node where one's
+        body is reachable, the places it grows are unbounded and it costs one action. My cached
+        h values are dropped (the opponent's do not change)."""
+        self.me.set_pumps((step_id, [s.transition for move in body for s in move], self._growth.get(step_id, ()))
+                          for step_id, body in self._pumps.items())
+        self._h = {key: value for key, value in self._h.items() if key[0] != "me"}
 
     def _body(self, path: Sequence[Node], start: int) -> tuple[tuple[Step, ...], ...] | None:
         """My moves along `path` from its node `start` to its last one, the opponent passing at
@@ -2574,8 +2618,9 @@ class AndOrSearch:
 
     def _pump_delta(self, before: Mapping[str, float], after: Mapping[str, float]) -> dict[str, float] | None:
         """`after - before` on the live places (`_dead` left out) when it is a pump's: no place
-        lower, some place higher, the control places (`CONTROL_PLACES`) and the opponent's places
-        as they were, nothing waiting on the stack. None otherwise."""
+        lower, some place higher, the control places (`CONTROL_PLACES`) as they were, the
+        opponent's places too but for counters none of their moves reads (`_their_count`: the
+        life they lost, their poison), nothing waiting on the stack. None otherwise."""
         if self.net.waiting(before) or self.net.waiting(after):
             return None
         dead = self._dead()
@@ -2586,7 +2631,8 @@ class AndOrSearch:
             d = after.get(place, 0.0) - before.get(place, 0.0)
             if -1e-9 <= d <= 1e-9:
                 continue
-            if d < 0 or place.startswith(CONTROL_PLACES) or self._their_place(place):
+            if d < 0 or place.startswith(CONTROL_PLACES) or (self._their_place(place)
+                                                              and not self._their_count(place)):
                 return None
             delta[place] = d
         return delta or None
@@ -2596,6 +2642,31 @@ class AndOrSearch:
         if known is None:
             known = self._theirs[place] = self.opponent in place.split(":")[1:]
         return known
+
+    def _their_count(self, place: str) -> bool:
+        """An opponent's place a pump may grow: a counter (not spent) that no move of theirs reads
+        (input, read, guard, weight), such as the life they lost or their poison. Their options
+        are then the same at every iteration, and the unroll still checks their replies at each
+        window (`_only_pass`) and stops before the game ends (`terminal`)."""
+        if self._their_reads is None:
+            read: set[str] = set()
+            for t in self.net.transitions.values():
+                if t.side != self.opponent or t.kind not in CHOICES:
+                    continue
+                for p, w in [*t.inputs, *t.reads]:
+                    read.add(p)
+                    read |= _read_places(w)
+                for g in t.guards:
+                    read.add(g.place)
+                    read |= _read_places(g.rhs)
+                for _, w in t.outputs:
+                    read |= _read_places(w)
+                if t.generic is not None:
+                    read |= _read_places(t.generic[1])
+                read |= {a for a, _ in t.transfers}
+            self._their_reads = frozenset(read)
+        info = self.net.places.get(place)
+        return info is not None and info.kind == "counter" and not info.conserved and place not in self._their_reads
 
     def _macro(self, marking: Mapping[str, float], step_id: str, body: tuple[tuple[Step, ...], ...],
                horizon: bool, k: int | None = None) -> tuple[tuple[Step, ...], Node] | None:
@@ -2637,7 +2708,7 @@ class AndOrSearch:
             predicted = dict(marking)
             for place, d in delta.items():
                 predicted[place] = predicted.get(place, 0.0) + times * d
-            return self.h(predicted).h
+            return self.h(predicted, plain=True).h  # with the pumps, every K would look the same
 
         low, k, best = 0, 0, value(0)
         while True:
@@ -2645,6 +2716,7 @@ class AndOrSearch:
             if nxt <= k:
                 if k >= limit:
                     self._loop_cut = True  # still improving at the cap: a disproof may rest on it
+                    self.disproofs[LOOP_CUT] += 1
                 break
             got = value(nxt)
             if got >= best:
@@ -2830,6 +2902,7 @@ class AndOrSearch:
             limit = self.loop_limit(body)
             if k >= limit:
                 self._loop_cut = True
+                self.disproofs[LOOP_CUT] += 1
                 continue
             made = self._macro(node.marking, step_id, body, self._horizon, min(2 * k, limit))
             if made is not None and made[0][0].times > k:
