@@ -955,6 +955,11 @@ def add_combat(net: PetriNet) -> None:
     for (p, a), info in kinds.items():
         if "cantAttack" in info["keywords"]:
             continue  # it can't attack (an Aura's "enchanted creature can't attack")
+        if info.get("blank") and not info.get("mayAttack", True):
+            # blanked by an attack trigger while its controller defends, until that turn ends: it
+            # only blocks (its blocks and its death blocking are the attackers' kinds' moves)
+            _add_blocking_deaths(net, p, a, info)
+            continue
         q = defender_of(net, p)
         card = info["card"]
         power = power_of(p, a, info)
@@ -998,12 +1003,7 @@ def add_combat(net: PetriNet) -> None:
             _add_blocked_pair(net, p, a, info, q, names, infos, power, steps)
         for b, binfo in blockers if not alone else []:
             _add_helper(net, p, a, info, q, b, binfo, steps, one_if)
-        for suffix, guards, damage in _deaths(p, a, info, f"blocking:{p}:{a}"):
-            net.add(Transition(
-                f"die:{p}:{a}:blocking{suffix}", "die", p, card, f"{a} dies blocking", urgent=True, guards=guards,
-                inputs=[(f"dmg:{p}:{a}", damage), (f"blocking:{p}:{a}", const(1)), *_dies(p)],
-                outputs=_to_graveyard(p, info),
-            ))
+        _add_blocking_deaths(net, p, a, info)
     for p in net.players:
         q = defender_of(net, p)
         bonus = tokens(f"powerEot:{p}")
@@ -1019,6 +1019,16 @@ def add_combat(net: PetriNet) -> None:
             for place, _ in list(t.inputs):
                 if place.startswith("dmg:") and f"wilt:{place[4:]}" in net.places:
                     t.resets.append(f"wilt:{place[4:]}")
+
+
+def _add_blocking_deaths(net: PetriNet, p: str, a: str, info: Mapping[str, Any]) -> None:
+    """A blocker of kind `a` dying of the damage marked on it (`_deaths`)."""
+    for suffix, guards, damage in _deaths(p, a, info, f"blocking:{p}:{a}"):
+        net.add(Transition(
+            f"die:{p}:{a}:blocking{suffix}", "die", p, info["card"], f"{a} dies blocking", urgent=True, guards=guards,
+            inputs=[(f"dmg:{p}:{a}", damage), (f"blocking:{p}:{a}", const(1)), *_dies(p)],
+            outputs=_to_graveyard(p, info),
+        ))
 
 
 def _deaths(p: str, a: str, info: Mapping[str, Any], fellows: str) -> list[tuple[str, list[Guard], Expr]]:
@@ -1927,6 +1937,8 @@ class NetBuilder:
                         for t in sorted({*self.pieces["opponent"], *self.faces["opponent"]}))])
         self.counts = {side: Counter(str(d.get("name", "")) for d in deck) for side, deck in self.decks.items()}
         self._face: dict[tuple[str, str], tuple[str, Expr]] = {}
+        self._fuse_choices: set[str] = set()
+        """The places of the waiting target choices of fused spells' later halves (`_fused_half`)."""
         """Damage to a player per (ability, target path): the arc a creature-target variant drops."""
         self.net = rules_net(("me", "opponent"), libraries={s: c for s, c in self.counts.items()},
                              zero_test_library=zero_test_library)
@@ -2636,14 +2648,18 @@ class NetBuilder:
         self._grant_pump = any(effect.get("pump") for effect, _, _ in grants[:2])
         self._bare_pumps = set()
         if targets and base.provenance.get("fused"):
-            # a fused split spell: each half's target chosen as its own (CR 702.102c), one
-            # variant per pair; the first target edge of each half's rule
+            # a fused split spell: each half's target chosen as its own (CR 702.102c); the first
+            # target edge of each half's rule. The cast takes the first half's target; each later
+            # half's is a choice of its own right after (`_fused_half`): the variants add up,
+            # one per target of each half, where a variant per pair would multiply them
             halves: dict[str, Mapping[str, Any]] = {}
             for edge, _, _ in targets:
                 head = re.match(r"rules\[\d+\]", str(edge.get("provenance", {}).get("path", "")))
                 halves.setdefault(head.group(0) if head else "", edge)
-            for edge in halves.values():
-                out = [variant for t in out for variant in self.expand_targets(t, edge)]
+            first, *later = halves.values()
+            out = [variant for t in out for variant in self.expand_targets(t, first)]
+            for index, edge in enumerate(later, 1):
+                out = self._fused_half(base, out, edge, index)
         elif targets:
             edges = self._modal_target_edges(base, [p[0] for p in targets])
             # each mode's variants; the base once. A creature two modes may target (destroy it or
@@ -2831,8 +2847,8 @@ class NetBuilder:
         for (q, kind), info in sorted(self.net.kinds.items()):
             if kind in UNKNOWN_KINDS:
                 continue
-            if keyword in info["keywords"]:
-                continue
+            if has_keyword(info["keywords"], keyword):
+                continue  # it has it already (a protection merged with others included)
             if q == side and own and keyword != "cantBlock" and (info.get("base") or kind) == effect.get("source"):
                 # the source itself, ready, tapped or just arrived: it keeps its place (a kind of
                 # it that has the keyword already: below; one that lost its abilities has none)
@@ -2848,6 +2864,11 @@ class NetBuilder:
                 continue
             elif keyword == "haste":
                 inputs, outputs = [(f"new:{q}:{kind}", const(1))], [(f"bf:{q}:{kind}", const(1))]
+            elif info.get("blank"):
+                continue  # one that lost its abilities this turn gains no kind of its own (`_blank_kind`)
+            elif keyword.startswith(PROTECTION) and \
+                    len(protected_colors([*info["keywords"], keyword])) > STACKED_PROTECTIONS:
+                continue  # past the colours the net stacks (`STACKED_PROTECTIONS`), as on the source
             else:
                 derived = self._keyword_derived(q, kind, info, keyword)
                 inputs, outputs = [(f"bf:{q}:{kind}", const(1))], [(f"bf:{q}:{derived}", const(1))]
@@ -2984,16 +3005,33 @@ class NetBuilder:
         (None: its own): no keywords, its colours set (`colorsSet`, read by `kind_colors` for
         protection in blocks), its body the new one; its bonuses read on the kinds it came from
         (`lineage`, CR 613.4c), its base kind again in the cleanup step. Its abilities are not
-        the source's own any more (`blank`)."""
+        the source's own any more (`blank`).
+
+        One such kind per kind the creature goes back to in cleanup (`base`), whatever it was
+        before: a keyword it gained this turn is lost with the rest, so the same creature blanked
+        from `kind+deathtouch` or blanked twice is in the same kind, the parents joined (as
+        `derive_kind` joins them). `kind` itself when it is that kind already (nothing changes).
+        A blank kind derives no other: a keyword granted to it later in the turn (which would
+        apply, CR 613.7) is not read, so blanks stay one kind per creature and body. Bounded
+        approximation: it narrows the lines of the player granting that keyword (the opponent's
+        too: an answer the net may miss, which the Engine's check of a proof finds)."""
+        root = str(info.get("base") or kind)
         p = float(info["power"] if power is None else power)
         t = float(info["toughness"] if toughness is None else toughness)
-        name = f"{kind}+blank:{'' if colors is None else colors or 'C'}:{p:g}/{t:g}"
-        if (q, name) not in self.net.kinds:
+        if colors is None and info.get("colorsSet") is not None:
+            colors = "".join(c for c in "WUBRG" if c in info["colorsSet"])
+        name = f"{root}+blank:{'' if colors is None else colors or 'C'}:{p:g}/{t:g}"
+        parents = lineage(kind, info)
+        made = self.net.kinds.get((q, name))
+        if made is None:
             register_kind(self.net, q, name, power=p, toughness=t, keywords=(), card=info.get("card"))
             self.net.kinds[(q, name)].update(
-                cardCopy=info.get("cardCopy", False), token=info.get("token", False), parents=lineage(kind, info),
-                base=info.get("base") or kind, blank=True,
-                **({"colorsSet": frozenset(colors)} if colors is not None else {}))
+                cardCopy=info.get("cardCopy", False), token=info.get("token", False), parents=parents,
+                base=root, blank=True, **({"colorsSet": frozenset(colors)} if colors is not None else {}))
+        elif name != kind:
+            known = tuple(made.get("parents") or ())
+            joined = (*known[:-1], *(k for k in parents if k not in known and k != name))
+            made["parents"] = (*joined, root) if joined[-1:] != (root,) else joined
         return name
 
     def _keyword_derived(self, q: str, kind: str, info: Mapping[str, Any], keyword: str) -> str:
@@ -3024,6 +3062,8 @@ class NetBuilder:
             if keyword == "haste":
                 transfers.append((f"new:{q}:{kind}", f"bf:{q}:{kind}"))
                 continue
+            if info.get("blank"):
+                continue  # it keeps its blank kind (`_blank_kind`)
             derived = self._keyword_derived(q, kind, info, keyword)
             moves.update({f"{zone}:{q}:{kind}": f"{zone}:{q}:{derived}"
                           for zone in (*IDLE_ZONES, "dmg", "boostEot", "toughEot")})
@@ -3043,8 +3083,8 @@ class NetBuilder:
             return [base]
         q, kind = str(where[0]), str(where[1])
         info = self.net.kinds.get((q, kind))
-        if info is None or has_keyword(info["keywords"], keyword):
-            return [base]
+        if info is None or has_keyword(info["keywords"], keyword) or info.get("blank") and keyword not in {"haste", "cantBlock"}:
+            return [base]  # it has it already; one that lost its abilities keeps its kind (`_blank_kind`)
 
         def mine(place: str) -> bool:
             return place.split(":", 2)[1:] == [q, kind]
@@ -3076,6 +3116,47 @@ class NetBuilder:
             generic=base.generic, max_fires=base.max_fires,
             provenance={**base.provenance, "grant": keyword, "kind": kind},
         )]
+
+    def _fused_half(self, base: Transition, casts: list[Transition], edge: Mapping[str, Any],
+                    index: int) -> list[Transition]:
+        """A later half of a fused split spell (`_fused_definition`) whose target is chosen as its
+        own: the cast leaves a waiting choice (`trig:side:card:fuse<index>`, its controller's to
+        make before anything else, as a trigger waiting to go on the stack), and one move per
+        target of that half (`expand_targets`) takes it and does that half's part on the target.
+        The half's damage to a player (its face arc) moves from the cast to that choice, where a
+        creature variant drops it. The variants grow with the sum of the halves' targets, not
+        their product. Bounded approximation: the second target is chosen once the first half's
+        target moved (its new kind, as it would be once the first half resolved), not as the
+        spell is cast (CR 601.2c); with no legal target left for it, the choice is to do
+        nothing. The planner maps the cast to the Engine's fused cast, which asks for both."""
+        side = str(base.side)
+        ability, path = str(edge["from"]), str(edge.get("provenance", {}).get("path", ""))
+        face = self._face.get((ability, path))
+        place = self.net.place(f"trig:{side}:{base.card}:fuse{index}", "event", side,
+                               f"{base.card}: half {index + 1}'s target")
+        self._fuse_choices.add(place)
+        out = [replace(t, inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards),
+                       outputs=[*(arc for arc in t.outputs if face is None or arc is not face), (place, const(1))])
+               for t in casts]
+        choice = Transition(
+            f"trigger:{side}:{base.card}:fuse{index}", "trigger", side, base.card,
+            f"{base.card}: half {index + 1}'s target", inputs=[(place, const(1))],
+            outputs=[face] if face is not None else [],
+            provenance={"card": base.card, "path": path, "fused": base.provenance.get("fused"), "fuseHalf": index})
+        variants = self.expand_targets(choice, edge)
+        aimed = {p for t in variants if t is not choice
+                 for p, _ in (*_arc_difference(t.inputs, choice.inputs), *t.reads)
+                 if p.split(":", 1)[0] in BATTLEFIELD_ZONES}
+        if choice not in variants:
+            # a target it must have: none left, the half does nothing (no stuck choice)
+            variants.append(replace(choice, id=f"{choice.id}~none", outputs=[],
+                                    guards=[Guard(p, "<=", const(0)) for p in sorted(aimed)]))
+        for t in variants:
+            # a choice the cast made: not held on the stack apart (`held_targets`)
+            self.target_bases.pop(t.id, None)
+            if t.id not in self.net.transitions:
+                self.net.add(t)
+        return out
 
     def expand_targets(self, base: Transition, edge: Mapping[str, Any]) -> list[Transition]:
         """The base move (no creature targeted: its other effects, or its damage to the player),
@@ -3138,11 +3219,15 @@ class NetBuilder:
                 if mandatory and grant:
                     self._bare_pumps.add(base.id)  # the grant's base: gone once the grant is made
         becomes: tuple[str | None, float | None, float | None] | None = None
+        attack_trigger = False
         if effect == "installLoseAllAbilities":
             becomes = _becomes(source, path)
             if becomes is None:
                 self.net.unclassified["target:loseAllAbilities"] += 1
                 return [base]
+            rule = _node_at(source.get("rules"), path.split(".", 1)[0])
+            attack_trigger = isinstance(rule, Mapping) and rule.get("kind") == "triggeredAbility" and \
+                (rule.get("event") or {}).get("kind") == "declaredAttacker"
         if not sides:
             return [base]
         # the opponent's creatures a variant takes, untapped or tapped, for "up to N targets" pairs
@@ -3157,9 +3242,22 @@ class NetBuilder:
             if becomes is not None:
                 # it loses all abilities and becomes the colour and body given until end of turn:
                 # it moves to a kind of its own (`_blank_kind`), where it is, its base kind again
-                # in the cleanup step
+                # in the cleanup step. Only a creature it may target (not one that has hexproof
+                # from its foe, or shroud), and not one blanked alike already (nothing changes)
+                if "shroud" in info["keywords"] or q != side and "hexproof" in info["keywords"]:
+                    continue
                 blank = self._blank_kind(q, kind, info, *becomes)
-                for zone in (*IDLE_ZONES, "atk"):
+                if blank == kind:
+                    continue
+                # on an attack trigger, the defending player's creature is not attacking, and it
+                # stays blank only in this turn, past its attackers: it may block, never attack
+                # (its kind gets no attack in `add_combat`); otherwise it may do both
+                defending = q != side and attack_trigger
+                made = self.net.kinds[(q, blank)]
+                made["mayAttack"] = bool(made.get("mayAttack")) or not defending
+                # whose turn it is blank in: the attacking player's, or any (`blank_moves`)
+                made["turnOf"] = side if attack_trigger and made.get("turnOf", side) == side else None
+                for zone in IDLE_ZONES if defending else (*IDLE_ZONES, "atk"):
                     out.append(Transition(
                         f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}{':mine' if q == side else ''}",
                         base.kind, base.side, base.card, f"{base.label} -> {kind}",
@@ -3379,6 +3477,12 @@ class NetBuilder:
         self.net.kinds[(side, name)].update(token=bool(info.get("token")), cardCopy=info.get("cardCopy", False))
         if parents:
             self.net.kinds[(side, name)]["parents"] = parents
+        if info.get("blank"):
+            # a creature that lost its abilities until end of turn stays so under my control: a
+            # blank kind, its base the stolen base (`_blank_kind` names a blanked stolen one alike)
+            self.net.kinds[(side, name)].update(
+                blank=True, base=self.stolen_kind(side, owner, str(info.get("base") or kind)),
+                **{key: info[key] for key in ("colorsSet", "mayAttack", "turnOf") if key in info})
         return name
 
     def _follow_target(self, variants: list[Transition], decision: Mapping[str, Any], effect: str,
@@ -4341,10 +4445,10 @@ class NetBuilder:
         """A creature moved to a derived kind (`kind+keyword`: a keyword it gained) keeps its
         activated and mana abilities: each one whose source is the card's own kind gets a copy
         whose source is the derived kind, on the derived kind's places (`^<derived>`). Run once
-        every activation is built."""
+        every activation is built. Not a kind that lost all its abilities (`_blank_kind`)."""
         derived: dict[tuple[str, str], list[str]] = defaultdict(list)
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if info.get("parents") and info.get("card") and kind != info.get("card"):
+            if info.get("parents") and info.get("card") and kind != info.get("card") and not info.get("blank"):
                 derived[(q, str(info["card"]))].append(kind)
         if not derived:
             return
@@ -4877,6 +4981,28 @@ class NetBuilder:
                     inputs=[(place, const(1))],
                     outputs=[(f"boost:{q}:{holder}", carried_const(-power)),
                              (f"tough:{q}:{holder}", carried_const(-toughness))]))
+
+    def blank_moves(self) -> None:
+        """Moves on a creature that lost its abilities by an attack trigger (`_blank_kind`) the
+        game never offers: it is blank only in the attacking player's turn, past the declaration
+        of attackers. Not attacking, when its controller defends (`mayAttack`); and a move made
+        only as a sorcery (`window:sorcery:<side>`) by the other player (CR 307.1) does not take
+        or read it. Run once the targets and fights are expanded."""
+        timed = {(q, kind): info for (q, kind), info in self.net.kinds.items() if info.get("blank")}
+        if not timed:
+            return
+        for t in list(self.net.transitions.values()):
+            sorcery = f"window:sorcery:{t.side}"
+            slow = any(p == sorcery for p, _ in t.reads) or any(g.place == sorcery and g.op == ">=" for g in t.guards)
+            for place, _ in (*t.inputs, *t.reads, *t.outputs):
+                parts = place.split(":", 2)
+                info = timed.get((parts[1], parts[2])) if len(parts) == 3 and parts[0] in BATTLEFIELD_ZONES else None
+                if info is None:
+                    continue
+                if parts[0] == "atk" and not info.get("mayAttack", True) or \
+                        slow and info.get("turnOf") not in (None, t.side):
+                    del self.net.transitions[t.id]
+                    break
 
     def untargetable_targets(self) -> None:
         """Hexproof and shroud (CR 702.11b, 702.18a): a move that targets another player's creature
@@ -6783,6 +6909,7 @@ class NetBuilder:
         self.derived_abilities()
         self.fights()
         self.untargetable_targets()
+        self.blank_moves()
         self.prowess()
         self.equipment_moves()
         self.exile_instead()
@@ -7371,6 +7498,8 @@ class NetBuilder:
         608.2): no step ends while one waits, so a draw is not placed at every later step."""
         waits = [Guard(f"drawReq:{q}", "<=", const(0), ORDER) for q in self.net.players
                  if f"drawReq:{q}" in self.net.places]
+        # the target of a fused spell's later half is chosen as it is cast (`_fused_half`)
+        waits += [Guard(place, "<=", const(0), ORDER) for place in sorted(self._fuse_choices)]
         for t in self.net.transitions.values():
             if t.kind == "pass":
                 t.guards.extend(waits)
