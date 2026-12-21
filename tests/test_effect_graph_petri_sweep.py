@@ -66,3 +66,26 @@ def test_an_opponent_trigger_with_no_choice_resolves_on_its_own() -> None:
     after = net.settle(net.fire(start, "cast:me:Sweeper"))
     assert after["lifeLost:me"] >= 20 and after["lifeLost:opponent"] >= 20  # both at 0: the Toll is paid
     assert not after.get("Victory:me")  # a draw is no win
+
+
+PING: dict[str, Any] = {  # 1 damage to each creature, at instant speed
+    "name": "Ping", "typeLine": "Instant", "manaCost": "{R}",
+    "rules": [{"kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "dealDamage", "source": SELF, "amount": {"kind": "integer", "value": 1},
+         "recipient": {"kind": "eachPermanent", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]}]}
+
+
+def test_a_blocked_attacker_takes_the_damage_in_its_pair() -> None:
+    net = build_petri_net([PING] * 10 + [WOLF] * 10, [BEAR] * 20)
+    start = initial_marking(net, active="me", step="declareBlockers")
+    pair = "pair:me:Wolf:opponent:Bear"
+    assert net.pairs[pair] == ("me", "Wolf")
+    start.update({"hand:me": 1, "hand:me:Ping": 1, "mana:me": 1, "mana:me:R": 1, pair: 1, "blockedKind:me:Wolf": 1,
+                  "dmg:me:Wolf": 2, "blocking:opponent:Bear": 1, "creatures:me": 1, "perms:me": 1,
+                  "creatures:opponent": 1, "perms:opponent": 1})
+    after = net.settle(net.fire(start, "cast:me:Ping"))
+    assert not after.get(pair) and after["gy:me:Wolf"] == 1  # 2 marked + 1: the 3/3 dies blocked
+    assert not after.get("blockedKind:me:Wolf") and not after.get("dmg:me:Wolf")
+    # the 2/2 survives: the damage is marked on each creature of its kind (`dmgEach`)
+    assert after["blocking:opponent:Bear"] == 1 and after["dmgEach:opponent:Bear"] == 1
+    assert not any(p.startswith("swept:") and v for p, v in after.items())

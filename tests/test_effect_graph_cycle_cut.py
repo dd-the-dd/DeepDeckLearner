@@ -1,4 +1,4 @@
-"""A node with only cycles left stays cut for the rest of the proof search (`AndOrSearch._cut`)."""
+"""A node with only cycles left stays cut for the rest of the proof search (`Node.loops`, `Node.cut`)."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def test_a_declined_trigger_back_to_its_own_position_ends_the_search() -> None:
 
     search._most_proving = counted  # type: ignore[method-assign]
     result = search.prove({**marking, PENDING: 1.0}, max_nodes=10_000, max_seconds=30)
-    assert result.status in {"proven", "disproven"}
+    assert result.status in {"proven", "disproven", "unproven"}  # (a disproof through the cut is unproven)
     assert descents <= 20 * max(1, result.nodes)  # a few steps down per expansion, not a loop
 
 
@@ -46,13 +46,13 @@ def test_a_cut_node_keeps_its_numbers_until_a_child_proves_it() -> None:
     root, answer = Node({}, mine=True), Node({}, mine=False)
     _link(root, answer)
     _link(answer, root)  # the opponent's only answer leads back
-    answer.pn, answer.dn = INF, 0.0
-    search._cut[id(answer)] = answer
+    answer.loops = frozenset({id(root)})  # found with only the cycle left
     root.pn, root.dn = 3.0, 1.0
     search._propagate(answer)
-    assert (answer.pn, answer.dn) == (INF, 0.0) and root.disproven  # not recomputed from the cycle
+    assert (answer.pn, answer.dn) == (INF, 0.0) and answer.cut  # not recomputed from the cycle
+    assert root.disproven and root.cut  # a disproof through the cut: no proof of the loss
     won = Node({}, mine=True, pn=0.0, dn=INF)
     answer.children = [((), won)]  # another answer found since: it loses
     won.parents.append(answer)
     search._propagate(answer)
-    assert answer.proven and id(answer) not in search._cut
+    assert answer.proven and not answer.cut

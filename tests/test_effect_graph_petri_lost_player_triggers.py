@@ -28,7 +28,7 @@ def test_the_losers_trigger_does_not_drain_the_winner() -> None:
     # damage kills the opponent
     marking.update({"atk:me:Bear": 2, "creatures:me": 2, "perms:me": 2, "bf:opponent:Drainer": 1,
                     "creatures:opponent": 1, "perms:opponent": 1, "lifeLost:me": 19, "lifeLost:opponent": 18})
-    for move in ("block:me:Bear:opponent:Drainer", "pass:me:declareBlockers", "pass:me:firstStrikeDamage"):
+    for move in ("block:me:Bear:opponent:Drainer", "pass:me:declareBlockers"):
         marking = net.settle(net.fire(marking, move))
     assert marking.get("gy:me:Bear") == 1 and marking.get("Lost:opponent") == 1
     assert not marking.get("Lost:me") and marking.get("lifeLost:me") == 19

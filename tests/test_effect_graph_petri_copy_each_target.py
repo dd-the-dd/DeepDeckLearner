@@ -1,5 +1,5 @@
 """A creature's "whenever a player casts an instant or sorcery spell that targets only this
-creature, that player copies it for each other creature [its controller] controls, each copy
+creature, that player copies it for each other creature that player controls, each copy
 targeting one of them", read from hand-built Engine IR: a cast aimed at it does its effect on
 each of them too."""
 
@@ -45,22 +45,24 @@ ELK: dict[str, Any] = {"name": "Elk", "typeLine": "Creature — Elk", "manaCost"
                        "toughness": "3", "rules": []}
 
 
-def test_a_steal_aimed_at_it_takes_every_creature_of_its_controller() -> None:
-    net = build_petri_net([STEAL] * 20, [MIRROR] * 10 + [BEAR] * 10)
-    cast = next(t for t in net.transitions.values() if t.card == "Steal" and t.provenance.get("copiesForEach"))
+def test_a_steal_aimed_at_the_opponent_s_copies_onto_my_own_creatures_only() -> None:
+    # the Engine aims each copy at a creature of the player who cast the spell: a change of
+    # control aimed at the opponent's creature takes that one, and its copies leave my creatures mine
+    net = build_petri_net([STEAL] * 10 + [ELK] * 10, [MIRROR] * 10 + [BEAR] * 10)
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me:Steal": 1, "hand:me": 1, "mana:me": 1, "mana:me:U": 1,
+                    "bf:me:Elk": 1, "creatures:me": 1, "perms:me": 1,
                     "bf:opponent:Mirror": 1, "bf:opponent:Bear": 1, "tapped:opponent:Bear": 1,
                     "creatures:opponent": 3, "perms:opponent": 3})
     move = next(t for t in net.transitions.values() if t.provenance.get("copiesForEach") and t.card == "Steal"
                 and net.enabled(marking, t) and any(p == "bf:opponent:Mirror" for p, _ in t.inputs))
-    assert cast is not None
+    assert not any(p.split(":", 1)[1].startswith("opponent:Bear") for p, _ in move.transfers)
     after = net.settle(net.fire(marking, move))
-    mine = sum(v for p, v in after.items() if p.split(":", 2)[:2] in (["bf", "me"], ["new", "me"], ["tapped", "me"])
-               and p.split(":", 2)[2].startswith("stolen:"))
-    assert mine == 3 and after.get("creatures:me") == 3
-    assert not after.get("creatures:opponent") and not any(
-        v for p, v in after.items() if p.split(":")[:2] in (["bf", "opponent"], ["tapped", "opponent"]))
+    stolen = sum(v for p, v in after.items() if p.split(":", 2)[:2] in (["bf", "me"], ["new", "me"], ["tapped", "me"])
+                 and p.split(":", 2)[2].startswith("stolen:"))
+    assert stolen == 1 and after.get("bf:me:Elk") == 1 and after.get("creatures:me") == 2
+    assert after.get("creatures:opponent") == 2  # the Bears stay theirs
+    assert after.get("bf:opponent:Bear") == 1 and after.get("tapped:opponent:Bear") == 1
 
 
 def test_a_pump_aimed_at_my_own_lands_on_each_creature_i_control() -> None:
@@ -73,7 +75,7 @@ def test_a_pump_aimed_at_my_own_lands_on_each_creature_i_control() -> None:
     after = net.settle(net.fire(marking, move))
     assert after.get("boostEot:me:Mirror") == 2 and after.get("boostEot:me:Bear") == 2
     assert after.get("boostEot:me:Elk") == 2 and after.get("toughEot:me:Elk") == 2
-    assert not after.get("boostEot:opponent:Bear")  # the copies are its controller's creatures
+    assert not after.get("boostEot:opponent:Bear")  # the copies are the caster's creatures
 
 
 def test_a_spell_cast_trigger_with_a_spell_filter_watches_only_those_spells() -> None:

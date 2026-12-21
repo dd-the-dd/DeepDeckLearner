@@ -48,6 +48,7 @@ from scipy.sparse import coo_matrix, csr_matrix, hstack, vstack
 
 from .petri import (
     COLORS,
+    FIRST_STRIKE_PASS,
     STEPS,
     Expr,
     Least,
@@ -502,8 +503,20 @@ class Verifier:
         first, last = STEPS.index(step), STEPS.index(last_step)
         if last < first:
             raise ValueError(f"the marking is at {step}, after {last_step}")
-        self.steps: tuple[str, ...] = STEPS[first:last + 1]
-        self.passes = [net.transitions[f"pass:{active}:{s}"] for s in self.steps[:-1]]
+        steps = STEPS[first:last + 1]
+        # the first-strike damage step is in the horizon only when a pass reaches it (a net with
+        # a first or double striker: its pass out of declare blockers into it, `add_control_net`;
+        # the relaxed horizon keeps that step open whether or not one is in combat)
+        into_first = net.transitions.get(f"pass:{active}:declareBlockers{FIRST_STRIKE_PASS}")
+        if "declareBlockers" in steps[:-1] and into_first is None:
+            steps = tuple(s for s in steps if s != "firstStrikeDamage")
+        self.steps: tuple[str, ...] = steps
+        self.passes: list[Transition] = []
+        for k, s in enumerate(self.steps[:-1]):
+            if into_first is not None and s == "declareBlockers" and self.steps[k + 1] == "firstStrikeDamage":
+                self.passes.append(into_first)
+            else:
+                self.passes.append(net.transitions[f"pass:{active}:{s}"])
         self.sims = [dict(self.m0)]
         for t in self.passes:
             self.sims.append(_apply(t, self.sims[-1]))
