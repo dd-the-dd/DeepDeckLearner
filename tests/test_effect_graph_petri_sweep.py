@@ -86,5 +86,6 @@ def test_a_blocked_attacker_takes_the_damage_in_its_pair() -> None:
     after = net.settle(net.fire(start, "cast:me:Ping"))
     assert not after.get(pair) and after["gy:me:Wolf"] == 1  # 2 marked + 1: the 3/3 dies blocked
     assert not after.get("blockedKind:me:Wolf") and not after.get("dmg:me:Wolf")
-    assert after["blocking:opponent:Bear"] == 1 and after["dmg:opponent:Bear"] == 1  # the 2/2 survives
+    # the 2/2 survives: the damage is marked on each creature of its kind (`dmgEach`)
+    assert after["blocking:opponent:Bear"] == 1 and after["dmgEach:opponent:Bear"] == 1
     assert not any(p.startswith("swept:") and v for p, v in after.items())
