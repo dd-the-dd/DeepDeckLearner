@@ -63,6 +63,8 @@ def _acting_card(net: PetriNet, t: Transition) -> str | None:
     net's piece moved onto the creature's kind, `grantedTo`) is activated from that creature; a
     face cast or played on its own (an Adventure, a half of a split card, `faceOf`) is its card's."""
     holder = t.provenance.get("grantedTo")
+    if t.kind == "cast" and isinstance(t.provenance.get("fused"), str):
+        return str(t.provenance["fused"])  # a fused split spell is cast from its card
     if t.kind == "activate" and isinstance(holder, str):
         info = net.kinds.get((t.side or "me", holder))
         return str((info or {}).get("card") or holder)
@@ -438,6 +440,9 @@ class NetPlannerAgent(Agent):
                 if zone else [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") != "graveyard"]
             actions = preferred or actions
             actions = _alternative_cost(t, actions)
+            # a fused split spell is the Engine's fused cast of the card; a half is not
+            fused = bool(t.provenance.get("fused"))
+            actions = [a for a in actions if bool((a.raw.get("decisions") or {}).get("fused")) == fused]
         if t.kind == "land":
             zone = "graveyard" if t.id.endswith("@gy") else "hand"
             actions = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone", "hand") == zone] \
