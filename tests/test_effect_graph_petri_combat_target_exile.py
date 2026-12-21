@@ -47,7 +47,9 @@ def test_an_attacking_or_blocking_target_exists_only_in_combat() -> None:
     casts = [t for t in net.transitions.values() if t.kind == "cast" and t.card == "Banish"]
     assert casts and all(t.provenance.get("target") for t in casts)  # no untargeted move
     places = {p.split(":", 1)[0] for t in casts for p, _ in t.inputs if p.split(":", 2)[2:] == [t.provenance["target"]]}
-    assert places == {"atk", "blocking"}
+    # an attacker stays one until combat ends: between its strikes, once it struck, or blocked
+    assert places - {"blockedKind"} == {"atk", "struck", "done", "blocking"}
+    assert any(p.startswith("pair:") for t in casts for p, _ in t.inputs)
     marking = initial_marking(net, active="opponent", step="main1")
     marking.update({"hand:me": 1, "hand:me:Banish": 1, "mana:me": 1, "mana:me:W": 1,
                     "bf:opponent:Drake": 1, "creatures:opponent": 1, "perms:opponent": 1})
