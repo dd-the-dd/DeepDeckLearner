@@ -2007,6 +2007,9 @@ class NetBuilder:
         """(side, card) whose enter trigger's arcs are being built (`trigger`)."""
         self.edict_filters: dict[str, Any] = {}
         """Side to the filter of the creature it may owe (`edicts`)."""
+        self.discard_unless: dict[str, tuple[str, Expr, Any]] = {}
+        """A discard request with a way out ("discard two unless you discard a land"): its place
+        to the discarding player, the count and the filter of the one card discarded instead."""
         self.combat_triggers: list[tuple[str, str, str, str]] = []
         """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
@@ -2531,12 +2534,22 @@ class NetBuilder:
                     outputs.append(arc)
                     self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "hand" and edge.get("effect") == "discardCards":
-                    # another player discards: as many as the hand holds, up to the count
-                    taken = Least(amount, tokens(f"hand:{owner}"))
-                    inputs.append((f"hand:{owner}", taken))
-                    outputs += [(f"gy:{owner}", taken), (f"discarded:{owner}", taken)]
-                    if amount == const(1):
-                        picks.append((edge, "discard", owner))  # which card: `_named_discards`
+                    # a target player discards as the effect resolves, after its draws ("draw
+                    # three, then discard two"): a request on that player, which `discard_requests`
+                    # resolves card by card; "unless they discard a land" has a request of its own
+                    path = str(edge.get("provenance", {}).get("path", ""))
+                    unless = _unless_discard(self.definitions.get(side, {}).get(name) or {}, path)
+                    # each player's place: the variant aimed at the other player mirrors the arc
+                    # (`player_variants`)
+                    for q in self.net.players:
+                        if unless is None:
+                            self.net.place(f"discardReq:{q}", "rule", q)
+                        else:
+                            here = self.net.place(f"discardUnless:{name}@{path}:{q}", "rule", q)
+                            self.discard_unless[here] = (q, amount, unless[0])
+                    arc = (f"discardReq:{owner}" if unless is None else f"discardUnless:{name}@{path}:{owner}", amount)
+                    outputs.append(arc)
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "lands" and edge.get("effect") == "returnToOwnersHand" and owner == side:
                     picks.append((edge, "ownLand", resource))  # a land of mine back to my hand
                 elif resource == "counters":
@@ -2586,6 +2599,11 @@ class NetBuilder:
                         ((_node_at(ability_card.get("rules"), str(edge["provenance"]["path"])) or {})
                          .get("card") or {}).get("kind") == "self":
                     continue  # the card discards itself (channel): the ability's cost (`costs`)
+                elif source == "hand" and target == "graveyard" and any(
+                        e["type"] == "targets" and e.get("effect") == "discardCards"
+                        and e.get("provenance", {}).get("path") == edge.get("provenance", {}).get("path")
+                        for e in edges):
+                    continue  # a target player's discard: their request (`discard_requests`)
                 elif source == "hand" and target == "graveyard":
                     # a discard: as many as the hand holds, up to the count (none from an empty hand);
                     # as a cost (an ability's `costs`, an optional payment's `cost`, a spell's
@@ -6954,6 +6972,7 @@ class NetBuilder:
         self.held_activations()
         self.exile_returns()
         self.draws_at_once()
+        self.discard_requests()
         self.dredges()
         self.delayed_exile_moves()
         self.undying_returns()
@@ -6976,6 +6995,7 @@ class NetBuilder:
         self.walkers_die()
         self.self_pumps_shared()
         self.lost_players_triggers()
+        self.delves()
         self.attacks_declared_first()
         self.generic_splits()
         merge_duplicates(self.net)
@@ -7699,6 +7719,171 @@ class NetBuilder:
         for t in self.net.transitions.values():
             if t.kind == "pass":
                 t.guards.extend(waits)
+
+    def discard_requests(self) -> None:
+        """A discard a spell or ability asks of a target player (`discardReq`, or `discardUnless`
+        with a way out) happens as it resolves, after its draws (CR 608.2c: in the order written),
+        one card at a time; no step ends while one waits. The discarding player picks the cards
+        (CR 701.9a). Mine by name: one move per card of my list, from `hand:me:<card>` to my
+        graveyard by name. An unnamed move covers a card the net cannot name (forced when no card
+        is named), and a forced one ends the request on an empty hand. The opponent's hand is
+        hidden: their discard is forced and unnamed (their named cards stay), as many as the hand
+        holds up to the count. With a way out ("unless you discard a land"), I may instead discard
+        one card the filter accepts while the whole count still waits."""
+        requests = sorted(p for p in self.net.places if p.startswith("discardReq:")) + sorted(self.discard_unless)
+        waits = [Guard(place, "<=", const(0), ORDER) for place in requests]
+        for place in requests:
+            q = self.discard_unless[place][0] if place in self.discard_unless else place.split(":", 1)[1]
+            hand = f"hand:{q}"
+            after = [Guard(f"drawReq:{q}", "<=", const(0), ORDER)] if f"drawReq:{q}" in self.net.places else []
+            tag = "" if place.startswith("discardReq:") else f"@{place.split(':', 1)[1].rsplit(':', 1)[0]}"
+            base = f"discard:{q}{tag}"
+            moved = [(f"gy:{q}", const(1)), (f"discarded:{q}", const(1))]
+            prov = {"request": place}
+            self.net.add(Transition(
+                f"{base}:none", "discard", q, None, f"{q} has no card left to discard",
+                inputs=[(place, const(1))], guards=[Guard(hand, "<=", const(0)), *after], urgent=True,
+                provenance=dict(prov)))
+            if q != "me":
+                self.net.add(Transition(
+                    base, "discard", q, None, f"{q} discards a card", inputs=[(place, const(1)), (hand, const(1))],
+                    outputs=list(moved), guards=list(after), urgent=True, provenance=dict(prov)))
+                continue
+            names = [c for c in sorted(self.definitions.get(q, {})) if f"hand:{q}:{c}" in self.net.places]
+            hidden = Guard(hand, ">=", Lin(1.0, tuple((1.0, f"hand:{q}:{c}", False) for c in names)))
+            unnamed = dict(inputs=[(place, const(1)), (hand, const(1))], outputs=list(moved), provenance=dict(prov))
+            self.net.add(Transition(  # no named card in hand: no choice
+                f"{base}:hidden", "discard", q, None, f"{q} discards a card the net does not name",
+                guards=[hidden, *(Guard(f"hand:{q}:{c}", "<=", const(0)) for c in names), *after], urgent=True,
+                **unnamed))  # type: ignore[arg-type]
+            if names:
+                self.net.add(Transition(
+                    f"{base}:hidden?", "discard", q, None, f"{q} discards a card the net does not name",
+                    guards=[hidden, *after], **unnamed))  # type: ignore[arg-type]
+            if place.startswith("discardReq:"):
+                self._named_request_discards(place, q, names)
+            way_out = self.discard_unless.get(place)
+            for c in names:
+                named_in = [(hand, const(1)), (f"hand:{q}:{c}", const(1))]
+                named_out = [*moved, (self.net.place(f"gy:{q}:{c}", "card", q), const(1))]
+                self.net.add(Transition(
+                    f"{base}:{c}", "discard", q, c, f"{q} discards {c}", inputs=[(place, const(1)), *named_in],
+                    outputs=list(named_out), guards=list(after), provenance={**prov, "discards": c}))
+                if way_out is not None and self._matches(self.definitions[q][c], way_out[2]):
+                    # the way out: this one card for the whole count, before any other is discarded
+                    self.net.add(Transition(
+                        f"{base}:{c}~instead", "discard", q, c, f"{q} discards {c} instead",
+                        inputs=[(place, way_out[1]), *named_in], outputs=list(named_out), guards=list(after),
+                        provenance={**prov, "discards": c, "instead": True}))
+        for t in self.net.transitions.values():
+            if t.kind == "pass":
+                t.guards.extend(waits)
+
+    def _named_request_discards(self, place: str, q: str, names: list[str]) -> None:
+        """A move that asks one card of my hand (`discardReq`) and draws me no card has nothing to
+        wait for: the move names the card at once, one
+        variant per card of my list held in hand (`~discard:<card>`, from `hand:me:<card>` to my
+        graveyard by name), and `~discard:none` for an empty hand. The move itself, which leaves
+        the request to `discard_requests`, stays for a hand holding a card the net does not name
+        (the hidden-card fallback)."""
+        if not names:
+            return
+        hand = f"hand:{q}"
+        named = Lin(1.0, tuple((1.0, f"hand:{q}:{c}", False) for c in names))
+        for t in list(self.net.transitions.values()):
+            asks = [w for p, w in t.outputs if p == place]
+            if len(asks) != 1 or asks[0].constant() != 1.0 or "~discard:" in t.id or any(
+                    p in {f"drawReq:{q}", hand} for p, _ in t.outputs):
+                continue
+            kept = [(p, w) for p, w in t.outputs if p != place]
+            marked = {**t.provenance, "discardNamed": q}
+            self.net.add(replace(
+                t, id=f"{t.id}~discard:none", inputs=list(t.inputs), reads=list(t.reads), outputs=list(kept),
+                resets=list(t.resets), transfers=list(t.transfers), provenance=dict(marked),
+                guards=[*t.guards, Guard(hand, "<=", const(0))]))
+            for c in names:
+                self.net.add(replace(
+                    t, id=f"{t.id}~discard:{c}", label=f"{t.label}, {q} discarding {c}",
+                    inputs=[*t.inputs, (hand, const(1)), (f"hand:{q}:{c}", const(1))], reads=list(t.reads),
+                    outputs=[*kept, (f"gy:{q}", const(1)), (f"discarded:{q}", const(1)),
+                             (self.net.place(f"gy:{q}:{c}", "card", q), const(1))],
+                    resets=list(t.resets), transfers=list(t.transfers), provenance={**marked, "discards": c},
+                    guards=list(t.guards)))
+            # the move itself: a hidden card in hand
+            t.guards = [*t.guards, Guard(hand, ">=", named)]
+            t.provenance = {**t.provenance, "discardNamed": q}
+
+    def delves(self) -> None:
+        """Delve (CR 702.66): each card its caster exiles from their graveyard as the spell is cast
+        pays for {1} of its generic cost. One variant of each cast per number k of cards exiled,
+        from 1 to the generic cost, the generic cost lowered by k (none with a cost reducer: what is
+        left to pay is then no constant). The variant needs k cards in the graveyard and asks k
+        exiles (`delveReq`), which come before anything else reads the graveyard or a step ends.
+        Mine are my choice: by name for a card with a use there (a move reads it by name, or a rule
+        of its own works from the graveyard: a trigger, a cast from it, dredge), unnamed for the
+        others (forced when no card with a use is there). The opponent's are forced and unnamed:
+        their named cards stay (more moves of theirs, never fewer)."""
+        casts = [t for t in self.net.transitions.values() if t.kind == "cast" and t.side is not None
+                 and t.generic is not None and "delve" in {str(a.get("kind")) for a in _keyword_abilities(
+                     self.definitions.get(t.side, {}).get(str(t.card)) or {})}]
+        sides = sorted({str(t.side) for t in casts})
+        used: dict[str, list[str]] = {}
+        for side in sides:
+            gy = f"gy:{side}:"
+            names = {p[len(gy):] for t in self.net.transitions.values()
+                     for p in [*(a for a, _ in [*t.inputs, *t.reads]), *(g.place for g in t.guards)]
+                     if p.startswith(gy)}
+            names |= {name for name, definition in self.definitions.get(side, {}).items()
+                      if any(isinstance(r, Mapping) and r.get("triggerZone") == "graveyard"
+                             for r in definition.get("rules") or [])
+                      or {str(a.get("kind")) for a in _keyword_abilities(definition)} & {*GRAVEYARD_CASTS, "dredge"}}
+            used[side] = sorted(n for n in names if f"{gy}{n}" in self.net.places)
+        for t in casts:
+            generic = t.generic[1] if t.generic else None
+            if not isinstance(generic, Lin) or generic.terms:
+                self.net.unclassified["delve:reducedCost"] += 1
+                continue
+            side = str(t.side)
+            request = self.net.place(f"delveReq:{side}", "rule", side)
+            for k in range(1, int(generic.const) + 1):
+                left = generic.const - k
+                self.net.add(replace(
+                    t, id=f"{t.id}+delve{k}", label=f"{t.label}, exiling {k} from the graveyard (delve)",
+                    inputs=list(t.inputs), reads=list(t.reads), outputs=[*t.outputs, (request, const(float(k)))],
+                    resets=list(t.resets), transfers=list(t.transfers),
+                    guards=[*t.guards, Guard(f"gy:{side}", ">=", const(float(k)))],
+                    generic=(side, Lin(left, (), floor=0.0)) if left > 0 else None,
+                    provenance={**t.provenance, "delve": k}))
+        for side in sides:
+            request, graveyard = f"delveReq:{side}", f"gy:{side}"
+            if request not in self.net.places:
+                continue
+            exile = self.net.place(f"exile:{side}", "zone", side)
+            waits = Guard(request, "<=", const(0), ORDER)
+            for t in self.net.transitions.values():
+                if t.kind == "pass" or any(p == graveyard or p.startswith(f"{graveyard}:")
+                                           for p, _ in [*t.inputs, *t.reads]):
+                    t.guards.append(waits)
+            unnamed = dict(inputs=[(request, const(1)), (graveyard, const(1))], outputs=[(exile, const(1))])
+            if side != "me":
+                self.net.add(Transition(f"delve:{side}", "delve", side, None, f"{side} exiles a card (delve)",
+                                        urgent=True, **unnamed))  # type: ignore[arg-type]
+                continue
+            kept = tuple((1.0, f"{graveyard}:{c}", False) for c in used[side])
+            spare = Guard(graveyard, ">=", Lin(1.0, kept))
+            self.net.add(Transition(  # no card with a use there: no choice
+                f"delve:{side}:spare", "delve", side, None, f"{side} exiles a card with no use there (delve)",
+                guards=[spare, *(Guard(p, "<=", const(0)) for _, p, _ in kept)], urgent=True,
+                **unnamed))  # type: ignore[arg-type]
+            if kept:
+                self.net.add(Transition(
+                    f"delve:{side}:spare?", "delve", side, None, f"{side} exiles a card with no use there (delve)",
+                    guards=[spare], **unnamed))  # type: ignore[arg-type]
+            for c in used[side]:
+                self.net.add(Transition(
+                    f"delve:{side}:{c}", "delve", side, c, f"{side} exiles {c} (delve)",
+                    inputs=[(request, const(1)), (graveyard, const(1)), (f"{graveyard}:{c}", const(1))],
+                    outputs=[(exile, const(1))], provenance={"delves": c}))
 
     def _retargets(self, retarget: Mapping[str, tuple[Transition, str]], originals: Mapping[str, Transition]) -> None:
         """An enter trigger whose first target left before it was put on the stack takes another
@@ -9021,6 +9206,31 @@ def _kicked_branch(definition: Mapping[str, Any], path: str) -> bool:
                 (node.get("condition") or {}).get("kind") == "wasKicked" and parts[depth].startswith("then"):
             return True
     return False
+
+
+def _unless_discard(definition: Mapping[str, Any], path: str) -> tuple[Any] | None:
+    """The effect at `path` in the branch taken when an offered discard was not made ("discard
+    two cards unless you discard a land": a `tryPayCost` of `discardCard`, then a conditional on
+    `costWasPaid` false): the filter of the one card discarded instead, in a 1-tuple (None for
+    any card); None outside such a branch."""
+    parts = path.split(".")
+    for depth in range(1, len(parts)):
+        node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
+        condition = (node or {}).get("condition") or {} if isinstance(node, Mapping) else {}
+        if not isinstance(node, Mapping) or node.get("kind") != "conditional" or \
+                condition.get("kind") != "costWasPaid":
+            continue
+        branch = parts[depth].split("[", 1)[0]
+        if (branch == "then") != (condition.get("value") is False):
+            continue  # the branch of a paid cost
+        siblings = _node_at(definition.get("rules"), ".".join(parts[:depth - 1]) + "." +
+                            parts[depth - 1].split("[", 1)[0]) if depth > 1 else None
+        for effect in [e for e in siblings if isinstance(e, Mapping)] if isinstance(siblings, list) else []:
+            cost = effect.get("cost") or {}
+            if effect.get("kind") == "tryPayCost" and effect.get("id") == condition.get("decisionId") \
+                    and cost.get("kind") == "discardCard":
+                return (cost.get("where"),)
+    return None
 
 
 def _library_effects(effects: Any, optional: bool = False) -> Iterator[tuple[Mapping[str, Any], bool]]:

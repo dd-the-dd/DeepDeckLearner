@@ -34,7 +34,8 @@ from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
 
 PLANNED = frozenset({"priority", "attackers", "blockers"})
-NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "hit", "strike", "die", "lose", "claim", "attach"})
+NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "discard", "delve", "hit", "strike", "die", "lose", "claim",
+                         "attach"})
 """Plan steps the Engine does by itself (mana is paid inside a cast's action; an Equipment
 attaches as its equip ability resolves, to the creature the activation targeted)."""
 PASSES = frozenset({"pass", "resolve"})
