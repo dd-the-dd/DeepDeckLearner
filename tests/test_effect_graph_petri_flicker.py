@@ -1,0 +1,43 @@
+"""A creature exiled and returned by the same effect comes back new, with its enter triggers."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+
+SELF = {"kind": "self"}
+CONTROLLER = {"kind": "controllerOf", "object": SELF}
+FLICKER: dict[str, Any] = {
+    "name": "Blink", "typeLine": "Instant", "manaCost": "{U}",
+    "rules": [{"kind": "spellAbility", "source": SELF,
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   {"kind": "chooseTargets", "id": "targetPermanent", "minimum": 0, "maximum": 1,
+                    "candidates": {"kind": "permanents", "controller": CONTROLLER,
+                                   "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+               "effects": [{"kind": "exilePermanent", "bind": "exiledObject",
+                            "permanent": {"kind": "chosenTargets", "id": "targetPermanent"}},
+                           {"kind": "moveCards", "bind": "movedOntoBattlefield",
+                            "cards": {"kind": "boundObjects", "binding": "exiledObject"},
+                            "to": {"kind": "battlefield", "player": {"kind": "ownerOf", "object": {"kind": "candidate"}},
+                                   "tapped": False}}]}]}
+CLERIC: dict[str, Any] = {  # when it enters, you gain 2 life
+    "name": "Cleric", "typeLine": "Creature — Cleric", "manaCost": "{1}{W}", "power": "1", "toughness": "1",
+    "rules": [{"kind": "triggeredAbility", "source": SELF,
+               "event": {"kind": "enterBattlefield", "object": SELF},
+               "effects": [{"kind": "gainLife", "player": CONTROLLER, "amount": {"kind": "integer", "value": 2}}]}]}
+BEAR: dict[str, Any] = {"name": "Bear", "typeLine": "Creature — Bear", "manaCost": "{1}{G}", "power": "2",
+                        "toughness": "2", "rules": []}
+
+
+def test_a_flickered_creature_comes_back_new_and_enters_again() -> None:
+    net = build_petri_net([FLICKER] * 10 + [CLERIC] * 10, [BEAR] * 20)
+    blink = "cast:me:Blink@Cleric@tapped:mine"
+    outputs = {p for p, _ in net.transitions[blink].outputs}
+    assert "new:me:Cleric" in outputs and "exile:me" not in outputs
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"tapped:me:Cleric": 1, "creatures:me": 1, "perms:me": 1, "hand:me:Blink": 1, "hand:me": 1,
+                    "mana:me": 1, "mana:me:U": 1, "lib:me": 10})
+    after = net.settle(net.fire(marking, blink))
+    assert after.get("new:me:Cleric") == 1 and not after.get("tapped:me:Cleric")  # untapped, just arrived
+    assert after.get("lifeGained:me") == 2  # its enter trigger again

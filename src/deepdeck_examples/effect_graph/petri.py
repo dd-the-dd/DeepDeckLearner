@@ -33,8 +33,9 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import product
 from typing import Any
 
 SCHEMA = "deepdeck-effect-graph/v2"
@@ -51,9 +52,10 @@ BIG = 10 ** 6
 POISON = 10
 ENGINE_STEPS = {
     "untap": "untap", "upkeep": "upkeep", "draw": "draw", "precombatMain": "main1", "main1": "main1",
-    "beginCombat": "beginCombat", "declareAttackers": "declareAttackers",
+    "beginCombat": "beginCombat", "beginningOfCombat": "beginCombat", "declareAttackers": "declareAttackers",
     "declareBlockers": "declareBlockers", "combatDamage": "combatDamage", "firstStrikeDamage": "firstStrikeDamage",
-    "combatDamageFirstStrike": "firstStrikeDamage", "endCombat": "endCombat", "postcombatMain": "main2",
+    "combatDamageFirstStrike": "firstStrikeDamage", "endCombat": "endCombat", "endOfCombat": "endCombat",
+    "postcombatMain": "main2",
     "main2": "main2", "end": "end", "endStep": "end", "endOfTurn": "end", "cleanup": "cleanup",
 }
 """The Engine's step names to the control net's."""
@@ -188,10 +190,16 @@ class Place:
     that only grow and the end-of-game places are not conserved."""
 
 
+ORDER = "order"
+"""The family of a guard that only puts moves in order (`Guard`)."""
+
+
 @dataclass
 class Guard:
     """`place >= rhs` or `place <= rhs`. A `prohibition` guard (a hoser's inhibitor) is ignored by
-    the relaxation; a structural one (a player who has lost) is kept."""
+    the relaxation; a structural one (a player who has lost) is kept. An `order` guard ("nothing
+    waits": a draw asked for, a move on the stack, a known top card) only puts moves in order: the
+    relaxation, which never takes a token away, would hold it closed for good, so it ignores it."""
 
     place: str
     op: str
@@ -276,7 +284,10 @@ class PetriNet:
         self.counter_grants: dict[str, list[tuple[str, str]]] = defaultdict(list)
         """Per side, (keyword, source card): a keyword the source gives each creature of its
         controller's with a +1/+1 counter (`ctr:side:kind` counts a kind's counters)."""
-        self.equipment: dict[tuple[str, str], dict[str, float]] = {}
+        self.equipment: dict[tuple[str, str], dict[str, Any]] = {}
+        self.poison_keywords: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
+        """Per side and creature card: the keywords it has while an opponent has at least n
+        poison counters (`poison_grants`), for the reader to place it in their kind."""
         self.shields: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
         """Per (protected player, source side): the places holding how much of each damage a
         source of that side deals to the player is prevented, and whether only combat damage
@@ -293,6 +304,8 @@ class PetriNet:
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
+        self.full: PetriNet | None = None
+        """The net this one was pruned from (`prune.pruned`): a position is read through it."""
         # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
         self.resolvers: dict[str, list[Transition]] = {}
 
@@ -440,6 +453,36 @@ class PetriNet:
         }
 
 
+def _transition_key(t: Transition) -> tuple[Any, ...]:
+    """What a transition does (its arcs, guards, resets, transfers, generic part, limits) and whose
+    move it is: two with the same key are the same move under two ids. Arcs and guards in any order
+    (`fire` reads weights on the marking before it); transfers in order (they apply one by one)."""
+    return (t.kind, t.side, t.card, tuple(sorted(map(repr, t.inputs))), tuple(sorted(map(repr, t.reads))),
+            tuple(sorted(map(repr, t.guards))), tuple(sorted(map(repr, t.outputs))), tuple(sorted(t.resets)),
+            tuple(t.transfers), repr(t.generic), t.max_fires, t.urgent, t.priority, t.batch,
+            bool(t.provenance.get("unlikely")), t.provenance.get("approximate"))
+
+
+def merge_duplicates(net: PetriNet) -> None:
+    """Moves built twice under two ids (two blockers of one kind striking alike, one target reached
+    by two orders of variant tags) become one: the first id is kept and records the others in its
+    provenance (`merged`); the moves waiting on the stack (`resolvers`) point to it. A limited move
+    (`max_fires`, counted per id) is kept as it is."""
+    kept: dict[tuple[Any, ...], Transition] = {}
+    alias: dict[str, Transition] = {}
+    for tid, t in list(net.transitions.items()):
+        if t.max_fires is not None:
+            continue
+        first = kept.setdefault(_transition_key(t), t)
+        if first is not t:
+            first.provenance = {**first.provenance, "merged": [*first.provenance.get("merged", []), tid]}
+            alias[tid] = first
+            del net.transitions[tid]
+    if alias:
+        net.resolvers = {mark: list({id(x): x for x in (alias.get(s.id, s) for s in steps)}.values())
+                         for mark, steps in net.resolvers.items()}
+
+
 def _pay_generic(marking: dict[str, float], side: str, amount: float) -> None:
     """The generic part of a cost, taken from the colour places (colourless first, then the most
     plentiful colour) once the coloured pips are paid."""
@@ -487,6 +530,7 @@ def add_player_places(net: PetriNet, player: str) -> None:
         f"artifacts:{player}": ("zone", True),
         f"perms:{player}": ("zone", True),
         f"leftThisTurn:{player}": ("counter", False),
+        f"creaturesDied:{player}": ("counter", False),
         f"powerEot:{player}": ("clock", True),
         f"anthem:{player}": ("clock", False),
         f"unblockedHits:{player}": ("combat", True),
@@ -549,6 +593,7 @@ def add_control_net(net: PetriNet) -> None:
             t.resets.append(f"landDrops:{p}")
             t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
             t.resets += [f"leftThisTurn:{q}" for q in players]
+            t.resets += [f"creaturesDied:{q}" for q in players]
             # the life each player has lost so far: "life lost this turn" counts from here
             # (`lifeLost` less this snapshot; outputs read the marking before the resets)
             t.resets += [f"lostAtTurn:{q}" for q in players]
@@ -589,18 +634,30 @@ def add_control_net(net: PetriNet) -> None:
                         card = event_place.split(":")[2]
                         t.outputs.append((event_place, tokens(f"bf:{owner}:{card}")))
         net.add(t)
+    lasting_counters(net)
 
 
 BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
 """The kind's keyword for "can block only creatures with flying" (a `blockRestriction`)."""
+DESTROYS_DAMAGED = "destroysDamaged"
+"""The kind keyword for "whenever this deals combat damage to a creature, destroy that
+creature" (a trigger of its own, `_destroys_damaged`): its strike leaves the creature it hits a
+pending destruction (`doom:`, `dooms`)."""
 LIFE_ON_DAMAGE = "lifeOnDamage"
 """The kind's keyword for an Aura's "whenever enchanted creature deals damage, you gain that much
 life" (`_damage_lifegain`): its combat damage adds to its controller's life, as lifelink does; the
 Engine does not show it as a keyword."""
+RESTRICTIONS = frozenset({BLOCKS_ONLY_FLYERS, "cantBlock", "cantAttack"})
+"""Keywords that keep a creature from blocking or attacking (a malus: an Aura with one goes on the
+other side's creature first)."""
+COUNTER_DAMAGE = frozenset({"infect", "wither"})
+"""Keywords whose damage to a creature is dealt as -1/-1 counters (CR 702.80, 702.90): lasting,
+not marked damage. Infect also deals its damage to a player as poison counters."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
-                             "doubleStrike", "vigilance", "haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker",
-                             LIFE_ON_DAMAGE})
-SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", BLOCKS_ONLY_FLYERS, "maxOneBlocker", LIFE_ON_DAMAGE}
+                             "doubleStrike", "vigilance", "haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE,
+                             DESTROYS_DAMAGED, *RESTRICTIONS, *COUNTER_DAMAGE})
+SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE, DESTROYS_DAMAGED,
+                                    *RESTRICTIONS}
 """The kind keywords the Engine lists on a creature (its live stats' `keywords`) and that make a kind
 of their own: haste is read with summoning sickness; the others are not keywords the Engine shows."""
 GRANTED = {"cantBeBlocked": "unblockable"}
@@ -618,8 +675,13 @@ TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwner
                             "tapPermanent", "gainControlPermanent", "damageByPower"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
 UNKNOWN_KIND = "unlisted"
-"""The kind of a creature on the battlefield that no list names (a token, a stolen card): power 0,
+"""The kind of a creature on the battlefield that no list names (a card no deck shows): power 0,
 its live power carried by the kind's boost."""
+UNKNOWN_TOKEN = "unlistedToken"
+"""The same for a token no card of the decks makes: dying, it goes nowhere (CR 111.7)."""
+UNKNOWN_KINDS = (UNKNOWN_KIND, UNKNOWN_TOKEN)
+SELF_PUMP_COPIES = 4
+"""A creature's pump on itself is shared over its kind's creatures up to this many (and more)."""
 
 
 def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughness: float,
@@ -629,9 +691,9 @@ def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughnes
     dealt damage), Blocking, and its DamageMarked place `dmg`."""
     net.kinds[(side, kind)] = {"power": float(power), "toughness": float(max(1.0, toughness)),
                                "keywords": frozenset(k for k in keywords if k in COMBAT_KEYWORDS),
-                               "card": card or (None if kind == UNKNOWN_KIND else kind),
-                               "cardCopy": not kind.startswith("token:") and kind != UNKNOWN_KIND,
-                               "token": kind.startswith("token:")}
+                               "card": card or (None if kind in UNKNOWN_KINDS else kind),
+                               "cardCopy": not kind.startswith("token:") and kind not in UNKNOWN_KINDS,
+                               "token": kind.startswith("token:") or kind == UNKNOWN_TOKEN}
     for zone in ("bf", "tapped", "new", "atk", "struck", "done", "blocking", "dmg", *BONUS_ZONES):
         net.place(f"{zone}:{side}:{kind}", "combat" if zone not in {"bf", "tapped", "new"} else "card", side,
                   conserved=zone not in BONUS_ZONES)
@@ -642,7 +704,7 @@ X_DECISION = "xValue"
 """The id of the decision that announces X as a spell is cast or an ability activated."""
 IDLE_ZONES = ("bf", "tapped", "new")
 BOUND_COUNTS = frozenset({"countPermanents", "countCards", "countPlayerCounters", "countOpponentCounters",
-                          "integer", "add", "multiply", "subtract"})
+                          "integer", "add", "multiply", "subtract", "devotion"})
 """The kinds of a `bind` value read as a number (`_bindings`), not as objects."""
 BIG_GUARD = 1e6
 """A bound no count reaches, for a guard's right side that may go below zero."""
@@ -701,6 +763,19 @@ def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, po
     return derived
 
 
+def counted_kind(net: PetriNet, side: str, kind: str, counters: int) -> str:
+    """The kind of a creature of `kind` that entered with `counters` +1/+1 counters (as many as
+    the colours spent to cast it): a kind of its own, its body the card's plus the counters."""
+    name = f"{kind} [{counters}]"
+    if (side, name) not in net.kinds:
+        info = net.kinds[(side, kind)]
+        register_kind(net, side, name, power=info["power"] + counters, toughness=info["toughness"] + counters,
+                      keywords=info["keywords"], card=info.get("card"))
+        net.kinds[(side, name)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
+                                       counted=counters)
+    return name
+
+
 def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> str:
     """The kind a creature of `kind` is in when the Engine shows it with the keywords `shown`: the
     kind derived from it (a keyword grant, an Aura) whose keywords are the most of its own and the
@@ -722,7 +797,8 @@ def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> 
 
 def lineage(kind: str, info: Mapping[str, Any]) -> tuple[str, ...]:
     """A kind and the kinds it was derived from (a keyword grant, an Aura with keywords): a
-    derived creature keeps the lasting bonuses of the kinds it came from, read in place."""
+    derived creature keeps the bonuses of the kinds it came from, lasting and until end of turn,
+    read in place."""
     return (kind, *info.get("parents", ()))
 
 
@@ -733,16 +809,18 @@ def _lasting(side: str, kind: str, info: Mapping[str, Any], zone: str) -> tuple[
 
 
 def power_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
-    """A kind's power: its body's, its side's anthem, its lasting bonuses (its own and its
-    parents') and its end-of-turn bonus."""
+    """A kind's power: its body's, its side's anthem, its lasting bonuses and its end-of-turn
+    bonuses, its own and its parents' (a pump before a keyword grant moved it to a derived kind
+    stays on it: CR 611.2c, the effect follows the object)."""
     return Lin(float(info["power"]), ((1.0, f"anthem:{side}", False), *_lasting(side, kind, info, "boost"),
-                                      (1.0, f"boostEot:{side}:{kind}", False)))
+                                      *_lasting(side, kind, info, "boostEot")))
 
 
 def toughness_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
     """A kind's toughness: its body's, plus its `tough` and `toughEot` places (the live bonus or
     malus the Engine shows, an Aura's toughness, a pump until end of turn)."""
-    return Lin(float(info["toughness"]), (*_lasting(side, kind, info, "tough"), (1.0, f"toughEot:{side}:{kind}", False)), floor=0.0)
+    return Lin(float(info["toughness"]), (*_lasting(side, kind, info, "tough"), *_lasting(side, kind, info, "toughEot")),
+               floor=0.0)
 
 
 def carried_const(value: float) -> Lin:
@@ -766,6 +844,14 @@ def _gains_life(keywords: Iterable[str]) -> bool:
     return "lifelink" in keywords or LIFE_ON_DAMAGE in keywords
 
 
+def _doom(net: PetriNet, q: str, kind: str, dealt: Expr, keywords: frozenset[str]) -> list[tuple[str, Expr]]:
+    """The pending destruction a striker with `DESTROYS_DAMAGED` leaves the creature it deals
+    damage to (none for no damage)."""
+    if DESTROYS_DAMAGED not in keywords:
+        return []
+    return [(net.place(f"doom:{q}:{kind}", "rule", q), Least(const(1), dealt))]
+
+
 def _strike_steps(keywords: frozenset[str]) -> tuple[str, ...]:
     if "doubleStrike" in keywords:
         return ("firstStrikeDamage", "combatDamage")
@@ -775,7 +861,7 @@ def _strike_steps(keywords: frozenset[str]) -> tuple[str, ...]:
 
 
 def _can_block(attacker: Mapping[str, Any], blocker: Mapping[str, Any]) -> bool:
-    if "unblockable" in attacker["keywords"]:
+    if "unblockable" in attacker["keywords"] or "cantBlock" in blocker["keywords"]:
         return False
     if BLOCKS_ONLY_FLYERS in blocker["keywords"] and "flying" not in attacker["keywords"]:
         return False
@@ -808,6 +894,8 @@ def add_combat(net: PetriNet) -> None:
     (`powerEot`) land with the first unblocked hit of the combat."""
     kinds = dict(net.kinds)
     for (p, a), info in kinds.items():
+        if "cantAttack" in info["keywords"]:
+            continue  # it can't attack (an Aura's "enchanted creature can't attack")
         q = defender_of(net, p)
         card = info["card"]
         power = power_of(p, a, info)
@@ -826,7 +914,7 @@ def add_combat(net: PetriNet) -> None:
                 f"hit:{p}:{a}:{step}", "hit", p, card, f"{a} hits {q} ({step})", batch=True,
                 urgent=True, priority=1,
                 inputs=[(source, const(1))], reads=[(phase_place(p, step), const(1))],
-                outputs=[(target, const(1)), (f"lifeLost:{q}", shielded(net, power, q, p, True)),
+                outputs=[(target, const(1)), (_player_damage(info["keywords"], q), shielded(net, power, q, p, True)),
                          (f"unblockedHits:{p}", const(1)),
                          *([(f"lifeGained:{p}", power)] if lifelink else [])],
             ))
@@ -866,6 +954,12 @@ def add_combat(net: PetriNet) -> None:
                                                      (f"unblockedHits:{p}", const(1))],
             guards=[Guard(f"powerEot:{p}", ">=", const(1))], outputs=[(f"lifeLost:{q}", bonus)],
         ))
+    for t in net.transitions.values():
+        # a creature dying of its damage takes the -1/-1 counters it was dealt with it
+        if t.kind == "die":
+            for place, _ in list(t.inputs):
+                if place.startswith("dmg:") and f"wilt:{place[4:]}" in net.places:
+                    t.resets.append(f"wilt:{place[4:]}")
 
 
 def _deaths(p: str, a: str, info: Mapping[str, Any], fellows: str) -> list[tuple[str, list[Guard], Expr]]:
@@ -887,6 +981,20 @@ def _deaths(p: str, a: str, info: Mapping[str, Any], fellows: str) -> list[tuple
 def _dies(side: str) -> list[tuple[str, Expr]]:
     return [(f"creatures:{side}", Least(const(1), tokens(f"creatures:{side}"))),
             (f"perms:{side}", Least(const(1), tokens(f"perms:{side}")))]
+
+
+def _creatures_may_match(where: Any) -> bool:
+    """Whether a filter may take a creature whose definition is not known: it names no card type
+    other than Creature (a subtype, a color or a name can't be checked, so they may match)."""
+    if not isinstance(where, Mapping):
+        return True
+    if where.get("kind") == "cardTypeContains":
+        return where.get("value") == "Creature"
+    if where.get("kind") == "and":
+        return all(_creatures_may_match(o) for o in where.get("operands") or [])
+    if where.get("kind") == "or":
+        return any(_creatures_may_match(o) for o in where.get("operands") or [])
+    return True
 
 
 def _to_graveyard(side: str, info: Mapping[str, Any]) -> list[tuple[str, Expr]]:
@@ -930,11 +1038,13 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
         to_blocker: Expr = toughness_of(q, names[0], first)  # any damage is lethal: mark the toughness
     else:
         to_blocker = Least(power, lethal) if "trample" in keywords else power
-    strike_out: list[tuple[str, Expr]] = [(f"dmg:{q}:{names[0]}", to_blocker)]
+    strike_out: list[tuple[str, Expr]] = [(f"dmg:{q}:{names[0]}", to_blocker),
+                                          *_doom(net, q, names[0], to_blocker, keywords),
+                                          *_counter_damage(net, keywords, q, names[0], to_blocker)]
     if "trample" in keywords:
         excess = Lin(power.const - lethal.const, (*power.terms, *((-c, place, h) for c, place, h in lethal.terms)),
                      floor=0.0)
-        strike_out.append((f"lifeLost:{q}", shielded(net, excess, q, p, True)))
+        strike_out.append((_player_damage(keywords, q), shielded(net, excess, q, p, True)))
     if _gains_life(keywords):
         strike_out.append((f"lifeGained:{p}", power))
     # once its controller has assigned the damage among several blockers (CR 510.1c): all of
@@ -963,13 +1073,17 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
                 f"strike:{q}:{b}:{p}:{a}:{label}:{step}", "strike", q, binfo["card"],
                 f"{b} strikes {a} ({step})", batch=True, urgent=True, priority=1, inputs=[(owed_b, const(1))],
                 reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
-                outputs=[(f"dmg:{p}:{a}", dealt),
-                         *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else [])],
+                outputs=[(f"dmg:{p}:{a}", dealt), *_counter_damage(net, binfo["keywords"], p, a, dealt),
+                         *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
+                         *_doom(net, p, a, dealt, binfo["keywords"])],
             ))
     for suffix, guards, damage in _deaths(p, a, info, f"blockedKind:{p}:{a}"):
         net.add(Transition(
             f"die:{p}:{a}:{q}:{label}{suffix}", "die", p, info["card"], f"{a} dies blocked by {label}",
-            urgent=True, guards=guards, inputs=[(f"dmg:{p}:{a}", damage), (pair, const(1)), *_dies(p)],
+            urgent=True, guards=guards,
+            # it leaves the kind's blocked attackers: the last one takes all the damage left
+            inputs=[(f"dmg:{p}:{a}", damage), (pair, const(1)), *_dies(p),
+                    (f"blockedKind:{p}:{a}", Least(const(1), tokens(f"blockedKind:{p}:{a}")))],
             outputs=_to_graveyard(p, info),
         ))
 
@@ -1013,7 +1127,8 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             f"strike:{q}:{b}:{p}:{a}:help:{step}", "strike", q, binfo["card"], f"{b} strikes {a} ({step})",
             batch=True, urgent=True, priority=1, inputs=[(owed, const(1))],
             reads=[(phase_place(p, step), const(1)), (help_place, const(1)), (f"blocking:{q}:{b}", const(1))],
-            outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else [])],
+            outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
+                     *_doom(net, p, a, dealt, binfo["keywords"]), *_counter_damage(net, binfo["keywords"], p, a, dealt)],
         ))
     deathtouch = "deathtouch" in info["keywords"]
     lethal: Expr = const(1.0) if deathtouch else toughness_of(q, b, binfo)
@@ -1033,7 +1148,8 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             f"take:{p}:{a}:{q}:{b}:{mode}", "strike", p, info["card"], f"{b} takes {mode} damage from {a}",
             urgent=True, priority=priority, inputs=[(pool, taken), (take, const(1))],
             reads=[(f"blocking:{q}:{b}", const(1))], guards=[Guard(pool, ">=", const(1))],
-            outputs=[(f"dmg:{q}:{b}", toughness_of(q, b, binfo) if deathtouch else taken)],
+            outputs=[(f"dmg:{q}:{b}", toughness_of(q, b, binfo) if deathtouch else taken),
+                     *_counter_damage(net, info["keywords"], q, b, toughness_of(q, b, binfo) if deathtouch else taken)],
         ))
     trample = f"trample:{p}:{a}:{q}"
     if "trample" in info["keywords"] and trample not in net.transitions:
@@ -1042,8 +1158,80 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
         net.add(Transition(
             trample, "strike", p, info["card"], f"{a} tramples over its blockers", urgent=True, priority=0,
             inputs=[(pool, pooled)], guards=[Guard(pool, ">=", const(1))],
-            outputs=[(f"lifeLost:{q}", shielded(net, pooled, q, p, True))],
+            outputs=[(_player_damage(info["keywords"], q), shielded(net, pooled, q, p, True))],
         ))
+
+
+def _player_damage(keywords: Iterable[str], player: str) -> str:
+    """Where a source's damage to a player goes: poison counters with infect (CR 702.90b), else
+    life lost."""
+    return f"poison:{player}" if "infect" in keywords else f"lifeLost:{player}"
+
+
+def _counter_damage(net: PetriNet, keywords: Iterable[str], side: str, kind: str,
+                    amount: Expr) -> list[tuple[str, Expr]]:
+    """Damage dealt to a creature by a source with infect or wither: as -1/-1 counters (CR
+    702.80, 702.90). It is marked (`dmg`) for the deaths of this combat, and counted in `wilt`,
+    which turns into the kind's lasting counters when combat ends (`combat_pass_arcs`)."""
+    if not COUNTER_DAMAGE & set(keywords):
+        return []
+    return [(net.place(f"wilt:{side}:{kind}", "combat", side), amount)]
+
+
+APPROX_PREFIX = "approx"
+"""The places a move that approximates the rules fills (`approxCounters`, `approxTargets`,
+`mark_approximate`): a proof whose positions hold one rests on an approximation, and the
+agent counts it (`net_adversary.proof_approximations`)."""
+
+
+def mark_approximate(net: PetriNet, t: Transition, reason: str, note: str) -> Transition:
+    """`t`, a move that approximates the rules: it fills `approx<reason>` (a count no rule reads,
+    for a proof through it to be flagged) and says why in its provenance (`approximate`)."""
+    place = net.place(f"{APPROX_PREFIX}{reason}", "rule", None, conserved=False)
+    return replace(t, inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards),
+                   outputs=[*t.outputs, (place, const(1))], provenance={**t.provenance, "approximate": note})
+
+
+def lasting_counters(net: PetriNet) -> None:
+    """At the end of combat, the -1/-1 counters dealt to another player's kind (`wilt`) last
+    only while that kind has a single creature: the counters are per kind, so with more of them
+    they would weaken creatures that were never dealt damage, in my favour, and a proof could
+    rest on it. Then none last (the damage stays marked, to heal at cleanup), which leaves them
+    stronger than they are, and `approxCounters` counts it for the bench to see. My own kinds
+    take them in `combat_pass_arcs`: weakening mine too much only costs me proofs."""
+    for (side, kind) in sorted(net.kinds):
+        wilt = f"wilt:{side}:{kind}"
+        if wilt not in net.places or side == "me":
+            continue
+        ending = [Guard(phase_place(p, "endCombat"), ">=", const(1)) for p in net.players
+                  if phase_place(p, "endCombat") in net.places]
+        if not ending:
+            continue
+        zones = [f"{z}:{side}:{kind}" for z in BATTLEFIELD_ZONES if f"{z}:{side}:{kind}" in net.places]
+        if not zones:
+            continue
+        # how many of the kind are out: the first zone against the others
+        rest = tuple((-1.0, z, False) for z in zones[1:])
+        single = Guard(zones[0], "<=", Lin(1.0, rest, floor=-1e9))
+        several = Guard(zones[0], ">=", Lin(2.0, rest, floor=-1e9))
+        plus, minus = net.place(f"ctr:{side}:{kind}", "rule", side), net.place(f"mctr:{side}:{kind}", "rule", side)
+        down = Lin(0.0, ((-1.0, wilt, False),), floor=-1e9)
+        approx = net.place("approxCounters", "rule", None, conserved=False)
+        for guard in ending:
+            net.add(Transition(
+                f"wilt:{side}:{kind}:lasts@{guard.place}", "combat", side, kind, f"{kind} keeps its -1/-1 counters",
+                urgent=True, guards=[guard, Guard(wilt, ">=", const(1)), single],
+                inputs=[(wilt, tokens(wilt)), (plus, Least(tokens(wilt), tokens(plus))),
+                        (f"dmg:{side}:{kind}", Least(tokens(wilt), tokens(f"dmg:{side}:{kind}")))],
+                outputs=[(f"boost:{side}:{kind}", down), (f"tough:{side}:{kind}", down),
+                         (minus, Lin(0.0, ((1.0, wilt, False), (-1.0, plus, False)), floor=0.0))],
+                provenance={"path": "counterDamage"}))
+            net.add(Transition(
+                f"wilt:{side}:{kind}:dropped@{guard.place}", "combat", side, kind,
+                f"{kind}'s -1/-1 counters are not kept (several of its kind)",
+                urgent=True, guards=[guard, Guard(wilt, ">=", const(1)), several],
+                inputs=[(wilt, tokens(wilt))], outputs=[(approx, const(1))],
+                provenance={"path": "counterDamage", "approx": "counters"}))
 
 
 def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_step: str) -> None:
@@ -1056,6 +1244,20 @@ def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_s
     if step == "declareAttackers":
         t.resets.append(f"attacks:{player}")
     if step == "endCombat":
+        for (side, kind) in list(net.kinds):
+            wilt = f"wilt:{side}:{kind}"
+            if wilt not in net.places or side != "me":
+                continue  # the other players' kinds: `lasting_counters`
+            # damage dealt as -1/-1 counters lasts: the kind's toughness and power go down by it
+            # (no longer marked damage), and as many of its +1/+1 counters as there are new -1/-1
+            # counters cancel out (CR 704.5q): the -1/-1 counters left are the rest
+            plus, minus = net.place(f"ctr:{side}:{kind}", "rule", side), net.place(f"mctr:{side}:{kind}", "rule", side)
+            down = Lin(0.0, ((-1.0, wilt, False),), floor=-1e9)
+            t.inputs += [(plus, Least(tokens(wilt), tokens(plus))),
+                         (f"dmg:{side}:{kind}", Least(tokens(wilt), tokens(f"dmg:{side}:{kind}")))]
+            t.outputs += [(f"boost:{side}:{kind}", down), (f"tough:{side}:{kind}", down),
+                          (minus, Lin(0.0, ((1.0, wilt, False), (-1.0, plus, False)), floor=0.0))]
+            t.resets.append(wilt)
         for (side, kind), info in net.kinds.items():
             if side == player:
                 rest = f"{'bf' if 'vigilance' in info['keywords'] else 'tapped'}:{side}:{kind}"
@@ -1211,6 +1413,25 @@ def _power(definition: Mapping[str, Any]) -> float:
     return float(power) if power.lstrip("-").isdigit() else 0.0
 
 
+COLOR_LETTERS = {"White": "W", "Blue": "U", "Black": "B", "Red": "R", "Green": "G"}
+
+
+def _pips(cost: str, colors: Sequence[str]) -> int:
+    """The mana symbols of `cost` ("{1}{B}{B}", "{B/G}") that are of one of `colors` (letters)."""
+    return sum(1 for symbol in re.findall(r"\{([^}]*)\}", cost) if any(c in symbol.split("/") for c in colors))
+
+
+def _chosen_color_amount(rule: Mapping[str, Any]) -> Any:
+    """The amount of an "add X mana of any one colour" (`chooseColor` with an amount), or None."""
+    from .cast_profile import _walk
+
+    for node in _walk(rule.get("effects")):
+        mana = node.get("mana") if node.get("kind") == "addMana" else None
+        if isinstance(mana, Mapping) and mana.get("kind") == "chooseColor" and isinstance(mana.get("amount"), Mapping):
+            return mana["amount"]
+    return None
+
+
 def _mana_added(rule: Mapping[str, Any]) -> list[tuple[str | None, Counter[str]]]:
     """The mana an ability's effects add, one entry per colour choice of a single "any colour"
     unit (with that colour), fixed units added up; none when it adds no mana."""
@@ -1250,19 +1471,24 @@ def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return []
 
 
-def _granted_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The activated abilities a card's spell grants a chosen target until end of turn."""
+def _granted_abilities(definition: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], set[str]]]:
+    """The activated abilities a card's spell grants a chosen target creature until end of turn,
+    each with whose creature the target may be ("own", "foe": its candidates' controller; its
+    controller activates the ability, CR 113.6)."""
     from .cast_profile import _walk
 
-    found: list[Mapping[str, Any]] = []
-    for rule in definition.get("rules") or []:
+    found: list[tuple[Mapping[str, Any], set[str]]] = []
+    for index, rule in enumerate(definition.get("rules") or []):
         if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
             continue
-        for effect in _walk(rule.get("effects")):
-            ability = effect.get("ability") if effect.get("kind") == "grantAbility" else None
-            if isinstance(ability, Mapping) and ability.get("kind") == "activatedAbility" and \
-                    (effect.get("object") or {}).get("kind") == "chosenTarget" and effect.get("duration"):
-                found.append(ability)
+        for position, effect in enumerate(rule.get("effects") or []):
+            for node in _walk(effect):
+                ability = node.get("ability") if node.get("kind") == "grantAbility" else None
+                if isinstance(ability, Mapping) and ability.get("kind") == "activatedAbility" and \
+                        (node.get("object") or {}).get("kind") == "chosenTarget" and node.get("duration"):
+                    holders = _target_controllers(definition, f"rules[{index}].effects[{position}]") \
+                        if node is effect else {"own"}
+                    found.append((ability, holders))
     return found
 
 
@@ -1278,6 +1504,21 @@ def _back_face(definition: Mapping[str, Any]) -> Mapping[str, Any] | None:
         return {**{key: faces[1].get(key) for key in ("name", "typeLine", "power", "toughness")},
                 "manaCost": "", "rules": rules, "transformedFrom": definition.get("name")}
     return None
+
+
+def _aura_granted_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The activated abilities an Aura's statics grant the permanent it enchants
+    (`grantActivatedAbility` on `attachedPermanent`)."""
+    out: list[Mapping[str, Any]] = []
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "staticAbility":
+            continue
+        for modifier in rule.get("modifiers") or []:
+            if isinstance(modifier, Mapping) and modifier.get("kind") == "grantActivatedAbility" and \
+                    (modifier.get("objects") or {}).get("kind") == "attachedPermanent" and \
+                    isinstance(modifier.get("ability"), Mapping):
+                out.append(modifier["ability"])
+    return out
 
 
 def _is_type(definition: Mapping[str, Any], card_type: str) -> bool:
@@ -1297,9 +1538,23 @@ def _keyword_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]
     return found
 
 
+def _destroys_damaged(rule: Any) -> bool:
+    """"Whenever this deals combat damage to a creature, destroy that creature": a trigger on
+    its own combat damage to a creature whose only effect destroys the creature it hit."""
+    if not isinstance(rule, Mapping) or rule.get("kind") != "triggeredAbility":
+        return False
+    event, effects = rule.get("event") or {}, rule.get("effects") or []
+    return event.get("kind") == "damageDealtBySource" and (event.get("source") or {}).get("kind") == "self" \
+        and bool(event.get("combatOnly")) and "Creature" in json.dumps((event.get("recipient") or {}).get("where")) \
+        and bool(effects) and all(isinstance(e, Mapping) and e.get("kind") == "destroyPermanent"
+                                  and (e.get("permanent") or {}).get("kind") == "triggeringPermanent" for e in effects)
+
+
 def _keywords(definition: Mapping[str, Any]) -> set[str]:
     """Its keyword abilities, and the combat keywords a static of its own gives itself."""
     found = {str(a.get("kind")) for a in _keyword_abilities(definition)}
+    if any(_destroys_damaged(rule) for rule in definition.get("rules") or []):
+        found.add(DESTROYS_DAMAGED)
     for rule in definition.get("rules") or []:
         if isinstance(rule, Mapping) and rule.get("kind") == "staticAbility" and not rule.get("condition") and \
                 rule.get("activeFaceIndex", 0) in (0, None) and \
@@ -1315,6 +1570,21 @@ def _keywords(definition: Mapping[str, Any]) -> set[str]:
                     for m in rule.get("modifiers") or [] if isinstance(m, Mapping)):
             found.add(BLOCKS_ONLY_FLYERS)
     return found
+
+
+def _smaller_cant_block(modifier: Mapping[str, Any]) -> bool:
+    """A `blockRestriction` on its own creature whose blockers are the creatures with power less
+    than its power ("creatures with power less than this creature's power can't block it")."""
+    from .cast_profile import _walk
+
+    if modifier.get("kind") != "blockRestriction" or (modifier.get("attackers") or {}).get("kind") != "self":
+        return False
+    return any(node.get("kind") == "compare" and node.get("operator") == "<"
+               and (node.get("left") or {}).get("kind") == "powerOf"
+               and ((node.get("left") or {}).get("object") or {}).get("kind") == "candidate"
+               and (node.get("right") or {}).get("kind") == "powerOf"
+               and ((node.get("right") or {}).get("object") or {}).get("kind") == "self"
+               for node in _walk((modifier.get("blockers") or {}).get("where")))
 
 
 def _blocks_only_flyers(modifier: Mapping[str, Any]) -> bool:
@@ -1478,6 +1748,8 @@ class NetBuilder:
         # an activated ability a spell grants a creature until end of turn: walked as a piece of its
         # own (`Card:granted:n`), whose activation `granted_abilities` moves onto the creature
         self.sweep_filters: dict[str, Any] = {}
+        self.smaller_cant_block: set[tuple[str, str]] = set()
+        """(side, card): a creature that creatures with less power can't block."""
         self.shrunk: set[tuple[str, str]] = set()
         """Kinds an end-of-turn shrink on each creature of a filter reaches (`_team_pump`)."""
         self.zero_dies_done: set[tuple[str, str]] = set()
@@ -1489,15 +1761,37 @@ class NetBuilder:
         """(side, presence place, filter, source left out) of each "...you control have hexproof"."""
         """A pending damage to each creature place -> the IR filter of the creatures it hits."""
         self.lent: dict[str, dict[str, list[str]]] = {side: defaultdict(list) for side in self.decks}
-        """Per side, a card's name to its granted abilities' pieces."""
+        """Per side holding the creature, a card's name to its granted abilities' pieces."""
+        self.lent_by: dict[tuple[str, str], str] = {}
+        """(holding side, card) -> the side that casts the card."""
         for side, deck in self.decks.items():
             for definition in deck:
-                for ability in _granted_abilities(definition):
-                    lent = f"{definition.get('name')}:granted:{len(self.lent[side][str(definition.get('name'))])}"
-                    self.lent[side][str(definition.get("name"))].append(lent)
-                    self.definitions[side][lent] = {"name": lent, "typeLine": "Ability", "manaCost": "",
-                                                    "rules": [ability]}
-                    self.pieces[side].add(lent)
+                for ability, holders in _granted_abilities(definition):
+                    for holder in sorted(side if h == "own" else _other(side) for h in holders):
+                        name = str(definition.get("name"))
+                        lent = f"{name}:granted:{len(self.lent[holder][name])}"
+                        self.lent[holder][name].append(lent)
+                        self.lent_by[(holder, name)] = side
+                        self.definitions[holder][lent] = {"name": lent, "typeLine": "Ability", "manaCost": "",
+                                                          "rules": [ability]}
+                        self.pieces[holder].add(lent)
+        # an activated ability an Aura grants the creature it enchants (CR 613.1f): walked as a
+        # piece of each side, whose creature it may enchant (its controller activates it)
+        self.aura_lent: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+        """Per Aura (side, name), the pieces of the abilities it grants: (creature's side, piece)."""
+        for side, deck in self.decks.items():
+            for definition in deck:
+                name = str(definition.get("name", ""))
+                if (side, name) in self.aura_lent or "Aura" not in str(definition.get("typeLine") or ""):
+                    continue
+                for ability in _aura_granted_abilities(definition):
+                    index = len(self.aura_lent[(side, name)]) // len(self.decks)
+                    for q in self.decks:
+                        lent_piece = f"{name}:aura:{index}"
+                        self.definitions[q].setdefault(lent_piece, {"name": lent_piece, "typeLine": "Ability",
+                                                                    "manaCost": "", "rules": [ability]})
+                        self.pieces[q].add(lent_piece)
+                        self.aura_lent[(side, name)].append((q, lent_piece))
         # the other side's creatures a side's cards can take control of: walked as that side's too
         # (pieces, with no kind of their own), so a stolen creature's triggers are its new
         # controller's (the stolen kind keeps the card's name)
@@ -1541,6 +1835,14 @@ class NetBuilder:
         """Trigger places split per creature kind that enters (`trig:...@kind`): an Equipment's
         "whenever a creature enters, you may attach this to it" knows which creature."""
         self.watchers: list[dict[str, Any]] = []
+        self.attached_deaths: list[tuple[str, str, str]] = []
+        self.saga_chapters: defaultdict[tuple[str, str], list[tuple[int, str]]] = defaultdict(list)
+        """(side, Saga) to its chapters and the trigger place each one fills."""
+        self.delayed_exiles: set[tuple[str, str, str]] = set()
+        self._entering: tuple[str, str] | None = None
+        """(side, card) whose enter trigger's arcs are being built (`trigger`)."""
+        self.edict_filters: dict[str, Any] = {}
+        """Side to the filter of the creature it may owe (`edicts`)."""
         self.combat_triggers: list[tuple[str, str, str, str]] = []
         """A creature's own combat triggers: (trigger place, side, card, event)."""
         """Dies / leaves-the-battlefield triggers: the source's own, or a watcher of other
@@ -1554,7 +1856,7 @@ class NetBuilder:
         self._bare_pumps: set[str] = set()
         """Untargeted bases of a mandatory pump, kept for the grant and dropped after it."""
         """The number each `chooseNumber` binding takes in the variant being built (`chosen_variants`)."""
-        self._player_arcs: dict[str, dict[str, dict[str, tuple[str, Expr]]]] = defaultdict(dict)
+        self._player_arcs: dict[str, dict[str, dict[str, list[tuple[str, Expr]]]]] = defaultdict(dict)
         """Per ability, per effect path: the life arc to each player an effect on a target player
         gives (one of them is chosen: `player_variants`)."""
         """The card whose ability `effect_arcs` reads: its bound values (`_bindings`)."""
@@ -1592,6 +1894,9 @@ class NetBuilder:
                     if isinstance(objects.get("zone") or quantity.get("zone"), Mapping) else None
                 where = objects.get("where") or quantity.get("where")
                 if kind == "countPermanents" or zone == "battlefield":
+                    attached = self._attached_count(where)
+                    if attached is not None:
+                        return attached
                     named = self._named_count(where, quantity.get("player") or objects.get("controller"), side)
                     if named is not None:
                         return named
@@ -1603,6 +1908,16 @@ class NetBuilder:
                     return tokens(f"{short}:{side}")
             if kind in {"spellsCastThisTurn"}:
                 return tokens(f"storm:{side}")
+            if kind == "devotion":
+                colors = [COLOR_LETTERS.get(str(c), str(c)) for c in quantity.get("colors") or []]
+                return self.devotion(self._player_side(quantity.get("player"), side), colors)
+            if kind in {"countOpponentCounters", "countPlayerCounters"} and quantity.get("counter") == "poison":
+                # poison counters on a player (an opponent of `player`, or `player`)
+                from .graph import other
+
+                player = (quantity.get("player") or {}).get("kind")
+                whose = side if player in {"controllerOf", "you"} else other(side)
+                return tokens(f"poison:{other(whose) if kind == 'countOpponentCounters' else whose}")
             if kind == "countEventsThisTurn" and quantity.get("event") == "lifeLost" and \
                     quantity.get("measure") == "amount" and not quantity.get("where"):
                 # the life a player lost this turn: what the net counts lost, less what it had lost
@@ -1619,6 +1934,60 @@ class NetBuilder:
                 return const(round(value, 3))
             self.net.unclassified[f"quantity:{kind}"] += 1
         return const(1)
+
+    def _attached_count(self, where: Any) -> Expr | None:
+        """The Auras and Equipment attached to the ability's own creature ("for each Aura and
+        Equipment attached to it"): the links of each Aura (`enchants:`) and Equipment (`carry:`)
+        to the creature's kinds. None for a filter without "attached to it"."""
+        from .cast_profile import _walk
+
+        if self._scope is None or not isinstance(where, Mapping) or not any(
+                node.get("kind") == "attachedTo" and (node.get("object") or {}).get("kind") == "self"
+                for node in _walk(where)):
+            return None
+        side, name = self._scope
+        kinds = sorted(kind for (q, kind), info in self.net.kinds.items()
+                       if q == side and (info.get("card") or kind) == name)
+        text = json.dumps(where)
+        terms = []
+        for owner, definitions in sorted(self.definitions.items()):
+            for card, definition in sorted(definitions.items()):
+                aura = '"Aura"' in text and "Aura" in str(definition.get("typeLine") or "")
+                equipment = '"Equipment"' in text and _is_type(definition, "Equipment") and owner == side
+                for kind in kinds if aura or equipment else []:
+                    place = f"enchants:{owner}:{card}:{side}:{kind}" if aura else f"carry:{owner}:{card}:{kind}"
+                    terms.append((1.0, place, False))
+        return Lin(0.0, tuple(terms), floor=0.0)
+
+    def _player_side(self, player: Any, side: str) -> str:
+        """The side a quantity's `player` names: the source's controller ("you", "controllerOf"
+        the source) is the ability's own side, whoever the effect reaches; an opponent the other."""
+        from .graph import other
+
+        who = (player or {}).get("kind") if isinstance(player, Mapping) else None
+        own = self._scope[0] if self._scope is not None else side
+        if who in {"controllerOf", "you"}:
+            return own
+        if who in {"opponentsOf", "opponent"}:
+            return other(own)
+        return side
+
+    def devotion(self, side: str, colors: Sequence[str]) -> Expr:
+        """Devotion to colours (CR 700.5): the mana symbols of those colours among the mana
+        costs of the side's permanents, each kind on the battlefield counted by its card's
+        symbols (a hybrid symbol of two of them counts once)."""
+        terms = []
+        for card, definition in sorted(self.definitions.get(side, {}).items()):
+            pips = _pips(str(definition.get("manaCost") or ""), colors)
+            if not pips:
+                continue
+            kinds = {kind for (q, kind), info in self.net.kinds.items() if q == side and (info.get("card") or kind) == card}
+            for kind in sorted(kinds | {card}):
+                terms += [(float(pips), f"{zone}:{side}:{kind}", False) for zone in BATTLEFIELD_ZONES]
+        entering = self._entering
+        own = _pips(str((self.definitions.get(side, {}).get(entering[1]) or {}).get("manaCost") or ""), colors) \
+            if entering is not None and entering[0] == side else 0
+        return Lin(float(own), tuple(terms), floor=0.0)
 
     def _named_count(self, where: Any, player: Any, side: str) -> Expr | None:
         """The permanents a filter finer than a card type accepts ("the number of Swamps you
@@ -1659,8 +2028,9 @@ class NetBuilder:
         if kind in {"powerOf", "toughnessOf"} and obj.get("kind") == "sacrificed":
             stat = str(quantity.get("stat") or ("power" if kind == "powerOf" else "toughness"))
             return tokens(f"bound:{stat}")
+        scoped = self.definitions.get(self._scope[0], {}).get(self._scope[1]) or {}
         if kind == "decisionResult" and str(quantity.get("decisionId")) == X_DECISION and \
-                _paid_x(self.definitions.get(self._scope[0], {}).get(self._scope[1]) or {}):
+                (_paid_x(scoped) or _spell_x(scoped)):
             return tokens(f"bound:chosen:{X_DECISION}")  # one value per variant (`chosen_variants`)
         if kind == "decisionResult" and str(quantity.get("decisionId")) in EVENT_AMOUNTS.values():
             return tokens(f"bound:event:{quantity.get('decisionId')}")  # the trigger's event (`trigger`)
@@ -1786,11 +2156,28 @@ class NetBuilder:
         draw_paths = {(e["from"], e["provenance"].get("path")) for e in edges
                       if e["type"] == "consumes" and str(e["from"]).endswith(":library")}
         ability_card = self.definitions.get(side, {}).get(name) or {}
-        for edge in edges:
+
+        def gated_edges() -> Iterator[Mapping[str, Any]]:
+            # an effect under "if X is N or more" (a conditional comparing the X paid with a
+            # number): its arcs count only for the X that meet it, once X is bound (`chosen_variants`)
+            for edge in edges:
+                gate = _x_gate(ability_card, str(edge.get("provenance", {}).get("path", "")))
+                n_in, n_out = len(inputs), len(outputs)
+                yield edge
+                if gate is not None:
+                    inputs[n_in:] = [(p, Least(w, gate)) for p, w in inputs[n_in:]]
+                    outputs[n_out:] = [(p, Least(w, gate)) for p, w in outputs[n_out:]]
+
+        for edge in gated_edges():
             kind = edge["type"]
             q = edge.get("quantity")
             if self._other_mode(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 continue  # an effect of a mode this move does not choose
+            if _kicked_branch(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+                # "if this spell was kicked": the net casts it without its kicker (no cost read),
+                # so the effects of the other branch are the ones done
+                self.net.unclassified[f"kicked:{edge.get('effect')}"] += 1
+                continue
             if _delayed(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 # a delayed trigger's effect ("at the beginning of the next end step, sacrifice
                 # it"): not done as the ability resolves, so the next main phase and combat do not see it
@@ -1800,7 +2187,9 @@ class NetBuilder:
                 _, owner, resource = str(edge["to"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
                 if resource == "hand":
-                    outputs.append((f"drawReq:{owner}", amount))
+                    arc = (f"drawReq:{owner}", amount)
+                    outputs.append(arc)
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "creatures" and edge.get("effect") == "modifyPowerToughness" and \
                         _shrink(self.definitions.get(side, {}).get(name) or {},
                                 str(edge.get("provenance", {}).get("path", ""))) is not None:
@@ -1832,8 +2221,20 @@ class NetBuilder:
                             token = f"token:{name}:{index}"
                             value = power_expr.constant() or 0.0
                             register_kind(self.net, owner, token, power=value, toughness=max(1.0, value), card=name)
+                        # a token with haste may attack at once: it enters ready
+                        ready = "haste" in self.net.kinds[(owner, token)]["keywords"]
                         outputs += [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
-                                    (f"new:{owner}:{token}", amount)]
+                                    (f"{'bf' if ready else 'new'}:{owner}:{token}", amount)]
+                        spec = (made or {}).get("token") if isinstance(made, Mapping) else None
+                        if isinstance(spec, Mapping) and "Artifact" in (spec.get("types") or []):
+                            outputs.append((f"artifacts:{owner}", amount))  # an artifact creature token
+                        outputs += self._tokens_enter(owner, token, amount)
+                        step = _delayed_exile_step(ability_card, str(edge.get("provenance", {}).get("path", "")))
+                        if step is not None:
+                            # "exile them at the beginning of the next end step": the tokens owed (`delayed_exiles`)
+                            place = self.net.place(f"delayed:{owner}:{token}:{step}", "rule", owner)
+                            self.delayed_exiles.add((owner, token, step))
+                            outputs.append((place, amount))
                 elif resource == "counters":
                     counter = str(edge.get("counter") or "")
                     outputs.append((f"poison:{owner}" if counter == "poison" else f"counters:{owner}", amount))
@@ -1894,7 +2295,9 @@ class NetBuilder:
                                and str(e["to"]).startswith(f"res:{other_side}:") for e in edges):
                         picks.append((edge, "target", resource))
                 elif resource == "hand" and (f"res:{owner}:library", edge["provenance"].get("path")) in draw_paths:
-                    outputs.append((f"drawReq:{owner}", amount))
+                    arc = (f"drawReq:{owner}", amount)
+                    outputs.append(arc)
+                    self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "hand" and edge.get("effect") == "discardCards":
                     # another player discards: as many as the hand holds, up to the count
                     taken = Least(amount, tokens(f"hand:{owner}"))
@@ -1910,8 +2313,8 @@ class NetBuilder:
             elif kind == "consumes" and edge["to"] == ability:
                 _, owner, resource = str(edge["from"]).split(":", 2)
                 amount = self.quantity(q, owner) if q is not None else const(1)
-                if resource == "life" and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
-                    continue  # a life cost: the rule's costs pay it, with its amount
+                if resource in {"life", "counters"} and ".costs[" in str(edge.get("provenance", {}).get("path", "")):
+                    continue  # a life or counter cost: the rule's costs pay it, with its amount
                 if resource == "life":
                     arc = (f"lifeLost:{owner}", self._unless_controls(amount, owner, edge.get("playerWhere")))
                     outputs.append(arc)
@@ -1938,6 +2341,8 @@ class NetBuilder:
                     picks.append((edge, source, target))
                 elif source == "graveyard" and target in {"creatures", "permanents"} and owner != owner_to:
                     picks.append((edge, source, target))  # another player's card, onto my battlefield
+                elif source == "graveyard" and target == "library" and owner == owner_to:
+                    picks.append((edge, source, target))  # a card of the graveyard put into the library
                 elif source == "hand" and target == "graveyard" and edge.get("keyword") == "cycling":
                     continue  # the card cycled: discarding it is the ability's cost (`costs`)
                 elif source == "hand" and target == "graveyard":
@@ -1960,7 +2365,16 @@ class NetBuilder:
                     self.net.unclassified[f"edge:moves:{source}->{target}"] += 1
         picks += self.grants(side, name, index)
         outputs += self._library_seen(side, name, index)
+        outputs += self._proliferate(side, name, index)
         return inputs, outputs, picks
+
+    def _proliferate(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
+        """Proliferate (CR 701.27): a request `prolif:side`, which `proliferates` turns into one
+        more of each kind of counter its controller chooses."""
+        rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
+        rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
+        count = sum(1 for e in _walk_effects(rule) if e.get("kind") == "proliferate")
+        return [(self.net.place(f"prolif:{side}", "event", side), const(float(count)))] if count else []
 
     def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
         """An ability that looks at the top cards of its controller's library and puts them back
@@ -1987,32 +2401,41 @@ class NetBuilder:
     def _note_player_arc(self, ability: str, side: str, name: str, edge: Mapping[str, Any], owner: str,
                          arc: tuple[str, Expr]) -> None:
         path = str(edge.get("provenance", {}).get("path", ""))
-        if _targets_a_player(self.definitions.get(side, {}).get(name) or {}, path):
-            self._player_arcs[ability].setdefault(path, {})[owner] = arc
+        definition = self.definitions.get(side, {}).get(name) or {}
+        if _targets_a_player(definition, path):
+            # the effects aimed at one chosen player (its life loss, its draws) move together
+            decision = _target_decision(definition, path, "player", "recipient") or {}
+            key = f"{path.split('.', 1)[0]}#{decision.get('id', path)}"
+            self._player_arcs[ability].setdefault(key, {}).setdefault(owner, []).append(arc)
 
     def player_variants(self, t: Transition, side: str, name: str) -> list[Transition]:
-        """An effect on a target player (damage to any target, "target player loses life")
-        reaches the one player chosen (CR 115.1): the move hits the opponent, and a variant
-        hits its controller instead. The walker gives the opponent's arc, and both players'
-        when it reads the target as either: the variant keeps one of them."""
+        """An effect on a target player (damage to any target, "target player loses life",
+        "target player draws") reaches the one player chosen (CR 115.1): the move hits the
+        opponent, and a variant hits its controller instead. The walker gives the opponent's arc,
+        and both players' when it reads the target as either: the variant keeps one of them. The
+        effects aimed at one chosen player move together (one variant, not one per effect)."""
         out = [t]
         prefix = f"ability:{side}:{name}"
         groups = [group for ability, paths in self._player_arcs.items() if ability.rsplit(":", 1)[0] == prefix
                   for group in paths.values()]
         for group in groups:
-            foe = group.get("opponent" if side == "me" else "me")
-            if foe is None:
+            foes = group.get("opponent" if side == "me" else "me") or []
+            if not foes:
                 continue
-            own = group.get(side)
+            owns = group.get(side) or []
             variants = []
             for base in out:
-                if not any(arc is foe for arc in base.outputs):
+                there = [f for f in foes if any(arc is f for arc in base.outputs)]
+                if not there:
                     variants.append(base)  # a variant aimed at a creature dropped the player's arc
                     continue
-                kept = [arc for arc in base.outputs if own is None or arc is not own]
-                aimed = [arc for arc in base.outputs if arc is not foe]
-                if own is None or not any(arc is own for arc in base.outputs):
-                    aimed.append((f"lifeLost:{side}", foe[1]))
+                kept = [arc for arc in base.outputs if not any(arc is o for o in owns)]
+                aimed = [arc for arc in base.outputs if not any(arc is f for f in foes)]
+                for foe in there:
+                    # the same effect on its controller: the walker's own arc, else the foe's mirrored
+                    place = f"{foe[0].rsplit(':', 1)[0]}:{side}"
+                    if not any(arc[0] == place and any(arc is o for o in owns) for arc in base.outputs):
+                        aimed.append((place, foe[1]))
                 variants.append(Transition(
                     base.id, base.kind, base.side, base.card, base.label, inputs=list(base.inputs),
                     reads=list(base.reads), guards=list(base.guards), outputs=kept, generic=base.generic,
@@ -2084,8 +2507,17 @@ class NetBuilder:
         self._bare_pumps = set()
         if targets:
             edges = self._modal_target_edges(base, [p[0] for p in targets])
-            variants = [variant for t in out for edge in edges for variant in self.expand_targets(t, edge)]
-            out = list({t.id: t for t in variants}.values())  # each mode's variants; the base once
+            # each mode's variants; the base once. A creature two modes may target (destroy it or
+            # return it) gets a variant per mode: the later mode's carries its name
+            by_id: dict[str, Transition] = {}
+            for edge in edges:
+                mode = self._edge_mode(base, edge)
+                for variant in (v for t in out for v in self.expand_targets(t, edge)):
+                    if variant.id in by_id and mode is not None and by_id[variant.id] is not variant and \
+                            any(arc not in by_id[variant.id].outputs for arc in variant.outputs):
+                        variant = replace(variant, id=f"{variant.id}#{mode}")
+                    by_id.setdefault(variant.id, variant)
+            out = list(by_id.values())
         for effect, _, keyword in grants[:2]:
             out = [variant for t in out for variant in self.expand_grant(t, effect, keyword)]
         kept = [t for t in out if t.id not in self._bare_pumps]
@@ -2191,6 +2623,14 @@ class NetBuilder:
         return condition.get("kind") == "selectionContains" and \
             selection.get("decisionId") == self._only_mode[0] and str(condition.get("value")) != self._only_mode[1]
 
+    def _edge_mode(self, base: Transition, edge: Mapping[str, Any]) -> str | None:
+        """The mode (a `selectionContains` value) whose conditional holds the effect of `edge`."""
+        source = self.definitions.get(str(base.side), {}).get(str(base.card)) or {}
+        head = re.match(r"rules\[\d+\]\.effects\[\d+\]", str(edge.get("provenance", {}).get("path", "")))
+        effect = _node_at(source.get("rules"), head.group(0)) if head else None
+        condition = effect.get("condition") or {} if isinstance(effect, Mapping) else {}
+        return str(condition["value"]) if condition.get("kind") == "selectionContains" and "value" in condition else None
+
     def _modal_target_edges(self, base: Transition, edges: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         """The target edges whose variants are expanded: the first one; or, for a spell whose
         caster chooses one mode (a `chooseModes` of at most 1) with a target in each mode's
@@ -2235,7 +2675,7 @@ class NetBuilder:
         out = [] if own else [base]
         pump = effect.get("pump")
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if kind == UNKNOWN_KIND:
+            if kind in UNKNOWN_KINDS:
                 continue
             if keyword in info["keywords"]:
                 continue
@@ -2274,12 +2714,24 @@ class NetBuilder:
                 outputs=[*moved, *outputs], generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "grant": keyword, "kind": kind},
             ))
+            if keyword not in {"cantBlock", "haste"} and not own and q == side:
+                # the creature of mine it goes on may be tapped, just arrived, or attacking and not
+                # blocked yet: it keeps its place, as its derived kind (a blocked attacker and a
+                # blocker are paired by kind, `pair:`, and keep theirs)
+                for zone in ("tapped", "new", "atk"):
+                    out.append(Transition(
+                        f"{base.id}+{keyword}@{kind}@{zone}", base.kind, base.side, base.card,
+                        f"{base.label}: {kind} gets {keyword}",
+                        inputs=[*base.inputs, (f"{zone}:{q}:{kind}", const(1))], reads=list(base.reads),
+                        guards=list(base.guards), outputs=[*moved, (f"{zone}:{q}:{derived}", const(1))],
+                        generic=base.generic, max_fires=base.max_fires,
+                        provenance={**base.provenance, "grant": keyword, "kind": kind}))
         if own:
             # a kind of the source that has the keyword already (an earlier activation made it,
             # or it has it printed): the ability may still be activated, its costs paid, with
             # nothing to move; its pump lands on that kind
             for (q, kind), info in sorted(self.net.kinds.items()):
-                if q != side or kind == UNKNOWN_KIND or keyword not in info["keywords"] or \
+                if q != side or kind in UNKNOWN_KINDS or keyword not in info["keywords"] or \
                         (info.get("base") or kind) != effect.get("source"):
                     continue
                 source_kind = str(info.get("base") or kind)
@@ -2375,7 +2827,7 @@ class NetBuilder:
         moves: dict[str, str] = {}
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
-            if q not in sides or kind == UNKNOWN_KIND or keyword in info["keywords"] or \
+            if q not in sides or kind in UNKNOWN_KINDS or keyword in info["keywords"] or \
                     (target.get("where") and definition is not None and not self.kind_accepts(definition, info, target["where"])):
                 continue
             if keyword == "haste":
@@ -2496,8 +2948,11 @@ class NetBuilder:
                     self._bare_pumps.add(base.id)  # the grant's base: gone once the grant is made
         if not sides:
             return [base]
+        # the opponent's creatures a variant takes, untapped or tapped, for "up to N targets" pairs
+        singles: list[tuple[str, str, list[tuple[str, Expr]], list[tuple[str, Expr]]]] = []
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if q not in sides or kind == UNKNOWN_KIND or another and q == side and info.get("card") == base.card:
+            returned: str | None = None
+            if q not in sides or kind in UNKNOWN_KINDS or another and q == side and info.get("card") == base.card:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if edge.get("filter") and not self.kind_accepts(definition, info, edge["filter"]):
@@ -2577,6 +3032,7 @@ class NetBuilder:
                 finish = [Guard(f"dmg:{q}:{kind}", ">=", const(info["toughness"] - damage))]
             ready = f"bf:{q}:{kind}"
             leave = [(ready, const(1)), (f"creatures:{q}", const(1)), (f"perms:{q}", const(1))]
+            outputs: list[tuple[str, Expr]]
             if effect == "tapPermanent":
                 inputs, outputs = [(ready, const(1))], [(f"tapped:{q}:{kind}", const(1))]
             elif effect == "gainControlPermanent":
@@ -2593,6 +3049,9 @@ class NetBuilder:
                 outputs = [] if info.get("token") else [(f"{zone}:{q}", const(1))]
                 if info.get("cardCopy") and zone != "exile":
                     outputs.append((f"{zone}:{q}:{info['card']}", const(1)))
+                back = self._returned_from_exile(source, path, effect, q, kind, info)
+                if back is not None:
+                    outputs, returned = back
                 if not info.get("token"):
                     outputs += self._exile_link(base, edge, effect, q, str(info.get("card") or kind))
             arcs = [arc for arc in base.outputs if face is None or arc is not face]
@@ -2611,14 +3070,19 @@ class NetBuilder:
                 variants = [(f"{'' if zone == 'bf' else '@' + zone}:mine", [(f"{zone}:{q}:{kind}", const(1)), *leave[1:]])
                             for zone in IDLE_ZONES]
             for suffix, taken in variants:
+                if q != side and suffix in {"", ":tapped"} and not finish and effect in PAIRED_EFFECTS \
+                        and returned is None:
+                    singles.append((kind, suffix, list[tuple[str, Expr]](taken), outputs))
                 out.append(Transition(
                     f"{base.id}@{kind}{suffix}", base.kind, base.side, base.card,
                     f"{base.label} -> {kind}{' (' + suffix.lstrip(':@') + ')' if suffix else ''}",
                     inputs=[*base.inputs, *taken], reads=list(base.reads), guards=[*base.guards, *finish],
                     outputs=[*arcs, *outputs], generic=base.generic, max_fires=base.max_fires,
-                    provenance={**base.provenance, "target": kind, "effect": effect},
+                    provenance={**base.provenance, "target": kind, "effect": effect,
+                                **({"picks": returned} if returned else {})},
                 ))
         self._follow_target(out[1:], decision, effect, sides, side)
+        out += self._target_pairs(base, decision, effect, side, singles, face)
         if resource in {"permanents", "artifacts"} and effect in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"}:
             out += self._noncreature_targets(base, edge, effect, sides, side, another)
         rule = _node_at(source.get("rules"), path.split(".", 1)[0])
@@ -2634,6 +3098,57 @@ class NetBuilder:
         # bonus would land on no creature the Engine lets it choose)
         return out[1:] if mandatory and len(out) > 1 and not (pump is not None and self._grant_pump) \
             else out
+
+    def _target_pairs(self, base: Transition, decision: Mapping[str, Any], effect: str, side: str,
+                      singles: list[tuple[str, str, list[tuple[str, Expr]], list[tuple[str, Expr]]]],
+                      face: Any) -> list[Transition]:
+        """"Up to N target creatures" (a `chooseTargets` of a maximum of 2 or more): beside the
+        single targets, one move per pair of the opponent's creatures it takes, untapped or tapped
+        (two of one kind while the kind has two), their arcs added up. Two at most: a cap that only
+        narrows the caster's options. For my own spells that loses proofs and never makes a false
+        one. On the opponent's, with more than two, it narrows their answers, so the moves count
+        `approxTargets`, for a proof to say it rests on that (CR 115.1, 601.2c)."""
+        most = decision.get("maximum")
+        most = most.get("value") if isinstance(most, Mapping) else most
+        if decision.get("kind") != "chooseTargets" or not isinstance(most, int | float) or most < 2 or len(singles) < 1:
+            return []
+        capped = most > 2 and side != "me"
+        arcs = [arc for arc in base.outputs if face is None or arc is not face]
+        out: list[Transition] = []
+        for i, (k1, s1, taken1, outs1) in enumerate(singles):
+            for k2, s2, taken2, outs2 in singles[i:]:
+                out.append(Transition(
+                    f"{base.id}@{k1}{s1}+{k2}{s2}", base.kind, base.side, base.card,
+                    f"{base.label} -> {k1}{s1} and {k2}{s2}",
+                    inputs=[*base.inputs, *_summed([*taken1, *taken2])], reads=list(base.reads),
+                    guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
+                    outputs=[*arcs, *_summed([*outs1, *outs2]),
+                             *([(self.net.place("approxTargets", "rule", None, conserved=False), const(1))]
+                               if capped else [])],
+                    provenance={**base.provenance, "target": k1, "targets": [k1, k2], "effect": effect}))
+        if capped:
+            for t in out:
+                t.provenance["approx"] = "targets"
+        return out
+
+    def _returned_from_exile(self, source: Mapping[str, Any], path: str, effect: str, q: str, kind: str,
+                             info: Mapping[str, Any]) -> tuple[list[tuple[str, Expr]], str] | None:
+        """A creature exiled, then returned to the battlefield by the same effect (`moveCards` of
+        the exiled object): it comes back under its owner's control as a new object (CR 400.7),
+        untapped and just arrived, as its card's own kind (what modified it is gone), and its
+        enter triggers fire (`picked_enters`, through the `picks` it is given). A token does not
+        come back (CR 111.7)."""
+        from .graph import other
+
+        if effect != "exilePermanent" or info.get("token") or \
+                not _exile_returns(_node_at(source.get("rules"), path.split(".", 1)[0])):
+            return None
+        card = str(info.get("card") or kind)
+        owner = other(q) if kind.startswith("stolen:") else q
+        if (owner, card) not in self.net.kinds:
+            return None
+        return [(self.net.place(f"new:{owner}:{card}", "zone", owner), const(1)),
+                (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1))], card
 
     def stolen_kind(self, side: str, owner: str, kind: str) -> str:
         """The kind on `side` of a creature of `owner`'s `kind` that `side` gains control of: an
@@ -2740,6 +3255,12 @@ class NetBuilder:
             controller = str(edge["to"]).split(":")[1]
             if target == "hand":
                 t.outputs += [(f"hand:{owner}:{name}", const(1)), (f"hand:{owner}", const(1))]
+            elif target == "library":
+                t.outputs += [(f"lib:{owner}:{name}", const(1)), (f"lib:{owner}", const(1))]
+                moved = _node_at((self.definitions.get(str(base.side), {}).get(str(base.card)) or {}).get("rules"),
+                                 str(edge.get("provenance", {}).get("path", "")))
+                if isinstance(moved, Mapping) and (moved.get("to") or {}).get("position") == "top":
+                    t.provenance["toTop"] = name  # on top: the known order (`known_library_order`)
             elif controller != owner:
                 # another player's card under my control: a creature of mine of a stolen kind, as
                 # the reader reads a creature whose owner does not control it
@@ -2862,12 +3383,32 @@ class NetBuilder:
             if _is_type(definition, card_type):
                 arcs.append((f"{place}:{side}", const(1)))
         arcs += self.net.cards.get(f"{side}:{name}", {}).get("presence", [])
+        printed = _starting_loyalty(definition)
+        if _is_type(definition, "Planeswalker") and printed is not None:
+            arcs += [(self.net.place(f"loyalty:{side}:{name}", "counter", side), const(float(printed))),
+                     (self.net.place(f"loyaltyKnown:{side}:{name}", "rule", side), const(1))]
         if (side, name) in self.net.equipment:
             arcs.append((self.net.place(f"loose:{side}:{name}", "rule", side, conserved=False), const(1)))
         event = "landEnters" if _is_type(definition, "Land") else "creatureEnters" if creature else None
         if event:
             arcs += self.signal(f"{event}:{side}", name)
         return arcs
+
+    def _tokens_enter(self, side: str, token: str, amount: Expr) -> list[tuple[str, Expr]]:
+        """Creature tokens made by an effect enter the battlefield (CR 111.1): "whenever a
+        creature enters" triggers fire once per token. A constant number of them is exact; a number
+        read as the move fires (X) fires them that many times while a listener is there."""
+        out: list[tuple[str, Expr]] = []
+        count = amount.constant()
+        for place, weight in self.signal(f"creatureEnters:{side}", token):
+            if not isinstance(weight, Lin):
+                continue
+            if count is not None:
+                if count > 0:
+                    out.append((place, Lin(weight.const * count, tuple((c * count, p, h) for c, p, h in weight.terms))))
+            else:
+                out.append((place, Least(amount, Lin(weight.const * 1e6, tuple((c * 1e6, p, h) for c, p, h in weight.terms)))))
+        return out
 
     def signal(self, event: str, entering: str | None = None) -> list[tuple[str, Expr]]:
         """The trigger places an event feeds, one token per source on the battlefield; a trigger
@@ -3045,7 +3586,10 @@ class NetBuilder:
         t.outputs += self.signal(f"spellCast:{side}")
         sacrificed = _sacrificed_creature(definition)
         spell_rules = [r for r in rules if r.get("kind") == "spellAbility"]
-        for chosen, numbers in self.chosen_variants(t, side, spell_rules):
+        # a spell's X: one cast per X, unless it picks X cards (`_x_picks` has a cast per X then)
+        x_in_cost = str(definition.get("manaCost") or "").count("{X}") \
+            if _spell_x(definition) and not any(_mentions_x(edge.get("quantity")) for edge, _, _ in picks) else 0
+        for chosen, numbers in self.chosen_variants(t, side, spell_rules, x_in_cost=x_in_cost):
             self._chosen = numbers  # the targets' damage reads the chosen number too
             cases = [c for x_case in self.x_variants(chosen, side, name, definition)
                      for copy_case in self.copy_variants(x_case, side, name, definition)
@@ -3053,14 +3597,15 @@ class NetBuilder:
             for case, case_picks in cases:
                 for transition in self.expand_picks(case, case_picks):
                     for variant in self.attach_variants(transition, side, name):
-                        for aimed in self.player_variants(variant, side, name):
+                        for aimed in (edict for player in self.player_variants(variant, side, name)
+                                      for edict in self.target_player_edict(player, side, name, spell_rules)):
                             for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
                                 for countered in self._spell_counters(paid, side, definition):
                                     self.net.add(countered)
             self._chosen = {}
 
     def chosen_variants(self, base: Transition, side: str, rules: Sequence[Mapping[str, Any]],
-                        paid_x: bool = False) -> list[tuple[Transition, dict[str, float]]]:
+                        paid_x: bool = False, x_in_cost: int = 0) -> list[tuple[Transition, dict[str, float]]]:
         """A number its controller chooses as the ability resolves (`chooseNumber`, "pay any
         amount of energy, deal that much"): one variant per number from the minimum to the maximum,
         each with the number in place of `bound:chosen:<binding>` (and in the damage its targets
@@ -3101,6 +3646,11 @@ class NetBuilder:
                 else:
                     self.net.unclassified[f"chooseNumber:maximum:{high.get('kind')}"] += 1
                     choices.append((str(effect["bind"]), 1, 1, None))
+        if x_in_cost and not choices:
+            # a spell's X, announced as it is cast and paid with its mana cost (CR 107.3, 601.2b):
+            # one cast per X
+            choices.append((X_DECISION, 0, MAX_CHOSEN, None))
+            x_cost = (x_in_cost, None)
         if not choices:
             return [(base, {})]
         if len(choices) > 1:
@@ -3108,7 +3658,11 @@ class NetBuilder:
             choices = choices[:1]
         binding, least, most, offset = choices[0]
         placeholder = f"bound:chosen:{binding}"
-        out = []
+        out: list[tuple[Transition, dict[str, float]]] = []
+        idle: list[tuple[Transition, dict[str, float]]] = []
+        """Choices that take and make nothing (X = 0 of an ability with no other cost): a free move
+        back to the same position, a cycle the proof numbers grow on without end, and never better
+        than not acting. Left out, unless every choice is one."""
         for n in range(least, most + 1):
             stats = {placeholder: const(float(n))}
             inputs = _bind_arcs(base.inputs, stats)
@@ -3132,14 +3686,27 @@ class NetBuilder:
                     generic = (side, const(x_paid))
                 elif isinstance(generic[1], Lin):
                     generic = (generic[0], Lin(generic[1].const + x_paid, generic[1].terms, generic[1].floor))
-            out.append((Transition(
+            # a "destroy each" under an X condition the X does not meet is not done
+            outputs = [(p, w) for p, w in outputs
+                       if not (p in self.each_destroys and not w.places() and w.value({}) <= 0)]
+            approximate: dict[str, str] = {}
+            if binding == X_DECISION and n == most == MAX_CHOSEN and side != "me":
+                # the opponent's X stops at MAX_CHOSEN: a larger X it could pay is a reply the
+                # net does not have, so a proof through its largest X is flagged (`approx` places)
+                outputs = [*outputs, (self.net.place("approxXCap", "rule", None, conserved=False), const(1))]
+                approximate = {"approximate": f"X stops at {MAX_CHOSEN}"}
+            noop = generic is None and not base.resets and not base.transfers and \
+                all(w.constant() == 0 for _, w in [*inputs, *outputs])
+            (idle if noop else out).append((Transition(
                 f"{base.id}:n{n}", base.kind, base.side, base.card, f"{base.label} (chooses {n})",
                 inputs=inputs, reads=_bind_arcs(base.reads, stats),
                 guards=[Guard(g.place, g.op, _bind_expr(g.rhs, stats), g.family) for g in base.guards],
                 outputs=outputs, generic=generic, max_fires=base.max_fires,
-                provenance={**base.provenance, "chosen": n},
+                # an X paid in the cost is the `xValue` the Engine shows on each activation option
+                provenance={**base.provenance, "chosen": n, **approximate,
+                            **({"x": n} if binding == X_DECISION and x_cost is not None else {})},
             ), {binding: float(n)}))
-        return out
+        return out or idle
 
     def x_variants(self, base: Transition, side: str, name: str, definition: Mapping[str, Any]) -> list[Transition]:
         """A creature that enters with counters for the X paid (CR 107.3): one cast per useful X
@@ -3202,7 +3769,7 @@ class NetBuilder:
         out = [base]  # it copies nothing: it enters as itself (with no toughness, it dies: `zero_toughness_dies`)
         for (q, kind), info in sorted(self.net.kinds.items()):
             copied = self.definitions.get(side, {}).get(str(info.get("card") or kind))
-            if q != side or kind in (UNKNOWN_KIND, name) or info.get("parents") or copied is None or \
+            if q != side or kind in (*UNKNOWN_KINDS, name) or info.get("parents") or copied is None or \
                     not self._matches(copied, choice):
                 continue
             enters, taken = self.enter_arcs(side, kind, copied), list[tuple[str, Expr]]()
@@ -3224,7 +3791,7 @@ class NetBuilder:
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
             printed = str(definition.get("toughness", ""))
-            if (q, kind) in self.shrunk and kind != UNKNOWN_KIND and (q, kind) not in self.zero_dies_done:
+            if (q, kind) in self.shrunk and kind not in UNKNOWN_KINDS and (q, kind) not in self.zero_dies_done:
                 # toughEot <= -(its body's toughness + its lasting bonuses)
                 rhs = Lin(-float(info["toughness"]), tuple((-c, place, h) for c, place, h in _lasting(q, kind, info, "tough")),
                           floor=-1e9)
@@ -3236,7 +3803,7 @@ class NetBuilder:
                         inputs=[(f"{zone}:{q}:{kind}", const(1)), *_dies(q)], outputs=_to_graveyard(q, info)))
                 self.zero_dies_done.add((q, kind))
                 continue
-            if kind == UNKNOWN_KIND or info.get("parents") or not printed.lstrip("-").isdigit() or float(printed) > 0:
+            if kind in UNKNOWN_KINDS or info.get("parents") or not printed.lstrip("-").isdigit() or float(printed) > 0:
                 continue
             # tough + toughEot <= -printed
             left = Lin(-float(printed), ((-1.0, f"toughEot:{q}:{kind}", False),), floor=-1e9)
@@ -3284,6 +3851,8 @@ class NetBuilder:
         derived kind `kind+keywords` (its body with the bonus), for as long as the Aura stays.
         A creature that grows with each Aura or Equipment attached to it (a static on itself
         counting the permanents attached to it) grows by that much more."""
+        if _enchants_land(self.definitions.get(side, {}).get(name) or {}):
+            return self.land_attach_variants(base, side, name)
         attached = getattr(self, "attached", {}).get(f"{side}:{name}")
         if not attached or (not attached["power"] and not attached["toughness"] and not attached["keywords"]
                             and not attached.get("counted")) or \
@@ -3292,17 +3861,20 @@ class NetBuilder:
             return [base]  # an Equipment enters attached to nothing (`equipment_moves`)
         from .graph import other
 
-        malus = attached["power"] < 0 or attached["toughness"] < 0
+        malus = attached["power"] < 0 or attached["toughness"] < 0 or bool(RESTRICTIONS & attached["keywords"])
         # the side it is meant for first; an Aura whose enchant filter names no controller may also
         # go on the other side's creature (a bonus on a creature that cannot block anyway)
         owners = [other(side) if malus else side]
         definition_of_aura = self.definitions.get(side, {}).get(name, {})
         if "controller" not in str(_enchant_filter(definition_of_aura)):
             owners.append(side if malus else other(side))
+        # "whenever enchanted creature deals damage, you gain that much life": its controller gains
+        # what the creature deals on whichever side it is (`_foreign_lifegain`), a line of its own
+        foreign_gain = LIFE_ON_DAMAGE in attached["keywords"]
         out: list[Transition] = []
         for (q, kind), info in sorted(self.net.kinds.items(), key=lambda item: (owners.index(item[0][0])
                                                                                if item[0][0] in owners else 9, item[0][1])):
-            if q not in owners or kind == UNKNOWN_KIND:
+            if q not in owners or kind in UNKNOWN_KINDS:
                 continue
             definition = self.definitions.get(q, {}).get(str(info.get("card")), {})
             more_power, more_toughness = _per_attachment(definition)
@@ -3314,7 +3886,7 @@ class NetBuilder:
             # changes nothing (it only lifts summoning sickness), and a derived kind per Aura with
             # haste doubled the combat of the kinds it may enchant
             extra = sorted(attached["keywords"] - set(info["keywords"]) - {"haste"}) \
-                if q == owners[0] or BLOCKS_ONLY_FLYERS in attached["keywords"] else []
+                if q == owners[0] or RESTRICTIONS & attached["keywords"] else []
             self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)  # the reader fills it
             if extra:
                 derived = derive_kind(self.net, q, kind, extra, power=info["power"] + power,
@@ -3339,8 +3911,28 @@ class NetBuilder:
                 guards=list(base.guards),
                 outputs=[*base.outputs, *outputs], generic=base.generic, max_fires=base.max_fires,
                 provenance={**base.provenance, "enchants": kind,
-                            **({"unlikely": True} if q != owners[0] else {})},
+                            **({"unlikely": True} if q != owners[0] and not foreign_gain else {})},
             ))
+        return out or [base]
+
+    def land_attach_variants(self, base: Transition, side: str, name: str) -> list[Transition]:
+        """An Aura that enchants a land (`_enchants_land`): one cast per land of its controller's,
+        by name, on one of them untapped or tapped, which links the Aura to that land
+        (`enchants:side:Aura:side:land`, which the reader also fills), so the abilities it grants
+        are the land's (`aura_abilities`). Which land of a name it is on is not told apart."""
+        out = []
+        for land, definition in sorted(self.definitions.get(side, {}).items()):
+            ready = f"bf:{side}:{land}"
+            if land in self.pieces[side] or not _is_type(definition, "Land") or ready not in self.net.places:
+                continue
+            link = self.net.place(f"enchants:{side}:{name}:{side}:{land}", "rule", side)
+            out.append(replace(
+                base, id=f"{base.id}@{land}", label=f"{base.label} on {land}", inputs=list(base.inputs),
+                reads=list(base.reads), resets=list(base.resets), transfers=list(base.transfers),
+                # a land of the name, untapped or tapped
+                guards=[*base.guards, Guard(ready, ">=", Lin(1.0, ((-1.0, f"tapped:{side}:{land}", False),),
+                                                             floor=-1e9))],
+                outputs=[*base.outputs, (link, const(1))], provenance={**base.provenance, "enchants": land}))
         return out or [base]
 
     def land_play(self, side: str, name: str, definition: Mapping[str, Any], *, card: str | None = None) -> None:
@@ -3404,15 +3996,17 @@ class NetBuilder:
                 once = self.net.place(f"once:{side}:{name}", "rule", side)
                 inputs.append((once, const(1)))
                 amount = float((cost.get("amount") or {}).get("value", 0) or 0)
+                loyalty = self.net.place(f"loyalty:{side}:{name}", "counter", side)  # the walker's own
                 if amount < 0:
-                    inputs.append((f"counters:{side}", const(-amount)))
+                    inputs.append((loyalty, const(-amount)))
                 else:
-                    outputs.append((f"counters:{side}", const(amount)))
+                    outputs.append((loyalty, const(amount)))
             elif kind in {"removeCounters", "payPlayerCounters"}:
                 inputs.append((f"counters:{side}", self.quantity(cost.get("count"), side)))
         if rule.get("activationLimit"):
             once = self.net.place(f"once:{side}:{name}", "rule", side)
-            inputs.append((once, const(1)))
+            if not any(place == once for place, _ in inputs):  # a loyalty cost is once per turn already
+                inputs.append((once, const(1)))
         if here == "bf":
             if tapped:
                 inputs.append((f"bf:{side}:{name}", const(1)))
@@ -3449,13 +4043,21 @@ class NetBuilder:
             return
         # its other effects (a painland's damage to its controller): the ability's own arcs
         ins, outs, _ = self.effect_arcs(side, name, index)
+        amount = _chosen_color_amount(rule)
         for choice, added in added_by_choice:
+            weights: dict[str, Expr] = {c: const(n) for c, n in added.items()}
+            if amount is not None and choice is not None:
+                # "add X mana of any one colour": X of the colour chosen (devotion to it, for one)
+                weights = {choice: self.devotion(self._player_side(amount.get("player"), side), [choice])
+                           if amount.get("kind") == "devotionToChosenColor"
+                           else self.quantity(amount, side)}
             t = Transition(
                 f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}", "mana", side, name,
-                f"{name} adds {''.join(c * n for c, n in added.items())}",
+                f"{name} adds {''.join(c * n for c, n in added.items()) if amount is None else 'X ' + str(choice)}",
                 inputs=[*inputs, *ins], reads=list(reads), generic=generic,
-                outputs=[*outputs, *outs, *[(f"mana:{side}:{c}", const(n)) for c, n in added.items()],
-                         (f"mana:{side}", const(sum(added.values())))],
+                outputs=[*outputs, *outs, *[(f"mana:{side}:{c}", w) for c, w in weights.items()],
+                         (f"mana:{side}", weights[choice] if amount is not None and choice is not None
+                          else const(sum(added.values())))],
                 provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
             )
             for anywhere in self.sacrificed_itself(t, side, name, rule):
@@ -3492,13 +4094,20 @@ class NetBuilder:
         if isinstance(condition, Mapping):
             self.activation_conditions.append((side, name, index, condition))
         self.self_pumps(t, side, name, rule)
+        added = _mana_added(rule)
+        if len(added) == 1 and added[0][0] is None and not any(p.startswith(f"mana:{side}") for p, _ in t.outputs):
+            # an ability that adds mana among other effects (it targets: not a mana ability, CR 605.1a)
+            t.outputs += [*[(f"mana:{side}:{c}", const(n)) for c, n in added[0][1].items()],
+                          (f"mana:{side}", const(sum(added[0][1].values())))]
         untaps = any(isinstance(e, Mapping) and e.get("kind") == "untapPermanent" for e in rule.get("effects") or [])
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
+        seen: set[tuple[Any, ...]] = set()
         for chosen, numbers in self.chosen_variants(t, side, [rule], paid_x=True):
             self._chosen = numbers  # the targets' damage reads the chosen number too
-            for transition in (aimed for picked in self.expand_picks(chosen, picks)
-                               for aimed in self.player_variants(picked, side, name)):
+            for transition in (each for picked in self.expand_picks(chosen, picks)
+                               for aimed in self.player_variants(picked, side, name)
+                               for each in self.each_target_player(aimed, side, name, rule)):
                 for paid in self.sacrifice_variants(transition, side, name, rule):
                     for discarded in self.discard_variants(paid, side, rule):
                         for countered in self.counter_variants(discarded, side, rule):
@@ -3506,6 +4115,10 @@ class NetBuilder:
                                 for anywhere in self.sacrificed_itself(variant, side, name, rule):
                                     for source in self.untapped_source(anywhere, side, name):
                                         for tapped in self.tap_chosen_variants(source, side, name, rule):
+                                            key = _move_key(tapped)
+                                            if key in seen:
+                                                continue  # the same move by other choices (sacrifices in another order)
+                                            seen.add(key)
                                             self.net.add(tapped)
                                             self._derive_target_base(tapped, transition)
             self._chosen = {}
@@ -3559,30 +4172,100 @@ class NetBuilder:
             guards=_guard_difference(variant.guards, _guard_difference(targeted.guards, base.guards)),
             provenance={k: v for k, v in variant.provenance.items() if k not in {"target", "effect", "targetId"}})
 
-    def granted_abilities(self) -> None:
-        """An activated ability a spell grants a target creature of its caster's until end of
-        turn (CR 613.1f): the cast has a variant per creature kind of that side, which leaves a
-        `granted` token on the kind; the ability, walked as a piece, is activated by a creature of
-        that kind (its {T} taps it) and uses the token up. The tokens go at the cleanup step."""
-        for side, granted in self.lent.items():
-            kinds = [kind for (q, kind) in sorted(self.net.kinds) if q == side and kind != UNKNOWN_KIND]
-            for card, pieces in granted.items():
-                for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == side
-                          and t.card == card]:
-                    if not kinds:
-                        break
+    def aura_abilities(self) -> None:
+        """An activated ability an Aura grants the creature it enchants (`aura_lent`): its moves,
+        walked as a piece of the creature's controller, are made by each creature kind the Aura
+        may enchant (`enchants:` read), the piece's places its; sacrificing "this creature" takes
+        the creature. An Aura on a land (`land_attach_variants`) grants it to each land it may be
+        linked to, by name (tapping the piece taps the land). The piece itself makes none."""
+        for (side, aura), lent in sorted(self.aura_lent.items()):
+            for q, piece in lent:
+                moves = [t for t in self.net.transitions.values() if t.card == piece and t.side == q]
+                for t in moves:
                     del self.net.transitions[t.id]
+                kinds = [kind for (s, kind) in sorted(self.net.kinds) if s == q
+                         and f"enchants:{side}:{aura}:{q}:{kind}" in self.net.places]
+                lands = {land for land, definition in self.definitions.get(q, {}).items()
+                         if _is_type(definition, "Land") and (q, land) not in self.net.kinds
+                         and f"enchants:{side}:{aura}:{q}:{land}" in self.net.places}
+                kinds += sorted(lands)
+                for t in moves:
                     for kind in kinds:
+                        mine = {f"{zone}:{q}:{piece}": f"{zone}:{q}:{kind}"
+                                for zone in (*BATTLEFIELD_ZONES, "boostEot", "toughEot")}
+
+                        def moved(arcs: list[tuple[str, Expr]], to: dict[str, str] = mine) -> list[tuple[str, Expr]]:
+                            return [(to.get(p, p), w) for p, w in arcs]
+
+                        inputs = moved(t.inputs)
+                        if kind not in lands and any(p in mine for p, _ in t.inputs) and \
+                                f"creatures:{q}" not in {p for p, _ in inputs}:
+                            inputs.append((f"creatures:{q}", const(1)))  # the creature itself is sacrificed
+                        made = replace(
+                            t, id=f"{t.id}@by:{kind}", inputs=inputs, outputs=moved(t.outputs),
+                            reads=[*moved(t.reads), (f"enchants:{side}:{aura}:{q}:{kind}", const(1))],
+                            guards=list(t.guards), resets=list(t.resets),
+                            provenance={**t.provenance, "grantedTo": kind, "grantedBy": aura})
+                        for variant in [made] if kind in lands else self._self_keywords(made, q, kind, piece):
+                            self.net.add(variant)
+
+    def _self_keywords(self, t: Transition, q: str, kind: str, piece: str) -> list[Transition]:
+        """A granted ability's "this creature gains <keyword> until end of turn": the creature of
+        `kind` the move reads as its source moves to its derived kind, in the zone it is in."""
+        info = self.net.kinds.get((q, kind))
+        rules = (self.definitions.get(q, {}).get(piece) or {}).get("rules") or []
+        keywords = [str(e.get("keyword")) for rule in rules if isinstance(rule, Mapping)
+                    for e in rule.get("effects") or [] if isinstance(e, Mapping) and e.get("kind") == "grantKeyword"
+                    and (e.get("object") or {}).get("kind") == "self" and e.get("keyword")]
+        out = [t]
+        for keyword in keywords:
+            if info is None or keyword in info["keywords"]:
+                continue
+            nxt = []
+            for made in out:
+                read = {p for p, _ in made.reads}
+                for variant in self._grant_self(made, q, kind, info, keyword):
+                    here = next((p for p, _ in variant.inputs[len(made.inputs):]), None)
+                    if here in read:  # the source as the move found it
+                        variant.reads = [(p, w) for p, w in variant.reads if p != here]
+                        nxt.append(variant)
+            out = nxt or out
+        return out
+
+    def granted_abilities(self) -> None:
+        """An activated ability a spell grants a target creature until end of turn (CR 613.1f):
+        the cast has a variant per creature kind the target may be (its caster's, and the other
+        player's when the candidates allow it), which leaves a `granted` token on the kind; the
+        ability, walked as a piece of the creature's controller (who activates it, CR 113.6), is
+        activated by a creature of that kind (its {T} taps it) and uses the token up. The tokens go
+        at the cleanup step."""
+        held: dict[tuple[str, str], list[tuple[str, list[str]]]] = defaultdict(list)
+        for holder, granted in self.lent.items():
+            for card, pieces in granted.items():
+                held[(self.lent_by.get((holder, card), holder), card)].append((holder, pieces))
+        for (caster, card), holders in sorted(held.items()):
+            for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == caster
+                      and t.card == card]:
+                variants = []
+                for holder, pieces in holders:
+                    theirs = "" if holder == caster else ":theirs"
+                    for kind in [k for (q, k) in sorted(self.net.kinds) if q == holder and k not in UNKNOWN_KINDS]:
                         for piece in pieces:
-                            self.net.place(f"granted:{side}:{piece}:{kind}", "rule", side)
-                        for zone in BATTLEFIELD_ZONES:
-                            self.net.add(Transition(
-                                f"{t.id}@granted:{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
-                                f"{t.label} -> {kind}", inputs=list(t.inputs),
-                                reads=[*t.reads, (f"{zone}:{side}:{kind}", const(1))], guards=list(t.guards),
-                                outputs=[*t.outputs, *((f"granted:{side}:{piece}:{kind}", const(1)) for piece in pieces)],
-                                resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
-                                provenance={**t.provenance, "granted": kind}))
+                            self.net.place(f"granted:{holder}:{piece}:{kind}", "rule", holder)
+                        variants += [Transition(
+                            f"{t.id}@granted:{kind}{'' if zone == 'bf' else '@' + zone}{theirs}", t.kind, t.side,
+                            t.card, f"{t.label} -> {kind}", inputs=list(t.inputs),
+                            reads=[*t.reads, (f"{zone}:{holder}:{kind}", const(1))], guards=list(t.guards),
+                            outputs=[*t.outputs, *((f"granted:{holder}:{piece}:{kind}", const(1)) for piece in pieces)],
+                            resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
+                            provenance={**t.provenance, "granted": kind}) for zone in BATTLEFIELD_ZONES]
+                if variants:
+                    del self.net.transitions[t.id]
+                    for variant in variants:
+                        self.net.add(variant)
+        for side, granted in self.lent.items():
+            kinds = [kind for (q, kind) in sorted(self.net.kinds) if q == side and kind not in UNKNOWN_KINDS]
+            for pieces in granted.values():
                 for piece in pieces:
                     for t in [t for t in self.net.transitions.values() if t.card == piece and t.side == side]:
                         del self.net.transitions[t.id]
@@ -3599,6 +4282,41 @@ class NetBuilder:
                                 reads=moved(t.reads), guards=list(t.guards), outputs=moved(t.outputs),
                                 resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
                                 provenance={**t.provenance, "grantedTo": kind}))
+
+    def named_searches(self) -> None:
+        """"Choose a card name; search target opponent's graveyard, hand and library for up to N
+        cards with that name and exile them; they shuffle and draw a card for each one exiled from
+        their hand" (`_named_search`). Finding none is always a choice (CR 701.19b): the cast
+        itself, exiling and drawing nothing. Then one move per card name of that player's list,
+        exiling the copies in their graveyard (up to N). Approximation, flagged on the moves
+        (`approximate`): copies in their hidden hand and library are not searched, so neither
+        are their exile and the draw."""
+        from .graph import other
+
+        for t in [t for t in self.net.transitions.values() if t.kind == "cast"]:
+            side = str(t.side)
+            most = _named_search(self.definitions.get(side, {}).get(str(t.card)) or {})
+            if most is None:
+                continue
+            foe = other(side)
+            # the walker's reading of the search: a fixed exile and draw, dropped
+            t.outputs = [(p, w) for p, w in t.outputs
+                         if p not in {f"exile:{foe}", f"libOut:{foe}", f"drawReq:{side}", f"drawReq:{foe}"}]
+            t.inputs = [(p, w) for p, w in t.inputs
+                        if p not in {f"gy:{foe}", f"hand:{foe}", f"lib:{foe}", f"libSeen:{foe}"}]
+            t.provenance = {**t.provenance, "named": None}
+            self.net.unclassified["chooseCardName:hiddenZones"] += 1
+            for name in sorted(self.counts.get(foe, {})):
+                place = f"gy:{foe}:{name}"
+                if place not in self.net.places:
+                    continue
+                taken = Least(const(most), tokens(place))
+                self.net.add(mark_approximate(self.net, replace(
+                    t, id=f"{t.id}#named:{name}", label=f"{t.label}, naming {name}", inputs=[
+                        *t.inputs, (place, taken), (f"gy:{foe}", taken)],
+                    guards=[*t.guards, Guard(place, ">=", const(1))], outputs=[*t.outputs, (f"exile:{foe}", taken)],
+                    provenance={**t.provenance, "named": name}),
+                    "NamedSearch", "copies in the hidden hand and library are not searched"))
 
     def fights(self) -> None:
         """A spell that has a creature of its caster's fight a creature of another player's
@@ -3620,8 +4338,8 @@ class NetBuilder:
                 if fight is None:
                     continue
                 pump = fight["pump"]
-                mine = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == side and k != UNKNOWN_KIND]
-                theirs = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == foe and k != UNKNOWN_KIND]
+                mine = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == side and k not in UNKNOWN_KINDS]
+                theirs = [(k, i) for (q, k), i in sorted(self.net.kinds.items()) if q == foe and k not in UNKNOWN_KINDS]
                 for t in [t for t in self.net.transitions.values() if t.kind == "cast" and t.side == side
                           and t.card == name]:
                     if not mine or not theirs:
@@ -3711,11 +4429,19 @@ class NetBuilder:
         for place, owner in self.net.pairs.items():
             pairs[owner].append(place)
         for (q, kind), info in sorted(self.net.kinds.items()):
-            marked = f"dmg:{q}:{kind}"
-            if kind == UNKNOWN_KIND or marked not in self.net.places:
-                continue
             others = tuple((-1.0, p, False) for p in (*(f"{zone}:{q}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
                                                          if zone != "bf"), *pairs.get((q, kind), [])))
+            minus = f"mctr:{q}:{kind}"
+            if kind not in UNKNOWN_KINDS and minus in self.net.places:
+                # its -1/-1 counters leave with the last creature of the kind (a new object, CR 400.7)
+                self.net.add(Transition(
+                    f"mctr:{q}:{kind}:leaves", "clear", q, info.get("card"), f"the counters on {kind} leave with it",
+                    urgent=True, guards=[Guard(minus, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others,
+                                                                                                          floor=-1e9))],
+                    inputs=[(minus, tokens(minus))]))
+            marked = f"dmg:{q}:{kind}"
+            if kind in UNKNOWN_KINDS or marked not in self.net.places:
+                continue
             self.net.add(Transition(
                 f"dmg:{q}:{kind}:leaves", "clear", q, info.get("card"), f"the damage on {kind} leaves with it",
                 urgent=True, guards=[Guard(marked, ">=", const(1e-9)), Guard(f"bf:{q}:{kind}", "<=", Lin(0.0, others,
@@ -3733,7 +4459,7 @@ class NetBuilder:
                         "Creature" not in str(where):
                     continue
                 for (q, kind), info in self.net.kinds.items():
-                    if kind == UNKNOWN_KIND or info.get("card") is None:
+                    if kind in UNKNOWN_KINDS or info.get("card") is None:
                         continue
                     creature = self.definitions.get(q, {}).get(str(info.get("card")))
                     if self.kind_accepts(creature, info, where):
@@ -3759,7 +4485,9 @@ class NetBuilder:
                      if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.count(":") >= 2]
             put = [(p.split(":", 2)[1], p.split(":", 2)[2]) for p, _ in t.outputs
                    if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.count(":") >= 2]
-            for source in [k for k in taken if k in links]:
+            # one creature of a kind changes kind per move: a second of it taken (sacrificed, say)
+            # takes no Aura along
+            for source in dict.fromkeys(k for k in taken if k in links):
                 card = (self.net.kinds.get(source) or {}).get("card")
                 target = next((k for k in put if k not in taken and (self.net.kinds.get(k) or {}).get("card") == card),
                               None)  # the same card as another kind: not a creature entering alongside
@@ -3770,6 +4498,24 @@ class NetBuilder:
                     new = self.net.place(f"enchants:{side}:{aura}:{target[0]}:{target[1]}", "rule", side)
                     t.inputs.append((old, Least(const(1), tokens(old))))
                     t.outputs.append((new, Least(const(1), tokens(old))))
+            # a move that turns every creature of a kind into another kind (a keyword granted to
+            # each creature) takes all their Auras along
+            moved: dict[tuple[str, str], tuple[str, str]] = {}
+            for source_place, target_place in t.transfers:
+                zone, _, rest = source_place.partition(":")
+                to_zone, _, to_rest = target_place.partition(":")
+                if zone not in BATTLEFIELD_ZONES or to_zone != zone or ":" not in rest or ":" not in to_rest:
+                    continue
+                q, kind = rest.split(":", 1)
+                to_q, to_kind = to_rest.split(":", 1)
+                if kind != to_kind and (q, kind) in links and q == to_q and \
+                        (self.net.kinds.get((q, kind)) or {}).get("card") == \
+                        (self.net.kinds.get((q, to_kind)) or {}).get("card"):
+                    moved.setdefault((q, kind), (q, to_kind))
+            for (q, kind), (_, to_kind) in moved.items():
+                for side, aura in links[(q, kind)]:
+                    new = self.net.place(f"enchants:{side}:{aura}:{q}:{to_kind}", "rule", side)
+                    t.transfers.append((f"enchants:{side}:{aura}:{q}:{kind}", new))
         pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
         for place, owner in self.net.pairs.items():
             pairs[owner].append(place)
@@ -3837,7 +4583,7 @@ class NetBuilder:
                 # not its maker
                 made = kind.startswith("token:")
                 definition = MADE_TOKEN if made else self.definitions.get(q, {}).get(str(info.get("card") or kind))
-                if k_side != q or kind == UNKNOWN_KIND or definition is None or \
+                if k_side != q or kind in UNKNOWN_KINDS or definition is None or \
                         not self.kind_accepts(definition, info, where):
                     continue
                 for zone in BATTLEFIELD_ZONES:
@@ -3974,7 +4720,7 @@ class NetBuilder:
                 for (side, kind), info in sorted(self.net.kinds.items()):
                     card = str(info.get("card") or kind)
                     definition = self.definitions[q].get(card) or self.definitions[other(q)].get(card)
-                    if side != q or kind == UNKNOWN_KIND or definition is None or \
+                    if side != q or kind in UNKNOWN_KINDS or definition is None or \
                             not _kind_matches(definition, info["keywords"], where, self._matches):
                         continue
                     kept.append((self.net.place(f"swept:{q}:{kind}", "rule", q), weight))
@@ -4135,7 +4881,7 @@ class NetBuilder:
         self.per_kind.add(place)
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
-            if q != side or kind == UNKNOWN_KIND or info.get("parents") or kind.startswith("stolen:") or \
+            if q != side or kind in UNKNOWN_KINDS or info.get("parents") or kind.startswith("stolen:") or \
                     definition is None or (where and not self._matches(definition, where)):
                 continue
             here = self.net.place(f"{place}@{kind}", "event", side, f"{kind} enters")
@@ -4184,16 +4930,25 @@ class NetBuilder:
         where it is (attached to nothing, or to a creature kind) to a creature kind of its
         controller's: its power and toughness leave the old kind's `boost` and `tough` for the new
         one's. Or it stays where it is: attaching it to the creature it is on does nothing
-        (CR 701.3b). Base kinds only (a derived kind reads its parent's bonus); its keywords do not
-        move with it."""
+        (CR 701.3b). Base kinds only (a derived kind reads its parent's bonus). The keywords it
+        gives move with it: the creature it is on is of its kind with those keywords (`worn`),
+        and back to its own kind when it moves on."""
         for (side, name), bonus in sorted(self.net.equipment.items()):
+            extra: tuple[str, ...] = tuple(bonus.get("keywords") or ())
+
+            def worn(kind: str, side: str = side, extra: tuple[str, ...] = extra) -> str:
+                info = self.net.kinds[(side, kind)]
+                if not set(extra) - set(info["keywords"]):
+                    return kind  # it has them already
+                return derive_kind(self.net, side, kind, extra, power=info["power"], toughness=info["toughness"])
+
             request = f"equipReq:{side}:{name}"
             if request not in self.net.places:
                 continue
             self.net.add(Transition(f"attach:{side}:{name}:stays", "attach", side, name, f"{name} stays",
                                     inputs=[(request, const(1))], provenance={"card": name, "attach": "stays"}))
             kinds = [k for (q, k), info in sorted(self.net.kinds.items())
-                     if q == side and k != UNKNOWN_KIND and not info.get("parents") and not k.startswith("stolen:")]
+                     if q == side and k not in UNKNOWN_KINDS and not info.get("parents") and not k.startswith("stolen:")]
             requests = [(request, None), *((f"{request}>{k}", k) for k in kinds if f"{request}>{k}" in self.net.places)]
             once = self._not_moved_this_turn(side, name)
             moved = [(guard.place, const(1)) for guard in once]  # it has moved this turn
@@ -4215,24 +4970,104 @@ class NetBuilder:
                     gone: list[tuple[str, Expr]] = \
                         [] if info.get("token") else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))]
                     left = [(f"{'' if where == 'bf' else '@' + where}:sacrificed",
-                             [(f"{where}:{side}:{source}", const(1)), (f"creatures:{side}", const(1)),
+                             [(f"{where}:{side}:{worn(source)}", const(1)), (f"creatures:{side}", const(1)),
                               (f"perms:{side}", const(1))], gone) for where in IDLE_ZONES]
+                elif source is not None and worn(source) != source:
+                    # the creature it leaves loses the keywords it gave, wherever it is
+                    left = [(f"{'' if where == 'bf' else '@' + where}:off",
+                             [(f"{where}:{side}:{worn(source)}", const(1))], [(f"{where}:{side}:{source}", const(1))])
+                            for where in IDLE_ZONES]
                 for (ask, only), kind in ((r, k) for r in requests for k in kinds):
                     if kind == source or only not in {None, kind}:
                         continue
                     carry = self.net.place(f"carry:{side}:{name}:{kind}", "rule", side, conserved=False)
+                    dressed = worn(kind)
                     for zone in IDLE_ZONES:
+                        # the creature it goes to takes the keywords it gives
+                        on: tuple[list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]]] = \
+                            ([], [(f"{zone}:{side}:{kind}", const(1))], []) if dressed == kind else \
+                            ([(f"{zone}:{side}:{kind}", const(1))], [], [(f"{zone}:{side}:{dressed}", const(1))])
                         for suffix, taken, dead in left:
                             self.net.add(Transition(
                                 f"attach:{side}:{name}:{source or 'loose'}{suffix}>{kind}{'' if zone == 'bf' else '@' + zone}"
                                 f"{'' if only is None else ':entered'}",
                                 "attach", side, name, f"{name} moves to {kind}",
-                                inputs=[(ask, const(1)), (held, const(1)), *taken],
-                                reads=[(f"{zone}:{side}:{kind}", const(1))], guards=list(once),
-                                outputs=[(carry, const(1)), *off, *moved, *dead,
+                                inputs=[(ask, const(1)), (held, const(1)), *taken, *on[0]],
+                                reads=on[1], guards=list(once),
+                                outputs=[(carry, const(1)), *off, *moved, *dead, *on[2],
                                          (f"boost:{side}:{kind}", carried_const(bonus["power"])),
                                          (f"tough:{side}:{kind}", carried_const(bonus["toughness"]))],
                                 provenance={"card": name, "attach": kind}))
+
+    def poison_grants(self) -> None:
+        """A creature that has a combat keyword while an opponent has at least n poison counters
+        (`_poison_condition`): its kind with the keyword, moved to and back as the condition
+        changes (urgent, as a static applies, CR 611.3a): on the battlefield, and as an unblocked
+        attacker (`atk`, `struck`, `done`: a poison counter from a first strike gives it the keyword
+        for the regular damage step). A blocked attacker or a blocker keeps its kind (its pair)."""
+        from .graph import other
+
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions.get(side, {}).items()):
+                for rule in definition.get("rules") or []:
+                    if not isinstance(rule, Mapping) or rule.get("kind") != "staticAbility":
+                        continue
+                    least = _poison_condition(rule.get("condition"))
+                    keywords = [str(m.get("keyword")) for m in rule.get("modifiers") or []
+                                if isinstance(m, Mapping) and m.get("kind") == "grantKeyword" and
+                                (m.get("objects") or {}).get("kind") == "self" and m.get("keyword") in COMBAT_KEYWORDS]
+                    if least is None or not keywords:
+                        continue
+                    self.net.poison_keywords[(side, name)] = (least, tuple(keywords))
+                    poison = f"poison:{other(side)}"
+                    for (q, kind), info in sorted(self.net.kinds.items()):
+                        if q != side or info.get("card") != name or info.get("parents") or \
+                                not set(keywords) - set(info["keywords"]):
+                            continue
+                        derived = derive_kind(self.net, q, kind, keywords, power=info["power"],
+                                              toughness=info["toughness"])
+                        if derived == kind:
+                            continue
+                        for zone in (*IDLE_ZONES, "atk", "struck", "done"):
+                            for place in (f"{zone}:{q}:{kind}", f"{zone}:{q}:{derived}"):
+                                self.net.place(place, "combat" if zone not in IDLE_ZONES else "card", q)
+                            for tid, src, dst, guard in (
+                                    (f"gains:{q}:{kind}@{zone}", kind, derived, Guard(poison, ">=", const(least))),
+                                    (f"loses:{q}:{derived}@{zone}", derived, kind,
+                                     Guard(poison, "<=", const(least - 1)))):
+                                self.net.add(Transition(tid, "static", q, name, f"{src} becomes {dst}", urgent=True,
+                                                        inputs=[(f"{zone}:{q}:{src}", const(1))], guards=[guard],
+                                                        outputs=[(f"{zone}:{q}:{dst}", const(1))],
+                                                        provenance={"card": name, "path": "condition"}))
+
+    def proliferates(self) -> None:
+        """A proliferate request resolves at once: one more poison counter on each opponent who
+        has one, one more +1/+1 counter on each of its controller's creature kinds that have one,
+        one more -1/-1 counter on each of the opponent's that have one. A deliberate
+        under-approximation: the player chooses any subset (CR 701.27a); this is the subset that
+        helps them, never a counter that hurts them, so a proof that uses it holds."""
+        from .graph import other
+
+        for side in self.net.players:
+            request = f"prolif:{side}"
+            if request not in self.net.places:
+                continue
+            foe = other(side)
+
+            def one(place: str) -> Expr:
+                return Least(const(1), tokens(place))
+
+            outputs: list[tuple[str, Expr]] = [(f"poison:{foe}", one(f"poison:{foe}"))]
+            for (q, kind) in sorted(self.net.kinds):
+                plus, minus = f"ctr:{q}:{kind}", f"mctr:{q}:{kind}"
+                if q == side and plus in self.net.places:
+                    outputs += [(plus, one(plus)), (f"boost:{q}:{kind}", one(plus)), (f"tough:{q}:{kind}", one(plus))]
+                if q == foe and minus in self.net.places:
+                    down = Lin(0.0, ((-1.0, minus, False),), floor=-1.0)  # -1 while it has one
+                    outputs += [(minus, one(minus)), (f"boost:{q}:{kind}", down), (f"tough:{q}:{kind}", down)]
+            self.net.add(Transition(f"proliferate:{side}", "trigger", side, None, f"{side} proliferates",
+                                    inputs=[(request, const(1))], outputs=outputs, urgent=True,
+                                    provenance={"path": "proliferate"}))
 
     def exile_instead(self) -> None:
         """A card that reaches a graveyard while that graveyard is replaced by exile (`gyExile`)
@@ -4291,6 +5126,10 @@ class NetBuilder:
                      if not (n in self.pieces[side] and _is_type(d, "Ability"))
                      and (not candidates.get("where") or self._matches(d, candidates["where"]))
                      and not (candidates.get("excludeSource") and n == name)]
+            if _creatures_may_match(candidates.get("where")):
+                # a creature no list names (a card or a token) may be one the filter takes (its
+                # subtypes are not known)
+                names += [k for k in UNKNOWN_KINDS if (side, k) in self.net.kinds]
             variants: list[Transition] = []
             for base in out:
                 for pick in combinations_with_replacement(names, count):
@@ -4345,6 +5184,45 @@ class NetBuilder:
         return out
 
     def counter_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """Counters put by the effects (`_counter_variants_of`); counters put in the branches of a
+        `conditional` ("put a +1/+1 counter; if a creature died this turn, three instead") come
+        from the branch that applies, not both: a case where its condition holds (guarded) with
+        the `then` counters, and one where it does not with the `else` counters. A condition the
+        net cannot read leaves both cases open, one of them to be chosen."""
+        from .cast_profile import _walk
+
+        # counters in both branches: one or the other ("... instead"); counters in one branch only
+        # (an empty `else`) keep the move as it was
+        conditionals = [e for e in _walk(rule.get("effects")) if e.get("kind") == "conditional" and
+                        all(any(isinstance(x, Mapping) and x.get("kind") == "putCounters" for x in _walk(e.get(branch)))
+                            for branch in ("then", "else"))]
+        if not conditionals:
+            return self._counter_variants_of(base, side, rule, set())
+        out: list[Transition] = []
+        for choice in product(("then", "else"), repeat=len(conditionals)):
+            guards: list[Guard] = []
+            skip: set[int] = set()
+            outputs = list(base.outputs)
+            for branch, conditional in zip(choice, conditionals, strict=True):
+                read = _condition_guards(conditional.get("condition"), side)
+                if read is None:
+                    self.net.unclassified[f"conditionalCounters:{(conditional.get('condition') or {}).get('kind')}"] += 1
+                else:
+                    guards += read[0] if branch == "then" else read[1]
+                dropped = [x for x in _walk(conditional.get("else" if branch == "then" else "then"))
+                           if x.get("kind") == "putCounters"]
+                skip |= {id(x) for x in dropped}
+                for x in dropped:  # the side's counter count the walker gave the branch left out
+                    k = _number((x.get("count") or {}).get("value"))
+                    arc = next((a for a in outputs if a[0].startswith("counters:") and a[1].constant() == k), None)
+                    if arc is not None:
+                        outputs.remove(arc)
+            case = replace(base, id=f"{base.id}:{'.'.join(choice)}", guards=[*base.guards, *guards], outputs=outputs)
+            out += self._counter_variants_of(case, side, rule, skip)
+        return out
+
+    def _counter_variants_of(self, base: Transition, side: str, rule: Mapping[str, Any],
+                             skip: set[int]) -> list[Transition]:
         """+1/+1 or -1/-1 counters put on a target creature, or on a creature chosen as the
         effect resolves (`choosePermanents`, at any depth of the effects): one variant per creature
         kind the filter accepts (either side unless the filter names a controller), whose lasting
@@ -4359,7 +5237,8 @@ class NetBuilder:
         chosen = {str(e.get("id")): e for e in _walk(rule.get("effects")) if e.get("kind") == "choosePermanents"}
         out = [base]
         for effect in _walk(rule.get("effects")):
-            if effect.get("kind") != "putCounters" or effect.get("counter") not in {"+1/+1", "-1/-1"}:
+            if effect.get("kind") != "putCounters" or effect.get("counter") not in {"+1/+1", "-1/-1"} or \
+                    id(effect) in skip:
                 continue
             target = effect.get("permanent") or {}
             count = (effect.get("count") or {})
@@ -4383,7 +5262,7 @@ class NetBuilder:
                 counted = [arc for arc in t.outputs if arc[0].startswith("counters:")]
                 kept = [arc for arc in t.outputs if arc not in counted[:1]]
                 for (q, kind), info in sorted(self.net.kinds.items()):
-                    if q not in sides or kind == UNKNOWN_KIND:
+                    if q not in sides or kind in UNKNOWN_KINDS:
                         continue
                     definition = self.definitions.get(q, {}).get(str(info.get("card")))
                     if where and definition is not None and not self.kind_accepts(definition, info, where):
@@ -4404,7 +5283,8 @@ class NetBuilder:
                             outputs=[*kept, (f"boost:{q}:{kind}", carried_const(placed)),
                                      (f"tough:{q}:{kind}", carried_const(placed)),
                                      *([(self.net.place(f"ctr:{q}:{kind}", "rule", q), const(placed))]
-                                       if placed > 0 else [])],
+                                       if placed > 0 else
+                                       [(self.net.place(f"mctr:{q}:{kind}", "rule", q), const(-placed))])],
                             provenance={**t.provenance, "counters": kind},
                         ))
             out = variants or out
@@ -4437,7 +5317,7 @@ class NetBuilder:
             for t in out:
                 for (q, kind), info in sorted(self.net.kinds.items()):
                     definition = self.definitions.get(q, {}).get(str(info.get("card")))
-                    if q not in sides or kind == UNKNOWN_KIND or \
+                    if q not in sides or kind in UNKNOWN_KINDS or \
                             (where and definition is not None and not self.kind_accepts(definition, info, where)):
                         continue
                     shield = self.net.place(f"shield:{q}:{kind}", "rule", q, conserved=False)
@@ -4516,6 +5396,70 @@ class NetBuilder:
                 self.net.add(regenerated)
                 self.target_bases[regenerated.id] = base
 
+    def _regenerate(self, t: Transition, q: str, kind: str, where: str, suffix: str = "#regenerated") -> Transition:
+        """`t` where a regeneration shield replaces the creature's destruction (CR 701.15b): the
+        shield is used, the creature (taken from `where`) stays, tapped, its damage removed and
+        out of combat, instead of dying."""
+        scratch = (*COMBAT_SCRATCH, "pair")
+        out = [place for place in self.net.places if place.split(":")[0] in scratch and any(
+            place.split(":")[i:i + 2] == [q, kind] for i in range(1, len(place.split(":")) - 1))]
+        kept = [(p, w) for p, w in t.inputs if p in {where, f"doom:{q}:{kind}"} or p.startswith("blockedKind:")]
+        return replace(t, id=f"{t.id}{suffix}", label=f"{t.label} (regenerates)",
+                       inputs=[*kept, (f"shield:{q}:{kind}", const(1))],
+                       outputs=[(f"tapped:{q}:{kind}", const(1))],
+                       guards=[g for g in t.guards if not g.place.startswith("shield:")],
+                       resets=[*t.resets, f"dmg:{q}:{kind}", *(out if where.split(":")[0] not in IDLE_ZONES else [])],
+                       provenance={**t.provenance, "regenerated": kind})
+
+    def damage_regenerations(self) -> None:
+        """A creature that dies of lethal damage (CR 704.5g) is destroyed: a regeneration shield
+        on its kind replaces that (`_regenerate`), the damage removed."""
+        for t in list(self.net.transitions.values()):
+            if t.kind != "die" or not t.urgent:
+                continue
+            marked = next((p for p, _ in t.inputs if p.startswith("dmg:")), None)
+            if marked is None:
+                continue
+            _, q, kind = marked.split(":", 2)
+            shield = f"shield:{q}:{kind}"
+            where = next((p for p, _ in t.inputs if p.split(":")[0] in (*BATTLEFIELD_ZONES, "pair")
+                          and p.split(":")[1:3] == [q, kind]), None)
+            if shield not in self.net.places or where is None:
+                continue
+            t.guards.append(Guard(shield, "<=", const(0)))
+            self.net.add(self._regenerate(t, q, kind, where))
+
+    def dooms(self) -> None:
+        """A pending destruction (`doom:side:kind`, a `DESTROYS_DAMAGED` strike): once the combat
+        damage and its deaths are done, the creature hit is destroyed (a shield regenerates it,
+        `_regenerate`); one already gone owes nothing."""
+        for place in sorted(p for p in self.net.places if p.startswith("doom:")):
+            _, q, kind = place.split(":", 2)
+            info = self.net.kinds.get((q, kind))
+            if info is None:
+                continue
+            shield = f"shield:{q}:{kind}"
+            wheres = [f"{zone}:{q}:{kind}" for zone in BATTLEFIELD_ZONES] + \
+                [p for p in self.net.places if p.startswith(f"pair:{q}:{kind}:")]
+            for where in wheres:
+                blocked = [(f"blockedKind:{q}:{kind}", Least(const(1), tokens(f"blockedKind:{q}:{kind}")))] \
+                    if where.startswith("pair:") else []
+                at = f"pair:{where.split(':', 3)[3]}" if where.startswith("pair:") else where.split(":")[0]
+                destroyed = Transition(
+                    f"{place}@{at}",
+                    "die", q, info["card"], f"{kind} is destroyed (the damage it was dealt)", urgent=True, priority=-1,
+                    inputs=[(place, const(1)), (where, const(1)), *blocked, *_dies(q)],
+                    guards=[Guard(shield, "<=", const(0))] if shield in self.net.places else [],
+                    outputs=list(_to_graveyard(q, info)), provenance={"card": kind, "doom": True})
+                self.net.add(destroyed)
+                if shield in self.net.places:
+                    self.net.add(self._regenerate(destroyed, q, kind, where))
+            others = tuple((-1.0, p, False) for p in wheres[1:])
+            self.net.add(Transition(
+                f"{place}:gone", "clear", q, info["card"], f"no {kind} left to destroy", urgent=True, priority=-1,
+                guards=[Guard(place, ">=", const(1)), Guard(wheres[0], "<=", Lin(0.0, others, floor=-BIG_GUARD))],
+                inputs=[(place, tokens(place))]))
+
     def _each_counters(self, t: Transition, side: str, target: Mapping[str, Any], amount: float,
                        extra: Mapping[str, float] | None = None) -> Transition:
         """Counters put on each creature a filter accepts (CR 122.1): each creature kind of the
@@ -4531,7 +5475,7 @@ class NetBuilder:
         outputs = [arc for arc in t.outputs if arc not in counted[:1]]
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
-            if q not in sides or kind == UNKNOWN_KIND or (target.get("where") and definition is not None
+            if q not in sides or kind in UNKNOWN_KINDS or (target.get("where") and definition is not None
                                                            and not self._matches(definition, target["where"])):
                 continue
             # amount while the kind is on the battlefield, else 0: max(amount, amount * creatures)
@@ -4586,9 +5530,11 @@ class NetBuilder:
                 counted = next((arc for arc in t.outputs if arc[0] == f"counters:{side}"), None)
                 if counted is not None:
                     t.outputs.remove(counted)
+                t.provenance = {**t.provenance, "selfPump": f"{side}:{name}"}
                 t.outputs += [(f"boost:{side}:{name}", carried_const(amount)),
                               (f"tough:{side}:{name}", carried_const(amount)),
-                              *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(amount))] if amount > 0 else [])]
+                              *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(amount))] if amount > 0 else
+                                [(self.net.place(f"mctr:{side}:{name}", "rule", side), const(-amount))])]
                 continue
             if not isinstance(effect, Mapping) or effect.get("kind") != "modifyPowerToughness" or \
                     (effect.get("object") or {}).get("kind") != "self" or not effect.get("duration"):
@@ -4603,6 +5549,7 @@ class NetBuilder:
                 t.outputs.remove(side_wide)
             t.outputs += [(f"boostEot:{side}:{name}", carried_const(amounts[0])),
                           (f"toughEot:{side}:{name}", carried_const(amounts[1]))]
+            t.provenance = {**t.provenance, "selfPump": f"{side}:{name}"}
 
     def discard_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
         """A cost that discards a card the controller chooses from their hand: one activation per
@@ -4644,7 +5591,10 @@ class NetBuilder:
             if not isinstance(cost, Mapping) or cost.get("kind") != "sacrificePermanent":
                 continue
             chosen = cost.get("permanent") or {}
-            decision = decisions.get(str(chosen.get("id"))) if chosen.get("kind") == "chosenObject" else None
+            # one of the objects a choice of several picks ("sacrifice two other creatures":
+            # `decision:0`, `decision:1`)
+            decision = decisions.get(str(chosen.get("id"))) or decisions.get(str(chosen.get("id")).rsplit(":", 1)[0]) \
+                if chosen.get("kind") == "chosenObject" else None
             if decision is None:
                 continue
             candidates = decision.get("candidates") or {}
@@ -4663,7 +5613,123 @@ class NetBuilder:
                 out = variants
                 continue
             out = [v for t in out for v in self.own_sacrifices(t, side, name, where, bool(candidates.get("excludeSource")))]
+        # two sacrifices of the same choice: A then B is B then A
+        seen: set[tuple[Any, ...]] = set()
+        unique = []
+        for t in out:
+            if (key := _move_key(t)) not in seen:
+                seen.add(key)
+                unique.append(t)
+        return unique
+
+    def each_target_player(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """"Target players each lose N life and sacrifice a creature" (`forEachPlayer` over the
+        chosen target players, its effects performed by each): one move aimed at the opponent and
+        one at both players (aiming at its controller alone is left out). Each player aimed at
+        loses the life and sacrifices a creature: the controller one of its choice (a variant per
+        kind; none when it has none); the opponent one of theirs, a pending `edict:` the
+        opponent's urgent moves settle (`edicts`). The walker reads those effects as the
+        controller's: their arcs are replaced."""
+        from .cast_profile import _walk
+        from .graph import other
+
+        loss, sacrifices, where = 0.0, 0, None
+        for each in rule.get("effects") or []:
+            if not isinstance(each, Mapping) or each.get("kind") != "forEachPlayer" or \
+                    (each.get("players") or {}).get("kind") != "chosenTargets":
+                continue
+            for node in _walk(each.get("effects")):
+                performer = node.get("performer") or {}
+                if performer.get("kind") != "boundValue" or performer.get("id") != each.get("bind"):
+                    continue
+                if node.get("kind") == "loseLife" and (amount := self.quantity(node.get("amount"), side).constant()):
+                    loss += amount
+                elif node.get("kind") == "sacrificePermanents":
+                    sacrifices += int(_number((node.get("count") or {}).get("value")) or 1)
+                    where = node.get("where")
+        if not loss and not sacrifices:
+            return [t]
+        base = list(t.outputs)
+        if loss:
+            arc = next((a for a in base if a[0] == f"lifeLost:{side}" and a[1].constant() == loss), None)
+            if arc is not None:
+                base.remove(arc)
+        # the walker's count of the controller's sacrifice: the controller's own sacrifice takes
+        # it in its place (`own_sacrifices`), a move that does not aim at the controller drops it
+        unaimed = list(t.inputs)
+        for _ in range(sacrifices):
+            arc = next((a for a in unaimed if a[0] in {f"creatures:{side}", f"perms:{side}"}), None)
+            if arc is not None:
+                unaimed.remove(arc)
+        out: list[Transition] = []
+        foe = other(side)
+        for aimed in ((foe,), (side, foe)):
+            tag = "each" if len(aimed) == 2 else "opponent"
+            inputs = list(t.inputs) if side in aimed else unaimed
+            owed = [(f"edict:{foe}", const(sacrifices))] if sacrifices else []
+            case = replace(t, id=f"{t.id}@{tag}", label=f"{t.label}, aimed at {tag}", inputs=list(inputs),
+                           outputs=[*base, *[(f"lifeLost:{q}", const(loss)) for q in aimed if loss], *owed],
+                           provenance={**t.provenance, "targetPlayers": list(aimed)})
+            if sacrifices:
+                self.edict_filters[foe] = where
+            if side not in aimed or not sacrifices:
+                out.append(case)
+                continue
+            kinds = self.own_sacrifices(case, side, name, where, False)
+            out += [replace(k, id=f"{case.id}~{side}:{k.id[len(case.id) + 1:]}") for k in kinds]
+            # the controller has no creature: it sacrifices none
+            out.append(replace(case, id=f"{case.id}~{side}:none",
+                               guards=[*case.guards, Guard(f"creatures:{side}", "<=", const(0))]))
         return out
+
+    def target_player_edict(self, t: Transition, side: str, name: str,
+                            rules: Sequence[Mapping[str, Any]]) -> list[Transition]:
+        """"Target player sacrifices a creature" (CR 701.21a: the player chosen picks one of
+        theirs, `_target_player_edict`): aimed at the opponent, a pending `edict:` their urgent
+        moves settle (`edicts`); aimed at its controller, when the target may be either player,
+        a variant per creature kind of theirs it may sacrifice, and one when it has none."""
+        from .graph import other
+
+        found = next((e for e in (_target_player_edict(rule) for rule in rules) if e is not None), None)
+        if found is None:
+            return [t]
+        where, count, either = found
+        foe = other(side)
+        self.edict_filters[foe] = where
+        out = [replace(t, id=f"{t.id}>opponent", label=f"{t.label}, aimed at the opponent",
+                       inputs=list(t.inputs), outputs=[*t.outputs, (f"edict:{foe}", const(count))],
+                       provenance={**t.provenance, "targetPlayer": "opponent"})]
+        if not either:
+            return out
+        mine = replace(t, id=f"{t.id}>me", label=f"{t.label}, aimed at its controller", inputs=list(t.inputs),
+                       outputs=list(t.outputs), provenance={**t.provenance, "targetPlayer": "me"})
+        out += self.own_sacrifices(mine, side, name, where, False)
+        out.append(replace(mine, id=f"{mine.id}:none", guards=[*mine.guards, Guard(f"creatures:{side}", "<=", const(0))]))
+        return out
+
+    def edicts(self) -> None:
+        """A creature a player owes to an opponent's "each target player sacrifices a creature"
+        (`edict:side`): the player sacrifices it at once, their choice, read as their weakest kind
+        first (the order of the urgent moves); one with no creature owes nothing."""
+        for side, where in sorted(self.edict_filters.items()):
+            owed = f"edict:{side}"
+            self.net.place(owed, "rule", side)
+            kinds = sorted(((info.get("power") or 0.0, kind, info) for (q, kind), info in self.net.kinds.items()
+                            if q == side), key=lambda item: (item[0], item[1]))
+            for _, kind, info in kinds:
+                definition = self.definitions.get(side, {}).get(str(info.get("card")))
+                if where and definition is not None and not self.kind_accepts(definition, info, where):
+                    continue
+                for zone in (*IDLE_ZONES, "atk"):
+                    self.net.add(Transition(
+                        f"{owed}:{kind}{'' if zone == 'bf' else '@' + zone}", "sacrifice", side, kind,
+                        f"{side} sacrifices {kind}", urgent=True,
+                        inputs=[(owed, const(1)), (f"{zone}:{side}:{kind}", const(1)), *_dies(side)],
+                        outputs=list(_to_graveyard(side, info)), provenance={"card": kind, "edict": True}))
+            self.net.add(Transition(
+                f"{owed}:none", "clear", side, None, f"{side} has no creature to sacrifice", urgent=True,
+                guards=[Guard(owed, ">=", const(1)), Guard(f"creatures:{side}", "<=", const(0))],
+                inputs=[(owed, tokens(owed))]))
 
     def own_card_sacrifices(self, t: Transition, side: str, name: str, where: Any,
                             exclude_source: bool) -> list[Transition]:
@@ -4703,7 +5769,7 @@ class NetBuilder:
         base_inputs = [arc for arc in t.inputs if arc is not counted]
         variants = []
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if q != side or kind == UNKNOWN_KIND:
+            if q != side or kind in UNKNOWN_KINDS:
                 continue
             if exclude_source and info.get("card") == name:
                 continue
@@ -4791,7 +5857,13 @@ class NetBuilder:
 
         event = rule.get("event") or {}
         events = event.get("events") if event.get("kind") == "oneOf" else [event]
+        # an enter trigger's arcs fold into the move that brings the permanent in, which reads
+        # them before it is there: what counts the permanent counts it too (`devotion`)
+        self._entering = (side, name) if any(
+            isinstance(e, Mapping) and e.get("kind") == "enterBattlefield" and (e.get("object") or {}).get("kind") == "self"
+            for e in events or []) else None
         arcs = self.effect_arcs(side, name, index)
+        self._entering = None
         for item in events or []:
             kind = item.get("kind")
             obj = (item.get("object") or {}).get("kind")
@@ -4832,6 +5904,13 @@ class NetBuilder:
                 label = "attacks"
             elif kind == "combatDamageToPlayer" and (item.get("source") or {}).get("kind") == "self":
                 label = "deals combat damage to a player"
+            elif kind == "attachedPermanentDied":
+                label = "the creature it is attached to dies"
+            elif _destroys_damaged(rule):
+                continue  # read as its kind's keyword in combat (`DESTROYS_DAMAGED`)
+            elif kind == "sagaChapterReached" and obj == "self":
+                chapters = {int(_number(c.get("value"))) for c in item.get("chapters") or [] if isinstance(c, Mapping)}
+                label = "chapter " + ", ".join(str(c) for c in sorted(chapters))
             else:
                 self.net.unclassified[f"trigger:{kind}"] += 1
                 continue
@@ -4851,6 +5930,10 @@ class NetBuilder:
                 event_name = "landEnters" if kind == "landPlayed" or "Land" in types else "creatureEnters"
                 for s in sides:
                     self.listeners[f"{event_name}:{s}"].append((place, side, name))
+            elif kind == "attachedPermanentDied":
+                self.attached_deaths.append((place, side, name))  # `attached_death_signals`
+            elif kind == "sagaChapterReached":
+                self.saga_chapters[(side, name)] += [(chapter, place) for chapter in sorted(chapters)]  # `sagas`
             elif kind in LEAVE_EVENTS:
                 watched = None if obj == "self" else \
                     ([other(side)] if player in {"opponent", "opponentsOf"} else [side] if player in {"controllerOf", "you"}
@@ -4865,6 +5948,15 @@ class NetBuilder:
                 provenance={"card": name, "ability": index, "path": f"rules[{index}].event"},
             )
             self.self_pumps(t, side, name, rule)  # "this creature gets +N/+N": on its own kind
+            counted = _creature_count_guards(rule.get("condition"), side)
+            if counted is not None:
+                # "if <a player> controls no creatures" (an intervening if, CR 603.4): the trigger
+                # resolves only while it holds, and otherwise does nothing
+                t.guards += counted[0]
+                self.net.add(Transition(
+                    f"{t.id}:unmet", "trigger", side, name, f"{name} trigger (its condition fails)",
+                    inputs=[(place, const(1))], guards=counted[1],
+                    provenance={"card": name, "ability": index, "path": f"rules[{index}].condition"}))
             from .cast_profile import _walk
 
             attach = [node for node in _walk(rule.get("effects")) if node.get("kind") == "attachPermanent"
@@ -4912,6 +6004,11 @@ class NetBuilder:
         """Per attacking player: (mana per attacker, source card's `side:name`) of each attack tax."""
         self.permissions: dict[str, str] = {}
         self.attached: dict[str, dict[str, Any]] = {}
+        self.life_gain_plus: list[tuple[str, str, str, float]] = []
+        self.anthem_others: list[tuple[str, str, float, float, tuple[str, ...]]] = []
+        """(side, card, +X, +Y, its battlefield places): "other <filter> you control get +X/+Y"
+        reaching the card's own copies."""
+        """(player whose gains grow, side, card, amount): "you gain that much plus N instead"."""
         self.attach_arcs: dict[tuple[str, str], list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]],
                                                           list[tuple[str, Expr]]]]] = defaultdict(list)
         """Per Aura, the arcs of each attachment its cast makes: (kind, inputs, reads, outputs)."""
@@ -5003,6 +6100,11 @@ class NetBuilder:
                                                    conserved=False)
                             self.prohibited[f"instant:{s}"].append(place)
                             presence.append((place, const(1)))
+                elif _smaller_cant_block(modifier):
+                    # "creatures with power less than this creature's can't block it": a guard on
+                    # each block of it (`power_block_restrictions`)
+                    self.net.families["block:smallerPower"] += 1
+                    self.smaller_cant_block.add((side, name))
                 elif _blocks_only_flyers(modifier) and (modifier.get("blockers") or {}).get("kind") in \
                         {"self", "attachedPermanent"}:
                     # "can block only creatures with flying": a keyword of the kind (`_keywords`),
@@ -5074,6 +6176,8 @@ class NetBuilder:
                             filtered = self._filtered_anthem(side, name, modifier)
                             presence += filtered if filtered is not None else \
                                 [(f"anthem:{side}", const(float(power.get("value") or 0)))]
+                elif kind == "replaceLifeGain" and self._life_gain_plus(side, name, modifier):
+                    self.net.families["replace:lifeGain"] += 1
                 else:
                     self.net.unclassified[f"modifier:{kind}"] += 1
             if gate:
@@ -5215,6 +6319,16 @@ class NetBuilder:
             return False
         count = counts[0]
         player = count.get("player") or {}
+        if count.get("kind") in {"countOpponentCounters", "countPlayerCounters"}:
+            # a player's poison counters: the count reads their place
+            from .graph import other
+
+            whose = side if player.get("kind") in {"controllerOf", "you"} else other(side)
+            poisoned = other(whose) if count.get("kind") == "countOpponentCounters" else whose
+            place = self.net.place(f"counted:{len(self.count_filters)}", "rule", None, conserved=False)
+            self.count_filters[place] = ((), {"poison": poisoned})
+            self.count_bonuses_of.append((place, target, side, name, parsed[0][0], parsed[1][0]))  # type: ignore[index]
+            return True
         if count.get("allPlayers"):
             sides: tuple[str, ...] = tuple(self.net.players)
         elif not player or (player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") == "self"):
@@ -5237,6 +6351,8 @@ class NetBuilder:
         it enchants (`enchants`), and its cast gives the count at once (`attach_variants`)."""
         for place, (sides, where) in sorted(self.count_filters.items()):
             terms: list[tuple[float, str, bool]] = []
+            if isinstance(where, Mapping) and set(where) == {"poison"}:
+                terms.append((1.0, f"poison:{where['poison']}", False))
             for q in sides:
                 for card, definition in sorted(self.definitions.get(q, {}).items()):
                     if not self._matches(definition, where):
@@ -5290,7 +6406,7 @@ class NetBuilder:
         accepted: dict[str, Mapping[str, Any]] = {}
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind))
-            if q != side or kind == UNKNOWN_KIND or definition is None or another and info.get("card") == name or \
+            if q != side or kind in UNKNOWN_KINDS or definition is None or another and info.get("card") == name or \
                     where and not self.kind_accepts(definition, info, where):
                 continue
             accepted[kind] = info
@@ -5300,6 +6416,16 @@ class NetBuilder:
                 continue  # a derived kind reads its parents' lasting bonus (`power_of`): not twice
             arcs += [(place, carried_const(amount)) for place, amount in
                      ((f"boost:{side}:{kind}", power), (f"tough:{side}:{kind}", toughness)) if amount]
+        own = self.definitions.get(side, {}).get(name)
+        if another and (side, name) in self.net.kinds and own is not None and \
+                (not where or self.kind_accepts(own, self.net.kinds[(side, name)], where)):
+            # "other ... you control": each copy gives the others; one entering gets it from a copy
+            # already there (read before it enters), and `anthems_leave` takes it back
+            zones = tuple(f"{zone}:{side}:{name}" for zone in BATTLEFIELD_ZONES)
+            self.anthem_others.append((side, name, power, toughness, zones))
+            arcs += [(place, Least(const(amount), Lin(0.0, tuple((amount, z, False) for z in zones))))
+                     for place, amount in ((f"boost:{side}:{name}", power), (f"tough:{side}:{name}", toughness))
+                     if amount > 0]
         return arcs
 
     def _matches(self, definition: Mapping[str, Any], where: Any) -> bool:
@@ -5339,7 +6465,8 @@ class NetBuilder:
                         self.net.kinds[(side, name)].update(cardCopy=False, token=True)
                     elif name in self.faces[side]:
                         self.net.kinds[(side, name)]["card"] = self.faces[side][name]  # a face dies as its card
-            register_kind(self.net, side, UNKNOWN_KIND, power=0.0, toughness=1.0)
+            for unknown in UNKNOWN_KINDS:
+                register_kind(self.net, side, unknown, power=0.0, toughness=1.0)
         self.base_kinds = frozenset(self.net.kinds)
         for (side, kind), info in self.seed_kinds.items():
             if (side, kind) not in self.net.kinds:
@@ -5367,7 +6494,10 @@ class NetBuilder:
             side, name = key.split(":", 1)
             if _is_type(self.definitions[side].get(name) or {}, "Equipment") and \
                     (attached["power"] or attached["toughness"]):
-                self.net.equipment[(side, name)] = {"power": attached["power"], "toughness": attached["toughness"]}
+                self.net.equipment[(side, name)] = {
+                    "power": attached["power"], "toughness": attached["toughness"],
+                    # the combat keywords it gives move with it (haste only lifts summoning sickness)
+                    "keywords": tuple(sorted(k for k in attached["keywords"] if k in COMBAT_KEYWORDS and k != "haste"))}
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
                 rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping)]
@@ -5398,6 +6528,7 @@ class NetBuilder:
         self.casts()
         self.picked_enters()
         self.granted_abilities()
+        self.named_searches()
         self.derived_abilities()
         self.fights()
         self.untargetable_targets()
@@ -5407,31 +6538,351 @@ class NetBuilder:
         self.sweeps()
         self.destroy_each()
         self.add_land_untaps()
+        self.poison_grants()
         add_control_net(self.net)
+        self.proliferates()
+        self.sagas()
+        self.edicts()
         self.attack_restrictions()
+        self.power_block_restrictions()
         self.regenerations()
         self.zero_toughness_dies()
         self.damage_leaves()
+        self.damage_regenerations()
+        self.dooms()
         self.aura_links()
+        self.aura_abilities()
         self.auras_fall()
         self.auras_leave()
         self.count_bonuses()
         self.artifacts_leave()
+        self.anthems_leave()
         self.left_this_turn()
         self.activation_gates()
         self.held_targets()
         self.exile_returns()
         self.draws_at_once()
+        self.dredges()
+        self.delayed_exile_moves()
         self.zone_change_signals()
+        self.attached_death_signals()
         self.combat_signals()
+        self.life_gain_bonuses()
         self.player_signals()
         self.library_seen_leaves()
         self.milled_names()
         self.known_library_order()
+        self.unseen_draws()
         self.forced_triggers()
         self.attach_at_once()
+        self.colors_spent_counters()
+        self.own_discards_named()
+        self.target_controller_draws()
+        self.targeted_pumps()
+        self.walkers_die()
+        self.self_pumps_shared()
+        self.lost_players_triggers()
+        self.attacks_declared_first()
+        self.generic_splits()
+        merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
+
+    def own_discards_named(self) -> None:
+        """"Discard a card" of the effect's controller's own choice (not a cost, which
+        `discard_variants` names): one move per card of theirs, which goes from their hand to their
+        graveyard by name. The unnamed move stays, for a hand the net cannot name."""
+        for t in list(self.net.transitions.values()):
+            side = t.side
+            if side is None or t.provenance.get("discards"):
+                continue
+            arc = next((w for p, w in t.outputs if p == f"discarded:{side}"), None)
+            if not (isinstance(arc, Least) and arc.a.constant() == 1.0
+                    and isinstance(arc.b, Lin) and [term[1] for term in arc.b.terms] == [f"hand:{side}"]):
+                continue
+            for card in sorted(self.definitions.get(side, {})):
+                if f"hand:{side}:{card}" not in self.net.places:
+                    continue
+                self.net.add(replace(
+                    t, id=f"{t.id}-{card}", label=f"{t.label}, discarding {card}",
+                    inputs=[*t.inputs, (f"hand:{side}:{card}", const(1))], reads=list(t.reads),
+                    resets=list(t.resets), transfers=list(t.transfers), guards=list(t.guards),
+                    outputs=[*t.outputs, (self.net.place(f"gy:{side}:{card}", "card", side), const(1))],
+                    provenance={**t.provenance, "discards": card}))
+
+
+    def target_controller_draws(self) -> None:
+        """"The controller of the chosen target draws N" (a `drawCards` whose player is the
+        controller of a `chosenTarget`): only the chosen permanent's controller draws. The walker
+        reads the player as either side; a move aimed at one permanent (its `targetKind`) keeps
+        that side's draw."""
+        from .graph import other
+
+        for t in self.net.transitions.values():
+            aimed = t.provenance.get("targetKind")
+            if t.side is None or not aimed or not t.provenance.get("targetId"):
+                continue
+            rules = (self.definitions.get(t.side, {}).get(str(t.card)) or {}).get("rules") or []
+            rule = _node_at(rules, str(t.provenance.get("path") or ""))
+            # a cast's path is its mana cost: the card's spell abilities
+            effects = [e for r in ([rule] if isinstance(rule, Mapping) and "effects" in rule else
+                                   [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"]
+                                   if t.kind == "cast" else [])
+                       for e in r.get("effects") or []]
+            draws = [e for e in effects if isinstance(e, Mapping) and e.get("kind") == "drawCards"
+                     and (e.get("player") or {}).get("kind") == "controllerOf"
+                     and ((e.get("player") or {}).get("object") or {}).get("kind") == "chosenTarget"
+                     and ((e.get("player") or {}).get("object") or {}).get("id") == t.provenance.get("targetId")]
+            if draws:
+                gone = f"drawReq:{other(str(aimed[0]))}"
+                t.outputs = [arc for arc in t.outputs if arc[0] != gone]
+
+
+    def targeted_pumps(self) -> None:
+        """"Target creature you control gets +X/+Y until end of turn" (a `modifyPowerToughness` on a
+        `chosenTarget` among its controller's creatures): one move per creature kind of theirs, the
+        pump on that kind's `boostEot` and `toughEot` (toughness included), in place of the
+        side-wide power the edge gave. The kind's bonus is one creature's: shared over its
+        creatures (`self_pumps_shared`). A move that already put it on a kind (a keyword grant)
+        is left as it is."""
+        for t in list(self.net.transitions.values()):
+            side = t.side
+            if side is None or t.provenance.get("grant") or t.provenance.get("selfPump"):
+                continue
+            wide = [(p, w) for p, w in t.outputs if p == f"powerEot:{side}" and w.constant() is not None]
+            if len(wide) != 1:
+                continue
+            rules = (self.definitions.get(side, {}).get(str(t.card)) or {}).get("rules") or []
+            rule = _node_at(rules, str(t.provenance.get("path") or ""))
+            found = [rule] if isinstance(rule, Mapping) and "effects" in rule else \
+                [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] if t.kind == "cast" else []
+            pump: tuple[float, float] | None = None
+            for r in found:
+                decisions = {str(d.get("id")): d for d in ((r.get("declaration") or {}).get("decisions") or [])
+                             if isinstance(d, Mapping)}
+                for e in r.get("effects") or []:
+                    target = (e.get("object") or {}) if isinstance(e, Mapping) else {}
+                    if e.get("kind") != "modifyPowerToughness" or not e.get("duration") or \
+                            target.get("kind") != "chosenTarget":
+                        continue
+                    decision = decisions.get(str(target.get("id"))) or {}
+                    controller = ((decision.get("candidates") or {}).get("controller") or {})
+                    values = [e.get(key) or {} for key in ("power", "toughness")]
+                    if controller.get("kind") == "controllerOf" and \
+                            (controller.get("object") or {}).get("kind") == "self" and \
+                            all(v.get("kind") == "integer" for v in values):
+                        pump = (_number(values[0].get("value")), _number(values[1].get("value")))
+            if pump is None or wide[0][1].constant() != pump[0]:
+                continue
+            kinds = [kind for (q, kind), info in sorted(self.net.kinds.items())
+                     if q == side and kind not in UNKNOWN_KINDS and not kind.startswith("token:")]
+            if not kinds:
+                continue
+            del self.net.transitions[t.id]
+            for kind in kinds:
+                held = [f"{zone}:{side}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
+                        if f"{zone}:{side}:{kind}" in self.net.places]
+                self.net.add(replace(
+                    t, id=f"{t.id}@pump:{kind}", label=f"{t.label} on {kind}",
+                    inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers),
+                    guards=[*t.guards, Guard(held[0], ">=", Lin(1.0, tuple((-1.0, z, False) for z in held[1:]),
+                                                              floor=-1e9))],
+                    outputs=[arc for arc in t.outputs if arc is not wide[0] and arc != wide[0]] +
+                    [(f"boostEot:{side}:{kind}", carried_const(pump[0])),
+                     (f"toughEot:{side}:{kind}", carried_const(pump[1]))],
+                    provenance={**t.provenance, "selfPump": f"{side}:{kind}", "pumped": kind}))
+
+
+    def walkers_die(self) -> None:
+        """A planeswalker with no loyalty goes to its owner's graveyard (CR 704.5i), as a
+        state-based check, once its loyalty is known (read from its counters, or printed and put
+        on it as it enters: the Engine's card has no printed loyalty)."""
+        for side in self.net.players:
+            for name, definition in sorted(self.definitions.get(side, {}).items()):
+                loyalty = f"loyalty:{side}:{name}"
+                if not _is_type(definition, "Planeswalker") or loyalty not in self.net.places:
+                    continue
+                known = self.net.place(f"loyaltyKnown:{side}:{name}", "rule", side)
+                self.net.add(Transition(
+                    f"walkerDies:{side}:{name}", "die", side, name, f"{name} has no loyalty left", urgent=True,
+                    guards=[Guard(known, ">=", const(1)), Guard(loyalty, "<=", const(0))],
+                    inputs=[(f"bf:{side}:{name}", const(1)), (f"perms:{side}", const(1)), (known, const(1))],
+                    outputs=[(self.net.place(f"gy:{side}:{name}", "card", side), const(1)), (f"gy:{side}", const(1))]))
+
+
+    def generic_splits(self) -> None:
+        """The generic part of a cost may be paid with any mana in the pool (CR 601.2h, 106.4):
+        `fire` pays it greedily (colourless first, then the most plentiful colour), one fixed
+        choice, when a later cost may need the colour it spends. Each move with a constant generic
+        part gets one variant per colour that pays one of it with that colour, the rest as before:
+        one per distinct first mana spent. A variant whose payment is the greedy one reaches the
+        same marking as the move (a search's seen markings drop it); colourless, always spent
+        first, has none."""
+        for t in list(self.net.transitions.values()):
+            if t.generic is None:
+                continue
+            side, amount = t.generic
+            n = amount.constant()
+            if n is None or n < 1:
+                continue
+            pool = f"mana:{side}"
+            for color in COLORS:
+                if color == "C":
+                    continue
+                place = f"mana:{side}:{color}"
+                inputs, ok = list(t.inputs), True
+                for target in (place, pool):
+                    at = [i for i, (p, _) in enumerate(inputs) if p == target]
+                    if not at:
+                        inputs.append((target, const(1)))
+                    elif (w := inputs[at[0]][1].constant()) is not None and len(at) == 1:
+                        inputs[at[0]] = (target, const(w + 1))
+                    else:
+                        ok = False
+                if not ok:
+                    continue
+                guards, outputs = list(t.guards), list(t.outputs)
+                if t.max_fires is not None:
+                    # a limited move's variants count against its own limit (`fired:<move>`)
+                    fired = self.net.place(f"fired:{t.id}", "rule", side, conserved=False)
+                    guards.append(Guard(fired, "<=", const(t.max_fires - 1)))
+                    outputs.append((fired, const(1)))
+                self.net.add(replace(
+                    t, id=f"{t.id}@gen:{color}", label=f"{t.label} (pays its generic with {color} first)",
+                    inputs=inputs, reads=list(t.reads), guards=guards, outputs=outputs, max_fires=None,
+                    resets=list(t.resets), transfers=list(t.transfers),
+                    generic=(side, const(n - 1)) if n > 1 else None,
+                    provenance={**t.provenance, "genericFirst": color}))
+
+    def colors_spent_counters(self) -> None:
+        """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a
+        `putEnteringCounters` counting `colorsOfManaSpentToCastSource`, its own or the one of the
+        creature a clone copies, CR 707.2): one cast per set of extra colours its controller's mana
+        can make, each paid with one mana of that colour from the generic part. With k colours
+        spent it enters as `counted_kind` k, a kind of its own with k counters in its body: two of
+        them with different counters are not one kind (one power), as a fight or a block needs."""
+        from itertools import combinations
+
+        makes: dict[str, set[str]] = defaultdict(set)
+        for t in self.net.transitions.values():  # a mana ability, a trigger or a spell that adds mana
+            for place, _ in t.outputs:
+                parts = place.split(":")
+                if len(parts) == 3 and parts[0] == "mana" and parts[2] in "WUBRG":
+                    makes[parts[1]].add(parts[2])
+        for t in list(self.net.transitions.values()):
+            if t.kind != "cast" or t.side is None or t.generic is None or t.generic[1].constant() is None:
+                continue
+            side = t.side
+            kind = str(t.provenance.get("copies") or t.card or "")
+            info = self.net.kinds.get((side, kind))
+            definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
+            if info is None or info.get("parents") or not _counts_colors_spent(definition):
+                continue
+            # a copy of one that entered with counters copies the card, not its counters (CR 707.2)
+            entered = kind
+            if info.get("counted") is not None and (side, str(info.get("card"))) in self.net.kinds:
+                kind = str(info.get("card"))
+            pips = {p.split(":")[2] for p, _ in t.inputs if p.count(":") == 2 and p.startswith(f"mana:{side}:")
+                    and p.split(":")[2] in "WUBRG"}
+            generic = t.generic[1].constant() or 0.0
+            extra = sorted(makes[side] - pips)
+            variants: list[Transition] = []
+            for size in range(0, min(len(extra), int(generic)) + 1):
+                for added in combinations(extra, size):
+                    spent = len(pips) + size
+                    into = counted_kind(self.net, side, kind, spent) if spent else kind
+                    entering = {f"{zone}:{side}:{entered}": f"{zone}:{side}:{into}" for zone in IDLE_ZONES}
+                    variants.append(replace(
+                        t, id=f"{t.id}@colors:{''.join(added)}" if added else t.id,
+                        label=f"{t.label} ({spent} colours)",
+                        inputs=[*t.inputs, *((f"mana:{side}:{c}", const(1)) for c in added),
+                                *([(f"mana:{side}", const(size))] if size else [])],
+                        generic=(side, const(generic - size)), reads=list(t.reads), resets=list(t.resets),
+                        transfers=list(t.transfers), guards=list(t.guards),
+                        outputs=[(entering.get(p, p), w) for p, w in t.outputs],
+                        provenance={**t.provenance, "colorsSpent": spent}))
+            del self.net.transitions[t.id]
+            for variant in variants:
+                self.net.add(variant)
+
+    def lost_players_triggers(self) -> None:
+        """A player who lost has left the game with everything they control (CR 800.4a): their
+        triggered abilities no longer resolve. Losses are state-based actions, checked before any
+        trigger, so a creature dying in the damage that kills its opponent does not drain its
+        controller through the loser's trigger."""
+        for t in self.net.transitions.values():
+            if t.kind == "trigger" and t.side in self.net.players:
+                t.guards = [*t.guards, Guard(f"Lost:{t.side}", "<=", const(0))]
+
+    def attacks_declared_first(self) -> None:
+        """Attackers are declared as the declare-attackers step begins, before any player gets
+        priority (CR 508.1, 508.2): a move made at instant speed in that step comes after the
+        declaration, so it ends the attacks its player has left (`attacks:<side>`, filled as the
+        step begins and emptied as it ends: 0 in every other step, where the reset does nothing).
+        A move meant before the attacks is made in the beginning of combat. Mana abilities need
+        no priority and keep them."""
+        for t in self.net.transitions.values():
+            if t.kind not in {"cast", "activate"} or t.side not in self.net.players or \
+                    any(p == sorcery_window(t.side) for p, _ in (*t.inputs, *t.reads)):
+                continue
+            place = f"attacks:{t.side}"
+            if place not in t.resets:
+                t.resets.append(place)
+
+    def self_pumps_shared(self) -> None:
+        """A creature's pump or counters on itself (`self_pumps`) go on its kind, whose bonus places
+        are one creature's bonus (the kind's creatures share one power): with N creatures of the
+        kind on the battlefield, one creature's +X is +X/N on each (the kind's average, as an
+        observation reads it). One move per count, up to `SELF_PUMP_COPIES` and more."""
+        families = ("boostEot", "toughEot", "boost", "tough")
+        for t in list(self.net.transitions.values()):
+            holder = t.provenance.get("selfPump")
+            if not holder:
+                continue
+            side, name = str(holder).split(":", 1)
+            # the kind the bonus goes on: the creature's own, or the kind a keyword it gains moves
+            # it to (a derived kind)
+            name = next((place.split(":", 2)[2] for place, _ in t.outputs
+                         if place.split(":", 1)[0] in families and place.count(":") >= 2
+                         and place.split(":", 2)[1] == side), name)
+            own = {f"{zone}:{side}:{name}" for zone in families}
+            zones = [f"{zone}:{side}:{name}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
+                     if f"{zone}:{side}:{name}" in self.net.places]
+            if not zones:
+                continue
+            first, rest = zones[0], tuple((-1.0, z, False) for z in zones[1:])
+            joins = any(place.split(":", 1)[0] in BATTLEFIELD_ZONES and place.split(":", 2)[1:] == [side, name]
+                        for place, _ in t.outputs) and \
+                not any(place.split(":", 1)[0] in BATTLEFIELD_ZONES and place.split(":", 2)[1:] == [side, name]
+                        for place, _ in t.inputs)
+            if joins:
+                # it joins N creatures of the kind: each bonus place, their average, becomes
+                # (N * b + its own) / (N + 1), its own the pump (none on the other places)
+                given = {p: (w.constant() or 0.0) for p, w in t.outputs if p in own}
+                kept = [arc for arc in t.outputs if arc[0] not in own]
+                t.guards = [*t.guards, Guard(first, "<=", Lin(0.0, rest, floor=-1e9))]  # the first of its kind
+                for n in range(1, SELF_PUMP_COPIES):
+                    last = n == SELF_PUMP_COPIES - 1
+                    shared = [(p, Lin(given.get(p, 0.0) / (n + 1), ((-1.0 / (n + 1), p, False),), floor=-1e9))
+                              for p in sorted(own) if p in self.net.places or p in given]
+                    self.net.add(replace(
+                        t, id=f"{t.id}@joins{n}", label=f"{t.label} (joining {n} of its kind)",
+                        inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets),
+                        transfers=list(t.transfers), outputs=[*kept, *shared],
+                        guards=[*t.guards[:-1], Guard(first, ">=", Lin(float(n), rest, floor=-1e9)),
+                                *([] if last else [Guard(first, "<=", Lin(float(n), rest, floor=-1e9))])],
+                        provenance={**t.provenance, "joins": n}))
+                continue
+            t.guards = [*t.guards, Guard(first, "<=", Lin(1.0, rest, floor=-1e9))]  # alone (or gone)
+            for n in range(2, SELF_PUMP_COPIES + 1):
+                self.net.add(replace(
+                    t, id=f"{t.id}@copies{n}", label=f"{t.label} ({n} of its kind)",
+                    inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers),
+                    guards=[*t.guards[:-1], Guard(first, ">=", Lin(float(n), rest, floor=-1e9)),
+                            *([] if n == SELF_PUMP_COPIES else [Guard(first, "<=", Lin(float(n), rest, floor=-1e9))])],
+                    outputs=[(p, carried_const((w.constant() or 0.0) / n)) if p in own and w.constant() is not None
+                             else (p, w) for p, w in t.outputs],
+                    provenance={**t.provenance, "copies": n}))
 
     def activation_gates(self) -> None:
         """"Activate only if you control N permanents a filter accepts" (an `activationCondition`
@@ -5476,6 +6927,32 @@ class NetBuilder:
                 if t.kind == "activate" and t.side == side and t.provenance.get("card") == name and \
                         t.provenance.get("ability") == index:
                     t.guards.append(guard)
+
+    def power_block_restrictions(self) -> None:
+        """A creature that creatures with less power can't block (`smaller_cant_block`): each
+        block of it by a kind is guarded on that kind's power reaching the attacker's, as the
+        blockers' end-of-turn bonus: `boostEot:blocker >= power(attacker) - (power(blocker) less it)`."""
+        if not self.smaller_cant_block:
+            return
+        for t in self.net.transitions.values():
+            if t.kind != "block" or not t.id.startswith("block:"):
+                continue
+            p, a = t.id.split(":")[1:3]
+            info = self.net.kinds.get((p, a))
+            if info is None or (p, str(info.get("card"))) not in self.smaller_cant_block:
+                continue
+            q = str(t.side)
+            attacker = power_of(p, a, info)
+            for place, _ in t.inputs:
+                zone, owner, b = (place.split(":", 2) + ["", ""])[:3]
+                binfo = self.net.kinds.get((owner, b)) if zone == "bf" and owner == q else None
+                if binfo is None:
+                    continue
+                blocker = power_of(q, b, binfo)
+                own = f"boostEot:{q}:{b}"
+                rhs = Lin(attacker.const - blocker.const,
+                          (*attacker.terms, *((-c, pl, h) for c, pl, h in blocker.terms if pl != own)), floor=-1e9)
+                t.guards.append(Guard(own, ">=", rhs))
 
     def attack_restrictions(self) -> None:
         """What keeps a creature from attacking, or makes it cost (CR 508.1c, 508.1h): a "can't
@@ -5564,7 +7041,7 @@ class NetBuilder:
                     f"{base.id}@{kind}~cast{'' if place.startswith('bf:') else '@' + place.split(':', 1)[0]}",
                     first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
-                    guards=[*base.guards, Guard(lock, "<=", const(0))],
+                    guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],
                     outputs=[(mark, const(1)), (lock, const(1))], generic=base.generic, max_fires=base.max_fires,
                     urgent=first.urgent, priority=first.priority,
                     provenance={**first.provenance, "held": mark}))
@@ -5602,13 +7079,61 @@ class NetBuilder:
         for lock in sorted({f"stack:{first.side}" for (_, _, _), (first, *_) in held.items()}):
             for t in self.net.transitions.values():
                 if t.kind == "pass":
-                    t.guards.append(Guard(lock, "<=", const(0)))
+                    t.guards.append(Guard(lock, "<=", const(0), ORDER))
         self._retargets(retarget, originals)
+
+    def dredges(self) -> None:
+        """Dredge N (CR 702.52): a draw of its owner's may be replaced by milling N cards and
+        returning the card with dredge from the graveyard to hand; only with N cards in the
+        library. A mill as any other (`milled_names`, `known_library_order` name the cards)."""
+        for side in self.net.players:
+            if f"drawReq:{side}" not in self.net.places:
+                continue
+            for name, definition in sorted(self.definitions.get(side, {}).items()):
+                count = next((_number((rule.get("ability") or {}).get("count", {}).get("value"))
+                              for rule in definition.get("rules") or [] if isinstance(rule, Mapping)
+                              and rule.get("kind") == "keywordAbility"
+                              and (rule.get("ability") or {}).get("kind") == "dredge"), 0.0)
+                if count < 1:
+                    continue
+                milled = const(count)
+                self.net.add(Transition(
+                    f"dredge:{side}:{name}", "dredge", side, name, f"{side} dredges {name} ({int(count)})",
+                    inputs=[(f"drawReq:{side}", const(1)), (f"lib:{side}", milled),
+                            (self.net.place(f"gy:{side}:{name}", "card", side), const(1)), (f"gy:{side}", const(1))],
+                    outputs=[(f"libOut:{side}", milled), (f"gy:{side}", milled),
+                             (f"hand:{side}", const(1)), (f"hand:{side}:{name}", const(1))],
+                    provenance={"card": name, "path": "dredge"}))
+
+    def unseen_draws(self) -> None:
+        """A draw of the opponent's from a library I have not seen (CR 121.1): I cannot know the
+        card, so the draw may be any card of its list, each a draw of its own. The search makes a
+        chance node of draws of different cards, and a proof must answer every one of them (the
+        worst card for me). No copies are counted, so the opponent may draw a card more often than
+        it has copies: more choices for it, never fewer, so a proof stays sound. Its cards seen on
+        top are drawn first (`known_library_order`)."""
+        for side in self.net.players:
+            if side == "me" or f"drawReq:{side}" not in self.net.places:
+                continue
+            library, seen = f"lib:{side}", f"libSeen:{side}"
+            names = sorted(self.definitions.get(side, {}))
+            unseen = Guard(seen, "<=", Lin(-1.0, ((1.0, library, False),), floor=-1e9))
+            known = [Guard(f"known:{side}", "<=", const(0), "order")] if f"known:{side}" in self.net.places else []
+            for name in names:
+                if _is_type(self.definitions[side][name], "Token"):
+                    continue
+                self.net.add(Transition(
+                    f"draw:{side}:{name}@unseen", "draw", side, name, f"{side} draws {name} (unseen)",
+                    inputs=[(f"drawReq:{side}", const(1)), (library, const(1))],
+                    guards=[unseen, *known],
+                    outputs=[(f"hand:{side}", const(1)), (f"libOut:{side}", const(1)),
+                             (self.net.place(f"hand:{side}:{name}", "card", side), const(1))],
+                    provenance={"card": name, "unseen": True}))
 
     def draws_at_once(self) -> None:
         """A draw a step, spell or ability asks for (`drawReq`) happens as it is asked (CR 121.1,
         608.2): no step ends while one waits, so a draw is not placed at every later step."""
-        waits = [Guard(f"drawReq:{q}", "<=", const(0)) for q in self.net.players
+        waits = [Guard(f"drawReq:{q}", "<=", const(0), ORDER) for q in self.net.players
                  if f"drawReq:{q}" in self.net.places]
         for t in self.net.transitions.values():
             if t.kind == "pass":
@@ -5687,11 +7212,37 @@ class NetBuilder:
                 if any(p.startswith(f"{library}:") for p, _ in t.inputs):
                     continue  # a move that names its card already
                 for name in names:
-                    # big while the library holds `name` only, else 0
-                    only = Lin(big, ((big, f"{library}:{name}", False), (-big, library, False)))
+                    # big while the library holds `name` only and no card on top is known (those
+                    # are named by `known_library_order`), else 0
+                    only = Lin(big, ((big, f"{library}:{name}", False), (-big, library, False),
+                                     (-big, f"known:{side}", False)))
                     moved = Least(taken[0], only)
                     t.inputs.append((f"{library}:{name}", moved))
                     t.outputs.append((self.net.place(f"{yard}:{name}", "card", side), moved))
+
+    def _library_reordered(self, t: Transition) -> str | None:
+        """"shuffle" when the move's rule shuffles its controller's library for sure, "order" when
+        it puts cards of it back in an order its controller chooses or may shuffle it ("look at
+        the top N, put them back in any order, you may shuffle"), else None."""
+        rules = (self.definitions.get(str(t.side), {}).get(str(t.card)) or {}).get("rules") or []
+        rule = _node_at(rules, str(t.provenance.get("path") or ""))
+        # a cast's path is its mana cost: the card's spell abilities
+        found = [rule] if isinstance(rule, Mapping) and "effects" in rule else \
+            [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] if t.kind == "cast" else []
+        mine = {"controllerOf", "ownerOf", "you"}
+        out: str | None = None
+        for r in found:
+            for effect, optional in _library_effects(r.get("effects")):
+                zone = effect.get("zone") or effect.get("to") or {}
+                if not isinstance(zone, Mapping) or zone.get("kind") != "library" or \
+                        (zone.get("player") or {}).get("kind") not in mine:
+                    continue
+                if effect.get("kind") == "shuffleZone" and not optional:
+                    return "shuffle"
+                if effect.get("kind") == "shuffleZone" or \
+                        (effect.get("kind") == "moveCards" and effect.get("order")):
+                    out = "order"
+        return out
 
     def known_library_order(self) -> None:
         """The cards a player knows on top of their library, in order (`top:side:depth:name`,
@@ -5722,11 +7273,27 @@ class NetBuilder:
 
             forget = [place for level in stack for place in level] + [known]
             for t in list(self.net.transitions.values()):
+                top = t.provenance.get("toTop")
+                if top in names and any(p == library for p, _ in t.outputs):
+                    # a card put on top of the library: the known cards one deeper, it the known top
+                    t.transfers += [(place, gone) for place in stack[-1]]
+                    t.transfers += [(stack[depth][i], stack[depth + 1][i]) for depth in range(KNOWN_DEPTH - 2, -1, -1)
+                                    for i in range(len(names))]
+                    t.resets.append(gone)
+                    t.outputs += [(stack[0][names.index(str(top))], const(1)),
+                                  (known, Least(const(1), Lin(float(KNOWN_DEPTH), ((-1.0, known, False),), floor=0.0)))]
+                    continue
+                reordered = self._library_reordered(t) if t.side == side else None
+                if reordered:
+                    # its controller puts the top cards back in an order of their choice, or
+                    # shuffles: which card is on top is no longer known (`libSeen` stays for a
+                    # reorder, the same cards still on top)
+                    t.resets += [*forget, *([f"libSeen:{side}"] if reordered == "shuffle" else [])]
                 taken = [w for p, w in t.inputs if p == library]
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
                 if t.kind == "draw":
-                    t.guards.append(Guard(known, "<=", const(0)))  # the chance: nothing known on top
+                    t.guards.append(Guard(known, "<=", const(0), ORDER))  # the chance: nothing known on top
                     name = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"{library}:")), None)
                     if name is None:
                         continue
@@ -5744,6 +7311,13 @@ class NetBuilder:
                 fixed = int(count.const) if isinstance(count, Lin) and not count.terms else 0
                 if milled and fixed >= 1:
                     k = min(fixed, KNOWN_DEPTH)
+                    if any(p == f"gy:{side}" for p, _ in t.outputs):
+                        # the known cards among those milled reach the graveyard as themselves
+                        for level in stack[:k]:
+                            for i, place in enumerate(level):
+                                card = names[i]
+                                t.inputs.append((f"{library}:{card}", tokens(place)))
+                                t.outputs.append((self.net.place(f"gy:{side}:{card}", "card", side), tokens(place)))
                     transfers, resets = shift(k)
                     t.inputs.append((known, Least(const(float(k)), tokens(known))))
                     t.transfers += transfers
@@ -5781,6 +7355,40 @@ class NetBuilder:
         t.inputs = [*_bind_arcs(t.inputs, stats), (pooled, tokens(pooled))]
         t.outputs = _bind_arcs(t.outputs, stats)
         return t
+
+    def _life_gain_plus(self, side: str, name: str, modifier: Mapping[str, Any]) -> bool:
+        """"If <player> would gain life, they gain that much plus N instead" (a `replaceLifeGain`
+        whose quantity adds an integer to the event's): recorded for `life_gain_bonuses`."""
+        from .graph import other
+
+        quantity = modifier.get("quantity") or {}
+        left, right = quantity.get("left") or {}, quantity.get("right") or {}
+        if quantity.get("kind") != "add" or left.get("kind") != "eventQuantity" or right.get("kind") != "integer":
+            return False
+        who = ((modifier.get("event") or {}).get("player") or {}).get("kind")
+        players = [side] if who in {"controllerOf", "you"} else [other(side)] if who in {"opponentsOf", "opponent"} \
+            else [] if who else [side, other(side)]
+        for q in players:
+            self.life_gain_plus.append((q, side, name, _number(right.get("value"))))
+        return bool(players)
+
+    def life_gain_bonuses(self) -> None:
+        """Each life gain of a player grows by N per copy of a "that much plus N" card on the
+        battlefield (CR 614.1a): a move that gains life (a constant or a count that may be 0, only
+        when it is not) gains that much more. Run before `player_signals`, which reads the gain."""
+        for q, side, name, plus in self.life_gain_plus:
+            copies = Lin(0.0, tuple((plus, f"{zone}:{side}:{name}", False) for zone in ("bf", "tapped")))
+            place = f"lifeGained:{q}"
+            for t in self.net.transitions.values():
+                gained = [w for p, w in t.outputs if p == place and w.constant() != 0]
+                if not gained:
+                    continue
+                w = gained[0]
+                if w.constant() is not None:
+                    t.outputs.append((place, copies))
+                elif isinstance(w, Lin):  # the bonus only when the gain is not 0
+                    some = Lin(w.const * 1e6, tuple((c * 1e6, p, h) for c, p, h in w.terms))
+                    t.outputs.append((place, Least(copies, some)))
 
     def player_signals(self) -> None:
         """A player's draw (each card drawn, CR 121.2), life gain (each event, CR 119.9) and
@@ -5851,13 +7459,126 @@ class NetBuilder:
                         if leaving_self:
                             t.outputs.append((w["place"], const(1)))
                         continue
-                    if side not in w["sides"] or not self._watched(side, card, creature, w["where"]):
+                    where, counter = _counter_filter(w["where"])
+                    if side not in w["sides"] or not self._watched(side, card, creature, where):
                         continue
-                    presence = Lin(-1.0 if (w["another"] and leaving_self) else 0.0,
-                                   tuple((1.0, f"{z}:{w['side']}:{w['card']}", False) for z in BATTLEFIELD_ZONES),
-                                   floor=0.0)
+                    presence: Expr = Lin(-1.0 if (w["another"] and leaving_self) else 0.0,
+                                         tuple((1.0, f"{z}:{w['side']}:{w['card']}", False) for z in BATTLEFIELD_ZONES),
+                                         floor=0.0)
+                    if counter is not None:
+                        # "a creature with a counter on it": its kind's counters (`ctr:`, `mctr:`)
+                        held = f"{'ctr' if counter == '+1/+1' else 'mctr'}:{side}:{kind}"
+                        if held not in self.net.places:
+                            continue
+                        presence = Least(presence, Lin(0.0, ((BIG_GUARD, held, False),), floor=0.0))
                     t.outputs.append((w["place"], presence))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), w["place"]]}
+
+    def sagas(self) -> None:
+        """Sagas (CR 714): `lore:side:Saga:n` counts the Sagas of a kind with n lore counters. One
+        enters with a counter (its chapter 1 triggers); each precombat main phase of its
+        controller adds one (the next chapter triggers); once its last chapter has triggered and
+        left the stack, it is sacrificed (CR 714.4)."""
+        for (side, name), chapters in sorted(self.saga_chapters.items()):
+            definition = self.definitions.get(side, {}).get(name) or {}
+            final = max([int(_number((rule.get("finalChapter") or {}).get("value")))
+                         for rule in definition.get("rules") or [] if isinstance(rule, Mapping)
+                         and rule.get("marker") == "sagaProgression"] or [max(c for c, _ in chapters)])
+            lore = [f"lore:{side}:{name}:{n}" for n in range(final + 1)]
+            for place in lore[1:]:
+                self.net.place(place, "counter", side)
+
+            def fills(n: int, weight: Expr, chapters: list[tuple[int, str]] = chapters) -> list[tuple[str, Expr]]:
+                return [(place, weight) for chapter, place in chapters if chapter == n]
+
+            here = {f"{zone}:{side}:{name}" for zone in BATTLEFIELD_ZONES}
+            for t in list(self.net.transitions.values()):
+                if any(p in here for p, _ in t.inputs) or t.kind == "pass":
+                    continue
+                entered = [w for p, w in t.outputs if p in here]
+                for weight in entered:  # it enters with its first lore counter
+                    t.outputs += [(lore[1], weight), *fills(1, weight)]
+            passed = self.net.transitions.get(f"pass:{side}:draw")
+            if passed is not None:
+                # precombat main: a lore counter on each (CR 714.3b), last chapter first so a
+                # Saga moves one chapter only
+                for n in range(final - 1, 0, -1):
+                    passed.outputs += fills(n + 1, tokens(lore[n]))
+                    passed.transfers.append((lore[n], lore[n + 1]))
+            last = [place for chapter, place in chapters if chapter == final]
+            self.net.add(Transition(
+                f"saga:{side}:{name}:sacrificed", "sacrifice", side, name, f"{name} is sacrificed (last chapter)",
+                urgent=True, guards=[Guard(place, "<=", const(0)) for place in last],
+                inputs=[(lore[final], const(1)), (f"bf:{side}:{name}", const(1)), (f"perms:{side}", const(1))],
+                outputs=[(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))],
+                provenance={"card": name, "saga": final}))
+
+    def delayed_exile_moves(self) -> None:
+        """"At the beginning of the next end step, exile the tokens": once its controller's end
+        step comes, each token owed (`delayed:side:kind:step`) leaves the battlefield from
+        wherever it is (a token exiled ceases to exist); one owed with none of its kind left (it
+        died first) is forgotten."""
+        for owner, token, step in sorted(self.delayed_exiles):
+            owed = f"delayed:{owner}:{token}:{step}"
+            now = Guard(phase_place(owner, step), ">=", const(1))
+            for zone in (*IDLE_ZONES, "atk"):
+                self.net.add(Transition(
+                    f"delayed:{owner}:{token}:{step}:exile{'' if zone == 'bf' else '@' + zone}", "exile", owner, token,
+                    f"{token} is exiled ({step})", urgent=True, guards=[now],
+                    inputs=[(owed, const(1)), (f"{zone}:{owner}:{token}", const(1)),
+                            (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1))],
+                    outputs=[(f"exile:{owner}", const(0))],  # to exile (it ceases to exist there)
+                    provenance={"card": token, "delayed": step}))
+            left = Lin(0.0, tuple((1.0, f"{zone}:{owner}:{token}", False) for zone in (*IDLE_ZONES, "atk")), floor=0.0)
+            self.net.add(Transition(
+                f"delayed:{owner}:{token}:{step}:gone", "clear", owner, token, f"no {token} left to exile",
+                urgent=True, guards=[now, Guard(owed, ">=", const(1)), Guard(f"bf:{owner}:{token}", "<=", Lin(
+                    0.0, tuple((-c, p, h) for c, p, h in left.terms if p != f"bf:{owner}:{token}"), floor=-BIG_GUARD))],
+                inputs=[(owed, tokens(owed))]))
+
+    def attached_death_signals(self) -> None:
+        """"When the creature this is attached to dies": every move that puts a creature of a kind
+        into the graveyard fires the trigger of each Aura (`enchants:`) or Equipment (`carry:`) of
+        that name linked to the kind, once. Which creature of a kind dies is not told apart: with
+        a link to the kind, the one that dies may be the one it is attached to. Run once every move
+        that takes a creature away is built."""
+        if not self.attached_deaths:
+            return
+        for t in list(self.net.transitions.values()):
+            for q, kind, zone in self._leaving(t):
+                if zone != "gy" or (q, kind) not in self.net.kinds:
+                    continue
+                for place, side, name in self.attached_deaths:
+                    links = [p for p in (f"enchants:{side}:{name}:{q}:{kind}",
+                                         *([f"carry:{side}:{name}:{kind}"] if q == side else []))
+                             if p in self.net.places]
+                    if links:
+                        t.outputs.append((place, Least(const(1), Lin(0.0, tuple((1.0, p, False) for p in links)))))
+                        t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), place]}
+
+    def anthems_leave(self) -> None:
+        """A permanent whose static gives other creatures a lasting +X/+Y (`presence` on their
+        kinds' `boost` and `tough`) takes it back as it leaves the battlefield (CR 611.3a); the
+        +X/+Y its other copies got from it, only when one of them stays (read before it leaves)."""
+        others = {(side, card): (power, toughness, zones) for side, card, power, toughness, zones in self.anthem_others}
+        for t in list(self.net.transitions.values()):
+            for side, kind, _ in self._leaving(t):
+                card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
+                own = others.get((side, card))
+                for place, weight in self.net.cards.get(f"{side}:{card}", {}).get("presence", []):
+                    if place.split(":", 1)[0] not in ("boost", "tough") or \
+                            own is not None and place in (f"boost:{side}:{card}", f"tough:{side}:{card}"):
+                        continue
+                    amount = weight.constant()
+                    if amount:
+                        t.outputs.append((place, carried_const(-amount)))
+                if own is None:
+                    continue
+                power, toughness, zones = own
+                for place, amount in ((f"boost:{side}:{card}", power), (f"tough:{side}:{card}", toughness)):
+                    if amount > 0:
+                        # -X when a copy stays: max(-X, X - X * copies there before it leaves)
+                        t.outputs.append((place, Lin(amount, tuple((-amount, z, False) for z in zones), floor=-amount)))
 
     def artifacts_leave(self) -> None:
         """An artifact creature that leaves the battlefield (it dies in combat, it is destroyed,
@@ -5877,6 +7598,12 @@ class NetBuilder:
         player's `leftThisTurn` (read by "if a permanent you controlled left the battlefield this
         turn", reset at the turn's start). Run once every move that takes a permanent away is built."""
         for t in self.net.transitions.values():
+            for side, kind, zone in self._leaving(t):
+                info = self.net.kinds.get((side, kind))
+                card = str((info or {}).get("card") or kind)
+                if zone == "gy" and (info is not None or _is_type(self.definitions.get(side, {}).get(card, {}), "Creature")):
+                    # a creature of the player's died: "if a creature died this turn" (morbid)
+                    t.outputs.append((f"creaturesDied:{side}", const(1)))
             for side in {side for side, _, _ in self._leaving(t)}:
                 taken = [w for p, w in t.inputs if p == f"perms:{side}"]
                 given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
@@ -5904,6 +7631,18 @@ class NetBuilder:
                                 None)
                     if gone is not None:
                         out.append((side, held, gone))
+                continue
+            # every permanent it takes (a cost that sacrifices two, then a third): those of the
+            # kinds it does not put back on the battlefield
+            back = {p.split(":", 2)[2] for p, _ in t.outputs
+                    if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.split(":")[1:2] == [side]}
+            several = [p.split(":", 2)[2] for p, w in t.inputs
+                       if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.split(":")[1:2] == [side]
+                       and (w.constant() or 0) > 0 and p.split(":", 2)[2] not in back]
+            if taken - given >= 2 and len(several) >= 2:
+                zone = next((z for z in ("exile", "hand", "lib") if any(p == f"{z}:{side}" or p.startswith(f"{z}:{side}:")
+                                                                         for p, _ in t.outputs)), "gy")
+                out += [(side, k, zone) for k in several[:int(taken - given)] if not self._changes_control(t, side, k)]
                 continue
             kind = next((p.split(":", 2)[2] for p, w in t.inputs
                          if p.split(":", 1)[0] in BATTLEFIELD_ZONES and p.split(":")[1:2] == [side]
@@ -6015,9 +7754,17 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     """The marking of the visible state of one Engine decision, as an agent receives it:
     `{"playerId", "observation", ...}` (the observation is `Decision.game.raw`). My library is my
     list less what is visible; the opponent's hand and library are counts. Thresholds are set from
-    now: life lost 0 against the current life, cards removed 0 against the current library."""
+    now: life lost 0 against the current life, cards removed 0 against the current library.
+    A pruned net (`prune.pruned`) is read through the net it was pruned from: the reader learns
+    from moves the position can never make (an Aura's casts give the kind it holds its creature
+    in), and the places are shared."""
+    net = net.full or net
     observation = decision.get("observation") or (decision.get("game") or {})
     me_id = str(decision.get("playerId") or decision.get("player_id") or "")
+    # a card on an adventure is one the Engine lets its player cast from exile as its creature
+    # (CR 715.3d): an `adventureCastPermission` naming it. The Engine omits an empty list.
+    on_adventure = {str(p.get("cardInstanceId")) for p in observation.get("permissions") or []
+                    if isinstance(p, Mapping) and p.get("kind") == "adventureCastPermission"}
     players = [p for p in observation.get("players") or [] if isinstance(p, Mapping)]
     sides: dict[str, Mapping[str, Any]] = {}
     for player in players:
@@ -6030,6 +7777,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     attacking = {str(a.get("attackerId")) for a in combat.get("attackers") or [] if isinstance(a, Mapping)}
     blocking = {str(b.get("blockerId")) for b in combat.get("blockers") or [] if isinstance(b, Mapping)}
     placed: dict[str, tuple[str, str]] = {}
+    permanents: dict[str, tuple[str, str]] = {}  # every permanent's, a land an Aura is on too
     attachments: list[tuple[str, str, str]] = []
     auras: list[tuple[str, str, str]] = []
     turn = observation.get("turnNumber")
@@ -6059,6 +7807,22 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                     "Aura" in str(_definition(card).get("typeLine") or ""):
                 auras_on[str(card["attachedTo"])].append((side, faces.get(_card_name(card), _card_name(card))))
     derived_by = _aura_kinds(net) if auras_on else {}
+    # the keywords an Equipment gives move with it (`equipment_moves`): the creature it is on is
+    # in its kind with them, whether the Engine shows them or not
+    worn: dict[str, list[str]] = defaultdict(list)
+    for side in net.players:
+        for card in sides.get(side, {}).get("battlefield") or []:
+            gives = (net.equipment.get((side, faces.get(_card_name(card), _card_name(card)))) or {}).get("keywords") \
+                if isinstance(card, Mapping) and card.get("attachedTo") else None
+            if gives:
+                worn[str(card["attachedTo"])] += list(gives)
+            # a keyword it has while an opponent is poisoned enough (the Engine may not show it)
+            least, kept = net.poison_keywords.get((side, faces.get(_card_name(card), _card_name(card)))
+                                                  if isinstance(card, Mapping) else ("", ""), (0.0, ()))
+            if kept and any(_number(((sides.get(q, {}).get("counters") or {}) if isinstance(
+                    sides.get(q, {}).get("counters"), Mapping) else {}).get("poison")) >= least
+                    for q in net.players if q != side):
+                worn[str(card.get("instanceId") or "")] += list(kept)
     for side in net.players:  # every life first: a static's condition may read another player's
         player = sides.get(side, {})
         marking[f"startLife:{side}"] = _number(player.get("life", 20))
@@ -6066,10 +7830,15 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             marking[f"lostAtTurn:{side}"] = -float(lost_this_turn[str(player.get("id"))])
         if f"startTotal:{side}" in net.places:
             marking[f"startTotal:{side}"] = _number(player.get("startingLife", player.get("startingLifeTotal", 20)))
+    died_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
+                             if isinstance(e, Mapping) and e.get("kind") == "permanentDied"
+                             and e.get("turnNumber") == turn and (e.get("detail") or {}).get("wasCreature"))
     for side in net.players:
         player = sides.get(side, {})
         if attackers_this_turn.get(str(player.get("id"))):
             marking[f"attacked:{side}"] = float(attackers_this_turn[str(player.get("id"))])
+        if died_this_turn.get(str(player.get("id"))):
+            marking[f"creaturesDied:{side}"] = float(died_this_turn[str(player.get("id"))])
         if player.get("hasLost"):
             marking[f"Lost:{side}"] = 1
         else:
@@ -6106,6 +7875,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         counters = player.get("counters") or {}
         if isinstance(counters, Mapping):
             marking[f"poison:{side}"] = _number(counters.get("poison"))
+            # the player's other counters (energy, ...) pay `payPlayerCounters` costs from the
+            # side's counter pool (a planeswalker's loyalty is its own, `loyalty:side:name`)
+            marking[f"counters:{side}"] = sum(_number(v) for k, v in counters.items() if k != "poison")
         hand = player.get("hand")
         hand_cards = [c for c in hand if isinstance(c, Mapping)] if isinstance(hand, list) else []
         marking[f"hand:{side}"] = float(len(hand_cards)) if hand_cards or isinstance(hand, list) else \
@@ -6129,8 +7901,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 seen[name] += 1
                 if short == "gy" and f"gy:{side}:{name}" in net.places:
                     marking[f"gy:{side}:{name}"] += 1
-                if short == "exile" and f"adventure:{side}:{name}" in net.places:
-                    # an adventurer in exile is read as on an adventure (castable from there)
+                if short == "exile" and f"adventure:{side}:{name}" in net.places \
+                        and str(card.get("instanceId")) in on_adventure:
+                    # an adventurer exiled on an adventure (castable from there), not one exiled otherwise
                     marking[f"adventure:{side}:{name}"] += 1
                     marking[f"adventure:{side}"] += 1
         boosts: dict[str, list[float]] = defaultdict(list)
@@ -6146,13 +7919,21 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
             owner = str(card.get("owner") or "")
             stolen = bool(owner) and owner != str(card.get("controller") or owner) and (side, f"stolen:{name}") in net.kinds
             kind = f"stolen:{name}" if stolen else \
-                name if (side, name) in net.kinds or not creature else UNKNOWN_KIND
+                name if (side, name) in net.kinds or not creature else \
+                UNKNOWN_TOKEN if card.get("isToken") or "Token" in str(definition.get("typeLine") or "").split() \
+                else UNKNOWN_KIND
             for aura_side, aura in auras_on.get(str(card.get("instanceId") or ""), []):
                 kind = derived_by.get((aura_side, aura, side, kind), kind)
+            plus_on = _number((card.get("counters") or {}).get("+1/+1")) if isinstance(card.get("counters"), Mapping) else 0.0
+            if creature and plus_on and (side, f"{kind} [{int(plus_on)}]") in net.kinds:
+                kind = f"{kind} [{int(plus_on)}]"  # entered with its counters (`counted_kind`)
             engine_stats = stats.get(str(card.get("instanceId") or ""))
-            if creature and isinstance(engine_stats, Mapping) and (side, kind) in net.kinds:
-                # a keyword the Engine shows on it (granted this turn): the kind derived for it
-                kind = _keyword_kind(net, side, kind, engine_stats.get("keywords") or ())
+            keywords_on = [*((engine_stats.get("keywords") or ()) if isinstance(engine_stats, Mapping) else ()),
+                           *worn.get(str(card.get("instanceId") or ""), ())]
+            if creature and keywords_on and (side, kind) in net.kinds:
+                # a keyword the Engine shows on it (granted this turn), or its Equipment gives:
+                # the kind derived for it
+                kind = _keyword_kind(net, side, kind, keywords_on)
             tapped = bool(card.get("tapped"))
             # summoning sickness holds back a creature only, and not one with haste (CR 302.6,
             # 702.10): a land or an artifact that entered this turn taps at once
@@ -6162,6 +7943,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 and "haste" not in _keywords(definition)
             zone = "tapped" if tapped else "new" if sick else "bf"
             instance = str(card.get("instanceId") or "")
+            permanents[instance] = (side, kind)
             if creature and instance in attacking:
                 zone = "atk"
             elif creature and instance in blocking:
@@ -6171,6 +7953,17 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 plus = _number((card.get("counters") or {}).get("+1/+1")) if isinstance(card.get("counters"), Mapping) else 0.0
                 if plus and f"ctr:{side}:{kind}" in net.places:
                     marking[f"ctr:{side}:{kind}"] += plus
+                minus = _number((card.get("counters") or {}).get("-1/-1")) if isinstance(card.get("counters"), Mapping) else 0.0
+                if minus and f"mctr:{side}:{kind}" in net.places:
+                    marking[f"mctr:{side}:{kind}"] += minus
+            loyalty = _number((card.get("counters") or {}).get("loyalty")) if isinstance(card.get("counters"), Mapping) else 0.0
+            if f"loyalty:{side}:{name}" in net.places and isinstance(card.get("counters"), Mapping) and \
+                    "loyalty" in card["counters"]:
+                marking[f"loyalty:{side}:{name}"] = marking.get(f"loyalty:{side}:{name}", 0.0) + loyalty
+                marking[f"loyaltyKnown:{side}:{name}"] = 1.0  # `walkers_die`
+            lore = _number((card.get("counters") or {}).get("lore")) if isinstance(card.get("counters"), Mapping) else 0.0
+            if lore and f"lore:{side}:{name}:{int(lore)}" in net.places:
+                marking[f"lore:{side}:{name}:{int(lore)}"] += 1  # a Saga's chapter (`sagas`)
             if (side, name) in net.equipment:
                 attachments.append((side, name, str(card.get("attachedTo") or "")))
             elif "Aura" in str(definition.get("typeLine") or "") and card.get("attachedTo"):
@@ -6240,6 +8033,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     active_id = str(players[active_index].get("id")) if 0 <= active_index < len(players) else me_id
     active = "me" if active_id == me_id else "opponent"
     step = ENGINE_STEPS.get(str(observation.get("step") or "main1"), "main1")
+    if step == "combatDamage" and _first_strikes_only(net, observation, combat, placed):
+        step = "firstStrikeDamage"
     _set_phase(marking, net.players, active, step)
     _combat_progress(net, marking, combat, placed, step)
     # a regeneration shield on a creature (CR 701.15a): on its kind, when the net reads shields
@@ -6253,11 +8048,15 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         # an Equipment is attached to a creature of a kind, or to nothing
         carrier = placed.get(holder)
         place = f"carry:{side}:{name}:{carrier[1]}" if carrier and carrier[0] == side else f"loose:{side}:{name}"
+        if carrier and place not in net.places and (carrier[0], carrier[1]) in net.kinds:
+            # on a creature in the kind its keywords made: carried by its own kind
+            place = f"carry:{side}:{name}:{lineage(carrier[1], net.kinds[carrier])[-1]}"
         if place in net.places:
             marking[place] += 1
     for side, name, holder in auras:
-        # an Aura on a creature of a kind (`auras_fall` sends it to the graveyard with it)
-        carrier = placed.get(holder)
+        # an Aura on a creature of a kind (`auras_fall` sends it to the graveyard with it), or on
+        # a land by name (`land_attach_variants`)
+        carrier = placed.get(holder) or permanents.get(holder)
         place = f"enchants:{side}:{name}:{carrier[0]}:{carrier[1]}" if carrier else ""
         if place in net.places:
             marking[place] += 1
@@ -6271,8 +8070,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         declared = sum(1 for c in sides.get(active, {}).get("battlefield") or []
                        if isinstance(c, Mapping) and str(c.get("instanceId") or "") in attacking)
         marking[f"attacks:{active}"] = max(0.0, marking[f"creatures:{active}"] - declared)
-        if not any(isinstance(e, Mapping) and e.get("kind") == "attackDeclared" and e.get("turnNumber") == turn
-                   for e in observation.get("events") or []):
+        if any(isinstance(e, Mapping) and e.get("kind") == "attackDeclared" and e.get("turnNumber") == turn
+               for e in observation.get("events") or []):
+            # the declaration is done (`attacks_declared_first`): priority in the step, no attack left
+            marking[f"attacks:{active}"] = 0.0
+        else:
             # not finished yet: the attack triggers of the creatures declared so far are still to
             # come (the Engine puts them on the stack once the declaration is done, CR 508.3a)
             for instance in sorted(attacking):
@@ -6290,7 +8092,16 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         marking[counted_place] = counted_expr.value(marking)
     for counted_place, holder, bonus_place, unit in net.count_unborn:
         if not any(marking.get(f"{zone}:{holder}") for zone in BATTLEFIELD_ZONES):
-            marking[bonus_place] += unit * marking[counted_place]
+            added = unit * marking[counted_place]
+            marking[bonus_place] += added
+            # a creature of a kind derived from it (an Aura's keywords) reads this bonus through
+            # its lineage: its own place, set from its live power, gives it back
+            side, kind = holder.split(":", 1)
+            stat = bonus_place.split(":", 1)[0]
+            for (q, derived), info in net.kinds.items():
+                if q == side and derived != kind and kind in lineage(derived, info)[1:] and \
+                        any(marking.get(f"{zone}:{q}:{derived}") for zone in BATTLEFIELD_ZONES):
+                    marking[f"{stat}:{q}:{derived}"] -= added
     return {k: v for k, v in marking.items() if v}
 
 
@@ -6320,6 +8131,35 @@ def _granted(net: PetriNet, marking: dict[str, float], observation: Mapping[str,
             and _number(e.get("sequence")) > _number(event.get("sequence")) for e in events)
         if not used:
             marking[place] += 1
+
+
+def _counts_colors_spent(definition: Mapping[str, Any]) -> bool:
+    """Does the card enter with a +1/+1 counter per colour of mana spent to cast it?"""
+    from .cast_profile import _walk
+
+    return any(r.get("kind") == "replacementEffect" and (r.get("event") or {}).get("kind") == "wouldEnterBattlefield"
+               and any(n.get("kind") == "putEnteringCounters" and n.get("counter") == "+1/+1"
+                       and (n.get("count") or {}).get("kind") == "colorsOfManaSpentToCastSource"
+                       for n in _walk(r.get("replacement")))
+               for r in definition.get("rules") or [] if isinstance(r, Mapping))
+
+
+def _first_strikes_only(net: PetriNet, observation: Mapping[str, Any], combat: Mapping[str, Any],
+                        placed: Mapping[str, tuple[str, str]]) -> bool:
+    """Is a combat damage step the Engine names `combatDamage` the first-strike one (CR 510.4)?
+    Since the attackers were declared (the events going back that far), a first or double
+    striker among the combatants has dealt damage and no other combatant has."""
+    events = [e for e in observation.get("events") or [] if isinstance(e, Mapping)]
+    start = max((i for i, e in enumerate(events) if e.get("kind") in {"attackDeclared", "attackerDeclared"}),
+                default=None)
+    if start is None:
+        return False
+    dealt = {str((e.get("detail") or {}).get("source")) for e in events[start:] if e.get("kind") == "damageDealt"}
+    combatants = {str(e.get(key)) for key, group in (("attackerId", "attackers"), ("blockerId", "blockers"))
+                  for e in combat.get(group) or [] if isinstance(e, Mapping)}
+    early = {c for c in combatants if c in placed and
+             {"firstStrike", "doubleStrike"} & set(net.kinds[placed[c]]["keywords"])}
+    return bool(early & dealt) and not (combatants - early) & dealt
 
 
 def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[str, Any],
@@ -6390,6 +8230,86 @@ def _conditional_at(definition: Mapping[str, Any], path: str) -> bool:
                                           {"conditional", "conditionalEffect", "optionalEffects", *OPTIONAL_EFFECTS}):
             return True
     return False
+
+
+def _spell_x(definition: Mapping[str, Any]) -> bool:
+    """An instant or sorcery with X in its mana cost whose effects use the X paid."""
+    return (_is_type(definition, "Instant") or _is_type(definition, "Sorcery")) and \
+        "{X}" in str(definition.get("manaCost") or "") and \
+        any(_mentions_x(r.get("effects")) for r in definition.get("rules") or []
+            if isinstance(r, Mapping) and r.get("kind") == "spellAbility")
+
+
+X_GATE = 1e6
+"""Larger than any arc an X-conditional branch gates (`_x_gate`)."""
+
+
+def _x_gate(definition: Mapping[str, Any], path: str) -> Expr | None:
+    """The effect at `path` in a branch of a conditional comparing the X paid with a number ("if
+    X is 5 or more"): an expression of X, `X_GATE` or more where the branch is taken and 0 where it
+    is not (X a whole number), to cap the branch's arcs with; None outside such a branch."""
+    parts = path.split(".")
+    gates: list[Expr] = []
+    x = f"bound:chosen:{X_DECISION}"
+    for depth in range(1, len(parts)):
+        node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
+        condition = (node or {}).get("condition") or {} if isinstance(node, Mapping) else {}
+        if not isinstance(node, Mapping) or node.get("kind") != "conditional" or condition.get("kind") != "compare":
+            continue
+        left, right, op = condition.get("left") or {}, condition.get("right") or {}, condition.get("operator")
+        if not (left.get("kind") == "decisionResult" and left.get("decisionId") == X_DECISION
+                and right.get("kind") == "integer" and op in {">=", ">", "<=", "<"}):
+            continue
+        branch = parts[depth].split("[", 1)[0]
+        if branch not in {"then", "else"}:
+            continue
+        n = _number(right.get("value"))
+        least = {">=": n, ">": n + 1}.get(str(op))  # the branch "X >= least" ...
+        most = {"<=": n, "<": n - 1}.get(str(op))  # ... or "X <= most"
+        if branch == "else":
+            least, most = (None, least - 1) if least is not None else (most + 1 if most is not None else None, None)
+        if least is not None:
+            gates.append(Lin(-X_GATE * (least - 1), ((X_GATE, x, False),), floor=0.0))
+        elif most is not None:
+            gates.append(Lin(X_GATE * (most + 1), ((-X_GATE, x, False),), floor=0.0))
+    if not gates:
+        return None
+    gate = gates[0]
+    for more in gates[1:]:
+        gate = Least(gate, more)
+    return gate
+
+
+def _starting_loyalty(definition: Mapping[str, Any]) -> int | None:
+    """A planeswalker's printed loyalty, the loyalty it enters with (CR 306.5b): the Engine's
+    `startingLoyalty` rules marker, else a numeric `loyalty` on the card; None when neither says
+    (an older Engine, a printed X)."""
+    for rule in definition.get("rules") or []:
+        marker = rule.get("startingLoyalty") if isinstance(rule, Mapping) else None
+        if isinstance(marker, Mapping) and marker.get("kind") == "integer":
+            return int(_number(marker.get("value")))
+    printed = definition.get("loyalty")
+    return int(str(printed).strip()) if printed is not None and str(printed).strip().isdigit() else None
+
+
+def _kicked_branch(definition: Mapping[str, Any], path: str) -> bool:
+    """Is the effect at `path` in the `then` branch of an "if this spell was kicked" conditional?"""
+    parts = path.split(".")
+    for depth in range(1, len(parts)):
+        node = _node_at(definition.get("rules"), ".".join(parts[:depth]))
+        if isinstance(node, Mapping) and node.get("kind") == "conditional" and \
+                (node.get("condition") or {}).get("kind") == "wasKicked" and parts[depth].startswith("then"):
+            return True
+    return False
+
+
+def _library_effects(effects: Any, optional: bool = False) -> Iterator[tuple[Mapping[str, Any], bool]]:
+    """Every effect of a list, nested ones too, and whether it sits under an `optionalEffects`."""
+    for effect in effects or []:
+        if not isinstance(effect, Mapping):
+            continue
+        yield effect, optional
+        yield from _library_effects(effect.get("effects"), optional or effect.get("kind") == "optionalEffects")
 
 
 def _node_at(root: Any, path: str) -> Any:
@@ -6476,6 +8396,26 @@ def _deathtouch_mark(dealt: Lin, info: Mapping[str, Any], toughness: Lin) -> Lin
     return Lin(dealt.const + toughness.const, (*dealt.terms, *toughness.terms), floor=dealt.floor)
 
 
+def _counter_filter(where: Any) -> tuple[Any, str | None]:
+    """A filter with "a +1/+1 (or -1/-1) counter on it" (`hasCounter`) split into the filter
+    without that test, read on the card, and the counter, read on the kind's counters."""
+    if not isinstance(where, Mapping):
+        return where, None
+    if where.get("kind") == "hasCounter" and where.get("counter") in {"+1/+1", "-1/-1"}:
+        return None, str(where.get("counter"))
+    if where.get("kind") == "and":
+        rest, counter = [], None
+        for operand in where.get("operands") or []:
+            if isinstance(operand, Mapping) and operand.get("kind") == "hasCounter" and \
+                    operand.get("counter") in {"+1/+1", "-1/-1"} and counter is None:
+                counter = str(operand.get("counter"))
+            else:
+                rest.append(operand)
+        if counter is not None:
+            return ({**where, "operands": rest} if len(rest) > 1 else rest[0] if rest else None), counter
+    return where, None
+
+
 def _present(side: str, kind: str) -> Guard:
     """A creature of the kind is on the battlefield, in any of its places there."""
     return Guard(f"bf:{side}:{kind}", ">=", Lin(1.0, tuple((-1.0, f"{z}:{side}:{kind}", False)
@@ -6544,6 +8484,36 @@ def _targets_a_player(definition: Mapping[str, Any], path: str) -> bool:
     return bool(kinds & {"players", "anyTarget"})
 
 
+def _target_player_edict(rule: Mapping[str, Any]) -> tuple[Any, int, bool] | None:
+    """A spell's "target player sacrifices N creatures": the target player chooses N of their
+    creatures (`chooseCards` from their permanents), then sacrifices the cards chosen. (The
+    creature filter, N, whether the target may be either player), or None."""
+    from .walker import _types_in
+
+    if not isinstance(rule, Mapping):
+        return None
+    decisions = {str(d.get("id")): d for d in (rule.get("declaration") or {}).get("decisions") or []
+                 if isinstance(d, Mapping)}
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    for choose in effects:
+        player = choose.get("player") or {}
+        source = choose.get("from") or {}
+        decision = decisions.get(str(player.get("id"))) if player.get("kind") == "chosenTarget" else None
+        if choose.get("kind") != "chooseCards" or decision is None or source.get("kind") != "eachPermanent" or \
+                source.get("player") != player or "Creature" not in _types_in(source.get("where")):
+            continue
+        sacrificed = any(e.get("kind") == "sacrificePermanents" and e.get("player") == player and
+                         (e.get("objects") or {}).get("kind") == "decisionResult" and
+                         (e.get("objects") or {}).get("decisionId") == choose.get("id") for e in effects)
+        candidates = decision.get("candidates") or {}
+        if not sacrificed or candidates.get("kind") != "players":
+            continue
+        count = int(_number((choose.get("count") or {}).get("value")) or 1)
+        either = (candidates.get("where") or {}).get("kind") != "isOpponentOf"
+        return source.get("where"), count, either
+    return None
+
+
 def _controller_of_self(player: Any) -> bool:
     """`player` is the controller of the ability's own source."""
     return isinstance(player, Mapping) and player.get("kind") == "controllerOf" and \
@@ -6584,6 +8554,33 @@ def _several_modes(rules: Sequence[Mapping[str, Any]]) -> tuple[str, list[str]] 
             if top > 1 and len(options) > 1:
                 return str(decision.get("id")), options
     return None
+
+
+def _delayed_exile_step(definition: Mapping[str, Any], path: str) -> str | None:
+    """The step at whose beginning the tokens the `createTokens` at `path` makes are exiled, by a
+    delayed trigger the same ability installs (it captures their binding and moves them to
+    exile, CR 603.7); None otherwise."""
+    from .cast_profile import _walk
+
+    made = _node_at(definition.get("rules"), path)
+    head = re.match(r"rules\[\d+\]", path)
+    if not isinstance(made, Mapping) or made.get("kind") != "createTokens" or not made.get("bind") or not head:
+        return None
+    bind = str(made["bind"])
+    for node in _walk(_node_at(definition.get("rules"), head.group(0))):
+        if node.get("kind") != "installDelayedStepTrigger" or bind not in (node.get("captureBindings") or []):
+            continue
+        if any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "exile" and
+               (e.get("cards") or {}).get("binding") == bind for e in _walk(node.get("effects"))):
+            return ENGINE_STEPS.get(str(node.get("step")), str(node.get("step")))
+    return None
+
+
+def _move_key(t: Transition) -> tuple[Any, ...]:
+    """What a move does, whatever choices named it: its arcs and guards, in any order."""
+    return (tuple(sorted((p, str(w)) for p, w in t.inputs)), tuple(sorted((p, str(w)) for p, w in t.outputs)),
+            tuple(sorted((p, str(w)) for p, w in t.reads)), tuple(sorted(str(g) for g in t.guards)),
+            tuple(t.transfers), tuple(t.resets), str(t.generic))
 
 
 def _delayed(definition: Mapping[str, Any], path: str) -> bool:
@@ -6636,6 +8633,8 @@ def _bindings(definition: Mapping[str, Any]) -> dict[str, Any]:
                 out["chosen"].add(str(node["bind"]))
             if node.get("kind") == "dealDamage" and node.get("bindDealtAs") and node.get("amount") is not None:
                 out["dealt"][str(node["bindDealtAs"])] = node["amount"]
+            if node.get("kind") == "loseLife" and node.get("bind") and node.get("amount") is not None:
+                out["dealt"][str(node["bind"])] = node["amount"]  # "you gain life equal to the life lost"
             if node.get("kind") == "bind" and node.get("id") and isinstance(node.get("value"), Mapping) and \
                     str(node["value"].get("kind")) in BOUND_COUNTS:
                 out["values"][str(node["id"])] = node["value"]
@@ -6727,12 +8726,153 @@ def _optional(rule: Mapping[str, Any]) -> bool:
                for e in rule.get("effects") or [])
 
 
+def _exile_returns(rule: Any) -> bool:
+    """A rule that exiles an object, then puts that same object onto the battlefield (a flicker:
+    an `exilePermanent` bound, a `moveCards` of the bound objects to the battlefield)."""
+    if not isinstance(rule, Mapping):
+        return False
+    effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+    bound = {e.get("bind") for e in effects if e.get("kind") == "exilePermanent" and e.get("bind")}
+    return any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "battlefield" and
+               (e.get("cards") or {}).get("kind") == "boundObjects" and (e.get("cards") or {}).get("binding") in bound
+               for e in effects)
+
+
+PAIRED_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "tapPermanent"})
+"""The effects an "up to N targets" move may take two creatures with (`_target_pairs`)."""
+
+
+def _summed(arcs: Iterable[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
+    """Constant arcs on the same place added up (two creatures of one kind take 2 of its place)."""
+    total: dict[str, float] = {}
+    other: list[tuple[str, Expr]] = []
+    for place, weight in arcs:
+        value = weight.constant()
+        if value is None:
+            other.append((place, weight))
+        else:
+            total[place] = total.get(place, 0.0) + value
+    return [*((place, const(value)) for place, value in total.items()), *other]
+
+
+def _walk_effects(node: Any) -> Iterator[Mapping[str, Any]]:
+    """Every mapping with a `kind` in a rule, at any depth (effects inside conditionals, choices)."""
+    if isinstance(node, Mapping):
+        if node.get("kind"):
+            yield node
+        for value in node.values():
+            yield from _walk_effects(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_effects(value)
+
+
+def _poison_condition(condition: Any) -> float | None:
+    """`an opponent has at least n poison counters` (a player quantifier over the opponents of
+    the source's controller): n; None for any other condition."""
+    if not isinstance(condition, Mapping) or condition.get("kind") != "playerQuantifier" or \
+            condition.get("quantifier") != "some" or (condition.get("players") or {}).get("kind") != "opponentsOf":
+        return None
+    inner = condition.get("condition") or {}
+    left, right = inner.get("left") or {}, inner.get("right") or {}
+    if inner.get("kind") != "compare" or left.get("kind") != "countPlayerCounters" or \
+            left.get("counter") != "poison" or right.get("kind") != "integer":
+        return None
+    least = _number(right.get("value"))
+    return {">=": least, ">": least + 1}.get(str(inner.get("operator")))
+
+
+def _enchants_land(definition: Mapping[str, Any]) -> bool:
+    """An Aura that may enchant any land ("enchant land")."""
+    return "Aura" in str(definition.get("typeLine") or "") and \
+        _enchant_filter(definition) == {"kind": "cardTypeContains", "value": "Land"}
+
+
 def _enchant_filter(definition: Mapping[str, Any]) -> Any:
     """The `where` of an Aura's enchant keyword (what it may enchant)."""
     for rule in definition.get("rules") or []:
         if isinstance(rule, Mapping) and (rule.get("ability") or {}).get("kind") == "enchant":
             return (rule.get("ability") or {}).get("where")
     return None
+
+
+def _condition_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guard]] | None:
+    """Guards for a condition holding and for it not holding: a count of events this turn the
+    net keeps (`_events_this_turn`), or morbid ("a creature died this turn", any player's:
+    `creaturesDied`); None for a condition it does not read."""
+    from .graph import other
+
+    if not isinstance(condition, Mapping):
+        return None
+    check = _events_this_turn(condition, side)
+    if check is not None:
+        place, least = check
+        return [Guard(place, ">=", const(least))], [Guard(place, "<=", const(least - 1))]
+    left, right = condition.get("left") or {}, condition.get("right") or {}
+    if condition.get("kind") == "compare" and condition.get("operator") in {">=", ">"} and \
+            left.get("kind") == "countEventsThisTurn" and left.get("event") == "permanentDied" and \
+            not left.get("player") and right.get("kind") == "integer" and \
+            (left.get("where") or {}).get("kind") == "cardTypeContains" and \
+            (left.get("where") or {}).get("value") == "Creature":
+        least = _number(right.get("value")) + (1 if condition.get("operator") == ">" else 0)
+        theirs = ((-1.0, f"creaturesDied:{other(side)}", False),)
+        return [Guard(f"creaturesDied:{side}", ">=", Lin(least, theirs, floor=-BIG_GUARD))], \
+            [Guard(f"creaturesDied:{side}", "<=", Lin(least - 1, theirs, floor=-BIG_GUARD))]
+    return None
+
+
+def _named_search(definition: Mapping[str, Any]) -> int | None:
+    """A spell that chooses a card name, then searches its target opponent's zones for up to N
+    cards with that name (`chooseCards` from cards in their zones of the chosen name) and
+    exiles them: N, else None."""
+    for rule in definition.get("rules") or []:
+        if not isinstance(rule, Mapping) or rule.get("kind") != "spellAbility":
+            continue
+        decisions = {str(d.get("id")): d for d in (rule.get("declaration") or {}).get("decisions") or []
+                     if isinstance(d, Mapping)}
+        effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)]
+        named = {str(e.get("id")) for e in effects if e.get("kind") == "chooseCardName"}
+        for choose in effects:
+            sets = (choose.get("from") or {}).get("sets") or []
+            if choose.get("kind") != "chooseCards" or not sets or _number(choose.get("minimum", 0)) != 0:
+                continue
+            zones = [part.get("zone") or {} for part in sets if isinstance(part, Mapping)]
+            players = {str((zone.get("player") or {}).get("id")) for zone in zones}
+            decision = decisions.get(next(iter(players))) if len(players) == 1 else None
+            if decision is None or ((decision.get("candidates") or {}).get("where") or {}).get("kind") != "isOpponentOf":
+                continue
+            if not all(isinstance(part, Mapping) and (part.get("where") or {}).get("kind") == "chosenCardName"
+                       and str((part.get("where") or {}).get("decisionId")) in named for part in sets):
+                continue
+            exiled = any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "exile" and
+                         (e.get("cards") or {}).get("decisionId") == choose.get("id") for e in effects)
+            maximum = choose.get("maximum")
+            if exiled:
+                return int(_number(maximum.get("value") if isinstance(maximum, Mapping) else maximum) or 1)
+    return None
+
+
+def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guard]] | None:
+    """Guards for a condition comparing the creatures a player controls with a number ("if
+    your opponents control no creatures": `countPermanentsControlledByOpponents` of creatures)
+    holding and not holding, on the player's `creatures` count; None for another condition."""
+    from .graph import other
+
+    if not isinstance(condition, Mapping) or condition.get("kind") != "compare":
+        return None
+    left, right, op = condition.get("left") or {}, condition.get("right") or {}, condition.get("operator")
+    where = left.get("where") or {}
+    player = (left.get("player") or {}).get("kind")
+    if left.get("kind") != "countPermanentsControlledByOpponents" or player not in {"controllerOf", "you"} or \
+            where != {"kind": "cardTypeContains", "value": "Creature"} or right.get("kind") != "integer":
+        return None
+    n, place = _number(right.get("value")), f"creatures:{other(side)}"
+    bounds = {"<=": (("<=", n), (">=", n + 1)), "<": (("<=", n - 1), (">=", n)),
+              ">=": ((">=", n), ("<=", n - 1)), ">": ((">=", n + 1), ("<=", n))}.get(str(op))
+    if bounds is None:
+        return None
+    (hold_op, hold), (fail_op, fail) = bounds
+    return [Guard(place, hold_op, const(hold))], [Guard(place, fail_op, const(fail))]
 
 
 def _events_this_turn(condition: Mapping[str, Any], side: str) -> tuple[str, float] | None:
@@ -6774,6 +8914,8 @@ def _counted(quantity: Any) -> tuple[float, Mapping[str, Any]] | None:
     if not isinstance(quantity, Mapping):
         return None
     if quantity.get("kind") == "countPermanents" and "attachedTo" not in str(quantity.get("where")):
+        return 1.0, quantity
+    if quantity.get("kind") in {"countOpponentCounters", "countPlayerCounters"} and quantity.get("counter") == "poison":
         return 1.0, quantity
     if quantity.get("kind") == "multiply":
         left, right = quantity.get("left") or {}, quantity.get("right") or {}
