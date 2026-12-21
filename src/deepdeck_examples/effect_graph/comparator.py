@@ -177,6 +177,8 @@ def view(net: PetriNet, marking: Mapping[str, float]) -> dict[str, float]:
         if count:
             out[f"power:{side}"] += count * power_of(side, kind, info).value(marking)
             out[f"toughness:{side}"] += count * toughness_of(side, kind, info).value(marking)
+            # the damage on each creature of the kind, summed as the Engine's is
+            out[f"dmg:{side}:{kind.split('+', 1)[0]}"] += count * get(f"dmgEach:{side}:{kind}", 0.0)
             for keyword in _gained(net, side, kind):
                 out[f"keyword:{side}:{kind.split('+', 1)[0]}:{keyword}"] += count
     for side in net.players:
@@ -437,7 +439,7 @@ def _keys_of_place(net: PetriNet, place: str) -> set[str]:
         return {f"toughness:{side}"}
     if zone == "boostEot":
         return {f"power:{side}"}
-    if zone == "dmg":
+    if zone in {"dmg", "dmgEach"}:
         return {f"dmg:{side}:{base}"}
     if zone in {"lib", "exile"}:
         return {f"{zone}:{side}"}
