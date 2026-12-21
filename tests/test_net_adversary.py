@@ -1248,3 +1248,21 @@ def test_the_search_stops_before_the_engines_deadline() -> None:
     response = asyncio.run(agent.make_decision(asked))
     assert clock.perf_counter() - started < 3.0
     assert agent.counters["pns.deadlineCapped"] == 1 and response.action_id in {"attack:w1", "attack:o1", "finish"}
+
+
+def test_a_move_that_only_keeps_me_alive_stays_among_my_moves() -> None:
+    salve = {"name": "Salve", "typeLine": "Instant", "manaCost": "{W}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"},
+        "effects": [{"kind": "gainLife", "amount": {"kind": "integer", "value": 3},
+                     "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    net = build_petri_net([WURM, salve, MOUNTAIN], [BEAR])
+    search = AndOrSearch(net, "me")
+    assert "cast:me:Salve" in {t.id for t in search.my_moves.choices}
+    calm = initial_marking(net, active="me", step="main1", life=20)
+    calm.update({"hand:me": 1, "hand:me:Salve": 1})
+    search.prove(calm, max_nodes=50)
+    assert "cast:me:Salve" in search.my_moves.held_out  # nothing threatens me: not offered
+    assert not search.my_moves.held_out & set(search.me.compiled)  # a move relevant anyway stays
+    near = {**calm, "lifeLost:me": 19.0, "bf:opponent:Bear": 1, "creatures:opponent": 1, "perms:opponent": 1}
+    search.prove(near, max_nodes=50)
+    assert "cast:me:Salve" not in search.my_moves.held_out  # one Bear hit from losing: offered
