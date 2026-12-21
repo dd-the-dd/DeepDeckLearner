@@ -1003,11 +1003,12 @@ def toughness_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
 def toughness_left(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
     """What damage a creature of a kind still needs to be lethal (CR 704.5g): its toughness less
     the damage marked on each creature of the kind (`dmgEach`: damage to each creature, CR 120.3,
-    or what every creature of the kind had marked as the Engine showed it), its own and its
-    parents'. The kind's `dmg` is the damage on one creature only, on top of that."""
+    or what every creature of the kind had marked as the Engine showed it), its own kind's only:
+    damage is on the object, and one that changes kind takes its share along as `dmg`
+    (`marks_follow`), so a parent's `dmgEach` is the other creatures' left there. The kind's `dmg`
+    is the damage on one creature only, on top of that."""
     toughness = toughness_of(side, kind, info)
-    return Lin(toughness.const, (*toughness.terms, *((-c, place, h) for c, place, h in _lasting(side, kind, info, "dmgEach"))),
-               floor=0.0)
+    return Lin(toughness.const, (*toughness.terms, (-1.0, f"dmgEach:{side}:{kind}", False)), floor=0.0)
 
 
 def carried_const(value: float) -> Lin:
@@ -6174,8 +6175,10 @@ class NetBuilder:
         and its counters (`ctr`, `mctr`) leave its old kind for its new one. A move of one
         creature (arcs) takes the damage one creature of the old kind can hold alive, at most its
         toughness less 1 (CR 704.5g): all of it with one creature of the kind, never more than
-        the moved one can carry with more. A move of every creature of a kind (transfers) takes
-        all of it. Its tapped or attacking state is its zone, which every kind move keeps; its
+        the moved one can carry with more; its share of the damage on each creature of the kind
+        (`dmgEach`) goes with it as its own `dmg`, within the same bound, and stays on the old
+        kind for the others. A move of every creature of a kind (transfers) takes all of it,
+        `dmgEach` too. Its tapped or attacking state is its zone, which every kind move keeps; its
         lasting bonuses are read from the kinds it came from (`lineage`). Run once every move is
         made."""
         zones = (*BATTLEFIELD_ZONES, "struck", "done")
@@ -6210,6 +6213,15 @@ class NetBuilder:
                     self.net.place(to_place, self.net.places[place].kind, to_q)
                     t.inputs.append((place, weight))
                     t.outputs.append((to_place, weight))
+                each = f"dmgEach:{q}:{kind}"
+                if each in self.net.places and each not in touched:
+                    # its share of the damage on each creature of the kind goes with it as damage
+                    # on it alone; the others of the kind keep theirs (`dmgEach` stays). Bounded
+                    # with what `dmg` carries: at most its toughness less 1 in all
+                    share = Least(tokens(each), Lin(alive.const, (*alive.terms, (-1.0, marked, False)), floor=0.0))
+                    self.net.place(carried_to, self.net.places[marked].kind if marked in self.net.places else "rule",
+                                   to_q)
+                    t.outputs.append((carried_to, share))
                 for counter in ("ctr", "mctr"):
                     place, to_place = f"{counter}:{q}:{kind}", f"{counter}:{to_q}:{to_kind}"
                     if place in self.net.places and place not in touched and to_place not in touched:
@@ -6223,7 +6235,7 @@ class NetBuilder:
                     moved.setdefault(left, entered)
             sources = {p for p, _ in t.transfers}
             for (q, kind), (to_q, to_kind) in moved.items():
-                for mark in ("dmg", "wilt", "ctr", "mctr"):
+                for mark in ("dmg", "dmgEach", "wilt", "ctr", "mctr"):
                     place, to_place = f"{mark}:{q}:{kind}", f"{mark}:{to_q}:{to_kind}"
                     if place in self.net.places and place not in sources and place not in t.resets:
                         self.net.place(to_place, self.net.places[place].kind, to_q)

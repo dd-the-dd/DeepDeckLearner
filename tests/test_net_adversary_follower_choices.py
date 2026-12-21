@@ -197,7 +197,7 @@ def test_a_move_above_my_kept_spell_is_played_not_passed() -> None:
     def follow(kept: float) -> Node:
         later = Node({"kept:me": 0.0}, mine=True, pn=0.0, evaluated=True, children=None)
         node = Node({"kept:me": kept}, mine=True, pn=0.0, evaluated=True, children=[((Step(cast.id),), later)])
-        agent._line = {"net": net, "andor": andor, "root": node, "node": node, "baseline": ({}, {})}
+        agent._line = {"net": net, "andor": andor, "root": node, "node": node, "baseline": ({}, {}), "verified": True}
         agent._searcher = lambda decision: (net, andor)  # type: ignore[method-assign]
         agent._marking = lambda net_, decision: dict(node.marking)  # type: ignore[method-assign]
         agent._prepare = lambda *args: None  # type: ignore[method-assign]
@@ -210,6 +210,8 @@ def test_a_move_above_my_kept_spell_is_played_not_passed() -> None:
     agent._held_node = None
     response = asyncio.run(agent.make_decision(_decision("priority", options, game)))
     assert response.action_id == "cast-z1" and agent.counters["line.heldStack"] == 1
+    # the verified proof stays verified while the line goes on above the stack
+    assert (agent.last_decision_explanation or {})["proofVerified"] is True
     # no spell kept: the stack resolves first
     follow(0.0)
     assert not agent._held_line(decision, game["stack"])
