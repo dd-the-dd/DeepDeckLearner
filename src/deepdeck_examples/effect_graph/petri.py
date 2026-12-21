@@ -3778,7 +3778,7 @@ class NetBuilder:
         state-based check: an urgent move from each place of a kind whose printed toughness is 0
         or less, while its bonuses leave it there (a card whose toughness is not a number, `*`,
         is left out: its toughness is not read). It dies: its dies triggers fire. A kind an
-        end-of-turn shrink reaches (`shrunk`) dies once that leaves it no toughness."""
+        end-of-turn shrink or -1/-1 counters reach (`shrunk`) dies once that leaves it no toughness."""
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
             printed = str(definition.get("toughness", ""))
@@ -5264,6 +5264,8 @@ class NetBuilder:
                     if any(extra.get(s) for s in extra if s != q):
                         continue  # a bonus case of the other side: the same as its own case 0
                     placed = amount + (1 if amount > 0 else -1) * extra.get(q, 0.0)
+                    if placed < 0:
+                        self.shrunk.add((q, kind))  # -1/-1 counters may leave it no toughness
                     for zone in IDLE_ZONES:
                         variants.append(Transition(
                             f"{t.id}#{q}:{kind}{'' if zone == 'bf' else '@' + zone}{suffix}", t.kind, t.side, t.card,
@@ -5472,6 +5474,8 @@ class NetBuilder:
             # amount while the kind is on the battlefield, else 0: max(amount, amount * creatures)
             # for a malus, min(amount, amount * creatures) for a bonus
             placed = amount + (extra or {}).get(q, 0.0)  # a replacement's "plus N" (`_plus_cases`)
+            if placed < 0:
+                self.shrunk.add((q, kind))  # a malus that lasts: it may leave the kind no toughness
             terms = tuple((placed, f"{zone}:{q}:{kind}", False) for zone in BATTLEFIELD_ZONES)
             there: Expr = Lin(0.0, terms, placed) if placed < 0 else Least(const(placed), Lin(0.0, terms))
             outputs += [(f"boost:{q}:{kind}", there), (f"tough:{q}:{kind}", there)]
@@ -5522,6 +5526,8 @@ class NetBuilder:
                 if counted is not None:
                     t.outputs.remove(counted)
                 t.provenance = {**t.provenance, "selfPump": f"{side}:{name}"}
+                if amount < 0:
+                    self.shrunk.add((side, name))  # -1/-1 counters on itself may leave it no toughness
                 t.outputs += [(f"boost:{side}:{name}", carried_const(amount)),
                               (f"tough:{side}:{name}", carried_const(amount)),
                               *([(self.net.place(f"ctr:{side}:{name}", "rule", side), const(amount))] if amount > 0 else
@@ -7534,13 +7540,17 @@ class NetBuilder:
     def anthems_leave(self) -> None:
         """A permanent whose static gives other creatures a lasting +X/+Y (`presence` on their
         kinds' `boost` and `tough`) takes it back as it leaves the battlefield (CR 611.3a); the
-        +X/+Y its other copies got from it, only when one of them stays (read before it leaves)."""
+        +X/+Y its other copies got from it, only when one of them stays (read before it leaves).
+        A counter replacement's "plus N" (`ctrPlus`) goes with its source the same way."""
         others = {(side, card): (power, toughness, zones) for side, card, power, toughness, zones in self.anthem_others}
         for t in list(self.net.transitions.values()):
             for side, kind, _ in self._leaving(t):
                 card = str((self.net.kinds.get((side, kind)) or {}).get("card") or kind)
                 own = others.get((side, card))
                 for place, weight in self.net.cards.get(f"{side}:{card}", {}).get("presence", []):
+                    if place.startswith("ctrPlus:") and weight.constant():
+                        t.inputs.append((place, Least(weight, tokens(place))))
+                        continue
                     if place.split(":", 1)[0] not in ("boost", "tough") or \
                             own is not None and place in (f"boost:{side}:{card}", f"tough:{side}:{card}"):
                         continue
