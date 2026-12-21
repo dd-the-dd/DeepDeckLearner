@@ -198,7 +198,8 @@ def test_a_proof_whose_loops_the_engine_cannot_take_is_not_played() -> None:
 
     def agent(seconds: float) -> tuple[AdversarialPlannerAgent, AndOrSearch]:
         search = AndOrSearch(net, "me")
-        follower = AdversarialPlannerAgent(Stub(), loop_seconds=seconds)
+        # by hand only: the Engine's loop shortcut (on by default) would replay the loop past these caps
+        follower = AdversarialPlannerAgent(Stub(), loop_seconds=seconds, loop_shortcut=False)
         assert follower.loop_acceleration  # on by default
         follower._ban_refused = lambda *args: None  # type: ignore[method-assign]
         follower._observed = lambda net_, decision_, marking_: view(net_, marking_)  # type: ignore[method-assign]
