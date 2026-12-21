@@ -9,7 +9,10 @@ own route to victory, cut to the responses that touch my plan's landmarks)?
   checked against the proof tree (life, poison, the end-of-game places, creatures and cards in
   hand per side, the step): a position the proof foresaw gives the next move without a new
   search; a position it did not foresee is a mismatch, the line is dropped and Playbook v2 plays
-  that decision (the net was wrong somewhere).
+  that decision (the net was wrong somewhere). A proof that answers only some of the
+  opponent's blocks (`AndOrSearch.sound`) is followed only once it is verified against every
+  reply the net allows: until then the search goes on while the budget lasts, and a proof
+  still unchecked when it runs out counts as no proof (the budget).
 - **Not proven:** Playbook v2 picks the action, then an expectimax (*-minimax: my moves take the
   max, draws are chance nodes, the opponent's answers are weighted by the probability that it
   holds them) values each of my moves as an estimated P(win). v2's choice stands unless another
@@ -334,7 +337,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["line.followed"] += 1
                 self._line["node"] = node
                 followed = self._as_search(line_andor, node, "followed", started)
-                self._proof["verified"] = self._line["result"].verified
+                self._proof["verified"] = self._line.get("verified") is True
                 return line_net, followed
             self.counters["line.mismatch"] += 1
             if misplay:
@@ -381,6 +384,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if cap < budget:
                 budget = cap
                 self.counters["pns.deadlineCapped"] += 1
+        deadline = time.perf_counter() + budget / 1000
         if self.workers > 1:
             if self._prover is None:
                 with self.clock.phase("workerStart"):
@@ -400,6 +404,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.counters[f"pns.{result.status}"] += 1
         if self.carry_tree and andor.resumed:
             self.counters["pns.resumed"] += 1
+        for key in ("added", "resumed"):
+            self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
+        result = self._verify_on(andor, marking, result, deadline)
+        if result.status == "proven" and not self._adoptable(andor, result):
+            # a proof over some of their blocks only, not checked against the others: their
+            # natural blocks may still beat it, so it is not played (as when the budget runs out)
+            self.counters["proof.unsoundRefused"] += 1
+            return net, SearchResult("budget", nodes=result.nodes, seconds=result.seconds)
         if result.status == "budget" and self.carry_tree and self.play_most_proving and andor.holdings is None \
                 and result.root is not None:
             move = andor.most_proving_move(result.root)
@@ -420,15 +432,14 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._misplay = None
         with self.clock.phase("baseline"):
             baseline = (view(net, marking), self._observed(net, decision, marking))
+        # a proof checked against every reply the net allows (and so over every block), or one
+        # that covers only the replies the pruned search considered (`AndOrSearch.verify_proofs`)
+        verified = result.verified is True and andor.sound(result.root)
         self._line = {"net": net, "andor": andor, "node": result.root, "result": result, "root": result.root,
-                      "baseline": baseline}
+                      "verified": verified, "baseline": baseline}
         found = self._as_search(andor, result.root, "proven", started)
-        # a proof checked against every reply the net allows, or one that covers only the
-        # replies the pruned search considered (`AndOrSearch.verify_proofs`)
-        self._proof["verified"] = result.verified
-        self.counters[f"pns.{'verified' if result.verified else 'unverified'}"] += 1
-        for key in ("added", "resumed"):
-            self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
+        self._proof["verified"] = verified
+        self.counters[f"pns.{'verified' if verified else 'unverified'}"] += 1
         self.plan_lengths.append(len(found.plan))
         return net, found
 
@@ -439,6 +450,39 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         seconds = verify.get("seconds") if isinstance(verify, Mapping) else None
         if isinstance(seconds, int | float):
             self.clock.move("pns", "verify", 1000 * float(seconds))
+
+    @staticmethod
+    def _adoptable(andor: AndOrSearch, result: AdversarialResult) -> bool:
+        """Whether a proven root may be played: verified against every reply the net allows, or
+        sound over the blocks (every opponent's node of the proof answered every block the net
+        allows, `AndOrSearch.sound`)."""
+        root = result.root
+        return root is not None and (result.verified is True or andor.sound(root))
+
+    def _verify_on(self, andor: AndOrSearch, marking: Mapping[str, float], result: AdversarialResult,
+                   deadline: float) -> AdversarialResult:
+        """A proven root that may not be played yet (`_adoptable`): while the budget lasts, the
+        search goes on from its tree (`AndOrSearch.prove` resumed: the verification goes on, and
+        the search where a reply breaks the proof; after a parallel search, a search here). Each
+        round must make progress (an expansion, a reply added, a leaf opened); the last result is
+        returned, proven, disproven or out of budget."""
+        while result.status == "proven" and andor.verify_proofs and not self._adoptable(andor, result):
+            left = deadline - time.perf_counter()
+            if left <= VERIFY_ON_MIN_S:
+                break
+            self.counters["verify.goneOn"] += 1
+            with self.clock.phase("pns"):
+                again = andor.prove(marking, max_nodes=self.max_nodes, max_seconds=left, resume=True)
+            self._split_verification(again)
+            self._record(again)
+            self.pns_ms.append(1000 * again.seconds)
+            for key in ("added", "resumed"):
+                self.counters[f"verify.{key}"] += int(again.verify.get(key, 0))
+            progress = again.nodes > 0 or any(int(again.verify.get(key, 0)) for key in ("added", "opened", "moved"))
+            result = again
+            if not progress:
+                break
+        return result
 
     def _ban_refused(self, decision: Decision, net: PetriNet, andor: AndOrSearch,
                      marking: Mapping[str, float]) -> None:
@@ -1252,9 +1296,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if how in {"proven", "followed"}:
             return (getattr(self, "_proof", None) or {}).get("verified") is True
         if how is None and "fallback" not in plan and self._line is not None:
-            return self._line["result"].verified is True
+            return self._line.get("verified") is True
         if how == "waiting" and self._line is not None:
-            return self._line["result"].verified is True
+            return self._line.get("verified") is True
         return None
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
@@ -1620,6 +1664,8 @@ def _covers(decision: Decision, named: Sequence[tuple[str, str, int | None]], id
     return True
 
 
+VERIFY_ON_MIN_S = 0.01
+"""Seconds of budget a proof not yet playable needs left for the search to go on (`_verify_on`)."""
 DEADLINE_MARGIN_MS = 2000.0
 DEADLINE_MARGIN = 0.05
 """The search stops this long before the Engine's deadline: the larger of 2 s and 5% of the time left."""

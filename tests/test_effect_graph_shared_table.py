@@ -254,3 +254,106 @@ def test_four_workers_sharing_a_table_prove_and_report_it() -> None:
         assert search.proof_line(result.root) == (result.line, result.responses)  # type: ignore[arg-type]
     finally:
         prover.close()
+
+
+def _two_publishers(table: SharedTable) -> tuple[Any, dict[str, float]]:
+    """Three attackers against one blocker at 6 life, and a table where two other workers
+    published: worker 1 a "proof" that took no block answer (two attackers are enough when they
+    are never blocked), worker 2 the real proof's positions once all three attack. The positions
+    of both meet: from two attackers declared, worker 1's pass and worker 2's third attacker are
+    both proven in the table."""
+    net, marking = position(["Wurm", "Ox", "Wurm"], their_life=6)
+    pruned = AndOrSearch(net, "me")
+    pruned.max_block_sets = 0
+    pruned._natural_block_sets = lambda *_: []  # type: ignore[method-assign]
+    pruned.verify_proofs = False
+    pruned.shared = table
+    assert pruned.prove(marking, max_nodes=4000, max_seconds=10).status == "proven"
+    full = AndOrSearch(net, "me")
+    assert full.prove(marking, max_nodes=4000, max_seconds=10).status == "proven"
+    other = SharedTable(table.name, table.slots, worker=2)
+    other.generation = table.generation
+    for node in full._table.values():
+        if node.proven and node.terminal is None and sum(v for k, v in node.marking.items() if k.startswith("atk:me:")) >= 3:
+            other.publish(full.shared_key(node), SHARED_PROVEN, 0)
+    other.close()
+    return net, marking
+
+
+def test_an_opened_leaf_that_falls_sends_the_check_down_the_proof_that_replaces_it() -> None:
+    # the consumer's proof first runs through worker 1's pass; opened, it meets the blocks it never
+    # answered and falls, while the root stays proven through worker 2's third attacker, a leaf
+    # not opened yet. The check goes on down that branch: the proof is verified only once no
+    # imported leaf is left in it and it answers every block
+    table = SharedTable(slots=1 << 16, worker=1)
+    try:
+        net, marking = _two_publishers(table)
+        consumer = AndOrSearch(net, "me")
+        consumer.shared = SharedTable(table.name, 1 << 16, worker=0)
+        result = consumer.prove(marking, max_nodes=4000, max_seconds=10)
+        assert result.status == "proven" and result.root is not None
+        assert result.verified is True
+        assert _encode(result.root)[1] == [] and consumer.sound(result.root)
+        assert consumer.imported_leaves(result.root) == []
+        assert result.verify["moved"] >= 1  # the opened leaf fell under a root still proven
+        mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
+        assert mine.count("attack:me:Wurm") == 2 and "attack:me:Ox" in mine
+        consumer.shared.close()
+    finally:
+        table.close()
+
+
+
+class _Done:
+    """A worker's end of the pipe that has answered a search with `reply`."""
+
+    def __init__(self, reply: dict[str, Any]) -> None:
+        self.reply = reply
+
+    def send(self, message: Any) -> None:
+        pass
+
+    def recv(self) -> Any:
+        return ("done", self.reply)
+
+
+def test_a_parallel_proof_with_an_imported_leaf_left_is_never_reported_verified(monkeypatch: Any) -> None:
+    # a worker returns a proof that ends at a position another worker proved (an imported leaf
+    # the verification never opened) and calls it verified: the parent does not
+    net, marking = position(["Wurm", "Ox"])
+    table = SharedTable(slots=1 << 16, worker=1)
+    try:
+        publisher = AndOrSearch(net, "me")
+        publisher.shared = table
+        assert publisher.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+        consumer = AndOrSearch(net, "me")
+        consumer.verify_proofs = False  # its imported leaves stay closed
+        consumer.shared = SharedTable(table.name, 1 << 16, worker=0)
+        leaky = consumer.prove(marking, max_nodes=2000, max_seconds=10)
+        consumer.shared.close()
+        rows, imports = _encode(leaky.root)  # type: ignore[arg-type]
+        assert imports
+        checked = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
+        assert checked.verified is True
+        whole, none = _encode(checked.root)  # type: ignore[arg-type]
+        assert none == []
+
+        def reply(tree: Any, left: Any) -> dict[str, Any]:
+            return {"status": "proven", "nodes": 1, "evaluations": 0, "seconds": 0.0, "tree": tree,
+                    "imports": left, "verified": True, "verify": {"passes": 1}}
+
+        search = AndOrSearch(net, "me")
+        monkeypatch.setattr("deepdeck_examples.effect_graph.parallel.wait", lambda conns, timeout=None: list(conns))
+        for answers, verified in (([reply(rows, imports), {"status": "budget"}], False),
+                                  ([reply(list(rows), list(imports)), reply(whole, [])], True)):
+            prover = ParallelProver(2, "portfolio", share=False)
+            prover._processes, prover._conns, prover._net = [object()] * 2, [_Done(a) for a in answers], net
+            prover._graft = lambda *_: 0  # type: ignore[method-assign]  # no worker left to ask for subtrees
+            result = prover.prove(search, marking, max_nodes=2000, max_seconds=10)
+            assert result.status == "proven" and result.root is not None
+            assert result.verified is verified
+            if verified:  # the verified proof wins over the other: sound, no imported leaf
+                assert search.sound(result.root) and search.imported_leaves(result.root) == []
+            prover._processes = []
+    finally:
+        table.close()
