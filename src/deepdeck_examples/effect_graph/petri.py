@@ -304,6 +304,8 @@ class PetriNet:
         self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
         self.kernel: Any = None
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
+        self.full: PetriNet | None = None
+        """The net this one was pruned from (`prune.pruned`): a position is read through it."""
         # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
         self.resolvers: dict[str, list[Transition]] = {}
 
@@ -7746,7 +7748,11 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     """The marking of the visible state of one Engine decision, as an agent receives it:
     `{"playerId", "observation", ...}` (the observation is `Decision.game.raw`). My library is my
     list less what is visible; the opponent's hand and library are counts. Thresholds are set from
-    now: life lost 0 against the current life, cards removed 0 against the current library."""
+    now: life lost 0 against the current life, cards removed 0 against the current library.
+    A pruned net (`prune.pruned`) is read through the net it was pruned from: the reader learns
+    from moves the position can never make (an Aura's casts give the kind it holds its creature
+    in), and the places are shared."""
+    net = net.full or net
     observation = decision.get("observation") or (decision.get("game") or {})
     me_id = str(decision.get("playerId") or decision.get("player_id") or "")
     # a card on an adventure is one the Engine lets its player cast from exile as its creature
