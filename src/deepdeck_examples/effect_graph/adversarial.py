@@ -296,8 +296,8 @@ class Mover:
         it enabled. Mana abilities that make a colour `t` takes go first, then the others."""
         if self.net.enabled(marking, t):
             return []
-        if t.kind not in {"cast", "activate"} or not self.mana:
-            return None
+        if not self.mana or t.generic is None and not any(p.startswith("mana:") for p, _ in t.inputs):
+            return None  # any move with a mana cost: a spell, an ability, an attack paying a tax
         rich = dict(marking)
         for place in self.mana_places:
             rich[place] = PLENTY
