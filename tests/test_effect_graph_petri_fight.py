@@ -96,3 +96,30 @@ def test_a_deathtouch_fighter_kills_and_my_aura_on_theirs_gains_me_its_damage() 
     marking["bf:opponent:Wolf"] = 2
     after = net.settle(net.fire(marking, plain))
     assert not after.get("lifeGained:me") and after["gy:opponent:Wolf"] == 1
+
+
+HERO: dict[str, Any] = {"name": "Hero", "typeLine": "Legendary Creature — Human", "manaCost": "{1}{G}", "power": "2",
+                        "toughness": "2", "rules": []}
+MINE = {"kind": "chosenTarget", "id": "mine"}
+DUEL: dict[str, Any] = {  # if target creature you control is legendary, put a +1/+1 counter on it; it fights target creature you don't control
+    "name": "Duel", "typeLine": "Instant", "manaCost": "{G}",
+    "rules": [{**BRAWL["rules"][0], "effects": [
+        {"kind": "conditional", "else": [],
+         "condition": {"kind": "objectMatchesFilter", "object": MINE, "where": {"kind": "isLegendary"}},
+         "then": [{"kind": "putCounters", "counter": "+1/+1", "count": {"kind": "integer", "value": 1}, "permanent": MINE}]},
+        {"kind": "fightPermanents", "first": MINE, "second": {"kind": "chosenTarget", "id": "theirs"}}]}]}
+
+
+def test_counters_on_the_fighters_target_go_on_the_fighter_when_it_meets_their_condition() -> None:
+    net = build_petri_net([DUEL] * 10 + [HERO] * 5 + [BEAR] * 5, [WOLF] * 20)
+    casts = {t.id: t for t in net.transitions.values() if t.card == "Duel" and t.kind == "cast"}
+    for t in casts.values():
+        fighter = t.provenance["fight"][0]
+        on = t.provenance.get("counters")
+        assert on in (None, fighter)  # counters only ever on the creature that fights
+        assert (on is not None) == (fighter == "Hero")  # and only when it is legendary
+    assert {t.provenance["fight"][0] for t in casts.values()} == {"Hero", "Bear"}
+    marking = _ready(net)
+    marking.update({"bf:me:Hero": 1, "creatures:me": 2, "perms:me": 2, "hand:me:Brawl": 0, "hand:me:Duel": 1})
+    after = net.settle(net.fire(marking, "cast:me:Duel#me:Hero@fight:Hero:Wolf"))  # 3/3 with its counter
+    assert after["ctr:me:Hero"] == 1 and after["gy:opponent:Wolf"] == 1 and after["gy:me:Hero"] == 1

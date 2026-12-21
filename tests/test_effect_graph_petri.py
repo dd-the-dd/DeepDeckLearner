@@ -287,9 +287,10 @@ def test_budgets_make_turns_cost_passes() -> None:
     marking = _mill_marking(net)
     plain = Relaxation(net, "p1", budgets=False).evaluate(marking)
     budgeted = Relaxation(net, "p1", budgets=True).evaluate(marking)
-    # once a turn: the mills take several of p1's turns with budgets (p2's own draws empty the
-    # library too, so three mills and five draws), a few layers without
-    assert budgeted.plan["mill"] == 3 and budgeted.plan["draw:p2"] == 5
+    # once a turn: the mills take several of p1's turns with budgets (four mills of 5 empty the
+    # library of 20; each move's budget is its own, so p2's draws do not spend the mills'), a few
+    # layers without
+    assert budgeted.plan["mill"] == 4 and "draw:p2" not in budgeted.plan
     assert budgeted.passes > plain.passes and budgeted.hmax > plain.hmax
     assert plain.plan["mill"] == 4
 
