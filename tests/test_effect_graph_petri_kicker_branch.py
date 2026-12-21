@@ -58,8 +58,9 @@ def test_a_kicker_that_sacrifices_a_creature_has_a_kicked_cast_per_creature() ->
     marking.update({"hand:me": 1, "hand:me:Offering": 1, "mana:me": 2, "mana:me:B": 2,
                     "bf:me:Martyr": 1, "creatures:me": 1, "perms:me": 1,
                     "bf:opponent:Ogre": 1, "creatures:opponent": 1, "perms:opponent": 1})
+    # the variant that kills it (a `:survives` one waits for a bonus the Ogre does not have)
     move = next(t for t in kicked if t.provenance.get("sacrifices") == "Martyr" and t.provenance.get("target") == "Ogre"
-                and any(p == "bf:opponent:Ogre" for p, _ in (*t.inputs, *t.reads)))
+                and ":survives" not in t.id and any(p == "bf:opponent:Ogre" for p, _ in (*t.inputs, *t.reads)))
     after = net.settle(net.fire(marking, move))
     assert not after.get("bf:me:Martyr") and after.get("gy:me:Martyr") == 1  # sacrificed, it died
     assert after.get("lifeGained:me") == 2  # its death trigger
