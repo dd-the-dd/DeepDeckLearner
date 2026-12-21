@@ -69,6 +69,7 @@ from .petri import (
     PetriNet,
     Transition,
     Unless,
+    block_requirements,
     dead_places,
     instant_window,
     phase_place,
@@ -96,6 +97,9 @@ H_CACHE = 20000
 """Relaxed evaluations kept per search (a full cache is cleared)."""
 SETTLE_CACHE = 50000
 """Settled markings kept per move generator (a full cache is cleared)."""
+BLOCK_CACHE = 50000
+"""Block declarations kept per search, on the blocks' own places (`AndOrSearch._block_declarations`;
+a full cache is cleared)."""
 TREE_CAP = 200000
 """Nodes a kept proof tree may hold before a search starts a new one."""
 PROPAGATE_CAP = 5000
@@ -136,6 +140,11 @@ VERIFY_BLOCK_SETS = 4096
 """Block declarations the verification enumerates at one node (where the search took the natural
 ones only) at once; past it, it walks them in chunks of this many, one chunk per pass, each set
 settled through combat damage (`AndOrSearch.missing_replies`)."""
+VERIFY_WALK_SHARE = 0.25
+"""The share of a `prove` call's `max_seconds` the walk through block declarations may take
+(`AndOrSearch.verify_walk_share`): past it the walk stops and the proof is reported unverified."""
+WALK_CHECK = 16
+"""Block declarations walked between two looks at the walk's clock."""
 COMBAT_PASSES = 16
 """Passes a block declaration is followed through to the end of combat (`AndOrSearch._survives_combat`)."""
 LOOP = "loop:"
@@ -1000,10 +1009,21 @@ class AndOrSearch:
         """The defender's block transitions."""
         self._block_needs: dict[str, frozenset[str]] | None = None
         """Each block's places that it needs a token from and that no block writes (computed once)."""
+        self._block_places: frozenset[str] | None = None
+        """Every place a block reads or writes (`_block_places_of`, computed once)."""
+        self._declared: dict[tuple[Any, int], list[tuple[tuple[Step, ...], dict[str, float]]] | None] = {}
+        """`_block_declarations` by the marking on the blocks' places and the cap."""
+        self._declared_size = 0
+        """Declarations held in `_declared` (a None counts one)."""
+        self.block_declarations = 0
+        """Distinct block declarations the last `_block_declarations` built: at most its cap + 1
+        (it stops there), 0 when its answer came from the cache."""
         passing = net.transitions.get(f"pass:{player}:declareBlockers")
-        self._must_block = [g for g in (passing.guards if passing else []) if g.place.startswith("atk:")]
-        """The block requirements (`petri.block_requirements`): the defender's declaration ends
-        only once they hold."""
+        required = block_requirements(net, player) if passing else []
+        self._must_block = [g for g in (passing.guards if passing else []) if g in required]
+        """The block requirements (`petri.block_requirements`: an attacker that must be blocked
+        is, every creature able to block one that all must block does): the defender's
+        declaration ends only once they hold."""
         self.defer_payments = True
         """A node of mine is expanded first with each move's greedy payment; the others are added
         only if every child is disproven (a proof stands as it is; a disproof has tried every
@@ -1059,6 +1079,18 @@ class AndOrSearch:
         by the node's id (the walk keeps the node: an id reused by another node starts over)."""
         self.walked = 0
         """Block declarations the verification settled through combat damage (`missing_replies`)."""
+        self.verify_walk_share = VERIFY_WALK_SHARE
+        """The share of `prove`'s `max_seconds` the block walk may take (when `walk_budget` is None)."""
+        self.walk_budget: float | None = None
+        """When set, the seconds the block walk may take in all, `walk_spent` included: a caller
+        that resumes `prove` several times for one decision sets it (and `walk_spent` to 0) once,
+        so the rounds share one walk budget. None: each `prove` walks for its own share."""
+        self.walk_spent = 0.0
+        """Seconds the block walk took so far (since the last `prove` when `walk_budget` is None)."""
+        self._walk_limit = math.inf
+        self._walk_began = 0.0
+        self.walk_capped = False
+        """Whether the last `prove`'s block walk stopped at its time budget (`missing_replies`)."""
         self._attacked: dict[str, str] = {}
         """Each block transition's attacker kind (`block_parts`)."""
         self.accelerate = os.environ.get("DEEPDECK_LOOP_ACCELERATION", "") == "1"
@@ -1088,6 +1120,11 @@ class AndOrSearch:
         self._my_ids: frozenset[str] | None = None
         self._reply_choices: list[Transition] | None = None
         self._theirs: dict[str, bool] = {}
+        self._cut: dict[int, Node] = {}
+        """The nodes this `prove` found with only cycles left (every child on the descent's
+        path): they stay disproven for the rest of the search (`_propagate`), unless a child
+        proves them. Recomputing one from its children at once would hand it the numbers of the
+        cycle back, and the next descent would take the same path again without end."""
 
     # -- evaluations, cached per marking
 
@@ -1152,12 +1189,25 @@ class AndOrSearch:
         moves = mover.moves(node.marking, greedy_only=greedy_only)
         self.held_back = mover.held_back  # before `_follow` asks for moves again
         here = marking_key(node.marking)
+        reached: set[tuple[Any, str]] = set()
         for steps, child in moves:
-            if marking_key(child) == here:
+            key = marking_key(child)
+            if key == here:
                 # a move that changes nothing (an X ability paid with X = 0) proves nothing; with
                 # the opponent's pass back to this node it would be a cycle whose numbers grow
                 continue
             action = self.net.transitions[steps[-1].transition].kind  # mana first, then the action
+            # two moves that reach one settled position (cast variants: a mode, a target or a
+            # payment with the same effect) are one child, the first in the moves' order: the
+            # child is the same node whichever is taken (the table would merge them), so the other
+            # is never followed, keyed nor evaluated. The node's kind follows the action (a
+            # declaration or a land is answered by none; a pass is followed), so it is in the key.
+            # Draws are left as they are: they are the outcomes of a chance node (`_chance`)
+            if action != "draw":
+                shape = action if action in {"attack", "land", "pass"} else ""
+                if (key, shape) in reached:
+                    continue
+                reached.add((key, shape))
             if action in {"attack", "land"}:
                 # declarations are one batch; a land uses no stack: no answer to either
                 out.append((steps, Node(child, mine=True)))
@@ -1285,8 +1335,78 @@ class AndOrSearch:
         block after the blocks). Blockers of one kind are one place: two of them blocking one
         attacker kind are one transition fired twice, never two orders of two creatures
         (symmetry). Sets that leave the same position are one answer. None past `limit`
-        positions (`max_block_sets` by default)."""
+        positions (`max_block_sets` by default).
+
+        Counted before built: the declarations are enumerated first on the places the blocks
+        read and write alone (`_block_declarations`, small markings, nothing settled, cached per
+        such part), and past `limit` distinct ones the answer is None before any is settled.
+        Only under the cap is each declaration put back into the whole marking and settled, in
+        the same order, so the list is the one the whole-marking enumeration gave. The count is
+        of positions before settling: where settling makes two of them one position, the cap may
+        trip a little earlier than on settled positions, never later (past the cap on settled
+        positions is past it here)."""
         cap = self.max_block_sets if limit is None else limit
+        places = self._block_places_of(blocks)
+        part: dict[str, float] = {}
+        for p in places:
+            v = marking.get(p, 0.0)
+            if v != 0.0:
+                part[p] = v
+        declared = self._block_declarations(part, blocks, cap)
+        if declared is None:
+            return None
+        rest = {p: v for p, v in marking.items() if v != 0.0 and p not in places}
+        out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        seen: set[Any] = set()
+        for chosen, after in declared:
+            whole = dict(rest)
+            whole.update(after)
+            settled = self.their_moves.settle(whole)
+            key = marking_key(settled)
+            if key not in seen:
+                seen.add(key)
+                out.append((chosen, settled))
+        return out
+
+    def _block_places_of(self, blocks: Sequence[Transition]) -> frozenset[str]:
+        """Every place a block reads or writes: its arcs, guards, weights, resets, transfers, its
+        firing count and, for a cost's generic part, its side's mana. `enabled` and `fire` of a
+        block look at these alone, so a declaration enumerated on them is the one enumerated on
+        the whole marking (computed once)."""
+        done = self._block_places
+        if done is not None:
+            return done
+        places: set[str] = set()
+        for t in blocks:
+            for p, w in (*t.inputs, *t.reads, *t.outputs):
+                places.add(p)
+                places |= expr_places(w)
+            for g in t.guards:
+                places.add(g.place)
+                places |= expr_places(g.rhs)
+            places.update(t.resets)
+            for a, b in t.transfers:
+                places.add(a)
+                places.add(b)
+            if t.max_fires is not None:
+                places.add(f"fired:{t.id}")
+            if t.generic is not None:
+                side = t.generic[0]
+                places |= {p for p in self.net.places if p == f"mana:{side}" or p.startswith(f"mana:{side}:")}
+                places |= expr_places(t.generic[1])
+        done = self._block_places = frozenset(places)
+        return done
+
+    def _block_declarations(self, part: dict[str, float], blocks: Sequence[Transition],
+                            cap: int) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
+        """The distinct block declarations from `part` (the marking on `_block_places_of`), each
+        with its part after the blocks, in the enumeration's order (depth first, blocks in the
+        transitions' order, a helper after the blocks); None as soon as there are more than `cap`
+        of them. Cached per part and cap (`BLOCK_CACHE` declarations kept)."""
+        cache_key = (marking_key(part), cap)
+        if cache_key in self._declared:
+            self.block_declarations = 0
+            return self._declared[cache_key]
         # a block takes or reads places the position holds, or that another block writes (the
         # attacker a helper joins); blocks only use up the rest, so no other block becomes enabled
         needs = self._block_needs
@@ -1295,12 +1415,13 @@ class AndOrSearch:
             needs = self._block_needs = {
                 t.id: frozenset(p for p, w in (*t.inputs, *t.reads) if (w.constant() or 0.0) > 0 and p not in made)
                 for t in blocks}
-        held = {p for p, v in marking.items() if v > 0}
+        held = {p for p, v in part.items() if v > 0}
         order = sorted((t for t in blocks if needs[t.id] <= held), key=lambda t: ("#help" in t.id, t.id))
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         seen: set[Any] = set()
-        stack: list[tuple[dict[str, float], int, tuple[Step, ...]]] = [(dict(marking), 0, ())]
-        while stack:
+        over = False
+        stack: list[tuple[dict[str, float], int, tuple[Step, ...]]] = [(dict(part), 0, ())]
+        while stack and not over:
             current, first, steps = stack.pop()
             for j in range(first, len(order)):
                 t = order[j]
@@ -1308,15 +1429,22 @@ class AndOrSearch:
                     continue
                 child = self.net.fire(current, t)
                 chosen = (*steps, Step(t.id))
-                settled = self.their_moves.settle(child)
-                key = marking_key(settled)
+                key = marking_key(child)
                 if key not in seen:
                     seen.add(key)
-                    out.append((chosen, settled))
+                    out.append((chosen, child))
                     if len(out) > cap:
-                        return None
+                        over = True
+                        break
                 stack.append((child, j, chosen))
-        return out
+        self.block_declarations = len(out)
+        result = None if over else out
+        if self._declared_size + len(out) > BLOCK_CACHE:
+            self._declared.clear()
+            self._declared_size = 0
+        self._declared[cache_key] = result
+        self._declared_size += 1 if result is None else len(out)
+        return result
 
     def _natural_block_sets(self, marking: Mapping[str, float], landmarks: Landmarks,
                             blocks: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
@@ -1408,6 +1536,9 @@ class AndOrSearch:
         self._disproved = self.resumed  # the kept tree may hold disproofs
         if not self.resumed:
             self._escalated = set()
+        cut, self._cut = list(self._cut.values()), {}
+        for node in cut if self.resumed else ():
+            self._propagate(node)  # cut on the last search's paths: numbers from the children again
         nodes = 0
         self.memory_stopped = False
         self.collisions = 0
@@ -1416,6 +1547,13 @@ class AndOrSearch:
         self.expanded = 0
         """Nodes expanded by the last `prove` (also when it stopped on a MemoryError)."""
         deadline = started + max_seconds
+        walk_budget = self.walk_budget
+        if walk_budget is None:
+            self.walk_spent = 0.0
+            self._walk_limit = self.verify_walk_share * max_seconds
+        else:
+            self._walk_limit = walk_budget
+        self.walk_capped = False
         verified: bool | None = None
         counts: dict[str, Any] = {}
         try:
@@ -1468,6 +1606,7 @@ class AndOrSearch:
                 pick = self._most_proving(current, on_path)
                 if pick is None:
                     current.pn, current.dn = (INF, 0.0)  # only cycles left: no progress here
+                    self._cut[id(current)] = current
                     self._tainted = True
                     break
                 current = pick
@@ -1492,7 +1631,8 @@ class AndOrSearch:
         left out, search on with them (the same tree and table), then check again. Verified once a
         pass over a proof adds nothing and every reply could be generated; not verified when the
         root is still proven but a cap (`verify_passes`, `verify_replies`), the deadline or a node
-        whose block declarations are past `verify_block_sets` stopped the check. A position another
+        whose block declarations are past `verify_block_sets` stopped the check, or the walk through
+        them ran out of its time (`verify_walk_share`: `walkCapped` in the counts). A position another
         worker proved (an imported leaf, the shared table) is opened and checked below like the
         rest (`verify`): its expansions count in `max_nodes`.
 
@@ -1528,12 +1668,13 @@ class AndOrSearch:
                 if self.memory_stopped:
                     break
             elif new == 0 and not shifted:
-                if self.walked > walking:
+                if self.walked > walking and not self.walk_capped:
                     continue  # a chunk of block declarations settled, none beat the proof: the next one
                 verified = whole and self.sound(root) and not self.imported_leaves(root)
                 break
         counts = {"passes": passes, "added": added, "resumed": resumed, "opened": opened, "moved": moved,
-                  "walked": self.walked - walked_before, "seconds": round(time.perf_counter() - started, 3)}
+                  "walked": self.walked - walked_before, "walkCapped": int(self.walk_capped),
+                  "seconds": round(time.perf_counter() - started, 3)}
         return verified, nodes, counts
 
     def verify(self, root: Node, horizon: bool = True, deadline: float = math.inf, *,
@@ -1707,25 +1848,9 @@ class AndOrSearch:
             if out:
                 state = "partial"
             else:
-                walk = self._walks.get(id(node))
-                if walk is None or walk.node is not node:
-                    # the first pass: every declaration when there are at most the cap
-                    walk = self._walks[id(node)] = self._block_walk(node)
-                    first: list[tuple[tuple[Step, ...], dict[str, float]]] = []
-                    while len(first) <= self.verify_block_sets:
-                        found = self._next_block_set(walk)
-                        if found is None:
-                            walk.finished = True
-                            break
-                        first.append(found)
-                    if walk.finished:
-                        for steps, child in first:
-                            if marking_key(child) != here:
-                                offer(steps, Node(child, mine=False))
-                    else:
-                        walk.ready.extendleft(reversed(first))
-                if not walk.finished or walk.walked:
-                    state = self._walk_blocks(walk, here, have, offer, bool(reached))
+                self._walk_began = time.perf_counter()
+                state = self._block_answers(node, here, have, offer, bool(reached))
+                self.walk_spent += time.perf_counter() - self._walk_began
         for steps, child in reached.values():
             offer(steps, Node(child, mine=False, after=steps[-1].transition))
         return out, state
@@ -1736,14 +1861,49 @@ class AndOrSearch:
             self._every_reply = Mover(self.net, self.opponent, relevant=None, own_turn_moves=False)
         return self._every_reply
 
+    def _walk_over(self) -> bool:
+        """Whether the block walk is past its time budget (`walk_budget`, `verify_walk_share`)."""
+        return self.walk_spent + (time.perf_counter() - self._walk_began) >= self._walk_limit
+
+    def _block_answers(self, node: Node, here: Any, have: set[Any],
+                       offer: Callable[[tuple[Step, ...], Node], None], answers: bool) -> str:
+        """`missing_replies` at a node where no cheap block is new: every block declaration
+        when there are at most `verify_block_sets`, else the next chunk of the walk
+        (`_walk_blocks`). Returns the state."""
+        walk = self._walks.get(id(node))
+        if walk is None or walk.node is not node:
+            # the first pass: every declaration when there are at most the cap
+            walk = self._walks[id(node)] = self._block_walk(node)
+            first: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+            while len(first) <= self.verify_block_sets:  # (bounded: no clock here)
+                found = self._next_block_set(walk)
+                if found is None:
+                    walk.finished = True
+                    break
+                first.append(found)
+            if walk.finished:
+                for steps, child in first:
+                    if marking_key(child) != here:
+                        offer(steps, Node(child, mine=False))
+            else:
+                walk.ready.extendleft(reversed(first))
+        if not walk.finished or walk.walked:
+            return self._walk_blocks(walk, here, have, offer, answers)
+        return "all"
+
     def _walk_blocks(self, walk: BlockWalk, here: Any, have: set[Any],
                      offer: Callable[[tuple[Step, ...], Node], None], answers: bool) -> str:
         """One chunk (`verify_block_sets`) of `walk` through its node's block declarations
         (`missing_replies`): each declaration that is no child is settled through combat damage;
         the first the opponent survives is offered and ends the chunk ("partial"). "walking"
         when the chunk found none and more are left; once all are walked, "all" (every block
-        loses them) unless they have `answers` but blocks here, then "capped"."""
-        for _ in range(max(1, self.verify_block_sets)):
+        loses them) unless they have `answers` but blocks here, then "capped". Past the walk's
+        time budget (`verify_walk_share`, `walk_budget`) the walk stops: "capped" (`walk_capped`),
+        the proof stays unverified; the walk is kept, a later `prove` with more time goes on."""
+        for i in range(max(1, self.verify_block_sets)):
+            if i % WALK_CHECK == 0 and self._walk_over():
+                self.walk_capped = True
+                return "capped"
             found = self._next_block_set(walk)
             if found is None:
                 walk.finished = True
@@ -1968,8 +2128,11 @@ class AndOrSearch:
         return float(getattr(info, "private", info.rss)) / 2**20
 
     def clear_caches(self) -> None:
-        """Drop the caches (relaxed evaluations, settled markings): they fill again on demand."""
+        """Drop the caches (relaxed evaluations, settled markings, block declarations): they fill
+        again on demand."""
         self._h.clear()
+        self._declared.clear()
+        self._declared_size = 0
         for mover in (self.my_moves, self.all_my_moves, self.their_moves):
             mover._settled.clear()
 
@@ -2655,6 +2818,11 @@ class AndOrSearch:
             if self._pumps and node.mine and node.children:
                 self._escalate(node)  # a disproven loop child: one with more iterations
             self._update(node)
+            if id(node) in self._cut:
+                if node.pn == 0 or node.children is None:
+                    del self._cut[id(node)]  # proven by a child, or to be expanded again
+                else:
+                    node.pn, node.dn = INF, 0.0  # still cut (`_cut`)
             if node.dn == 0 and node.children is not None:
                 self._disproved = True
             updates += 1

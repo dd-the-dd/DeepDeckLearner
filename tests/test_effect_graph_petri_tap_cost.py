@@ -29,7 +29,7 @@ LATTICE: dict[str, Any] = {  # tap two untapped artifacts you control: 1 damage 
 def test_tapping_two_chosen_artifacts_is_the_cost() -> None:
     net = build_petri_net([LATTICE] * 4 + [TRINKET] * 8 + [BEAR] * 8, [BEAR] * 20)
     pings = [t for t in net.transitions.values() if t.id.startswith("act:me:Lattice:0")]
-    assert pings and all(("bf:me:Trinket", 2.0) in [(p, w.const) for p, w in t.inputs] for t in pings)
+    assert pings and all(("bf:me:Trinket", 2.0) in [(p, w.constant()) for p, w in t.inputs] for t in pings)
     assert not any("Bear" in str(t.provenance.get("tapped")) for t in pings)  # not an artifact
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"bf:me:Lattice": 1, "bf:me:Trinket": 2, "perms:me": 3, "artifacts:me": 2})

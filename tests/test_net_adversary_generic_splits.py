@@ -80,3 +80,26 @@ def test_the_opponent_s_splits_are_answers_at_once() -> None:
     big = [t for t in net.transitions.values() if t.id.startswith("cast:opponent:Big Bolt")]
     replies = {steps[-1].transition for steps, _ in search.their_moves.moves(marking, choices=big, forced=False)}
     assert any("@gen:B" in r for r in replies) and any("@gen:" not in r for r in replies)
+
+
+def test_two_moves_that_reach_one_position_are_one_child() -> None:
+    # R and R floating: the greedy payment spends an R on the {1}, as the split paying it with R
+    # first does: two moves, one position, one child (the first of them in the moves' order)
+    from deepdeck_examples.effect_graph.adversarial import Node
+    from deepdeck_examples.effect_graph.search import marking_key
+
+    net = build_petri_net([_bolt("Red Bolt", "{1}{R}")], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"mana:me": 2, "mana:me:R": 2, "hand:me:Red Bolt": 1, "hand:me": 1})
+    search = AndOrSearch(net, "me")
+    node = Node(search.all_my_moves.settle(marking), mine=True)
+    bolts = [(steps, child) for steps, child in search.all_my_moves.moves(node.marking)
+             if steps[-1].transition.startswith("cast:me:Red Bolt")]
+    first: dict[Any, Any] = {}
+    for steps, child in bolts:
+        first.setdefault(marking_key(child), steps)
+    assert any("@gen:R" in steps[-1].transition for steps, _ in bolts) and len(first) < len(bolts)
+    children = [(steps, child) for steps, child in search.my_children(node, every=True)
+                if steps[-1].transition.startswith("cast:me:Red Bolt")]
+    assert [steps for steps, _ in children] == list(first.values())
+    assert len({marking_key(child.marking) for _, child in children}) == len(children)

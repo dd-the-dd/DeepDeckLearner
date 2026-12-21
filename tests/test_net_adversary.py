@@ -584,6 +584,20 @@ def test_a_decision_says_how_long_each_phase_took() -> None:
     assert agent.summary()["phaseMs"]["pns"]["n"] == 1
 
 
+def test_with_the_opponents_ability_on_the_stack_and_no_line_the_answer_is_to_pass() -> None:
+    stub = Stub()
+    agent = AdversarialPlannerAgent(stub, first_pns_ms=2000, pns_ms=2000, expectimax_ms=2000)
+    agent.use_deck([{**WURM, "quantity": 1}])
+    options = [{"id": "act", "kind": "activateAbility", "cardInstanceId": "w1", "label": "Sacrifice Wurm"},
+               {"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
+    asked = decision("priority", "precombatMain", options, [card("w1", WURM, ME)])
+    asked.game.raw["stack"] = [{"id": "s1", "kind": "ability", "controller": THEM, "sourceCardId": "b1"}]
+    assert agent._line is None
+    response = asyncio.run(agent.make_decision(asked))
+    assert response.action_id == "pass" and stub.calls == 0  # Playbook v2 (the first action) is not asked
+    assert agent.counters["stack.theirs"] == 1
+
+
 def test_the_v31_seat_variant_is_named() -> None:
     assert playbook_variant("v3.1") == "v3.1"
     assert with_playbook_suffix("Tempo", "v3.1") == "Tempo · Playbook v3.1"
@@ -1650,6 +1664,34 @@ def test_the_target_a_trigger_of_the_plan_picks_after_its_move() -> None:
     raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME}
     response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
     assert response.action_id == "target-b2" and agent.counters["planned.triggerTarget"] == 1
+
+
+def test_an_aura_a_trigger_returns_enchants_the_creature_and_side_the_plan_names() -> None:
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, _ = position(["Wurm", "Ox"])
+    _with(net, Transition("act:me:Wurm:0", "activate", "me", "Wurm", "Wurm: bounce Ox",
+                          provenance={"card": "Wurm", "ability": 0}))
+    # the Ox's leave trigger returns the Aura it held onto the battlefield, attached to their Bear
+    _with(net, Transition("trigger:me:Ox:1^Halo@Bear", "trigger", "me", "Ox", "Ox's trigger: Halo on Bear",
+                          reads=[("bf:opponent:Bear", const(1))],
+                          provenance={"card": "Ox", "returns": "Halo", "enchants": "Bear"}))
+    agent = AdversarialPlannerAgent(Stub())
+    plan = [Step("act:me:Wurm:0"), Step("trigger:me:Ox:1^Halo@Bear")]
+    assert agent._first_action(net, plan) is plan[0]
+    # the Engine asks, as the trigger resolves, which permanent the Aura enchants: a card selection
+    # among creatures of both sides, my Bear first
+    candidates = ["b1", "x3", "b2"]
+    options = [{"id": f"attach-{i}", "kind": "chooseResolution", "cardInstanceId": "o1", "label": "Choose",
+                "decisions": {"auraEntryAttachment:s1": [i]}} for i in candidates]
+    game = _priority([], [card("w1", WURM, ME), card("b1", BEAR, ME)], [card("o1", OX, ME)], []).game.raw
+    game["players"][1]["battlefield"] = [card("x3", OX, THEM), card("b2", BEAR, THEM)]
+    raw = {"id": "d", "kind": "resolutionChoice", "options": options, "playerId": ME,
+           "sourceCard": card("o1", OX, ME),
+           "choice": {"kind": "cardSelection", "decisionId": "auraEntryAttachment:s1",
+                      "candidateCardInstanceIds": candidates, "minimum": 1, "maximum": 1}}
+    response = asyncio.run(agent.make_decision(Decision("d", ME, raw, Game(game, ME))))
+    assert response.card_instance_ids == ["b2"] and agent.counters["planned.triggerTarget"] == 1
 
 
 def test_the_card_a_move_picks_from_my_graveyard_is_its_triggers_target() -> None:

@@ -222,3 +222,63 @@ def test_past_the_limit_the_natural_blocks_and_the_proof_is_marked() -> None:
     root = Node(marking, mine=True, children=[((), node)])
     node.pn, node.dn, root.pn, root.dn = 0.0, float("inf"), 0.0, float("inf")
     assert not search.sound(root)
+
+
+def _settled_block_sets(search: Any, marking: dict[str, float], cap: int) -> list[Any] | None:
+    """The block declarations enumerated the way they were before they were counted first: each
+    fired on the whole marking and settled, None past `cap` distinct settled positions."""
+    from deepdeck_examples.effect_graph.search import Step, marking_key
+
+    order = sorted(search._blocks, key=lambda t: ("#help" in t.id, t.id))
+    out: list[Any] = []
+    seen: set[Any] = set()
+    stack: list[Any] = [(dict(marking), 0, ())]
+    while stack:
+        current, first, steps = stack.pop()
+        for j in range(first, len(order)):
+            t = order[j]
+            if not search.net.enabled(current, t):
+                continue
+            child = search.net.fire(current, t)
+            chosen = (*steps, Step(t.id))
+            settled = search.their_moves.settle(child)
+            key = marking_key(settled)
+            if key not in seen:
+                seen.add(key)
+                out.append((chosen, settled))
+                if len(out) > cap:
+                    return None
+            stack.append((child, j, chosen))
+    return out
+
+
+def test_block_declarations_are_counted_before_any_is_settled() -> None:
+    from deepdeck_examples.effect_graph.adversarial import AndOrSearch
+    from deepdeck_examples.effect_graph.search import marking_key
+
+    net, marking = _at_blocks({"Bear": (creature("Bear", 2, 2), 1), "Wolf": (creature("Wolf", 3, 3), 1)},
+                              {"Ox": (creature("Ox", 1, 4), 2), "Elk": (creature("Elk", 2, 2), 1)}, ["Bear", "Wolf"])
+    reference = AndOrSearch(net, "me")
+    every = _settled_block_sets(reference, marking, 10**6)
+    assert every is not None and len(every) > 3
+
+    def keyed(sets: list[Any]) -> list[Any]:
+        return [(steps, marking_key(child)) for steps, child in sets]
+
+    search = AndOrSearch(net, "me")
+    for cap in range(len(every) + 2):
+        before = _settled_block_sets(reference, marking, cap)
+        settled = len(search.their_moves._settled)
+        now = search._every_block_set(marking, search._blocks, limit=cap)
+        if before is None:
+            # past the cap: the same answer, after cap + 1 declarations, none of them settled
+            assert now is None
+            assert search.block_declarations == cap + 1
+            assert len(search.their_moves._settled) == settled
+            # asked again (another node, the same combat): read from the cache, nothing built
+            assert search._every_block_set(marking, search._blocks, limit=cap) is None
+            assert search.block_declarations == 0
+        elif now is not None:
+            assert keyed(now) == keyed(before)  # the same sets, in the same order, the same steps
+    whole = search._every_block_set(marking, search._blocks, limit=10**6)
+    assert whole is not None and keyed(whole) == keyed(every)
