@@ -102,6 +102,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._aimed: tuple[frozenset[str], str, bool] | None = None
         """The last planned step's (source cards, target card, the target is the opponent's): a
         target its trigger chooses as it resolves (a `resolutionChoice`) is that one."""
+        self._colours: list[tuple[str, str]] = []
+        """The colours the plan's mana triggers add after its next move (card, colour), in order:
+        the "add one mana of any colour" choice each asks as it resolves."""
+        self._copy: tuple[frozenset[str], str] | None = None
+        """The last planned step's (entering card, card it copies): the permanent its "enter as a
+        copy" replacement (a `replacementChoice`, `entryCopy`) copies."""
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
@@ -212,6 +218,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self._paying is not None and plan and net.transitions[plan[0].transition].kind == "mana":
             return plan[0]  # a tap of the move being paid for
         step = NetPlannerAgent._first_action(net, plan)
+        self._colours = _trigger_colours(net, plan, step)
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
@@ -362,7 +369,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         line, responses = andor.proof_line(node)
         plan = [step for steps, side in line if side == "me" for step in steps]
         result = SearchResult("found", plan, nodes=0, seconds=time.perf_counter() - started)
-        self._proof = {"how": how, "responses": responses, "line": line}
+        sound = andor.sound(node)
+        if not sound:
+            self.counters["proof.unsoundBlocks"] += 1
+        if any(n.marking.get("approxCounters") for n in andor.proof_nodes(node)):
+            # a node of the proof dropped -1/-1 counters dealt to a kind of several (sound side)
+            self.counters["proof.approxCounters"] += 1
+        self._proof = {"how": how, "responses": responses, "line": line, "unsoundBlocks": not sound}
         return result
 
     def _observed(self, net: PetriNet, decision: Decision, marking: Mapping[str, float]) -> dict[str, float]:
@@ -386,10 +399,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         found: Node | None = None
         closest: tuple[int, list[Divergence], list[str]] | None = None
         current = line.get("node")
+        blocks = _observed_blocks(decision)
         for candidate, path, chain in _proof_paths(andor, line["root"]):
             if not candidate.mine:
                 continue
             divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
+            assumed = _blocks(net, candidate.marking)
+            if blocks and assumed and assumed != blocks:
+                # the view counts attackers and blockers, not who blocks whom: a node of another
+                # block's branch shows the same counts, and its answers are not this block's
+                divergences = [Divergence("blocks", 0.0, 1.0), *divergences]
             if divergences:
                 drawn = _drawn_as_shown(net, andor.player, candidate.marking, observed)
                 if drawn is not None:
@@ -554,6 +573,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return _mana_actions(decision, net, t)
         actions = super()._matching(decision, net, step)
         self._aimed = None
+        self._copy = None
+        copies = t.provenance.get("copies")
+        if isinstance(copies, str):
+            copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
+            self._copy = (frozenset({_fold(str(_acting_card(net, t)))}), str(copied))
         costs = {a.id: _sacrifice_keys(decision.card_for(a)) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
@@ -601,13 +625,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                          if any((player == decision.player_id) == mine for player in _target_players(a.raw.get("decisions")))]
             actions = at_player or actions
         kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
-            t.provenance.get("granted") or t.provenance.get("counters")  # a creature granted an ability, given counters
+            t.provenance.get("granted") or t.provenance.get("counters") or \
+            t.provenance.get("shield")  # a creature granted an ability, given counters, a regeneration shield
         if not actions or not isinstance(kind, str):
             return actions
         sides: tuple[str, ...] = ("opponent", "me") if t.provenance.get("target") or \
             t.provenance.get("grant") == "cantBlock" else ("me", "opponent")
         # counters go on the kind of the side the variant names (`...#<side>:<kind>`)
         holder = _counters_side(t) if kind == t.provenance.get("counters") else None
+        if kind == t.provenance.get("shield"):
+            holder = _shield_side(t)  # `...#shield:<side>:<kind>`
         if kind == t.provenance.get("target"):
             holder = _target_side(net, t, kind)  # the side whose permanent the move reads or takes
         if holder is not None:
@@ -645,7 +672,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
-        planned = super()._planned_sacrifice(decision)
+        planned = super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
+            self._planned_colour(decision)
         if planned is not None or decision.kind != "resolutionChoice" or self._aimed is None:
             return planned
         # a target the planned card's trigger chooses as it resolves (an enter trigger's exile):
@@ -670,6 +698,40 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return self._aimed_choice(decision, on_side[0], "planned.targetGone",
                                       f"{on_side[0].label or on_side[0].id}: {card}, the plan's target, is gone; "
                                       f"a target on the same side instead.")
+        return None
+
+    def _planned_colour(self, decision: Decision) -> DecisionResponse | None:
+        """The colour the plan's mana trigger adds (`_trigger_colours`): the option of the
+        trigger's colour choice that adds it."""
+        if not self._colours or decision.kind != "resolutionChoice":
+            return None
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        for k, (card, colour) in enumerate(self._colours):
+            for action in decision.actions:
+                entering = getattr(decision.card_for(action), "name", None) or source
+                if card not in _names(entering) or not _adds(action, colour):
+                    continue
+                del self._colours[k]
+                return self._aimed_choice(decision, action, "planned.colour",
+                                          f"{action.label or action.id}: the plan's trigger adds {{{colour}}}.")
+        return None
+
+    def _planned_copy(self, decision: Decision) -> DecisionResponse | None:
+        """The permanent the plan's "enter as a copy" move copies (`copies`): the `entryCopy`
+        option of its replacement choice that names it."""
+        if self._copy is None or decision.kind != "replacementChoice":
+            return None
+        sources, card = self._copy
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        for action in decision.actions:
+            chosen = (action.raw.get("decisions") or {}).get("entryCopy")
+            entering = getattr(decision.card_for(action), "name", None) or source
+            if not isinstance(chosen, list) or not sources & _names(entering):
+                continue
+            if any(_fold(card) in _names(_card_name(decision, i)) for i in chosen):
+                self._copy = None
+                return self._aimed_choice(decision, action, "planned.copy",
+                                          f"{action.label or action.id}: the plan's move copies {card}.")
         return None
 
     def _aimed_choice(self, decision: Decision, action: Action, counter: str, reason: str) -> DecisionResponse:
@@ -706,7 +768,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         proof = getattr(self, "_proof", None) or {}
         if isinstance(self._explanation, dict):
             self._explanation["netPlan"] = {**_mapping(self._explanation.get("netPlan")), "model": MODEL,
-                                            "proof": proof.get("how"), "responses": proof.get("responses", [])[:10]}
+                                            "proof": proof.get("how"), "responses": proof.get("responses", [])[:10],
+                                            **({"unsoundBlocks": True} if proof.get("unsoundBlocks") else {})}
 
     async def on_game_start(self, game: Any, known_deck: list[dict[str, object]]) -> None:
         self._line = None
@@ -832,6 +895,69 @@ def _sacrifices(decision: Decision, action: Action, keys: set[str], card: str) -
                 getattr(permanent, "controller", None) != decision.player_id:
             return False
     return True
+
+
+def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str, str]]:
+    """The mana triggers right after `step` in `plan` (before its next move) that add one colour
+    of a choice (`trigger:...:<colour>`): (their card, the colour), in order."""
+    out: list[tuple[str, str]] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    if start is None:
+        return out
+    for s in plan[start + 1:]:
+        t = net.transitions[s.transition]
+        if t.kind not in NOT_ACTIONS:
+            break
+        colours = [p.rsplit(":", 1)[1] for p, _ in t.outputs if p.startswith(f"mana:{t.side}:")]
+        if t.kind == "trigger" and len(colours) == 1 and t.id.endswith(":" + colours[0]):
+            out.append((_fold(str(_acting_card(net, t))), colours[0]))
+    return out
+
+
+def _adds(action: Action, colour: str) -> bool:
+    """Whether an option of a colour choice adds `colour` ("Add {B}", or the colour as its decision)."""
+    if f"{{{colour}}}" in (action.label or ""):
+        return True
+    return any(value == colour or value == [colour] for value in (action.raw.get("decisions") or {}).values())
+
+
+def _blocks(net: PetriNet, marking: Mapping[str, float]) -> Counter[tuple[str, tuple[str, ...]]]:
+    """The blocks a node assumes (its BlockedBy pair places): (attacker's card, its blockers'
+    cards), folded, each as many times as the pair holds."""
+    out: Counter[tuple[str, tuple[str, ...]]] = Counter()
+    for place, value in marking.items():
+        pair = net.pairs.get(place) if value > 0 else None
+        if pair is None:
+            continue
+        side, kind = pair
+        q, _, label = place[len(f"pair:{side}:{kind}:"):].partition(":")
+        cards = {str(info.get("card") or k.split("+", 1)[0]) for (s, k), info in net.kinds.items() if s == q}
+        blockers = tuple(sorted(_fold(part) for part in label.split("+") if part in cards))
+        attacker = str((net.kinds.get(pair) or {}).get("card") or kind.split("+", 1)[0])
+        out[(_fold(attacker), blockers)] += int(round(value))
+    return out
+
+
+def _observed_blocks(decision: Decision) -> Counter[tuple[str, tuple[str, ...]]]:
+    """The blocks the Engine shows (`combat.blockers`, attacker id -> blocker id): (attacker's
+    card, its blockers' cards), folded, as `_blocks` reads a node's."""
+    combat = decision.game.raw.get("combat")
+    by: dict[str, list[str]] = {}
+    for block in (combat.get("blockers") or []) if isinstance(combat, Mapping) else []:
+        if isinstance(block, Mapping):
+            by.setdefault(str(block.get("attackerId")), []).append(str(block.get("blockerId")))
+
+    def name(instance: str) -> str:
+        return _fold(str(getattr(decision.game.card(instance), "name", None) or ""))
+
+    return Counter((name(attacker), tuple(sorted(name(b) for b in blockers))) for attacker, blockers in by.items())
+
+
+def _shield_side(t: Transition) -> str | None:
+    """The side whose creature a regeneration-shield variant (`<move>#shield:<side>:<kind>`) shields."""
+    marker = t.id.rsplit("#shield:", 1)[1] if "#shield:" in t.id else ""
+    side = marker.split(":", 1)[0]
+    return side if side in {"me", "opponent"} else None
 
 
 def _counters_side(t: Transition) -> str | None:
