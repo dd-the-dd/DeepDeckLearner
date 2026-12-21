@@ -1,7 +1,7 @@
 """A creature moved to a derived kind (a keyword granted this turn, `kind+keyword`) keeps the moves
 of its base kind: it hands its Equipment on, activates its own ability once blocked, and a grant
-on the opponent's creature moves that creature; a creature able to block an attacker that must be
-blocked may not block elsewhere instead. Read from hand-built Engine IR."""
+on the opponent's creature moves that creature; a creature blocking another attacker leaves one that
+must be blocked free to stay unblocked, as the Engine allows. Read from hand-built Engine IR."""
 
 from __future__ import annotations
 
@@ -125,12 +125,13 @@ def test_a_keyword_granted_to_the_opponent_s_creature_moves_it_to_its_derived_ki
 
 
 LURE = creature("Lure", 2, 2, granted=("mustBeBlockedIfAble",))
+MENACE_LURE = creature("Hound", 3, 3, "menace", granted=("mustBeBlockedIfAble",))
 OTHER = creature("Other", 2, 2)
 GROUND = creature("Ground", 1, 1)
 
 
-def _blocks(mine: dict[str, int], blockers: int) -> tuple[Any, dict[str, float]]:
-    net = build_petri_net([LURE] * 10 + [OTHER] * 10, [GROUND] * 20)
+def _blocks(mine: dict[str, int], blockers: int, lure: dict[str, Any] = LURE) -> tuple[Any, dict[str, float]]:
+    net = build_petri_net([lure] * 10 + [OTHER] * 10, [GROUND] * 20)
     marking = initial_marking(net, active="me", step="declareAttackers")
     marking.update({f"bf:me:{k}": n for k, n in mine.items()})
     marking.update({"creatures:me": sum(mine.values()), "perms:me": sum(mine.values()), "attacks:me": sum(mine.values()),
@@ -141,12 +142,27 @@ def _blocks(mine: dict[str, int], blockers: int) -> tuple[Any, dict[str, float]]
     return net, net.fire(marking, "pass:me:declareAttackers")
 
 
-def test_a_creature_able_to_block_a_lure_attacker_may_not_block_another_instead() -> None:
+# The Engine checks a must-be-blocked attacker's requirement against the creatures left free: a
+# declaration whose able creatures all block other attackers leaves it unblocked, and is legal
+# there. The net counts only the defender's untapped free creatures, so it allows no fewer blocks.
+
+
+def test_a_creature_blocking_another_attacker_may_leave_a_lure_attacker_unblocked() -> None:
     net, marking = _blocks({"Lure": 1, "Other": 1}, 1)
     passing = net.transitions["pass:me:declareBlockers"]
+    assert not net.enabled(marking, passing)  # a free creature able to block it must
     elsewhere = net.fire(marking, "block:me:Other:opponent:Ground")
-    assert not net.enabled(elsewhere, passing)
+    assert net.enabled(elsewhere, passing)
     assert net.enabled(net.fire(marking, "block:me:Lure:opponent:Ground"), passing)
+
+
+def test_two_blockers_on_another_attacker_leave_a_menace_lure_attacker_unblocked() -> None:
+    net, marking = _blocks({"Hound": 1, "Other": 1}, 2, MENACE_LURE)
+    passing = net.transitions["pass:me:declareBlockers"]
+    assert not net.enabled(marking, passing)  # two free creatures could block it together
+    both = net.fire(net.fire(marking, "block:me:Other:opponent:Ground"), "block:me:Other:opponent:Ground#help")
+    assert both["atk:me:Hound"] == 1 and not both.get("bf:opponent:Ground")
+    assert net.enabled(both, passing)
 
 
 def test_one_blocker_for_two_lure_attackers_obeys_one_requirement() -> None:
@@ -157,5 +173,6 @@ def test_one_blocker_for_two_lure_attackers_obeys_one_requirement() -> None:
     net, marking = _blocks({"Lure": 2}, 2)
     blocked = net.fire(marking, "block:me:Lure:opponent:Ground")
     assert not net.enabled(blocked, passing)  # the second creature can block the second one
-    assert not net.enabled(net.fire(blocked, "block:me:Lure:opponent:Ground#help"), passing)
+    # helping block the first one, it is no longer free: the second attacker may stay unblocked
+    assert net.enabled(net.fire(blocked, "block:me:Lure:opponent:Ground#help"), passing)
     assert net.enabled(net.fire(blocked, "block:me:Lure:opponent:Ground"), passing)
