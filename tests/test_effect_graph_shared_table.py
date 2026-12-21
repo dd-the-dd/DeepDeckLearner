@@ -309,12 +309,14 @@ class _Done:
 
     def __init__(self, reply: dict[str, Any]) -> None:
         self.reply = reply
+        self.job: Any = None
 
     def send(self, message: Any) -> None:
-        pass
+        if message[0] == "prove":
+            self.job = message[1]["job"]  # the reply names the search it answers
 
     def recv(self) -> Any:
-        return ("done", self.reply)
+        return ("done", {**self.reply, "job": self.job})
 
 
 def test_a_parallel_proof_with_an_imported_leaf_left_is_never_reported_verified(monkeypatch: Any) -> None:

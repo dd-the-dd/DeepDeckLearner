@@ -68,6 +68,45 @@ def test_a_kind_move_carries_no_more_damage_than_the_moved_creature_survives() -
     assert after["dmg:me:Ox+trample"] == 3 and after["dmg:me:Ox"] == 3
 
 
+SWEEP = {"name": "Sweep", "typeLine": "Sorcery", "manaCost": "{R}", "rules": [{  # 1 damage to each creature
+    "kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "dealDamage", "source": SELF, "amount": number(1),
+         "recipient": {"kind": "eachPermanent", "where": CREATURE}}]}]}
+
+
+def swept(net: Any, marking: dict[str, float]) -> dict[str, float]:
+    return net.settle(net.fire(marking, "cast:me:Sweep"))
+
+
+def test_damage_to_each_creature_goes_with_a_creature_an_aura_moves_to_a_derived_kind() -> None:
+    net = build_petri_net([AURA, SWEEP, creature("Ox", 3, 3)], [])
+    marking = main_phase(net, **{"bf:me:Ox": 1, "creatures:me": 1, "perms:me": 1, "hand:me:Spur": 1,
+                                 "hand:me:Sweep": 3, "hand:me": 4, "mana:me:G": 1, "mana:me:R": 3, "mana:me": 4})
+    once = swept(net, marking)
+    assert once["bf:me:Ox"] == 1 and once["dmgEach:me:Ox"] == 1
+    enchanted = net.settle(net.fire(once, "cast:me:Spur@Ox"))
+    assert enchanted["bf:me:Ox+trample"] == 1 and enchanted["dmg:me:Ox+trample"] == 1
+    assert not enchanted.get("dmgEach:me:Ox")
+    twice = swept(net, enchanted)  # 2 on a toughness of 3: it survives
+    assert twice["bf:me:Ox+trample"] == 1
+    thrice = swept(net, twice)  # 3: lethal
+    assert not thrice.get("bf:me:Ox+trample") and thrice["gy:me:Ox"] == 1
+
+
+def test_the_other_creatures_of_the_kind_keep_their_damage_to_each() -> None:
+    net = build_petri_net([AURA, SWEEP, creature("Ox", 3, 3)], [])
+    marking = main_phase(net, **{"bf:me:Ox": 2, "creatures:me": 2, "perms:me": 2, "hand:me:Spur": 1,
+                                 "hand:me:Sweep": 3, "hand:me": 4, "mana:me:G": 1, "mana:me:R": 3, "mana:me": 4})
+    enchanted = net.settle(net.fire(swept(net, marking), "cast:me:Spur@Ox"))
+    assert enchanted["bf:me:Ox"] == 1 and enchanted["dmgEach:me:Ox"] == 1  # the other one keeps its 1
+    assert enchanted["bf:me:Ox+trample"] == 1 and enchanted["dmg:me:Ox+trample"] == 1
+    assert not enchanted.get("dmgEach:me:Ox+trample")  # the Ox left behind's damage is not read on it
+    twice = swept(net, enchanted)  # 2 on each: both survive
+    assert twice["bf:me:Ox"] == 1 and twice["bf:me:Ox+trample"] == 1
+    thrice = swept(net, twice)  # 3 on each: both die
+    assert not thrice.get("bf:me:Ox") and not thrice.get("bf:me:Ox+trample") and thrice["gy:me:Ox"] == 2
+
+
 def pay_life(amount: int) -> dict[str, Any]:
     return creature("Bleeder", 1, 1, {
         "kind": "activatedAbility", "source": SELF, "costs": [{"kind": "payLife", "amount": number(amount)}],
