@@ -119,8 +119,9 @@ def test_a_keyword_granted_to_the_opponent_s_creature_moves_it_to_its_derived_ki
         # the creature moves (its pump place is no creature)
         assert any(p.split(":", 1)[0] in {"bf", "tapped", "new", "atk", "blocking"} and p.endswith(":opponent:Bear")
                    for p in inputs), t.id
-        assert any(p.endswith(":opponent:Bear+reach") and p.split(":", 1)[0] in {"bf", "tapped", "new", "atk", "blocking"}
-                   for p in outputs), t.id
+        # (pumped alone, its keyword kind's pumped kind)
+        assert any(p.split(":", 2)[1:2] == ["opponent"] and p.split(":", 2)[2].startswith("Bear+reach")
+                   and p.split(":", 1)[0] in {"bf", "tapped", "new", "atk", "blocking"} for p in outputs), t.id
         assert "boostEot:opponent:Bear+reach" not in inputs
 
 

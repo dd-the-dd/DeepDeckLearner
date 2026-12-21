@@ -224,7 +224,8 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
                             "seconds": result.seconds, "tree": tree, "imports": imports,
                             "memory": search.memory_stopped,
                             "shared": None if search.shared is None else search.shared.stats(),
-                            "verified": result.verified, "verify": result.verify, **timing}))
+                            "verified": result.verified, "verify": result.verify,
+                            "disproofs": result.disproofs, **timing}))
 
 
 class ParallelProver:
@@ -373,6 +374,9 @@ class ParallelProver:
         result = AdversarialResult("pns", status, root=tree, nodes=sum(int(r.get("nodes", 0)) for r in self.last),
                                    evaluations=sum(int(r.get("evaluations", 0)) for r in self.last),
                                    seconds=time.perf_counter() - started)
+        for reply in self.last:
+            for source, n in (reply.get("disproofs") or {}).items():
+                result.disproofs[source] = result.disproofs.get(source, 0) + int(n)
         if tree is not None and proving is not None:
             result.verified, result.verify = proving.get("verified"), proving.get("verify") or {}
             if result.verified and (proving.get("imports") or not search.sound(tree)):

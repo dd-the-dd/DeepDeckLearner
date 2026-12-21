@@ -53,7 +53,8 @@ def test_each_returned_creature_has_its_enter_trigger_on_a_creature_it_targets()
     assert [w.value({}) for p, w in pairs[0].outputs if p == "trig:me:Cheer:enter0"] == [1.0, 1.0]
     trigger = net.transitions["trigger:me:Cheer:enter0@Bear:mine"]
     outputs = {p: w.value({}) for p, w in trigger.outputs}
-    assert outputs["boostEot:me:Bear"] == 1 and "powerEot:me" not in outputs
+    # on that Bear alone: its pumped kind (several Bears may be there)
+    assert outputs[f"bf:me:{trigger.provenance['pumpedKind']}"] == 1 and "powerEot:me" not in outputs
 
 
 def test_the_moves_stay_few_when_many_returned_cards_have_targeted_triggers() -> None:

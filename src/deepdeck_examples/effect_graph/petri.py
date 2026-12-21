@@ -982,14 +982,16 @@ difference the Engine shows) and until end of turn (`boostEot`, `toughEot`: a pu
 
 
 def same_kind(net: PetriNet, side: str, card: Any, *, token: bool, stolen: bool, keywords: Iterable[str],
-              power: float, toughness: float) -> str | None:
+              power: float, toughness: float, pumped: bool = False) -> str | None:
     """A kind of `side` that is this node of the kind lattice: the same card, token or not,
-    stolen or not, the same keywords, power and toughness (reached another way)."""
-    key = (card, token, stolen, frozenset(keywords), float(power), float(max(1.0, toughness)))
+    stolen or not, the same keywords, power and toughness (reached another way), pumped until end
+    of turn or not (`pumped_kind`: a body that is its base kind's again in cleanup is no lasting
+    one's, an Aura's)."""
+    key = (card, token, stolen, frozenset(keywords), float(power), float(max(1.0, toughness)), pumped)
     for (q, other), info in net.kinds.items():
         if q == side and not info.get("blank") and \
                 (info.get("card"), bool(info.get("token")), other.startswith("stolen:"),
-                 info["keywords"], info["power"], info["toughness"]) == key:
+                 info["keywords"], info["power"], info["toughness"], bool(info.get("pumped"))) == key:
             return other
     return None
 
@@ -1005,7 +1007,7 @@ def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, po
     parents = lineage(kind, info)
     root = parents[-1]
     other = same_kind(net, side, info.get("card"), token=bool(info.get("token")), stolen=kind.startswith("stolen:"),
-                      keywords=keywords, power=power, toughness=toughness)
+                      keywords=keywords, power=power, toughness=toughness, pumped=bool(info.get("pumped")))
     if other is not None and other != kind:
         other_info = net.kinds[(side, other)]
         if other_info.get("parents"):
@@ -1017,7 +1019,25 @@ def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, po
                             toughness=toughness, keywords=keywords, card=info.get("card"))
     net.kinds[(side, derived)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
                                       parents=parents)
+    if info.get("pumped"):
+        net.kinds[(side, derived)]["pumped"] = True  # still pumped until end of turn
     return derived
+
+
+def pumped_kind(net: PetriNet, side: str, kind: str, pump: tuple[float, float]) -> str:
+    """The kind one creature of `kind` is in while a +X/+Y until end of turn aimed at it alone
+    lasts (CR 611.2c, 613.1: the effect is on that object, not on the other creatures of its
+    kind): its body raised by the pump, the same keywords and card, its lasting bonuses read from
+    the kinds it came from (`lineage`), and its base kind again in cleanup (`base`). Marked
+    `pumped`: a further pump on it goes on this kind's bonus places, never on a kind of its own."""
+    info = net.kinds[(side, kind)]
+    name = f"{kind}+pump{pump[0]:+g}{pump[1]:+g}"
+    if (side, name) not in net.kinds or not net.kinds[(side, name)].get("pumped"):
+        register_kind(net, side, name, power=info["power"] + pump[0], toughness=info["toughness"] + pump[1],
+                      keywords=info["keywords"], card=info.get("card"))
+        net.kinds[(side, name)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
+                                       parents=lineage(kind, info), base=info.get("base") or kind, pumped=True)
+    return name
 
 
 def counted_kind(net: PetriNet, side: str, kind: str, counters: int) -> str:
@@ -2543,6 +2563,9 @@ class NetBuilder:
         self._presence_guards: list[tuple[Guard, str, str, bool]] = []
         """(guard, side, card, present): a guard on a card being on the battlefield, its terms
         read once every kind of the card is registered (`until_returns`)."""
+        self._count_guards: list[tuple[Guard, str, str, float]] = []
+        """(guard, side, kind, n): a guard on how many creatures of a kind are in play (at most 1,
+        or at least `n`), its terms read once combat has made the pair places (`_pump_variants`)."""
         self._departed_arcs: dict[str, list[tuple[str, Any, list[tuple[str, Expr]]]]] = defaultdict(list)
         """Per ability: (target id, filter, arcs) of an effect done only if the target it moved
         matched a filter as it last existed (`departedObjectMatches`): on the variants whose
@@ -3787,9 +3810,17 @@ class NetBuilder:
                     # power the base gives my creatures, toughness included
                     wide = next((arc for arc in moved if arc[0] == f"powerEot:{side}"
                                  and arc[1].constant() == pump[0]), None)
-                    moved = [arc for arc in moved if arc is not wide] + \
-                        [(f"boostEot:{q}:{derived}", carried_const(pump[0])),
-                         (f"toughEot:{q}:{derived}", carried_const(pump[1]))]
+                    moved = [arc for arc in moved if arc is not wide]
+                    derived_info = self.net.kinds[(q, derived)]
+                    if self._several(q, derived, derived_info) and not derived_info.get("pumped") and \
+                            tuple(pump) != (0.0, 0.0):
+                        # on that creature alone (CR 613.1), not on the others of its derived kind:
+                        # its pumped kind, the body raised until cleanup (`pumped_kind`)
+                        derived = pumped_kind(self.net, q, derived, (float(pump[0]), float(pump[1])))
+                        outputs = [(f"bf:{q}:{derived}", const(1))]
+                    else:
+                        moved += [(f"boostEot:{q}:{derived}", carried_const(pump[0])),
+                                  (f"toughEot:{q}:{derived}", carried_const(pump[1]))]
             out.append(Transition(
                 f"{base.id}+{keyword}@{kind}", base.kind, base.side, base.card, f"{base.label}: {kind} gets {keyword}",
                 inputs=[*base.inputs, *inputs], reads=list(base.reads), guards=list(base.guards),
@@ -4013,8 +4044,16 @@ class NetBuilder:
                 return [base]
             destination = f"tapped:{q}:{kind}"  # out of the blocks, as tapped
         else:
-            derived = derive_kind(self.net, q, kind, [keyword], power=info["power"], toughness=info["toughness"])
-            self.net.kinds[(q, derived)].setdefault("base", info.get("base") or kind)
+            # a creature the same move pumped alone (`_pump_variants`) is in its pumped kind: the
+            # keyword kind of the kind it came from, pumped alike
+            origin = str(base.provenance.get("target")) if base.provenance.get("pumpedKind") == kind and \
+                info.get("pumped") and (q, str(base.provenance.get("target"))) in self.net.kinds else kind
+            first = self.net.kinds[(q, origin)]
+            derived = derive_kind(self.net, q, origin, [keyword], power=first["power"], toughness=first["toughness"])
+            self.net.kinds[(q, derived)].setdefault("base", first.get("base") or origin)
+            if origin != kind:
+                derived = pumped_kind(self.net, q, derived, (info["power"] - first["power"],
+                                                             info["toughness"] - first["toughness"]))
             destination = f"{zone}:{q}:{derived}"
         source = f"{zone}:{q}:{kind}"
         if made is not None:
@@ -4026,8 +4065,69 @@ class NetBuilder:
             f"{base.id}+{keyword}", base.kind, base.side, base.card, f"{base.label}: it gets {keyword}",
             inputs=inputs, reads=list(base.reads), guards=list(base.guards), outputs=outputs,
             generic=base.generic, max_fires=base.max_fires,
-            provenance={**base.provenance, "grant": keyword, "kind": kind},
+            provenance={**base.provenance, "grant": keyword,
+                        "kind": str(base.provenance.get("target")) if base.provenance.get("pumpedKind") == kind
+                        else kind},
         )]
+
+    def _count_guard(self, side: str, kind: str, op: str, n: float) -> Guard:
+        """A guard that `side` has at most one (`<=`, n 1) or at least `n` (`>=`) creatures of
+        `kind` in play; its terms are read again once the pair places exist (`build`). An upper
+        bound is one the relaxed h ignores (`prohibition`): a creature of the kind may leave later,
+        and h stays a bound."""
+        others = tuple((-1.0, f"{zone}:{side}:{kind}", False) for zone in IN_PLAY_ZONES if zone != "bf")
+        guard = Guard(f"bf:{side}:{kind}", op, Lin(n, others, floor=-BIG_GUARD),
+                      "prohibition" if op == "<=" else "structural")
+        self._count_guards.append((guard, side, kind, n))
+        return guard
+
+    def _pump_variants(self, base: Transition, q: str, kind: str, info: Mapping[str, Any],
+                       pump: tuple[float, float], kept: list[tuple[str, Expr]], ident: tuple[str, str],
+                       provenance: Mapping[str, Any]) -> list[Transition]:
+        """+X/+Y until end of turn on one target creature of `q`'s `kind` (CR 611.2c, 613.1: on that
+        object alone), one variant per place it may be in (`ident`: its id before and after the place), `kept` the
+        base move's other outputs:
+
+        - a kind its side holds once: the kind's end-of-turn bonus (`boostEot`, `toughEot`) is
+          that creature's;
+        - a kind that may have several: the creature moves to its pumped kind (`pumped_kind`), its
+          body raised until cleanup, the others of the kind as they were. A blocker stays in its
+          block (paired by kind), and a creature pumped already is in a pumped kind: for those the
+          kind's bonus, only while the kind has no other creature in play; for a move of the
+          opponent's on their own creature, also with more of the kind (every one of them pumped:
+          more than the real effect, on the opponent's side only).
+        """
+        bonus = [(f"boostEot:{q}:{kind}", carried_const(pump[0])), (f"toughEot:{q}:{kind}", carried_const(pump[1]))]
+        several = self._several(q, kind, info)
+        movable = several and pump != (0.0, 0.0) and not info.get("pumped") and not info.get("animated")
+        out: list[Transition] = []
+        for zone in (*IDLE_ZONES, "atk", "blocking"):
+            place = f"{zone}:{q}:{kind}"
+            if place not in self.net.places:
+                continue
+            label = f"{base.label} -> {kind}"
+            name = f"{ident[0]}{'' if zone == 'bf' else '@' + zone}{ident[1]}"
+            if movable and zone != "blocking":
+                into = pumped_kind(self.net, q, kind, pump)
+                out.append(Transition(
+                    name, base.kind, base.side, base.card, f"{label} (that one pumped)",
+                    inputs=[*base.inputs, (place, const(1))], reads=list(base.reads), guards=list(base.guards),
+                    outputs=[*kept, (f"{zone}:{q}:{into}", const(1))], generic=base.generic,
+                    max_fires=base.max_fires, provenance={**provenance, "pumpedKind": into}))
+                continue
+            alone = [self._count_guard(q, kind, "<=", 1.0)] if several else []
+            out.append(Transition(
+                name, base.kind, base.side, base.card, label,
+                inputs=list(base.inputs), reads=[*base.reads, (place, const(1))], guards=[*base.guards, *alone],
+                outputs=[*kept, *bonus], generic=base.generic, max_fires=base.max_fires, provenance=dict(provenance)))
+            if several and base.side != "me" and q == base.side:
+                out.append(Transition(
+                    f"{name}:kind", base.kind, base.side, base.card, f"{label} (each of the kind)",
+                    inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
+                    guards=[*base.guards, self._count_guard(q, kind, ">=", 2.0)],
+                    outputs=[*kept, *bonus], generic=base.generic, max_fires=base.max_fires,
+                    provenance=dict(provenance)))
+        return out
 
     def _fused_half(self, base: Transition, casts: list[Transition], edge: Mapping[str, Any],
                     index: int) -> list[Transition]:
@@ -4212,20 +4312,13 @@ class NetBuilder:
                         provenance={**base.provenance, "target": kind, "effect": effect}))
                 continue
             if pump is not None:
-                # +X/+Y on a creature until end of turn: its kind's end-of-turn bonus, in place of
-                # the side-wide power the walker gives its controller's creatures
+                # +X/+Y on a creature until end of turn: on that creature (`_pump_variants`), in
+                # place of the side-wide power the walker gives its controller's creatures
                 own = next((arc for arc in base.outputs if arc[0] == f"powerEot:{side}"), None)
-                for zone in (*IDLE_ZONES, "atk", "blocking"):
-                    out.append(Transition(
-                        f"{base.id}@{kind}{'' if zone == 'bf' else '@' + zone}{':mine' if q == side else ''}",
-                        base.kind, base.side, base.card,
-                        f"{base.label} -> {kind}",
-                        inputs=list(base.inputs), reads=[*base.reads, (f"{zone}:{q}:{kind}", const(1))],
-                        guards=list(base.guards), generic=base.generic, max_fires=base.max_fires,
-                        outputs=[*(arc for arc in base.outputs if arc is not own),
-                                 (f"boostEot:{q}:{kind}", carried_const(pump[0])),
-                                 (f"toughEot:{q}:{kind}", carried_const(pump[1]))],
-                        provenance={**base.provenance, "target": kind, "effect": effect}))
+                out += self._pump_variants(
+                    base, q, kind, info, pump, [arc for arc in base.outputs if arc is not own],
+                    (f"{base.id}@{kind}", ":mine" if q == side else ""),
+                    {**base.provenance, "target": kind, "effect": effect})
                 continue
             finish: list[Guard] = []
             # -X/-X on one of the opponent's creatures of a kind that may have several: that
@@ -4695,6 +4788,8 @@ class NetBuilder:
             if effect == "gainControlPermanent":
                 where: tuple[str, str] | None = next(
                     ((side, p.split(":", 2)[2]) for p, _ in t.outputs if p.startswith(f"bf:{side}:stolen:")), None)
+            elif t.provenance.get("pumpedKind"):
+                where = (q, str(t.provenance["pumpedKind"]))  # pumped alone: in its pumped kind
             elif any(p.split(":", 2)[1:] == [q, kind] for p, _ in t.outputs) or \
                     not any(p.split(":", 2)[1:] == [q, kind] for p, _ in t.inputs):
                 where = (q, kind)  # tapped, damaged, pumped: it stays
@@ -9420,6 +9515,10 @@ class NetBuilder:
         self.life_gain_prohibited()
         for guard, side, card, present in self._presence_guards:
             guard.rhs = self._presence_rhs(side, card, present)  # every kind of the card now known
+        for guard, side, kind, n in self._count_guards:
+            # its creatures in play, blocked attackers in their pair places included
+            others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
+            guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
         self.draw_signals()
         self.stack_waits()
         self.draws_atomic()
@@ -9480,11 +9579,11 @@ class NetBuilder:
 
     def targeted_pumps(self) -> None:
         """"Target creature you control gets +X/+Y until end of turn" (a `modifyPowerToughness` on a
-        `chosenTarget` among its controller's creatures): one move per creature kind of theirs, the
-        pump on that kind's `boostEot` and `toughEot` (toughness included), in place of the
-        side-wide power the edge gave. The kind's bonus is one creature's: shared over its
-        creatures (`self_pumps_shared`). A move that already put it on a kind (a keyword grant)
-        is left as it is."""
+        `chosenTarget` among its controller's creatures): one move per creature kind of theirs and
+        place the creature is in, the pump on that one creature (toughness included,
+        `_pump_variants`: the kind's bonus when it is the kind's only creature, else its pumped
+        kind), in place of the side-wide power the edge gave. A move that already put it on a kind
+        (a keyword grant) is left as it is."""
         for t in list(self.net.transitions.values()):
             side = t.side
             if side is None or t.provenance.get("grant") or t.provenance.get("selfPump"):
@@ -9519,18 +9618,13 @@ class NetBuilder:
             if not kinds:
                 continue
             del self.net.transitions[t.id]
+            kept = [arc for arc in t.outputs if arc is not wide[0] and arc != wide[0]]
             for kind in kinds:
-                held = [f"{zone}:{side}:{kind}" for zone in (*BATTLEFIELD_ZONES, "struck", "done")
-                        if f"{zone}:{side}:{kind}" in self.net.places]
-                self.net.add(replace(
-                    t, id=f"{t.id}@pump:{kind}", label=f"{t.label} on {kind}",
-                    inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers),
-                    guards=[*t.guards, Guard(held[0], ">=", Lin(1.0, tuple((-1.0, z, False) for z in held[1:]),
-                                                              floor=-1e9))],
-                    outputs=[arc for arc in t.outputs if arc is not wide[0] and arc != wide[0]] +
-                    [(f"boostEot:{side}:{kind}", carried_const(pump[0])),
-                     (f"toughEot:{side}:{kind}", carried_const(pump[1]))],
-                    provenance={**t.provenance, "selfPump": f"{side}:{kind}", "pumped": kind}))
+                for variant in self._pump_variants(
+                        t, side, kind, self.net.kinds[(side, kind)], pump, kept, (f"{t.id}@pump:{kind}", ""),
+                        {**t.provenance, "target": kind, "pumped": kind}):
+                    # its resets and transfers kept (`_pump_variants` makes a target's variant)
+                    self.net.add(replace(variant, resets=list(t.resets), transfers=list(t.transfers)))
 
 
     def walkers_die(self) -> None:
@@ -10119,12 +10213,42 @@ class NetBuilder:
                 if not copies:
                     continue
                 effect = str(t.provenance.get("effect"))
+                if t.provenance.get("pumpedKind") and (side, kind) in [(c[0], c[1]) for c in copies]:
+                    # the other creatures of the target's kind get a copy too: the pump is on
+                    # each of them, the kind's bonus (the target stays in its kind)
+                    self._pump_on_kind(t, side, str(kind), str(t.provenance["pumpedKind"]))
                 if effect == "gainControlPermanent":
                     self._steal_each(t, caster, copies)
                 elif not self._copy_each(t, base, caster, (side, str(kind)), copies):
                     self.net.unclassified[f"copyForEach:{effect}"] += 1
                     continue
                 t.provenance = {**t.provenance, "copiesForEach": name}
+
+    def _pump_on_kind(self, t: Transition, q: str, kind: str, into: str) -> None:
+        """A move that pumps one creature of `q`'s `kind` alone (it moves to its pumped kind `into`,
+        `_pump_variants`) made a pump on every creature of the kind: the creature stays where it
+        is (read, not taken) and the pump goes on the kind's end-of-turn bonus."""
+        info, pumped = self.net.kinds[(q, kind)], self.net.kinds[(q, into)]
+        at = next((i for i, (p, _) in enumerate(t.inputs) if p.split(":", 2)[1:] == [q, kind]
+                   and p.split(":", 1)[0] in BATTLEFIELD_ZONES), None)
+        if at is None:
+            return
+        place = t.inputs[at][0]
+        zone = place.split(":", 1)[0]
+        t.inputs = [*t.inputs[:at], *t.inputs[at + 1:]]
+        t.reads = [*t.reads, (place, const(1))]
+        t.outputs = [arc for arc in t.outputs if arc[0] != f"{zone}:{q}:{into}"] + \
+            [(f"boostEot:{q}:{kind}", carried_const(pumped["power"] - info["power"])),
+             (f"toughEot:{q}:{kind}", carried_const(pumped["toughness"] - info["toughness"]))]
+        t.provenance = {**{k: v for k, v in t.provenance.items() if k != "pumpedKind"}, "targetKind": (q, kind)}
+
+    def _kind_wide_copy(self, v: Transition, q: str, kind: str) -> Transition:
+        """A pump variant that moves one creature of `kind` to its pumped kind, as the pump on
+        every creature of the kind (`_pump_on_kind`), `v` left as it is."""
+        w = replace(v, inputs=list(v.inputs), reads=list(v.reads), outputs=list(v.outputs),
+                    guards=list(v.guards), provenance=dict(v.provenance))
+        self._pump_on_kind(w, q, kind, str(v.provenance["pumpedKind"]))
+        return w
 
     def _copy_each(self, t: Transition, base: Transition, caster: str, aimed: tuple[str, str],
                    copies: Sequence[tuple[str, str, list[str]]]) -> bool:
@@ -10148,6 +10272,9 @@ class NetBuilder:
                 p in zones for p, _ in (*_arc_difference(v.inputs, base.inputs), *_arc_difference(v.reads, base.reads)))]
             if not own:
                 continue
+            # a pump moves one creature to its pumped kind (`_pump_variants`): every creature of
+            # the kind gets a copy, so the copy is the kind's bonus
+            own = [self._kind_wide_copy(v, q, k) if v.provenance.get("pumpedKind") else v for v in own]
             pending = f"copy:{caster}:{base.id}@{q}:{k}"
             t.outputs.append((pending, Least(const(1), Lin(0.0, tuple((BIG_GUARD, z, False) for z in zones)))))
             made = True

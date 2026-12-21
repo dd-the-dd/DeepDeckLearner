@@ -108,7 +108,7 @@ def _against_slay(wurms: int) -> tuple[Any, dict[str, float]]:
     return net, marking
 
 
-@pytest.mark.parametrize(("wurms", "status"), [(1, "disproven"), (2, "proven")])
+@pytest.mark.parametrize(("wurms", "status"), [(1, "unproven"), (2, "proven")])
 def test_a_reply_the_pruning_left_out_is_found_and_searched(wurms: int, status: str) -> None:
     # the filter misses their Slay (forced here): one Wurm "wins"; the verification adds the reply,
     # and the search resumed from it ends with no proof (one Wurm) or the real one (two Wurms)
@@ -136,7 +136,7 @@ def test_a_block_the_natural_sets_miss_breaks_the_proof() -> None:
     search.verify_proofs = False
     assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
     search.verify_proofs = True
-    assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "disproven"
+    assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "unproven"  # (no win this turn)
 
 
 def test_a_proof_through_every_reply_is_verified_in_one_pass() -> None:
@@ -149,7 +149,7 @@ def test_a_proof_through_every_reply_is_verified_in_one_pass() -> None:
 def test_proof_numbers_disprove_the_attack_a_block_stops_that_a_star_calls_lethal() -> None:
     net, marking = position(["Wurm"])
     assert NetSearch(net, "me").search(marking, max_nodes=500, max_seconds=10).status == "found"  # passive opponent
-    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "disproven"
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "unproven"  # (no win this turn)
 
 
 def test_a_removal_spell_read_from_the_ir_clears_the_blocker() -> None:
@@ -427,7 +427,7 @@ def drawing(library: dict[str, int], *, seen: int = 0) -> tuple[Any, dict[str, f
 def test_a_draw_i_do_not_choose_is_proven_only_when_every_card_wins() -> None:
     net, marking = drawing({"Bolt": 1, "Mountain": 3})
     result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
-    assert result.status == "disproven"  # a Mountain may come: no win this turn
+    assert result.status == "unproven"  # a Mountain may come: no win this turn (a later one may)
     net, marking = drawing({"Bolt": 1, "Mountain": 3}, seen=4)  # the whole library seen and ordered
     result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
     assert result.status == "proven"
@@ -557,10 +557,12 @@ def test_v31_keeps_playbook_v2_when_nothing_is_proven_and_values_its_move() -> N
     options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"}]
     response = asyncio.run(agent.make_decision(decision("priority", "precombatMain", options, [card("w1", WURM, ME)])))
     assert response.action_id == "pass" and stub.calls == 1
-    assert agent.counters["pns.disproven"] == 1 and agent.counters["veto.kept"] == 1
+    # no win this turn, a later one may: no proof of the loss (`UNPROVEN`), handled as a budget
+    assert agent.counters["pns.unproven"] == 1 and agent.counters["veto.kept"] == 1
+    assert agent.counters["disproof.source.horizon"] >= 1
     plan = (agent.last_decision_explanation or {})["netPlan"]
     assert (agent.last_decision_explanation or {})["proofVerified"] is None  # no proof used
-    assert plan["fallback"] == "dead" and plan["expectimax"]["mode"] == "expectimax"  # type: ignore[index]
+    assert plan["fallback"] == "budget" and plan["expectimax"]["mode"] == "expectimax"  # type: ignore[index]
     assert "Playbook v2's choice stands: expected P(win)" in plan["reason"]  # type: ignore[index]
     summary = agent.summary()
     assert summary["hOppMs"]["n"] > 0 and summary["model"] == "net-andor/v2"
@@ -622,15 +624,18 @@ def test_after_a_line_mismatch_the_net_is_not_trusted_until_the_next_turn() -> N
     quantities = {d["quantity"] for d in plan["distrust"]["divergences"]}  # type: ignore[index]
     assert "bf:me:Ox" in quantities and agent.summary()["divergences"]
     # same turn: no proof search, Playbook v2 under the veto
-    proofs = agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.budget"]
+    proofs = agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.unproven"] \
+        + agent.counters["pns.budget"]
     asyncio.run(agent.make_decision(decision("priority", "precombatMain", passing, [card("w1", WURM, ME)])))
     assert agent.counters["search.distrust"] == 1
-    assert agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.budget"] == proofs
+    assert agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.unproven"] \
+        + agent.counters["pns.budget"] == proofs
     # next turn: the net is searched again
     later = decision("priority", "precombatMain", passing, [card("w1", WURM, ME)])
     later.game.raw["turnNumber"] = 5
     asyncio.run(agent.make_decision(Decision("d", ME, later.raw, Game(later.game.raw, ME))))
-    assert agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.budget"] == proofs + 1
+    assert agent.counters["pns.proven"] + agent.counters["pns.disproven"] + agent.counters["pns.unproven"] \
+        + agent.counters["pns.budget"] == proofs + 1
 
 
 def test_the_player_an_action_targets_is_read_from_its_decisions() -> None:
@@ -1218,7 +1223,7 @@ def test_an_ability_the_opponent_activates_in_my_turn_is_an_answer() -> None:
     net, marking = _with_their_ability([("bf:opponent:Bear", const(1)), ("creatures:opponent", const(1)),
                                         ("perms:opponent", const(1))])
     search = AndOrSearch(net, "me")
-    assert search.prove(marking, max_nodes=5000, max_seconds=20).status == "disproven"
+    assert search.prove(marking, max_nodes=5000, max_seconds=20).status == "unproven"  # (no win this turn)
     answered = [steps for node in search._table.values() if not node.mine and node.children
                 for steps, _ in node.children if steps]
     assert any(s.transition == "act:opponent:Bear:0" for steps in answered for s in steps)
