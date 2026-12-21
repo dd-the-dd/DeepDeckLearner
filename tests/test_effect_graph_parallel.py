@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import time
+from typing import Any
+
 from test_net_adversary import position
 
+from deepdeck_examples.effect_graph import parallel
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.parallel import ParallelProver, proof_tree
 
@@ -49,3 +53,35 @@ def test_two_workers_prove_what_one_search_proves_in_both_modes() -> None:
             assert alone.status == "proven" and result.responses  # each block answered, as alone
         finally:
             prover.close()
+
+
+def test_a_slow_net_load_is_on_the_workers_clock_and_a_late_reply_keeps_the_pool(monkeypatch: Any) -> None:
+    monkeypatch.setattr(parallel, "GRACE", 1.0)
+    net, marking = position(["Wurm", "Ox"])
+    search = AndOrSearch(net, "me")
+    prover = ParallelProver(2, "portfolio", share=False)
+    try:
+        prover._start()
+        pids = [p.pid for p in prover._processes]
+        # the workers take 3 s to load the net, the search waits 1.5 s: no one answers in time
+        prover.load_delay = 3.0
+        late = prover.prove(search, marking, max_nodes=2000, max_seconds=0.5)
+        assert late.status == "budget" and all(r["status"] == "lost" for r in prover.last)
+        # the pool is kept, with its net: the late replies are dropped, the next search answers
+        assert [p.pid for p in prover._processes] == pids and prover._net is net
+        result = prover.prove(search, marking, max_nodes=2000, max_seconds=20)
+        assert result.status == "proven" and [p.pid for p in prover._processes] == pids
+        assert all(r.get("job") == prover._job for r in prover.last)
+        # a new net loads in 2 s of a 4 s search: each worker searches what is left and
+        # answers before the deadline, with its wait and its nodes
+        other, at = position(["Wurm", "Ox"])
+        prover.load_delay = 2.0
+        started = time.perf_counter()
+        result = prover.prove(AndOrSearch(other, "me"), at, max_nodes=2000, max_seconds=4)
+        assert time.perf_counter() - started < 4 + parallel.GRACE
+        assert result.status == "proven" and [p.pid for p in prover._processes] == pids
+        for reply in prover.last:
+            assert reply["status"] != "lost" and "nodes" in reply
+            assert reply["setupMs"] >= 1500 and reply["budgetMs"] <= 2500
+    finally:
+        prover.close()

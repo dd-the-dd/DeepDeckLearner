@@ -287,9 +287,10 @@ def test_budgets_make_turns_cost_passes() -> None:
     marking = _mill_marking(net)
     plain = Relaxation(net, "p1", budgets=False).evaluate(marking)
     budgeted = Relaxation(net, "p1", budgets=True).evaluate(marking)
-    # once a turn: the mills take several of p1's turns with budgets (p2's own draws empty the
-    # library too, so three mills and five draws), a few layers without
-    assert budgeted.plan["mill"] == 3 and budgeted.plan["draw:p2"] == 5
+    # once a turn: the mills take several of p1's turns with budgets (four mills of 5 empty the
+    # library of 20; each move's budget is its own, so p2's draws do not spend the mills'), a few
+    # layers without
+    assert budgeted.plan["mill"] == 4 and "draw:p2" not in budgeted.plan
     assert budgeted.passes > plain.passes and budgeted.hmax > plain.hmax
     assert plain.plan["mill"] == 4
 
@@ -1216,7 +1217,8 @@ def test_a_target_opponent_discards_what_their_hand_holds() -> None:
                                      "player": {"kind": "chosenTarget", "id": "targetPlayer"}}]}]}
     net = build_petri_net([BEAR] * 20, [spite] * 20)
     trigger = net.transitions["trigger:opponent:Spite:0"]
-    assert [p for p, _ in trigger.inputs if p.startswith("hand:")] == ["hand:me"]  # mine, not its controller's
+    # a request on my hand, not its controller's: the discard resolves after (`discard_requests`)
+    assert [p for p, _ in trigger.outputs if p.startswith("discardReq:")] == ["discardReq:me"]
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"trig:opponent:Spite:0": 1, "hand:opponent": 3})
     assert not net.settle(marking).get("trig:opponent:Spite:0")  # my empty hand: it resolves, discarding nothing
