@@ -37,9 +37,10 @@ def test_an_unkicked_spell_does_its_else_branch() -> None:
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me": 1, "hand:me:Offering": 1, "mana:me": 2, "mana:me:B": 2,
                     "bf:opponent:Ogre": 1, "creatures:opponent": 1, "perms:opponent": 1})
-    after = net.fire(marking, "cast:me:Offering@Ogre")
+    after = net.fire(marking, "cast:me:Offering@Ogre:marked")
     assert after["bf:opponent:Ogre"] == 1 and not after.get("gy:opponent:Ogre")  # a 4/4 survives -2/-2
-    assert after["boostEot:opponent:Ogre"] == -2 and after["toughEot:opponent:Ogre"] == -2
+    # on that creature, not on its kind (the opponent has several): read as damage marked on it
+    assert after["dmg:opponent:Ogre"] == 2 and not after.get("toughEot:opponent:Ogre")
 
 
 CONTROLLER = {"kind": "controllerOf", "object": SELF}
@@ -58,9 +59,10 @@ def test_a_kicker_that_sacrifices_a_creature_has_a_kicked_cast_per_creature() ->
     marking.update({"hand:me": 1, "hand:me:Offering": 1, "mana:me": 2, "mana:me:B": 2,
                     "bf:me:Martyr": 1, "creatures:me": 1, "perms:me": 1,
                     "bf:opponent:Ogre": 1, "creatures:opponent": 1, "perms:opponent": 1})
-    # the variant that kills it (a `:survives` one waits for a bonus the Ogre does not have)
+    # the variant that kills it: it takes the Ogre (one it survives only marks it, or waits for a
+    # bonus the Ogre does not have)
     move = next(t for t in kicked if t.provenance.get("sacrifices") == "Martyr" and t.provenance.get("target") == "Ogre"
-                and ":survives" not in t.id and any(p == "bf:opponent:Ogre" for p, _ in (*t.inputs, *t.reads)))
+                and any(p == "bf:opponent:Ogre" for p, _ in t.inputs))
     after = net.settle(net.fire(marking, move))
     assert not after.get("bf:me:Martyr") and after.get("gy:me:Martyr") == 1  # sacrificed, it died
     assert after.get("lifeGained:me") == 2  # its death trigger
