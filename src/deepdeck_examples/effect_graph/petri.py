@@ -8574,8 +8574,9 @@ class NetBuilder:
         that player copies that spell for each other creature [a player] controls that the spell
         could target; each copy targets a different one" (`target_cast_triggers`, CR 707.10c). A
         cast of one target aimed at a creature of a kind with that trigger does the copies too,
-        with it: its effect on each other creature of the copies' side that the spell and the
-        copy's filter accept. A change of control takes every such creature over (their places
+        with it: its effect on each other creature of the copies' side (the caster's, as the Engine
+        does it) that the spell and the copy's filter accept. A change of control takes every such
+        creature not the caster's already over (their places
         moved to their stolen kinds, their counts with them); any other effect the spell's own
         single-target variants resolve (damage marked or lethal, a pump, a removal, ...) is one
         copy per other kind, resolved as that kind's variant (`_copy_each`); a spell with no
@@ -8603,8 +8604,10 @@ class NetBuilder:
                 copies: list[tuple[str, str, list[str]]] = []  # (side, kind, its battlefield places)
                 for alternative in alternatives:
                     controller = alternative.get("controller")
-                    holders = [side] if _controller_of_self(controller) else \
-                        [caster] if isinstance(controller, Mapping) else [side, other(side)]
+                    # "each other creature that player controls": the Engine aims the copies at
+                    # the casting player's creatures (the copies' controller), whatever player the
+                    # IR names (the trigger's controller included); no controller: either side
+                    holders = [caster] if isinstance(controller, Mapping) else [side, other(side)]
                     for (q, k), info in sorted(self.net.kinds.items()):
                         definition = self.definitions.get(q, {}).get(str(info.get("card")))
                         if q not in holders or q not in allowed or k in UNKNOWN_KINDS or \
