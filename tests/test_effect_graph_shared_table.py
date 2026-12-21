@@ -172,7 +172,7 @@ def test_a_reply_missing_from_another_workers_proof_breaks_it() -> None:
         consumer.shared = SharedTable(table.name, 1 << 16, worker=0)
         result = consumer.prove(marking, max_nodes=2000, max_seconds=10)
         assert consumer.shared.hits > 0
-        assert result.status == "disproven" and result.verified is None
+        assert result.status == "unproven" and result.verified is None  # (no win this turn)
         assert result.verify["opened"] >= 1 and result.verify["added"] >= 1 and result.verify["resumed"] >= 1
         consumer.shared.close()
     finally:
