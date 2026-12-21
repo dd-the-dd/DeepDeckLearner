@@ -63,6 +63,10 @@ from .petri import (
 from .relaxed import CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 
+GENERIC_FIRST = "@gen:"
+"""The id tag of a move paying its generic with one colour first (`generic_splits`): its base
+move's id, then the tag and the colour."""
+
 H_CAP = 999.0
 """An unreachable goal (h = inf) ranks as this many actions (h counts the passes too: a round of
 two players is 26)."""
@@ -438,8 +442,15 @@ class Mover:
         triggers = self.triggers_first(marking, held) if choices is None else []
         if triggers:
             pool = triggers
+        ids = {t.id for t in pool} if greedy_only else set()
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held:
+                continue
+            if greedy_only and t.provenance.get("genericFirst") and \
+                    str(t.id).rsplit(GENERIC_FIRST, 1)[0] in ids:
+                # a move paying its generic with one colour first is another payment of its base
+                # move (`generic_splits`): held back like the other payments, the base paying greedily
+                self.held_back = True
                 continue
             if t.id in self.banned or t.id in self.held_out:
                 continue
@@ -738,7 +749,8 @@ class AndOrSearch:
         self.defer_payments = True
         """A node of mine is expanded first with each move's greedy payment; the others are added
         only if every child is disproven (a proof stands as it is; a disproof has tried every
-        payment). Off: every payment at once."""
+        payment). The other payments include a move paying its generic with one colour first
+        (`@gen:`, `generic_splits`). Off: every payment at once."""
         self.stop: Callable[[], bool] | None = None
         """Asked every `STOP_EVERY` nodes: True ends the search (another worker proved it)."""
         self._root: Node | None = None
