@@ -628,6 +628,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             at_player = [a for a in actions
                          if any((player == decision.player_id) == mine for player in _target_players(a.raw.get("decisions")))]
             actions = at_player or actions
+        if len(actions) > 1:
+            # of copies of one name, the one in the state the move needs: a tapped permanent to
+            # untap, an untapped one to attach to
+            ready = [a for a in actions if _in_state(decision, net, t, _target_ids(a.raw.get("decisions")))]
+            actions = ready or actions
         kind = t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
             t.provenance.get("granted") or t.provenance.get("counters") or \
             t.provenance.get("shield")  # a creature granted an ability, given counters, a regeneration shield
@@ -646,6 +651,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         found = next((side for side in sides if (side, kind) in net.kinds), None)
         info = net.kinds[(found, kind)] if found is not None else None
         card = info.get("card") if info else None
+        if not card and (t.provenance.get("target") or kind == t.provenance.get("enchants")):
+            # a target that is no creature (an Aura, an artifact, a land an Aura enchants): its
+            # card, on the side whose battlefield holds it
+            found = next((side for side in sides if f"bf:{side}:{kind}" in net.places), None)
+            card = kind if found is not None else None
         if not card:
             return actions
         if t.provenance.get("target"):
@@ -687,6 +697,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return all(got[name] >= count for name, count in pair_names.items())
 
             narrowed = [a for a in narrowed if names_all(a)] or narrowed
+        if len(narrowed) > 1 and kind == t.provenance.get("enchants"):
+            # copies of the card, some tapped: the Aura goes on an untapped one, whose abilities (a
+            # mana ability the Aura grants it) and attack are still there to use this turn
+            untapped = [a for a in narrowed if any(aimed_at(i) and not _tapped(decision, i)
+                                                   for i in _target_ids(_without(a, costs.get(a.id, set()))))]
+            narrowed = untapped or narrowed
         return narrowed or actions
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
@@ -1068,6 +1084,29 @@ def _dressed(decision: Decision, instance_id: str, own: set[str]) -> bool:
                 return True
     stats = (decision.game.raw.get("calculatedStats") or {}).get(instance_id) or {}
     return bool({_keyword(k) for k in stats.get("keywords") or ()} - own)
+
+
+def _tapped(decision: Decision, instance_id: str) -> bool:
+    card = decision.game.card(instance_id)
+    return bool(card is not None and card.tapped)
+
+
+def _in_state(decision: Decision, net: PetriNet, t: Transition, ids: set[str]) -> bool:
+    """The permanents the move names whose tapped state matters are among these instances in that
+    state, one apiece: the one it untaps tapped, the one it attaches to untapped."""
+    side = t.side or "me"
+    left = set(ids)
+    for key, tapped in (("untaps", True), ("attachTo", False)):
+        kind = t.provenance.get(key)
+        if not isinstance(kind, str):
+            continue
+        name = _fold(str((net.kinds.get((side, kind)) or {}).get("card") or kind))
+        hit = next((i for i in sorted(left) if name in _names(_card_name(decision, i))
+                    and _tapped(decision, i) == tapped), None)
+        if hit is None:
+            return False
+        left.discard(hit)
+    return True
 
 
 def _card_name(decision: Decision, instance_id: str) -> str | None:
