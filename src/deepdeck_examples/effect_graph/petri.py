@@ -389,13 +389,19 @@ class PetriNet:
             after[f"fired:{t.id}"] = after.get(f"fired:{t.id}", 0.0) + 1
         return {k: v for k, v in after.items() if v != 0.0}
 
+    def waiting(self, marking: Mapping[str, float]) -> list[str]:
+        """The moves waiting on the stack (`held:` places that `resolvers` resolve), the last one
+        first. Not a card a permanent holds in exile until it leaves (`held:side:card:owner:card`,
+        `exile_returns`): that one waits on nothing, it has no resolution."""
+        return sorted((p for p, v in marking.items() if v > 0 and p in self.resolvers), reverse=True)
+
     def resolve_held(self, marking: Mapping[str, float]) -> dict[str, float]:
         """The marking once every move waiting on the stack (`held:` places, `held_targets`) has
         resolved, the last one first: each resolves when its target is still there, else fizzles
         (CR 608.2b), then the urgent transitions settle. Deterministic: no choice is made here."""
         current = self.settle(marking)
         for _ in range(64):
-            waiting = sorted((p for p, v in current.items() if v > 0 and p.startswith("held:")), reverse=True)
+            waiting = self.waiting(current)
             if not waiting:
                 break
             step = next((t for t in self.resolvers.get(waiting[0], ()) if self.enabled(current, t)), None)
