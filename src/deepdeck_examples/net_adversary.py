@@ -28,7 +28,14 @@ own route to victory, cut to the responses that touch my plan's landmarks)?
   stop only where the Engine already shows the position after the loop (or a node below it). A
   reply of the opponent inside the loop drops the line, and the search starts again from the
   Engine's position. A proof whose loops the Engine cannot take (its priority actions per
-  window, its repeat allowance, the time left: `LoopBudget`) is not played.
+  window, its repeat allowance, the time left: `LoopBudget`) is not played. With the Engine's
+  loop shortcut (CR 732.2a, on by default), the cap on a loop step is the shortcut's 1000 cycles
+  from the first search, and the cursor proposes the loop's remaining cycles in one go at the
+  offer (after two iterations by hand: the Engine offers a cycle that repeated the one before),
+  the Engine replays them (`_loop_shortcut`). An opponent who shortens the count leaves the rest
+  to the cursor; one who refuses it, or an Engine that never offers it, sends a loop the hand
+  cannot finish back to the search, which plays it by hand (`LoopBudget.unoffered`).
+  The opponent's own shortcut is accepted with every breakpoint kept.
 
 Every decision says which responses were considered, the answer feared with its probability,
 and the expected value of each candidate move.
@@ -45,10 +52,19 @@ from typing import Any
 from deepdeck_agent import Agent, Decision, DecisionResponse
 from deepdeck_agent.decisions import Action
 
+from oracle_ai.decision_choices import (
+    LOOP_SHORTCUT_ACCEPTED_ITERATIONS,
+    LOOP_SHORTCUT_BREAKPOINTS,
+    LOOP_SHORTCUT_ITERATIONS,
+    PROPOSE_LOOP_SHORTCUT,
+)
+
 from .effect_graph.adversarial import (
     BUDGET,
     CARD_VALUE,
     DISPROVEN,
+    ENGINE_LOOP_PERIOD,
+    ENGINE_SHORTCUT_CYCLES,
     LOOP,
     PROVEN,
     UNPROVEN,
@@ -75,6 +91,7 @@ from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_fro
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
 from .forge_reference import target_players as _target_players
+from .loop_shortcut import loop_shortcut_response
 from .net_planner import (
     NOT_ACTIONS,
     PASSES,
@@ -105,6 +122,9 @@ caps it too."""
 LOOP_STALLS = 2
 """Decisions the loop cursor may see the Engine still before a body move it sent (the move did
 not happen) before it drops the line."""
+LOOP_SHORTCUT_EVENT = "loopShortcutCompleted"
+"""The Engine's event when a loop shortcut ends (its cycles requested and performed, why it
+stopped)."""
 
 
 class AdversarialPlannerAgent(NetPlannerAgent):
@@ -115,7 +135,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                  margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False,
                  pay_as_planned: bool = True, workers: int = 1, parallel: str = "split",
                  prune_dead: bool = True, loop_acceleration: bool | None = None,
-                 loop_seconds: float = LOOP_SECONDS) -> None:
+                 loop_seconds: float = LOOP_SECONDS, loop_shortcut: bool | None = None) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
         if loop_acceleration is None:
             loop_acceleration = os.environ.get("DEEPDECK_LOOP_ACCELERATION", "") != "0"
@@ -126,6 +146,21 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         with its loop cursor (`_follow_loop`)."""
         self.loop_seconds = loop_seconds
         """The game time a proof's loops may take (`LOOP_SECONDS`)."""
+        if loop_shortcut is None:
+            loop_shortcut = os.environ.get("DEEPDECK_LOOP_SHORTCUT", "") != "0"
+        self.loop_shortcut = loop_shortcut
+        """On by default (`DEEPDECK_LOOP_SHORTCUT=0` or `loop_shortcut=False` turns it off): from the
+        first search, a loop step is capped by what the Engine's shortcut replays
+        (`LoopBudget.shortcut`), and the loop cursor proposes the loop's remaining cycles in one go
+        when the Engine offers it (`_loop_shortcut`). A loop the Engine does not offer to shortcut
+        (or the opponent refuses) is searched again by hand (`_unoffered`)."""
+        self._shortcut_offered = False
+        """Whether the Engine has shown its loop-shortcut protocol (a proposal option, one of its
+        decisions or its `loopShortcutCompleted` event): an Engine capability, kept across games
+        (counted in `loop.shortcutSeen`; the cap does not wait for it)."""
+        self._unoffered: set[str] = set()
+        """Loop step ids the Engine did not shortcut this game (no offer after the cycles that
+        should show it, or the opponent refused it): played by hand (`LoopBudget.unoffered`)."""
         self.workers = workers
         """Processes for the proof search: 1 (default) searches here; more run a
         `ParallelProver` (`effect_graph/parallel.py`), whose first proof wins. Its tree stays in
@@ -418,6 +453,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self._line is not None:
             # the line is followed in the net it was proven in, even when the cards seen since
             # would build another one (a stolen creature leaves the opponent's zones)
+            # (a loop's cursor: `_follow_loop`; its shortcut, after the follow: `_loop_shortcut`)
             line_net, line_andor = self._line["net"], self._line["andor"]
             seen = marking if line_net is net else self._marking(line_net, decision)
             with self.clock.phase("follow"):
@@ -561,13 +597,34 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """What the Engine lets the follower play of a proof's loops (`LoopBudget`): the priority
         actions of a window and the repeats of one action (the Engine's own caps), and the
         decisions `loop_seconds` allows at `LOOP_DECISION_MS` each, less when the Engine's decision
-        clock has less time left (`clock.remainingMs`)."""
+        clock has less time left (`clock.remainingMs`). With `loop_shortcut` on, also the cycles
+        one Engine shortcut replays (`ENGINE_SHORTCUT_CYCLES`) from the first search, for the
+        loops the Engine did not leave unoffered or the opponent refuse this game (`_unoffered`)."""
+        self._note_shortcut(decision)
         seconds = self.loop_seconds
         clock = decision.raw.get("clock") or decision.game.raw.get("clock")
         remaining = clock.get("remainingMs") if isinstance(clock, Mapping) else None
         if isinstance(remaining, int | float) and not isinstance(remaining, bool):
             seconds = min(seconds, float(remaining) / 1000)
-        return LoopBudget(decisions=max(0, int(1000 * seconds / LOOP_DECISION_MS)))
+        shortcut = ENGINE_SHORTCUT_CYCLES if self.loop_shortcut else 0
+        return LoopBudget(decisions=max(0, int(1000 * seconds / LOOP_DECISION_MS)), shortcut=shortcut,
+                          unoffered=frozenset(self._unoffered))
+
+    def _note_shortcut(self, decision: Decision) -> None:
+        """Whether `decision` shows the Engine's loop-shortcut protocol (`_shortcut_offered`): a
+        proposal option, one of its number or breakpoint decisions, or its event (the recent ones)."""
+        if self._shortcut_offered:
+            return
+        choice = decision.choice or {}
+        events = decision.game.raw.get("events")
+        recent = events[-64:] if isinstance(events, list) else []
+        if any(isinstance(o, Mapping) and o.get("kind") == PROPOSE_LOOP_SHORTCUT
+               for o in decision.raw.get("options") or []) or \
+                choice.get("decisionId") in {LOOP_SHORTCUT_ITERATIONS, LOOP_SHORTCUT_ACCEPTED_ITERATIONS,
+                                             LOOP_SHORTCUT_BREAKPOINTS} or \
+                any(isinstance(e, Mapping) and e.get("kind") == LOOP_SHORTCUT_EVENT for e in recent):
+            self._shortcut_offered = True
+            self.counters["loop.shortcutSeen"] += 1
 
     def _parallel_prover(self) -> Any:
         """The `ParallelProver` of `workers` processes, made on first use (kept across searches)."""
@@ -823,6 +880,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         (blamed on the body's moves) when the Engine is at none of them: an answer of the
         opponent, or a move the net reads otherwise."""
         cursor = line["loop"]
+        if cursor.get("shortcut") is not None and not self._settle_shortcut(andor, cursor, decision):
+            # where the Engine's shortcut left the loop is not known: the search starts again there
+            return None, [Divergence("loop", float(cursor["done"]), 0.0)]
         net = andor.net
         body, k = cursor["body"], int(cursor["k"])
         n, done = len(body), int(cursor["done"])
@@ -867,19 +927,157 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             cursor["done"], cursor["marking"] = at, dict(expected)
             if at != done:
                 self.counters["loop.moves"] += 1
+                cursor["hand"] = int(cursor.get("hand", 0)) + 1
             return cursor["from"], []
         self.counters["loop.mismatch"] += 1
         path = [s.transition for move in body for s in move]
         return None, blame(net, path, closest or [Divergence("loop", 0.0, 1.0)])
 
+    # -- the Engine's loop shortcut (CR 732.2a): the loop's remaining cycles in one proposal
+
+    def _loop_shortcut(self, decision: Decision, mid_move: bool = False) -> DecisionResponse | None:
+        """At a priority decision of mine with an empty stack while a loop is played, after the
+        cursor followed the Engine there: one of the Engine's loop checkpoints (it records every
+        such decision, `cursor["log"]` the moves done at each). When the Engine offers its shortcut
+        and the cycle it detected is the body's (`_shortcut_cycle`), propose it: the iteration
+        count asked next is the whole cycles the loop has left (`_planned_loop_count`), the moves
+        past them played by the cursor after the replay (`_settle_shortcut`). With no offer where
+        the Engine should have made one, a loop the hand cannot finish is dropped and searched
+        again without the shortcut (`_unoffered`). `mid_move`: the decision taps mana for a move
+        begun earlier (no proposal there: the Engine offers again at the next checkpoint)."""
+        cursor = (self._line or {}).get("loop")
+        if cursor is None or decision.game.raw.get("stack") or cursor.get("shortcut") is not None:
+            return None
+        log: list[int] = cursor.setdefault("log", [])
+        log.append(int(cursor["done"]))
+        body, total = cursor["body"], int(cursor["k"]) * len(cursor["body"])
+        offer = decision.first(PROPOSE_LOOP_SHORTCUT)
+        if offer is not None and self.loop_shortcut and not cursor.get("noShortcut") and not mid_move:
+            decisions = offer.raw.get("decisions") or {}
+            period = int(decisions.get("loopPeriod", 1) or 1)
+            moves = self._shortcut_cycle(body, log, period)
+            cycles = (total - int(cursor["done"])) // moves if moves else 0
+            if cycles >= 1:
+                maximum = int(decisions.get("maximumIterations", ENGINE_SHORTCUT_CYCLES) or ENGINE_SHORTCUT_CYCLES)
+                cycles = min(cycles, maximum)
+                events = decision.game.raw.get("events")
+                cursor["shortcut"] = {"moves": moves, "cycles": cycles, "after": _last_sequence(events)}
+                cursor["sent"] = None  # the cursor's next move is not sent: the replay plays it
+                self._paying = None
+                self.counters["loop.shortcutProposed"] += 1
+                self._explanation = {
+                    "kind": decision.kind, "choice": offer.label or offer.id,
+                    "reason": (f"Shortcut the loop: {cycles} more cycles of {moves} moves (the proven line's loop "
+                               f"has {total - int(cursor['done'])} moves left); the Engine replays them."),
+                    "netPlan": {"model": MODEL, "proof": "followed"}}
+                return decision.choose(offer)
+        if offer is None and self.loop_shortcut and self._line is not None \
+                and len(log) > 2 * ENGINE_LOOP_PERIOD and log[-1] - log[0] >= 2 * len(body) \
+                and not self._hand_finishes(cursor):
+            # the Engine had the cycles it needs to offer the shortcut and did not: this loop is
+            # played by hand, which cannot finish it; the search starts again without its shortcut
+            self.counters["loop.unoffered"] += 1
+            self._unoffered.add(str(cursor["id"]))
+            cursor["dropped"] = True
+            self._line, self._paying = None, None
+        return None
+
+    @staticmethod
+    def _shortcut_cycle(body: Sequence[Sequence[Step]], log: Sequence[int], period: int) -> int:
+        """The body moves one cycle of the Engine's offer stands for, 0 when it is not the body's:
+        the moves done between its checkpoints `period` apart, the same over its last two cycles
+        (as the Engine compared them), and the body the same when shifted by that many moves (the
+        replay goes on with the moves the proof plays next)."""
+        if period < 1 or len(log) < 2 * period + 1:
+            return 0
+        moves = log[-1] - log[-1 - period]
+        if moves < 1 or log[-1 - period] - log[-1 - 2 * period] != moves:
+            return 0
+        n = len(body)
+        if any(tuple(body[i]) != tuple(body[(i + moves) % n]) for i in range(n)):
+            return 0
+        return moves
+
+    def _hand_finishes(self, cursor: Mapping[str, Any]) -> bool:
+        """Whether the cursor can play the loop's iterations left one by one: within the Engine's
+        window and repeat allowance, less the iterations it already played by hand."""
+        andor: AndOrSearch | None = (self._line or {}).get("andor")
+        body = cursor["body"]
+        if andor is None:
+            return True
+        manual = LoopBudget().manual(andor.loop_cost(body), andor.loop_repeated(body))
+        n = len(body)
+        left = -(-(int(cursor["k"]) * n - int(cursor["done"])) // n)
+        return left <= manual - int(cursor.get("hand", 0)) // n
+
+    def _settle_shortcut(self, andor: AndOrSearch, cursor: dict[str, Any], decision: Decision) -> bool:
+        """After a shortcut the cursor proposed: the cycles the Engine replayed
+        (`loopShortcutCompleted`, performed in whole cycles) move the cursor on, its marking played
+        in the net. The opponent may have shortened the count (the cursor goes on, and proposes
+        again when the Engine offers again), or refused it (0: no more proposals for this loop; when
+        the hand cannot finish it, the line is dropped and the search runs without its shortcut).
+        False when the event is not found or the net cannot play the replayed moves."""
+        pending = cursor.pop("shortcut")
+        cursor["log"], cursor["sent"], cursor["stalls"] = [], None, 0  # the Engine restarts its recording
+        event = _shortcut_event(decision, pending.get("after"))
+        if event is None:
+            self.counters["loop.shortcutLost"] += 1
+            return False
+        detail: Mapping[str, Any] = event["detail"] if isinstance(event.get("detail"), Mapping) else {}
+        performed = int(detail.get("performedIterations", 0) or 0)
+        requested = int(detail.get("requestedIterations", 0) or 0)
+        body, n = cursor["body"], len(cursor["body"])
+        done, marking = int(cursor["done"]), dict(cursor["marking"])
+        for i in range(done, done + performed * int(pending["moves"])):
+            replayed = andor._replay(marking, tuple(body[i % n]), andor._horizon)
+            if replayed is None:
+                self.counters["loop.shortcutUnplayable"] += 1
+                return False
+            marking = replayed[0]
+        cursor["done"], cursor["marking"] = done + performed * int(pending["moves"]), marking
+        self.counters["loop.shortcutCycles"] += performed
+        if requested < int(pending["cycles"]):
+            self.counters["loop.shortcutShortened"] += 1
+        if performed <= 0 and detail.get("stopReason") == "shortened":
+            cursor["noShortcut"] = True
+            self.counters["loop.shortcutRefused"] += 1
+            if not self._hand_finishes(cursor):
+                self._unoffered.add(str(cursor["id"]))
+                return False
+        return True
+
     def _planned_loop_count(self, decision: Decision) -> DecisionResponse | None:
         """While a loop is played: the Engine's `loopIterations` number (the extra repeats it grants
         an action chosen again from a position with at least the same resources) is the moves
-        the loop has left, so the body's moves are never refused before the proof's K."""
+        the loop has left, so the body's moves are never refused before the proof's K. The count
+        of a shortcut the cursor proposed (`loopShortcutIterations`) is its whole cycles left. A
+        shortcut the opponent proposes is answered as every agent does (`loop_shortcut_response`):
+        the full count accepted, every breakpoint kept, so the Engine stops the replay and asks me
+        whenever an action of mine appears, a card goes to my graveyard, I draw or my life changes."""
         cursor = (self._line or {}).get("loop")
         choice = decision.choice or {}
-        if cursor is None or decision.kind != "resolutionChoice" or choice.get("kind") != "numberSelection" \
-                or choice.get("decisionId") != "loopIterations":
+        if decision.kind != "resolutionChoice":
+            return None
+        decision_id = choice.get("decisionId")
+        if decision_id == LOOP_SHORTCUT_ITERATIONS and cursor is not None and cursor.get("shortcut") is not None:
+            cycles = int(cursor["shortcut"]["cycles"])
+            low, high = int(choice.get("minimum", 1)), int(choice.get("maximum", cycles))
+            value = max(low, min(high, cycles))
+            cursor["shortcut"]["cycles"] = value
+            self._explanation = {"kind": decision.kind, "choice": str(value),
+                                 "reason": f"Shortcut {value} cycles: what the proven line's loop has left.",
+                                 "netPlan": {"model": MODEL, "proof": "followed"}}
+            return decision.choose_number(value)
+        if decision_id in {LOOP_SHORTCUT_ACCEPTED_ITERATIONS, LOOP_SHORTCUT_BREAKPOINTS}:
+            response = loop_shortcut_response(decision)
+            if response is not None:
+                self.counters["loop.shortcutAnswered"] += 1
+                self._explanation = {"kind": decision.kind, "choice": str(response.number_value or response.action_id),
+                                     "reason": "The opponent's loop shortcut: accept its count and keep every "
+                                               "breakpoint (the Engine asks me again when one fires).",
+                                     "netPlan": {"model": MODEL}}
+                return response
+        if cursor is None or choice.get("kind") != "numberSelection" or decision_id != "loopIterations":
             return None
         left = int(cursor["k"]) * len(cursor["body"]) - int(cursor["done"])
         low, high = int(choice.get("minimum", 0)), int(choice.get("maximum", left))
@@ -923,6 +1121,17 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                                                     "first, then the net searches the position."),
                                      "netPlan": {"model": MODEL, "proof": "waiting" if waiting else None}}
                 return decision.choose(action)
+        cursor = (self._line or {}).get("loop")
+        if not stack and cursor is not None and decision.kind == "priority":
+            # a loop is played: follow it, then the Engine's shortcut may replay what it has left
+            mid_move = self._paying is not None
+            net, result = self._search(decision)
+            proposal = self._loop_shortcut(decision, mid_move)
+            if proposal is not None:
+                return proposal
+            if cursor.get("dropped"):
+                return await super()._priority(decision)  # searched again, without its shortcut
+            return await self._act(decision, net, result)
         return await super()._priority(decision)
 
     async def _answer_stack(self, decision: Decision) -> DecisionResponse | None:
@@ -1907,6 +2116,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                             **({"verified": proof["verified"]} if "verified" in proof else {})}
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
+        self._note_shortcut(decision)
         response = await super().make_decision(decision)
         if isinstance(self._explanation, dict):
             # at the top and in `netPlan` (a bench trace keeps only `netPlan`)
@@ -1936,6 +2146,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._distrust = None
         self._misplay = None
         self._paying = None
+        self._unoffered = set()
         await super().on_game_start(game, known_deck)
 
     # -- report
@@ -2868,3 +3079,32 @@ def _flat_plan(andor: AndOrSearch, line: Sequence[tuple[tuple[Step, ...], str]])
                 return plan
             plan.append(s)
     return plan
+
+
+def _last_sequence(events: Any) -> int:
+    """The highest event sequence in `events` (their count when they carry none)."""
+    if not isinstance(events, list):
+        return 0
+    numbers: list[int] = [e["sequence"] for e in events
+                          if isinstance(e, Mapping) and isinstance(e.get("sequence"), int)]
+    return max(numbers) if numbers else len(events)
+
+
+def _shortcut_event(decision: Decision, after: Any) -> Mapping[str, Any] | None:
+    """The Engine's `loopShortcutCompleted` event of my loop shortcut: the latest one of mine past
+    the event sequence `after` (recorded when the cursor proposed it)."""
+    events = decision.game.raw.get("events")
+    if not isinstance(events, list):
+        return None
+    for i in range(len(events) - 1, -1, -1):
+        e = events[i]
+        if not isinstance(e, Mapping) or e.get("kind") != LOOP_SHORTCUT_EVENT:
+            continue
+        detail: Mapping[str, Any] = e["detail"] if isinstance(e.get("detail"), Mapping) else {}
+        if str(detail.get("loopingPlayerId", e.get("playerId"))) != decision.player_id:
+            continue
+        sequence = e.get("sequence")
+        if isinstance(after, int) and (sequence if isinstance(sequence, int) else i + 1) <= after:
+            return None  # older than the proposal: the replay has not ended yet
+        return e
+    return None
