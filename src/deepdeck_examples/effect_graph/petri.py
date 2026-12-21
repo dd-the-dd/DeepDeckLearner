@@ -616,6 +616,8 @@ def add_control_net(net: PetriNet) -> None:
                 if info.get("base"):
                     t.transfers += [(f"{zone}:{side}:{kind}", f"{zone}:{side}:{info['base']}")
                                     for zone in ("bf", "tapped", "new")]
+        if step == "declareBlockers":
+            t.guards += block_requirements(net, player)
         combat_pass_arcs(net, t, player, step, nxt_step)
         for q in players:
             for event_place in list(net.places):
@@ -644,11 +646,14 @@ other side's creature first)."""
 COUNTER_DAMAGE = frozenset({"infect", "wither"})
 """Keywords whose damage to a creature is dealt as -1/-1 counters (CR 702.80, 702.90): lasting,
 not marked damage. Infect also deals its damage to a player as poison counters."""
+MUST_BE_BLOCKED = frozenset({"mustBeBlockedIfAble", "allMustBlockIfAble"})
+"""Block requirements on an attacker (CR 509.1c): it must be blocked if able; all creatures able
+to block it do so (read as the weaker "blocked by at least one", `block_requirements`)."""
 COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
                              "doubleStrike", "vigilance", "haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE,
-                             DESTROYS_DAMAGED, *RESTRICTIONS, *COUNTER_DAMAGE})
+                             DESTROYS_DAMAGED, *RESTRICTIONS, *COUNTER_DAMAGE, *MUST_BE_BLOCKED})
 SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE, DESTROYS_DAMAGED,
-                                    *RESTRICTIONS}
+                                    *RESTRICTIONS, *MUST_BE_BLOCKED}
 """The kind keywords the Engine lists on a creature (its live stats' `keywords`) and that make a kind
 of their own: haste is read with summoning sickness; the others are not keywords the Engine shows."""
 GRANTED = {"cantBeBlocked": "unblockable"}
@@ -861,6 +866,32 @@ def _can_block(attacker: Mapping[str, Any], blocker: Mapping[str, Any]) -> bool:
     return True
 
 
+def block_requirements(net: PetriNet, p: str) -> list[Guard]:
+    """The declare-blockers step of `p`'s combat ends only once each attacker that must be blocked
+    if able is blocked, or no creature that could still block it is left (CR 509.1c): per such
+    attacker kind, its unblocked attackers (`atk`) must be 0 while the defender's untapped
+    creatures able to block it number one (two with menace) or more. An `order` guard: it only
+    puts the blocks before the pass. A creature that blocks another attacker is no longer
+    untapped there, so the defender may use its blockers elsewhere (a requirement the defender
+    could still obey by blocking otherwise is not enforced: a sound subset)."""
+    q = defender_of(net, p)
+    big = 1e6
+    out: list[Guard] = []
+    for (side, a), info in net.kinds.items():
+        if side != p or not MUST_BE_BLOCKED & info["keywords"] or "cantAttack" in info["keywords"]:
+            continue
+        menace = "menace" in info["keywords"]
+        if menace and "maxOneBlocker" in info["keywords"]:
+            continue  # it can't be blocked
+        able = [b for (side_b, b), binfo in net.kinds.items() if side_b == q and _can_block(info, binfo)]
+        if not able:
+            continue
+        need = 2.0 if menace else 1.0
+        out.append(Guard(f"atk:{p}:{a}", "<=", Lin(need * big, tuple((-big, f"bf:{q}:{b}", False) for b in able),
+                                                   floor=0.0), ORDER))
+    return out
+
+
 def shielded(net: PetriNet, amount: Expr, recipient: str, source: str, combat: bool) -> Expr:
     """Damage a source of `source`'s deals to player `recipient`, less what the recipient's
     prevention statics take off each damage (CR 615.7: "prevent N of that damage"), at least 0."""
@@ -930,6 +961,8 @@ def add_combat(net: PetriNet) -> None:
             _add_blocked_pair(net, p, a, info, q, names, infos, power, steps)
         for b, binfo in blockers if not alone else []:
             _add_helper(net, p, a, info, q, b, binfo, steps, one_if)
+        if "trample" in info["keywords"] and blockers and not alone:
+            _add_trample_over(net, p, a, info, q, [b for b, _ in blockers])
         for suffix, guards, damage in _deaths(p, a, info, f"blocking:{p}:{a}"):
             net.add(Transition(
                 f"die:{p}:{a}:blocking{suffix}", "die", p, card, f"{a} dies blocking", urgent=True, guards=guards,
@@ -1016,6 +1049,7 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     for b, count in Counter(names).items():
         inputs.append((f"bf:{q}:{b}", const(count)))
         outputs.append((f"blocking:{q}:{b}", const(count)))
+        outputs.append((net.place(f"firstB:{p}:{a}:{q}:{b}", "combat", p), const(count)))
     for b, binfo in zip(names, infos, strict=True):
         owed_b = net.place(f"owedB:{p}:{a}:{q}:{label}:{b}", "combat", q)
         outputs.append((owed_b, const(len(_strike_steps(binfo["keywords"])))))
@@ -1033,7 +1067,14 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
                                           *_doom(net, q, names[0], to_blocker, keywords),
                                           *_counter_damage(net, keywords, q, names[0], to_blocker)]
     if "trample" in keywords:
-        excess = Lin(power.const - lethal.const, (*power.terms, *((-c, place, h) for c, place, h in lethal.terms)),
+        # with trample, only what is left once every blocker has lethal damage goes to the player
+        # (CR 702.19c): the blockers of the pair (two with menace) and the helpers that joined
+        # (`helpTough`); unassigned, the lethal shares past the first blocker's are left out
+        shares = [const(1.0) if "deathtouch" in keywords else toughness_of(q, b, binfo)
+                  for b, binfo in zip(names, infos, strict=True)]
+        excess = Lin(power.const - sum(x.const for x in shares),
+                     (*power.terms, *((-c, place, h) for x in shares for c, place, h in x.terms),
+                      (-1.0, net.place(f"helpTough:{p}:{a}", "combat", p), False)),
                      floor=0.0)
         strike_out.append((_player_damage(keywords, q), shielded(net, excess, q, p, True)))
     if _gains_life(keywords):
@@ -1079,8 +1120,8 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
         ))
 
 
-COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "assigned", "takeLethal", "takeRest", "split",
-                  "pool", "blockedKind")
+COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "helpTough", "firstB", "assigned", "takeLethal",
+                  "takeRest", "split", "pool", "blockedKind")
 """The combat bookkeeping places of an attacking player, dropped at the end of combat."""
 
 
@@ -1099,6 +1140,7 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
     Bounded approximation: blocks, assignments and the pool are per kind, so with two attackers of
     one kind blocked, an assignment may land on the other one; a blocker kind takes as many shares
     as creatures of the kind block (any attacker)."""
+    share = const(1.0) if "deathtouch" in info["keywords"] else toughness_of(q, b, binfo)
     help_place = net.place(f"help:{p}:{a}:{q}:{b}", "combat", q)
     owed = net.place(f"owedH:{p}:{a}:{q}:{b}", "combat", q)
     pool = net.place(f"pool:{p}:{a}", "combat", p)
@@ -1110,6 +1152,9 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
         reads=[(phase_place(p, "declareBlockers"), const(1)), (f"blockedKind:{p}:{a}", const(1))],
         outputs=[(f"blocking:{q}:{b}", const(1)), (help_place, const(1)),
                  (net.place(f"helped:{p}:{a}", "combat", p), const(1)),
+                 # the lethal damage the helper needs before any tramples over (CR 702.19c)
+                 *([(net.place(f"helpTough:{p}:{a}", "combat", p), share)]
+                   if "trample" in info["keywords"] else []),
                  (owed, const(len(_strike_steps(binfo["keywords"]))))],
     ))
     dealt: Expr = toughness_of(p, a, info) if "deathtouch" in binfo["keywords"] else power_of(q, b, binfo)
@@ -1142,15 +1187,24 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             outputs=[(f"dmg:{q}:{b}", toughness_of(q, b, binfo) if deathtouch else taken),
                      *_counter_damage(net, info["keywords"], q, b, toughness_of(q, b, binfo) if deathtouch else taken)],
         ))
-    trample = f"trample:{p}:{a}:{q}"
-    if "trample" in info["keywords"] and trample not in net.transitions:
-        # with trample, the damage left once the assigned blockers took theirs goes to the player
-        # (CR 702.19c): after every take, lethal and rest alike
-        net.add(Transition(
-            trample, "strike", p, info["card"], f"{a} tramples over its blockers", urgent=True, priority=0,
-            inputs=[(pool, pooled)], guards=[Guard(pool, ">=", const(1))],
-            outputs=[(_player_damage(info["keywords"], q), shielded(net, pooled, q, p, True))],
-        ))
+
+
+def _add_trample_over(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, kinds: Sequence[str]) -> None:
+    """With trample, the damage left in the pool once the assigned blockers took theirs goes to
+    the player, after every take, lethal and rest alike; only once every blocker of the attacker
+    was assigned a share (CR 702.19c: lethal damage to all its blockers first): per blocker kind,
+    as many assignments as blockers of the kind in the pair (`firstB`) and helping (`help`)."""
+    pool = f"pool:{p}:{a}"
+    guards = [Guard(pool, ">=", const(1))]
+    for b in dict.fromkeys(kinds):
+        due = Lin(0.0, ((1.0, net.place(f"firstB:{p}:{a}:{q}:{b}", "combat", p), False),
+                        (1.0, f"help:{p}:{a}:{q}:{b}", False)))
+        guards.append(Guard(f"assigned:{p}:{a}:{q}:{b}", ">=", due))
+    net.add(Transition(
+        f"trample:{p}:{a}:{q}", "strike", p, info["card"], f"{a} tramples over its blockers", urgent=True,
+        priority=0, inputs=[(pool, tokens(pool))], guards=guards,
+        outputs=[(_player_damage(info["keywords"], q), shielded(net, tokens(pool), q, p, True))],
+    ))
 
 
 def _player_damage(keywords: Iterable[str], player: str) -> str:
@@ -8178,13 +8232,19 @@ def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[s
         marking[f"pair:{p}:{a}:{q}:{label}"] += 1
         marking[f"blockedKind:{p}:{a}"] += 1
         marking[f"owedA:{p}:{a}:{q}:{label}"] += len(due)
+        trample = "trample" in net.kinds[(p, a)]["keywords"]
+        deathtouch = "deathtouch" in net.kinds[(p, a)]["keywords"]
         for b in order:
             owed = [s for s in _strike_steps(net.kinds[(q, b)]["keywords"]) if STEPS.index(s) > now]
             marking[f"owedB:{p}:{a}:{q}:{label}:{b}"] += len(owed)
+            marking[f"firstB:{p}:{a}:{q}:{b}"] += 1
         for b in helpers:
             owed = [s for s in _strike_steps(net.kinds[(q, b)]["keywords"]) if STEPS.index(s) > now]
             marking[f"help:{p}:{a}:{q}:{b}"] += 1
             marking[f"helped:{p}:{a}"] += 1
+            if trample:
+                marking[f"helpTough:{p}:{a}"] += 1.0 if deathtouch else \
+                    toughness_of(q, b, net.kinds[(q, b)]).value(marking)
             marking[f"owedH:{p}:{a}:{q}:{b}"] += len(owed)
 
 

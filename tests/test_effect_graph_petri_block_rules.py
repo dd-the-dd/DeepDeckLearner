@@ -1,0 +1,131 @@
+"""Blocks in the Petri net: trample over several blockers (CR 702.19c) and attackers that must be
+blocked if able (CR 509.1c)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Landmarks, Node
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+
+SELF = {"kind": "self"}
+ON_BATTLEFIELD = {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}}
+
+
+def creature(name: str, power: int, toughness: int, *keywords: str, granted: tuple[str, ...] = ()) -> dict[str, Any]:
+    """A creature with keyword abilities and keywords its own static ability grants it."""
+    rules: list[dict[str, Any]] = [{"kind": "keywordAbility", "ability": {"kind": k}, "source": SELF}
+                                   for k in keywords]
+    rules += [{"kind": "staticAbility", "source": SELF, "activeWhile": ON_BATTLEFIELD,
+               "modifiers": [{"kind": "grantKeyword", "keyword": k, "objects": SELF}]} for k in granted]
+    return {"name": name, "typeLine": "Creature — Test", "manaCost": "{1}", "power": str(power),
+            "toughness": str(toughness), "rules": rules}
+
+
+TRAMPLER = creature("Trampler", 10, 10, "trample")
+BIG, SMALL = creature("Big", 1, 4), creature("Small", 1, 3)
+
+
+def board(net: Any, mine: dict[str, int], theirs: dict[str, int], *, step: str = "main1",
+          their_life: int = 20) -> dict[str, float]:
+    marking = initial_marking(net, active="me", step=step)
+    for side, cards in (("me", mine), ("opponent", theirs)):
+        for name, count in cards.items():
+            marking[f"bf:{side}:{name}"] = count
+        marking[f"creatures:{side}"] = sum(cards.values())
+        marking[f"perms:{side}"] = sum(cards.values())
+    marking["attacks:me"] = sum(mine.values())
+    marking["startLife:opponent"] = their_life
+    return marking
+
+
+def to_step(net: Any, marking: dict[str, float], step: str) -> dict[str, float]:
+    for _ in range(200):
+        marking = net.settle(marking)
+        if marking.get(f"phase:me:{step}"):
+            return marking
+        marking = net.fire(marking, next(t for t in net.enabled_transitions(marking) if t.kind == "pass"))
+    raise AssertionError(step)
+
+
+def damage(net: Any, marking: dict[str, float]) -> dict[str, float]:
+    for step in ("firstStrikeDamage", "combatDamage"):
+        marking = net.settle(to_step(net, marking, step))
+    return marking
+
+
+def double_block(*assigned: str) -> tuple[Any, dict[str, float]]:
+    """The 10/10 trampler blocked by a 4-toughness creature, a 3-toughness one helping, the
+    damage assigned (lethal) to `assigned`; the opponent at 6."""
+    net = build_petri_net([TRAMPLER], [BIG, SMALL])
+    marking = board(net, {"Trampler": 1}, {"Big": 1, "Small": 1}, step="declareAttackers", their_life=6)
+    marking = to_step(net, net.fire(marking, "attack:me:Trampler"), "declareBlockers")
+    marking = net.fire(marking, "block:me:Trampler:opponent:Big")
+    marking = net.fire(marking, "block:me:Trampler:opponent:Small#help")
+    for b in assigned:
+        marking = net.fire(marking, f"assign:me:Trampler:opponent:{b}:lethal")
+    return net, damage(net, marking)
+
+
+def test_trample_over_two_blockers_needs_lethal_damage_for_both() -> None:
+    for assigned in ((), ("Big", "Small"), ("Small", "Big")):
+        _, marking = double_block(*assigned)
+        assert marking.get("lifeLost:opponent") == 3, assigned
+        assert not marking.get("Lost:opponent") and not marking.get("Victory:me")
+
+
+def test_trample_waits_for_every_blocker_to_be_assigned_lethal_damage() -> None:
+    _, marking = double_block("Small")  # the first blocker was assigned nothing
+    assert not marking.get("lifeLost:opponent")
+
+
+def test_trample_over_one_blocker_sends_the_rest() -> None:
+    net = build_petri_net([TRAMPLER], [BIG])
+    marking = board(net, {"Trampler": 1}, {"Big": 1}, step="declareAttackers", their_life=6)
+    marking = to_step(net, net.fire(marking, "attack:me:Trampler"), "declareBlockers")
+    marking = damage(net, net.fire(marking, "block:me:Trampler:opponent:Big"))
+    assert marking.get("lifeLost:opponent") == 6
+    assert marking.get("Lost:opponent") == 1
+
+
+def test_a_trample_lethal_only_through_one_blocker_is_not_proven() -> None:
+    net = build_petri_net([TRAMPLER], [BIG, SMALL])
+    marking = board(net, {"Trampler": 1}, {"Big": 1, "Small": 1}, their_life=6)
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status != "proven"
+    net = build_petri_net([TRAMPLER], [BIG])
+    marking = board(net, {"Trampler": 1}, {"Big": 1}, their_life=6)
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
+
+
+LURE = creature("Lure", 2, 2, granted=("mustBeBlockedIfAble",))
+FLYING_LURE = creature("FlyingLure", 2, 2, "flying", granted=("mustBeBlockedIfAble",))
+GROUND = creature("Ground", 1, 1)
+
+
+def at_blocks(attacker: dict[str, Any], blockers: dict[str, int]) -> tuple[Any, dict[str, float]]:
+    net = build_petri_net([attacker], [GROUND])
+    marking = board(net, {attacker["name"]: 1}, blockers, step="declareAttackers")
+    return net, to_step(net, net.fire(marking, f"attack:me:{attacker['name']}"), "declareBlockers")
+
+
+def test_a_lure_attacker_with_a_legal_blocker_must_be_blocked() -> None:
+    net, marking = at_blocks(LURE, {"Ground": 1})
+    assert "mustBeBlockedIfAble" in net.kinds[("me", "Lure")]["keywords"]
+    passing = net.transitions["pass:me:declareBlockers"]
+    assert not net.enabled(marking, passing)
+    assert net.enabled(net.fire(marking, "block:me:Lure:opponent:Ground"), passing)
+
+
+def test_a_lure_attacker_with_no_legal_blocker_needs_no_block() -> None:
+    net, marking = at_blocks(FLYING_LURE, {"Ground": 1})  # a ground creature can't block a flyer
+    assert net.enabled(marking, net.transitions["pass:me:declareBlockers"])
+    net, marking = at_blocks(LURE, {"Ground": 0})  # no creature left to block it
+    assert net.enabled(marking, net.transitions["pass:me:declareBlockers"])
+
+
+def test_the_search_offers_no_declaration_that_leaves_a_lure_attacker_unblocked() -> None:
+    net, marking = at_blocks(LURE, {"Ground": 1})
+    search = AndOrSearch(net, "me")
+    node = Node(marking, mine=False, blocks_ok=True)
+    answers = search.their_children(node, Landmarks(), frozenset())
+    assert answers and all(child.marking.get("atk:me:Lure", 0) == 0 for _, child in answers)
