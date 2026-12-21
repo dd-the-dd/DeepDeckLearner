@@ -1002,8 +1002,8 @@ def _engine_keywords(game: Game, instance_id: str) -> frozenset[str]:
 def _grants_keyword(rules: Any, keyword: str) -> bool:
     """Whether a rule tree names `keyword` as a keyword it has or grants."""
     if isinstance(rules, Mapping):
-        for field in ("keyword", "kind"):
-            value = rules.get(field)
+        for name in ("keyword", "kind"):
+            value = rules.get(name)
             if isinstance(value, str) and re.sub(r"[^a-z]", "", value.casefold()) == keyword:
                 return True
         return any(_grants_keyword(value, keyword) for value in rules.values())
