@@ -18,7 +18,7 @@ def _creature(name: str, power: int, toughness: int) -> dict[str, Any]:
 
 GIANT, SCOUT, OGRE = _creature("Giant", 6, 6), _creature("Scout", 2, 1), _creature("Ogre", 3, 3)
 RECALL: dict[str, Any] = {
-    "name": "Recall", "typeLine": "Instant", "manaCost": "{U}", "rules": [{
+    "name": "Test Send Home", "typeLine": "Instant", "manaCost": "{U}", "rules": [{
         "kind": "spellAbility", "source": SELF,
         "declaration": {"kind": "castingDeclaration", "decisions": [
             {"kind": "chooseTargets", "id": "targetPermanent", "minimum": 1, "maximum": 1,
@@ -29,7 +29,7 @@ RECALL: dict[str, Any] = {
 def _blocked(*blocks: str, scouts: int) -> tuple[PetriNet, dict[str, float]]:
     net = build_petri_net([RECALL] * 10 + [GIANT] * 10, [SCOUT] * 10 + [OGRE] * 10)
     marking = initial_marking(net, active="me", step="declareBlockers")
-    marking.update({"window:instant:me": 1, "hand:me": 2, "hand:me:Recall": 2, "mana:me": 2, "mana:me:U": 2,
+    marking.update({"window:instant:me": 1, "hand:me": 2, "hand:me:Test Send Home": 2, "mana:me": 2, "mana:me:U": 2,
                     "atk:me:Giant": 1, "creatures:me": 1, "perms:me": 1, "bf:opponent:Scout": scouts,
                     "bf:opponent:Ogre": 1, "creatures:opponent": scouts + 1, "perms:opponent": scouts + 1})
     for block in blocks:
@@ -38,7 +38,7 @@ def _blocked(*blocks: str, scouts: int) -> tuple[PetriNet, dict[str, float]]:
 
 
 def _recall(net: PetriNet, marking: dict[str, float], way: str) -> dict[str, float]:
-    move = next(t for t in net.transitions.values() if t.card == "Recall" and t.provenance.get("target") == "Scout"
+    move = next(t for t in net.transitions.values() if t.card == "Test Send Home" and t.provenance.get("target") == "Scout"
                 and t.id.endswith(f"@blocking:Giant:{way}") and net.enabled(marking, t))
     return net.settle(net.fire(marking, move))
 
