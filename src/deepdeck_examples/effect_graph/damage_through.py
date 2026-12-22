@@ -60,7 +60,7 @@ class DamageThrough(BlockOrder):
     def least_through(self, marking: Mapping[str, float]) -> float | None:
         """At a position where the opponent declares blocks: the damage this combat deals it
         against the declaration that lets the least through (`CombatModel.strongest`, no block
-        included). None where the bound abstains (counted in `bound_abstained`)."""
+        included), in life (`CombatModel.damage_through`: poison scaled to it). None where the bound abstains (counted in `bound_abstained`)."""
         model = self._combat_model()
         reason = model.abstains(marking)
         if reason is not None:
@@ -184,7 +184,8 @@ class DamageThrough(BlockOrder):
         return None
 
     def attack_value(self, marking: Mapping[str, float]) -> float | None:
-        """The share of the defender's life (0 to 1) an all-out attack from `marking` takes
+        """The share of the defender's life, or of the poison counters it can still take, whichever is
+        the larger (0 to 1), an all-out attack from `marking` takes
         whatever they block (`_blocks_position`, `least_through`). None when there is no such
         attack to read or the bound abstains. Cached per marking."""
         key = marking_key(marking)
@@ -195,9 +196,7 @@ class DamageThrough(BlockOrder):
         if position is not None:
             least = self.least_through(position)
             if least is not None:
-                them = self.opponent
-                life = position.get(f"startLife:{them}", 0.0) + position.get(f"lifeGained:{them}", 0.0) \
-                    - position.get(f"lifeLost:{them}", 0.0)
+                life = self._combat_model().left(position).life  # (poison is scaled to it)
                 value = 1.0 if life <= 0 else min(1.0, max(0.0, least) / life)
         if len(self._attack_values) >= H_CACHE:
             self._attack_values.clear()
