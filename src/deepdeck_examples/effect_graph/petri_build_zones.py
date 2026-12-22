@@ -502,7 +502,7 @@ class ZonesBuilder(TargetsBuilder):
                 self.net.add(Transition(
                     f"trigger:{side}:{card}:enter{k}:unmet", "trigger", side, card, f"{card} trigger (enters, no effect)",
                     inputs=[(place, const(1))], guards=[Guard(condition[0], "<=", const(condition[1] - 1))],
-                    provenance={"card": card, "path": "enters", "declined": True}))
+                    provenance={"card": card, "path": "enters", "declined": True, "unmet": True}))
         return place
 
     def graveyard_enter_returns(self) -> None:
