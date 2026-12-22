@@ -152,7 +152,7 @@ class NetValueAgent(Agent):
         with planner.clock.phase("winShare"):
             choice = search.choose(
                 marking, planner._holdings(decision, net, marking),
-                declare=decision.kind == "attackers", moves=self.moves if decision.kind == "priority" else 0,
+                settled=decision.kind == "priority", moves=self.moves if decision.kind == "priority" else 0,
                 replies=decision.kind == "priority", max_seconds=self.max_ms / 1000)
         self._choice = choice
         if choice.truncated:

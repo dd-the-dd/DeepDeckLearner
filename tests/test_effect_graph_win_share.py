@@ -160,6 +160,23 @@ def test_the_defender_never_puts_every_blocker_on_the_small_attacker() -> None:
     assert choice.best.value > -1.0  # it lives
 
 
+def test_at_a_priority_what_the_step_declared_stands() -> None:
+    # both 2/2s attack a player at 4 with an untapped 5/5, and no block was declared
+    net, marking = race(their_life=4)
+    declared = to_step(net, dict(marking), "declareAttackers")
+    for _ in range(2):
+        declared = net.fire(declared, "attack:me:Bear")
+    unblocked = to_step(net, declared, "declareBlockers")
+    evaluator = share(net)
+    assert evaluator.read(unblocked).value == -1.0  # the blocks are still to declare: one is stopped
+    assert evaluator.read(unblocked, settled=True).value == 1.0  # I have priority: nothing was blocked
+    assert choose(net, unblocked, settled=True).best.value == 1.0  # type: ignore[union-attr]
+    # in my declare-attackers step with priority, no attacker is added to the one declared
+    one = net.fire(to_step(net, dict(marking), "declareAttackers"), "attack:me:Bear")
+    lines = choose(net, one, settled=True).lines
+    assert [line.label for line in lines] == ["pass"] and choose(net, one).lines[0].label == "no attack"
+
+
 # -- scenarios: probability x value
 
 

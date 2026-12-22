@@ -200,10 +200,11 @@ class WinShare:
         return (1.0 + self.value(marking, root)) / 2.0
 
     def read(self, marking: Mapping[str, float], root: Mapping[str, float] | None = None,
-             script: Sequence[Answer] = ()) -> Reading:
+             script: Sequence[Answer] = (), *, settled: bool = False) -> Reading:
         """`marking` read through the two combats ahead (the active player's, then the other's),
         shares counted from `root` (None: from `marking`), with the `script`'s answers made at
-        their windows."""
+        their windows. `settled`: what the step of `marking` declares is declared already (a
+        player has priority in it): no attacker and no blocker is added there."""
         self.readings += 1
         current = self.net.settle(marking)
         start = current if root is None else root
@@ -211,7 +212,7 @@ class WinShare:
         if over is not None:
             return Reading(over)
         attacker = self.where(current)[0] or self.player
-        value, events, bounded = self._turn(attacker, current, start, 2, tuple(script))
+        value, events, bounded = self._turn(attacker, current, start, 2, tuple(script), settled)
         return Reading((value if attacker == self.player else -value) + 0.0, list(events), bounded)
 
     # -- the walk through a turn
@@ -273,9 +274,10 @@ class WinShare:
         return self.deadline is not None and time.perf_counter() >= self.deadline
 
     def _turn(self, attacker: str, marking: dict[str, float], root: Mapping[str, float], depth: int,
-              script: tuple[Answer, ...]) -> _Out:
+              script: tuple[Answer, ...], settled: bool = False) -> _Out:
         """`attacker`'s combat from `marking` (in its turn, or before it), then at `depth` 2 the
-        other player's: the value for `attacker` at the end."""
+        other player's: the value for `attacker` at the end. `settled`: see `read` (it holds
+        only while the walk has not left the step of `marking`)."""
         seat = self.seat(attacker)
         current = marking
         for _ in range(WALK):
@@ -294,6 +296,7 @@ class WinShare:
                 break
             root = self.rebased(root, current, stepped)
             current = stepped[1]
+            settled = False
         over = self.result(current, attacker)
         if over is not None:
             return over, (), False
@@ -305,14 +308,15 @@ class WinShare:
             passing = self.net.transitions.get(f"pass:{attacker}:declareAttackers")
             if passing is not None and self.net.enabled(current, passing):
                 options.append(((), self.net.settle(self.net.fire(current, passing))))
-            everything = seat.all_out_attack(current)
+            everything = None if settled else seat.all_out_attack(current)
             if everything is not None and all(marking_key(everything[1]) != marking_key(m) for _, m in options):
                 options.append(everything)
         if not options:
             options = [((), current)]
         best: _Out | None = None
         for steps, declared in options:
-            value, events, bounded = self._declared(attacker, declared, root, depth, script)
+            value, events, bounded = self._declared(attacker, declared, root, depth, script,
+                                                    settled and index > ATTACKS)
             if index == ATTACKS:
                 events = (Event(attacker, "attack", self.label(steps) or "no attack", steps), *events)
             if best is None or value > best[0] + EPS:  # among equals, the first: holding back
@@ -326,15 +330,16 @@ class WinShare:
         return lambda marking: self._turn(attacker, marking, root, depth, script)
 
     def _declared(self, attacker: str, marking: dict[str, float], root: Mapping[str, float], depth: int,
-                  script: tuple[Answer, ...]) -> _Out:
-        """After `attacker`'s declaration: the defender's answer at that window, then its blocks."""
+                  script: tuple[Answer, ...], blocked: bool = False) -> _Out:
+        """After `attacker`'s declaration: the defender's answer at that window, then its blocks
+        (`blocked`: they are declared already)."""
         defender = self.other(attacker)
         answer = next((a for a in script if a.side == defender and a.window == ATTACK), None)
         if answer is not None:
             rest = tuple(a for a in script if a is not answer)
             return self._answered(answer, marking, False,
-                                  lambda m: self._declared(attacker, m, root, depth, rest))
-        return self._blocks(attacker, marking, root, depth, script)
+                                  lambda m: self._declared(attacker, m, root, depth, rest, blocked))
+        return self._blocks(attacker, marking, root, depth, script, blocked)
 
     def _answered(self, answer: Answer, marking: dict[str, float], maximise: bool,
                   then: Callable[[dict[str, float]], _Out]) -> _Out:
@@ -379,16 +384,17 @@ class WinShare:
         return out
 
     def _blocks(self, attacker: str, marking: dict[str, float], root: Mapping[str, float], depth: int,
-                script: tuple[Answer, ...]) -> _Out:
+                script: tuple[Answer, ...], blocked: bool = False) -> _Out:
         """The defender's best block declaration (no block included), each played out to the end
-        of combat on the net and valued at the end of the line."""
+        of combat on the net and valued at the end of the line. `blocked`: the blocks are
+        declared already, combat is played out as it stands."""
         over = self.result(marking, attacker)
         if over is not None:
             return over, (), False
         seat = self.seat(attacker)
         defender = seat.opponent
         bounded = False
-        sets = seat._every_block_set(marking, seat._blocks, limit=self.block_sets)
+        sets = [] if blocked else seat._every_block_set(marking, seat._blocks, limit=self.block_sets)
         if sets is None:
             # too many to play out: the best-first order's first ones (it orders, the net values)
             sets = seat.best_block_sets(marking, limit=self.block_sets)

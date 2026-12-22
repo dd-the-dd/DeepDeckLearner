@@ -83,6 +83,9 @@ class Line:
     value: float = 0.0
     sure: bool = False
     bounded: bool = False
+    settled: bool = False
+    """The line stays in the step it started in, and that step's declaration was made already
+    (`WinShare.read`)."""
     scenarios: list[Scenario] = field(default_factory=list)
 
     @property
@@ -155,12 +158,13 @@ class ScenarioSearch:
         """Answers weighed per side, the likeliest first."""
         self.truncated = False
 
-    def choose(self, marking: Mapping[str, float], holdings: Holdings | None = None, *, declare: bool = True,
+    def choose(self, marking: Mapping[str, float], holdings: Holdings | None = None, *, settled: bool = False,
                moves: int | None = None, replies: bool = True, max_seconds: float = 1.0) -> Choice:
         """The best line at `marking`. `holdings`: what the opponent may hold (None: its hand is
-        in the marking). `declare`: at my declare-attackers step the attack is still mine to
-        declare. `moves`: plays per line (None: `self.moves`). `replies`: on the opponent's
-        turn, my moves there are lines too (off: the pass alone, as when I declare blocks)."""
+        in the marking). `settled`: a player has priority at `marking`, so what its step declares
+        (attackers, blockers) is declared already; off: that declaration is still to make.
+        `moves`: plays per line (None: `self.moves`). `replies`: on the opponent's turn, my
+        moves there are lines too (off: the pass alone, as when I declare blocks)."""
         e = self.e
         started = time.perf_counter()
         before = e.readings
@@ -171,11 +175,11 @@ class ScenarioSearch:
             theirs: list[_Group] = []
             mine: list[_Group] = []
             if e.where(root)[0] == e.player:
-                lines = self._my_lines(root, declare, self.moves if moves is None else moves)
+                lines = self._my_lines(root, settled, self.moves if moves is None else moves)
                 theirs = self._answers(e.opponent, root, holdings, (ATTACK, MAIN))
                 mine = self._answers(e.player, root, None, (ATTACK,))
             else:
-                lines = self._replies(root) if replies else [Line((), root, "pass")]
+                lines = self._replies(root, settled) if replies else [Line((), root, "pass", settled=settled)]
             valued: list[Line] = []
             for line in lines:
                 if valued and e.late():
@@ -191,7 +195,7 @@ class ScenarioSearch:
 
     # -- my lines
 
-    def _my_lines(self, root: dict[str, float], declare: bool, moves: int) -> list[Line]:
+    def _my_lines(self, root: dict[str, float], settled: bool, moves: int) -> list[Line]:
         e = self.e
         net = e.net
         mover = e.s.all_my_moves
@@ -229,7 +233,7 @@ class ScenarioSearch:
                 passes.append(stepped[0])
                 current = stepped[1]
                 owner, index = e.where(current)
-            if owner == e.player and index == ATTACKS and (declare or passes):
+            if owner == e.player and index == ATTACKS and (passes or not settled):
                 for attack, declared in self._attacks(current):
                     whole = (*steps, *passes, *attack)
                     lines.append(Line(whole, declared, e.label(whole) or "no attack"))
@@ -241,7 +245,7 @@ class ScenarioSearch:
                     passes.append(Step(passing.id))
                     current = net.settle(net.fire(current, passing))
             whole = (*steps, *passes)
-            lines.append(Line(whole, current, e.label(whole) or "pass"))
+            lines.append(Line(whole, current, e.label(whole) or "pass", settled=settled and not passes))
         return lines
 
     def _attacks(self, marking: dict[str, float]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
@@ -282,10 +286,10 @@ class ScenarioSearch:
                 out.append(everything)
         return out
 
-    def _replies(self, root: dict[str, float]) -> list[Line]:
+    def _replies(self, root: dict[str, float], settled: bool) -> list[Line]:
         """On the opponent's turn: the pass, and each move of mine the net allows here."""
         e = self.e
-        lines = [Line((), root, "pass")]
+        lines = [Line((), root, "pass", settled=settled)]
         seen = {marking_key(root)}
         mover = e.seat(e.opponent)._reply_mover()  # every move of mine
         choices = [t for t in mover.choices if t.kind in ANSWERS]
@@ -299,7 +303,7 @@ class ScenarioSearch:
                 self.truncated = True
                 break
             seen.add(key)
-            lines.append(Line(move, child, e.label(move) or "pass"))
+            lines.append(Line(move, child, e.label(move) or "pass", settled=settled))
         return lines
 
     # -- the answers a side may make
@@ -356,12 +360,12 @@ class ScenarioSearch:
         def read(script: tuple[Answer, ...]) -> Reading:
             """The line under `script`, with my best known answer to their attack (or none)."""
             nonlocal bounded
-            reading = e.read(line.position, root, script)
+            reading = e.read(line.position, root, script, settled=line.settled)
             for group in mine:
                 if group.hand is not None and line.position.get(group.hand, 0.0) < 1:
                     continue  # the line spent the card
                 for answer in group.answers:
-                    tried = e.read(line.position, root, (*script, answer))
+                    tried = e.read(line.position, root, (*script, answer), settled=line.settled)
                     if tried.used(answer) and tried.value > reading.value + EPS:
                         reading = tried
             bounded = bounded or reading.bounded
