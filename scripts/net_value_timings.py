@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import argparse
 import cProfile
+import gc
+import hashlib
 import io
 import json
 import pstats
@@ -64,7 +66,7 @@ def timed(times: dict[str, float], name: str, work: Callable[[], Any]) -> Any:
     return out
 
 
-def one(mine: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> dict[str, float]:
+def one(mine: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> dict[str, Any]:
     """Every phase of the first decision that needs the net of these two lists."""
     times: dict[str, float] = {}
     full = timed(times, "net", lambda: build_petri_net(mine, theirs))
@@ -79,7 +81,23 @@ def one(mine: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> dict[str, f
     timed(times, "first", lambda: evaluator.read(marking))
     timed(times, "second", lambda: evaluator.read({**marking, "lifeLost:opponent": 1.0}))
     times["total"] = round(sum(times.values()), 1)
-    return {"transitions": len(full.transitions), "pruned": len(net.transitions), **times}
+    return {"transitions": len(full.transitions), "pruned": len(net.transitions), "digest": digest(full), **times}
+
+
+def digest(net: PetriNet) -> str:
+    """The whole net as one hash, the order of its places, moves and kinds included: two builds of one
+    net, whatever the code, have the same."""
+    resolvers = {mark: [t.id for t in steps] for mark, steps in net.resolvers.items()}
+    told = json.dumps([net.to_dict(), resolvers, list(net.pairs.items()), sorted(net.cards)], default=lambda x: sorted(x) if isinstance(x, (set, frozenset)) else repr(x))
+    return hashlib.blake2s(told.encode(), digest_size=6).hexdigest()
+
+
+def no_gc(work: Callable[[], Any]) -> Any:
+    gc.disable()
+    try:
+        return work()
+    finally:
+        gc.enable()
 
 
 def profiled(work: Callable[[], Any], top: int = 45) -> str:
@@ -98,6 +116,7 @@ def report(say: Callable[[str], None], profile: bool = False) -> None:
         for seen in SEEN:
             say(f"{mine} v {theirs}, {seen} seen: {json.dumps(one(deck, other[:seen]))}")
         if profile:
+            say(f"no gc: {json.dumps(no_gc(lambda deck=deck, other=other: one(deck, other[:SEEN[-1]])))}")
             say(profiled(lambda deck=deck, other=other: one(deck, other[:SEEN[-1]])))
 
 
