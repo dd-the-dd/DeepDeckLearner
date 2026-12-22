@@ -182,13 +182,29 @@ def _types_accept(types: frozenset[str], where: Any, subtypes: frozenset[str] | 
 def _changes_subtypes(node: Any) -> bool:
     """Whether some rule gives, sets or names subtypes other than by a filter on them (changeling,
     "becomes a Goblin in addition to its other types"): a printed type line may then not tell a
-    permanent's subtypes."""
+    permanent's subtypes. Not what a token copy adds to itself (`_copy_subtypes`)."""
     if isinstance(node, Mapping):
         kind = str(node.get("kind") or "")
+        if kind == "createTokens" and (node.get("token") or {}).get("kind") == "copyOf":
+            node = {**node, "token": {k: v for k, v in node["token"].items() if k != "except"}}
         return kind != "subtypeContains" and any(word in kind.casefold() for word in ("subtype", "creaturetype")) or \
             "changeling" in (kind.casefold(), str(node.get("keyword") or "").casefold()) or \
             any(_changes_subtypes(value) for value in node.values())
     return isinstance(node, list) and any(_changes_subtypes(value) for value in node)
+
+
+def _copy_subtypes(node: Any) -> set[str]:
+    """The subtypes (folded) the token copies some rule makes have besides the copied card's ("except
+    it's a Goblin in addition to its other types")."""
+    if isinstance(node, list):
+        return {word for value in node for word in _copy_subtypes(value)}
+    if not isinstance(node, Mapping):
+        return set()
+    out = {word for value in node.values() for word in _copy_subtypes(value)}
+    if node.get("kind") == "createTokens" and (node.get("token") or {}).get("kind") == "copyOf":
+        out |= {str(word).casefold() for change in node["token"].get("except") or [] if isinstance(change, Mapping)
+                for word in change.get("subtypes") or []}
+    return out
 
 
 def _starting_loyalty(definition: Mapping[str, Any]) -> int | None:
@@ -969,7 +985,9 @@ class BuilderCore:
         definition = self.definitions.get(side, {}).get(card) or self.definitions.get(_other(side), {}).get(card)
         if definition is None:
             return None
-        return frozenset(word.casefold() for word in subtypes(str(definition.get("typeLine") or "")))
+        added = {word for d in self.definitions.get(side, {}).values() for word in _copy_subtypes(d.get("rules"))} \
+            if info.get("copyOf") else set()
+        return frozenset({word.casefold() for word in subtypes(str(definition.get("typeLine") or ""))} | added)
 
     def _fed(self, place: str, side: str, card: str, entering: str | None) -> tuple[str, Expr] | None:
         """The arc a signal puts on trigger `place` of `side`'s `card` (`signal`): its per-kind
