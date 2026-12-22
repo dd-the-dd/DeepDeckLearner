@@ -311,3 +311,19 @@ def test_lines_and_hand_routes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     assert short.status_code == 422
     bad = client.post("/api/v1/analysis/lines", json={"deck": "r", "horizon": 12}, headers=headers)
     assert bad.status_code == 422
+
+
+def test_a_deck_smaller_than_the_cards_seen_is_seen_whole() -> None:
+    # nine cards: all seen by turn 3 on the play, none left to draw on turns 4 and 5
+    deck = DeckView({"Key": 1, "Blank": 8})
+    curve = exact_curve(LineModel([piece("Key")], deck, 5), 5)
+    assert curve == pytest.approx([7 / 9, 8 / 9, 1.0, 1.0, 1.0], abs=1e-6)
+    # fewer cards than an opening hand
+    assert exact_curve(LineModel([piece("Key")], DeckView({"Key": 1, "Blank": 3}), 3), 3) == [1.0, 1.0, 1.0]
+    # a line set up the turn before its deploy: the sampled and the exact curves agree
+    lands = DeckView({"Key": 1, "Lock": 1, "Field": 3, "Blank": 4}, lands={"Field": ("R",)})
+    setup = Group("enabler", "Lock", (Alternative("Lock", (2, ())),), phase="setup")
+    staged = LineModel([piece("Key", (3, ())), setup], lands, 6)
+    exact = exact_curve(staged, 6)
+    assert exact[-1] == 1.0
+    assert monte_carlo_curve(staged, 6, samples=6000) == pytest.approx(exact, abs=0.03)

@@ -485,13 +485,15 @@ def _exact_curve(model: LineModel, horizon: int, *, on_the_play: bool, known: Ma
 
 def _possible_curve(model: LineModel, horizon: int, on_the_play: bool, known: Mapping[str, int] | None,
                     hand_size: int) -> list[float]:
-    """P(line possible by turn T), T = 1..horizon."""
+    """P(line possible by turn T), T = 1..horizon. A deck smaller than the cards seen by then is
+    seen whole, as in `first_possible`: from the turn after its last card, nothing new is drawn."""
     known_counts = model.counts_of(known or {})
     known_total = sum((known or {}).values())
     remaining = [c.copies - k for c, k in zip(model.classes, known_counts, strict=True)]
     library = model.deck.size - known_total
     other = library - sum(remaining)
-    draws = [seen_cards(t, on_the_play, hand_size) - known_total for t in range(1, horizon + 1)]
+    wanted = [seen_cards(t, on_the_play, hand_size) - known_total for t in range(1, horizon + 1)]
+    draws = [min(n, library) for n in wanted]
     top = max(0, max(draws))
     plain = _states(model, remaining, known_counts, top, None)
     if model.staged and len(plain) * (1 + len(model.classes)) > MAX_STAGED_WORK:
@@ -503,7 +505,8 @@ def _possible_curve(model: LineModel, horizon: int, on_the_play: bool, known: Ma
     for turn, n in enumerate(draws, start=1):
         # Weights summed per capped vector first: the predicate runs once per vector.
         weights: dict[tuple[tuple[int, ...], tuple[int, ...]], float] = defaultdict(float)
-        if not model.staged or turn == 1 or n == 0:
+        if not model.staged or turn == 1 or n == 0 or wanted[turn - 1] > library:
+            # no card is new this turn: the cards of the turn before are the same
             for (drawn, vec), w in plain.items():
                 if 0 <= n - drawn <= other:
                     weights[(vec, vec)] += w * comb(other, n - drawn)
@@ -539,9 +542,9 @@ def monte_carlo_curve(model: LineModel, horizon: int, *, on_the_play: bool = Tru
         rng.shuffle(library)
         counts = list(base)
         drawn = 0
-        prev = model.capped(counts)
         for turn in range(1, horizon + 1):
-            target = seen_cards(turn, on_the_play, hand_size) - sum(known.values())
+            target = min(seen_cards(turn, on_the_play, hand_size) - sum(known.values()), len(library))
+            prev = model.capped(counts)
             while drawn < target:
                 prev = model.capped(counts)
                 i = model.class_of.get(library[drawn])
