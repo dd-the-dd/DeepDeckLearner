@@ -274,6 +274,9 @@ class PetriNet:
         self.resolvers: dict[str, list[Transition]] = {}
         self.cost_held: set[str] = set()
         """The `held:` places of the moves whose cost may set off a trigger (`StackBuilder._costs_paid`)."""
+        self.held_top = ""
+        """The place that says the move waiting on the stack is its top object, in a net that keeps
+        the waiting triggers batch by batch (`BatchBuilder`); else ""."""
         self.cost_asks: dict[str, list[str]] = {}
         """The trigger places of mine that ask me something -> the moves that answer: while one can
         be made, a `cost_held` move waits below that trigger (`waiting`)."""
@@ -377,6 +380,8 @@ class PetriNet:
         first. Not a card a permanent holds in exile until it leaves (`held:side:card:owner:card`,
         `exile_returns`): that one waits on nothing, it has no resolution."""
         held = sorted((p for p, v in marking.items() if v > 0 and p in self.resolvers), reverse=True)
+        if held and self.held_top and marking.get(self.held_top, 0.0) <= 0:
+            return []  # triggers wait above it
         if held and held[0] in self.cost_held and any(
                 marking.get(p, 0.0) > 0 and any(t in self.transitions and self.enabled(marking, self.transitions[t])
                                                 for t in answers) for p, answers in self.cost_asks.items()):

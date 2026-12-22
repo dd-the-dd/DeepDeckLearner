@@ -1210,10 +1210,25 @@ A trigger with nothing to choose resolves by itself (`forced_triggers`, urgent).
 state-based action (`AFTER_CHECKS`, CR 704.3): with two "-1/-1 on each creature" waiting, the creatures
 the first one kills are dead, and what their deaths make is there, before the second one resolves.
 
-My triggers put on the stack at once resolve in the order I choose (CR 603.3b). In my main phases, while a
-trigger of mine that asks me something (a "you may", a target) waits, those with nothing to choose are moves
-too (`own_trigger_order`, `~ordered`). The net keeps no order of the stack, so once a trigger has resolved
-and another is set off (`trigLate`), those with nothing to choose go first again.
+Triggers set off at once are one batch on the stack, above whatever waits there: the newest batch resolves
+completely before an older one (CR 405.5, 603.3b; `petri_build_batches.py`). `trig:` places hold the newest
+batch. Where a resolution, or an answer of the opponent, may set off a trigger while another waits
+(`_pushing`, read from the arcs), the net keeps the older ones in levels, `below:<level>:<trig place>`, with
+the number each level holds in `below:<level>`:
+
+- a move that may set off a trigger pushes what is left of the batch one level down; what it sets off, and
+  the deaths that follow, land on top;
+- once the top batch is empty and all it asked for is done (a draw, a discard), `batch:up` brings the next
+  one back; `batch:gap` closes an empty level, `batch:same` joins two batches of one same trigger, which
+  have no order to tell apart;
+- a move of mine on the stack (`held:`) is one of its objects (`trigHeld`): it resolves from the top;
+- while an older batch waits, no other move of mine and no pass is made. `LEVELS` older batches are told
+  apart; a trigger that would push one more does not resolve, so nothing is proved through it.
+
+Inside a batch, the triggers of the player who is not active resolve first, then mine in the order I choose.
+In my main phases, while one that asks me something (a "you may", a target) waits, those with nothing to
+choose are moves too (`~ordered`); otherwise they go first. An opponent's trigger with a choice is one of
+their answers and belongs to no batch.
 
 A bonus or malus until end of turn is kept per creature kind. It is spent once no creature of the kind is
 left (`turn_bonuses_leave`), so a creature that enters or comes back later does not have it. One entering

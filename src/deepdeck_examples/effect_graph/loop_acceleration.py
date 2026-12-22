@@ -27,7 +27,7 @@ LOOP_LOOKBACK = 32
 """Earlier nodes of mine on the descent path a node is compared with to find a pumping cycle."""
 LOOP_PUMPS = 64
 """Pumping cycles one search keeps (`AndOrSearch._pumps`)."""
-CONTROL_PLACES = ("phase:", "window:", "held:", "stack:", "trig:")
+CONTROL_PLACES = ("phase:", "window:", "held:", "stack:", "trig:", "below:")
 """Places a pumping cycle must leave as they were: the step, the windows, nothing waiting on the
 stack, no trigger waiting to go there."""
 
