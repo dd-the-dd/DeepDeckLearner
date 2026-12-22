@@ -251,6 +251,10 @@ class CountersBuilder(ManaBuilder):
             for t in out:
                 counted = [arc for arc in t.outputs if arc[0].startswith("counters:")]
                 kept = [arc for arc in t.outputs if arc not in counted[:1]]
+                if aimed is not None and t.provenance.get("gainedCounters") == aimed:
+                    # on the creature the move gains control of, which has them already
+                    variants.append(replace(t, inputs=list(t.inputs), outputs=kept))
+                    continue
                 countered: set[str] = set()
                 for suffix, extra, plus in self._plus_cases(sides):
                     variants += self._counters_on_kinds(t, kept, sides, suffix, extra, plus, candidates, amount,
@@ -615,18 +619,24 @@ class CountersBuilder(ManaBuilder):
         theirs the filter accepts, in any zone it may be sacrificed from (it leaves the battlefield
         and dies). A
         quantity read on the sacrificed creature (`bound:power`, `bound:toughness`) becomes the
-        power or toughness of the kind."""
+        power or toughness of the kind. "Another creature" (`exclude_source`) may be another copy
+        of the source's card, when its controller may have one: a {T} cost already takes the
+        source's own token, any other cost waits for one copy more than it sacrifices."""
         # the sacrifice's own count arc (the walker's `consumes`) is the sacrificed creature's
         # (`counted`: a cost the walker reads; a kicker's is not)
         own = next((arc for arc in t.inputs if arc[0] in {f"creatures:{side}", f"perms:{side}"}), None) \
             if counted else None
         base_inputs = [arc for arc in t.inputs if arc is not own]
+        stays = any(place == f"bf:{side}:{name}" for place, _ in t.reads)  # no {T}: its source is only read
+        twins = int(t.provenance.get("sacrificesTwin", 0))
         variants = []
         for (q, kind), info in sorted(self.net.kinds.items()):
             if q != side or kind in UNKNOWN_KINDS:
                 continue
-            if exclude_source and info.get("card") == name:
+            twin = exclude_source and info.get("card") == name
+            if twin and not self._several(q, kind, info):
                 continue
+            second = [self._copies_there(q, name, twins + 2)] if twin and stays else []
             definition = self.definitions.get(q, {}).get(str(info.get("card")))
             if where and definition is not None and not self.kind_accepts(definition, info, where):
                 continue
@@ -636,12 +646,20 @@ class CountersBuilder(ManaBuilder):
                     f"{t.id}~{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
                     f"{t.label}, sacrificing {kind}",
                     inputs=[*_bind_arcs(base_inputs, stats), (f"{zone}:{q}:{kind}", const(1)), *_dies(q)],
-                    reads=list(t.reads), guards=list(t.guards),
+                    reads=list(t.reads), guards=[*t.guards, *second],
                     outputs=[*_bind_arcs(t.outputs, stats), *_to_graveyard(q, info)],
                     generic=t.generic, max_fires=t.max_fires,
-                    provenance={**t.provenance, "sacrifices": kind},
+                    provenance={**t.provenance, "sacrifices": kind,
+                                "sacrificed": [*t.provenance.get("sacrificed", []), kind],
+                                **({"sacrificesTwin": twins + 1} if twin else {})},
                 ))
         return variants
+
+    def _copies_there(self, side: str, card: str, n: int) -> Guard:
+        """`n` copies of `card` are on the battlefield, on any of its kinds."""
+        guard = Guard(f"bf:{side}:{card}", ">=", self._presence_rhs(side, card, n))
+        self._presence_guards.append((guard, side, card, n))
+        return guard
 
     def untap_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
         """An ability that untaps a target permanent: one activation per tapped land or creature

@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .loop_acceleration import LoopAcceleration
-from .proof_tree import BUDGET, CUT, FILTERED, REAL, AdversarialResult, Node
+from .proof_tree import BUDGET, CUT, FILTERED, REAL, UNSERVED, AdversarialResult, Node
 from .relaxed import INF
 from .search import Step, marking_key
 from .search_state import BEST_FIRST, default_memory_mb
@@ -219,9 +219,11 @@ class AndOrSearch(LoopAcceleration):
         if not node.children:
             node.pn, node.dn = (INF, 0.0) if node.mine else (0.0, INF)
             if node.mine:
-                # no move left: a proof of the loss only when no legal move was left out
-                node.cut = self._filtered_out(node)
-                self.disproofs[FILTERED if node.cut else REAL] += 1
+                # no move left: a proof of the loss only when no legal move was left out, and no
+                # request that nobody can serve holds the turn
+                filtered = self._filtered_out(node)
+                node.cut = filtered or self.unserved(node.marking)
+                self.disproofs[FILTERED if filtered else UNSERVED if node.cut else REAL] += 1
 
     @staticmethod
     def _most_proving(node: Node, on_path: set[int]) -> Node | None:

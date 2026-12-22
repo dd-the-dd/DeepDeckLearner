@@ -223,6 +223,10 @@ class PetriNet:
         """IR shapes this net could not turn into arcs (a static's modifier kind, a trigger event)."""
         self.families: Counter[str] = Counter()
         """Statics sorted into the four families, by `family:modifierKind`."""
+        self.open_triggers: set[str] = set()
+        """The `trig:` places of triggered abilities that choose nothing as they are put on the stack
+        (no target, no mode, no intervening condition): all they read is read as they resolve, so
+        a move made in response may change it (`Mover.answers`)."""
         self.cards: dict[str, dict[str, Any]] = {}
         """Per side and card name: what being on the battlefield adds (`presence`), the power."""
         self.kinds: dict[tuple[str, str], dict[str, Any]] = {}

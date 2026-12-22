@@ -37,6 +37,8 @@ from .effect_graph.petri import (
     known_library_depth,
     marking_from_decision,
 )
+from .effect_graph.petri_ir import _keywords, _main_deck
+from .effect_graph.petri_marking import _hidden_card
 from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
 
@@ -56,6 +58,19 @@ ALTERNATIVE = re.compile(r"@alt\d")
 
 def _fold(name: str | None) -> str:
     return (name or "").casefold()
+
+
+def _shown(player: Mapping[str, Any], zones: Sequence[str], *, hidden: bool = False) -> list[Mapping[str, Any]]:
+    """The definitions of the cards shown to me in these zones of a player; `hidden`: those the
+    Engine shows face down too (a zone it gives as a count shows none)."""
+    out: list[Mapping[str, Any]] = []
+    for zone in zones:
+        cards = player.get(zone)
+        for card in cards if isinstance(cards, list) else []:
+            definition = card.get("definition") if isinstance(card, Mapping) else None
+            if isinstance(definition, Mapping) and definition.get("name") and (hidden or not _hidden_card(card)):
+                out.append(definition)
+    return out
 
 
 def _acting_card(net: PetriNet, t: Transition) -> str | None:
@@ -114,7 +129,8 @@ def _permanent_state(game: Game, instance_id: str) -> str | None:
     stats = all_stats.get(instance_id) if isinstance(all_stats, Mapping) else None
     stats = stats if isinstance(stats, Mapping) else {}
     creature = "Creature" in card.type_line or "currentPower" in stats
-    keywords = [*(stats.get("keywords") or ()), *(card.definition.get("keywords") or ())]
+    # the haste riot gave is a rule of the card itself (the Engine adds it to its definition)
+    keywords = [*(stats.get("keywords") or ()), *(card.definition.get("keywords") or ()), *_keywords(card.definition)]
     sick = bool(card.raw.get("summoningSick") or card.raw.get("summoningSickness")) and creature and \
         not any("haste" in str(k).casefold() for k in keywords)
     return "new" if sick else "bf"
@@ -183,6 +199,8 @@ class NetPlannerAgent(Agent):
         self.max_ms = max_ms
         self._deck: list[Mapping[str, Any]] = []
         self._rules: dict[str, Mapping[str, Any]] = {}
+        self._listed: set[str] = set()
+        """The names of my list, each face of a two-faced card included (the Engine may show one)."""
         self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
         self._known_depth = 0
         """The deepest known library top a decision of this game has shown (`known_library_depth`):
@@ -234,6 +252,8 @@ class NetPlannerAgent(Agent):
         if deck != self._deck:
             self._deck = deck
             self._rules = {_fold(str(c.get("name"))): c for c in deck if c.get("rules")}
+            self._listed = {_fold(name) for card in _main_deck(deck)
+                            for name in (str(card.get("name")), *str(card.get("name")).split(" // "))}
             self._nets.clear()
             self._known_depth = 0
 
@@ -341,9 +361,9 @@ class NetPlannerAgent(Agent):
         return net, result
 
     def _net(self, decision: Decision) -> tuple[PetriNet, NetSearch]:
-        """The net of my list, my tokens in play, and the opponents' cards seen so far (their rules
-        read from my list when I play the same card; otherwise the visible body only). Rebuilt
-        when a new card shows, or more cards on top of a library are known than it keeps."""
+        """The net of my list, my tokens in play, and the opponents' cards seen so far, those of a hand
+        or a library shown to me included: they may play or draw them (their rules read from my list
+        when I play the same card; otherwise the visible body only). Rebuilt when a new card shows, or more cards on top of a library are known than it keeps."""
         seen: dict[str, Mapping[str, Any]] = {}
         mine: dict[str, Mapping[str, Any]] = {}
         for player in decision.game.raw.get("players") or []:
@@ -361,15 +381,17 @@ class NetPlannerAgent(Agent):
                         # owner's side, read from my list when I play it too
                         name = _fold(str(definition["name"]))
                         seen.setdefault(name, self._rules.get(name, definition))
+                # a card of mine my list lacks (from outside the game), where it shows its front face
+                for definition in _shown(player, ("hand", "library", "graveyard", "exile")):
+                    if _fold(str(definition["name"])) not in self._listed:
+                        mine.setdefault(str(definition["name"]), definition)
                 continue
-            for zone in ("battlefield", "graveyard", "exile"):
-                for card in player.get(zone) or []:
-                    definition = card.get("definition") if isinstance(card, Mapping) else None
-                    if isinstance(definition, Mapping) and definition.get("name"):
-                        name = _fold(str(definition["name"]))
-                        seen.setdefault(name, self._rules.get(name, definition))
+            for definition in (*_shown(player, ("battlefield",), hidden=True),
+                               *_shown(player, ("graveyard", "exile", "hand", "library"))):
+                name = _fold(str(definition["name"]))
+                seen.setdefault(name, self._rules.get(name, definition))
         self._known_depth = max(self._known_depth, known_library_depth(decision.game.raw))
-        key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
+        key = frozenset(seen) | frozenset(f"mine:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
         if key not in self._nets:
             with self.clock.phase("buildNet"):
                 net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)

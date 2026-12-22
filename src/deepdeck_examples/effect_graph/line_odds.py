@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from math import comb
 from typing import Any
 
+from .cast_profile import UNKNOWN_MANA
 from .castability import ANY, can_pay, fetch_colors
 
 Cost = tuple[int, tuple[tuple[str, int], ...]]
@@ -157,7 +158,7 @@ class DrawClass:
 
 def _restrict(unit: str, colors: set[str]) -> str:
     kept = "".join(c for c in unit if c in colors)
-    return kept or "C"
+    return kept or UNKNOWN_MANA  # it pays generic costs only: a land of another colour pays no {C}
 
 
 class LineModel:

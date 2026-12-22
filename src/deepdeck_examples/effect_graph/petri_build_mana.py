@@ -21,6 +21,7 @@ from .petri_ir import (
     _mana_added,
     _number,
     _own_counter,
+    _pool_arcs,
 )
 from .petri_kinds import UNKNOWN_KINDS, counted_kind
 from .petri_net import ORDER, Expr, Guard, Lin, Transition, const
@@ -55,9 +56,9 @@ class ManaBuilder(EffectsBuilder):
 
     def mana_cost_arcs(self, side: str, mana_cost: Any, reducers: Iterable[tuple[float, str, bool]] = (), *,
                        convoke: bool = False) -> tuple[list[tuple[str, Expr]], tuple[str, Expr] | None]:
-        """The arcs of a mana cost: each colour's pips, the pool they come out of, and the generic
-        part (less the `reducers`). With `convoke` (CR 702.51a), the creatures tapped for the spell
-        (`convoke_taps`) pay first: each colour's pips less the creatures of that colour tapped
+        """The arcs of a mana cost: each colour's pips ({C}'s too, paid by colourless mana only), the
+        pool they come out of, and the generic part (less the `reducers`). With `convoke` (CR
+        702.51a), the creatures tapped for the spell (`convoke_taps`) pay first: each colour's pips less the creatures of that colour tapped
         for it (`cvk:side:C`), the generic part less the ones tapped for {1} (`cvk:side`). The
         cast spends them all (`convoke_resets`): a creature tapped for more than the cost needs
         pays nothing."""
@@ -234,19 +235,17 @@ class ManaBuilder(EffectsBuilder):
         ins, outs, _ = self.effect_arcs(side, name, index)
         amount = _chosen_color_amount(rule)
         for choice, added in added_by_choice:
-            weights: dict[str, Expr] = {c: const(n) for c, n in added.items()}
+            made = _pool_arcs(side, added)
             if amount is not None and choice is not None:
                 # "add X mana of any one colour": X of the colour chosen (devotion to it, for one)
-                weights = {choice: self.devotion(self._player_side(amount.get("player"), side), [choice])
-                           if amount.get("kind") == "devotionToChosenColor"
-                           else self.quantity(amount, side)}
+                weight = self.devotion(self._player_side(amount.get("player"), side), [choice]) \
+                    if amount.get("kind") == "devotionToChosenColor" else self.quantity(amount, side)
+                made = [(f"mana:{side}:{choice}", weight), (f"mana:{side}", weight)]
             t = Transition(
                 f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}", "mana", side, name,
                 f"{name} adds {''.join(c * n for c, n in added.items()) if amount is None else 'X ' + str(choice)}",
                 inputs=[*inputs, *ins], reads=list(reads), generic=generic, guards=self.life_costs(side, rule),
-                outputs=[*outputs, *outs, *[(f"mana:{side}:{c}", w) for c, w in weights.items()],
-                         (f"mana:{side}", weights[choice] if amount is not None and choice is not None
-                          else const(sum(added.values())))],
+                outputs=[*outputs, *outs, *made],
                 provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
             )
             for anywhere in self.sacrificed_itself(t, side, name, rule):
@@ -407,8 +406,7 @@ class ManaBuilder(EffectsBuilder):
                 self.net.add(Transition(
                     f"trigger:{side}:{name}:enterMana{index}:{choice}", "trigger", side, name,
                     f"{name} trigger (enters, adds {choice})", inputs=[(place, const(1))],
-                    outputs=[*[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
-                             (f"mana:{side}", const(sum(units.values())))],
+                    outputs=_pool_arcs(side, units),
                     provenance={"card": name, "ability": index, "path": f"rules[{index}].effects",
                                 "color": choice}))
         return place

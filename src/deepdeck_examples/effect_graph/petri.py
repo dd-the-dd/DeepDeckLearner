@@ -36,7 +36,7 @@ This module only re-exports: the code lives in one module per responsibility.
 - `petri_ir`: readers of the Engine IR several families share;
 - `NetBuilder`, one class cut into layers (`petri_build_core`, `_statics`, `_effects`, `_mana`,
   `_counters`, `_targets`, `_zones`, `_attachments`, `_casts`, `_abilities`, `_combat`,
-  `_stack`), each a subclass of the one before, then `petri_builder` (the build order and
+  `_stack`, `_riot`), each a subclass of the one before, then `petri_builder` (the build order and
   `build_petri_net`);
 - `petri_marking`: a marking from a live Engine decision.
 

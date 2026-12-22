@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
-from .petri_build_casts import CastsBuilder
+from .petri_build_casts import MAX_CHOSEN, CastsBuilder
 from .petri_ir import (
     EVENT_AMOUNTS,
     LEAVE_EVENTS,
@@ -26,6 +26,7 @@ from .petri_ir import (
     _mana_added,
     _number,
     _permanent_types,
+    _pool_arcs,
     _walk_effects,
 )
 from .petri_kinds import UNKNOWN_KINDS, power_of, toughness_of
@@ -46,7 +47,13 @@ from .petri_net import (
     const,
     tokens,
 )
-from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS, instant_window, sorcery_window
+from .petri_zones import (
+    BATTLEFIELD_ZONES,
+    ENGINE_STEPS,
+    SACRIFICE_ZONES,
+    instant_window,
+    sorcery_window,
+)
 
 LAND_FILTER = {"kind": "cardTypeContains", "value": "Land"}
 
@@ -151,6 +158,38 @@ def _optional(rule: Mapping[str, Any]) -> bool:
     pay"), with nothing done on a refusal."""
     return any(isinstance(e, Mapping) and e.get("kind") in OPTIONAL_EFFECTS and not e.get("declineEffects")
                for e in rule.get("effects") or [])
+
+
+def _mana_payments(rule: Mapping[str, Any]) -> tuple[list[str], str | None]:
+    """The mana an optional payment of a trigger's effects asks as it resolves ("you may pay {2}.
+    If you do, ..."): the mana costs, and the id of the number its controller chooses when the
+    amount is that number ("you may pay {X}")."""
+    fixed: list[str] = []
+    chosen: str | None = None
+    for effect in rule.get("effects") or []:
+        if not isinstance(effect, Mapping) or effect.get("kind") != "optionalPayCostPerformEffects":
+            continue
+        if effect.get("declineEffects"):
+            continue  # something is done on a refusal: no declined move, both readings stay open
+        cost = effect.get("cost") or {}
+        for part in cost.get("costs") or [cost]:
+            if not isinstance(part, Mapping) or part.get("kind") != "payMana":
+                continue
+            amount = part.get("genericAmount") or {}
+            if isinstance(part.get("manaCost"), str):
+                fixed.append(part["manaCost"])
+            elif amount.get("kind") == "decisionResult":
+                chosen = str(amount.get("decisionId"))
+    return fixed, chosen
+
+
+def _with_number(node: Any, decision: str, value: int) -> Any:
+    """`node` with the number chosen for `decision` read as `value`."""
+    if isinstance(node, Mapping):
+        if node.get("kind") == "decisionResult" and str(node.get("decisionId")) == decision:
+            return {"kind": "integer", "value": value}
+        return {key: _with_number(item, decision, value) for key, item in node.items()}
+    return [_with_number(item, decision, value) for item in node] if isinstance(node, list) else node
 
 
 def _returns_self_attached(rule: Mapping[str, Any]) -> bool:
@@ -271,8 +310,7 @@ class AbilitiesBuilder(CastsBuilder):
         added = _mana_added(rule)
         if len(added) == 1 and added[0][0] is None and not any(p.startswith(f"mana:{side}") for p, _ in t.outputs):
             # an ability that adds mana among other effects (it targets: not a mana ability, CR 605.1a)
-            t.outputs += [*[(f"mana:{side}:{c}", const(n)) for c, n in added[0][1].items()],
-                          (f"mana:{side}", const(sum(added[0][1].values())))]
+            t.outputs += _pool_arcs(side, added[0][1])
         untaps = any(isinstance(e, Mapping) and e.get("kind") == "untapPermanent" for e in rule.get("effects") or [])
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
@@ -300,11 +338,14 @@ class AbilitiesBuilder(CastsBuilder):
     def derived_abilities(self) -> None:
         """A creature moved to a derived kind (`kind+keyword`: a keyword it gained) keeps its
         activated and mana abilities: each one whose source is the card's own kind gets a copy
-        whose source is the derived kind, on the derived kind's places (`^<derived>`). Run once
-        every activation is built. Not a kind that lost all its abilities (`_blank_kind`)."""
+        whose source is the derived kind, on the derived kind's places (`^<derived>`). So does one
+        that entered or returned with counters (`counted_kind`). Run once every activation is
+        built. Not a kind that lost all its abilities (`_blank_kind`). A cost that sacrifices
+        another copy of the card (`sacrificesTwin`) keeps the kind it sacrifices: only the source
+        is the derived kind."""
         derived: dict[tuple[str, str], list[str]] = defaultdict(list)
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if info.get("parents") and info.get("card") and kind != info.get("card") and not info.get("blank"):
+            if (info.get("parents") or info.get("counted")) and info.get("card") and kind != info.get("card") and not info.get("blank"):
                 derived[(q, str(info["card"]))].append(kind)
         if not derived:
             return
@@ -316,16 +357,22 @@ class AbilitiesBuilder(CastsBuilder):
             own = {f"{zone}:{side}:{card}"
                    for zone in (*BATTLEFIELD_ZONES, "done", "struck", "blockedKind", "boostEot", "toughEot")}
             kinds = derived.get((side, card), [])
+            twin = bool(t.provenance.get("sacrificesTwin"))
+            # the source's own arc comes first: an input when it is tapped, else a read
+            source = next((i for i, (p, _) in enumerate(t.inputs) if p in own), None) \
+                if twin and not any(p in own for p, _ in t.reads) else None
             if not any(p in own for p, _ in (*t.inputs, *t.reads)) or \
-                    any(p.split(":", 2)[2:] == [k] for p, _ in (*t.inputs, *t.reads, *t.outputs) for k in kinds):
+                    any(p.split(":", 2)[2:] == [k] for p, _ in (*([] if twin else t.inputs), *t.reads, *t.outputs)
+                        for k in kinds):
                 continue  # not from its own kind, or a move that already reaches a derived kind (its grant)
             for kind in kinds:
                 to = {p: f"{p.rsplit(':', 1)[0]}:{kind}" for p in own}
 
                 self.net.add(Transition(
                     f"{t.id}^{kind}", t.kind, t.side, t.card, f"{t.label} ({kind})",
-                    inputs=_renamed_arcs(t.inputs, to), reads=_renamed_arcs(t.reads, to), guards=list(t.guards),
-                    outputs=_renamed_arcs(t.outputs, to),
+                    inputs=[(to.get(p, p) if i == source else p, w) for i, (p, w) in enumerate(t.inputs)] if twin
+                    else _renamed_arcs(t.inputs, to),
+                    reads=_renamed_arcs(t.reads, to), guards=list(t.guards), outputs=_renamed_arcs(t.outputs, to),
                     resets=list(t.resets), generic=t.generic, max_fires=t.max_fires, urgent=t.urgent,
                     provenance={**t.provenance, "sourceKind": kind}))
 
@@ -466,6 +513,10 @@ class AbilitiesBuilder(CastsBuilder):
             self._trigger(side, name, index, rule)
         finally:
             self._dying = None
+        place = f"trig:{side}:{name}:{index}"
+        if place in self.net.places and rule.get("condition") is None and \
+                not (rule.get("declaration") or {}).get("decisions"):
+            self.net.open_triggers.add(place)
         if dying:
             self.leaving_triggers.append((f"trig:{side}:{name}:{index}", side, name))
 
@@ -542,12 +593,17 @@ class AbilitiesBuilder(CastsBuilder):
             departure = _attached_departure(item)
             block: tuple[str, Any, bool] | None = None
             if kind == "enterBattlefield" and obj == "self":
+                if rule.get("condition") is None and _mana_payments(rule) != ([], None):
+                    # "when this enters, you may pay {1}. If you do, ...": the trigger waits (CR
+                    # 603.3), and its controller pays or declines as it resolves
+                    waiting = self.net.place(f"trig:{side}:{name}:{index}", "event", side, "enters")
+                    self.etb[f"{side}:{name}"].append(([], [(waiting, const(1))], []))
+                    self._trigger_moves(side, name, index, rule, item, waiting, "enters", arcs)
+                    continue
                 added = _mana_added(rule)
                 if len(added) == 1:
                     # mana it adds as it enters (CR 106.4: it stays in the pool until the step ends)
-                    units = added[0][1]
-                    arcs = (arcs[0], [*arcs[1], *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
-                                      (f"mana:{side}", const(sum(units.values())))], arcs[2])
+                    arcs = (arcs[0], [*arcs[1], *_pool_arcs(side, added[0][1])], arcs[2])
                 elif added:
                     # one mana of a colour chosen as it resolves: the entering leaves the trigger
                     # waiting (`trig:`, put on the stack before its controller acts, CR 603.3),
@@ -686,7 +742,8 @@ class AbilitiesBuilder(CastsBuilder):
         t = Transition(
             f"trigger:{side}:{name}:{index}{suffix}", "trigger", side, name, f"{name} trigger ({label or kind})",
             inputs=[(place, const(1)), *inputs], outputs=list(outputs),
-            provenance={"card": name, "ability": index, "path": f"rules[{index}].event"},
+            provenance={"card": name, "ability": index, "path": f"rules[{index}].event",
+                        **({"optional": True} if _optional(rule) else {})},
         )
         self.self_pumps(t, side, name, rule)  # "this creature gets +N/+N": on its own kind
         returns = _delayed_return_step(rule)
@@ -720,20 +777,84 @@ class AbilitiesBuilder(CastsBuilder):
                 f"{name} trigger declined", inputs=[(place, const(1))],
                 provenance={"card": name, "ability": index, "path": f"rules[{index}].effects", "declined": True},
             ))
+        fixed, number = _mana_payments(rule)
+        for cost in fixed:
+            # mana paid as it resolves (CR 118.12), made then: without it, only declining is left
+            paid, generic = self.mana_cost_arcs(side, cost)
+            t.inputs += paid
+            if generic is not None:
+                before = t.generic[1].constant() if t.generic is not None else 0.0
+                t.generic = (side, const((before or 0.0) + (generic[1].constant() or 0.0)))
+        if number is not None:
+            self._pay_chosen_number(t, side, number, picks)
+            if side == "me" or any(_with_number(pick, number, 0) != pick for pick, _, _ in picks):
+                return
         # mana a trigger adds (CR 106.4: it stays in the pool until the step ends), one
         # transition per colour of an "any colour" choice
         colored = [t] if not (added := _mana_added(rule)) else [Transition(
             f"{t.id}{'' if choice is None else ':' + choice}", t.kind, t.side, t.card, t.label,
-            inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards),
-            outputs=[*t.outputs, *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
-                     (f"mana:{side}", const(sum(units.values())))],
+            inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards), generic=t.generic,
+            outputs=[*t.outputs, *_pool_arcs(side, units)],
             provenance=dict(t.provenance)) for choice, units in added]
         amount = EVENT_AMOUNTS.get(str(kind))
         for one in colored:
             for transition in self.expand_picks(one, picks):
                 for aimed in self.player_variants(transition, side, name):
                     for countered in self.counter_variants(aimed, side, rule):
-                        self.net.add(self._event_amount(countered, place, amount))
+                        for moved in self._leaves_itself(countered, side, name, rule):
+                            self.net.add(self._event_amount(moved, place, amount))
+
+    def _pay_chosen_number(self, t: Transition, side: str, number: str,
+                           picks: list[tuple[Mapping[str, Any], str, str]]) -> None:
+        """"You may pay {X}. When you do, return target creature card with mana value X ...": one
+        move per X some card the trigger may pick asks for, paying X. An X read elsewhere (an
+        amount) is not: its controller only declines (the opponent keeps the unpaid move, which
+        does at least as much)."""
+        asking = [edge for edge, _, _ in picks if _with_number(edge, number, 0) != edge]
+        if not asking:
+            self.net.unclassified["trigger:paysChosenNumber"] += 1
+            return
+        for n in range(MAX_CHOSEN + 1):
+            bound = [(_with_number(edge, number, n), source, target) for edge, source, target in picks]
+            wanted = [edge for edge, _, _ in bound if edge not in [e for e, _, _ in picks]]
+            if not all(any(self._matches(definition, edge.get("filter")) for definition in
+                           self.definitions.get(str(edge.get("from")).split(":")[1], {}).values()) for edge in wanted):
+                continue  # no card asks for this X
+            paid = replace(t, id=f"{t.id}:n{n}", label=f"{t.label} (pays {n})", inputs=list(t.inputs),
+                           outputs=list(t.outputs), guards=list(t.guards), reads=list(t.reads),
+                           generic=(side, const(float(n))) if n else t.generic,
+                           provenance={**t.provenance, "chosen": n})
+            for made in self.expand_picks(paid, bound):
+                self.net.add(made)
+            # with no card of this mana value to pick, another X is still there to pay
+            self.net.transitions.pop(f"{paid.id}:nothing", None)
+
+    def _leaves_itself(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """A trigger that returns its own permanent to its owner's hand, or exiles it (`self`): one
+        variant per place the permanent may be in, and one that does nothing once it has left the
+        battlefield (CR 400.7). Where it is is no choice (`forced_triggers`). Not read: a card
+        that returns after its exile, a trigger on its own leaving (it is in another zone)."""
+        moves = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)
+                 and e.get("kind") in {"returnToOwnersHand", "exilePermanent"}
+                 and (e.get("permanent") or e.get("object") or {}).get("kind") == "self"]
+        if not moves:
+            return [t]
+        if self._dying is not None or name in self.pieces[side] or any(e.get("bind") or e.get("until") for e in moves):
+            self.net.unclassified["trigger:leavesItself"] += 1
+            return [t]
+        definition = self.definitions[side][name]
+        creature = (side, name) in self.net.kinds
+        gone = [(f"perms:{side}", const(1)), *([(f"creatures:{side}", const(1))] if creature else []),
+                *([(f"lands:{side}", const(1))] if _is_type(definition, "Land") else [])]
+        to = [(f"exile:{side}", const(1))] if moves[0]["kind"] == "exilePermanent" else \
+            [(self.net.place(f"hand:{side}:{name}", "card", side), const(1)), (f"hand:{side}", const(1))]
+        return [
+            *(replace(t, id=f"{t.id}~self:{zone}", inputs=[*t.inputs, (f"{zone}:{side}:{name}", const(1)), *gone],
+                      outputs=[*t.outputs, *to], reads=list(t.reads), guards=list(t.guards),
+                      provenance={**t.provenance, "leaves": name})
+              for zone in (SACRIFICE_ZONES if creature else ("bf", "tapped"))),
+            replace(t, id=f"{t.id}~self:gone", inputs=list(t.inputs), outputs=list(t.outputs), reads=list(t.reads),
+                    guards=[*t.guards, self._presence_guard(side, name, False)], provenance=dict(t.provenance))]
 
     def _enter_places(self, side: str, name: str, index: int, item: Mapping[str, Any],
                       rule: Mapping[str, Any]) -> dict[str, str]:
@@ -778,7 +899,8 @@ class AbilitiesBuilder(CastsBuilder):
             ts = [t for t in ts if not t.provenance.get("noTarget")]  # its no-target removal waits on none
             # the card a discard takes (`_named_discards`) is no choice of the trigger's: the
             # discarding player's, which the net leaves to the hand's order
-            if len({t.id.split("~discard:", 1)[0] for t in ts}) == 1 and \
+            # (nor is the place its own permanent leaves from: `_leaves_itself`)
+            if len({t.id.split("~discard:", 1)[0].split("~self:", 1)[0] for t in ts}) == 1 and \
                     all(t.kind == "trigger" and t.id.startswith("trigger:") for t in ts):
                 for t in ts:
                     t.urgent = True

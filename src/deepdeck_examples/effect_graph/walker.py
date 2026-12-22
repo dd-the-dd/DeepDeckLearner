@@ -16,7 +16,8 @@ from typing import Any
 from .cast_profile import _walk, entering_options
 from .game_pieces import game_piece
 from .graph import GraphBuilder, other
-from .quantities import LAND_FILTER
+from .performers import _as_player
+from .quantities import LAND_FILTER, evaluate_quantity
 
 TRIGGERING_OBJECTS = frozenset({"triggeringPermanent", "triggeringObject", "observedEventObject"})
 """The IR's references to the object a trigger's event names ("that creature"); an enter
@@ -177,6 +178,13 @@ class CardWalker:
             # "whenever this becomes blocked, defending player ...": the player whose creatures
             # block this attacker, an opponent (CR 509.1a)
             return [other(self.side)]
+        if kind == "triggeringPlayer" and (
+                self.event.get("opponentOfSourceController") is True or
+                self.event.get("kind") == "combatDamageToPlayer" and
+                (self.event.get("source") or {}).get("kind") == "self"):
+            # "whenever this deals combat damage to a player, that player ...": a creature attacks
+            # an opponent (CR 508.1); "whenever an opponent draws a card, that player ..."
+            return [other(self.side)]
         target = player.get("object") or {}
         if kind in {"ownerOf", "controllerOf"} and target.get("kind") in TRIGGERING_OBJECTS and \
                 isinstance(self.event.get("player"), Mapping):
@@ -317,15 +325,7 @@ class CardWalker:
         condition = rule.get("condition")
         if isinstance(condition, Mapping):
             self.condition(condition, f"{path}.condition")
-        for decision in (rule.get("declaration") or {}).get("decisions") or []:
-            candidates = decision.get("candidates") or {}
-            self.bindings[str(decision.get("id", ""))] = {
-                "zone": candidates.get("zone"), "where": candidates.get("where"),
-                "targets": candidates.get("kind"), "sets": candidates.get("sets"),
-                "controller": candidates.get("controller"), "owner": candidates.get("owner"),
-                "count": {"kind": "integer", "value": decision.get("maximum", 1)},
-                "chosen": True,
-            }
+        self.declare(rule)
         for c, cost in enumerate(rule.get("costs") or []):
             self.cost(cost, f"{path}.costs[{c}]")
         for c, cost in enumerate((rule.get("declaration") or {}).get("additionalCosts") or []):
@@ -338,6 +338,18 @@ class CardWalker:
         self.effects(rule.get(key) or [], f"{path}.{key}")
         if kind == "triggeredAbility":
             self.rider(rule)
+
+    def declare(self, rule: Mapping[str, Any]) -> None:
+        """Bind the choices of an ability's declaration (its targets), by id."""
+        for decision in (rule.get("declaration") or {}).get("decisions") or []:
+            candidates = decision.get("candidates") or {}
+            self.bindings[str(decision.get("id", ""))] = {
+                "zone": candidates.get("zone"), "where": candidates.get("where"),
+                "targets": candidates.get("kind"), "sets": candidates.get("sets"),
+                "controller": candidates.get("controller"), "owner": candidates.get("owner"),
+                "count": {"kind": "integer", "value": decision.get("maximum", 1)},
+                "chosen": True,
+            }
 
     def keyword(self, i: int, ability: Mapping[str, Any], path: str) -> None:
         """Keywords that move resources (CR 702): the keyword kind is the IR node, its rules give the
@@ -890,6 +902,7 @@ class CardWalker:
             self.emit("protects", self.ability, res(me, "life"), path, protection=kind)
         elif kind == "createReflexiveTrigger":
             ability = effect.get("ability") or {}
+            self.declare(ability)  # its own targets, chosen as it is put on the stack (CR 603.12)
             self.effects(ability.get("effects") or [], f"{path}.ability.effects", optional=optional)
         elif kind == "moveTriggeringCard" and effect.get("to") == "battlefield":
             self.emit("produces", self.ability, res(me, "permanents"), path, effect=kind, optional=opt)
@@ -911,7 +924,9 @@ class CardWalker:
             # Picking any matching card of a zone (a search, a hand choice) versus
             # picking among cards already looked at (surveil, Brainstorm).
             chosen = True if raw.get("kind") in {"cards", "cardsInZone"} else source.get("chosen")
-            binding = {**source, "count": count, "chosen": chosen}
+            # "exile one of them": that many for sure, unlike "up to one"
+            exact = effect.get("count") is not None or effect.get("minimum") == effect.get("maximum") is not None
+            binding = {**source, "count": count, "chosen": chosen, "exact": exact}
             if "look" in source:
                 # Picking among the cards looked at (Malevolent Rumble: a permanent card).
                 binding.update(take=effect.get("where") or {"kind": "any"}, takeCount=count)
@@ -921,8 +936,11 @@ class CardWalker:
             if bound is not None:
                 self.bindings[str(effect.get("id", ""))] = bound
         elif kind == "lookAtTopCards":
-            self.bindings[str(effect.get("bind", ""))] = {"zone": effect.get("zone"), "count": effect.get("count")}
-            self.emit("reads", res(me, "library"), self.ability, path, expression="lookAtTopCards", quantity=effect.get("count"))
+            self.bindings[str(effect.get("bind", ""))] = {"zone": effect.get("zone"), "count": effect.get("count"),
+                                                          "looked": str(effect.get("bind", ""))}
+            for s in self.sides((effect.get("zone") or {}).get("player")):
+                self.emit("reads", res(s, "library"), self.ability, path, expression="lookAtTopCards",
+                          quantity=effect.get("count"))
         elif kind == "moveCards":
             self.move(effect, path, opt)
         elif kind == "discardHand":
@@ -961,6 +979,9 @@ class CardWalker:
             own = self.bound(effect.get("objects") or {}) or {}
             self.emit("consumes", res(me, battlefield_resource(own.get("where"))), self.ability, path, effect=kind,
                       temporary=True if (effect.get("objects") or {}).get("kind") == "boundObjects" else None)
+        elif kind in REMOVAL and (effect.get("permanent") or effect.get("object") or {}).get("kind") == "self":
+            # "return this to its owner's hand", "exile this": the card itself, nothing chosen
+            self.emit("affects", self.ability, res(me, battlefield_resource(None)), path, effect=kind, selfTarget=True)
         elif kind in REMOVAL:
             aimed = effect.get("permanent") or effect.get("object") or {}
             chosen_target = (self.bound(aimed) if aimed.get("kind") == "decisionResult" else None) or \
@@ -979,7 +1000,9 @@ class CardWalker:
             for resource in self.zone_resources({"kind": "anyGraveyard"}):
                 self.emit("targets", self.ability, resource, path, effect=kind)
         elif kind == "gainLife":
-            self.emit("produces", self.ability, res(me, "life"), path, quantity=effect.get("amount"))
+            # the opponent's gain only when the effect names them alone ("target opponent gains 3 life")
+            gainer = other(me) if self.sides(effect.get("player")) == [other(me)] else me
+            self.emit("produces", self.ability, res(gainer, "life"), path, quantity=effect.get("amount"))
         elif kind == "loseLife":
             # "each opponent (who ...) loses": the player bound by `forEachPlayer`, its filter kept
             performer = effect.get("performer") or {}
@@ -1086,7 +1109,10 @@ class CardWalker:
             # Hexproof for a player (Veil of Summer).
             self.emit("protects", self.ability, res(me, "life"), path, protection=str(effect.get("keyword") or kind))
         elif kind == "putCounters":
-            self.emit("produces", self.ability, res(me, "counters"), path, quantity=effect.get("count"))
+            # on "each of up to N targets": the targets' own counters, not a count of its controller's
+            several = (effect.get("permanent") or {}).get("kind") == "chosenTargets" or None
+            self.emit("produces", self.ability, res(me, "counters"), path, quantity=effect.get("count"),
+                      onTargets=several)
         elif kind == "modifyPowerToughness":
             # a pump: more power on a creature (no new body), for the turn when it has a duration
             self.emit("produces", self.ability, res(me, "creatures"), path, quantity=effect.get("power"),
@@ -1198,7 +1224,16 @@ class CardWalker:
                              else "battlefield"}, "where": None, "count": {"kind": "integer", "value": 1}}
         if kind == "setDifference":
             left = self.bound(cards.get("left") or {})
-            return None if left is None else {k: v for k, v in left.items() if k != "count"}
+            if left is None:
+                return None
+            rest = {k: v for k, v in left.items() if k != "count"}
+            right = self.bound(cards.get("right") or {}) or {}
+            if left.get("looked") and right.get("looked") == left["looked"] and right.get("exact"):
+                # the cards looked at, less those chosen among them ("the rest into the graveyard")
+                seen, chosen = evaluate_quantity(left.get("count")), evaluate_quantity(right.get("count"))
+                if seen is not None and chosen is not None:
+                    rest["count"] = {"kind": "integer", "value": max(0, int(seen - chosen))}
+            return rest
         if kind == "union":
             parts = [self.bound(part) for part in cards.get("sets") or [] if isinstance(part, Mapping)]
             if not parts or any(part is None for part in parts):
@@ -1288,6 +1323,11 @@ class CardWalker:
             self.emit("affects", self.ability, self.b.resource(other(self.side), "permanents"), path,
                       effect="returnExiledWithSource")
             return
+        whose = to.get("player") or {}
+        if source.get("looked") and whose.get("kind") == "ownerOf" and \
+                (whose.get("object") or {}).get("kind") == "candidate":
+            # each card to its owner's zone: the player whose library they were looked at in
+            to = {**to, "player": (source.get("zone") or {}).get("player")}
         targets = self.zone_resources(to, filter_)
         if "look" in source:
             # Top N cards looked at: the matching ones are taken (Mulch), the rest go elsewhere.
@@ -1331,7 +1371,7 @@ class CardWalker:
                 self.emit(
                     "moves", origin, target, path, via=self.ability, quantity=quantity,
                     filter=filter_, optional=optional, chosen=source.get("chosen"),
-                    position=to.get("position"), eventCard=source.get("eventCard"),
+                    position=to.get("position"), eventCard=source.get("eventCard"), looked=source.get("looked"),
                     **({"chooser": self.chooser} if self.chooser else {}),
                 )
                 own = origin == self.b.resource(self.side, "graveyard")
@@ -1340,17 +1380,6 @@ class CardWalker:
                     # (Mystic Sanctuary puts a spell on top, Life from the Loam returns lands).
                     self.emit("recurs", self.ability, origin, path, to=target, filter=filter_,
                               position=to.get("position"))
-
-
-def _as_player(node: Any, player: Mapping[str, Any]) -> Any:
-    """`node` with each "controllerOf self" read as `player` (an effect a bound player performs)."""
-    if isinstance(node, Mapping):
-        if node.get("kind") == "controllerOf" and (node.get("object") or {}).get("kind") == "self":
-            return player
-        return {key: _as_player(value, player) for key, value in node.items()}
-    if isinstance(node, list):
-        return [_as_player(value, player) for value in node]
-    return node
 
 
 def walk_card(builder: GraphBuilder, side: str, definition: Mapping[str, Any]) -> None:

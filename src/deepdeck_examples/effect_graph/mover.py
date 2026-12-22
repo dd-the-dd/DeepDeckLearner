@@ -8,12 +8,13 @@ first), the classes of interchangeable mana abilities it pays with (`mana_classe
 
 from __future__ import annotations
 
+import os
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from .landmarks import expr_places
-from .petri import BATTLEFIELD_ZONES, Lin, PetriNet, Transition
+from .landmarks import arcs_of, expr_places
+from .petri import BATTLEFIELD_ZONES, ORDER, Lin, PetriNet, Transition, instant_window
 from .relaxed import CHOICES
 from .search import MAX_BATCH, PLENTY, Step, marking_key
 
@@ -31,6 +32,15 @@ FLOAT_TAPS = 2
 """Taps a floating payment may add to a minimal one (`Mover.floats`)."""
 FLOAT_BASES = 2
 """Minimal payments a floating payment is grown from (the greedy one first)."""
+
+WAITING = ("trig:", "pending:", "kept:", "owed:", "drawReq:", "discardReq:", "equipReq:", "delveReq:", "prolif:")
+"""The places of what waits to be put on the stack or done: a move that leaves more of them would
+have them resolve before a trigger already waiting (CR 405.5), an order the net does not keep."""
+
+
+def holds_priority() -> bool:
+    """`DEEPDECK_HOLD_PRIORITY`: whether I may act while a trigger of mine waits (`Mover.answers`)."""
+    return os.environ.get("DEEPDECK_HOLD_PRIORITY", "").strip().lower() in {"1", "on", "true"}
 
 
 def _held_resolution(t: Transition) -> bool:
@@ -73,6 +83,11 @@ class Mover:
                 for place, _ in t.inputs:
                     if place.startswith(f"trig:{player}:"):
                         self.pending[place].append(t)
+        self.instants = [t for t in self.choices if t.kind in {"cast", "activate"}
+                         and any(p == instant_window(player) for p, _ in t.reads)] \
+            if own_turn_moves and holds_priority() else []
+        """The moves I may make while a trigger of mine waits on the stack ([]: none, the switch off)."""
+        self._answering: dict[str, list[Transition]] = {}
         self.flexibility = Counter(p for m in self.mana for p, _ in m.inputs if not p.startswith("mana:"))
         """How many mana abilities each permanent has (a land making one colour, or one of several)."""
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
@@ -166,6 +181,85 @@ class Mover:
         out = {t.id: t for place in held if place in self.pending for t in self.pending[place]
                if t.id not in self.banned and t.id not in self.held_out and self.with_mana(marking, t) is not None}
         return [out[k] for k in sorted(out)]
+
+    def answers(self, marking: Mapping[str, float], held: set[str]) -> list[Transition]:
+        """My instant-speed moves worth making in response to my own waiting trigger (CR 117.3b: I
+        get priority before it resolves), `DEEPDECK_HOLD_PRIORITY`: those that may change what it
+        reads as it resolves (`_changes`). Only while every trigger of mine that waits reads it all
+        then (`net.open_triggers`): one with a target has chosen it already. Not a move that leaves
+        something else waiting (`WAITING`), which would resolve before the trigger."""
+        waiting = sorted(p for p in held if p in self.pending)
+        if not self.instants or not waiting or any(p not in self.net.open_triggers for p in waiting):
+            return []
+        found = {t.id: t for place in waiting for t in self._changes(place)}
+        out: list[Transition] = []
+        for _, t in sorted(found.items()):
+            if t.id in self.banned or t.id in self.held_out:
+                continue
+            mana = self.with_mana(marking, t)
+            if mana is None:
+                continue
+            after = dict(marking)
+            for s in mana:
+                after = self.net.fire(after, s.transition)
+            after = self.net.resolve_held(self.net.fire(after, t))
+            if not any(v > marking.get(p, 0.0) for p, v in after.items() if p.startswith(WAITING)):
+                out.append(t)
+        return out
+
+    def _changes(self, place: str) -> list[Transition]:
+        """The instant-speed moves that may enable a resolution of the trigger waiting on `place`, or
+        change its amounts: they grow a place it needs or counts, or take from one it counts or needs
+        empty, themselves or through the urgent moves that follow (a death)."""
+        done = self._answering.get(place)
+        if done is not None:
+            return done
+        grow: set[str] = set()
+        drop: set[str] = set()
+
+        def counts(e: Any) -> None:
+            grow.update(expr_places(e))
+            drop.update(expr_places(e))
+
+        def wants(t: Transition) -> None:
+            needed = [p for p, _ in [*t.inputs, *t.reads]]
+            for p, w in [*t.inputs, *t.reads]:
+                if not any(q.startswith(f"{p}:") for q in needed):  # a card's zone: its own place says it
+                    grow.add(p)
+                counts(w)
+            for g in t.guards:
+                if g.family == ORDER:
+                    continue  # (it only puts moves in order)
+                (grow if g.op == ">=" else drop).add(g.place)
+                counts(g.rhs)
+
+        def forget() -> None:
+            for places in (grow, drop):
+                places.difference_update([p for p in places if p == place or p.startswith(
+                    ("mana:", "phase:", "window:", "Alive:", "Lost:"))])
+
+        def serves(t: Transition) -> bool:
+            taken, grown = arcs_of(t)
+            return bool(grown & grow or taken & drop)
+
+        for t in self.pending[place]:
+            wants(t)
+            for _, w in t.outputs:
+                counts(w)
+        forget()
+        urgent = [t for t in self.net.transitions.values() if t.urgent]
+        while True:
+            useful = [t for t in urgent if serves(t)]
+            if not useful:
+                break
+            urgent = [t for t in urgent if not serves(t)]
+            for t in useful:
+                wants(t)
+            forget()
+        out = [t for t in self.instants if serves(t) or any(
+            serves(r) for p, _ in t.outputs for r in self.net.resolvers.get(p, ()))]
+        self._answering[place] = out
+        return out
 
     def with_mana(self, marking: Mapping[str, float], t: Transition) -> list[Step] | None:
         """`t` with the mana it needs made first: [] when enabled as is, None when no mana makes
@@ -430,7 +524,7 @@ class Mover:
             else list(choices) + (self.forced if forced else [])
         held = {p for p, v in marking.items() if v > 0}
         triggers = self.triggers_first(marking, held) if choices is None else []
-        return (triggers or pool), held
+        return ([*triggers, *self.answers(marking, held)] if triggers else pool), held
 
     def _open(self, t: Transition, after: str | None) -> bool:
         """Neither banned nor held out, and after `after` (a choice)."""
