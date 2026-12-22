@@ -243,7 +243,7 @@ def _runner(
         config=config,
         target=ServerTarget.local(engine_url),
         speed=speed,
-    ))
+    ), agent)
 
 
 def seat_variant(seat: dict[str, Any]) -> str | None:

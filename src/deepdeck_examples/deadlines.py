@@ -10,13 +10,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from deepdeck_agent import AgentRunner
+from deepdeck_agent import Agent, AgentRunner
 
 
-def pass_deadlines(runner: AgentRunner) -> AgentRunner:
-    """`runner`, whose agent is told each request's deadline when it has an `answer_by` (the agent itself,
-    or the one it wraps: `delegate`)."""
-    agent: Any = runner.agent
+def pass_deadlines(runner: AgentRunner, playing: Agent) -> AgentRunner:
+    """`runner`, whose agent `playing` is told each request's deadline when it has an `answer_by` (itself,
+    or the agent it wraps: `delegate`)."""
+    agent: Any = playing
     while agent is not None and not callable(getattr(agent, "answer_by", None)):
         agent = getattr(agent, "delegate", None)
     if agent is None:

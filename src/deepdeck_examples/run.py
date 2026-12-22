@@ -513,7 +513,8 @@ async def run(arguments: argparse.Namespace) -> None:
             platform_url=league_platform_url(), agent_url=league_agent_url()
         )
     )
-    runner = pass_deadlines(AgentRunner(agent=agent, config=config, target=target, speed=arguments.speed))
+    runner = pass_deadlines(
+        AgentRunner(agent=agent, config=config, target=target, speed=arguments.speed), agent)
     logging.getLogger(__name__).info(
         "connecting %s to %s as %s",
         config.name,
