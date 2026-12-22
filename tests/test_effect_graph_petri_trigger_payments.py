@@ -169,6 +169,22 @@ def test_the_follower_pays_the_number_the_plan_pays_or_declines_as_it_does() -> 
         assert not agent._payments
 
 
+def test_a_number_asked_with_the_card_s_id_alone_is_the_plan_s() -> None:
+    # the Engine shows no source card on that request, and the creature may be in the graveyard by then
+    net, _ = _net_at(RAISER, WISP)
+    pays = next(t for t in _triggers(net, "Test Raiser") if t.provenance.get("chosen") == 4)
+    move = next(t for t in net.transitions.values() if t.kind == "attack" and t.card == "Test Raiser" and t.side == "me")
+    agent = AdversarialPlannerAgent(_Stub())
+    plan = [Step(move.id), Step(pays.id)]
+    assert agent._first_action(net, plan) is plan[0]
+    asked = _choice("resolution:s:xValue", [], choice={"kind": "numberSelection", "minimum": 0, "maximum": 5},
+                    sourceCard=None, sourceCardInstanceId="seat-1:raiser:1")
+    assert agent._planned_payment(asked) is None  # a card nobody sees: not answered from the plan
+    asked.game.raw["players"][0]["graveyard"].append({"instanceId": "seat-1:raiser:1", "definition": RAISER})
+    seen = Decision(asked.request_id, "seat-1", asked.raw, Game(asked.game.raw, "seat-1"))
+    assert agent._planned_payment(seen) is not None and agent._explanation["choice"] == "4"
+
+
 def test_the_plans_own_mana_pays_for_a_trigger_that_resolves_after_a_response() -> None:
     """A spell paid by a tap is cast while the trigger waits; the trigger is then paid with the lands
     the plan taps for it, not with those the Engine would choose."""
