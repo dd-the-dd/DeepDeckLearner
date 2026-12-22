@@ -438,6 +438,12 @@ def _form(t: Transition, a: str = "", b: str = "") -> tuple[Any, ...]:
     return (t.kind, t.side, t.urgent, t.priority, t.batch, t.max_fires, generic, tuple(sorted(map(repr, swapped))))
 
 
+def _shape(t: Transition) -> tuple[Any, ...]:
+    """What `_form` keeps of `t` whatever cards are renamed, cheap to read: equal forms, equal shapes."""
+    return (t.kind, t.side, t.urgent, t.priority, t.batch, t.max_fires, t.generic is None, len(t.inputs),
+            len(t.reads), len(t.outputs), len(t.guards), len(t.resets), len(t.transfers))
+
+
 def mana_classes(net: PetriNet, mana: Sequence[Transition]) -> tuple[dict[str, int], list[list[Transition]]]:
     """Mana abilities that are interchangeable, read from the net. Two sources (cards whose
     permanents a mana ability taps) are interchangeable when swapping their names in every place
@@ -459,10 +465,20 @@ def mana_classes(net: PetriNet, mana: Sequence[Transition]) -> tuple[dict[str, i
             for part in p.split(":"):
                 if part in abilities:
                     touching[part].add(t.id)
-    known = {_form(t) for t in net.transitions.values()}
+    # two transitions of one form have one shape: only the forms of the shapes asked for are written
+    shapes: dict[tuple[Any, ...], list[Transition]] = defaultdict(list)
+    for t in net.transitions.values():
+        shapes[_shape(t)].append(t)
+    known: dict[tuple[Any, ...], set[tuple[Any, ...]]] = {}
+
+    def has_image(t: Transition, a: str, b: str) -> bool:
+        shape = _shape(t)
+        if shape not in known:
+            known[shape] = {_form(x) for x in shapes[shape]}
+        return _form(t, a, b) in known[shape]
 
     def same(a: str, b: str) -> bool:
-        return all(_form(net.transitions[i], a, b) in known for i in touching[a] | touching[b])
+        return all(has_image(net.transitions[i], a, b) for i in touching[a] | touching[b])
 
     group: dict[str, int] = {}
     groups: list[list[Transition]] = []

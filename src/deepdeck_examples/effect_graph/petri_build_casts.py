@@ -638,9 +638,20 @@ class CastsBuilder(AttachmentsBuilder):
     def _spell_counters(self, t: Transition, side: str, definition: Mapping[str, Any]) -> list[Transition]:
         out = [t]
         for rule in definition.get("rules") or []:
-            if isinstance(rule, Mapping) and rule.get("kind") == "spellAbility":
+            if isinstance(rule, Mapping) and rule.get("kind") == "spellAbility" and self._puts_on_creatures(rule):
                 out = [variant for one in out for variant in self.counter_variants(one, side, rule)]
         return out
+
+    def _puts_on_creatures(self, rule: Mapping[str, Any]) -> bool:
+        """Whether `counter_variants` may change a move of `rule`: its effects put counters or a
+        regeneration shield. Read once per rule (asked for each of a spell's moves)."""
+        from .cast_profile import _walk
+
+        known = self._putting.get(id(rule))
+        if known is None:
+            puts = any(e.get("kind") in {"putCounters", "installRegenerationShield"} for e in _walk(rule.get("effects")))
+            known = self._putting[id(rule)] = (rule, puts)  # (the rule kept: its id stays its own)
+        return known[1]
 
     def conditioned(self, t: Transition, side: str, name: str,
                     picks: list[tuple[Mapping[str, Any], str, str]], permanent: bool = True) -> list[

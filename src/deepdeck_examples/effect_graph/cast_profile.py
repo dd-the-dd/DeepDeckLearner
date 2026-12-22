@@ -40,13 +40,19 @@ def parse_cost(mana_cost: Any) -> dict[str, Any]:
 
 
 def _walk(value: Any) -> Iterator[Mapping[str, Any]]:
-    if isinstance(value, Mapping):
-        yield value
-        for item in value.values():
-            yield from _walk(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _walk(item)
+    """Every mapping inside `value`, itself included, each before what it holds. (A stack, no generator per
+    level: the net's builder walks its rules a million times.)"""
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        kind = type(node)
+        if kind is str or kind is int or node is None or kind is bool or kind is float:
+            continue
+        if kind is dict or isinstance(node, Mapping):
+            yield node
+            stack.extend(reversed(list(node.values())))
+        elif isinstance(node, list):
+            stack.extend(reversed(node))
 
 
 def subtypes(type_line: str) -> list[str]:

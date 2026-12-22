@@ -61,6 +61,7 @@ def _pips(cost: str, colors: Sequence[str]) -> int:
     return sum(1 for symbol in re.findall(r"\{([^}]*)\}", cost) if any(c in symbol.split("/") for c in colors))
 
 
+_ON_BATTLEFIELD = tuple(f"{zone}:" for zone in BATTLEFIELD_ZONES)
 FUSED = " (fused)"
 """The suffix of a split card's fused spell: `<card> (fused)` (`_fused_definition`)."""
 
@@ -237,7 +238,7 @@ class BuilderCore:
     def __init__(self, deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
                  *, zero_test_library: bool = False,
                  seed_kinds: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
-                 known_depth: int = 0) -> None:
+                 known_depth: int = 0, graph: Mapping[str, Any] | None = None) -> None:
         self.seed_kinds = dict(seed_kinds or {})
         self.known_depth = min(KNOWN_DEPTH_CAP, max(KNOWN_DEPTH, known_depth))
         """How many cards on top of a library the net keeps known in order (`known_library_order`)."""
@@ -424,7 +425,7 @@ class BuilderCore:
                 if back is not None and str(back["name"]) not in self.definitions[side]:
                     self.definitions[side][str(back["name"])] = back
                     self.pieces[side].add(str(back["name"]))
-        self.graph = build_effect_graph(
+        self.graph = graph if graph is not None else build_effect_graph(  # (an earlier pass's: the same lists)
             [*deck_a, *(self.definitions["me"][t] for t in sorted({*self.pieces["me"], *self.faces["me"]}))],
             [*deck_b, *(self.definitions["opponent"][t]
                         for t in sorted({*self.pieces["opponent"], *self.faces["opponent"]}))])
@@ -443,6 +444,8 @@ class BuilderCore:
                     break
         self.listeners: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         self.enter_suppressions: list[tuple[str, str, str, str, Any]] = []
+        self._putting: dict[int, tuple[Mapping[str, Any], bool]] = {}
+        """Whether each spell rule read so far puts counters or a shield, by its id (`_puts_on_creatures`)."""
         self._quiet = False
         """A cast read while a suppression stops its enter triggers (`cast`): none folded in."""
         """(place, player whose triggers it stops, source side, source card, filter of the entering
@@ -1015,13 +1018,15 @@ class BuilderCore:
     def _leaving(self, t: Transition) -> list[tuple[str, str, str]]:
         """(side, kind or card, destination zone) of each permanent `t` takes off the battlefield."""
         out = []
+        held_in = [(p, w) for p, w in t.inputs if p.startswith(_ON_BATTLEFIELD)]
         for side in self.net.players:
-            taken = sum(w.constant() or 1.0 for p, w in t.inputs if p == f"perms:{side}")
-            given = sum(w.constant() or 1.0 for p, w in t.outputs if p == f"perms:{side}")
+            perms = f"perms:{side}"
+            taken = sum([w.constant() or 1.0 for p, w in t.inputs if p == perms])
+            given = sum([w.constant() or 1.0 for p, w in t.outputs if p == perms])
             if taken <= given:
                 # another permanent entering as one leaves (a creature whose cast returns one of
                 # mine to hand): the one taken from the battlefield to a named zone has left
-                for p, w in t.inputs:
+                for p, w in held_in:
                     zone, _, rest = p.partition(":")
                     owner, _, held = rest.partition(":")
                     if zone not in BATTLEFIELD_ZONES or owner != side or not held or (w.constant() or 0) <= 0:

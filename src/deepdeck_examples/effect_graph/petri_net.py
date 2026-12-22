@@ -428,6 +428,12 @@ def _transition_key(t: Transition) -> tuple[Any, ...]:
             bool(t.provenance.get("unlikely")), t.provenance.get("approximate"))
 
 
+def _transition_outline(t: Transition) -> tuple[Any, ...]:
+    """A part of `_transition_key` that is quick to read: two equal keys have equal outlines."""
+    return (t.kind, t.side, t.card, tuple(sorted([p for p, _ in t.inputs])), tuple(sorted([p for p, _ in t.outputs])),
+            len(t.reads), len(t.guards), len(t.resets), len(t.transfers), t.generic is None, t.urgent, t.priority)
+
+
 def merge_duplicates(net: PetriNet) -> None:
     """Moves built twice under two ids (two blockers of one kind striking alike, one target reached
     by two orders of variant tags) become one: the first id is kept and records the others in its
@@ -435,9 +441,11 @@ def merge_duplicates(net: PetriNet) -> None:
     (`max_fires`, counted per id) is kept as it is."""
     kept: dict[tuple[Any, ...], Transition] = {}
     alias: dict[str, Transition] = {}
+    outlines = {tid: _transition_outline(t) for tid, t in net.transitions.items() if t.max_fires is None}
+    alike = Counter(outlines.values())
     for tid, t in list(net.transitions.items()):
-        if t.max_fires is not None:
-            continue
+        if t.max_fires is not None or alike[outlines[tid]] == 1:
+            continue  # (no other move has its outline: no other has its key)
         first = kept.setdefault(_transition_key(t), t)
         if first is not t:
             first.provenance = {**first.provenance, "merged": [*first.provenance.get("merged", []), tid]}

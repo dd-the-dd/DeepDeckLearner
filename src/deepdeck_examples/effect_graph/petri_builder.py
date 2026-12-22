@@ -252,14 +252,15 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
     `known_depth`: how many cards on top of a library the net keeps known in order, at least
     `KNOWN_DEPTH` and at most `KNOWN_DEPTH_CAP` (`known_library_depth` reads it from a decision)."""
     seed: dict[tuple[str, str], Mapping[str, Any]] | None = None
-    net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, known_depth=known_depth).build()
+    builder = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, known_depth=known_depth)
+    net = builder.build()
     for _ in range(KIND_PASSES - 1):
         known = set(seed) if seed is not None else set(net.builder_base_kinds)
         if set(net.kinds) <= known:
             break
         seed = {key: dict(info) for key, info in net.kinds.items()}
         net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
-                         known_depth=known_depth).build()
+                         known_depth=known_depth, graph=builder.graph).build()
     return net
 
 
