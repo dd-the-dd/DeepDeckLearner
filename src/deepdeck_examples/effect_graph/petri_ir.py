@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
+from .performers import with_performers
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
     COMBAT_KEYWORDS,
@@ -50,11 +51,11 @@ def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    out = []
+    out: list[Mapping[str, Any]] = []
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
             continue
-        definition = _definition(card)
+        definition = with_performers(_definition(card))
         out += [definition] * max(1, int(card.get("quantity") or 1)) if "quantity" in card else [definition]
     return out
 
