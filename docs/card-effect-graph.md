@@ -1263,20 +1263,27 @@ branches, although I could not tell them apart in the game.
 
 #### My own draws: the order of my library (`known_library_order`, `known_library_picks`)
 
-Seeing my library says which cards are left, not their order. A draw of mine is one of three things:
+Seeing my library says which cards are left, not their order. A draw of mine is one of two things:
 
 - certain, when the top card is known (`top:me:<depth>:<card>`: the Engine shows my library in order,
   or I put the card there), or when one card name is left;
-- mine to choose, among the cards I looked at and may put back on top in any order (`ordered:me`,
-  `ordered:me:<card>`; a scry counts, since it may keep them all). Only when I know which cards they
-  are: the look covers all that is left (the move itself), or the known top cards (`@top`, those under
-  them staying known). Otherwise (`@unknown`, `@unnamed`) the look orders nothing the net can use;
 - chance: a proof answers every card name left, and a card with no name when the library holds more
   cards than the net can name (`draw:me@unnamed`).
 
-The net keeps at most `KNOWN_DEPTH_CAP` known cards: past them a draw is chance. A mill of an unset
-number, a card taken from the library, or a card milled from (or put on) the cards I ordered forgets
-the order. A mill names the known top cards, or the only name left. A card taken among the top N
+The cards I look at and may put back on top in any order (a scry counts, since it may keep them all)
+are put in order once, as the look resolves, before any later answer of the opponent. They wait for it
+(`ordered:me`, `ordered:me:<card>`), and one move per card gives it, the deepest first
+(`order:me:<card>@<depth>`, kind `order`; the last one goes on top by itself). My other moves, my draws
+and the passes wait for the whole order. The cards are then known ones, so the draws after it are
+certain. Only when I know which cards they are: the look covers all that is left (the move itself), or
+the known top cards (`@top`, those under them staying known). Otherwise (`@unknown`, `@unnamed`,
+`@nameless`) the draws after it are chance. Cards of one name are one, so n different cards have n!
+orders; every card is ordered, even one no later draw reaches.
+
+The net keeps at most `KNOWN_DEPTH_CAP` known cards (as many as the longest look, when it has one): past
+them a draw is chance, and so are the draws after a look at more cards than that. A mill of an unset
+number, a card taken from the library, or a card milled from (or put on) cards that still wait for their
+order forgets the order. A mill names the known top cards, or the only name left. A card taken among the top N
 looked at is one of the known top N, or any card when no more than N are left. A search finds only a copy
 surely left. A move that reveals cards until some are found is averaged by the net (`averaged`), so
 no proof plays it.
@@ -1369,11 +1376,10 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
   response of mine was cast above it.
 - The Engine's dredge offer is answered with a plain draw when the plan draws, and a trigger that puts a
   card of my graveyard on top of my library is given the plan's card.
-- The cards I look at and put back in the order I like: the ones the plan draws from that order
-  (`ordered:me:<card>`) go first, in the order it draws them, the others as Playbook v2 has them. While
-  the plan draws one of them, a scry or a surveil keeps them all on top, as the net does, and an
-  optional shuffle after the look is declined (`_planned_looks`). Not covered: a line whose answers to
-  the opponent draw those cards in different orders (the order is that of the line where they pass).
+- The cards I look at and put back in the order I like go back in the plan's order (its `order` steps,
+  `_planned_looks`). A scry or a surveil keeps them all on top, as the net does, and an optional shuffle
+  after the look is declined. A look whose cards the net does not know is left to Playbook v2. A node of
+  the line whose known top cards are not the Engine's is another position (`_order_difference`).
 - A card a trigger finds in my library, or takes among the top ones, is the one the plan takes.
 - The plan's target narrows the Engine's actions to that creature: for a removal, a keyword
   or an Aura, it is the creature the proof chose.

@@ -30,9 +30,9 @@ made in the same move (`Mover.with_mana`: the mana abilities that pay for it, gr
 branches on its own. The opponent answers after each move of mine except an attack declaration
 (declarations are one batch, answered after the pass); it may answer with several responses in a
 row (in one canonical order, so a set of blocks is one branch), then passes. Blocks are answered
-only right after the pass into the declare-blockers step. In the proof search a draw is mine to
-choose (the best draw) only among the cards I looked at and put back on top in the order I like
-(`ordered:me`), and certain only when the top card is known or one card name is left: otherwise the
+only right after the pass into the declare-blockers step. In the proof search a draw is
+certain only when the top card is known or one card name is left (the cards I looked at and put back
+on top are known: their order is a move of mine as the look resolves, `order`): otherwise the
 draw is a chance node, proven only when every card I may draw wins (an AND node over the outcomes).
 Having seen every card of a library says which are left, not their order. A draw of the opponent's
 is never mine to choose. The opponent's hand is what the net knows of it: puzzles are full

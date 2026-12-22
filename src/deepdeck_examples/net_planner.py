@@ -43,9 +43,9 @@ from .phase_clock import PhaseClock
 
 PLANNED = frozenset({"priority", "attackers", "blockers"})
 NOT_ACTIONS = frozenset({"mana", "trigger", "draw", "discard", "delve", "hit", "strike", "die", "lose", "claim",
-                         "attach"})
-"""Plan steps the Engine does by itself (mana is paid inside a cast's action; an Equipment
-attaches as its equip ability resolves, to the creature the activation targeted)."""
+                         "attach", "order"})
+"""Plan steps the Engine does by itself (mana is paid inside a cast's action; the cards looked at are
+ordered as the look resolves; an Equipment attaches as its equip ability resolves, to the creature the activation targeted)."""
 PASSES = frozenset({"pass", "resolve"})
 """Plan steps played by passing priority: a pass, or the resolution of an activation the plan
 left waiting on the stack (`held_activations`: the top one resolves once both players pass)."""

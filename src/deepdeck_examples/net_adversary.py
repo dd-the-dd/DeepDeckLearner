@@ -300,10 +300,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The targets the plan's copies of a spell take (`_copy_aims`): (the copied spell, the
         target's card, it is the opponent's, the zone it is read in), in order."""
         self._looks: list[tuple[frozenset[str], list[str]]] = []
-        """The looks at the top of my library in the rest of the plan, and the draws it makes in the
-        order it chose there (`_planned_looks`)."""
+        """The plan's looks at the top of my library that the Engine has not resolved, each with the
+        order the plan puts the cards back in (`_planned_looks`)."""
         self._look: tuple[str, list[str]] | None = None
-        """The look being answered: its object on the stack, the plan's draws after it."""
+        """The look being answered: its object on the stack, the plan's order for its cards."""
         self.expectimax_ms = expectimax_ms
         self.depth = depth
         self.margin = margin
@@ -486,7 +486,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._rest = (net, rest) if rest else None
         self._delves = _plan_delves(net, rest)
         self._copy_aims = _copy_aims(net, rest)
-        self._looks, self._look = _planned_looks(net, plan[start:] if start is not None else []), None
+        # those of an earlier move still on the stack stay, after the new ones (`_search_plan`)
+        self._looks, self._look = [*_planned_looks(net, plan[start:] if start is not None else []), *self._looks], None
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
@@ -496,6 +497,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _search_plan(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         started = time.perf_counter()
+        if not decision.game.raw.get("stack"):
+            self._looks, self._look = [], None  # every look of my earlier moves has resolved
         net, andor = self._searcher(decision)
         marking = self._marking(net, decision)
         self._prepare(decision, net, andor, marking)
@@ -961,6 +964,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             other_blocks = [] if _same_blocks(_blocks(net, candidate.marking), _joined_blocks(net, candidate.marking),
                                               blocks) else [Divergence("blocks", 0.0, 1.0)]
             divergences = [*other_blocks, *divergences]
+            here = candidate.marking
             if divergences:
                 drawn = _drawn_as_shown(net, andor.player, candidate.marking, observed)
                 if drawn is not None:
@@ -969,12 +973,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                     if len(early) < len(divergences):
                         if not early:
                             self.counters["line.drawnEarly"] += 1
-                        divergences = early
+                        divergences, here = early, drawn
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
             waits = _stack_difference(net, andor.player, candidate.marking, decision)
             if waits is not None:
                 divergences = [waits, *divergences]
+            order = _order_difference(andor.player, here, marking, bool(decision.game.raw.get("stack")))
+            if order is not None:
+                divergences = [order, *divergences]
             unsent = _unsent(net, chain, made, line.get("sent", ()))
             if unsent:
                 divergences = [Divergence("moveNotSent", float(len(unsent)), 0.0), *divergences]
@@ -1899,7 +1906,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._aimed = (self._sources(net, t), str(card), found == "opponent")
 
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
-        planned = self._planned_loop_count(decision) or self._planned_look(decision) or \
+        planned = self._planned_loop_count(decision) or self._planned_look(decision)
+        if planned is None and _keeps_cards(decision):
+            return None  # Playbook v2's, and no pick of the plan
+        planned = planned or \
             super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
             self._planned_colour(decision) or self._planned_trigger_target(decision) or \
             self._planned_trigger_player(decision) or self._planned_dredge(decision) or \
@@ -2071,74 +2081,57 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._looks, self._look = _planned_looks(plan["net"], plan["result"].plan), None
         return plan
 
-    def _looked_draws(self, decision: Decision) -> list[str]:
-        """The draws the plan makes in the order it chose at the look this choice is of (`_looks`),
-        first drawn first; none when the choice is not of cards of my library or the plan counts on
-        no order. The choices of one look (the cards for the bottom, the order, a shuffle) share
-        its object on the stack."""
-        choice = decision.choice or {}
-        if choice.get("kind") != "optionSelection":
-            library = {card.id for card in decision.game.me.zone("library")}
-            asked = choice.get("cardInstanceIds" if choice.get("kind") == "cardOrder" else "candidateCardInstanceIds")
-            if not asked or any(str(i) not in library for i in asked):
-                return []
-        if not self._looks:
-            return []
+    def _look_order(self, decision: Decision) -> list[str] | None:
+        """The order the plan puts back the cards of the look this choice is of (`_looks`), deepest
+        first, the top one left out; None when the plan has no such look. The choices of one look (the
+        cards for the bottom, the order, a shuffle) share its object on the stack."""
         parts = decision.request_id.split(":")
         resolving = ":".join(parts[:3] if parts[0] == "resolution" else parts)
         if self._look is None or self._look[0] != resolving:
             source = _names(_source_name(decision))
-            # else a look the plan has behind it: the net had it resolve before the Engine does
-            k = next((i for i, (sources, _) in enumerate(self._looks) if sources & source), 0)
-            draws = self._looks[k][1]
-            self._looks = [(frozenset(), draws), *self._looks[k + 1:]]
-            self._look = (resolving, draws)
+            k = next((i for i, (sources, _) in enumerate(self._looks) if sources & source), None)
+            if k is None:
+                return None
+            self._look = (resolving, self._looks.pop(k)[1])
         return self._look[1]
 
     def _planned_look(self, decision: Decision) -> DecisionResponse | None:
-        """What the plan does with the cards it looked at, when its next draws are of them: none
-        goes to the bottom or the graveyard (the net keeps them all on top: a scry, a surveil),
-        and the library is not shuffled after. Their order is `_ordered_as_drawn`'s."""
+        """What the plan does with the cards it looked at and ordered: none goes to the bottom or the
+        graveyard (the net keeps them all on top: a scry, a surveil), and the library is not shuffled
+        after. Their order is `_ordered_as_planned`'s."""
         choice = decision.choice or {}
         if decision.kind != "resolutionChoice":
             return None
         if choice.get("kind") == "optionSelection":
             keep = next((a for a in decision.actions if _option_label(a) == KEEP_ORDER), None)
-            if keep is None or not self._looked_draws(decision):
+            if keep is None or self._look_order(decision) is None:
                 return None
             self.counters["planned.keepOrder"] += 1
             self._explanation = {"kind": decision.kind, "choice": keep.label or keep.id,
-                                 "reason": "No shuffle: the plan draws the cards it put on top.",
+                                 "reason": "No shuffle: the plan keeps the cards it put on top.",
                                  "netPlan": {"model": MODEL}}
             return decision.choose(keep)
-        if choice.get("kind") != "cardSelection" or int(_number(choice.get("minimum"))) > 0:
-            return None
-        draws = self._looked_draws(decision)
-        if not _drawn_first(decision, [str(i) for i in choice.get("candidateCardInstanceIds") or []], draws):
+        looked = _library_cards(decision, "candidateCardInstanceIds")
+        if choice.get("kind") != "cardSelection" or int(_number(choice.get("minimum"))) > 0 or not looked or \
+                not _in_order(decision, looked, self._look_order(decision)):
             return None
         self.counters["planned.keepOnTop"] += 1
         self._explanation = {"kind": decision.kind, "choice": "none",
-                             "reason": f"Keep the cards on top: the plan draws {', '.join(draws)}.",
-                             "netPlan": {"model": MODEL}}
+                             "reason": "The plan keeps the cards it looks at on top.", "netPlan": {"model": MODEL}}
         return decision.choose_cards()
 
-    def _ordered_as_drawn(self, decision: Decision, response: DecisionResponse) -> DecisionResponse:
-        """The order of the cards I looked at (`cardOrder`, topmost first): those the plan draws
-        next, in the order it draws them, then the others as `response` (Playbook v2's) has them."""
-        choice = decision.choice or {}
-        if decision.kind != "resolutionChoice" or choice.get("kind") != "cardOrder":
+    def _ordered_as_planned(self, decision: Decision, response: DecisionResponse) -> DecisionResponse:
+        """The order of the cards I looked at (`cardOrder`, topmost first): the plan's, else `response`."""
+        if decision.kind != "resolutionChoice" or (decision.choice or {}).get("kind") != "cardOrder":
             return response
-        asked = [str(i) for i in choice.get("cardInstanceIds") or []]
-        first = _drawn_first(decision, asked, self._looked_draws(decision))
-        if not first:
+        looked = _library_cards(decision, "cardInstanceIds")
+        order = _in_order(decision, looked, self._look_order(decision)) if looked else []
+        if not order:
             return response
-        others = [str(i) for i in response.card_instance_ids or []]
-        others = others if sorted(others) == sorted(asked) else asked
-        order = [*first, *(i for i in others if i not in first)]
         self.counters["planned.libraryOrder"] += 1
-        drawn = ", ".join(str(_card_name(decision, i)) for i in first)
+        shown = ", ".join(str(_card_name(decision, i)) for i in order)
         self._explanation = {**(self._explanation or {}), "kind": decision.kind, "selectedCardIds": order,
-                             "reason": f"On top of the library, first: {drawn}, as the plan draws them.",
+                             "reason": f"On top of the library, as the plan orders them: {shown}.",
                              "netPlan": {"model": MODEL}}
         return decision.choose_cards(*order)
 
@@ -2451,7 +2444,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         self._note_shortcut(decision)
-        response = self._ordered_as_drawn(decision, await super().make_decision(decision))
+        response = self._ordered_as_planned(decision, await super().make_decision(decision))
         if isinstance(self._explanation, dict):
             # at the top and in `netPlan` (a bench trace keeps only `netPlan`)
             verified = self._proof_verified()
@@ -2967,43 +2960,62 @@ def _plan_delves(net: PetriNet, rest: Sequence[Step]) -> tuple[Counter[str], int
     return named, spare, frozenset(used)
 
 
+def _keeps_cards(decision: Decision) -> bool:
+    """A choice about the cards on top of my library that picks none for the plan: what a scry or a
+    surveil puts away, an optional shuffle."""
+    asked = decision.request_id.casefold()
+    return "scrybottomcards" in asked or "surveilgraveyardcards" in asked or \
+        any(_option_label(a) == KEEP_ORDER for a in decision.actions)
+
+
 def _planned_looks(net: PetriNet, plan: Sequence[Step]) -> list[tuple[frozenset[str], list[str]]]:
-    """My looks at the top cards of my library that I put back in the order I like, in the order
-    `plan` makes them: (their cards, the plan's draws in that order, `_draws_in_order`). First,
-    with no card, the draws of an order chosen before `plan`."""
-    looks: list[tuple[frozenset[str], list[str]]] = [(frozenset(), _draws_in_order(net, plan))]
-    for k, s in enumerate(plan):
+    """My looks at the top cards of my library that `plan` puts back in an order of its own
+    (`_order_looked_at`), as it makes them: (their cards, the order of the cards looked at, deepest
+    first, the last one on top left out: the net puts it there by itself)."""
+    looks: list[tuple[frozenset[str], list[str]]] = []
+    for s in plan:
         t = net.transitions[s.transition]
-        sets = any(p == "ordered:me" for p, _ in t.outputs)
-        # a look at cards that are mine to order already changes nothing in the net
-        again = t.kind != "draw" and "ordered:me" not in t.resets and \
-            any(g.place == "ordered:me" and g.op == ">=" for g in t.guards)
-        if sets or again:
-            looks.append((AdversarialPlannerAgent._sources(net, t), _draws_in_order(net, plan[k + 1:])))
+        if t.kind == "order" and looks:
+            looks[-1][1].append(str(t.provenance["orders"]))
+        elif any(p == "ordered:me" for p, _ in t.outputs):
+            looks.append((AdversarialPlannerAgent._sources(net, t), []))
     return looks
 
 
-def _draws_in_order(net: PetriNet, plan: Sequence[Step]) -> list[str]:
-    """The cards `plan` draws among those I ordered on top of my library (`ordered:me:<card>`), first
-    drawn first, until a move forgets that order (a shuffle, a mill) or sets another one."""
-    out: list[str] = []
-    for s in plan:
-        t = net.transitions[s.transition]
-        out += [p.split(":", 2)[2] for p, _ in t.inputs if p.startswith("ordered:me:")] * max(1, s.times)
-        if "ordered:me" in t.resets or any(p == "ordered:me" for p, _ in t.outputs):
-            break
-    return out
+def _library_cards(decision: Decision, asked: str) -> list[str]:
+    """The cards a choice asks about (its list `asked`), when all are in my library, else none."""
+    ids = [str(i) for i in (decision.choice or {}).get(asked) or []]
+    library = {card.id for card in decision.game.me.zone("library")}
+    return ids if library.issuperset(ids) else []
 
 
-def _drawn_first(decision: Decision, cards: Sequence[str], draws: Sequence[str]) -> list[str]:
-    """The instances of `cards` that `draws` (names) takes in turn, up to the first it does not hold."""
-    out: list[str] = []
-    for name in draws:
-        card = next((i for i in cards if i not in out and _same_card(name, _card_name(decision, i))), None)
+def _in_order(decision: Decision, cards: Sequence[str], deepest: Sequence[str] | None) -> list[str]:
+    """`cards` (instances), topmost first, as `_planned_looks` orders them; [] when they are others."""
+    if deepest is None or len(cards) != len(deepest) + 1:
+        return []
+    left, out = list(cards), []
+    for name in deepest:
+        card = next((i for i in left if _same_card(name, _card_name(decision, i))), None)
         if card is None:
-            break
+            return []
+        left.remove(card)
         out.append(card)
-    return out
+    return [*left, *reversed(out)]
+
+
+def _order_difference(player: str, marking: Mapping[str, float], shown: Mapping[str, float],
+                      stacked: bool) -> Divergence | None:
+    """How the cards known on top of my library differ between a node and the Engine's position
+    (`shown`), as deep as both know them: the view does not show them, and the node's next draws are
+    those. A node whose cards still wait for their order is before the look resolves (`stacked`)."""
+    if marking.get(f"ordered:{player}", 0.0) > 0 and not stacked:
+        return Divergence("libraryOrder", 1.0, 0.0)
+    depth = min(marking.get(f"known:{player}", 0.0), shown.get(f"known:{player}", 0.0))
+    for place in {*marking, *shown}:
+        if place.startswith(f"top:{player}:") and int(place.split(":", 3)[2]) <= depth and \
+                marking.get(place, 0.0) != shown.get(place, 0.0):
+            return Divergence("libraryOrder", marking.get(place, 0.0), shown.get(place, 0.0))
+    return None
 
 
 def _copy_aims(net: PetriNet, rest: Sequence[Step]) -> list[tuple[str | None, str, bool, str | None]]:
@@ -3507,8 +3519,8 @@ def _drawn_as_shown(net: PetriNet, player: str, marking: Mapping[str, float],
         side, _, name = rest.partition(":")
         if zone != "hand" or side != player or not name:
             continue
-        # the known top card, one of those I ordered, or any card
-        ways = [t for way in ("@top", "@ordered", "") if (t := net.transitions.get(f"draw:{player}:{name}{way}"))]
+        # the known top card, or any card
+        ways = [t for way in ("@top", "") if (t := net.transitions.get(f"draw:{player}:{name}{way}"))]
         for _ in range(int(shown - seen.get(place, 0.0))):
             t = next((t for t in ways if net.enabled(current, t)), None)
             if t is None or current.get(request, 0.0) < 1:
