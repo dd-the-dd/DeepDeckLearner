@@ -160,6 +160,13 @@ def _delayed_exile_step(definition: Mapping[str, Any], path: str) -> str | None:
     return None
 
 
+def _on_own_attack(rule: Any) -> bool:
+    """A triggered ability whose one event is its own source being declared as an attacker."""
+    event = rule.get("event") if isinstance(rule, Mapping) and rule.get("kind") == "triggeredAbility" else None
+    return isinstance(event, Mapping) and event.get("kind") == "declaredAttacker" and \
+        (event.get("object") or {}).get("kind") == "self"
+
+
 def _in_delayed_trigger(definition: Mapping[str, Any], path: str) -> bool:
     """The effect at `path` lies inside a delayed trigger an ability installs (CR 603.7)."""
     head = re.match(r"rules\[\d+\](?:\.effects\[\d+\])+", path)
@@ -368,16 +375,28 @@ class EffectsBuilder(StaticsBuilder):
                             value = power_expr.constant() or 0.0
                             register_kind(self.net, owner, token, power=value, toughness=max(1.0, value), card=name)
                         # a token with haste may attack at once: it enters ready
-                        ready = "haste" in self.net.kinds[(owner, token)]["keywords"]
+                        keywords = self.net.kinds[(owner, token)]["keywords"]
+                        entry = "bf" if "haste" in keywords else "new"
+                        step = _delayed_exile_step(ability_card, str(edge.get("provenance", {}).get("path", "")))
+                        if isinstance(made, Mapping) and made.get("attacking"):
+                            # "tapped and attacking": it was never declared as an attacker (CR
+                            # 508.4), so no attack tax and no attack trigger. Read on the attack
+                            # trigger of its own source, which resolves in that combat
+                            rule = _node_at(self.definitions.get(side, {}).get(name, {}).get("rules"),
+                                            str(edge.get("provenance", {}).get("path", "")).split(".", 1)[0])
+                            if owner == side and made.get("tapped") and _on_own_attack(rule) and \
+                                    not {"vigilance", "cantAttack"} & set(keywords) and step != "endCombat":
+                                entry = "atk"
+                            else:
+                                self.net.unclassified["createTokens:attacking"] += 1
                         outputs += [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
-                                    (f"{'bf' if ready else 'new'}:{owner}:{token}", amount)]
+                                    (f"{entry}:{owner}:{token}", amount)]
                         spec = (made or {}).get("token") if isinstance(made, Mapping) else None
                         types = {"Creature", *_permanent_types(self.definitions.get(owner, {}).get(token) or {}),
                                  *((spec.get("types") or []) if isinstance(spec, Mapping) else [])}
                         if "Artifact" in types:
                             outputs.append((f"artifacts:{owner}", amount))  # an artifact creature token
                         outputs += self._tokens_enter(owner, token, amount, types)
-                        step = _delayed_exile_step(ability_card, str(edge.get("provenance", {}).get("path", "")))
                         if step is not None:
                             # "exile them at the beginning of the next end step": the tokens owed (`delayed_exiles`)
                             place = self.net.place(f"delayed:{owner}:{token}:{step}", "rule", owner)
