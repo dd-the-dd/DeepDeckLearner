@@ -14,21 +14,41 @@ contributions, each read from how the net encodes one block primitive (`petri_co
 | at most one blocker | no join for the attacker, or a join guarded on its counter (`ctr:`) | `blocker_cap` |
 | can't block for now | a `prohibition` guard on a block | `cant_block` |
 | trample | the attacker's `strike` of a blocked pair sends its excess over the blockers' toughness left to the defender | `trample` |
+| first strike, double strike | a `hit` or a `strike` read in the first-strike damage step; a double striker has one per step | `unblocked`, `trample` |
+| a blocker's first strike | its `strike` in that step: an attacker it kills deals nothing in the next one | `first_strikes` |
+| a trigger a block feeds | a `trig:` place among the block's outputs, resolved by a forced move | `CombatEffects.block_trigger` |
+| an effect on a blocked attacker | a move outside combat's own that reads the attacker as blocked | `CombatEffects.blocked_effect` |
 
 `CombatModel` is the composition for one attacking player: per attacker kind, its blocks and
 its damage arcs. `damage_through` reads a marking in which blocks are declared; `strongest`
 searches the declarations for the ones that let the least through. Which block is legal is
 never decided here: a block is fired on the net, or it is not made.
 
+**What the number is.** The damage this combat deals when both players only pass after the blocks,
+as the net plays it (`AndOrSearch.guaranteed_damage`), less the life a block trigger gives the
+defender. Two readings are kept low rather than exact: a double striker's second strike counts the
+blockers as if the first had left no damage on them, and a creature another attacker's first strike
+killed still absorbs its share.
+
 **Unknown primitive, no bound.** Each attacker kind's arcs are checked against the shapes above
 (`CombatModel.unknown`). Anything else that touches its combat gives a reason to abstain, named
-after what was met: a block with a cost or a guard of another shape (`guard:<place>`), a block
-that feeds a trigger (`blockTrigger`), a first or double strike on either side (`firstStrike`),
-infect (`infect`), a blocker that gains its controller life (`lifelink`), a move that reads the
-attacker as blocked (`blockedEffect`), a damage weight that is no linear expression (`damage`),
-a block requirement (`mustBlock`, told by the search). `CombatModel.abstains` gives the reason
-at a marking, None when every attacking kind is understood: the caller then has no bound and
-does what it did without one.
+after what was met: a block with a cost or a guard of another shape (`blockCost`, `guard:<place>`),
+infect (`infect`), a blocker that gains its controller life (`lifelink`), a damage weight that is
+no linear expression (`damage`), a block requirement (`mustBlock`, told by the search), and
+
+- `blockTrigger:<why>`: a block feeds a trigger that is not bounded: a `choice` to make, a `cost`,
+  toughness lost (`shrink`), an amount that is `notLinear`, an effect the net does not have
+  (`unread`), or the place it writes; `blockTrigger` alone when what it feeds is no trigger place;
+- `blockedEffect:<why>`: a move that is not mine to leave out takes a blocked attacker out of
+  combat (`removed`), moves it to another kind (`moved`), has an effect the net does not have
+  (`unread`), or writes the place named; `pending` and `step`: such an ability waits on its trigger
+  already, or a step of this combat feeds it;
+- `firstStrike:<why>`: with a first-strike damage step, a trigger or a bonus changes the damage
+  between the two steps (`death`, `hit`), or several blocked tramplers of one kind share the damage
+  of the first strikers (`shared`: the net marks damage per kind).
+
+`CombatModel.abstains` gives the reason at a marking, None when every attacking kind is understood:
+the caller then has no bound and does what it did without one.
 
 The numbers only order the search's work (`damage_through.py`): the net's own combat stays the
 judge of every reply.
@@ -38,8 +58,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
-from .petri import ORDER, Guard, Lin, PetriNet, Transition, phase_place
+from .combat_effects import CONTROL_RESETS, CombatEffects, waits_on
+from .petri import ORDER, Expr, Guard, Lin, PetriNet, Transition, expr_reads, phase_place
 
 BLOCK_OUTPUTS = ("pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blocking:", "firstB:", "help:",
                  "helped:", "helpTough:")
@@ -47,8 +69,6 @@ BLOCK_OUTPUTS = ("pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blockin
 this module does not read (a block trigger)."""
 COMBAT_KINDS = frozenset({"block", "strike", "die", "assign", "hit", "pass"})
 """The transitions that may read an attacker as blocked without changing what the bound reads."""
-CONTROL_RESETS = ("drawing:",)
-"""The places the control net makes every priority move reset (a draw in progress)."""
 EPS = 1e-9
 
 
@@ -115,19 +135,22 @@ def _hurt(net: PetriNet, player: str) -> tuple[str, str]:
     return f"lifeLost:{defender}", f"poison:{defender}"
 
 
+def _first_step(net: PetriNet, player: str, t: Transition) -> bool:
+    """`t` happens in the first-strike damage step of `player`'s combat."""
+    return any(place == phase_place(player, "firstStrikeDamage") for place, _ in t.reads)
+
+
 def unblocked(net: PetriNet, player: str, kind: str) -> list[Lin] | str:
     """What one unblocked attacker of `kind` deals the defender: the weight of each of its `hit`
-    transitions on the defender's life lost. A reason (`CombatModel.unknown`) when a hit is not
+    transitions on the defender's life lost (one per damage step it strikes in: nothing strikes
+    an unblocked attacker back, so a double striker makes both). A reason (`CombatModel.unknown`) when a hit is not
     of the plain shape."""
     life, poison = _hurt(net, player)
     sources = {f"atk:{player}:{kind}", f"struck:{player}:{kind}"}
-    first = phase_place(player, "firstStrikeDamage")
     out: list[Lin] = []
     for t in net.transitions.values():
         if t.kind != "hit" or not any(place in sources for place, _ in t.inputs):
             continue
-        if any(place == first for place, _ in t.reads):
-            return "firstStrike"
         for place, weight in t.outputs:
             if place == poison:
                 return "infect"
@@ -138,34 +161,74 @@ def unblocked(net: PetriNet, player: str, kind: str) -> list[Lin] | str:
     return out
 
 
-def trample(net: PetriNet, player: str, kind: str) -> list[tuple[str, Lin]] | str:
-    """What one blocked attacker of `kind` still deals the defender: per pair place, the weight
-    of its `strike` on the defender's life lost (the power less the toughness left of the pair's
-    blockers and of the creatures that joined, `helpTough:`). Empty without trample. A reason
-    when a strike is not of the plain shape."""
+class Over(NamedTuple):
+    """What tramples over in one strike of a blocked attacker."""
+
+    pair: str
+    weight: Lin
+    first: bool
+    """Dealt in the first-strike damage step."""
+
+
+def trample(net: PetriNet, player: str, kind: str) -> list[Over] | str:
+    """What one blocked attacker of `kind` still deals the defender: per pair place and damage
+    step, the weight of its `strike` on the defender's life lost (the power less the toughness
+    left of the pair's blockers and of the creatures that joined, `helpTough:`). Empty without
+    trample. A reason when a strike is not of the plain shape."""
     life, poison = _hurt(net, player)
-    first = phase_place(player, "firstStrikeDamage")
-    out: list[tuple[str, Lin]] = []
+    out: list[Over] = []
     for t in net.transitions.values():
         if t.kind != "strike" or t.side != player:
             continue
         pair = next((place for place, _ in t.reads if net.pairs.get(place) == (player, kind)), None)
         if pair is None:
             continue
-        if any(place == first for place, _ in t.reads):
-            return "firstStrike"
         for place, weight in t.outputs:
             if place == poison:
                 return "infect"
             if place == life:
                 if not isinstance(weight, Lin):
                     return "damage"
-                out.append((pair, weight))
+                out.append(Over(pair, weight, _first_step(net, player, t)))
     return out
 
 
-def _block_shape(t: Transition) -> str | None:
-    """Why block `t` is none of the primitives above, None when it is one."""
+class FirstStrike(NamedTuple):
+    """A blocker's strike on an attacker in the first-strike damage step."""
+
+    owed: str
+    """The place that counts the strikes it still owes: a block fills it."""
+    steps: int
+    """The strikes one blocker owes there: 2 with double strike."""
+    dealt: Expr
+    destroys: bool
+    """Any damage it deals destroys the creature (`doom:`)."""
+
+
+def first_strikes(net: PetriNet, player: str, kind: str) -> list[FirstStrike]:
+    """The blockers' strikes on attacker `kind` of `player` in the first-strike damage step."""
+    defender = next(p for p in net.players if p != player)
+    marked = f"dmg:{player}:{kind}"
+    strikes = [t for t in net.transitions.values() if t.kind == "strike" and t.side == defender
+               and any(place == marked for place, _ in t.outputs)]
+    late = {t.inputs[0][0] for t in strikes if not _first_step(net, player, t)}
+    return [FirstStrike(t.inputs[0][0], 2 if t.inputs[0][0] in late else 1,
+                        next(w for place, w in t.outputs if place == marked),
+                        any(place.startswith("doom:") for place, _ in t.outputs))
+            for t in strikes if _first_step(net, player, t)]
+
+
+def lethal_damage(net: PetriNet, player: str, kind: str) -> list[Guard]:
+    """The guards under which a blocked attacker of `kind` dies of the damage marked on it."""
+    marked = f"dmg:{player}:{kind}"
+    return [g for t in net.transitions.values()
+            if t.kind == "die" and any(net.pairs.get(place) == (player, kind) for place, _ in t.inputs)
+            for g in t.guards if g.place == marked and g.op == ">="]
+
+
+def _block_shape(t: Transition, effects: CombatEffects) -> str | None:
+    """Why block `t` is none of the primitives above, None when it is one (a trigger it feeds
+    included, when `effects` bounds it)."""
     is_join = join(t)
     if not (single_block(t) or menace(t) or is_join):
         return "block"
@@ -174,8 +237,12 @@ def _block_shape(t: Transition) -> str | None:
         return "blockCost"
     if any(not place.startswith(("atk:", "bf:")) for place, _ in t.inputs):
         return "blockCost"
-    if any(not place.startswith(BLOCK_OUTPUTS) for place, _ in t.outputs):
-        return "blockTrigger"
+    for place, _ in t.outputs:
+        if place.startswith("trig:"):
+            if (why := effects.block_trigger(place)) is not None:
+                return f"blockTrigger:{why}"
+        elif not place.startswith(BLOCK_OUTPUTS):
+            return "blockTrigger"
     for guard in t.guards:
         if guard.family == ORDER or cant_block(guard) or (is_join and blocker_cap(guard)):
             continue  # (an `order` guard only puts the block after a draw that waits)
@@ -183,32 +250,61 @@ def _block_shape(t: Transition) -> str | None:
     return None
 
 
-def _blockers_strikes(net: PetriNet, player: str, kind: str) -> str | None:
-    """Why the blockers' strikes on attacker `kind` change what the bound reads, None when they
-    do not: a first strike kills before the attacker's damage, a life gain moves the life total."""
+def _lifelink(net: PetriNet, player: str, kind: str) -> str | None:
+    """`lifelink` when a blocker's strike on attacker `kind` moves the defender's life total."""
     defender = next(p for p in net.players if p != player)
-    first = phase_place(player, "firstStrikeDamage")
     marked = f"dmg:{player}:{kind}"
+    gains = any(t.kind == "strike" and t.side == defender and {marked, f"lifeGained:{defender}"} <= {p for p, _ in t.outputs}
+                for t in net.transitions.values())
+    return "lifelink" if gains else None
+
+
+def between_steps(net: PetriNet, player: str, effects: CombatEffects) -> str | None:
+    """Why the damage of the second step may depend on what the first-strike step did, beyond the
+    creatures it killed: a creature dying in combat (`death`) or a strike of that step (`hit`)
+    changes a place the damage weights read, or feeds a trigger that resolves by itself. None
+    when neither happens."""
     for t in net.transitions.values():
-        if t.kind != "strike" or t.side != defender or not any(place == marked for place, _ in t.outputs):
+        if t.kind == "die":
+            own: tuple[str, ...] = ("dmg:", "pair:", "blockedKind:", "blocking:", "fallen:")
+            if not any(place.startswith(("pair:", "blocking:")) for place, _ in t.inputs):
+                continue
+        elif t.kind in {"hit", "strike"} and _first_step(net, player, t):
+            own = ("dmg:", "struck:", "atk:", "owed")
+        else:
             continue
-        if any(place == first for place, _ in t.reads):
-            return "firstStrike"
-        if any(place == f"lifeGained:{defender}" for place, _ in t.outputs):
-            return "lifelink"
+        changed = [place for place, _ in (*t.inputs, *t.outputs) if not place.startswith(own)]
+        if any(place in effects.read or effects.forces(place) for place in changed):
+            return "death" if t.kind == "die" else "hit"
     return None
 
 
-def _blocked_effect(net: PetriNet, player: str, kind: str) -> bool:
-    """Whether a move outside combat's own (`COMBAT_KINDS`) reads attacker `kind` as blocked."""
-    heads = (f"pair:{player}:{kind}:", f"blockedKind:{player}:{kind}")
+def _blocked_effect(net: PetriNet, player: str, kind: str, effects: CombatEffects) -> tuple[str | None, list[str]]:
+    """The moves outside combat's own (`COMBAT_KINDS`) that read attacker `kind` as blocked: (why
+    one of them may change the damage, None when none does; the trigger places the others wait
+    on, which must be empty). A trigger the blocks feed is `CombatEffects.block_trigger`'s."""
+    pair, blocked = f"pair:{player}:{kind}:", f"blockedKind:{player}:{kind}"
+    stepped = {place for t in net.transitions.values() if t.kind == "pass" and t.side == player
+               and any(p in {phase_place(player, "declareBlockers"), phase_place(player, "firstStrikeDamage")}
+                       for p, _ in t.inputs)
+               for place, _ in t.outputs if place.startswith("trig:")}
+    fed = {place for t in net.transitions.values() if t.kind == "block" for place, _ in t.outputs}
+    pending: set[str] = set()
     for t in net.transitions.values():
         if t.kind in COMBAT_KINDS:
             continue
         places = [place for place, _ in (*t.inputs, *t.reads)] + [g.place for g in t.guards]
-        if any(place.startswith(heads[0]) or place == heads[1] for place in places):
-            return True
-    return False
+        if not any(place.startswith(pair) or place == blocked for place in places):
+            continue
+        trigger = waits_on(t)
+        if trigger is None:
+            if (why := effects.blocked_effect(t)) is not None:
+                return why, []
+        elif trigger in stepped:
+            return "step", []
+        elif trigger not in fed:
+            pending.add(trigger)
+    return None, sorted(pending)
 
 
 # -- the composition ------------------------------------------------------------------------------
@@ -223,9 +319,25 @@ class AttackerArcs:
     blocks: list[Transition] = field(default_factory=list)
     """Its first blocks (`evasion`), then its joins."""
     hits: list[Lin] = field(default_factory=list)
-    strikes: list[tuple[str, Lin]] = field(default_factory=list)
+    strikes: list[Over] = field(default_factory=list)
+    first: list[FirstStrike] = field(default_factory=list)
+    """The blockers' strikes that come before its own in the second damage step."""
+    lethal: list[Guard] = field(default_factory=list)
+    pending: list[str] = field(default_factory=list)
+    """Trigger places of abilities on a blocked attacker of the kind: a token there, no bound."""
     unknown: str | None = None
     """Why the bound abstains when this kind attacks, None when every arc is understood."""
+
+    def killed_first(self, marking: Mapping[str, float], owed: Mapping[str, float]) -> bool:
+        """The strikes `owed` (place -> strikes) kill a blocked attacker of the kind in the
+        first-strike damage step. For one attacker of the kind: damage is marked per kind."""
+        total = 0.0
+        for strike in self.first:
+            dealt = owed.get(strike.owed, 0.0) / strike.steps * strike.dealt.value(marking)
+            if dealt > 0 and strike.destroys:
+                return True
+            total += dealt
+        return total > 0 and any(marking.get(g.place, 0.0) + total >= g.rhs.value(marking) for g in self.lethal)
 
 
 class CombatModel:
@@ -239,22 +351,6 @@ class CombatModel:
         self.attackers: dict[str, AttackerArcs] = {}
         sources = {place for t in net.transitions.values() if t.kind == "attack" and t.side == player
                    for place, _ in t.outputs if place.startswith("atk:")}
-        for place in sorted(sources):
-            kind = place.split(":", 2)[2]
-            arcs = AttackerArcs(place, [*evasion(net, player, kind), *joins(net, player, kind)])
-            hits, strikes = unblocked(net, player, kind), trample(net, player, kind)
-            arcs.unknown = next((reason for reason in map(_block_shape, arcs.blocks) if reason), None)
-            if isinstance(hits, str):
-                arcs.unknown = arcs.unknown or hits
-            else:
-                arcs.hits = hits
-            if isinstance(strikes, str):
-                arcs.unknown = arcs.unknown or strikes
-            else:
-                arcs.strikes = strikes
-            arcs.unknown = arcs.unknown or _blockers_strikes(net, player, kind) or \
-                ("blockedEffect" if _blocked_effect(net, player, kind) else None)
-            self.attackers[place] = arcs
         life = _hurt(net, player)[0]
         self.riders: list[Lin] = []
         """Damage that lands with the first unblocked hit, whichever attacker makes it (the pumps
@@ -268,11 +364,42 @@ class CombatModel:
                         self.riders.append(weight)
                     elif place == life:
                         self.rider_unknown = True
+        damage: dict[str, tuple[list[Lin] | str, list[Over] | str]] = {}
+        read: set[str] = set().union(*(expr_reads(w) for w in self.riders))
+        for place in sorted(sources):
+            kind = place.split(":", 2)[2]
+            damage[place] = hits, strikes = unblocked(net, player, kind), trample(net, player, kind)
+            weights = [*(hits if not isinstance(hits, str) else ()),
+                       *(over.weight for over in (strikes if not isinstance(strikes, str) else ()))]
+            read = read.union(*(expr_reads(w) for w in weights))
+        self.effects = CombatEffects(net, player, read)
+        between = between_steps(net, player, self.effects)
+        for place, (hits, strikes) in damage.items():
+            kind = place.split(":", 2)[2]
+            arcs = AttackerArcs(place, [*evasion(net, player, kind), *joins(net, player, kind)],
+                                first=first_strikes(net, player, kind), lethal=lethal_damage(net, player, kind))
+            arcs.unknown = next((reason for t in arcs.blocks if (reason := _block_shape(t, self.effects))), None)
+            if isinstance(hits, str):
+                arcs.unknown = arcs.unknown or hits
+            else:
+                arcs.hits = hits
+            if isinstance(strikes, str):
+                arcs.unknown = arcs.unknown or strikes
+            else:
+                arcs.strikes = strikes
+            arcs.unknown = arcs.unknown or _lifelink(net, player, kind)
+            if between is not None and (arcs.first or {"firstStrike", "doubleStrike"} &
+                                        set(net.kinds[(player, kind)]["keywords"])):
+                arcs.unknown = arcs.unknown or f"firstStrike:{between}"
+            why, arcs.pending = _blocked_effect(net, player, kind, self.effects)
+            if why is not None:
+                arcs.unknown = arcs.unknown or f"blockedEffect:{why}"
+            self.attackers[place] = arcs
 
     def attacking(self, marking: Mapping[str, float]) -> list[AttackerArcs]:
         """The attacker kinds in this combat: unblocked, or blocked in a pair."""
         return [arcs for arcs in self.attackers.values()
-                if marking.get(arcs.place, 0.0) > 0 or any(marking.get(pair, 0.0) > 0 for pair, _ in arcs.strikes)
+                if marking.get(arcs.place, 0.0) > 0 or any(marking.get(over.pair, 0.0) > 0 for over in arcs.strikes)
                 or marking.get("blockedKind:" + arcs.place[4:], 0.0) > 0]
 
     def abstains(self, marking: Mapping[str, float]) -> str | None:
@@ -283,15 +410,34 @@ class CombatModel:
         for arcs in attacking:
             if arcs.unknown is not None:
                 return arcs.unknown
+            if any(marking.get(place, 0.0) > 0 for place in arcs.pending):
+                return "blockedEffect:pending"
+            count = marking.get(arcs.place, 0.0) + marking.get("blockedKind:" + arcs.place[4:], 0.0)
+            if count > 1 and arcs.first and any(not over.first for over in arcs.strikes):
+                return "firstStrike:shared"
         if self.rider_unknown and attacking:
             return "damage"
         return None
 
+    def resolved(self, marking: Mapping[str, float]) -> Mapping[str, float]:
+        """`marking` once the triggers its blocks fed have resolved, as the net resolves them
+        (all forced, `CombatEffects.block_trigger`); itself when none waits."""
+        if any(marking.get(place, 0.0) > 0 for place in self.effects.fed):
+            return self.net.settle(marking)
+        return marking
+
     def damage_through(self, marking: Mapping[str, float]) -> float:
         """The damage the defender takes from this combat as `marking` declares it: each unblocked
-        attacker's hits, each blocked attacker's excess over its blockers (`trample`), and what
-        lands with the first unblocked hit. Only where `abstains` is None."""
+        attacker's hits, each blocked attacker's excess over its blockers (`trample`; not the one
+        a first striker killed before it struck), what lands with the first unblocked hit, and the
+        life the triggers still waiting on those blocks take from the defender, less what they
+        give it. Only where `abstains` is None."""
+        declared, marking = marking, self.resolved(marking)
         total = 0.0
+        if marking is not declared:
+            defender = self.effects.defender
+            for place, sign in ((f"lifeLost:{defender}", 1.0), (f"lifeGained:{defender}", -1.0)):
+                total += sign * (marking.get(place, 0.0) - declared.get(place, 0.0))
         free = False
         for arcs in self.attackers.values():
             count = marking.get(arcs.place, 0.0)
@@ -299,14 +445,18 @@ class CombatModel:
                 free = True
                 for weight in arcs.hits:
                     total += count * weight.value(marking)
-            for pair, weight in arcs.strikes:
-                blocked = marking.get(pair, 0.0)
-                if blocked > 0:
-                    total += blocked * weight.value(marking)
+            total += self.tramples(arcs, marking)
         if free:
             for weight in self.riders:
                 total += weight.value(marking)
         return total
+
+    def tramples(self, arcs: AttackerArcs, marking: Mapping[str, float]) -> float:
+        """What the blocked attackers of one kind deal over their blockers at `marking`."""
+        over = [(blocked, strike) for strike in arcs.strikes if (blocked := marking.get(strike.pair, 0.0)) > 0]
+        if over and arcs.first and arcs.killed_first(marking, marking):
+            over = [(blocked, strike) for blocked, strike in over if strike.first]
+        return sum(blocked * strike.weight.value(marking) for blocked, strike in over)
 
     def strongest(self, marking: Mapping[str, float], limit: int) -> list[tuple[float, tuple[str, ...]]]:
         """The block declarations that let the least damage through, the least first (among

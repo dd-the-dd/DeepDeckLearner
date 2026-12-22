@@ -2,7 +2,7 @@
 
 Small hand-built combats (synthetic test cards). One test per block primitive the bound reads,
 each against the net's own combat played out (`guaranteed_damage`); the positions where it must
-abstain; then the search: my lines ordered by the damage they get through, a proof asked the
+abstain, the triggers a block feeds and the moves on a blocked attacker; then the search: my lines ordered by the damage they get through, a proof asked the
 strongest blocks first, the gate before a proof is reported or played. Everything is off by
 default: `test_search_golden.py` pins that nothing moved.
 """
@@ -25,6 +25,7 @@ from deepdeck_examples.effect_graph.combat_bound import (
     blocker_cap,
     cant_block,
     evasion,
+    first_strikes,
     join,
     joins,
     menace,
@@ -193,6 +194,158 @@ def test_cant_block_a_creature_that_cannot_block_for_now() -> None:
     assert (search.least_through(held), search.guaranteed_damage(held)) == (5.0, 5.0)
 
 
+# -- first strike and double strike: who deals damage, and when --------------------------------------
+
+
+KNIGHT, TWIN = creature("Knight", 2, 2, "firstStrike"), creature("Twin", 2, 2, "doubleStrike")
+DUELIST = creature("Duelist", 2, 2, "firstStrike")
+SLAYER, FENCER = creature("Slayer", 8, 1, "firstStrike"), creature("Fencer", 4, 1, "firstStrike")
+HYDRA = creature("Hydra", 7, 7, "trample", "doubleStrike")
+
+
+@pytest.mark.parametrize(("mine", "theirs", "least"), [
+    ({"Knight": (KNIGHT, 1)}, {}, 2.0),  # its power, one step earlier
+    ({"Knight": (KNIGHT, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 1)}, 1.0),
+    ({"Twin": (TWIN, 1)}, {}, 4.0),  # one hit per step
+    ({"Twin": (TWIN, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, 4.0),  # the Ox is the one to stop
+    ({"Ox": (OX, 1), "Pup": (PUP, 1)}, {"Duelist": (DUELIST, 1)}, 1.0),
+    ({"Lancer": (creature("Lancer", 6, 6, "trample", "firstStrike"), 1)}, {"Bear": (BEAR, 1)}, 4.0),
+])
+def test_first_strike_changes_the_step_not_the_damage(mine: Board, theirs: Board, least: float) -> None:
+    net, marking = at_blocks(mine, theirs)
+    assert bound(net, marking) == (least, least)
+
+
+@pytest.mark.parametrize(("attacker", "theirs", "least"), [
+    (RHINO, {"Duelist": (DUELIST, 1)}, 5.0),  # it survives the 2 and tramples over
+    (RHINO, {"Slayer": (SLAYER, 1)}, 0.0),  # dead before it strikes
+    (RHINO, {"Fencer": (FENCER, 1)}, 6.0),
+    (RHINO, {"Fencer": (FENCER, 2)}, 0.0),  # 4 and 4: together they kill it
+    (RHINO, {"Dancer": (creature("Dancer", 4, 4, "doubleStrike"), 1)}, 3.0),  # only its first strike comes first
+    (creature("Lancer", 7, 7, "trample", "firstStrike"), {"Slayer": (SLAYER, 1)}, 6.0),  # both strike first
+    (HYDRA, {"Slayer": (SLAYER, 1)}, 6.0),  # its first strike lands, its second does not
+])
+def test_a_first_striker_kills_a_trampler_before_it_strikes(attacker: dict[str, Any], theirs: Board, least: float) -> None:
+    net, marking = at_blocks({attacker["name"]: (attacker, 1)}, theirs)
+    assert first_strikes(net, "me", attacker["name"])
+    assert bound(net, marking) == (least, least)
+
+
+def test_a_double_strikers_second_strike_is_never_overrated() -> None:
+    net, marking = at_blocks({"Hydra": (HYDRA, 1)}, {"Bear": (BEAR, 1)})
+    # 5 over the Bear, then 7 once it is dead: the bound counts the Bear's toughness twice
+    assert bound(net, marking) == (10.0, 12.0)
+
+
+def test_tramplers_of_one_kind_share_the_first_strikers_damage_no_bound() -> None:
+    net, marking = at_blocks({"Rhino": (RHINO, 2)}, {"Duelist": (DUELIST, 1)})
+    assert CombatModel(net, "me").abstains(marking) == "firstStrike:shared"
+    net, marking = at_blocks({"Ox": (OX, 2)}, {"Duelist": (DUELIST, 1)})
+    assert bound(net, marking) == (5.0, 5.0)  # without trample a blocked one deals nothing either way
+
+
+# -- a trigger a block feeds ------------------------------------------------------------------------
+
+
+SELF = {"kind": "self"}
+YOU = {"kind": "controllerOf", "object": SELF}
+
+
+def number(value: int) -> dict[str, Any]:
+    return {"kind": "integer", "value": value}
+
+
+def pump(power: int, toughness: int) -> dict[str, Any]:
+    return {"kind": "modifyPowerToughness", "object": SELF, "duration": {"kind": "untilEndOfCurrentTurn"},
+            "power": number(power), "toughness": number(toughness)}
+
+
+def counters(count: int) -> dict[str, Any]:
+    return {"kind": "putCounters", "permanent": SELF, "counter": "+1/+1", "count": number(count)}
+
+
+def on_block(base: dict[str, Any], role: str, *effects: dict[str, Any]) -> dict[str, Any]:
+    """`base` with "whenever this blocks" (`role` blocker) or "whenever this becomes blocked"."""
+    counterpart = {"role": "attacker"} if role == "blocker" else {"role": "blocker", "oneOrMore": True}
+    return {**base, "rules": [*base["rules"], {
+        "kind": "triggeredAbility", "source": SELF, "effects": list(effects),
+        "event": {"kind": "eventPattern", "lemma": "block", "subject": {"role": role, "object": SELF},
+                  "counterpart": counterpart}}]}
+
+
+BOAR = on_block(creature("Boar", 4, 4, "trample"), "attacker", pump(2, 2))
+GAIN = {"kind": "gainLife", "amount": number(3), "player": YOU}
+
+
+@pytest.mark.parametrize(("mine", "theirs", "least"), [
+    (BOAR, WALL, 2.0),  # 4 + 2 over the Wall's 4
+    (BOAR, BEAR, 4.0),  # blocked, 6 over 2: no better than no block
+    (RHINO, on_block(creature("Turtle", 1, 2), "blocker", pump(0, 3)), 2.0),
+    (RHINO, on_block(creature("Grower", 1, 1), "blocker", counters(2)), 4.0),
+    (on_block(creature("Shy", 5, 5, "trample"), "attacker", pump(-2, 0)), PUP, 2.0),
+    (RHINO, on_block(creature("Riser", 7, 1, "firstStrike"), "blocker", pump(1, 0)), 0.0),
+    (on_block(OX, "attacker", {"kind": "loseLife", "amount": number(2),
+                               "player": {"kind": "opponentsOf", "player": YOU}}), BEAR, 2.0),
+    (on_block(OX, "attacker", GAIN), BEAR, 0.0),  # life of mine: no less damage
+    (OX, on_block(creature("Scholar", 1, 1), "blocker",
+                  {"kind": "drawCards", "count": number(1), "player": YOU}), 0.0),
+])
+def test_a_forced_block_trigger_is_read_as_the_net_resolves_it(mine: dict[str, Any], theirs: dict[str, Any],
+                                                              least: float) -> None:
+    net, marking = at_blocks({mine["name"]: (mine, 1)}, {theirs["name"]: (theirs, 1)})
+    assert CombatModel(net, "me").abstains(marking) is None
+    assert bound(net, marking) == (least, least)
+
+
+def test_life_a_block_trigger_gives_the_defender_makes_up_for_damage() -> None:
+    net, marking = at_blocks({"Rhino": (RHINO, 1)}, {"Medic": (on_block(PUP | {"name": "Medic"}, "blocker", GAIN), 1)})
+    # the net deals 6 over the Medic, and its controller gained 3 before that
+    assert bound(net, marking) == (3.0, 6.0)
+
+
+@pytest.mark.parametrize(("effect", "why"), [
+    (pump(-1, -1), "shrink"),
+    ({"kind": "optionalAction", "player": YOU, "effects": [GAIN]}, "choice"),
+    ({"kind": "noSuchEffect"}, "unread"),
+])
+def test_a_block_trigger_that_is_not_bounded_gives_no_bound(effect: dict[str, Any], why: str) -> None:
+    net, marking = at_blocks({"Odd": (on_block(creature("Odd", 4, 4), "attacker", effect), 1)}, {"Bear": (BEAR, 1)})
+    assert CombatModel(net, "me").abstains(marking) == f"blockTrigger:{why}"
+
+
+# -- a move on a blocked attacker -------------------------------------------------------------------
+
+
+def test_my_own_ability_on_a_blocked_attacker_is_an_option() -> None:
+    # its source may be blocked as it is activated: the net has a variant that reads it so
+    for effect in (pump(1, 1), {"kind": "installRegenerationShield", "object": SELF,
+                                "duration": {"kind": "untilEndOfCurrentTurn"}}):
+        stoker = creature("Stoker", 3, 3, "trample")
+        stoker["rules"].append({"kind": "activatedAbility", "source": SELF, "effects": [effect],
+                                "costs": [{"kind": "payMana", "manaCost": "{1}"}]})
+        net, marking = at_blocks({"Stoker": (stoker, 1)}, {"Bear": (BEAR, 1)})
+        assert any(place == "blockedKind:me:Stoker" for t in net.transitions.values() if t.kind == "activate"
+                   for place, _ in t.reads)
+        assert bound(net, marking) == (1.0, 1.0)
+
+
+def test_a_move_that_writes_nothing_the_damage_reads_is_no_obstacle() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 1)})
+    net.add(Transition("toast", "activate", "opponent", reads=[("blockedKind:me:Ox", const(1))],
+                       outputs=[("lifeGained:opponent", const(3))]))
+    assert bound(net, marking) == (1.0, 1.0)
+
+
+def test_an_ability_waiting_on_its_trigger_matters_only_once_it_waits() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)})
+    waiting = net.place("trig:opponent:Ghost:0", "event", "opponent")
+    net.add(Transition("haunt", "trigger", "opponent", inputs=[(waiting, const(1)), ("pair:me:Ox:opponent:Bear", const(1))],
+                       outputs=[("gy:me", const(1))]))
+    model = CombatModel(net, "me")
+    assert model.abstains(marking) is None
+    assert model.abstains({**marking, waiting: 1.0}) == "blockedEffect:pending"
+
+
 @pytest.mark.parametrize(("mine", "theirs"), [
     ({"Ox": (OX, 2), "Pup": (PUP, 2)}, {"Bear": (BEAR, 2), "Wall": (WALL, 1)}),
     ({"Rhino": (RHINO, 1), "Drake": (DRAKE, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 2), "Spider": (SPIDER, 1)}),
@@ -232,20 +385,41 @@ def _with_trigger(net: PetriNet) -> None:
     net.transitions["block:me:Ox:opponent:Bear"].outputs.append((net.place("onBlock:opponent", "rule", "opponent"), const(1)))
 
 
-def _with_reader(net: PetriNet) -> None:
-    net.add(Transition("ambush", "activate", "opponent", reads=[("blockedKind:me:Ox", const(1))],
-                       outputs=[("lifeGained:opponent", const(3))]))
+def _with_removal(net: PetriNet) -> None:
+    net.add(Transition("ambush", "activate", "opponent", inputs=[("pair:me:Ox:opponent:Bear", const(1))],
+                       outputs=[("exile:me", const(1))]))
+
+
+def _with_shrink(net: PetriNet) -> None:
+    net.add(Transition("curse", "activate", "opponent", reads=[("blockedKind:me:Ox", const(1))],
+                       outputs=[("boostEot:me:Ox", const(1))]))
+
+
+def _with_unread(net: PetriNet) -> None:
+    net.add(Transition("fog", "activate", "opponent", reads=[("blockedKind:me:Ox", const(1))]))
+
+
+def _always(net: PetriNet) -> None:
+    """A guard of a shape the bound does not read, always true: the game is the same."""
+    for t in net.transitions.values():
+        if t.kind == "block":
+            t.guards.append(Guard("moon:opponent", "<=", const(0)))
+
+
+MARTYR = creature("Martyr", 2, 2, "firstStrike")
+MARTYR["rules"].append({"kind": "triggeredAbility", "source": SELF, "event": {"kind": "permanentDied", "object": SELF},
+                        "effects": [GAIN]})
 
 
 @pytest.mark.parametrize(("mine", "theirs", "change", "primitive"), [
-    ({"Knight": (creature("Knight", 2, 2, "firstStrike"), 1)}, {"Bear": (BEAR, 1)}, None, "firstStrike"),
-    ({"Ox": (OX, 1)}, {"Duelist": (creature("Duelist", 2, 2, "firstStrike"), 1)}, None, "firstStrike"),
-    ({"Twin": (creature("Twin", 2, 2, "doubleStrike"), 1)}, {"Bear": (BEAR, 1)}, None, "firstStrike"),
+    ({"Martyr": (MARTYR, 1)}, {"Bear": (BEAR, 1)}, None, "firstStrike:death"),
     ({"Ox": (OX, 1)}, {"Cleric": (creature("Cleric", 1, 1, "lifelink"), 1)}, None, "lifelink"),
     ({"Rat": (creature("Rat", 1, 1, "infect"), 1)}, {"Bear": (BEAR, 1)}, None, "infect"),
     ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_guard, "guard:moon"),
     ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_trigger, "blockTrigger"),
-    ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_reader, "blockedEffect"),
+    ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_removal, "blockedEffect:removed"),
+    ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_shrink, "blockedEffect:boostEot"),
+    ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_unread, "blockedEffect:unread"),
 ])
 def test_an_unknown_primitive_gives_no_bound(mine: Board, theirs: Board, change: Any, primitive: str) -> None:
     net, marking = at_blocks(mine, theirs)
@@ -265,9 +439,9 @@ def test_a_block_requirement_gives_no_bound() -> None:
 
 
 def test_only_the_attacking_kinds_are_asked() -> None:
-    # the Knight stays home: its first strike is not in this combat
+    # the Rat stays home: its infect is not in this combat
     net, marking = at_blocks({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)})
-    net2, marking2 = setup({"Ox": (OX, 1), "Knight": (creature("Knight", 2, 2, "firstStrike"), 1)}, {"Bear": (BEAR, 1)})
+    net2, marking2 = setup({"Ox": (OX, 1), "Rat": (creature("Rat", 1, 1, "infect"), 1)}, {"Bear": (BEAR, 1)})
     marking2 = to_step(net2, net2.fire(marking2, "attack:me:Ox"), "declareBlockers")
     assert AndOrSearch(net2, "me").least_through(marking2) == AndOrSearch(net, "me").least_through(marking) == 0.0
 
@@ -285,13 +459,14 @@ def test_where_the_bound_abstains_the_search_is_todays() -> None:
     results = []
     for on in (False, True):
         net, marking = main1(mine, DEFENCE, 3)
+        _always(net)
         search = AndOrSearch(net, "me")
         search.max_block_sets = 2  # the natural blocks only: the gate and the strongest replies have work
         if on:
             all_on(search)
         results.append(search.prove(marking, max_nodes=3000, max_seconds=60))
     assert summary(results[0]) == summary(results[1])
-    assert results[1].verify["boundAbstained"].keys() == {"firstStrike"}
+    assert results[1].verify["boundAbstained"].keys() == {"guard:moon"}
     assert "gateRejected" not in results[1].verify and "boundAbstained" not in results[0].verify
 
 

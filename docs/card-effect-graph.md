@@ -1376,15 +1376,31 @@ one block primitive. It only orders the search's work: every reply is still play
 | at most one blocker | no join for the attacker, or a join guarded on its counter place | `blocker_cap` |
 | can't block for now | a `prohibition` guard on a block | `cant_block` |
 | trample | the blocked attacker's `strike` on the defender: power less the toughness left of every blocker | `trample` |
+| first strike, double strike | a `hit` or a `strike` in the first-strike damage step; a double striker has one per step | `unblocked`, `trample` |
+| a blocker's first strike | its `strike` in that step: a blocked attacker it kills deals nothing in the next one | `first_strikes` |
+| a trigger a block feeds | a forced move that changes power, adds toughness, puts counters or moves the defender's life | `combat_effects.py`, `block_trigger` |
+| an effect on a blocked attacker | a move of mine is an option I may leave; one that writes nothing the damage reads contributes nothing | `combat_effects.py`, `blocked_effect` |
+
+The number is the damage dealt when both players only pass after the blocks, less the life a block
+trigger gives the defender. It is kept low where it is not exact: a double striker's second strike
+counts the blockers as if the first had left no damage on them.
 
 **Unknown primitive, no bound.** A combat that involves anything else gives no bound, and the
 search does there what it does without one. The reasons are counted by name
 (`AdversarialResult.verify["boundAbstained"]`, the agent's `bound.abstained.<primitive>`):
-`firstStrike` (first or double strike on either side), `infect`, `lifelink` (a blocker's),
-`blockCost` (a block with a cost or a limit), `blockTrigger` (a block that feeds a trigger),
-`blockedEffect` (a move outside combat that reads an attacker as blocked), `guard:<place>` (a
-guard of another shape on a block), `damage` (a damage weight that is not linear), `mustBlock`
-(a block requirement) and `block` (a block of another shape).
+`infect`, `lifelink` (a blocker's), `blockCost` (a block with a cost or a limit), `guard:<place>`
+(a guard of another shape on a block), `damage` (a damage weight that is not linear), `mustBlock`
+(a block requirement), `block` (a block of another shape), and three families that say why:
+
+- `blockTrigger:<why>`, a block feeds a trigger that is not bounded: `choice` (a player chooses),
+  `cost`, `shrink` (toughness lost: a creature may die before damage), `notLinear`, `unread` (an
+  effect the net does not have), or the place it writes;
+- `blockedEffect:<why>`, a move on a blocked attacker that is not mine to leave out: `removed`
+  (out of combat), `moved` (to another kind), `unread`, the place it writes, `pending` (its trigger
+  waits already) or `step` (a step of this combat feeds it);
+- `firstStrike:<why>`: a `death` or a `hit` in the first-strike step changes the damage of the
+  next one (a trigger, a bonus that leaves), or several blocked tramplers of one kind face first
+  strikers (`shared`: the net marks damage per kind).
 
 Three switches use it, each off by default (constructor argument of `AdversarialPlannerAgent`,
 attribute of `AndOrSearch`, registry in `components.py`, environment variable):
@@ -1423,6 +1439,7 @@ arcs and guards, what would close that gap:
 | `blocker_cap` | the guard that lets a second creature join closed, and enough power over each blocker alone |
 | `cant_block` | a prohibition guard on a block made false |
 
+First and double strike and the bounded block triggers change the numbers in these conditions.
 Where the bound abstains there is no subgoal; `join` has no generator of its own. Subgoals are
 read once, from the root: one that needs two primitives at once (one blocker fewer *and* a pump)
 is not proposed as such, though the proof search may still find the second half from the first.
