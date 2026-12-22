@@ -1220,7 +1220,8 @@ that waits on the stack can.
 The card a waiting enter trigger returns has its own enter triggers too (`picked_enters` reads the
 moves it makes until none is new).
 
-Size: about four moves per return and creature kind of the Aura's side, one per kind of the other side.
+Size: about four moves per return and creature kind of the Aura's side, one per kind of the other side. Not read: vigilance
+gained by a creature that attacks already.
 
 #### "A permanent you controlled left the battlefield this turn"
 

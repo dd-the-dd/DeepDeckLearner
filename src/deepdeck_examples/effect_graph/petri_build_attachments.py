@@ -254,6 +254,10 @@ class AttachmentsBuilder(ZonesBuilder):
                 for zone in (*IDLE_ZONES, "atk") if inputs else ("new",) if haste else ():
                     if f"{zone}:{q}:{kind}" not in self.net.places:
                         continue
+                    if zone == "atk" and any(
+                            "vigilance" in self.net.kinds[(q, p.split(":", 2)[2])]["keywords"]
+                            for p, _ in outputs if p.startswith(f"bf:{q}:")):
+                        continue  # it is tapped already: the net would untap it as combat ends
                     ins, rds, outs = self._attached_in_zone(q, kind, zone, haste, inputs, reads, outputs)
                     self.net.add(replace(
                         t, id=f"{t.id}{mark}{'' if zone == 'bf' else '@' + zone}",
