@@ -78,6 +78,15 @@ def _target_zones(variants: Sequence[Transition], base: Transition, q: str, kind
                                                      *_arc_difference(t.reads, base.reads)) if p in present})
 
 
+def _still_there(aimed: str, zones: Sequence[str]) -> tuple[Guard, Guard]:
+    """(the target of a waiting move is there, it is gone). Creatures of a kind are not told apart: the
+    one that left since the cast, which counted those there in `aimed`, is taken to be the target."""
+    first, *rest = zones
+    others = tuple((-1.0, p, False) for p in rest)
+    return (Guard(first, ">=", Lin(0.0, ((1.0, aimed, False), *others), floor=-BIG_GUARD)),
+            Guard(first, "<=", Lin(-1.0, ((1.0, aimed, False), *others), floor=-BIG_GUARD)))
+
+
 def _zone_suffix(place: str, pairs: Mapping[str, tuple[str, str]]) -> str:
     """The id suffix of a move on a target found at `place`: none on the battlefield, else its
     zone, or the blockers of a blocked attacker's pair."""
@@ -108,6 +117,18 @@ def _own_place(place: str, side: str, card: str) -> bool:
     if q != side:
         return False
     return name in {"", card} or bool(card) and name.startswith((card + "+", card + " ["))  # or counted
+
+
+GAINS = frozenset({"lifeGained", "drawReq", "hand", "mana", "counters"})
+"""What an effect gives its controller, counted per player: none of it comes from a move that fizzles."""
+
+
+def _fizzled_place(place: str, side: str, card: str, spell: bool) -> bool:
+    """A place a move that fizzles still puts something in (CR 608.2b): an instant or sorcery (`spell`)
+    its card and the life its cost took, another move its own card's places, not what its effect gives."""
+    if spell:
+        return _card_move_place(place, side, card) or place == f"lifeLost:{side}"
+    return _own_place(place, side, card) and place.split(":", 1)[0] not in GAINS
 
 
 def _taken(arcs: Sequence[tuple[str, Expr]], want: Sequence[tuple[str, Expr]]) -> tuple[
@@ -141,7 +162,8 @@ class StackBuilder(CombatBuilder):
         `~resolve` (kind `resolve`) takes the held mark and does the rest, the target included;
         What its cost makes (the card sacrificed, in the graveyard) comes with `~cast`
         (`_costs_paid`); a move whose cost may set off a trigger waits too, whoever can answer it.
-        `~fizzle` (kind `resolve`) takes it once no resolution can reach its target, and
+        `~fizzle` (kind `resolve`) takes it once no resolution can reach its target, or once one of
+        the target's kind has left since the cast (`_still_there`), and
         only the move's own card moves (a permanent still enters; an instant goes to the graveyard;
         nothing of its effects). One move waits at a time, and only mine. `PetriNet.resolve_held` fires them;
         the search answers at the AND node after `~cast`. A target nobody can take stays atomic."""
@@ -161,6 +183,7 @@ class StackBuilder(CombatBuilder):
         # every targeted variant as built, the held ones included: an enter trigger's new target
         originals = {tid: t for tid, t in self.net.transitions.items() if tid in self.target_bases}
         retarget: dict[str, tuple[Transition, str]] = {}
+        kept = {base.id for _, _, _, base in self.keepable_spells().values()}  # cast by another move
         for t in list(self.net.transitions.values()):
             found = self._held_mark(t)
             if found is None:
@@ -182,10 +205,21 @@ class StackBuilder(CombatBuilder):
             zones = _target_zones(variants, base, q, kind, self.net.pairs)
             steps = self._resolutions(mark, variants, base)
             card = str(first.card or "")
-            own = [(p, w) for p, w in _taken(base.outputs, paid)[1] if _own_place(p, side, card)]
+            own = [(p, w) for p, w in _taken(base.outputs, paid)[1] if _fizzled_place(p, side, card, self._is_spell(base))]
             # once no resolution can take its target: gone, or somewhere the move cannot reach it
             # (its worst case for me, so a proof that holds with it holds)
             gone = [Guard(place, "<=", const(0)) for place in zones]
+            counted: list[tuple[str, Expr]] = []
+            if base.id not in self.enter_targets and base.id not in kept:
+                # as many of its kind as the cast left there
+                aimed = self.net.place(f"paid:{side}:aimed", "rule", side, conserved=False)
+                there, left = _still_there(aimed, zones)
+                for step in steps:
+                    step.guards.append(there)
+                    step.resets.append(aimed)
+                spent = sum(w.constant() or 0.0 for p, w in base.inputs if p in zones)
+                counted = [(aimed, Lin(-spent, tuple((1.0, p, False) for p in zones), floor=0.0))]
+                gone = [left]
             if base.id in self.enter_targets:
                 again = f"retarget:{side}:{base.id}"
                 steps.append(Transition(
@@ -198,7 +232,7 @@ class StackBuilder(CombatBuilder):
                 steps.append(Transition(
                     f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
                     inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=own,
-                    provenance={**first.provenance, "held": mark, "fizzle": True}))
+                    resets=[p for p, _ in counted], provenance={**first.provenance, "held": mark, "fizzle": True}))
             mark = self._waits_as(mark, steps, base)
             # the cast: the costs, the target there now (any zone a variant reads it in)
             for place in zones:
@@ -207,8 +241,8 @@ class StackBuilder(CombatBuilder):
                     first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
                     guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],
-                    outputs=[(mark, const(1)), (lock, const(1)), *paid], generic=base.generic, max_fires=base.max_fires,
-                    urgent=first.urgent, priority=first.priority,
+                    outputs=[(mark, const(1)), (lock, const(1)), *paid, *counted], generic=base.generic,
+                    max_fires=base.max_fires, urgent=first.urgent, priority=first.priority,
                     provenance={**first.provenance, "held": mark}))
         # a step does not end while a move waits on the stack (CR 117.4, 500.2): it resolves or
         # fizzles first (`resolve_held`, or its `~resolve` and `~fizzle` moves)
@@ -217,6 +251,11 @@ class StackBuilder(CombatBuilder):
                 if t.kind == "pass":
                     t.guards.append(Guard(lock, "<=", const(0), ORDER))
         self._retargets(retarget, originals)
+
+    def _is_spell(self, t: Transition) -> bool:
+        """Whether `t` casts an instant or a sorcery."""
+        definition = self.definitions.get(str(t.side), {}).get(str(t.card)) or {}
+        return t.kind == "cast" and (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
 
     def _waits_as(self, mark: str, steps: list[Transition], base: Transition) -> str:
         """The `held:` place the move waits on, its resolutions registered. Once its cost is paid, a
@@ -691,7 +730,8 @@ class StackBuilder(CombatBuilder):
                 # kept one once released
                 steps = self._resolutions(mark, variants, base)
                 zones = _target_zones(variants, base, q, kind, self.net.pairs)
-                own = [(p, w) for p, w in base.outputs if _own_place(p, side, str(base.card or ""))]
+                own = [(p, w) for p, w in base.outputs
+                       if _fizzled_place(p, side, str(base.card or ""), self._is_spell(base))]
                 steps.append(Transition(
                     f"{base.id}@{kind}~fizzle", "resolve", side, base.card, f"{base.label} -> {kind} (fizzles)",
                     inputs=[(mark, const(1)), (f"stack:{side}", const(1))],
