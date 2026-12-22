@@ -254,6 +254,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The last planned step's (acting cards, cards it picks by name with their counts, its label): the
         targets its card chooses as it is cast or activated (a `resolutionChoice`, `castingTargets`
         or `activationTargets`) are those cards, e.g. X cards returned from a graveyard."""
+        self._naming: tuple[frozenset[str], str, frozenset[str]] | None = None
+        """The last planned step's (acting cards, card name it chooses as it resolves, zones of its
+        owner it takes the copies from: `hand`, `library`, `graveyard`): the answer to its "choose
+        a card name", then to its search for the cards with that name."""
         self._picks_miss: str | None = None
         """Why `_planned_picks` could not map the plan's cards to an option (logged in the
         explanation of Playbook v2's answer)."""
@@ -1512,6 +1516,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._aimed = None
         self._copy = None
         self._picks = None
+        self._naming = None
+        if isinstance(t.provenance.get("named"), str) and t.side in (None, "me"):
+            name = str(t.provenance["named"])
+            zones = {zone for place, _ in t.inputs for short, zone in NAMED_ZONES.items()
+                     if place.startswith(f"{short}:") and place.split(":", 2)[2:] == [name]}
+            self._naming = (frozenset(_names(str(_acting_card(net, t)))), name, frozenset(zones))
         copies = t.provenance.get("copies")
         if isinstance(copies, str):
             copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
@@ -1840,6 +1850,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._planned_discards(decision) or \
             self._planned_proliferate(decision) or self._planned_delve(decision) or \
             self._planned_trigger_order(decision) or self._planned_copy_target(decision)
+        planned = planned or self._planned_name(decision)
         if planned is None and decision.kind == "resolutionChoice" and self._aimed is not None:
             planned = self._planned_aimed(decision)
             if planned is not None:
@@ -1987,6 +1998,41 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return self._aimed_choice(decision, action, "planned.riot",
                                           f"{action.label or action.id}: the plan's {card} enters with it.")
         return None
+
+    def _planned_name(self, decision: Decision) -> DecisionResponse | None:
+        """The card name the planned spell chooses as it resolves (`_naming`), then the cards with
+        that name its search finds: as many as it may take, from the zones the plan takes them
+        from."""
+        choice = decision.choice or {}
+        if self._naming is None or decision.kind != "resolutionChoice" or \
+                choice.get("kind") not in {"cardNameSelection", "cardSelection"}:
+            return None
+        sources, name, zones = self._naming
+        if not sources & _names(((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")):
+            return None
+        shown = {"kind": decision.kind, "choice": name, "netPlan": {"model": MODEL}}
+        if choice.get("kind") == "cardNameSelection":
+            slot = str(choice.get("decisionId"))
+            action = next((a for a in decision.actions
+                           if _same_card(name, _one_name((a.raw.get("decisions") or {}).get(slot)))), None)
+            if action is None:
+                self.counters["planned.nameUnmapped"] += 1
+                self._naming = None
+                return None
+            self.counters["planned.name"] += 1
+            self._explanation = {**shown, "reason": f"The plan's step names {name}."}
+            return decision.choose(action)
+        self._naming = None
+        found = [str(i) for i in choice.get("candidateCardInstanceIds") or []
+                 if _same_card(name, _card_name(decision, str(i)))]
+        where = {str(card.get("instanceId")): zone for player in decision.game.raw.get("players") or []
+                 for zone in NAMED_ZONES.values() for card in player.get(zone) or [] if isinstance(card, Mapping)}
+        chosen = [i for i in found if where.get(i) in zones][:int(choice.get("maximum", len(found)))]
+        if not chosen or len(chosen) < int(choice.get("minimum", 0)):
+            return None
+        self.counters["planned.named"] += 1
+        self._explanation = {**shown, "reason": f"The plan's step takes {len(chosen)} {name}."}
+        return decision.choose_cards(*chosen)
 
     def _planned_picks(self, decision: Decision) -> DecisionResponse | None:
         """The targets the planned card chooses once it is cast or activated (`castingTargets`,
@@ -2870,6 +2916,17 @@ def _spends(decision: Decision, action: Action) -> bool:
     costs = granted.get("costs") if isinstance(granted, Mapping) else None
     return any(isinstance(c, Mapping) and (c.get("kind") != "payMana" or c.get("manaCost"))
                and c.get("kind") not in {"tapSource", "tap"} for c in costs or [])
+
+
+NAMED_ZONES = {"hand": "hand", "lib": "library", "gy": "graveyard"}
+"""The zones a search for a chosen name takes cards from: the net's place, the Engine's zone."""
+
+
+def _one_name(value: Any) -> str | None:
+    """The one card name a choice of a name gives (`["Ox"]`, or the bare name)."""
+    if isinstance(value, list):
+        value = value[0] if len(value) == 1 else None
+    return value if isinstance(value, str) else None
 
 
 def _asked(decision: Decision) -> str:
