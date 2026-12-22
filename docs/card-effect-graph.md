@@ -1204,6 +1204,12 @@ replacement choice (`riotChoice`, `grantedRiotChoice:...`) from the step's prove
 A cost that sacrifices "another creature" may take another copy of its source's card
 (`sacrificesTwin`), and a creature on a counted kind keeps its activated abilities.
 
+#### State-based actions between two triggers
+
+A trigger with nothing to choose resolves by itself (`forced_triggers`, urgent). It does so after every
+state-based action (`AFTER_CHECKS`, CR 704.3): with two "-1/-1 on each creature" waiting, the creatures
+the first one kills are dead, and what their deaths make is there, before the second one resolves.
+
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
 An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a
