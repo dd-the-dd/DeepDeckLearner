@@ -75,6 +75,19 @@ def test_each_copy_untaps_and_strengthens_a_creature_of_the_caster() -> None:
     assert not after.get("counters:me")  # the counters are the creatures', not the player's (energy)
 
 
+def test_a_counter_on_the_target_is_never_a_counter_of_the_player_s() -> None:
+    single = {"kind": "putCounters", "counter": "+1/+1", "count": {"kind": "integer", "value": 1}, "permanent": TARGET}
+    recruit = {"name": "Recruit", "typeLine": "Sorcery", "manaCost": "{U}",
+               "rules": [_rule(1, 1, STEAL, UNTAP, HASTE, single)]}
+    net = build_petri_net([recruit] * 10 + [ELK] * 10, [MIRROR] * 20)
+    marking = _marking(net, "Recruit", tapped__me__Elk=2, creatures__me=2, perms__me=2,
+                       bf__opponent__Mirror=1, creatures__opponent=1, perms__opponent=1)
+    move = next(t for t in net.transitions.values() if t.provenance.get("copiesForEach") and net.enabled(marking, t))
+    after = net.settle(net.fire(marking, move))
+    assert after.get("bf:me:Elk") == 2 and after.get("ctr:me:Elk") == 2 and after.get("boost:me:Elk") == 1
+    assert not after.get("counters:me")
+
+
 def test_aimed_at_my_own_creature_it_untaps_it_and_control_stays() -> None:
     net = build_petri_net([ENLIST] * 10 + [ELK] * 10, [BEAR] * 20)
     marking = _marking(net, "Enlist", tapped__me__Elk=1, creatures__me=1, perms__me=1)

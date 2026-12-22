@@ -1225,6 +1225,11 @@ with any other effect on that target is not read on my own creatures (`gainContr
 `copyForEach:gainControl:own`). Counters on "each of up to N targets" that no gain of control shares
 are not read (`counters:severalTargets`); they were counted as energy before.
 
+A copy also does what the spell does to a player (`_repeat_player_effects`): "+3/+3, and you get two
+energy" copied for four creatures gives the energy five times. Player counters, draws and life
+gained of a constant amount are repeated, once per creature a copy is made for; any other effect that
+names no target is counted (`copyForEach:repeat:`), not repeated.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With

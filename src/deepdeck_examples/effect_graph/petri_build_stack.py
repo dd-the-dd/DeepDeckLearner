@@ -29,6 +29,9 @@ from .petri_net import (
 )
 from .petri_zones import BATTLEFIELD_ZONES, _other, sorcery_window
 
+PLAYER_EFFECTS = frozenset({"counters", "drawReq", "lifeGained", "poison"})
+"""Places of what a spell gives a player: a player's counters, draws, life gained."""
+
 
 def _spell_target_sides(definition: Mapping[str, Any], caster: str) -> set[str]:
     """Whose creatures a spell's target may be (its `chooseTargets` candidates' controller)."""
@@ -313,7 +316,34 @@ class StackBuilder(CombatBuilder):
                 elif not self._copy_each(t, base, caster, (side, str(kind)), copies):
                     self.net.unclassified[f"copyForEach:{effect}"] += 1
                     continue
+                self._repeat_player_effects(t, base, caster, (side, str(kind)), copies)
                 t.provenance = {**t.provenance, "copiesForEach": name}
+
+    def _repeat_player_effects(self, t: Transition, base: Transition, caster: str, aimed: tuple[str, str],
+                               copies: Sequence[tuple[str, str, list[str]]]) -> None:
+        """Each copy does all the spell does (CR 707.10), not only its effect on its target: what
+        it gives a player (`PLAYER_EFFECTS`: "you get two energy", "draw a card") comes once more
+        per copy, that is per other creature a copy is made for, counted as the spell is cast. An
+        amount counted on the board, or any other effect of the spell that names no target, is
+        not repeated (`copyForEach:repeat:` unclassified)."""
+        pending = {p for p, _ in t.outputs}
+        zones = [z for q, k, places in copies for z in places
+                 if (q, k) == aimed or t.provenance.get("effect") == "gainControlPermanent"
+                 or f"copy:{caster}:{base.id}@{q}:{k}" in pending]
+        itself = 1.0 if aimed in [(q, k) for q, k, _ in copies] else 0.0  # it has the spell, not a copy
+        cast = {p for p, _, _ in self.listeners.get(f"spellCast:{caster}", [])}
+        kept = list(t.outputs)
+        for place, weight in base.outputs:
+            if (place, weight) not in kept:
+                continue  # what the variant puts on its target instead (+1/+1 counters)
+            kept.remove((place, weight))
+            if place.split("@", 1)[0] in cast or _card_move_place(place, caster, str(base.card)):
+                continue
+            each = weight.constant()
+            if place.split(":", 1)[0] not in PLAYER_EFFECTS or each is None:
+                self.net.unclassified[f"copyForEach:repeat:{place.split(':', 1)[0]}"] += 1
+            elif each and zones:
+                t.outputs.append((place, Lin(-each * itself, tuple((each, z, False) for z in zones), floor=0.0)))
 
     def _pump_on_kind(self, t: Transition, q: str, kind: str, into: str) -> None:
         """A move that pumps one creature of `q`'s `kind` alone (it moves to its pumped kind `into`,
