@@ -1213,9 +1213,11 @@ class AbilitiesBuilder(CastsBuilder):
     def attached_death_signals(self) -> None:
         """"When the creature this is attached to dies": every move that puts a creature of a kind
         into the graveyard fires the trigger of each Aura (`enchants:`) or Equipment (`carry:`) of
-        that name linked to the kind, once. Which creature of a kind dies is not told apart: with
-        a link to the kind, the one that dies may be the one it is attached to. Run once every move
-        that takes a creature away is built."""
+        that name linked to the kind, once. Which creature of a kind dies is not told apart: an
+        attachment of the opponent's is taken to be on the one that dies, one of mine only when the
+        creatures of the kind left are too few to wear them all (the case that is worse for me; the
+        attachment stays on one of them, `auras_fall`). Run once every move that takes a creature
+        away is built."""
         if not self.attached_deaths:
             return
         for t in list(self.net.transitions.values()):
@@ -1239,7 +1241,11 @@ class AbilitiesBuilder(CastsBuilder):
                         if split is None:
                             continue
                         fired = split
-                    t.outputs.append((fired, Least(const(1), Lin(0.0, tuple((1.0, p, False) for p in links)))))
+                    worn = tuple((1.0, p, False) for p in links)
+                    there = [*in_play_places(self.net, q, kind),
+                             *(p for p in (f"dying:{q}:{kind}",) if p in self.net.places)] if side == "me" else []
+                    t.outputs.append((fired, Least(const(1), Lin(1.0 if there else 0.0, (
+                        *worn, *((-1.0, p, False) for p in there)), floor=0.0))))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), fired]}
 
     def copy_token_kinds(self) -> None:
