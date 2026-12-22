@@ -1450,6 +1450,7 @@ arcs and guards, what would close that gap:
 | `cant_block` | a prohibition guard on a block made false, when that alone makes the attack lethal; else a set of them that does, with none to spare |
 | `kept_home` | a creature that stays home may attack, when the attack with it is lethal: a prohibition on its attack lifted, or enough mana kept for an attack tax (or the tax gone) |
 | `direct_damage` | the opponent's life down to what the attack takes through every block, by losses outside combat; and down to nothing, with no attack at all |
+| `empty_library` | the opponent's library down to what the attack and the sources I keep still take out of it, a draw among them |
 
 **An attack tax.** An attack that costs mana is paid from my untapped sources. When they cannot pay for
 every creature, the attack read is the best of a few (`TAXED_ATTACKS`): the strongest first, then one
@@ -1466,6 +1467,26 @@ where there is no attack to read, or where the bound abstains on it.
 creature with infect (or one that gains it), the life left for the others. Counters given outside combat
 count with infect as a ping does with life, and `direct_damage` has the same two subgoals for them.
 Proliferate counts once the opponent has a counter.
+
+**The library.** A player who draws from an empty library loses: a third total, the cards left plus one
+draw. `LibrarySources` (`library_total.py`) reads from the net's arcs what takes cards out of the
+opponent's library: draws asked of that player, mill, exile. A trigger or a spell that waits is worth
+what it does once it resolves, so the value goes back to the move, the blocker or the unblocked hit
+behind it. Moves that spend the same things (the targets of one spell) are one source, counted
+as often as what it spends (cards, taps, loyalty) allows. Cards milled count, but at least one draw must follow.
+Where all the sources together, at the most they can take and with mana left out, do not reach the total,
+nothing is proposed and nothing more is computed. Otherwise there is one subgoal per set of
+sources to keep that the mana pays for (`library_goals`): each still there, the mana for them, and
+the cards already out with those still to come enough. What a kept source takes may depend on the
+position ("a card for each one exiled from their hand"), so adding to that count is progress.
+`after_combat` and the choice of the attack compare the cards left in the library too, when it can be emptied.
+
+Some moves only count once blocks are declared. When the judge does not prove a block at once
+(`_by_cases`), the library's subgoals are read again there (`_after_blocks`) and searched for with my moves of
+that step, for `AFTER_BLOCKS` (64) expansions. The first `AFTER_BLOCKS_JUDGED` (2) positions reached get
+`JUDGE_AT_ONCE` expansions in the same tree. Counters: `subgoal.proposed.after_blocks`,
+`subgoal.reached.after_blocks`, `subgoal.proven.after_blocks`. This is order only: every line is still
+proven by the judge. Not read: a permanent untapped to be used again, and a creature that dies of damage.
 
 First and double strike and the bounded block triggers change the numbers in these conditions.
 Where the bound abstains because it cannot read the damage or the blocks there is no subgoal on the attack. Where

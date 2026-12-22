@@ -70,9 +70,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import NamedTuple
 
 from .combat_effects import CONTROL_RESETS, CombatEffects, waits_on
+from .library_total import LibrarySources
 from .petri import ORDER, POISON, Expr, Guard, Lin, PetriNet, Transition, expr_reads, phase_place
 
 BLOCK_OUTPUTS = ("pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blocking:", "firstB:", "help:",
@@ -477,6 +479,11 @@ class CombatModel:
             if why is not None:
                 arcs.unknown = arcs.unknown or f"blockedEffect:{why}"
             self.attackers[place] = arcs
+
+    @cached_property
+    def library(self) -> LibrarySources:
+        """What takes cards out of the defender's library (read when it is first asked for)."""
+        return LibrarySources(self.net, self.player)
 
     def attacking(self, marking: Mapping[str, float]) -> list[AttackerArcs]:
         """The attacker kinds in this combat: unblocked, or blocked in a pair."""

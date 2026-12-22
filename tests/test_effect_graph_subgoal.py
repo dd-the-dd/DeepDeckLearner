@@ -33,7 +33,7 @@ from test_effect_graph_combat_bound import (
     main1,
 )
 from test_effect_graph_petri_attack_restrictions import BIRD, SKY_WALL, TOLL
-from test_effect_graph_petri_block_rules import BAIT
+from test_effect_graph_petri_block_rules import BAIT, BLOCKER_DRAWS
 from test_net_adversary import ME, THEM, Stub
 
 from deepdeck_examples.effect_graph import netkernel, subgoal
@@ -241,7 +241,7 @@ def test_no_subgoal_where_the_bound_abstains_or_the_attack_is_lethal() -> None:
     net, marking = main1({"Ox": (OX, 1)}, {}, 5)
     assert propose(AndOrSearch(net, "me"), marking) == ([], {})
     assert set(GENERATORS) == {"unblocked", "evasion", "menace", "single_block", "trample", "blocker_cap", "cant_block",
-                               "kept_home", "direct_damage"}
+                               "kept_home", "direct_damage", "empty_library"}
 
 
 def test_an_effect_on_top_of_the_combat_leaves_an_estimate() -> None:
@@ -351,6 +351,90 @@ def test_the_planner_wins_by_poison() -> None:
     assert result is not None and result.status == "proven" and result.verified is True
     assert not any(k.startswith("abstained") for k in planner.counts)
     assert "taint" in [s.transition for steps, side in result.line if side == "me" for s in steps]
+
+
+def ability(net: PetriNet, name: str, outputs: list[tuple[str, Any]], *, during: str | None = None,
+            inputs: tuple[tuple[str, Any], ...] = ()) -> None:
+    """An ability of mine that spends one `fuel:me`, in a main phase or in the step `during`."""
+    window = sorcery_window("me") if during is None else f"phase:me:{during}"
+    net.add(Transition(name, "activate", "me", inputs=[("fuel:me", const(1)), *inputs], reads=[(window, const(1))],
+                       outputs=outputs))
+
+
+def shelf(marking: dict[str, float], cards: int, fuel: int) -> dict[str, float]:
+    return {**marking, "lib:opponent": float(cards), "libSize:opponent": float(cards), "fuel:me": float(fuel)}
+
+
+LURE = {**BAIT, "name": "Lure", "rules": [*BAIT["rules"], BLOCKER_DRAWS]}
+"""All creatures able to block it do; each one that does draws its controller a card."""
+
+
+def lured(cards: int, fuel: int = 0) -> tuple[PetriNet, dict[str, float]]:
+    """The Lure and a flier whose hit mills three, against two Bears and a library of `cards`."""
+    net, marking = main1({"Lure": (LURE, 1), "Drake": (DRAKE, 1)}, {"Bear": (BEAR, 2)}, 40)
+    net.place("trig:me:Drake:mill", "event", "me")
+    net.transitions["hit:me:Drake:combatDamage"].outputs.append(("trig:me:Drake:mill", const(1)))
+    mill = Least(const(3), tokens("lib:opponent"))
+    net.add(Transition("mill", "trigger", "me", inputs=[("trig:me:Drake:mill", const(1)), ("lib:opponent", mill)],
+                       outputs=[("libOut:opponent", mill)], urgent=True))
+    return net, shelf(marking, cards, fuel)
+
+
+def test_the_planner_wins_by_a_draw_from_an_empty_library() -> None:
+    net, marking = main1({}, {"Wall": (WALL, 1)}, 20)
+    ability(net, "cram", [("drawReq:opponent", const(2))])
+    search = AndOrSearch(net, "me")
+    assert goals_of(net, shelf(marking, 4, 2), "empty_library") == []  # four draws from four cards
+    marking = shelf(marking, 3, 2)
+    goals = [g for g in propose(search, marking)[0] if g.primitive == "empty_library"]
+    assert reached(goals, marking, drawReq__opponent=4) and not reached(goals[-1:], marking, drawReq__opponent=1)
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.status == "proven" and result.verified is True
+    assert [s.transition for steps, side in result.line if side == "me" for s in steps][:2] == ["cram", "cram"]
+
+
+def test_a_mill_empties_the_library_and_wins_nothing_without_a_draw() -> None:
+    net, marking = main1({}, {"Wall": (WALL, 1)}, 20)
+    mill = Least(const(3), tokens("lib:opponent"))
+    ability(net, "grind", [("libOut:opponent", mill)], inputs=(("lib:opponent", mill),))
+    assert goals_of(net, shelf(marking, 3, 2), "empty_library") == []
+    ability(net, "cram", [("drawReq:opponent", const(1))])
+    assert goals_of(net, shelf(marking, 3, 2), "empty_library")
+
+
+def test_each_source_of_the_library_total_counts_once() -> None:
+    net, marking = lured(6, 1)
+    ability(net, "cram", [("drawReq:opponent", const(2))])
+    ability(net, "cram again", [("drawReq:opponent", const(2))])  # the same fuel: one source
+    library = AndOrSearch(net, "me")._combat_model().library
+    assert library.block == (1.0, 1.0) and library.hits["atk:me:Drake"] == (3.0, 0.0)
+    assert library.most(marking) == (7.0, 4.0)  # two blockers, one hit, one ability
+    assert library.possible(marking) and not library.possible(shelf(marking, 7, 1))
+    assert not library.possible(shelf(marking, 5, 0)) and library.possible(shelf(marking, 4, 0))
+
+
+def test_the_attack_is_chosen_by_the_library_it_leaves() -> None:
+    net, marking = lured(6, 1)
+    ability(net, "cram", [("drawReq:opponent", const(2))])
+    # two draws for the blocks, three cards milled: one card and the draw after it are left, far
+    # nearer than the life
+    assert after_combat(AndOrSearch(net, "me"), marking) == (1, 2.0)
+
+
+def test_a_move_after_the_blocks_adds_to_what_a_kept_card_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # two draws for the blocks, three cards milled; the purge draws one per card on the pile, which only the
+    # declare-blockers step can fill
+    net, marking = lured(6, 3)
+    ability(net, "recall", [("pile:opponent", const(1))], during="declareBlockers")
+    pile = Least(const(4), tokens("pile:opponent"))
+    ability(net, "purge", [("drawReq:opponent", pile)], inputs=(("pile:opponent", pile),))
+    combat = net.settle(net.fire(marking, "pass:me:main1"))
+    monkeypatch.setattr(subgoal, "JUDGE_NODES", 1)  # the blocks are not proven at a glance
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    assert planner._by_cases(combat, float("inf")) and planner.counts["proven.after_blocks"] == 1
+    monkeypatch.setattr(SubgoalPlanner, "_after_blocks", lambda *_: None)
+    assert not SubgoalPlanner(AndOrSearch(net, "me"))._by_cases(combat, float("inf"))
 
 
 def test_a_line_that_kills_me_first_reaches_nothing() -> None:
