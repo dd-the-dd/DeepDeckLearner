@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from .search import Step
 
@@ -83,6 +84,12 @@ class LoopBudget:
     shortcut: int = 0
     replay_weight: float = LOOP_REPLAY_WEIGHT
     unoffered: frozenset[str] = frozenset()
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Pickled through the constructor: a compiled frozen dataclass refuses the attribute writes
+        of the default unpickling, which crashed every portfolio worker handed a budget."""
+        return (LoopBudget, (self.window, self.repeats, self.decisions, self.shortcut,
+                             self.replay_weight, self.unoffered))
 
     def manual(self, cost: int, repeated: int = 1) -> int:
         """The most iterations of a body costing `cost` priority actions, each of its actions played
