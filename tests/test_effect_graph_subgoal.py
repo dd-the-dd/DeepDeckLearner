@@ -446,8 +446,9 @@ def test_a_move_before_combat_that_makes_the_finish_possible_is_found() -> None:
     assert after_combat(search, marking) is None
     effort = Effort(100.0)
     found = [r for r in SubgoalSearch(net).after_combat(search, marking, float("inf"), effort) if r is not None]
-    assert [[s.transition for move in r.moves for s in move] for r in found] == [["kindle", "pass:me:main1"]]
-    assert found[0].marking["phase:me:beginCombat"] == 1 and effort.closest == 1.0
+    assert [[s.transition for move in r.moves for s in move] for r in found] == \
+        [["kindle", "pass:me:main1"], ["kindle", "smite", "pass:me:main1"]]  # kept for after, then used at once
+    assert found[0].marking["phase:me:beginCombat"] == 1 and effort.closest == 0.0
 
 
 def test_the_search_after_combat_gives_up_where_the_cards_never_finish() -> None:
