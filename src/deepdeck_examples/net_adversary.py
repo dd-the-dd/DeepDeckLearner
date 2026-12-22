@@ -87,6 +87,7 @@ from .effect_graph.comparator import (
     observed_view,
     view,
 )
+from .effect_graph.components import VetoMarginArbiter
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
@@ -735,7 +736,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         best = result.moves[0]["value"] if result.moves else None
         self._proof_ev = {"ev": ev, "best": best, "feared": next(
             (m["feared"] for m in result.moves if tuple(m["_steps"]) == tuple(first)), None)}
-        if ev is None or best is None or best - ev <= self.margin:
+        if VetoMarginArbiter(self.margin).follows_hidden_proof(ev, best):
             return None
         return self._proof_ev
 
@@ -1343,9 +1344,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                         {**decision.raw, "options": [a.raw for a in options]}, decision.game)
 
     def _overrides(self, best: float, v2: float) -> bool:
-        if best >= 1.0 > v2:
-            return True  # another move wins whatever the opponent holds
-        return best - v2 >= self.margin
+        return VetoMarginArbiter(self.margin).overrides(best, v2)
 
     @staticmethod
     def _action_step(net: PetriNet, steps: Sequence[Step]) -> Step | None:

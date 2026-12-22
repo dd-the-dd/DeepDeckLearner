@@ -1340,6 +1340,23 @@ markings, and the same tree at a fixed node budget. In CPU time, a relaxed evalu
 picks an arc and then drops it by identity (`arc is not own`), and mypyc copies small tuples,
 so that test would fail.
 
+### Search components (`effect_graph/components.py`)
+
+Each moving part of the v3.1 search is a named `typing.Protocol`, with a registry from a name to
+a factory. The defaults reproduce today's wiring exactly; `tests/test_search_golden.py` pins
+today's verdicts, node counts, lines and values on small positions so a refactor cannot drift.
+
+| Part | Computes (units) | Default | Today's code | Heuristic it uses |
+|---|---|---|---|---|
+| `Heuristic` | h of one side (actions to its `Victory`, passes included; `inf` out of reach), the relaxed plan, the plan's landmarks | `relaxed` (`py-relaxed`, `kernel-relaxed` pin one implementation) | `relaxed.Relaxation`, one per side, read through `AndOrSearch.h` / `landmarks_at` | itself: the delete relaxation with firing budgets, in Python or the compiled kernel (`DEEPDECK_NET_KERNEL`) |
+| `Search` | a verdict (`proven`, `disproven`, `unproven`, `budget`) and the proof tree, for a node and time budget | `pn-andor` | `adversarial.AndOrSearch.prove` | my h (proof numbers, landmarks that filter replies, K of a loop step without pumps); their h (their plan, `threatened`) |
+| `Evaluator` | the expectimax's leaf, P(win) in [0, 1] | `race-v1` | `adversarial.Expectimax.win_probability` | both h as clocks (h / passes per round, never faster than the board's damage), `equity.race_equity`, plus `card_value` × cards up |
+| `MovePolicy` | the Engine action when nothing is proven | `playbook-v2` | `ForgeReferenceAgent` with `CastScorer` | no net h: `CastScorer` uses `equity.race_equity` on `ZoneValuer`'s own clocks |
+| `Arbiter` | whose move is played: proof, policy or expectimax | `veto-margin` (0.05) | `AdversarialPlannerAgent._overrides` / `_hidden_risk` | none: it compares the evaluator's P(win) |
+
+The expectimax that serves the evaluator also reads my h: it orders my moves by it, prunes a
+move after which it is infinite, and ranks the opponent's hidden-hand answers by it.
+
 ## Hypothesis verifier (`effect_graph/hypothesis_verifier.py`)
 
 A hypothesis is a set of linear constraints on the marking at the end of named steps of the
