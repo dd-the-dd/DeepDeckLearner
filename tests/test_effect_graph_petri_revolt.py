@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking, marking_from_decision
 
 SELF = {"kind": "self"}
 YOU = {"kind": "controllerOf", "object": SELF}
@@ -48,3 +48,14 @@ def test_revolt_reads_a_permanent_of_mine_that_left_this_turn() -> None:
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"leftThisTurn:me": 1})
     assert net.enabled(marking, met) is not None
+
+
+def test_the_reader_counts_the_permanents_that_left_this_turn() -> None:
+    net = build_petri_net([HERBAL] * 10 + [BEAR] * 10, [BEAR] * 20)
+    observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": []},
+                               {"id": "p2", "life": 20, "hand": [], "graveyard": [], "battlefield": []}],
+                   "activePlayerId": "p1", "step": "precombatMain", "turnNumber": 3, "events": [
+                       {"kind": "permanentLeftBattlefield", "playerId": "p1", "turnNumber": 3},
+                       {"kind": "permanentLeftBattlefield", "playerId": "p2", "turnNumber": 2}]}
+    marking = marking_from_decision(net, {"playerId": "p1", "observation": observation})
+    assert marking["leftThisTurn:me"] == 1 and not marking.get("leftThisTurn:opponent")
