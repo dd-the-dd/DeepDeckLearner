@@ -1223,6 +1223,14 @@ moves it makes until none is new).
 Size: about four moves per return and creature kind of the Aura's side, one per kind of the other side. Not read: vigilance
 gained by a creature that attacks already.
 
+#### Tokens created tapped and attacking
+
+A token an attack trigger of its source creates "tapped and attacking" enters in `atk`: it hits and may
+be blocked in that combat. It was not declared as an attacker (CR 508.4), so it pays no attack tax, sets
+off no attack trigger and does not count as an attack this turn. Any other such token (another event, a
+token with vigilance, one exiled at the end of combat) enters as an ordinary one
+(`createTokens:attacking`, unclassified).
+
 #### "A permanent you controlled left the battlefield this turn"
 
 `leftThisTurn:side` counts them in the net (`left_this_turn`) and guards the enter triggers with that
