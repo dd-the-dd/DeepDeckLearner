@@ -1251,6 +1251,10 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
 - A proven line is followed decision by decision. The Engine's position is matched against the
   proof tree's OR nodes on the comparator's whole view (next section), not on a few counters. A
   granted keyword counts as its base kind, since the Engine's position does not show it.
+- The view counts permanents, life and mana, so a node could agree while it assumes a move I have not
+  made: the same ability activated twice looks like once with more mana left. A node therefore agrees
+  only if every move of mine on the way to it was sent, each copy counted (`_unsent`), and if the same
+  activated abilities of mine wait on the stack (card, X and number, `_stack_difference`).
 - The line is followed in the net it was proven in, even when the cards seen since would build
   another net (a creature stolen from the opponent leaves its zones). Before, such a line was
   dropped silently and a fresh search could give up.
