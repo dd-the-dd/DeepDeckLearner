@@ -219,8 +219,10 @@ class ZonesBuilder(TargetsBuilder):
                         if aimed is not None:
                             q, kind = aimed
                             if not (self.net.kinds.get((q, kind)) or {}).get("token"):
-                                t.outputs.append((self.net.place(f"granted:{q}:{flag}:{kind}", "rule", q), const(1)))
-                                self.dies_returns[(q, kind)].append((f"granted:{q}:{flag}:{kind}", tapped))
+                                place = self.net.place(f"granted:{q}:{flag}:{kind}", "rule", q)
+                                t.outputs.append((place, const(1)))
+                                if (place, tapped) not in self.dies_returns[(q, kind)]:  # (one move per zone it is in)
+                                    self.dies_returns[(q, kind)].append((place, tapped))
                             continue
                         variants = []
                         for (q, kind), info in sorted(self.net.kinds.items()):

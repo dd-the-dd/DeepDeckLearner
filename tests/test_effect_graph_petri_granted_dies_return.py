@@ -121,3 +121,17 @@ def test_without_the_flag_both_creatures_stay_dead() -> None:
     assert kills and not any(t.provenance.get("returns") for t in kills)
     after = net.settle(net.fire(marking, kills[0]))
     assert after.get("gy:me:Cleric") == 1 and after.get("gy:opponent:Bear") == 1
+
+
+def test_a_spell_that_also_pumps_its_target_makes_each_returning_move_once() -> None:
+    # its target is one cast per zone the creature may be in, all of them the same flag
+    ability = WARD["rules"][0]
+    pump = {"kind": "modifyPowerToughness", "object": {"kind": "chosenTarget", "id": "targetPermanent"},
+            "power": {"kind": "integer", "value": 2}, "toughness": {"kind": "integer", "value": 0},
+            "duration": {"kind": "untilEndOfCurrentTurn"}}
+    boon = {**WARD, "name": "Boon", "rules": [{**ability, "effects": [pump, *ability["effects"]]}]}
+    net = build_petri_net([boon] * 10 + [CLERIC] * 10 + [ALTAR] * 10, [BEAR] * 20)
+    pumped = ("me", "Cleric+pump+2+0")
+    assert sum(t.card == "Boon" and t.provenance.get("targetKind") == pumped for t in net.transitions.values()) > 1
+    back = [t for t in net.transitions.values() if t.card == "Altar" and t.provenance.get("returns") == pumped[1]]
+    assert back and not any("#" in t.id or ":granted:" in t.id for t in back)
