@@ -7,7 +7,11 @@ from typing import Any
 
 from deepdeck_agent import Agent, Decision, Game
 
-from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
+from deepdeck_examples.effect_graph.petri import (
+    build_petri_net,
+    initial_marking,
+    marking_from_decision,
+)
 from deepdeck_examples.effect_graph.search import NetSearch
 from deepdeck_examples.net_planner import NetPlannerAgent
 from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffix
@@ -196,6 +200,24 @@ def test_an_opponent_s_card_i_control_keeps_its_rules_in_the_net() -> None:
     agent._set_deck([creature("Wurm", 5, 5)] * 20)
     net, _ = agent._net(Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": []}, Game(raw, ME)))
     assert "trigger:opponent:Raider:0" in net.transitions  # its rules are its owner's
+
+
+def test_the_cards_of_a_library_shown_to_me_are_in_the_net_and_drawn() -> None:
+    # their whole library is shown, and the card on top is in no other zone
+    raw = observation("precombatMain", 20)
+    del raw["players"][1]["libraryCount"]
+    raw["players"][1]["library"] = [
+        {"instanceId": f"l{i}", "controller": THEM, "owner": THEM, "definition": creature(name, 2, 2)}
+        for i, name in enumerate(["Invented Under", "Invented Under", "Invented Top"])]  # the top last
+    agent = NetPlannerAgent(Stub())
+    agent._set_deck([creature("Wurm", 5, 5)] * 20)
+    net, _ = agent._net(Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": []}, Game(raw, ME)))
+    marking = net.settle(marking_from_decision(net, {"playerId": ME, "observation": raw}))
+    marking["drawReq:opponent"] = 2
+    draws = [t.id for t in net.enabled_transitions(marking) if t.kind == "draw"]
+    assert draws == ["draw:opponent:Invented Top@top"]
+    after = net.fire(marking, draws[0])
+    assert [t.id for t in net.enabled_transitions(after) if t.kind == "draw"] == ["draw:opponent:Invented Under@top"]
 
 
 SQUIRE: dict[str, Any] = {  # a 2/2 with an Adventure: its controller gains 2 life

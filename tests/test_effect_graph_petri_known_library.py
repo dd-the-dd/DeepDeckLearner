@@ -79,6 +79,22 @@ def test_the_opponent_draws_the_top_card_of_a_library_known_to_me() -> None:
     assert after["top:opponent:1:Bear"] == 1 and after["known:opponent"] == 2
 
 
+def test_a_shown_card_the_net_does_not_have_is_drawn_as_an_unseen_one() -> None:
+    net = build_petri_net([BEAR] * 20, [BEAR] * 10)
+    shown = [{"instanceId": f"p2:{i}", "definition": {"name": name}, "owner": "p2"}
+             for i, name in enumerate(["Bear", "Elk", "Bear"])]  # the top last
+    observation = {"turnNumber": 3, "activePlayer": 1, "step": "precombatMain", "events": [],
+                   "players": [{"id": "p1", "life": 20, "battlefield": [], "hand": [], "graveyard": [], "library": []},
+                               {"id": "p2", "life": 20, "battlefield": [], "hand": [], "graveyard": [],
+                                "library": shown}]}
+    marking = net.settle(marking_from_decision(net, {"playerId": "p1", "observation": observation}))
+    assert marking["lib:opponent"] == 3 and marking["libSeen:opponent"] == 1  # down to the Elk
+    marking["drawReq:opponent"] = 2
+    assert _draws(net, marking) == ["draw:opponent:Bear@top"]
+    after = net.fire(marking, "draw:opponent:Bear@top")
+    assert "draw:opponent@unseen" in _draws(net, after)  # the player can still draw
+
+
 def test_a_card_put_on_top_of_four_known_cards_keeps_all_five_known() -> None:
     hidden = {"instanceId": "hidden:1", "owner": "p1"}
     library = [hidden] * 6 + [_card("Elk", 4), _card("Bear", 3), _card("Elk", 2), _card("Bear", 1)]  # the top last

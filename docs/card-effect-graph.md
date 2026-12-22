@@ -1249,6 +1249,11 @@ library whole, and a dredge the opponent may make instead is one of the outcomes
 hidden from me: a move that names a card does not count the copies drawn this way
 (`drawnUnseen:opponent:<card>`).
 
+When the opponent's library is shown to me, its cards are in the net like the cards seen in the other
+zones, so each is drawn by name, in order. A shown card the net has no place for (a net built from a
+list that lacks it) counts as unseen, with every card under it: otherwise nobody could draw it, the
+draw would wait for ever and the step could not end.
+
 Not covered: in the branch of each card drawn, my other moves may still differ from those of the other
 branches, although I could not tell them apart in the game.
 
