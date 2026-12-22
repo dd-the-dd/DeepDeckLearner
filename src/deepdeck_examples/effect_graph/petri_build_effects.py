@@ -533,7 +533,7 @@ class EffectsBuilder(StaticsBuilder):
                         amount.constant() is not None:
                     # cards looked at on top of a library, some exiled, the rest put into the
                     # graveyard: they leave it together, from the top
-                    zone, library = {"graveyard": "gy", "exile": "exile"}[target], f"lib:{owner}"
+                    into, library = {"graveyard": "gy", "exile": "exile"}[target], f"lib:{owner}"
                     before, leaving = looked.get((owner, str(edge["looked"])), (0.0, None))
                     if leaving is not None:
                         inputs[:] = [arc for arc in inputs if arc[1] is not leaving]
@@ -542,7 +542,7 @@ class EffectsBuilder(StaticsBuilder):
                     looked[(owner, str(edge["looked"]))] = (before + (amount.constant() or 0.0), together)
                     inputs.append((library, together))
                     outputs += [(f"libOut:{owner}", together),
-                                (f"{zone}:{owner}", together if not before else
+                                (f"{into}:{owner}", together if not before else
                                  Least(amount, Lin(-before, ((1.0, library, False),), floor=0.0)))]
                 elif source == "library" and target == "graveyard":
                     # mill: cards removed from the library, a counter that only grows
