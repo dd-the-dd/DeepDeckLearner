@@ -547,6 +547,8 @@ class Verifier:
                         touched.add(dst)
                         changed = True
         self.touched = touched
+        self.untyped = _untyped_pools(self.candidates, self.m0)
+        """The mana pools that may hold mana of an unknown type (`UNKNOWN_MANA`)."""
         self.producers: dict[str, list[Transition]] = defaultdict(list)
         self.consumers: dict[str, list[Transition]] = defaultdict(list)
         for t in self.candidates:
@@ -814,7 +816,8 @@ class Verifier:
                             g = model.var(0.0)
                             losses[colour].append(Aff.var(g))
                             split.add(Aff.var(g))
-                        model.row(split.add(paid, -1.0), 0.0, 0.0)
+                        # mana of an unknown type is in the pool's total only: it may pay the rest
+                        model.row(split.add(paid, -1.0), -INF if pool in self.untyped else 0.0, 0.0)
                 for src, dst in t.transfers:
                     moved = model.var(0.0)
                     model.row(Aff.var(moved).add(sv, -BIG), hi=0.0)
@@ -1495,6 +1498,23 @@ def _signed_places(expr: Expr) -> tuple[set[str], set[str]]:
         pb, nb = _signed_places(expr.b)
         return pa | pb, na | nb
     return set(), set()
+
+
+def _untyped_pools(transitions: Iterable[Transition], marking: Mapping[str, float]) -> set[str]:
+    """The mana pools (`mana:side`) that may hold more than their colour places say: mana already
+    there, or that some transition adds, whose type is not known (it is in the total only)."""
+
+    def of(place: str) -> str:
+        return ":".join(place.split(":")[:2])
+
+    out: set[str] = set()
+    for amounts in [marking.items(), *([(p, w.constant() or 0.0) for p, w in t.outputs] for t in transitions)]:
+        extra: dict[str, float] = defaultdict(float)
+        for place, value in amounts:
+            if place.startswith("mana:"):
+                extra[of(place)] += value if place == of(place) else -value
+        out |= {pool for pool, value in extra.items() if value > 0}
+    return out
 
 
 def _attacker_of(attack: Transition) -> str:
