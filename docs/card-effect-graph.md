@@ -1441,9 +1441,15 @@ arcs and guards, what would close that gap:
 | `trample` | enough power over the toughness of all its possible blockers, or of each one alone when only one may block it |
 | `blocker_cap` | the guard that lets a second creature join closed, and enough power over each blocker alone |
 | `cant_block` | a prohibition guard on a block made false, when that alone makes the attack lethal; else a set of them that does, with none to spare |
+| `direct_damage` | the opponent's life down to what the attack takes through every block, by losses outside combat; and down to nothing, with no attack at all |
+
+**Life lost outside combat.** Where a move of mine or a trigger can take the opponent's life before
+combat (a ping, a drain, burn), it counts with combat damage: the conditions on an attacker's damage
+read the life lost since the root too, so a pump and a ping add up. `direct_damage` is also proposed
+where there is no attack to read, or where the bound abstains on it.
 
 First and double strike and the bounded block triggers change the numbers in these conditions.
-Where the bound abstains because it cannot read the damage or the blocks there is no subgoal. Where
+Where the bound abstains because it cannot read the damage or the blocks there is no subgoal on the attack. Where
 it abstains for an effect on top of a combat it does read (`ESTIMATED`: a block requirement nothing obeys, a
 blocker's lifelink after a first strike, a move or a trigger on a blocked attacker, deaths in the first-strike step), the
 subgoals are read as if that effect did nothing: a gate needs the right number, a subgoal only has to
