@@ -38,6 +38,7 @@ from .effect_graph.petri import (
     marking_from_decision,
 )
 from .effect_graph.petri_ir import _keywords
+from .effect_graph.petri_marking import _hidden_card
 from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
 
@@ -343,8 +344,9 @@ class NetPlannerAgent(Agent):
         return net, result
 
     def _net(self, decision: Decision) -> tuple[PetriNet, NetSearch]:
-        """The net of my list, my tokens in play, and the opponents' cards seen so far (their rules
-        read from my list when I play the same card; otherwise the visible body only). Rebuilt
+        """The net of my list, my tokens in play, and the opponents' cards seen so far, those of a library
+        shown to me included: they may draw them (their rules read from my list when I play the same
+        card; otherwise the visible body only). Rebuilt
         when a new card shows, or more cards on top of a library are known than it keeps."""
         seen: dict[str, Mapping[str, Any]] = {}
         mine: dict[str, Mapping[str, Any]] = {}
@@ -370,6 +372,12 @@ class NetPlannerAgent(Agent):
                     if isinstance(definition, Mapping) and definition.get("name"):
                         name = _fold(str(definition["name"]))
                         seen.setdefault(name, self._rules.get(name, definition))
+            library = player.get("library")
+            for card in library if isinstance(library, list) else []:
+                definition = card.get("definition") if isinstance(card, Mapping) and not _hidden_card(card) else None
+                if isinstance(definition, Mapping) and definition.get("name"):
+                    name = _fold(str(definition["name"]))
+                    seen.setdefault(name, self._rules.get(name, definition))
         self._known_depth = max(self._known_depth, known_library_depth(decision.game.raw))
         key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
         if key not in self._nets:

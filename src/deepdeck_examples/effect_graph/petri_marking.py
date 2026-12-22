@@ -179,10 +179,13 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         marking[f"lib:{side}"] = size
         if isinstance(library, list) and f"libSeen:{side}" in net.places:
             # the Engine lists a library in order, its top last, each card the player does not know
-            # hidden in its place: the cards known from the top down are seen
+            # hidden in its place: the cards known from the top down are seen. One the net has no
+            # place for ends them: no draw by name could take it, and a library seen past it leaves
+            # no draw `@unseen` either, so its player could never draw
             top = 0
             for card in reversed(library):
-                if not isinstance(card, Mapping) or _hidden_card(card):
+                if not isinstance(card, Mapping) or _hidden_card(card) or \
+                        f"lib:{side}:{faces.get(_card_name(card), _card_name(card))}" not in net.places:
                     break
                 top += 1
             if top:
