@@ -321,7 +321,7 @@ def _deaths(net: PetriNet, attacking: str, p: str, a: str, info: Mapping[str, An
     twice_less = Lin(2 * toughness.const - 1e-6, tuple((2 * c, place, h) for c, place, h in toughness.terms),
                      floor=-1e9)
     twice = Lin(2 * toughness.const, tuple((2 * c, place, h) for c, place, h in toughness.terms), floor=0.0)
-    everything = [(marked, tokens(marked))]
+    everything: list[tuple[str, Expr]] = [(marked, tokens(marked))]
     if (p, a) not in net.death_gains:
         return [("", [Guard(marked, ">=", toughness), Guard(marked, "<=", twice_less)], everything, []),
                 ("#alone", [Guard(marked, ">=", twice), Guard(fellows, "<=", const(1))], everything, []),
@@ -330,8 +330,9 @@ def _deaths(net: PetriNet, attacking: str, p: str, a: str, info: Mapping[str, An
     # damage left by a death that took its share of a sum: whose it is, is not known either
     pooled = net.place(f"pooled:{attacking}:{p}:{a}", "combat", attacking)
     others = tuple((-1.0, place, False) for place in (*_idle(p, a), pooled))
-    out = [("", [Guard(marked, ">=", toughness), Guard(fellows, "<=", Lin(1.0, others, floor=-1e9))],
-            [*everything, (fatal, tokens(fatal))], [])]
+    out: list[tuple[str, list[Guard], list[tuple[str, Expr]], list[tuple[str, Expr]]]] = [
+        ("", [Guard(marked, ">=", toughness), Guard(fellows, "<=", Lin(1.0, others, floor=-1e9))],
+         [*everything, (fatal, tokens(fatal))], [])]
     several = Guard(fellows, ">=", Lin(2.0, others, floor=-1e9))
     for tag, known, spent in (("#sure", Guard(fatal, ">=", const(1)), [(fatal, const(1))]),
                               ("#unsure", Guard(fatal, "<=", const(0)), [])):
