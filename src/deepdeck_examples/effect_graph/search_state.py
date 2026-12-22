@@ -30,7 +30,7 @@ from .petri import (
     instant_window,
     phase_place,
 )
-from .proof_tree import APPROX, APPROX_BITS, BlockWalk, Node
+from .proof_tree import APPROX, APPROX_BITS, BestWalk, BlockWalk, Node
 from .relaxed import CHOICES, HResult, Relaxation
 from .search import Step, marking_key
 
@@ -63,6 +63,20 @@ VERIFY_WALK_SHARE = 0.25
 MAX_BLOCK_SETS = 256
 """Past this many distinct block declarations at one AND node, only the natural ones are searched
 (`AndOrSearch._natural_block_sets`), and a proof through it is marked (`AndOrSearch.sound`)."""
+DECLARED = "declared"
+"""`SearchState.block_order`: the block declarations in the enumeration's order, each one a reply."""
+BEST_FIRST = "best-first"
+"""`SearchState.block_order`: the block declarations best defence first, one reply per outcome
+(`block_order.py`)."""
+BLOCK_ORDER_NAMES = (DECLARED, BEST_FIRST)
+MATERIAL = "material"
+"""`SearchState.block_value`: a block's value read from the marking after combat alone."""
+
+
+def default_block_order() -> str:
+    """`DEEPDECK_BLOCK_ORDER` when it names an order (`BLOCK_ORDER_NAMES`), else `DECLARED`."""
+    told = os.environ.get("DEEPDECK_BLOCK_ORDER", "")
+    return told if told in BLOCK_ORDER_NAMES else DECLARED
 
 
 def position_hash(key: tuple[tuple[str, float], ...], mine: bool, blocks_ok: bool, after: str | None,
@@ -274,6 +288,28 @@ class SearchState:
         """Whether the last `prove`'s block walk stopped at its time budget (`missing_replies`)."""
         self._attacked: dict[str, str] = {}
         """Each block transition's attacker kind (`block_parts`)."""
+        self.block_order = default_block_order()
+        """How the opponent's block declarations are answered (`block_order.py`): `DECLARED`
+        (the default: the enumeration's order, each declaration a reply of its own) or
+        `BEST_FIRST` (the defender's best blocks first, the declarations that leave the same
+        position as combat ends answered by one reply). `DEEPDECK_BLOCK_ORDER` sets the default."""
+        self.block_value = MATERIAL
+        """What a block is worth to the defender past its survival (`BlockOrder.block_value`):
+        `MATERIAL`, or the name of the evaluator `block_evaluator` was taken from."""
+        self.block_evaluator: Callable[[Mapping[str, float], Mapping[str, float]], float] | None = None
+        """My P(win) at a position, given the position before the blocks (an `Evaluator`'s
+        `win_probability`): when set, a block's value to the defender is one minus it
+        (`components.best_first_blocks` sets it). None: the marking's own counts."""
+        self._best_walks: dict[int, BestWalk] = {}
+        """Each capped opponent's node's best-first walk through its block declarations
+        (`BlockOrder._best_answers`), by the node's id (as `_walks`)."""
+        self.block_classes = 0
+        """Block declarations that became a reply of the tree under `BEST_FIRST`: one per
+        outcome (the marking as combat ends), and each one no outcome could be read for."""
+        self.block_covered = 0
+        """Block declarations answered under `BEST_FIRST` with no position of their own to
+        solve: those I win by passing (the opponent's only reply at each window being the pass),
+        and those that leave an outcome another declaration already brought."""
         self.accelerate = os.environ.get("DEEPDECK_LOOP_ACCELERATION", "") == "1"
         """Loop acceleration (off by default, `DEEPDECK_LOOP_ACCELERATION=1` turns it on): a cycle
         of my moves that leaves every place it changes higher (a pump, `_pump_delta`) is learned

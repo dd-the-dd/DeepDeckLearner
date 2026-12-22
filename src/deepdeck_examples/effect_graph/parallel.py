@@ -198,6 +198,9 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
         search.loop_k_max = int(job.get("loop_k_max", search.loop_k_max))
         loops = job.get("loop_budget")
         search.loop_budget = loops if isinstance(loops, LoopBudget) else None
+        # the block answers as the parent's search has them (a block's value stays the marking's
+        # own: an evaluator is not sent)
+        search.block_order = str(job.get("block_order", search.block_order))
         now = time.time()
         # the wait since the parent sent the job (a net loading, a late search before it) is
         # spent: the search gets what is left until the job's deadline
@@ -333,7 +336,8 @@ class ParallelProver:
                    "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation,
                    "memory_mb": self.memory_mb or default_memory_mb(self.workers),
                    "accelerate": search.accelerate, "loop_k_max": search.loop_k_max,
-                   "loop_budget": search.loop_budget}  # a frozen dataclass: pickled whole
+                   "loop_budget": search.loop_budget,  # a frozen dataclass: pickled whole
+                   "block_order": search.block_order}
             conn.send(("prove", job))
         replies: dict[int, dict[str, Any]] = {}
         gone: set[int] = set()

@@ -3,7 +3,7 @@
 Owns `ChildGenerator`, the layer of `AndOrSearch` that turns a node into its children: my moves
 with their forced passes (`my_children`), a draw I do not choose as a chance node (`_chance`),
 the opponent's answers cut with landmarks (`responses`, `their_children`), every reply the net
-allows for the verification of a proof (`missing_replies`, `_only_pass`), whether a node with no
+allows for the verification of a proof (`missing_replies`), whether a node with no
 move had one filtered out (`_filtered_out`), and the partial-order reduction of my moves
 (`_asleep`).
 """
@@ -14,7 +14,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .block_answers import BlockAnswers
+from .block_order import BlockOrder
 from .landmarks import Landmarks, expr_places, plan_landmarks
 from .loop_steps import LOOP
 from .mover import Mover
@@ -22,9 +22,10 @@ from .petri import Transition, phase_place
 from .proof_tree import Node
 from .relaxed import INF
 from .search import MAX_CHAIN, Step, marking_key
+from .search_state import BEST_FIRST
 
 
-class ChildGenerator(BlockAnswers):
+class ChildGenerator(BlockOrder):
     """Both sides' moves at a node, as the tree's children."""
 
     # -- my moves
@@ -149,8 +150,11 @@ class ChildGenerator(BlockAnswers):
             out.append(t)
         return out
 
-    def their_children(self, node: Node, landmarks: Landmarks,
-                       their_plan: frozenset[str]) -> list[tuple[tuple[Step, ...], Node]]:
+    def their_children(self, node: Node, landmarks: Landmarks, their_plan: frozenset[str], *,
+                       group: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
+        """The opponent's answers at `node`. `group` (the proof search under `BEST_FIRST`): the
+        block declarations best defence first, one position to solve per outcome
+        (`grouped_block_sets`); it makes nodes of the proof tree, so the expectimax leaves it off."""
         if any(node.marking.get(p, 0.0) >= 1 for p in self._owed_places):
             # they owe a choice (a sacrifice): every one they may make is an answer, before any other
             # (two that leave the same position are one)
@@ -173,6 +177,9 @@ class ChildGenerator(BlockAnswers):
             seen = {marking_key(node.marking)}
             sets = self.block_sets(node.marking, landmarks)
             node.some_blocks = not self.blocks_complete
+            if group:
+                out += self.grouped_block_sets(node.marking, sets, seen)
+                sets = []
             for steps, child in sets:
                 key = marking_key(child)
                 if key not in seen:
@@ -224,7 +231,10 @@ class ChildGenerator(BlockAnswers):
         a chunk with none is "walking" (the next pass walks on). Once every declaration is
         walked and the opponent survives none, every block is answered ("all") when they have no
         reply but blocks here (the walk follows their passes only), else "capped". The state is
-        "all" when every reply was generated."""
+        "all" when every reply was generated.
+
+        Under `BEST_FIRST` (`block_order`) the cheap blocks and that walk give way to
+        `_best_answers`: the declarations best defence first, one position to solve per outcome."""
         marking = node.marking
         have = {self._key(child) for _, child in node.children or []}
         out: list[tuple[tuple[Step, ...], Node]] = []
@@ -246,7 +256,13 @@ class ChildGenerator(BlockAnswers):
         here = marking_key(marking)
         reached.pop(here, None)
         state = "all"
-        if node.blocks_ok and node.some_blocks and not self.net.waiting(marking):
+        walk_blocks = node.blocks_ok and node.some_blocks and not self.net.waiting(marking)
+        if walk_blocks and self.block_order == BEST_FIRST:
+            # best defence first, one position to solve per outcome (`block_order.py`)
+            self._walk_began = time.perf_counter()
+            state = self._best_answers(node, here, offer)
+            self.walk_spent += time.perf_counter() - self._walk_began
+        elif walk_blocks:
             cheap = self._gang_blocks(marking)
             stopping = self._stopping_blocks(marking)
             if stopping is not None:
@@ -263,24 +279,6 @@ class ChildGenerator(BlockAnswers):
         for steps, child in reached.values():
             offer(steps, Node(child, mine=False, after=steps[-1].transition))
         return out, state
-
-    def _only_pass(self, marking: Mapping[str, float]) -> bool:
-        """At an opponent's window after a move of mine: is the pass their only reply? No choice
-        they owe, and no response (`missing_replies`' generator, nothing left out) that changes
-        the position."""
-        if any(marking.get(p, 0.0) >= 1 for p in self._owed_places):
-            return False
-        mover = self._reply_mover()
-        if self._reply_choices is None:
-            self._reply_choices = [t for t in mover.choices if t.kind not in {"block", "attack"}]
-        # the moves whose anchor holds tokens: every other one lacks a token it needs
-        ready = {t.id for t in mover.candidates(marking, forced=False)}
-        choices = [t for t in self._reply_choices if t.id in ready]
-        if not choices:
-            return True
-        here = marking_key(marking)
-        return all(marking_key(child) == here
-                   for _, child in mover.moves(marking, choices=choices, forced=False))
 
     # -- partial-order reduction of my moves (`reduce`)
 

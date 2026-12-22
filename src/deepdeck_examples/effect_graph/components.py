@@ -14,6 +14,11 @@ count or a move.
 | `MovePolicy` | the move when nothing is proven | `playbook-v2` | `forge_reference.ForgeReferenceAgent` with `CastScorer` (cast equity on) |
 | `Arbiter` | proof, policy or expectimax: whose move is played | `veto-margin` | `net_adversary.AdversarialPlannerAgent._overrides` / `_hidden_risk` |
 
+One switch of the `Search` has a registry of its own, `BLOCK_ORDERS`: how the opponent's block
+declarations are answered. `declared` (the default) is today's behaviour; `best-first` orders
+them by the defender's value and answers the ones that leave the same position as combat ends
+with one reply (`block_order.py`).
+
 Which heuristic each part uses today:
 
 - `Search` (`pn-andor`): the relaxed h of both sides (`Relaxation`, `budgets=True`), each cached
@@ -47,6 +52,7 @@ from . import netkernel
 from .adversarial import AdversarialResult, AndOrSearch, Expectimax, Landmarks, plan_landmarks
 from .petri import PetriNet
 from .relaxed import INF, HResult, Relaxation
+from .search_state import BEST_FIRST, DECLARED, MATERIAL
 
 if TYPE_CHECKING:
     from deepdeck_agent import Agent, Decision, DecisionResponse
@@ -195,15 +201,40 @@ def heuristic(net: PetriNet, player: str = "me", name: str = "relaxed") -> Relax
     return RelaxedHeuristic(make(net, player), make(net, _opponent(net, player)))
 
 
-def pn_andor(net: PetriNet, player: str = "me", *, heuristic: str | None = None) -> AndOrSearch:
+def pn_andor(net: PetriNet, player: str = "me", *, heuristic: str | None = None,
+             block_order: str | None = None) -> AndOrSearch:
     """The AND/OR proof-number search (`AndOrSearch`). `heuristic` None: its own relaxations,
     exactly as the agent builds it (`AndOrSearch(net, "me")`); else the named one (`HEURISTICS`)
-    for both sides."""
+    for both sides. `block_order` None: the search's own (`DECLARED`, or what
+    `DEEPDECK_BLOCK_ORDER` says); else the named one (`BLOCK_ORDERS`)."""
     if heuristic is None:
-        return AndOrSearch(net, player)
-    make = HEURISTICS[heuristic]
-    return AndOrSearch(net, player, relaxation=make(net, player),
-                       opponent_relaxation=make(net, _opponent(net, player)))
+        search = AndOrSearch(net, player)
+    else:
+        make = HEURISTICS[heuristic]
+        search = AndOrSearch(net, player, relaxation=make(net, player),
+                             opponent_relaxation=make(net, _opponent(net, player)))
+    return search if block_order is None else BLOCK_ORDERS[block_order](search)
+
+
+def declared_blocks(search: AndOrSearch) -> AndOrSearch:
+    """Today's block answers: the declarations in the enumeration's order, each a reply of its
+    own (the natural ones past `max_block_sets`, the walk in chunks for the verification)."""
+    search.block_order = DECLARED
+    search.block_value = MATERIAL
+    search.block_evaluator = None
+    return search
+
+
+def best_first_blocks(search: AndOrSearch, *, evaluator: str | None = None) -> AndOrSearch:
+    """The block declarations best defence first, one position to solve per outcome
+    (`block_order.py`). `evaluator` None: a block's value is read from the marking after combat
+    (alive, creatures traded, damage taken); else the named one (`EVALUATORS`) gives my P(win)
+    there, ahead of the trade (two relaxed evaluations per declaration: for the search's few
+    declarations, slow for a long walk)."""
+    search.block_order = BEST_FIRST
+    search.block_value = MATERIAL if evaluator is None else evaluator
+    search.block_evaluator = None if evaluator is None else EVALUATORS[evaluator](search).win_probability
+    return search
 
 
 def race_v1(search: AndOrSearch) -> Expectimax:
@@ -261,6 +292,11 @@ SEARCHES: dict[str, Callable[..., Search]] = {"pn-andor": pn_andor}
 
 EVALUATORS: dict[str, Callable[[AndOrSearch], Evaluator]] = {"race-v1": race_v1}
 """(search) -> an `Evaluator` (today the `Expectimax`, whose `run` is the veto's search)."""
+
+BLOCK_ORDERS: dict[str, Callable[..., AndOrSearch]] = {DECLARED: declared_blocks, BEST_FIRST: best_first_blocks}
+"""(search) -> the same search, its block answers set: `declared` (today's, the default) or
+`best-first` (best defence first, grouped by outcome; `evaluator=` names the value of a block).
+`AndOrSearch.block_order` and `DEEPDECK_BLOCK_ORDER` set the same switch without the registry."""
 
 POLICIES: dict[str, Callable[..., Agent]] = {"playbook-v2": playbook_v2}
 """(agent or nothing) -> a `MovePolicy`."""

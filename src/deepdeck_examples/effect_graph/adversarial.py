@@ -65,16 +65,17 @@ list):
 - `proof_table.py`: `ProofTable` (a node's first numbers, transpositions, the shared table, proof
   flags, reading a proof);
 - `block_answers.py`: `BlockAnswers` (block declarations, for the search and the verification);
+- `block_order.py`: `BlockOrder` (the declarations best defence first, one reply per outcome);
 - `children.py`: `ChildGenerator` (my moves, the opponent's answers, every reply, the reduction);
 - `loop_acceleration.py`: `LoopAcceleration` (pumps, loop children, the follower's loop budget);
 - `proof_search.py`: `AndOrSearch` (`prove`, the proof-number loop, the cuts, `verify`);
 - `expectimax.py`: `Expectimax`.
 
 `AndOrSearch` is one class built in layers (`SearchState` → `ProofTable` → `BlockAnswers` →
-`ChildGenerator` → `LoopAcceleration` → `AndOrSearch`): each layer calls only the layers below
-it, and all of a search's state is set in `SearchState.__init__`. A test that replaces a module
-constant or function must patch the module that reads it (`search_state.H_CACHE`,
-`search_state.position_hash`, `proof_search.MEMORY_EVERY`), not this one.
+`BlockOrder` → `ChildGenerator` → `LoopAcceleration` → `AndOrSearch`): each layer calls only the
+layers below it, and all of a search's state is set in `SearchState.__init__`. A test that
+replaces a module constant or function must patch the module that reads it
+(`search_state.H_CACHE`, `search_state.position_hash`, `proof_search.MEMORY_EVERY`), not this one.
 """
 
 from __future__ import annotations
@@ -82,6 +83,7 @@ from __future__ import annotations
 # Names the old single module imported for its own use: still importable from here.
 from ..equity import NO_CLOCK, race_equity
 from .block_answers import BLOCK_CACHE, COMBAT_PASSES, WALK_CHECK, BlockAnswers, block_parts
+from .block_order import BlockOrder
 from .children import ChildGenerator
 from .expectimax import H_CAP, HYPOTHESES, Expectimax
 from .holdings import Holdings, at_least_one
@@ -148,13 +150,17 @@ from .proof_tree import (
     SOME_BLOCKS,
     UNPROVEN,
     AdversarialResult,
+    BestWalk,
     BlockWalk,
     Node,
 )
 from .relaxed import CAPPED_EXTRAPOLATION, CHOICES, INF, HResult, Relaxation
 from .search import MAX_BATCH, MAX_CHAIN, PLENTY, Step, marking_key
 from .search_state import (
+    BEST_FIRST,
+    BLOCK_ORDER_NAMES,
     CARD_VALUE,
+    DECLARED,
     H_CACHE,
     KEY_SEEDS,
     MAX_BLOCK_SETS,
@@ -171,8 +177,9 @@ from .search_state import (
 
 __all__ = [
     # the stack's own names
-    "APPROX", "APPROX_BITS", "APPROX_OTHER", "BLOCK_CACHE", "BUDGET", "CAPPED", "CARD_VALUE", "COMBAT_PASSES",
-    "CONTROL_PLACES", "CUT", "DISPROOF_SOURCES", "DISPROVEN", "ENGINE_LOOP_PERIOD", "ENGINE_LOOP_REPEATS",
+    "APPROX", "APPROX_BITS", "APPROX_OTHER", "BEST_FIRST", "BLOCK_CACHE", "BLOCK_ORDER_NAMES", "BUDGET", "CAPPED",
+    "CARD_VALUE", "COMBAT_PASSES", "CONTROL_PLACES", "CUT", "DECLARED", "DISPROOF_SOURCES", "DISPROVEN",
+    "ENGINE_LOOP_PERIOD", "ENGINE_LOOP_REPEATS",
     "ENGINE_SHORTCUT_CYCLES", "ENGINE_WINDOW_ACTIONS", "EXTRAPOLATION", "FILTERED", "GENERIC_FIRST", "HORIZON",
     "HYPOTHESES", "H_CACHE", "H_CAP", "KEY_SEEDS", "LOOP", "LOOP_CUT", "LOOP_K_MAX", "LOOP_LOOKBACK", "LOOP_MOVES",
     "LOOP_PUMPS", "LOOP_REPLAY_WEIGHT", "LOOP_STEPS", "LOOP_TIMES", "LOOP_WINDOW_RESERVE", "MAX_BLOCK_SETS",
@@ -180,8 +187,9 @@ __all__ = [
     "PROVEN", "REAL", "SETTLE_CACHE", "SHARED_DISPROVEN", "SHARED_PROVEN", "SHORTCUT_SHOWN", "SOME_BLOCKS",
     "STOP_EVERY", "TREE_CAP", "UNPROVEN", "VERIFY_BLOCK_SETS", "VERIFY_PASSES", "VERIFY_REPLIES",
     "VERIFY_WALK_SHARE", "WALK_CHECK",
-    "AdversarialResult", "AndOrSearch", "BlockAnswers", "BlockWalk", "ChildGenerator", "Expectimax", "Holdings",
-    "Landmarks", "LoopAcceleration", "LoopBudget", "Mover", "Node", "ProofTable", "SearchState",
+    "AdversarialResult", "AndOrSearch", "BestWalk", "BlockAnswers", "BlockOrder", "BlockWalk", "ChildGenerator",
+    "Expectimax", "Holdings", "Landmarks", "LoopAcceleration", "LoopBudget", "Mover", "Node", "ProofTable",
+    "SearchState",
     "arcs_of", "at_least_one", "block_parts", "default_memory_mb", "expr_places", "loop_body", "loop_id",
     "mana_classes", "plan_landmarks", "position_hash", "unlockers", "verified_landmarks",
     # names the old single module imported for its own use

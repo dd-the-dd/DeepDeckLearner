@@ -30,7 +30,7 @@ MODULES = [
     "relaxed.py", "search.py",
     # the adversarial search (`adversarial.py` re-exports it), bottom up
     "loop_steps.py", "landmarks.py", "mover.py", "holdings.py", "proof_tree.py", "search_state.py",
-    "proof_table.py", "block_answers.py", "children.py", "loop_acceleration.py", "proof_search.py",
+    "proof_table.py", "block_answers.py", "block_order.py", "children.py", "loop_acceleration.py", "proof_search.py",
     "expectimax.py", "adversarial.py",
 ]
 GROUP = "deepdeck_effect_graph"

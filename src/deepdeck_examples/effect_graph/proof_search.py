@@ -21,7 +21,7 @@ from typing import Any
 from .loop_acceleration import LoopAcceleration
 from .proof_tree import BUDGET, CUT, FILTERED, REAL, AdversarialResult, Node
 from .relaxed import INF
-from .search_state import default_memory_mb
+from .search_state import BEST_FIRST, default_memory_mb
 
 TREE_CAP = 200000
 """Nodes a kept proof tree may hold before a search starts a new one."""
@@ -74,6 +74,7 @@ class AndOrSearch(LoopAcceleration):
             root = fresh
             self._table = {self._key(root): root}
             self._walks = {}
+            self._best_walks = {}
         self._tree = tree
         self._root = root
         self.cuts = 0
@@ -192,7 +193,8 @@ class AndOrSearch(LoopAcceleration):
                 # loop may look as close to the goal, and a tie goes to the first child
                 children = [*self._loop_children(node, path, horizon), *children]
         else:
-            children = self.their_children(node, self.landmarks_at(node.marking), their_plan)
+            children = self.their_children(node, self.landmarks_at(node.marking), their_plan,
+                                           group=self.block_order == BEST_FIRST)
             if node.sleep and children and not children[0][0]:
                 children[0][1].sleep = node.sleep  # the pass: my moves before it still commute
         if node is self._root and self.root_part is not None:
@@ -316,6 +318,7 @@ class AndOrSearch(LoopAcceleration):
         started = time.perf_counter()
         passes = added = resumed = opened = moved = 0
         walked_before = self.walked
+        classes_before, covered_before = self.block_classes, self.block_covered
         verified = False
         while root.proven:
             if passes >= self.verify_passes or added >= self.verify_replies or time.perf_counter() >= deadline:
@@ -346,6 +349,7 @@ class AndOrSearch(LoopAcceleration):
                 break
         counts = {"passes": passes, "added": added, "resumed": resumed, "opened": opened, "moved": moved,
                   "walked": self.walked - walked_before, "walkCapped": int(self.walk_capped),
+                  "classes": self.block_classes - classes_before, "covered": self.block_covered - covered_before,
                   "seconds": round(time.perf_counter() - started, 3)}
         return verified, nodes, counts
 

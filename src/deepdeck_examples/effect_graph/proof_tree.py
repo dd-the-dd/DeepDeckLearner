@@ -2,6 +2,7 @@
 
 Owns `Node` (a position: an OR node of mine, an AND node of the opponent's, or a chance node),
 `BlockWalk` (a walk through one node's block declarations, resumed across verification passes),
+`BestWalk` (the same walk, best defence first),
 `AdversarialResult`, the verdicts (`PROVEN`, `DISPROVEN`, `UNPROVEN`, `BUDGET`), the sources of a
 disproof (`DISPROOF_SOURCES`: every cut that makes a disproof no proof) and the proof flags
 (`SOME_BLOCKS`, the approximation places' bits). No search logic lives here.
@@ -143,6 +144,43 @@ class BlockWalk:
         self.seen: set[Any] = set()
         self.walked = 0
         self.finished = False
+
+
+class BestWalk:
+    """The block declarations at one opponent's node, best defence first
+    (`BlockOrder._next_best_block_set`), resumed across verification passes.
+
+    Past the verification's cap they are enumerated lazily: `heap` holds, by decreasing
+    priority, the declarations found (an entry to give: its priority is its own score, the sum
+    of its blocks' `gains`) and the groups of declarations not opened yet (every declaration
+    that extends one: its priority is a bound on their scores), each as the blocks fired from
+    the node's marking, never a marking. Under the cap `ready` holds them all, sorted by the
+    defender's value of the position after combat. `classes` are the outcomes (the marking as
+    combat ends) already answered here; `unsure` once a declaration was answered by passes that
+    are not the opponent's only replies."""
+
+    def __init__(self, node: Node, order: list[Transition], gains: list[float],
+                 takes: list[tuple[tuple[str, float], ...]], blockers: tuple[str, ...] | None) -> None:
+        self.node = node
+        self.order = order
+        self.gains = gains
+        self.takes = takes
+        """Per block of `order`: the places it takes a constant number of tokens from."""
+        self.blockers = blockers
+        """The battlefield places the blocks take their blockers from, when every block takes
+        one (then no more blocks are declared than they hold tokens); None otherwise."""
+        self.heap: list[tuple[float, int, bool, int, float, tuple[Step, ...]]] = []
+        """(-priority, serial, to give, first block of `order` that may follow, score, blocks)."""
+        self.serial = 0
+        self.ready: deque[tuple[tuple[Step, ...], dict[str, float]]] | None = None
+        self.outcomes: dict[Any, tuple[int, dict[str, float], tuple[Step, ...]]] = {}
+        """Under the cap: each declaration's outcome (`BlockOrder._block_outcome`), by its
+        position, until it is taken."""
+        self.seen: set[Any] = set()
+        self.classes: set[Any] = set()
+        self.walked = 0
+        self.finished = False
+        self.unsure = False
 
 
 @dataclass

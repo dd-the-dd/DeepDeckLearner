@@ -136,8 +136,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                  margin: float = 0.05, carry_tree: bool = False, play_most_proving: bool = False,
                  pay_as_planned: bool = True, workers: int = 1, parallel: str = "split",
                  prune_dead: bool = True, loop_acceleration: bool | None = None,
-                 loop_seconds: float = LOOP_SECONDS, loop_shortcut: bool | None = None) -> None:
+                 loop_seconds: float = LOOP_SECONDS, loop_shortcut: bool | None = None,
+                 block_order: str | None = None) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
+        self.block_order = block_order
+        """How the proof search answers the opponent's block declarations
+        (`AndOrSearch.block_order`, `components.BLOCK_ORDERS`): "declared" or "best-first".
+        None: the search's own default ("declared", or what `DEEPDECK_BLOCK_ORDER` says)."""
         if loop_acceleration is None:
             loop_acceleration = os.environ.get("DEEPDECK_LOOP_ACCELERATION", "") != "0"
         self.loop_acceleration = loop_acceleration
@@ -517,6 +522,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         deadline = time.perf_counter() + budget / 1000
         andor.accelerate = self.loop_acceleration
         andor.loop_budget = self._loop_budget(decision)
+        if self.block_order is not None:
+            andor.block_order = self.block_order
         # the walk through block declarations gets one share of this decision's budget, across
         # the search and every round of `_verify_on`: past it the proof stays unverified
         andor.walk_budget, andor.walk_spent = VERIFY_WALK_SHARE * budget / 1000, 0.0
@@ -2787,7 +2794,7 @@ def _covers(decision: Decision, named: Sequence[tuple[str, str, int | None]], id
     return True
 
 
-VERIFY_COUNTS = ("added", "resumed", "walked", "walkCapped")
+VERIFY_COUNTS = ("added", "resumed", "walked", "walkCapped", "classes", "covered")
 """The verification's counts (`AdversarialResult.verify`) summed in the counters as `verify.<key>`."""
 VERIFY_ON_MIN_S = 0.01
 """Seconds of budget a proof not yet playable needs left for the search to go on (`_verify_on`)."""
