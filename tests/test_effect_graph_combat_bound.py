@@ -417,6 +417,27 @@ def _always(net: PetriNet) -> None:
             t.guards.append(Guard("moon:opponent", "<=", const(0)))
 
 
+CLERIC, MEDIC = creature("Cleric", 1, 1, "lifelink"), creature("Medic", 3, 2, "lifelink", "firstStrike")
+
+
+@pytest.mark.parametrize(("mine", "theirs", "least"), [
+    ({"Ox": (OX, 1), "Pup": (PUP, 1)}, {"Cleric": (CLERIC, 1)}, 0.0),  # on the Ox: 1 dealt, 1 gained
+    ({"Ox": (OX, 1)}, {"Cleric": (CLERIC, 2)}, -2.0),  # the second one joins for the life it gains
+    ({"Ox": (OX, 1), "Pup": (PUP, 1)}, {"Medic": (MEDIC, 1)}, -2.0),  # gained a step earlier
+    ({"Rhino": (RHINO, 1)}, {"Cleric": (CLERIC, 1)}, 5.0),  # 6 over it
+    ({"Knight": (KNIGHT, 1), "Pup": (PUP, 1)}, {"Medic": (MEDIC, 1)}, -2.0),  # all in one step, then the Pup
+    ({"Drake": (DRAKE, 1)}, {"Cleric": (CLERIC, 1)}, 3.0),  # no block, no life
+])
+def test_a_blocker_with_lifelink_gives_back_what_it_deals(mine: Board, theirs: Board, least: float) -> None:
+    net, marking = at_blocks(mine, theirs)
+    search = AndOrSearch(net, "me")
+    assert search.least_through(marking) == least
+    declared = min([marking, *(child for _, child in search.strongest_block_sets(marking, 1) or [])],
+                   key=search._combat_model().damage_through)
+    end = search._combat_outcome(declared)[0]  # and the net's own combat ends there
+    assert end.get("lifeLost:opponent", 0.0) - end.get("lifeGained:opponent", 0.0) == least
+
+
 MARTYR = creature("Martyr", 2, 2, "firstStrike")
 MARTYR["rules"].append({"kind": "triggeredAbility", "source": SELF, "event": {"kind": "permanentDied", "object": SELF},
                         "effects": [GAIN]})
@@ -424,7 +445,7 @@ MARTYR["rules"].append({"kind": "triggeredAbility", "source": SELF, "event": {"k
 
 @pytest.mark.parametrize(("mine", "theirs", "change", "primitive"), [
     ({"Martyr": (MARTYR, 1)}, {"Bear": (BEAR, 1)}, None, "firstStrike:death"),
-    ({"Ox": (OX, 1)}, {"Cleric": (creature("Cleric", 1, 1, "lifelink"), 1)}, None, "lifelink"),
+    ({"Knight": (KNIGHT, 1)}, {"Cleric": (CLERIC, 1)}, None, "lifelink"),
     ({"Rat": (creature("Rat", 1, 1, "infect"), 1)}, {"Bear": (BEAR, 1)}, None, "infect"),
     ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_guard, "guard:moon"),
     ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_trigger, "blockTrigger"),
