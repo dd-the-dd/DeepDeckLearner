@@ -75,6 +75,7 @@ from .effect_graph.adversarial import (
     Holdings,
     LoopBudget,
     Node,
+    default_memory_mb,
     loop_body,
 )
 from .effect_graph.comparator import (
@@ -149,7 +150,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         (`components.SUBGOAL_PLANNERS`): "none" (the default) or "combat-bound"
         (`effect_graph/subgoal.py`). None: what `DEEPDECK_SUBGOAL_PLANNER` says."""
         self.subgoal_share = subgoal_share
-        """The share of a decision's proof budget the planner may take; the search has the rest."""
+        """The share of a decision's proof budget the planner may take. With one process the search has
+        the rest. With more `workers` it runs in this process beside them and costs the search no
+        time: this share is then only how long it goes on once they ended without an answer."""
         self.subgoal_nodes = subgoal_nodes
         """Positions the planner may expand toward its subgoals in one decision."""
         self._planners: dict[int, tuple[PetriNet, SubgoalPlanner | None]] = {}
@@ -198,7 +201,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.workers = workers
         """Processes for the proof search: 1 (default) searches here; more run a
         `ParallelProver` (`effect_graph/parallel.py`), whose first proof wins. Its tree stays in
-        the workers, so `carry_tree` does not resume with it."""
+        the workers, so `carry_tree` does not resume with it. `pns_nodes` is each worker's own
+        limit, never the sum."""
         self.parallel = parallel
         """With `workers` > 1: "split" (each worker a share of my first moves) or "portfolio"
         (each worker the whole tree in its own order)."""
@@ -551,10 +555,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["pns.deadlineCapped"] += 1
         deadline = time.perf_counter() + budget / 1000
         self._configure(andor, decision)
-        planned = self._plan_subgoals(decision, net, andor, marking, budget)
+        # with worker processes, the planner runs here beside them: one that fails costs the search nothing
+        beside = self.subgoal_planner != "none" and self.workers > 1
+        planned = self._plan_beside(decision, net, andor, marking, budget) if beside else \
+            self._plan_subgoals(decision, net, andor, marking, self.subgoal_share * budget / 1000)
         if planned is not None:
             return self._adopt(decision, net, planned[0], marking, planned[1], started)
-        if self.subgoal_planner != "none":
+        if self.subgoal_planner != "none" and not beside:
             budget = max(1.0, 1000 * (deadline - time.perf_counter()))  # what the planner left
         # the walk through block declarations gets one share of this decision's budget, across
         # the search and every round of `_verify_on`: past it the proof stays unverified
@@ -564,7 +571,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 prover = self._parallel_prover()
                 andor.resumed = False
                 with self.clock.phase("pns"):
-                    result = prover.prove(andor, marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
+                    result = prover.finish() if beside else \
+                        prover.prove(andor, marking, max_nodes=self.max_nodes, max_seconds=budget / 1000)
                 self._record_workers(prover)
             else:
                 with self.clock.phase("pns"):
@@ -639,9 +647,39 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self.proof_gate is not None:
             andor.proof_gate = self.proof_gate
 
+    def _plan_beside(self, decision: Decision, net: PetriNet, andor: AndOrSearch, marking: Mapping[str, float],
+                     budget: float) -> tuple[AndOrSearch, AdversarialResult] | None:
+        """Start the workers' proof search on the whole `budget` (ms) and run the subgoal planner in
+        this process meanwhile. A line it finds ends their search. It gives up once they have settled
+        the position; when they end without an answer (out of nodes or memory), at its share of the
+        budget. None: the search started is still to be finished (`ParallelProver.finish`)."""
+        prover = self._parallel_prover()
+        began = time.perf_counter()
+        with self.clock.phase("pns"):
+            prover.start(andor, marking, max_nodes=self.max_nodes, max_seconds=budget / 1000, beside=1)
+
+        def stop() -> bool:
+            if prover.settled():
+                return True
+            return time.perf_counter() - began >= self.subgoal_share * budget / 1000 and bool(prover.over())
+
+        planned = None
+        done = False
+        try:
+            planned = self._plan_subgoals(decision, net, andor, marking, budget / 1000, stop=stop,
+                                          memory_mb=default_memory_mb(self.workers + 1))
+            done = True
+        finally:
+            if planned is not None or not done:
+                prover.drop()
+        if planned is not None:
+            self._record_workers(prover)
+        return planned
+
     def _plan_subgoals(self, decision: Decision, net: PetriNet, andor: AndOrSearch, marking: Mapping[str, float],
-                       budget: float) -> tuple[AndOrSearch, AdversarialResult] | None:
-        """The subgoal planner (`subgoal_planner`) on its share of `budget` (ms): the proof search
+                       seconds: float, *, stop: Callable[[], bool] | None = None,
+                       memory_mb: float | None = None) -> tuple[AndOrSearch, AdversarialResult] | None:
+        """The subgoal planner (`subgoal_planner`) for `seconds`, or until `stop` says so: the proof search
         that holds its line's tree, and that proof, verified; None when it is off or found none.
         Its counts go to the counters as `subgoal.<name>` (`SubgoalPlanner.counts`)."""
         if self.subgoal_planner == "none":
@@ -657,9 +695,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return None
             self._configure(planner.judge, decision)
             planner.judge.holdings, planner.judge.card_value = andor.holdings, andor.card_value
+            planner.judge.memory_mb = memory_mb
             planner.ban(self._banned)
             result = planner.plan(marking, max_nodes=self.subgoal_nodes,
-                                  max_seconds=self.subgoal_share * budget / 1000)
+                                  max_seconds=seconds, stop=stop)
         for name, n in planner.counts.items():
             self.counters[f"subgoal.{name}"] += n
         if result is None or result.root is None:

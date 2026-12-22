@@ -1524,10 +1524,20 @@ estimate, not a bound: it only orders. There is no dead-end cut on mana, since a
 untap a source or a trigger may help for free; such positions go to the back.
 
 **The switch.** `AdversarialPlannerAgent(subgoal_planner="combat-bound")`, `SUBGOAL_PLANNERS` in
-`components.py`, or `DEEPDECK_SUBGOAL_PLANNER=1`. The planner takes at most `subgoal_share` (0.25)
-of the decision's proof budget and `subgoal_nodes` (4000) expansions. It has a proof search of its
-own, so when it finds nothing the main search starts from the same state as without it, with the
-time left. It does not run outside my first main phase, against a hidden hand, or when the
+`components.py`, or `DEEPDECK_SUBGOAL_PLANNER=1`. The planner makes at most `subgoal_nodes` (4000)
+expansions, and has a proof search of its own, so it changes nothing in the main search.
+
+- With worker processes (`workers` > 1), the main search starts at once on the whole budget and the
+  planner runs beside it, in the parent process, which would only wait. The first line found wins. The
+  planner gives up (`subgoal.stopped`) once the workers have a verified proof or a real disproof, or,
+  when they ended without an answer, once `subgoal_share` (0.25) of the budget is spent. It uses one more
+  core, and the memory budget is shared between one more process (`default_memory_mb(workers + 1)`).
+- With one process it goes first, on `subgoal_share` of the budget, and the main search has the time left.
+
+The planner's nodes are never charged to the main search. `pns_nodes` is a limit for each worker, while
+a parallel result's `nodes` is their sum: a sum over the limit does not mean the limit was met.
+
+The planner does not run outside my first main phase, against a hidden hand, or when the
 opponent has a move to make at once (`subgoal.skipped.<reason>`). The other counters:
 `subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.estimated.<primitive>`
 (subgoals read where the bound abstains), `subgoal.reached.after_combat`, `subgoal.unreachable`,

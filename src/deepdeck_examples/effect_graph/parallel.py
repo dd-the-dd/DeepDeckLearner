@@ -43,6 +43,13 @@ while the parent prepares. A worker that still answers late is not restarted: it
 parent asks it to stop (the shared event) and drops its late reply (each job has a number). Only a
 dead worker, or one late `LATE_RESTART` searches in a row, starts the pool over. Each reply says
 how long the worker waited before its search (`setupMs`) and how long it had (`budgetMs`).
+
+`max_nodes` and the memory budget are each worker's own: the result's `nodes` is the sum over the
+workers, so it may pass `max_nodes` by itself.
+
+`prove` is `start` then `finish`. Between the two the parent is free: the subgoal planner runs there
+(`net_adversary.py`), asking now and then whether the workers have `settled` the root, and `drop`s
+their search when it finds a line first.
 """
 
 from __future__ import annotations
@@ -54,6 +61,7 @@ import os
 import pickle
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from multiprocessing.connection import Connection, wait
 from typing import Any
 
@@ -77,6 +85,8 @@ MODES = ("split", "portfolio")
 GRACE = 30.0
 """Seconds the parent waits beyond the budget for a worker's answer (the worker's own deadline is
 the budget's end, so this covers copying its proof out)."""
+DROP_WAIT = 5.0
+"""Seconds `ParallelProver.drop` waits for the workers to end a search nobody wants any more."""
 LATE_RESTART = 3
 """Searches in a row a worker may answer late before the pool is started over."""
 GRAFT_CAP = 200000
@@ -240,6 +250,19 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
                             "disproofs": result.disproofs, **timing}))
 
 
+@dataclass
+class _Running:
+    """A search the workers were given (`ParallelProver.start`), and what they answered so far."""
+
+    search: AndOrSearch
+    settled: Mapping[str, float]
+    started: float
+    deadline: float
+    """When the parent stops waiting (`time.perf_counter`)."""
+    replies: dict[int, dict[str, Any]] = field(default_factory=dict)
+    gone: set[int] = field(default_factory=set)
+
+
 class ParallelProver:
     """`AndOrSearch.prove` on `workers` processes (see the module docstring)."""
 
@@ -275,6 +298,7 @@ class ParallelProver:
         self.load_delay = 0.0
         """Seconds each worker sleeps before it loads a net (tests: a slow load)."""
         self._job = 0
+        self._running: _Running | None = None
         self._late: list[int] = []
         """Per worker: the searches in a row it answered late (`LATE_RESTART`)."""
 
@@ -324,6 +348,13 @@ class ParallelProver:
 
     def prove(self, search: AndOrSearch, marking: Mapping[str, float], *, max_nodes: int = 300,
               max_seconds: float = 0.5, horizon: bool = True) -> AdversarialResult:
+        self.start(search, marking, max_nodes=max_nodes, max_seconds=max_seconds, horizon=horizon)
+        return self.finish()
+
+    def start(self, search: AndOrSearch, marking: Mapping[str, float], *, max_nodes: int = 300,
+              max_seconds: float = 0.5, horizon: bool = True, beside: int = 0) -> None:
+        """Give the workers the search and return at once: `finish` waits for its result, `drop` ends
+        it. `beside`: the searches this process runs meanwhile, which take their part of the memory."""
         started = time.perf_counter()
         self.load(search.net, search.player)
         self._stop.clear()
@@ -343,43 +374,88 @@ class ParallelProver:
                    "horizon": horizon,
                    "part": (k, self.workers) if self.mode == "split" else None,
                    "shuffle": k if self.mode == "portfolio" and k > 0 else None, "generation": generation,
-                   "memory_mb": self.memory_mb or default_memory_mb(self.workers),
+                   "memory_mb": self.memory_mb or default_memory_mb(self.workers + beside),
                    "accelerate": search.accelerate, "loop_k_max": search.loop_k_max,
                    "loop_budget": search.loop_budget,  # a frozen dataclass: pickled whole
                    "block_order": search.block_order, "attack_order": search.attack_order,
                    "reply_order": search.reply_order, "proof_gate": search.proof_gate}
             conn.send(("prove", job))
-        replies: dict[int, dict[str, Any]] = {}
-        gone: set[int] = set()
-        deadline = started + max_seconds + GRACE
-        while len(replies) + len(gone) < len(self._conns):
-            left = deadline - time.perf_counter()
-            ready = wait([c for i, c in enumerate(self._conns) if i not in replies and i not in gone],
-                         timeout=max(0.0, left))
-            if not ready:
-                break
-            for ready_conn in ready:
-                i = self._conns.index(ready_conn)
-                try:
-                    message = self._conns[i].recv()
-                except (EOFError, OSError):
-                    gone.add(i)  # a worker that died: the pool starts over (`_keep_or_restart`)
-                    continue
-                if message[0] == "done" and message[1].get("job") == self._job:
-                    replies[i] = message[1]
-                # else: a reply to an earlier search that came late (or a subtree asked for then)
+        self._running = _Running(search, settled, started, started + max_seconds + GRACE)
+
+    def _receive(self, timeout: float) -> bool:
+        """Take the answers that came, waiting up to `timeout` for one; False when none did."""
+        run = self._running
+        assert run is not None
+        ready = wait([c for i, c in enumerate(self._conns) if i not in run.replies and i not in run.gone],
+                     timeout=max(0.0, timeout))
+        for ready_conn in ready:
+            i = next(k for k, c in enumerate(self._conns) if c is ready_conn)
+            try:
+                message = self._conns[i].recv()
+            except (EOFError, OSError):
+                run.gone.add(i)  # a worker that died: the pool starts over (`_keep_or_restart`)
+                continue
+            if message[0] == "done" and message[1].get("job") == self._job:
+                run.replies[i] = message[1]
+            # else: a reply to an earlier search that came late (or a subtree asked for then)
+        return bool(ready)
+
+    def over(self) -> bool:
+        """Every worker has answered the search started (or is gone). Never waits."""
+        run = self._running
+        if run is None:
+            return True
+        if len(run.replies) + len(run.gone) < len(self._conns):
+            self._receive(0.0)
+        return len(run.replies) + len(run.gone) >= len(self._conns)
+
+    def settled(self) -> bool:
+        """The search started has its answer: a verified proof, or a disproof that is one. Never waits."""
+        self.over()
+        run = self._running
+        if run is None:
+            return False
+        if any(r.get("tree") is not None and r.get("verified") is True for r in run.replies.values()):
+            return True
+        return self.verdict([run.replies.get(i, {}).get("status") for i in range(self.workers)], False) == DISPROVEN
+
+    def _collect(self, until: float) -> _Running:
+        """Wait for the workers' answers up to `until`: what came. No search is running any more."""
+        run = self._running
+        assert run is not None, "no search was started"
+        while not self.over() and self._receive(until - time.perf_counter()):
+            pass
+        self._running = None
+        return run
+
+    def _close_search(self, run: _Running) -> None:
+        self.last = [run.replies.get(i, {"status": "lost"}) for i in range(self.workers)]
+        if len(run.replies) < len(self._conns):
+            self._stop.set()  # the late ones end their search; their reply is dropped next time
+            self._keep_or_restart(set(run.replies), run.gone)
+        else:
+            self._late = [0] * len(self._conns)
+
+    def drop(self, within: float = DROP_WAIT) -> None:
+        """End the search started, its result not wanted: the workers stop, and their answers are
+        awaited `within` seconds so that the next search finds them free."""
+        if self._running is None:
+            return
+        self._stop.set()
+        self._close_search(self._collect(time.perf_counter() + within))
+
+    def finish(self) -> AdversarialResult:
+        """The result of the search started, once every worker answered (or is late)."""
+        assert self._running is not None, "no search was started"
+        run = self._collect(self._running.deadline)
+        search, settled, started, replies = run.search, run.settled, run.started, run.replies
         proofs = [replies[i] for i in sorted(replies) if replies[i].get("tree") is not None]
         winner = next((r for r in proofs if r.get("verified") and not r.get("imports")),
                       proofs[0] if proofs else None)
         self.grafted = 0
         if winner is not None and winner.get("imports"):
             self.grafted = self._graft(winner["tree"], winner["imports"], set(replies))
-        self.last = [replies.get(i, {"status": "lost"}) for i in range(self.workers)]
-        if len(replies) < len(self._conns):
-            self._stop.set()  # the late ones end their search; their reply is dropped next time
-            self._keep_or_restart(set(replies), gone)
-        else:
-            self._late = [0] * len(self._conns)
+        self._close_search(run)
         statuses = [r.get("status") for r in self.last]
         proving = winner
         rows = None if proving is None else proving["tree"]
@@ -470,7 +546,7 @@ class ParallelProver:
             process.join(timeout=2)
             if process.is_alive():
                 process.terminate()
-        self._processes, self._conns, self._net = [], [], None
+        self._processes, self._conns, self._net, self._running = [], [], None, None
         if self._table is not None:
             self._table.close()
             self._table = None

@@ -742,7 +742,7 @@ class SubgoalPlanner:
         `estimated.<primitive>` (subgoals read where the bound abstains), `reached.after_combat`,
         `unreachable`, `unranked`, `nodes`, `generated`, `lost` (moves that cost me the game), `reached`,
         `rejected`, `hopeless` (rejected at once: not even the relaxed game wins there), `proven`, `judgeNodes`, `ms`,
-        and why it did not start (`skipped.<reason>`)."""
+        `stopped` (`plan`'s `stop` said so) and why it did not start (`skipped.<reason>`)."""
 
     def ban(self, transitions: set[str]) -> None:
         """Leave out the moves the Engine refused."""
@@ -763,15 +763,18 @@ class SubgoalPlanner:
         return "answers" if mover.moves(marking, choices=choices, forced=False) else None
 
     def plan(self, marking: Mapping[str, float], *, max_nodes: int = 4000, max_seconds: float = 10.0,
-             goals: Sequence[Subgoal] | None = None) -> AdversarialResult | None:
+             goals: Sequence[Subgoal] | None = None,
+             stop: Callable[[], bool] | None = None) -> AdversarialResult | None:
         """A verified proof from `marking` through a subgoal, None when none was found within
         `max_nodes` expansions of the search toward the subgoals and `max_seconds` in all.
-        `goals`: these subgoals instead of the combat bound's."""
+        `goals`: these subgoals instead of the combat bound's. `stop`: asked at each turn and by the
+        judge as it searches; the planner gives up once it says so."""
         started = time.perf_counter()
         self.counts = Counter()
         self.reacher.expanded = self.reacher.generated = self.reacher.lost = 0
         deadline = started + max_seconds
         root = self.judge.net.settle(marking)
+        self.judge.stop = stop
         try:
             reason = self.skips(root)
             if reason is not None:
@@ -779,6 +782,7 @@ class SubgoalPlanner:
                 return None
             result = self._plan(root, goals, max_nodes, deadline)
         finally:
+            self.judge.stop = None
             self.counts["nodes"] += self.reacher.expanded
             self.counts["generated"] += self.reacher.generated
             self.counts["lost"] += self.reacher.lost
@@ -829,6 +833,9 @@ class SubgoalPlanner:
         judged: set[Any] = set()
         while searches:
             if self.reacher.expanded >= max_nodes or time.perf_counter() >= deadline:
+                return None
+            if self.judge.stop is not None and self.judge.stop():
+                self.counts["stopped"] += 1
                 return None
             # one turn: up to the next position reached, or one expansion
             turn = min(searches, key=lambda item: item[0].due())
