@@ -26,7 +26,19 @@ from .petri_kinds import (
     toughness_left,
     toughness_of,
 )
-from .petri_net import BIG_GUARD, Expr, Guard, Least, Lin, Transition, carried_const, const, tokens
+from .petri_net import (
+    BIG_GUARD,
+    ORDER,
+    Expr,
+    Guard,
+    Least,
+    Lin,
+    Transition,
+    Unless,
+    carried_const,
+    const,
+    tokens,
+)
 from .petri_zones import BATTLEFIELD_ZONES, COMBAT_SCRATCH, IDLE_ZONES, phase_place, sorcery_window
 
 
@@ -57,6 +69,74 @@ def _deathtouch_mark(dealt: Lin, info: Mapping[str, Any], toughness: Lin) -> Lin
     if "deathtouch" not in info["keywords"]:
         return dealt
     return Lin(dealt.const + toughness.const, (*dealt.terms, *toughness.terms), floor=dealt.floor)
+
+
+TALLIES = ("perms:", "creatures:", "artifacts:", "lands:")
+"""Counts of what is on the battlefield: a move that takes a permanent takes one from them too, so
+its permanent's own place says whether it can be made."""
+
+
+def _terms(e: Expr) -> list[tuple[float, str]]:
+    """The places a weight reads, each with the sign of its effect on the weight."""
+    if isinstance(e, Lin):
+        return [(c, p) for c, p, _ in e.terms]
+    if isinstance(e, Unless):
+        return [(-1.0, e.place), *_terms(e.inner)]
+    if isinstance(e, Least):
+        return [*_terms(e.a), *_terms(e.b)]
+    return [(sign, p) for p in e.places() for sign in (1.0, -1.0)]
+
+
+def _wants(t: Transition, grow: set[str], drop: set[str]) -> None:
+    """Add to `grow` the places whose growth may enable `t` or make it cheaper, to `drop` those
+    whose loss may (what its costs and its inhibitors count). Guards that only put moves in order
+    and the control net's places are left out."""
+    def less(e: Expr) -> None:
+        for c, p in _terms(e):
+            (drop if c > 0 else grow).add(p)
+
+    for p, w in [*t.inputs, *t.reads]:
+        if not p.startswith(TALLIES):
+            grow.add(p)
+        less(w)
+    if t.generic is not None:
+        grow.add(f"mana:{t.generic[0]}")
+        less(t.generic[1])
+    for g in t.guards:
+        if g.family == ORDER:
+            continue
+        (grow if g.op == ">=" else drop).add(g.place)
+        for c, p in _terms(g.rhs):
+            (drop if (c > 0) == (g.op == ">=") else grow).add(p)
+    for places in (grow, drop):
+        places.difference_update([p for p in places if p.startswith(
+            ("phase:", "window:", "attacks:", "Alive:", "Lost:", "fired:"))])
+
+
+def _serves(t: Transition, grow: set[str], drop: set[str]) -> bool:
+    """Whether `t` grows a place of `grow` or takes from one of `drop`."""
+    return any(p in grow for p in (*(p for p, _ in t.outputs), *(b for _, b in t.transfers))) or \
+        any(p in drop for p in (*(p for p, _ in t.inputs), *t.resets, *(a for a, _ in t.transfers)))
+
+
+def _counts_attackers(t: Transition, player: str) -> bool:
+    """Whether an amount or a condition of `t` changes as `player` declares an attacker: it counts
+    attackers, or the creatures of a kind still at home (one that counts both alike, "while its
+    source is there", does not change)."""
+    exprs = [w for _, w in (*t.inputs, *t.reads, *t.outputs)] + ([t.generic[1]] if t.generic is not None else [])
+    counted = [[*_terms(e)] for e in exprs]
+    counted += [[(-1.0, g.place), *_terms(g.rhs)] for g in t.guards if g.family != ORDER]
+    for terms in counted:
+        change: dict[str, float] = defaultdict(float)
+        for c, p in terms:
+            zone, _, rest = p.partition(":")
+            if p == f"attacked:{player}":
+                return True
+            if zone in {"atk", "bf"} and rest.startswith(f"{player}:"):
+                change[rest] += c if zone == "atk" else -c
+        if any(change.values()):
+            return True
+    return False
 
 
 class CombatBuilder(AbilitiesBuilder):
@@ -784,14 +864,61 @@ class CombatBuilder(AbilitiesBuilder):
         declaration, so it ends the attacks its player has left (`attacks:<side>`, filled as the
         step begins and emptied as it ends: 0 in every other step, where the reset does nothing).
         A move meant before the attacks is made in the beginning of combat. Mana abilities need
-        no priority and keep them."""
+        no priority and keep them. A trigger I choose for resolves after the declaration too, those
+        the attacks set off included (CR 508.1m, 508.2): it ends the attacks left the same way (a
+        trigger with nothing to choose: `attack_triggers_wait`)."""
         for t in self.net.transitions.values():
+            if t.kind == "trigger" and not t.urgent:
+                t.resets += [place for p in self.net.players if (place := f"attacks:{p}") not in t.resets]
+                continue
             if t.kind not in {"cast", "activate"} or t.side not in self.net.players or \
                     any(p == sorcery_window(t.side) for p, _ in (*t.inputs, *t.reads)):
                 continue
             place = f"attacks:{t.side}"
             if place not in t.resets:
                 t.resets.append(place)
+
+    def attack_triggers_wait(self) -> None:
+        """A trigger with nothing to choose resolves by itself (`forced_triggers`), so one that an
+        attack sets off would resolve between two declarations of one attack. Where that could
+        change the declarations still to come or read how many are made (`_declaration_readers`),
+        it waits for the end of the declaration (CR 508.1m, 508.2): by itself once no attack is
+        left, else as a move of its controller's (`~declared`) that ends the attacks left. The
+        others keep resolving at once: their order against the declarations shows nowhere. Run
+        last, once every guard and every trigger is known."""
+        for p in self.net.players:
+            left = f"attacks:{p}"
+            for t in self._declaration_readers(p):
+                if t.side == p:
+                    self.net.add(replace(
+                        t, id=f"{t.id}~declared", urgent=False, priority=0, inputs=list(t.inputs),
+                        outputs=list(t.outputs), reads=list(t.reads), transfers=list(t.transfers),
+                        resets=[*t.resets, *([left] if left not in t.resets else [])],
+                        provenance=dict(t.provenance), guards=[*t.guards, Guard(left, ">=", const(1), ORDER)]))
+                t.guards.append(Guard(left, "<=", const(0), ORDER))
+
+    def _declaration_readers(self, player: str) -> list[Transition]:
+        """The forced triggers `player`'s attacks set off that must not resolve before the whole
+        attack is declared: those that may enable another attack or make it cheaper (they grow a
+        place it needs, its mana included, or take from one it counts against it: a tax, a
+        prohibition), themselves or through the urgent moves that follow, and those that count
+        attackers."""
+        attacks = [t for t in self.net.transitions.values() if t.kind == "attack" and t.side == player]
+        fed = {place for t in attacks for place, _ in t.outputs if place.startswith("trig:")}
+        forced = [t for t in self.net.transitions.values() if t.urgent and t.kind == "trigger"
+                  and any(p in fed for p, _ in t.inputs)]
+        if not forced:
+            return []
+        grow: set[str] = set()
+        drop: set[str] = set()
+        for t in attacks:
+            _wants(t, grow, drop)
+        urgent = [t for t in self.net.transitions.values() if t.urgent]
+        while useful := [t for t in urgent if _serves(t, grow, drop)]:
+            urgent = [t for t in urgent if not _serves(t, grow, drop)]
+            for t in useful:
+                _wants(t, grow, drop)
+        return [t for t in forced if _serves(t, grow, drop) or _counts_attackers(t, player)]
 
     def blocked_targets(self) -> None:
         """A move aimed at an attacking creature (its `:attacking` target variant, taken or read
