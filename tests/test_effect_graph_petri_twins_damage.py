@@ -66,6 +66,14 @@ def test_a_double_striker_kills_only_the_creature_it_fights(net: PetriNet) -> No
     assert _dead(after) == 1
 
 
+def test_one_strike_on_two_blockers_is_on_one_of_them(net: PetriNet) -> None:
+    after = _combat(net, ["Rat:opponent:Bear", "Rat:opponent:Bear#help"], attackers__Rat=1, blockers__Bear=2)
+    assert _dead(after) == 0 and after["dmg:opponent:Bear"] == 1
+    # one of them had damage already: it may be the other
+    after = _combat(net, ["Rat:opponent:Bear"] * 2, attackers__Rat=2, blockers__Bear=2, hurt=1)
+    assert _dead(after) == 0 and not after.get("dmg:opponent:Bear")
+
+
 def test_a_damaged_twin_may_stay_out_of_the_fight(net: PetriNet) -> None:
     block = ["Rat:opponent:Bear"]
     assert _dead(_combat(net, block, attackers__Rat=1, blockers__Bear=2, hurt=1)) == 0

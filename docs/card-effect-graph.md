@@ -802,8 +802,8 @@ not which subset, so a swarm of 50 tokens is one attack transition fired up to 5
 - **Two creatures of one kind.** `dmg` is one place per kind. For my kinds, damage dealt to two of
   them adds up, which kills them too soon. For the opponent's kinds it does not add up (`_deaths`):
   while several of a kind fight, only a strike lethal by itself kills (`fatal`), one creature each,
-  and the other damage is forgotten. Damage a kind had before the blocks is forgotten too when one
-  of its creatures fights and another stays out: it may be on the one that stays out. The
+  and once two strikes were made the other damage is forgotten. Damage a kind had before the blocks
+  is forgotten too when one of its creatures fights and there is another: it may be on that one. The
   opponent's creatures may so live longer than they should, never shorter.
 - **End of combat**: attackers go to `tapped` (to `bf` with vigilance), blockers back to `bf`,
   `unblockedHits` and the owed strikes reset. Pumps until end of turn (`powerEot`) land with the

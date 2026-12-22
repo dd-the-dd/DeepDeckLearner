@@ -275,14 +275,14 @@ def _idle(side: str, kind: str) -> list[str]:
 
 def _forget_twins_damage(net: PetriNet, t: Transition, attacking: str) -> None:
     """The pass out of the declare-blockers step: the damage a kind kept apart (`_apart`) already
-    has leaves when one of its creatures fights and another does not. Which one fights was not my
-    choice alone, and it may be another than the damaged one."""
+    has leaves when one of its creatures fights and there is another, fighting or not. Which one
+    meets which was not my choice alone, and the strikes may be on another than the damaged one."""
     big = 1e6
     for (side, kind) in list(net.kinds):
         fighting = f"{'blockedKind' if side == attacking else 'blocking'}:{side}:{kind}"
         marked = f"dmg:{side}:{kind}"
         if _apart(side) and fighting in net.places and marked in net.places:
-            others = Lin(0.0, tuple((big, place, False) for place in _idle(side, kind)), floor=0.0)
+            others = Lin(-big, tuple((big, place, False) for place in (*_idle(side, kind), fighting)), floor=0.0)
             t.inputs.append((marked, Least(tokens(marked), Least(others, tokens(fighting, big)))))
 
 
@@ -298,8 +298,8 @@ def _deaths(net: PetriNet, attacking: str, p: str, a: str, info: Mapping[str, An
     kills too soon.
 
     The opponent's (`_apart`): alone in its situation, the same. With fellows, only a strike lethal
-    by itself kills (`fatal`), one creature each; the net does not know which of them has the rest,
-    so it is forgotten (`:apart`): they live longer than they should, never shorter."""
+    by itself kills (`fatal`), one creature each; after two strikes the net does not know which of
+    them has the rest, so it is forgotten (`:apart`): they live longer than they should, never shorter."""
     toughness = toughness_left(p, a, info)
     marked = f"dmg:{p}:{a}"
     if _apart(p):
@@ -307,11 +307,11 @@ def _deaths(net: PetriNet, attacking: str, p: str, a: str, info: Mapping[str, An
         fatal = net.place(f"fatal:{attacking}:{p}:{a}", "combat", attacking)
         net.add(Transition(
             f"{struck}:apart", "clear", p, info["card"], f"which {a} has the damage is not known", urgent=True,
-            inputs=[(struck, const(1))], guards=[Guard(fellows, ">=", const(2))], resets=[struck, marked]))
+            inputs=[(struck, const(2))], guards=[Guard(fellows, ">=", const(2))], resets=[struck, marked]))
         return [("", [Guard(marked, ">=", toughness), Guard(fellows, "<=", const(1))],
                  [(marked, tokens(marked)), (struck, tokens(struck)), (fatal, tokens(fatal))]),
-                ("#more", [Guard(fatal, ">=", const(1)), Guard(struck, "<=", const(0))],
-                 [(marked, tokens(marked)), (fatal, const(1))])]
+                ("#more", [Guard(fatal, ">=", const(1)), Guard(struck, "<=", const(1))],
+                 [(marked, tokens(marked)), (struck, tokens(struck)), (fatal, const(1))])]
     twice_less = Lin(2 * toughness.const - 1e-6, tuple((2 * c, place, h) for c, place, h in toughness.terms),
                      floor=-1e9)
     twice = Lin(2 * toughness.const, tuple((2 * c, place, h) for c, place, h in toughness.terms), floor=0.0)
