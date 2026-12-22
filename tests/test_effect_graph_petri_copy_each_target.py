@@ -78,6 +78,22 @@ def test_a_pump_aimed_at_my_own_lands_on_each_creature_i_control() -> None:
     assert not after.get("boostEot:opponent:Bear")  # the copies are the caster's creatures
 
 
+def test_two_creatures_with_such_a_trigger_each_get_the_other_s_copy() -> None:
+    # a copy is not cast: aimed at the second creature with the trigger, it pumps it and sets off nothing
+    echo = {**MIRROR, "name": "Echo"}
+    net = build_petri_net([PUMP] * 10 + [MIRROR] * 5 + [echo] * 5 + [BEAR] * 5, [BEAR] * 20)
+    for target in ("Mirror", "Echo"):
+        marking = initial_marking(net, active="me", step="main1")
+        marking.update({"hand:me:Pump": 1, "hand:me": 1, "mana:me": 1, "mana:me:U": 1,
+                        "bf:me:Mirror": 1, "bf:me:Echo": 1, "bf:me:Bear": 1, "creatures:me": 3, "perms:me": 3})
+        move = next(t for t in net.transitions.values() if t.card == "Pump" and t.provenance.get("target") == target
+                    and t.provenance.get("copiesForEach") and net.enabled(marking, t))
+        after = net.settle(net.fire(marking, move))
+        assert {k: after.get(f"boostEot:me:{k}") for k in ("Mirror", "Echo", "Bear")} == \
+            {"Mirror": 2, "Echo": 2, "Bear": 2}, target
+        assert not any(v > 0 and p.startswith("copy:") for p, v in after.items())
+
+
 def test_a_spell_cast_trigger_with_a_spell_filter_watches_only_those_spells() -> None:
     watcher = {"name": "Watcher", "typeLine": "Creature — Bird", "manaCost": "{1}{U}", "power": "1",
                "toughness": "1",

@@ -270,6 +270,13 @@ class StackBuilder(CombatBuilder):
         variant aimed at any other kind is not built (`copyForEach:` unclassified)."""
         from .graph import other
 
+        # the spells' single-target variants as they are before any trigger adds its copies to them: a
+        # copy is not cast, so it sets off no such trigger, even aimed at another creature that has one
+        plain = [replace(v, inputs=list(v.inputs), reads=list(v.reads), outputs=list(v.outputs), guards=list(v.guards),
+                         transfers=list(v.transfers), resets=list(v.resets), provenance=dict(v.provenance))
+                 for v in self.net.transitions.values()
+                 if v.kind == "cast" and v.id in self.target_bases and not v.provenance.get("targets")
+                 ] if self.target_cast_triggers else []
         for side, name, casters, item, rule in self.target_cast_triggers:
             alternatives = _copies_for_each_target(rule) or []
             only = item.get("targets") or {}
@@ -313,7 +320,7 @@ class StackBuilder(CombatBuilder):
                 if effect == "gainControlPermanent":
                     self._steal_each(t, caster, (side, str(kind)), copies)
                     self._gained_each(t, spell, caster, (side, str(kind)), copies)
-                elif not self._copy_each(t, base, caster, (side, str(kind)), copies):
+                elif not self._copy_each(t, base, caster, (side, str(kind)), copies, plain):
                     self.net.unclassified[f"copyForEach:{effect}"] += 1
                     continue
                 self._repeat_player_effects(t, base, caster, (side, str(kind)), copies)
@@ -372,7 +379,7 @@ class StackBuilder(CombatBuilder):
         return w
 
     def _copy_each(self, t: Transition, base: Transition, caster: str, aimed: tuple[str, str],
-                   copies: Sequence[tuple[str, str, list[str]]]) -> bool:
+                   copies: Sequence[tuple[str, str, list[str]]], plain: Sequence[Transition]) -> bool:
         """The copies of a cast `t` of one target (`copies_for_each_target`), each its spell's own
         effect on one other creature: per other kind of `copies` that a variant of the same spell
         (`target_bases`) is aimed at, `t` puts a pending copy `copy:{caster}:{base.id}@{q}:{k}`
@@ -381,10 +388,9 @@ class StackBuilder(CombatBuilder):
         (damage marked or lethal, a pump, a removal, ...), not the spell's costs nor its card's
         moves (a copy is not cast, CR 707.10). One copy per kind: what the net tracks of a kind
         (its marked damage, its bonus) is one creature's. With its target gone, the copy fizzles
-        (CR 608.2b). False when no other kind has a variant."""
-        variants = [v for v in self.net.transitions.values()
-                    if self.target_bases.get(v.id) is base and v.kind == base.kind
-                    and not v.provenance.get("targets") and not v.provenance.get("copiesForEach")]
+        (CR 608.2b). `plain`: the variants of every spell without any copies, those aimed at a
+        creature with such a trigger of its own included. False when no other kind has a variant."""
+        variants = [v for v in plain if self.target_bases.get(v.id) is base]
         made = False
         for q, k, zones in copies:
             if (q, k) == aimed:
