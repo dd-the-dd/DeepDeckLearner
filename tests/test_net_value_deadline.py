@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 import pytest
-from deepdeck_agent import AgentConfig, AgentRunner, Decision, PlaySpeed, ServerTarget
+from deepdeck_agent import Agent, AgentConfig, AgentRunner, Decision, PlaySpeed, ServerTarget
 from test_net_adversary import BEAR, ME, MOUNTAIN, OX, WURM, Stub
 from test_net_ahead import WAIT, seen, until
 from test_net_value import CAST, PASS, agent_with, facing_the_wurm, plan, race
@@ -160,6 +160,16 @@ def test_with_no_time_to_ask_how_playbook_v2s_action_goes_out(clock: Clock, monk
     assert move == "pass" and agent.value_counters["kept.late"] == 1 and agent.fallback.calls == 3
 
 
+class Wrapper(Agent):
+    """An agent around another, as the one that records a game is."""
+
+    def __init__(self, delegate: Agent) -> None:
+        self.delegate = delegate
+
+    async def make_decision(self, decision: Decision) -> Any:
+        return await self.delegate.make_decision(decision)
+
+
 def test_the_runner_tells_the_agent_each_deadline() -> None:
     agent = agent_with(BEAR, MOUNTAIN)
     told: list[float] = []
@@ -167,7 +177,7 @@ def test_the_runner_tells_the_agent_each_deadline() -> None:
     config = AgentConfig(agent_id="com.test.deadline", name="Test", version="0.1.0", author="Test",
                          formats=("legacy",), agent_type="rules_engine", speeds=(PlaySpeed.MS_100,))
     runner = pass_deadlines(AgentRunner(agent=agent, config=config, target=ServerTarget.local("http://127.0.0.1:1"),
-                                        speed=PlaySpeed.MS_100))
+                                        speed=PlaySpeed.MS_100), Wrapper(agent))
     sent: list[dict[str, Any]] = []
 
     class Socket:
