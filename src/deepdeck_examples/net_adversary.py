@@ -130,6 +130,10 @@ LOOP_SHORTCUT_EVENT = "loopShortcutCompleted"
 stopped)."""
 
 
+DECLINE, PERFORM = "Decline", "Perform the optional effects"
+"""The Engine's two options for the effects of a "you may" with nothing to pay."""
+
+
 class AdversarialPlannerAgent(NetPlannerAgent):
     """Playbook v3.1 around a fallback agent (Playbook v2)."""
 
@@ -472,6 +476,21 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
         return step
+
+    async def _combat_plan(self, decision: Decision) -> dict[str, Any]:
+        """The combat's declarations, and what the attack triggers they set off do in the plan:
+        the Engine puts them all on the stack once the attackers are declared, and asks their
+        order, their targets and their options before the plan's next move."""
+        plan = await super()._combat_plan(decision)
+        if decision.kind == "attackers" and "todo" in plan:
+            net = plan["net"]
+            steps = _attack_triggers(net, plan["result"].plan)
+            first = steps[0] if steps else None
+            self._trigger_aims = _trigger_aims(net, steps, first)
+            self._trigger_players = _trigger_players(net, steps, first)
+            self._payments = _trigger_payments(net, steps, first)
+            self._rest = (net, steps[1:]) if len(steps) > 1 else None
+        return plan
 
     def _search_plan(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         started = time.perf_counter()
@@ -1944,9 +1963,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._explanation = {"kind": decision.kind, "choice": str(value),
                                  "reason": f"The plan's trigger pays {value}.", "netPlan": {"model": MODEL}}
             return decision.choose_number(value)
-        if not decision.request_id.startswith("optionalPayment:"):
+        optional = [o for o in choice.get("options") or [] if isinstance(o, str)] == [DECLINE, PERFORM]
+        if not optional and not decision.request_id.startswith("optionalPayment:"):
             return None
-        options = [a for a in decision.actions if _declines(a) == declined]
+        if optional:  # "you may" with nothing to pay
+            answer = DECLINE if declined else PERFORM
+            options = [a for a in decision.actions
+                       if [answer] in list((a.raw.get("decisions") or {}).values())]
+        else:
+            options = [a for a in decision.actions if _declines(a) == declined]
         if discards is not None:
             options = [a for a in options if any(_same_card(discards, _card_name(decision, i))
                                                  for i in _paid_cards(a))]
@@ -1955,7 +1980,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         del self._payments[k]
         return self._aimed_choice(decision, options[0], "planned.payment",
                                   f"{options[0].label or options[0].id}: the plan's trigger "
-                                  f"{'does not pay' if declined else 'pays'}.")
+                                  f"{('declines' if declined else 'accepts') if optional else 'does not pay' if declined else 'pays'}.")
 
     def _planned_dredge(self, decision: Decision) -> DecisionResponse | None:
         """The card the plan dredges instead of a draw (`_dredge_after`): the option of the draw's
@@ -2632,6 +2657,21 @@ def _riot_option(action: Action) -> str | None:
     return None
 
 
+def _attack_triggers(net: PetriNet, plan: Sequence[Step]) -> list[Step]:
+    """The plan's first attack, then the triggers it resolves before its next move or pass, the
+    other attacks and the mana that pays for them left out ([]: it does not attack now)."""
+    out: list[Step] = []
+    for s in plan:
+        kind = net.transitions[s.transition].kind
+        if kind == "attack":
+            out = out or [s]
+        elif kind not in NOT_ACTIONS:
+            break
+        elif out and kind != "mana":
+            out.append(s)
+    return out
+
+
 def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], str, bool, int | None]]:
     """The targets the triggers right after `step` in `plan` (before its next move) pick
     (`trigger:...@<kind>`, provenance `target`), and the permanent an Aura a trigger returns to
@@ -2649,11 +2689,14 @@ def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> lis
         returned, enchants = t.provenance.get("returns"), t.provenance.get("enchants")
         attaches = isinstance(returned, str) and isinstance(enchants, str)
         kind = enchants if attaches else t.provenance.get("target")
-        if t.kind == "trigger" and "chosen" in t.provenance and isinstance(t.provenance.get("picks"), str):
-            # the card of my graveyard a trigger that paid a chosen number returns
-            out.append((frozenset({_fold(str(_acting_card(net, t)))}), str(t.provenance["picks"]),
-                        t.side not in (None, "me"), None))
-            continue
+        picked = t.provenance.get("picks")
+        if t.kind == "trigger" and isinstance(picked, str):
+            # the card it moves (from a graveyard: its target as it is put on the stack)
+            owner = next((p.split(":", 2)[1] for p, _ in t.inputs
+                          if p.startswith(("gy:", "hand:", "lib:")) and p.split(":", 2)[2:] == [picked]), t.side or "me")
+            out.append((frozenset({_fold(str(_acting_card(net, t)))}), picked, owner != "me", None))
+            if not attaches:
+                continue  # an Aura: then the creature it enchants, asked as it enters
         if t.kind != "trigger" or not isinstance(kind, str):
             continue
         side = _target_side(net, t, kind)
@@ -2687,17 +2730,23 @@ def _trigger_payments(net: PetriNet, plan: Sequence[Step],
                       step: Step | None) -> list[tuple[frozenset[str], bool, str | None, int | None]]:
     """The "you may pay ..." triggers of mine right after `step` in `plan` (before its next move):
     (their card, the plan declines, the card it discards to pay, the number it pays), once per
-    firing, in order."""
+    firing, in order. "You may" effects with no payment too, when the plan declines one of that
+    card's: each of its triggers then, to tell them apart."""
     out: list[tuple[frozenset[str], bool, str | None, int | None]] = []
     start = next((i for i, s in enumerate(plan) if s is step), None)
     if start is None:
         return out
+    ahead: list[tuple[Step, Transition]] = []
     for s in plan[start + 1:]:
         t = net.transitions[s.transition]
         if t.kind not in NOT_ACTIONS:
             break
+        if t.kind == "trigger" and t.side in (None, "me") and not t.provenance.get("unmet"):
+            ahead.append((s, t))
+    refused = {_acting_card(net, t) for _, t in ahead if t.provenance.get("declined") is True}
+    for s, t in ahead:
         declined = t.provenance.get("declined") is True
-        if t.kind != "trigger" or t.side not in (None, "me") or not (declined or t.provenance.get("optional")):
+        if not (t.provenance.get("optional") or _acting_card(net, t) in refused):
             continue
         discards, number = t.provenance.get("discards"), t.provenance.get("chosen")
         out += [(frozenset(_names(_acting_card(net, t))), declined, discards if isinstance(discards, str) else None,

@@ -1258,6 +1258,10 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
 - A proven line is followed decision by decision. The Engine's position is matched against the
   proof tree's OR nodes on the comparator's whole view (next section), not on a few counters. A
   granted keyword counts as its base kind, since the Engine's position does not show it.
+- What a trigger of mine asks is answered from the plan's steps right after the move that set it off:
+  the card it returns, its target, the creature a returned Aura enchants, a payment or a "you may"
+  the plan declines. Once the attackers are declared, the attack triggers of the whole declaration
+  are read together (`_attack_triggers`), their order from the plan's.
 - The line is followed in the net it was proven in, even when the cards seen since would build
   another net (a creature stolen from the opponent leaves its zones). Before, such a line was
   dropped silently and a fresh search could give up.
