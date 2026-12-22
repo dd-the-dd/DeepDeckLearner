@@ -14,8 +14,10 @@ from test_search_golden import CREATURES, MOUNTAIN, damage_spell
 
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Expectimax, Holdings
 from deepdeck_examples.effect_graph.components import DEFAULTS, EVALUATORS, Evaluator
+from deepdeck_examples.effect_graph.deck_lines import DeckLine, DeckLines, Need, Potential, Way
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.scenarios import Choice, ScenarioSearch
+from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.effect_graph.win_share import WinShare
 
 BEAR, PUP = creature("Bear", 2, 2), creature("Pup", 1, 1)
@@ -293,3 +295,61 @@ def test_a_reading_the_clock_stops_is_left_out_never_cut_short() -> None:
     assert late.truncated and late.best is None and not late.lines
     partial = ScenarioSearch(share(net)).choose(marking, max_seconds=0.02)
     assert all(full[line.label] == round(line.value, 4) for line in partial.lines)
+
+
+# -- cards drawn on the way
+
+
+def glance(cards: int = 1) -> dict[str, Any]:
+    """An instant that costs nothing and draws."""
+    return {"name": "Glance", "typeLine": "Instant", "manaCost": "{0}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"},
+        "effects": [{"kind": "drawCards", "count": {"kind": "integer", "value": cards},
+                     "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+
+
+def drawing(step: str, *, cards: int = 1, library: int = 50, lines: bool = False,
+            investment: bool = True) -> tuple[float, float]:
+    """(the best value of a line that casts Glance, the value of passing) on an empty board."""
+    net = build_petri_net([glance(cards), BEAR, MOUNTAIN], [BEAR])
+    marking = initial_marking(net, active="me", step=step, life=20, library=library)
+    marking.update({"hand:me": 1, "hand:me:Glance": 1, "lib:me:Bear": min(4, library),
+                    "lib:me:Mountain": max(0, library - 4)})
+    evaluator = share(net)
+    if lines:
+        bear = DeckLine(("Bear",), (Need((Way("Bear", 0),)),), 0.5)
+        evaluator.potential = Potential(net, DeckLines([bear]), clock=True)
+    choice = ScenarioSearch(evaluator, investment=investment).choose(marking, settled=True, max_seconds=600)
+    cast = [line.value for line in choice.lines if "Glance" in line.label]
+    held = [line.value for line in choice.lines if "Glance" not in line.label]
+    assert cast and held, values(choice)
+    return max(cast), max(held)
+
+
+@pytest.mark.parametrize("step", ["upkeep", "main1", "declareAttackers", "main2"])
+@pytest.mark.parametrize("cards", [1, 3])
+@pytest.mark.parametrize("lines", [False, True])
+@pytest.mark.parametrize("investment", [False, True])
+def test_a_free_card_is_never_worth_less_than_a_pass(step: str, cards: int, lines: bool, investment: bool) -> None:
+    cast, held = drawing(step, cards=cards, lines=lines, investment=investment)
+    assert cast >= held - 1e-9
+    if lines:
+        assert cast > held  # one more look at the library for the line's piece
+
+
+@pytest.mark.parametrize("step", ["main1", "main2"])
+def test_a_library_about_to_run_out_is_still_a_way_to_lose(step: str) -> None:
+    cast, held = drawing(step, library=3)
+    assert held == 0.0 and cast == pytest.approx(-1 / 3)
+    cast, held = drawing(step, cards=2, library=1)  # the second draw is from an empty library
+    assert held == 0.0 and cast == -1.0
+
+
+def test_what_a_draw_sets_off_still_counts() -> None:
+    net, marking = setup({}, {})
+    evaluator = share(net)
+    before = net.settle(marking)
+    after = {**before, "libOut:me": before.get("libOut:me", 0) + 1, "lifeLost:me": 1}
+    root = evaluator.rebased(before, before, (Step("draw:me"), after))
+    assert root["libOut:me"] == after["libOut:me"] and root.get("lifeLost:me", 0) == 0
+    assert evaluator.signed(root, after, "me") == pytest.approx(-0.05)

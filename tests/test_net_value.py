@@ -351,6 +351,22 @@ def test_a_life_i_pay_is_no_damage_of_theirs() -> None:
     assert asyncio.run(agent.make_decision(a_land_that_pays(6, theirs=1))).action_id == "pass"
 
 
+def test_a_card_i_draw_is_no_damage_of_theirs() -> None:
+    glance = {"name": "Glance", "typeLine": "Instant", "manaCost": "{0}", "rules": [{
+        "kind": "spellAbility", "source": {"kind": "self"},
+        "effects": [{"kind": "drawCards", "count": {"kind": "integer", "value": 1},
+                     "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    for step in ("precombatMain", "postcombatMain"):
+        agent = agent_with(glance, MOUNTAIN, BEAR, stub=Last())
+        asked = race("priority", [PASS, {"id": "draw", "kind": "castSpell", "cardInstanceId": "h1",
+                                         "label": "Cast Glance from hand"}], step)
+        me, them = asked.game.raw["players"]
+        me.update({"life": 20, "battlefield": [], "hand": [{"instanceId": "h1", "definition": glance}]})
+        them["battlefield"] = []
+        assert asyncio.run(agent.make_decision(asked)).action_id == "draw"
+        assert agent.value_counters["kept"] == 1 and agent.value_counters["override"] == 0
+
+
 def test_the_record_says_what_a_decision_did() -> None:
     agent = agent_with(GROVE, MOUNTAIN, BEAR, stub=Last(), investment=False)
     assert agent.decision_record() is None
