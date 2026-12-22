@@ -152,9 +152,10 @@ def _aura_granted_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, 
     return out
 
 
-def _types_accept(types: frozenset[str], where: Any) -> bool | None:
+def _types_accept(types: frozenset[str], where: Any, subtypes: frozenset[str] | None = None) -> bool | None:
     """Whether a permanent of card types `types` passes a filter's type tests: True or False
-    when they settle it, None when other tests (a colour, a power, a name) decide."""
+    when they settle it, None when other tests (a colour, a power, a name) decide. `subtypes`
+    (folded): its subtypes when they are known, which settle a subtype test too."""
     from .walker import BASIC_TYPES
 
     if not isinstance(where, Mapping):
@@ -164,16 +165,30 @@ def _types_accept(types: frozenset[str], where: Any) -> bool | None:
         return str(where.get("value")) in types
     if kind == "subtypeContains" and where.get("value") in BASIC_TYPES:
         return None if "Land" in types else False  # a basic land type is a land's
+    if kind == "subtypeContains" and subtypes is not None:
+        return str(where.get("value")).casefold() in subtypes
     if kind == "not":
-        inner = _types_accept(types, where.get("operand"))
+        inner = _types_accept(types, where.get("operand"), subtypes)
         return None if inner is None else not inner
     if kind in {"and", "or"}:
-        found = [_types_accept(types, w) for w in where.get("operands") or []]
+        found = [_types_accept(types, w, subtypes) for w in where.get("operands") or []]
         settled, unsettled = (False, True) if kind == "and" else (True, False)
         if settled in found:
             return settled
         return unsettled if found and all(r is unsettled for r in found) else None
     return None
+
+
+def _changes_subtypes(node: Any) -> bool:
+    """Whether some rule gives, sets or names subtypes other than by a filter on them (changeling,
+    "becomes a Goblin in addition to its other types"): a printed type line may then not tell a
+    permanent's subtypes."""
+    if isinstance(node, Mapping):
+        kind = str(node.get("kind") or "")
+        return kind != "subtypeContains" and any(word in kind.casefold() for word in ("subtype", "creaturetype")) or \
+            "changeling" in (kind.casefold(), str(node.get("keyword") or "").casefold()) or \
+            any(_changes_subtypes(value) for value in node.values())
+    return isinstance(node, list) and any(_changes_subtypes(value) for value in node)
 
 
 def _starting_loyalty(definition: Mapping[str, Any]) -> int | None:
@@ -469,6 +484,8 @@ class BuilderCore:
         self.damage_triggers: list[tuple[str, str, str, Mapping[str, Any]]] = []
         """"Whenever this creature is dealt damage": (trigger place, side, card, event) for
         `damage_signals`."""
+        self._subtypes_change: bool | None = None
+        """Whether a rule of either list changes subtypes (`_printed_subtypes`), read once."""
         self.enter_listeners: dict[str, list[tuple[str, str, str, Any]]] = defaultdict(list)
         """Side whose permanents are watched to the "whenever a <filter> enters" triggers that
         listen: (trigger place, side, card, the event's filter), fed by `enters_signal`."""
@@ -907,13 +924,15 @@ class BuilderCore:
         """A permanent of card types `types` enters under `side`'s control (CR 603.6a): the
         "whenever a <filter> enters" triggers watching that side whose filter's type tests it
         passes (an artifact fires "whenever an artifact enters", not "whenever a creature enters";
-        a test the types do not settle, a colour or a power, lets it through). While a static says
+        a subtype test is read on the entering card's type line, `_printed_subtypes`; a test
+        neither settles, a colour or a power, lets it through). While a static says
         that such permanents entering cause no abilities to trigger, it feeds no trigger of the
         players it names (`_quiet_places`)."""
         kinds = frozenset(types)
+        subtypes = self._printed_subtypes(side, entering)
         out: list[tuple[str, Expr]] = []
         for place, s, card, where in self.enter_listeners.get(side, []):
-            if _types_accept(kinds, where) is False or (arc := self._fed(place, s, card, entering)) is None:
+            if _types_accept(kinds, where, subtypes) is False or (arc := self._fed(place, s, card, entering)) is None:
                 continue
             if entering is not None:
                 quiet, always = self._quiet_places(side, entering, s, land="Land" in kinds and "Creature" not in kinds)
@@ -924,6 +943,24 @@ class BuilderCore:
                     arc = (arc[0], Lin(weight.const, (*weight.terms, *((-BIG_GUARD, q, False) for q in quiet))))
             out.append(arc)
         return out
+
+    def _printed_subtypes(self, side: str, entering: str | None) -> frozenset[str] | None:
+        """The subtypes (folded) of the card that `entering` (a card or a kind of `side`'s) is, on
+        its type line; None when no list defines it, or when a rule of either list changes
+        subtypes (`_changes_subtypes`)."""
+        from .cast_profile import subtypes
+
+        if self._subtypes_change is None:
+            self._subtypes_change = any(_changes_subtypes(d.get("rules")) for owned in self.definitions.values()
+                                        for d in owned.values())
+        if entering is None or self._subtypes_change:
+            return None
+        info = self.net.kinds.get((side, entering)) or {}
+        card = str(info.get("card") or entering).removeprefix("stolen:")
+        definition = self.definitions.get(side, {}).get(card) or self.definitions.get(_other(side), {}).get(card)
+        if definition is None:
+            return None
+        return frozenset(word.casefold() for word in subtypes(str(definition.get("typeLine") or "")))
 
     def _fed(self, place: str, side: str, card: str, entering: str | None) -> tuple[str, Expr] | None:
         """The arc a signal puts on trigger `place` of `side`'s `card` (`signal`): its per-kind
