@@ -274,6 +274,8 @@ class EffectsBuilder(StaticsBuilder):
         draw_paths = {(e["from"], e["provenance"].get("path")) for e in edges
                       if e["type"] == "consumes" and str(e["from"]).endswith(":library")}
         ability_card = self.definitions.get(side, {}).get(name) or {}
+        # per player and cards looked at: how many left the library, and the weight they left with
+        looked: dict[tuple[str, str], tuple[float, Expr | None]] = {}
         self._departed_arcs[ability] = []  # this reading's, not an earlier one's
         self._event_arcs[ability] = []
 
@@ -527,7 +529,22 @@ class EffectsBuilder(StaticsBuilder):
                     outputs.append((owed, const(1)))
                     self.owed_picks[owed] = (edge, source, target, name)
                     continue
-                if source == "library" and target == "graveyard":
+                if source == "library" and target in {"graveyard", "exile"} and edge.get("looked") and \
+                        amount.constant() is not None:
+                    # cards looked at on top of a library, some exiled, the rest put into the
+                    # graveyard: they leave it together, from the top
+                    into, library = {"graveyard": "gy", "exile": "exile"}[target], f"lib:{owner}"
+                    before, leaving = looked.get((owner, str(edge["looked"])), (0.0, None))
+                    if leaving is not None:
+                        inputs[:] = [arc for arc in inputs if arc[1] is not leaving]
+                        outputs[:] = [arc for arc in outputs if arc[0] != f"libOut:{owner}" or arc[1] is not leaving]
+                    together = Least(const(before + (amount.constant() or 0.0)), tokens(library))
+                    looked[(owner, str(edge["looked"]))] = (before + (amount.constant() or 0.0), together)
+                    inputs.append((library, together))
+                    outputs += [(f"libOut:{owner}", together),
+                                (f"{into}:{owner}", together if not before else
+                                 Least(amount, Lin(-before, ((1.0, library, False),), floor=0.0)))]
+                elif source == "library" and target == "graveyard":
                     # mill: cards removed from the library, a counter that only grows
                     taken = Least(amount, tokens(f"lib:{owner}"))
                     inputs.append((f"lib:{owner}", taken))
