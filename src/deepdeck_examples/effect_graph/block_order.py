@@ -41,10 +41,10 @@ cases, both checked on the net, never assumed:
 
 Combat damage is not the declaration's immediate successor (my priority, the first-strike step,
 each side's windows come between), and the combat's own places (`pair:`, `owedA:`, `firstB:` ...)
-differ between two declarations until the pass into the end-of-combat step resets them. So the
-grouping point is the first marking of that step: the earliest one where two declarations can be
-equal, reached only through positions where neither side had a choice the argument above leaves
-out. The key is the exact marking (`marking_key`), nothing coarser: a declaration is never
+differ between two declarations until the pass out of the end-of-combat step resets them and
+sends the blockers home (`combat_pass_arcs`). So the grouping point is the marking right after
+that pass: the earliest one where two declarations can be equal, reached only through positions
+where neither side had a choice the argument above leaves out. The key is the exact marking (`marking_key`), nothing coarser: a declaration is never
 dropped or merged because it looks worse. Whenever a condition fails (the opponent has a reply
 on the way, a draw comes, I have no pass, combat does not end within `COMBAT_PASSES`), the
 declaration is an ordinary reply of the tree, as under `DECLARED`.
@@ -112,13 +112,14 @@ class BlockOrder(BlockAnswers):
                    for _, child in mover.moves(marking, choices=choices, forced=False))
 
     def _combat_outcome(self, marking: Mapping[str, float]) -> tuple[dict[str, float], tuple[Step, ...], bool]:
-        """From a block declaration, both sides only pass until combat ends or the game does (a
-        draw waiting is made first), as `_survives_combat` plays it: (the marking reached, the
-        steps taken, quiet). Quiet: every step was a pass of mine, nothing waited on the stack,
-        and before each of them the pass was the opponent's only reply (`_only_pass`); and the
-        walk ended by itself (the game over, or the end-of-combat step), not for want of a pass
-        or of passes (`COMBAT_PASSES`). Only a quiet outcome answers a declaration without a
-        search (the module's docstring)."""
+        """From a block declaration, both sides only pass until combat is over or the game is (a
+        draw waiting is made first), as `_survives_combat` plays it and one pass further, out
+        of the end-of-combat step (that pass drops the combat's own places): (the marking
+        reached, the steps taken, quiet). Quiet: every step was a pass of mine, nothing waited
+        on the stack, and before each of them the pass was the opponent's only reply
+        (`_only_pass`); and the walk ended by itself (the game over, or combat), not for want of
+        a pass or of passes (`COMBAT_PASSES`). Only a quiet outcome answers a declaration without
+        a search (the module's docstring)."""
         current = dict(marking)
         passes: list[Step] = []
         quiet = True
@@ -128,9 +129,10 @@ class BlockOrder(BlockAnswers):
             if self.terminal(current, horizon=False) is not None:
                 done = True
                 break
-            if current.get(end, 0.0) >= 1 or not self.my_turn(current):
+            if not self.my_turn(current):
                 done = True
                 break
+            ending = current.get(end, 0.0) >= 1
             ready = self.net.enabled_transitions(current)
             step = next((t for t in ready if t.kind == "draw"), None) or \
                 next((t for t in ready if t.kind == "pass"), None)
@@ -141,18 +143,21 @@ class BlockOrder(BlockAnswers):
                 quiet = False
             current = self.net.settle(self.net.fire(current, step))
             passes.append(Step(step.id))
+            if ending:
+                done = True  # the pass out of the end-of-combat step: combat is over
+                break
         if not done:
             quiet = False  # out of passes, or no pass to make: the last marking, never as quiet
         return current, tuple(passes), quiet
 
     def _block_outcome(self, marking: Mapping[str, float]) -> tuple[int, dict[str, float], tuple[Step, ...]]:
-        """(`WON`, `WON_UNSURE`, `GROUPED` or `PLAIN`; the marking as combat ends; my passes to
+        """(`WON`, `WON_UNSURE`, `GROUPED` or `PLAIN`; the marking once combat is over; my passes to
         it) for the declaration that left `marking`."""
         end, passes, quiet = self._combat_outcome(marking)
         over = self.terminal(end, horizon=False)
         if over == "win":
             return (WON if quiet else WON_UNSURE), end, passes
-        if quiet and over is None and passes and end.get(phase_place(self.player, "endCombat"), 0.0) >= 1:
+        if quiet and over is None and passes and self.my_turn(end):
             return GROUPED, end, passes
         return PLAIN, end, passes
 
@@ -162,7 +167,7 @@ class BlockOrder(BlockAnswers):
 
     def block_value(self, before: Mapping[str, float], after: Mapping[str, float]) -> BlockValue:
         """What a declaration is worth to the defender (`BlockValue`): `before` the position the
-        blocks are declared in, `after` the marking as combat ends (`_combat_outcome`). Read from
+        blocks are declared in, `after` the marking once combat is over (`_combat_outcome`). Read from
         the two markings alone; `block_evaluator`, when set, gives my P(win) after it."""
         if self.terminal(after, horizon=False) == "win":
             return (0.0, 0.0, 0.0, 0.0)
