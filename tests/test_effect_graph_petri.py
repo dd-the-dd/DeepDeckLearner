@@ -947,7 +947,8 @@ def test_a_landfall_trigger_adds_mana_and_pumps_its_own_creature() -> None:
     marking.update({"hand:me": 1, "hand:me:Forest": 1, "bf:me:Snake": 1, "bf:me:Behemoth": 1, "creatures:me": 2})
     marking = net.settle(net.fire(marking, "play:me:Forest"))
     assert marking["trig:me:Snake:0"] == 1  # a colour to choose: it waits for its controller
-    assert not marking.get("trig:me:Behemoth:0")  # nothing to choose: it resolved on its own
+    # nothing to choose, but set off with the other one: which goes first is my choice
+    assert marking["trig:me:Behemoth:0"] == 1 and "trigger:me:Behemoth:0~ordered" in net.transitions
     marking = net.settle(net.fire(marking, "trigger:me:Snake:0:G"))
     assert marking["mana:me:G"] == 1 and marking["mana:me"] == 1
     assert marking["boostEot:me:Behemoth"] == 2 and marking["toughEot:me:Behemoth"] == 2

@@ -1210,6 +1210,11 @@ A trigger with nothing to choose resolves by itself (`forced_triggers`, urgent).
 state-based action (`AFTER_CHECKS`, CR 704.3): with two "-1/-1 on each creature" waiting, the creatures
 the first one kills are dead, and what their deaths make is there, before the second one resolves.
 
+My triggers put on the stack at once resolve in the order I choose (CR 603.3b). In my main phases, while a
+trigger of mine that asks me something (a "you may", a target) waits, those with nothing to choose are moves
+too (`own_trigger_order`, `~ordered`). The net keeps no order of the stack, so once a trigger has resolved
+and another is set off (`trigLate`), those with nothing to choose go first again.
+
 A bonus or malus until end of turn is kept per creature kind. It is spent once no creature of the kind is
 left (`turn_bonuses_leave`), so a creature that enters or comes back later does not have it. One entering
 while another of its kind is there still shares it.

@@ -33,6 +33,7 @@ from .petri_kinds import UNKNOWN_KINDS, lineage, power_of, toughness_of
 from .petri_net import (
     AFTER_CHECKS,
     BIG_GUARD,
+    ORDER,
     Expr,
     Guard,
     Least,
@@ -912,6 +913,61 @@ class AbilitiesBuilder(CastsBuilder):
             for t in ts:
                 if t.urgent and t.kind == "trigger":
                     t.priority = min(t.priority, AFTER_CHECKS)
+
+    def own_trigger_order(self) -> None:
+        """My triggers put on the stack at once resolve in the order I choose (CR 603.3b): in my
+        main phases, while one of them asks me something (a "you may", a target: a move of mine),
+        those with nothing to choose are moves too (`~ordered`) instead of resolving first.
+
+        The net keeps no order of the stack, so the choice is only there while it is certain that
+        none of the forced triggers came after one that asks (it would be above it, CR 405.5):
+        `trigAged` marks that a trigger resolved while one that asks was left waiting, and
+        `trigLate` that a forced one was set off since; then the forced ones go first, as they do
+        outside my main phases. Run last, once every guard is known. For my side only: the
+        opponent's forced triggers resolve first."""
+        side = "me"
+        asking: dict[str, bool] = {}
+        forced: list[Transition] = []
+        for t in self.net.transitions.values():
+            for place, _ in t.inputs:
+                if place.startswith(f"trig:{side}:") and t.kind == "trigger" and not t.provenance.get("noTarget"):
+                    asking[place] = asking.get(place, False) or not t.urgent
+                    if t.urgent:
+                        forced.append(t)
+        asks = sorted(p for p, asked in asking.items() if asked)
+        waits = {p for p, asked in asking.items() if not asked}
+        forced = [t for t in forced if any(p in waits for p, _ in t.inputs)]
+        if not asks or not forced:
+            return
+        aged = self.net.place("trigAged", "rule", side, conserved=False)
+        late = self.net.place("trigLate", "rule", side, conserved=False)
+        window = sorcery_window(side)
+        waiting = tuple((1.0, p, False) for p in asks)
+        for t in list(self.net.transitions.values()):
+            taken = sum(w.constant() or 1.0 for p, w in t.inputs if p in asks)
+            if any(p in waits for p, _ in t.outputs):
+                # a forced trigger set off: by what a trigger did (a death it caused comes with the
+                # others of the same check), or by any other move while one that asks waits
+                older = ((1.0, aged, False),) if t.urgent and t.kind != "trigger" else waiting
+                already = () if taken else ((-BIG_GUARD, late, False),)  # taking one spends the mark
+                t.outputs.append((late, Least(const(1), Lin(-taken if older is waiting else 0.0,
+                                                            (*older, *already), floor=0.0))))
+            if t.kind == "trigger" or taken:
+                t.resets.append(aged)
+                t.outputs.append((aged, Least(const(1), Lin(-taken, waiting, floor=0.0))))
+            if taken:
+                t.resets.append(late)
+        rest = tuple((-1.0, p, False) for p in asks[1:])
+        for t in forced:
+            self.net.add(replace(
+                t, id=f"{t.id}~ordered", urgent=False, priority=0, inputs=list(t.inputs), outputs=list(t.outputs),
+                resets=list(t.resets), transfers=list(t.transfers), provenance=dict(t.provenance),
+                reads=[*t.reads, (window, const(1))],
+                guards=[*t.guards, Guard(asks[0], ">=", Lin(1.0, rest, floor=-BIG_GUARD), ORDER),
+                        Guard(late, "<=", const(0), ORDER)]))
+            # by itself: none that asks waits, or it is late, or this is no main phase of mine
+            t.guards.append(Guard(asks[0], "<=", Lin(BIG_GUARD, (
+                *rest, (BIG_GUARD, late, False), (-BIG_GUARD, window, False)), floor=-BIG_GUARD), ORDER))
 
     def _event_amount(self, t: Transition, place: str, amount: str | None) -> Transition:
         """A trigger that reads its event's value ("whenever you gain life, ... that much") takes
