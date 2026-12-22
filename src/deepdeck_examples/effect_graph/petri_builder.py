@@ -153,6 +153,7 @@ class NetBuilder(BatchBuilder):
         self.poison_grants()
         self.kind_colors()
         self.graveyard_types()
+        self.death_gains()
         add_control_net(self.net)
         self.blocked_targets()
         self.sweep_fates()
@@ -237,6 +238,7 @@ class NetBuilder(BatchBuilder):
             # its creatures in play, blocked attackers in their pair places included
             others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
             guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
+        self.unsure_deaths()
         self.draw_signals()
         self.stack_waits()
         self.draws_atomic()
