@@ -362,6 +362,52 @@ def test_the_rivals_of_a_preferred_move_are_read_before_all_its_lines() -> None:
         "play", "play, all", "hold", "all", "play, more", "play, one", "other", "one"]
 
 
+# -- a spell that must have a target
+
+
+def aimed(name: str, candidates: dict[str, Any], *effects: dict[str, Any]) -> dict[str, Any]:
+    """An instant for one red mana with one target it must have."""
+    spell = damage_spell(name, 1, candidates)
+    spell["rules"][0]["effects"] = list(effects)
+    return spell
+
+
+TARGET = {"kind": "chosenTarget", "id": "target"}
+NO = aimed("No", {"kind": "spells"}, {"kind": "counterSpell", "spell": TARGET})
+SMALL = aimed("Small", CREATURES, {
+    "kind": "conditional", "else": [], "then": [{"kind": "destroyPermanent", "object": TARGET}],
+    "condition": {"kind": "compare", "operator": "<=", "left": {"kind": "manaValueOf", "object": TARGET},
+                  "right": {"kind": "integer", "value": 2}}})
+BOLT = damage_spell("Bolt", 3, {"kind": "anyTarget"})
+
+
+def holding(spell: dict[str, Any], side: str = "me", **more: float) -> tuple[Any, dict[str, float]]:
+    """My main phase, an untapped Mountain a side, `spell` in the hand of `side`."""
+    net = build_petri_net([spell, BEAR, MOUNTAIN], [spell, MOUNTAIN])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    for player in net.players:
+        marking.update({f"bf:{player}:Mountain": 1, f"lands:{player}": 1, f"perms:{player}": 1})
+    marking.update({f"hand:{side}": 1, f"hand:{side}:{spell['name']}": 1, **more})
+    return net, marking
+
+
+@pytest.mark.parametrize(("spell", "is_line"), [(NO, False), (SMALL, False), (BOLT, True)])
+def test_a_spell_with_nothing_to_target_is_no_line(spell: dict[str, Any], is_line: bool) -> None:
+    net, marking = holding(spell)
+    name = spell["name"]
+    assert f"cast:me:{name}" in net.transitions  # (still a move of the net, for its other readers)
+    assert any(f"casts {name}" in label for label in values(choose(net, marking))) is is_line
+    theirs = to_step(net, marking, "upkeep", "opponent")
+    assert any(f"casts {name}" in label for label in values(choose(net, theirs))) is is_line
+
+
+@pytest.mark.parametrize(("spell", "is_answer"), [(NO, False), (BOLT, True)])
+def test_a_spell_with_nothing_to_target_is_no_answer(spell: dict[str, Any], is_answer: bool) -> None:
+    net, marking = holding(spell, "opponent")
+    groups = ScenarioSearch(share(net))._answers("opponent", net.settle(marking), None, ("attack", "main"))
+    assert [g.label for g in groups] == ([spell["name"]] if is_answer else [])
+
+
 # -- cards drawn on the way
 
 

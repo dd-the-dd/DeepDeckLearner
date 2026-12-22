@@ -41,6 +41,8 @@ MAX_MODE_SETS = 16
 """The most casts of several modes at once read for a spell of "choose one or more" (`modal_casts`)."""
 
 
+ON_STACK = frozenset({"spells", "stackItems"})
+"""Targets that are on the stack: a position of the net has none there."""
 HELPFUL_EFFECTS = frozenset({"grantKeyword", "modifyPowerToughness", "putCounters", "untapPermanent"})
 """Effects on each permanent of a chosen player that help that player (a mode aimed at me)."""
 
@@ -123,6 +125,15 @@ def _with_copies(weight: Expr, side: str) -> Expr:
     if value is None:
         return weight
     return Lin(value, ((value, f"storm:{side}", False),))
+
+
+def _must_target(rules: Sequence[Mapping[str, Any]]) -> set[str]:
+    """What the targets a spell cannot be cast without are ("spells", "stackItems", "permanents", ...):
+    each `chooseTargets` of its declaration of one target or more, with no condition of its own."""
+    return {str((d.get("candidates") or {}).get("kind")) for r in rules
+            for d in (r.get("declaration") or {}).get("decisions") or []
+            if isinstance(d, Mapping) and d.get("kind") == "chooseTargets" and not d.get("condition")
+            and _number(d.get("minimum", 1)) >= 1}
 
 
 def _entry_copy(definition: Mapping[str, Any]) -> Any:
@@ -404,11 +415,13 @@ class CastsBuilder(AttachmentsBuilder):
         if quiet and not always:
             t.guards.append(self._quiet_guards(quiet)[1 if self._quiet else 0])
         picks: list[tuple[Mapping[str, Any], str, str]] = []
+        acts = False  # whether the spell does something with no target chosen
         storm = "storm" in _keywords(definition)
         for index, rule in enumerate(rules):
             if rule.get("kind") == "spellAbility":
                 ins, outs, more = self.effect_arcs(side, name, index)
                 outs = [*outs, *self.land_untaps(side, rule)]
+                acts = acts or bool(ins or outs)
                 t.inputs += ins
                 if storm:
                     outs = [(place, _with_copies(weight, side)) for place, weight in outs]
@@ -431,6 +444,8 @@ class CastsBuilder(AttachmentsBuilder):
         t.outputs += self.cast_signal(side, definition)
         sacrificed = _sacrificed_creature(definition)
         spell_rules = [r for r in rules if r.get("kind") == "spellAbility"]
+        aims = _must_target(spell_rules) if not permanent and self._only_mode is None else set()
+        aimless = bool(aims & ON_STACK) or "permanents" in aims and not acts
         # a spell's X: one cast per X, unless it picks X cards (`_x_picks` has a cast per X then)
         x_in_cost = str(definition.get("manaCost") or "").count("{X}") \
             if _spell_x(definition) and not any(_mentions_x(edge.get("quantity")) for edge, _, _ in picks) else 0
@@ -447,7 +462,10 @@ class CastsBuilder(AttachmentsBuilder):
                             for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
                                 for kicked in self.kicker_sacrifices(paid, side, name, kicker):
                                     for countered in self._spell_counters(kicked, side, definition):
-                                        self.net.add(countered)
+                                        plain = countered.id == t.id  # no target, no copy, no other choice
+                                        made = self.net.add(countered)
+                                        if aimless and plain:
+                                            self.net.aimless.add(made.id)
             self._chosen = {}
 
     def chosen_variants(self, base: Transition, side: str, rules: Sequence[Mapping[str, Any]],

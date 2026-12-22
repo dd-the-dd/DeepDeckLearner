@@ -239,6 +239,10 @@ class PetriNet:
         self.poison_keywords: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
         """Per side and creature card: the keywords it has while an opponent has at least n
         poison counters (`poison_grants`), for the reader to place it in their kind."""
+        self.aimless: set[str] = set()
+        """The casts of a spell that must have a target (CR 601.2c) which name none: a spell or an ability
+        on the stack, or a permanent the net has no variant for (`CastsBuilder.cast`). They stay moves
+        of the net; a reader that lists the plays of a position with an empty stack leaves them out."""
         self.shields: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
         """Per (protected player, source side): the places holding how much of each damage a
         source of that side deals to the player is prevented, and whether only combat damage

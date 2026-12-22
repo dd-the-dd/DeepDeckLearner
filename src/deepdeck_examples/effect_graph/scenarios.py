@@ -9,7 +9,9 @@ and returns the line with the best expected value (`Choice`), with what it weigh
 when my declare-attackers step is still ahead, every attack declaration the net allows (so many
 of each kind, at most `max_attacks`; holding back is one of them). On the opponent's turn: a
 pass, or one of my moves the net allows there. Every move comes from the net's own generators
-(`Mover.moves`): a line is a firing sequence, never a guess.
+(`Mover.moves`): a line is a firing sequence, never a guess. A spell that must have a target and has
+none here is no move of either side (`PetriNet.aimless`): the stack is empty where a line is listed, so
+a spell that counters one cannot be cast.
 
 **Scenarios**, in this order, for each line:
 
@@ -433,7 +435,7 @@ class ScenarioSearch:
                 if here not in self._moved:
                     self._moved[here] = list(mover.moves(marking, greedy_only=True))
                 for move, child in self._moved[here]:
-                    if net.transitions[move[-1].transition].kind not in PLAYS:
+                    if net.transitions[move[-1].transition].kind not in PLAYS or move[-1].transition in net.aimless:
                         continue
                     if net.waiting(child):
                         child = net.resolve_held(child)  # the opponent passes: it resolves
@@ -561,7 +563,7 @@ class ScenarioSearch:
         lines = [Line((), root, "pass", settled=settled)]
         seen = {marking_key(root)}
         mover = e.seat(e.opponent)._reply_mover()  # every move of mine
-        choices = [t for t in mover.choices if t.kind in ANSWERS]
+        choices = [t for t in mover.choices if t.kind in ANSWERS and t.id not in e.net.aimless]
         for move, child in mover.moves(root, choices=choices, forced=False):
             if e.net.waiting(child):
                 child = e.net.resolve_held(child)
@@ -589,7 +591,7 @@ class ScenarioSearch:
         sorcery = sorcery_window(side)
         found: dict[tuple[str, bool], dict[str, Any]] = {}
         for t in mover.choices:
-            if t.kind not in ANSWERS:
+            if t.kind not in ANSWERS or t.id in e.net.aimless:
                 continue
             hand = f"hand:{side}:{t.card}" if t.card else None
             from_hand = hand is not None and any(place == hand for place, _ in t.inputs)

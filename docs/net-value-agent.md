@@ -130,6 +130,9 @@ while my declare-attackers step is still ahead, one attack declaration: so many 
 each kind, holding back included. On the opponent's turn a line is a pass or one of my moves
 that the net allows there; when I declare blocks, the block is the one the reading above found.
 Every move comes from the net's own move generator, with its mana.
+A spell that must have a target and has none is no line and no answer (`PetriNet.aimless`, read from the
+card's rules): one that counters a spell while the stack is empty, a removal with nothing it can hit. When
+Playbook v2 wants such a spell for a target the net does not read, its action stands (`kept.unvalued`).
 
 Among lines of equal value, the one that has dealt the most is played.
 
