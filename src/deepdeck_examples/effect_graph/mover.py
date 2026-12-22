@@ -108,6 +108,11 @@ class Mover:
         self.hold_answers = {place: [t for t in self.instants if t.id in ids] for place, ids in net.hold_answers.items()}
         """The moves that can change what an activation held on the stack does (`holds_that_matter`),
         by the place it waits on."""
+        self._split_instants = {cast.pay.id for _, cast in self.split_casts if any(
+            p == instant_window(player) for p, _ in cast.partial(cast.pay).reads)} if own_turn_moves and holds_priority() else set()
+        """The casts held as steps that are among `instants`, by their payment's id."""
+        self._reads_waiting: dict[str, tuple[set[str], set[str]]] = {}
+        """By place of a waiting trigger: what a move that changes it grows, or takes (`_changes`)."""
         self.flexibility = Counter(p for m in self.mana for p, _ in m.inputs if not p.startswith("mana:"))
         """How many mana abilities each permanent has (a land making one colour, or one of several)."""
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
@@ -193,11 +198,12 @@ class Mover:
         found.sort(key=lambda item: item[0])
         return [t for order, t in found if forced or order < self._first_forced]
 
-    def _split_moves(self, marking: Mapping[str, float]) -> list[tuple[int, Transition]]:
+    def _split_moves(self, marking: Mapping[str, float], *, answers: bool = False) -> list[tuple[int, Transition]]:
         """The whole casts whose steps all hold the tokens they need: one for each target there and
         creature there, each with its place in the pool's order. Of two that do the same (target
         A and sacrifice B, target B and sacrifice A), the first. A cast is played when one of its
-        steps is relevant and not held out."""
+        steps is relevant and not held out. `answers`: only those I may make while a trigger or
+        an ability of mine waits (`_split_instants`)."""
         out: list[tuple[int, Transition]] = []
         if not self.split_casts:
             return out
@@ -205,7 +211,7 @@ class Mover:
         open_steps = self._kept_steps - self.held_out
         seen: set[Any] = set()
         for order, cast in self.split_casts:
-            if not self.needs[cast.pay.id] <= held:
+            if not self.needs[cast.pay.id] <= held or answers and cast.pay.id not in self._split_instants:
                 continue
             sacrifices = [s for s in cast.sacrifices if self.needs[s.id] <= held]
             for target in cast.targets if sacrifices else ():
@@ -243,9 +249,12 @@ class Mover:
         then (`net.open_triggers`): one with a target has chosen it already. Not a move that leaves
         something else waiting (`WAITING`), which would resolve before the trigger."""
         waiting = sorted(p for p in held if p in self.pending)
-        if not self.instants or not waiting or any(p not in self.net.open_triggers for p in waiting):
+        if not (self.instants or self._split_instants) or not waiting or any(p not in self.net.open_triggers for p in waiting):
             return []
         found = {t.id: t for place in waiting for t in self._changes(place)}
+        for _, t in self._split_moves(marking, answers=True):
+            if any(self._serves(place, t) for place in waiting):
+                found[t.id] = t
         out: list[Transition] = []
         for _, t in sorted(found.items()):
             if t.id in self.banned or t.id in self.held_out:
@@ -292,6 +301,8 @@ class Mover:
                 places.difference_update([p for p in places if p == place or p.startswith(
                     ("mana:", "phase:", "window:", "Alive:", "Lost:"))])
 
+        self._reads_waiting[place] = (grow, drop)
+
         def serves(t: Transition) -> bool:
             taken, grown = arcs_of(t)
             return bool(grown & grow or taken & drop)
@@ -310,10 +321,19 @@ class Mover:
             for t in useful:
                 wants(t)
             forget()
-        out = [t for t in self.instants if serves(t) or any(
-            serves(r) for p, _ in t.outputs for r in self.net.resolvers.get(p, ()))]
+        out = [t for t in self.instants if self._serves(place, t)]
         self._answering[place] = out
         return out
+
+    def _serves(self, place: str, t: Transition) -> bool:
+        """Whether `t`, or what it leaves on the stack, changes the trigger waiting on `place`
+        (`_changes`, which has read it)."""
+        grow, drop = self._reads_waiting[place]
+        for m in [t, *(r for p, _ in t.outputs for r in self.net.resolvers.get(p, ()))]:
+            taken, grown = arcs_of(m)
+            if grown & grow or taken & drop:
+                return True
+        return False
 
     def with_mana(self, marking: Mapping[str, float], t: Transition) -> list[Step] | None:
         """`t` with the mana it needs made first: [] when enabled as is, None when no mana makes
@@ -593,8 +613,12 @@ class Mover:
         for s in mana:
             after = self.net.fire(after, s.transition)
         after = self.settle(self.net.fire(after, t))
+        place = str(t.provenance["pending"])
+        useful = self.net.hold_answers.get(place, frozenset())
+        answers = [*self.hold_answers.get(place, ()), *(r for _, r in self._split_moves(after, answers=True)
+                                                        if not useful.isdisjoint(steps_of(self.net, r.id)))]
         return any(r.id not in self.banned and r.id not in self.held_out and self.with_mana(after, r) is not None
-                   for r in self.hold_answers.get(str(t.provenance["pending"]), ()))
+                   for r in answers)
 
     def _open(self, t: Transition, after: str | None) -> bool:
         """Neither banned nor held out, and after `after` (a choice)."""

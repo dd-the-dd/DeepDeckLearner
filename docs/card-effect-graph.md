@@ -1110,8 +1110,10 @@ large net. With `DEEPDECK_CAST_STEPS=1` the net holds a cast of mine of that sha
 - **h.** The relaxation reads the steps; a cast counts as one action. Every real line is a firing
   sequence of the steps, so `inf` still cuts nothing that wins. Finite values change (one sacrifice
   no longer counts once per target), and with them the order in which moves are tried.
-- **Left whole:** an opponent's casts, a cast that reads a number from the creature sacrificed, one
-  that is kicked or gives counters on the way, and every cast under `DEEPDECK_HOLD_PRIORITY`.
+- **With `DEEPDECK_HOLD_PRIORITY`**, a cast answers what waits on the stack when one of its steps
+  does; the variants made check that too.
+- **Left whole:** an opponent's casts, a cast that reads a number from the creature sacrificed, and
+  one that is kicked or gives counters on the way.
 
 On the invented cards of `tests/test_effect_graph_cast_steps.py` the net goes from 8,953 to 2,116
 transitions with a damage spell, and from 4,048 to 1,966 with a destroy spell.

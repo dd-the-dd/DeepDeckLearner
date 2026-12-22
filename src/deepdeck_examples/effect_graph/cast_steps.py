@@ -44,7 +44,7 @@ from .petri_net import (
     const,
     merge_duplicates,
 )
-from .petri_zones import BATTLEFIELD_ZONES, holds_priority
+from .petri_zones import BATTLEFIELD_ZONES
 
 TAG = "castPlan"
 """Provenance of a variant made for a `Plan`: (the plan's name, the target's index, the sacrifice's tag)."""
@@ -59,9 +59,8 @@ Item = tuple[str, Any]
 
 
 def cast_steps_on() -> bool:
-    """`DEEPDECK_CAST_STEPS`: off by default. Never with `DEEPDECK_HOLD_PRIORITY`, whose answers are
-    listed by id as the net is built."""
-    return os.environ.get("DEEPDECK_CAST_STEPS", "").strip().lower() in {"1", "on", "true"} and not holds_priority()
+    """`DEEPDECK_CAST_STEPS`: off by default."""
+    return os.environ.get("DEEPDECK_CAST_STEPS", "").strip().lower() in {"1", "on", "true"}
 
 
 # -- a transition as a bag of arcs ----------------------------------------------------------------
@@ -306,6 +305,10 @@ def whole_net(net: PetriNet) -> PetriNet:
             transitions[tid] = t
     out = copy.copy(net)
     out.transitions = transitions
+    out.hold_answers = {place: frozenset(tid for tid in ids if tid in transitions) | {
+        cast.move(target, sacrifice)[0].id for cast in casts.values() for target in cast.targets
+        for sacrifice in cast.sacrifices if (target.id in ids or sacrifice.id in ids)
+        and (target.id, sacrifice.id) not in cast.apart} for place, ids in net.hold_answers.items()}
     out._urgent = (-1, [])
     out._anchors = {}
     out.mana_class_cache, out.dead_cache, out.compiled_cache = {}, {}, {}
@@ -316,11 +319,18 @@ def whole_net(net: PetriNet) -> PetriNet:
 
 def differences(whole: PetriNet, steps: PetriNet) -> list[str]:
     """The ids of the moves one net has and the other has not, or that do not do the same, every
-    whole cast of `steps` included. `whole` was built with the switch off. Empty: the same moves."""
-    moves = whole_net(steps).transitions
-    return sorted(tid for tid in {*whole.transitions, *moves}
-                  if tid not in moves or tid not in whole.transitions
-                  or _transition_key(moves[tid]) != _transition_key(whole.transitions[tid]))
+    whole cast of `steps` included; and those that only one net takes for an answer to an ability of
+    mine held on the stack (`PetriNet.hold_answers`). `whole` was built with the switch off. Empty:
+    the same moves."""
+    summed = whole_net(steps)
+    moves = summed.transitions
+    out = {tid for tid in {*whole.transitions, *moves}
+           if tid not in moves or tid not in whole.transitions
+           or _transition_key(moves[tid]) != _transition_key(whole.transitions[tid])}
+    for place in {*whole.hold_answers, *summed.hold_answers}:
+        out |= {tid for tid in whole.hold_answers.get(place, frozenset()) ^ summed.hold_answers.get(place, frozenset())
+                if tid in moves}
+    return sorted(out)
 
 
 # -- the variants the builder makes, and the steps read from them ---------------------------------
@@ -430,8 +440,12 @@ def split(net: PetriNet, plans: Mapping[str, Plan]) -> set[str]:
                 for sacrifice in cast.sacrifices:
                     if (target.id, sacrifice.id) in cast.apart:
                         apart.add(f"{target.head}{sacrifice.tag}{target.number}{cast.suffix}")
+    answers = _answers(net, plans, groups, casts) if not failed else {}
+    if answers is None:
+        return set(plans)
     if failed or not casts:
         return failed
+    net.hold_answers = answers
     transitions: dict[str, Transition] = {}
     for tid, t in net.transitions.items():
         if tid in casts:
@@ -447,6 +461,25 @@ def split(net: PetriNet, plans: Mapping[str, Plan]) -> set[str]:
     net.transitions = MoveTable({tid: t for tid, t in transitions.items() if tid in kept or tid in net.transitions},
                                 [cast for cast, _ in casts.values()])
     return failed
+
+
+def _answers(net: PetriNet, plans: Mapping[str, Plan], groups: Mapping[tuple[str, str], Mapping[tuple[int, str], Transition]],
+             casts: Mapping[str, tuple[SplitCast, list[Transition]]]) -> dict[str, frozenset[str]] | None:
+    """`net.hold_answers` by step: a cast answers when its target's step or its creature's is listed
+    (or its own id, for a variant apart). None when a variant made says otherwise."""
+    out: dict[str, frozenset[str]] = {}
+    for place, ids in net.hold_answers.items():
+        listed = set(ids)
+        for group in groups.values():
+            cast = casts[next(iter(group.values())).id][0]
+            useful = {pair for pair, t in group.items() if t.id in ids}
+            targets = {i for i, _ in group} - {i for i, tag in group if (i, tag) not in useful}
+            tags = {tag for _, tag in group} - {tag for i, tag in group if (i, tag) not in useful}
+            if useful != {(i, tag) for i, tag in group if i in targets or tag in tags}:
+                return None
+            listed |= {f"{cast.name}~aim{i}" for i in targets} | {f"{cast.name}~sac{tag}" for tag in tags}
+        out[place] = frozenset(listed)
+    return out
 
 
 def _explained(p: Plan, pair: tuple[int, str]) -> bool:
