@@ -376,7 +376,7 @@ class EffectsBuilder(StaticsBuilder):
                             register_kind(self.net, owner, token, power=value, toughness=max(1.0, value), card=name)
                         # a token with haste may attack at once: it enters ready
                         keywords = self.net.kinds[(owner, token)]["keywords"]
-                        zone = "bf" if "haste" in keywords else "new"
+                        entry = "bf" if "haste" in keywords else "new"
                         step = _delayed_exile_step(ability_card, str(edge.get("provenance", {}).get("path", "")))
                         if isinstance(made, Mapping) and made.get("attacking"):
                             # "tapped and attacking": it was never declared as an attacker (CR
@@ -386,11 +386,11 @@ class EffectsBuilder(StaticsBuilder):
                                             str(edge.get("provenance", {}).get("path", "")).split(".", 1)[0])
                             if owner == side and made.get("tapped") and _on_own_attack(rule) and \
                                     not {"vigilance", "cantAttack"} & set(keywords) and step != "endCombat":
-                                zone = "atk"
+                                entry = "atk"
                             else:
                                 self.net.unclassified["createTokens:attacking"] += 1
                         outputs += [(f"creatures:{owner}", amount), (f"perms:{owner}", amount),
-                                    (f"{zone}:{owner}:{token}", amount)]
+                                    (f"{entry}:{owner}:{token}", amount)]
                         spec = (made or {}).get("token") if isinstance(made, Mapping) else None
                         types = {"Creature", *_permanent_types(self.definitions.get(owner, {}).get(token) or {}),
                                  *((spec.get("types") or []) if isinstance(spec, Mapping) else [])}
