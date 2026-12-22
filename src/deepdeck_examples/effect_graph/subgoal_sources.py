@@ -48,6 +48,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 
 from .adversarial import AndOrSearch
 from .block_answers import block_parts
@@ -146,11 +147,6 @@ class Shortfall:
         """The damage the attack deals through that block (0: no attack read)."""
         self.life = self._life(marking)
         """The defender's life as it blocks (now, when no attack is read)."""
-        self.burns = any(p == f"lifeLost:{self.opponent}" and w.constant() != 0
-                         for t in self.net.transitions.values()
-                         if (t.urgent or t.side in (None, self.player)) and t.kind not in NOT_BEFORE_COMBAT
-                         for p, w in t.outputs)
-        """A move of mine or a trigger may take the defender's life before combat."""
         position = search._blocks_position(marking)
         if position is None:
             return
@@ -175,6 +171,15 @@ class Shortfall:
         self.declared = self.model.as_damage_begins(self.model.resolved(declared))
         self.life = self._life(position)
         self.missing = max(0.0, self.life - self.least)
+
+    @cached_property
+    def burns(self) -> bool:
+        """A move of mine or a trigger may take the defender's life before combat. (Read when a
+        condition asks: most positions valued ask for none.)"""
+        life = f"lifeLost:{self.opponent}"
+        return any(p == life and w.constant() != 0 for t in self.net.transitions.values()
+                   if (t.urgent or t.side in (None, self.player)) and t.kind not in NOT_BEFORE_COMBAT
+                   for p, w in t.outputs)
 
     def _life(self, marking: Mapping[str, float]) -> float:
         them = self.opponent
