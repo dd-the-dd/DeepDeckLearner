@@ -1240,6 +1240,16 @@ from the top, one to exile and two to the graveyard, never more than the library
 counts the cards looked at less those chosen, when the number chosen is fixed. Which card is exiled
 is a choice the net does not make: with the top cards known, none is named in the graveyard.
 
+#### A removal aimed at a creature that blocks (`removed_blockers`)
+
+Once blocks are declared, an instant that destroys, exiles or returns a creature may take one that
+blocks my attacker: it leaves combat with its strikes, and the attacker stays blocked. The variants
+(`...@blocking:<attacker>:<way>`) say how it was blocking: `help` for a creature that joined, `only`
+for the one blocker (the attacker then deals no damage), `first>c` for the first of several, whose
+place another blocker `c` takes, so the attacker still strikes the blockers left. It comes before
+the attacker's damage is divided. Not covered: a blocker of a menace pair, the only blocker of a
+trampler, two blocked attackers of one kind for `first>c`, and a player saving their own blocker.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With

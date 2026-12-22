@@ -154,6 +154,7 @@ class NetBuilder(RiotBuilder):
         self.graveyard_types()
         add_control_net(self.net)
         self.blocked_targets()
+        self.removed_blockers()
         self.sweep_fates()
         self.convoke_taps()
         self.blocked_attacker_shrinks()

@@ -12,7 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 from .petri_build_abilities import AbilitiesBuilder
-from .petri_combat import _dies, _gains_life, _to_graveyard
+from .petri_combat import _dies, _gains_life, _strike_steps, _to_graveyard
 from .petri_ir import _is_type, _kind_matches, _number, _x_entering
 from .petri_kinds import (
     LIFE_ON_DAMAGE,
@@ -764,6 +764,87 @@ class CombatBuilder(AbilitiesBuilder):
             place = f"attacks:{t.side}"
             if place not in t.resets:
                 t.resets.append(place)
+
+    def removed_blockers(self) -> None:
+        """An instant-speed removal (destroy, exile, return to hand) of a creature that blocks one
+        of its caster's attackers, once blocks are declared: it leaves combat (CR 506.4), its
+        strikes with it, and the attacker stays blocked (CR 509.1h). Per attacker kind it may be
+        blocking (`_ways_out`), and only before the attacker's damage is divided (`split`): the
+        division is then made among the blockers left. Not covered: a blocker of a pair that takes
+        two (menace), the only blocker of a trampler, and my own blocker on the opponent's attack.
+        Run once combat exists."""
+        for t in list(self.net.transitions.values()):
+            base = self.target_bases.get(t.id)
+            p, b = t.side, t.provenance.get("target")
+            if base is None or p is None or b is None or t.provenance.get("targets") or \
+                    t.provenance.get("effect") not in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"} or \
+                    not any(place == f"window:instant:{p}" for place, _ in (*t.reads, *t.inputs)):
+                continue
+            at = next((i for i, (place, _) in enumerate(t.inputs) if place.startswith("bf:")
+                       and place.split(":", 2)[2] == b and place.split(":")[1] != p), None)
+            if at is None:
+                continue
+            q = t.inputs[at][0].split(":")[1]
+            if (q, str(b)) not in self.net.kinds or f"blocking:{q}:{b}" not in self.net.places:
+                continue
+            for a in sorted(kind for side, kind in self.net.kinds if side == p):
+                for tag, taken, read, given, guards in self._ways_out(p, a, q, str(b)):
+                    inputs = list(t.inputs)
+                    inputs[at] = (f"blocking:{q}:{b}", const(1))
+                    variant = self.net.add(replace(
+                        t, id=f"{t.id}@blocking:{a}:{tag}", label=f"{t.label} (blocking {a})",
+                        inputs=[*inputs, *taken],
+                        reads=[*t.reads, (phase_place(p, "declareBlockers"), const(1)), *read],
+                        outputs=[*t.outputs, *given], guards=[*t.guards, *guards], resets=list(t.resets),
+                        transfers=list(t.transfers), provenance=dict(t.provenance)))
+                    self.target_bases[variant.id] = base
+
+    def _ways_out(self, p: str, a: str, q: str, b: str) -> list[tuple[
+            str, list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]], list[Guard]]]:
+        """How a creature `b` may leave the block of the attacker kind `a`: (tag, inputs, reads,
+        outputs, guards) beyond the creature itself. As a creature that joined (`help`); as the
+        only blocker (`only`), its attacker then dealing no damage (CR 510.1c); or as the first of
+        several (`first>c`), another blocker `c` taking its place, so the attacker still strikes
+        the blockers left. The latter needs one blocked attacker of the kind: with two, `c` may be
+        blocking the other one."""
+        places, attacker = self.net.places, self.net.kinds[(p, a)]
+        trample = "trample" in attacker["keywords"]
+        pair = f"{p}:{a}:{q}:{b}"
+        undivided = [Guard(f"split:{p}:{a}", "<=", const(0))] if f"split:{p}:{a}" in places else []
+
+        def strikes(kind: str) -> Expr:
+            return const(len(_strike_steps(self.net.kinds[(q, kind)]["keywords"])))
+
+        def left(kind: str) -> list[tuple[str, Expr]]:
+            """What a creature that joined the block wrote there (`_add_helper`), but its lethal
+            share (`helpTough`): its toughness may have changed since, and kept, it only leaves a
+            trampler's excess smaller."""
+            return [(f"help:{p}:{a}:{q}:{kind}", const(1)), (f"owedH:{p}:{a}:{q}:{kind}", strikes(kind)),
+                    (f"helped:{p}:{a}", const(1))]
+
+        joined = [kind for side, kind in sorted(self.net.kinds)
+                  if side == q and f"help:{p}:{a}:{q}:{kind}" in places]
+        ways: list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]],
+                         list[Guard]]] = []
+        if b in joined:
+            ways.append(("help", left(b), [], [], undivided))
+        if f"pair:{pair}" not in places:
+            return ways
+        owed = const(len(_strike_steps(attacker["keywords"])))
+        mine: list[tuple[str, Expr]] = [(f"firstB:{pair}", const(1)), (f"owedA:{pair}", owed),
+                                        (f"owedB:{pair}:{b}", strikes(b))]
+        if not trample:
+            alone = [Guard(f"help:{p}:{a}:{q}:{kind}", "<=", const(0)) for kind in joined]
+            ways.append(("only", mine, [(f"pair:{pair}", const(1))], [], [*undivided, *alone]))
+        for c in joined:
+            other = f"{p}:{a}:{q}:{c}"
+            if c == b or f"pair:{other}" not in places:
+                continue
+            ways.append((f"first>{c}", [*mine, (f"pair:{pair}", const(1)), *left(c)], [],
+                         [(f"pair:{other}", const(1)), (f"firstB:{other}", const(1)), (f"owedA:{other}", owed),
+                          (f"owedB:{other}:{c}", strikes(c))],
+                         [*undivided, Guard(f"blockedKind:{p}:{a}", "<=", const(1))]))
+        return ways
 
     def blocked_targets(self) -> None:
         """A move aimed at an attacking creature (its `:attacking` target variant, taken or read
