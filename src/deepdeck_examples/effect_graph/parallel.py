@@ -207,6 +207,9 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
         # the block answers as the parent's search has them (a block's value stays the marking's
         # own: an evaluator is not sent)
         search.block_order = str(job.get("block_order", search.block_order))
+        search.attack_order = str(job.get("attack_order", search.attack_order))
+        search.reply_order = str(job.get("reply_order", search.reply_order))
+        search.proof_gate = int(job.get("proof_gate", search.proof_gate))
         now = time.time()
         # the wait since the parent sent the job (a net loading, a late search before it) is
         # spent: the search gets what is left until the job's deadline
@@ -343,7 +346,8 @@ class ParallelProver:
                    "memory_mb": self.memory_mb or default_memory_mb(self.workers),
                    "accelerate": search.accelerate, "loop_k_max": search.loop_k_max,
                    "loop_budget": search.loop_budget,  # a frozen dataclass: pickled whole
-                   "block_order": search.block_order}
+                   "block_order": search.block_order, "attack_order": search.attack_order,
+                   "reply_order": search.reply_order, "proof_gate": search.proof_gate}
             conn.send(("prove", job))
         replies: dict[int, dict[str, Any]] = {}
         gone: set[int] = set()

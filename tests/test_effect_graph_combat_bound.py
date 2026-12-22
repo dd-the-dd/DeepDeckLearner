@@ -1,0 +1,543 @@
+"""The combat bound (`combat_bound.py`) and its three uses in the proof search (`damage_through.py`).
+
+Small hand-built combats (synthetic test cards). One test per block primitive the bound reads,
+each against the net's own combat played out (`guaranteed_damage`); the positions where it must
+abstain; then the search: my lines ordered by the damage they get through, a proof asked the
+strongest blocks first, the gate before a proof is reported or played. Everything is off by
+default: `test_search_golden.py` pins that nothing moved.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import pickle
+from typing import Any
+
+import pytest
+from deepdeck_agent import Decision, Game
+from test_effect_graph_petri_combat import creature, setup, to_step
+from test_net_adversary import FINISH, ME, THEM, Stub, attack, card
+from test_search_golden import CASES
+
+from deepdeck_examples.effect_graph.adversarial import AdversarialResult, AndOrSearch
+from deepdeck_examples.effect_graph.combat_bound import (
+    CombatModel,
+    blocker_cap,
+    cant_block,
+    evasion,
+    join,
+    joins,
+    menace,
+    single_block,
+    trample,
+    unblocked,
+)
+from deepdeck_examples.effect_graph.components import (
+    ATTACK_ORDERS,
+    BLOCK_ORDERS,
+    PROOF_GATES,
+    REPLY_ORDERS,
+    SEARCHES,
+)
+from deepdeck_examples.effect_graph.petri import (
+    Guard,
+    PetriNet,
+    Transition,
+    build_petri_net,
+    const,
+    initial_marking,
+    sorcery_window,
+)
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent
+
+Board = dict[str, tuple[dict[str, Any], int]]
+
+OX, PUP, BEAR, WALL = creature("Ox", 5, 5), creature("Pup", 1, 1), creature("Bear", 2, 2), creature("Wall", 0, 4)
+RHINO = creature("Rhino", 7, 7, "trample")
+LONER = creature("Loner", 7, 7, "trample", "maxOneBlocker")
+DRAKE, SPIDER = creature("Drake", 3, 3, "flying"), creature("Spider", 1, 3, "reach")
+ROGUE = creature("Rogue", 4, 4, "menace")
+DEFENCE: Board = {"Bear": (BEAR, 2), "Wall": (WALL, 1)}
+
+
+def at_blocks(mine: Board, theirs: Board, life: int = 20) -> tuple[PetriNet, dict[str, float]]:
+    """Every creature of `mine` attacks; the opponent, at `life`, is about to declare blocks."""
+    net, marking = setup(mine, theirs)
+    marking["startLife:opponent"] = life
+    for name, (_, count) in mine.items():
+        for _ in range(count):
+            marking = net.fire(marking, f"attack:me:{name}")
+    return net, to_step(net, marking, "declareBlockers")
+
+
+def main1(mine: Board, theirs: Board, life: int) -> tuple[PetriNet, dict[str, float]]:
+    """My first main phase, these creatures untapped, the opponent at `life`."""
+    net = build_petri_net([c for c, _ in mine.values()], [c for c, _ in theirs.values()])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    for side, board in (("me", mine), ("opponent", theirs)):
+        for name, (_, count) in board.items():
+            marking[f"bf:{side}:{name}"] = count
+            for total in (f"creatures:{side}", f"perms:{side}"):
+                marking[total] = marking.get(total, 0) + count
+    marking["startLife:opponent"] = life
+    return net, marking
+
+
+def bound(net: PetriNet, marking: dict[str, float]) -> tuple[float | None, float | None]:
+    """(the bound, the net's own least damage over every declaration played out)."""
+    search = AndOrSearch(net, "me")
+    return search.least_through(marking), search.guaranteed_damage(marking)
+
+
+def blockers(transitions: list[Transition]) -> set[str]:
+    return {t.id.split(":")[4].removesuffix("#help") for t in transitions}
+
+
+def moves(result: AdversarialResult) -> list[str]:
+    return [s.transition for steps, side in result.line if side == "me" for s in steps]
+
+
+# -- one primitive, one test ----------------------------------------------------------------------
+
+
+def test_unblocked_an_attacker_deals_its_power() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1), "Pup": (PUP, 1)}, {})
+    weights = unblocked(net, "me", "Ox")
+    assert not isinstance(weights, str) and [w.value(marking) for w in weights] == [5.0]
+    assert CombatModel(net, "me").damage_through(marking) == 6.0
+    assert bound(net, marking) == (6.0, 6.0)  # nothing to block with
+
+
+def test_single_block_one_creature_stops_one_attacker() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 1)})
+    block = net.transitions["block:me:Ox:opponent:Bear"]
+    assert single_block(block) and not menace(block) and not join(block)
+    assert CombatModel(net, "me").damage_through(net.fire(marking, block)) == 1.0
+    assert bound(net, marking) == (1.0, 1.0)  # the Bear takes the Ox, the Pup gets through
+
+
+def test_evasion_a_flier_is_blocked_by_reach_only() -> None:
+    net, marking = at_blocks({"Drake": (DRAKE, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 1), "Spider": (SPIDER, 1)})
+    assert blockers(evasion(net, "me", "Drake")) == {"Spider"}  # no block of the Drake by a Bear
+    assert {"Bear", "Spider"} <= blockers(evasion(net, "me", "Ox"))
+    assert bound(net, marking) == (0.0, 0.0)  # the Spider on the Drake, the Bear on the Ox
+    net, marking = at_blocks({"Drake": (DRAKE, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 2)})
+    assert bound(net, marking) == (3.0, 3.0)  # nothing reaches the Drake
+
+
+def test_menace_needs_two_blockers() -> None:
+    net, marking = at_blocks({"Rogue": (ROGUE, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 2)})
+    first = evasion(net, "me", "Rogue")
+    assert first and all(menace(t) and not single_block(t) for t in first)
+    assert bound(net, marking) == (1.0, 1.0)  # both Bears on the Rogue
+    net, marking = at_blocks({"Rogue": (ROGUE, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 1)})
+    assert bound(net, marking) == (4.0, 4.0)  # one Bear cannot block it: it takes the Pup
+
+
+def test_join_more_creatures_on_one_attacker() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1)}, {"Bear": (BEAR, 2)})
+    helpers = joins(net, "me", "Ox")
+    assert "Bear" in blockers(helpers) and all(join(t) and not single_block(t) for t in helpers)
+    model = CombatModel(net, "me")
+    assert model.attackers["atk:me:Ox"].unknown is None
+    # a second blocker stops nothing more of a creature without trample: the strongest
+    # declarations never add it
+    assert all(len(ids) == 1 for _, ids in model.strongest(marking, 4))
+
+
+def test_trample_goes_over_the_sum_of_the_blockers_toughness() -> None:
+    net, marking = at_blocks({"Rhino": (RHINO, 1)}, {"Bear": (BEAR, 2)})
+    excess = trample(net, "me", "Rhino")
+    assert not isinstance(excess, str) and excess
+    one = net.fire(marking, "block:me:Rhino:opponent:Bear")
+    two = net.fire(one, "block:me:Rhino:opponent:Bear#help")
+    model = CombatModel(net, "me")
+    assert [model.damage_through(m) for m in (marking, one, two)] == [7.0, 5.0, 3.0]
+    assert bound(net, marking) == (3.0, 3.0)
+    net, marking = at_blocks({"Rhino": (RHINO, 1)}, DEFENCE)
+    assert bound(net, marking) == (0.0, 0.0)  # 2 + 2 + 4 of toughness in front of 7 power
+
+
+def test_blocker_cap_a_trampler_one_creature_may_block_faces_the_toughest() -> None:
+    net, marking = at_blocks({"Loner": (LONER, 1)}, DEFENCE)
+    assert joins(net, "me", "Loner") == []  # the static form: the net has no join for it
+    assert bound(net, marking) == (3.0, 3.0)  # 7 power less the Wall's 4, the toughest legal blocker
+    search = AndOrSearch(net, "me")
+    assert [s.transition for s in (search.strongest_block_sets(marking, 1) or [])[0][0]] == \
+        ["block:me:Loner:opponent:Wall"]
+
+
+def test_blocker_cap_given_by_a_counter_closes_the_joins_while_it_is_there() -> None:
+    # the conditional form: each join of the attacker is guarded on the kind's counter place
+    net, marking = at_blocks({"Rhino": (RHINO, 1)}, DEFENCE)
+    cap = Guard(net.place("ctr:me:Rhino", "rule", "me"), "<=", const(0))
+    assert blocker_cap(cap) and not cant_block(cap)
+    for t in joins(net, "me", "Rhino"):
+        t.guards.append(cap)
+    search = AndOrSearch(net, "me")
+    assert search._combat_model().abstains(marking) is None
+    assert search.least_through(marking) == 0.0  # no counter: all three block it
+    countered = {**marking, "ctr:me:Rhino": 1.0}
+    assert (search.least_through(countered), search.guaranteed_damage(countered)) == (3.0, 3.0)
+
+
+def test_cant_block_a_creature_that_cannot_block_for_now() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1)}, {"Wall": (WALL, 1)})
+    ban = Guard(net.place("pacified:opponent:Wall", "rule", "opponent"), "<=", const(0), "prohibition")
+    assert cant_block(ban) and not blocker_cap(ban)
+    net.transitions["block:me:Ox:opponent:Wall"].guards.append(ban)
+    search = AndOrSearch(net, "me")
+    assert search._combat_model().abstains(marking) is None
+    assert search.least_through(marking) == 0.0
+    held = {**marking, "pacified:opponent:Wall": 1.0}
+    assert (search.least_through(held), search.guaranteed_damage(held)) == (5.0, 5.0)
+
+
+@pytest.mark.parametrize(("mine", "theirs"), [
+    ({"Ox": (OX, 2), "Pup": (PUP, 2)}, {"Bear": (BEAR, 2), "Wall": (WALL, 1)}),
+    ({"Rhino": (RHINO, 1), "Drake": (DRAKE, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 2), "Spider": (SPIDER, 1)}),
+    ({"Rogue": (ROGUE, 1), "Rhino": (RHINO, 1)}, {"Bear": (BEAR, 3), "Wall": (WALL, 1)}),
+    ({"Loner": (LONER, 1), "Drake": (DRAKE, 1), "Rogue": (ROGUE, 1)}, {"Wall": (WALL, 2), "Spider": (SPIDER, 1)}),
+])
+def test_the_primitives_compose(mine: Board, theirs: Board) -> None:
+    # several primitives in one combat: the bound is the net's own least damage
+    net, marking = at_blocks(mine, theirs)
+    found, exact = bound(net, marking)
+    assert found is not None and found == exact
+
+
+def test_the_strongest_declarations_come_least_damage_first_and_are_the_nets() -> None:
+    net, marking = at_blocks({"Rhino": (RHINO, 1), "Pup": (PUP, 1)}, DEFENCE)
+    search = AndOrSearch(net, "me")
+    model = search._combat_model()
+    ranked = model.strongest(marking, 6)
+    assert [through for through, _ in ranked] == sorted(through for through, _ in ranked)
+    every = {tuple(sorted(s.transition for s in steps)) for steps, _ in
+             search._every_block_set(marking, search._blocks, limit=4096) or []}
+    assert every and all(tuple(sorted(ids)) in every for _, ids in ranked)  # an order, never a new block
+    sets = search.strongest_block_sets(marking, 6) or []
+    for (through, _), (_, child) in zip(ranked, sets, strict=True):
+        dealt = search._hurt(search._combat_outcome(child)[0]) - search._hurt(marking)
+        assert dealt == through  # what the net deals once the declaration is played out
+
+
+# -- an unknown primitive: no bound ---------------------------------------------------------------
+
+
+def _with_guard(net: PetriNet) -> None:
+    net.transitions["block:me:Ox:opponent:Bear"].guards.append(Guard("moon:opponent", ">=", const(1)))
+
+
+def _with_trigger(net: PetriNet) -> None:
+    net.transitions["block:me:Ox:opponent:Bear"].outputs.append((net.place("onBlock:opponent", "rule", "opponent"), const(1)))
+
+
+def _with_reader(net: PetriNet) -> None:
+    net.add(Transition("ambush", "activate", "opponent", reads=[("blockedKind:me:Ox", const(1))],
+                       outputs=[("lifeGained:opponent", const(3))]))
+
+
+@pytest.mark.parametrize(("mine", "theirs", "change", "primitive"), [
+    ({"Knight": (creature("Knight", 2, 2, "firstStrike"), 1)}, {"Bear": (BEAR, 1)}, None, "firstStrike"),
+    ({"Ox": (OX, 1)}, {"Duelist": (creature("Duelist", 2, 2, "firstStrike"), 1)}, None, "firstStrike"),
+    ({"Twin": (creature("Twin", 2, 2, "doubleStrike"), 1)}, {"Bear": (BEAR, 1)}, None, "firstStrike"),
+    ({"Ox": (OX, 1)}, {"Cleric": (creature("Cleric", 1, 1, "lifelink"), 1)}, None, "lifelink"),
+    ({"Rat": (creature("Rat", 1, 1, "infect"), 1)}, {"Bear": (BEAR, 1)}, None, "infect"),
+    ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_guard, "guard:moon"),
+    ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_trigger, "blockTrigger"),
+    ({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, _with_reader, "blockedEffect"),
+])
+def test_an_unknown_primitive_gives_no_bound(mine: Board, theirs: Board, change: Any, primitive: str) -> None:
+    net, marking = at_blocks(mine, theirs)
+    if change is not None:
+        change(net)
+    search = AndOrSearch(net, "me")
+    assert search._combat_model().abstains(marking) == primitive
+    assert search.least_through(marking) is None and search.strongest_block_sets(marking, 3) is None
+    assert search.attack_value(marking) is None
+    assert search.bound_abstained[primitive] == 3  # counted each time, under its name
+
+
+def test_a_block_requirement_gives_no_bound() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)})
+    assert CombatModel(net, "me").abstains(marking) is None
+    assert CombatModel(net, "me", must_block=True).abstains(marking) == "mustBlock"
+
+
+def test_only_the_attacking_kinds_are_asked() -> None:
+    # the Knight stays home: its first strike is not in this combat
+    net, marking = at_blocks({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)})
+    net2, marking2 = setup({"Ox": (OX, 1), "Knight": (creature("Knight", 2, 2, "firstStrike"), 1)}, {"Bear": (BEAR, 1)})
+    marking2 = to_step(net2, net2.fire(marking2, "attack:me:Ox"), "declareBlockers")
+    assert AndOrSearch(net2, "me").least_through(marking2) == AndOrSearch(net, "me").least_through(marking) == 0.0
+
+
+def all_on(search: AndOrSearch) -> AndOrSearch:
+    return PROOF_GATES["top-k"](REPLY_ORDERS["strongest"](ATTACK_ORDERS["guaranteed-damage"](search)))
+
+
+def summary(result: AdversarialResult) -> tuple[str, int, bool | None, list[str]]:
+    return result.status, result.nodes, result.verified, moves(result)
+
+
+def test_where_the_bound_abstains_the_search_is_todays() -> None:
+    mine: Board = {"Knight": (creature("Knight", 6, 6, "firstStrike", "trample"), 1)}
+    results = []
+    for on in (False, True):
+        net, marking = main1(mine, DEFENCE, 3)
+        search = AndOrSearch(net, "me")
+        search.max_block_sets = 2  # the natural blocks only: the gate and the strongest replies have work
+        if on:
+            all_on(search)
+        results.append(search.prove(marking, max_nodes=3000, max_seconds=60))
+    assert summary(results[0]) == summary(results[1])
+    assert results[1].verify["boundAbstained"].keys() == {"firstStrike"}
+    assert "gateRejected" not in results[1].verify and "boundAbstained" not in results[0].verify
+
+
+def test_where_the_analysis_has_nothing_to_say_nothing_changes() -> None:
+    # an Ox into a Bear at 20 life: no evasion, no trample, the one block stops everything
+    results = []
+    for on in (False, True):
+        net, marking = main1({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, 20)
+        search = all_on(AndOrSearch(net, "me")) if on else AndOrSearch(net, "me")
+        assert search.attack_value(marking) == 0.0
+        results.append(search.prove(marking, max_nodes=3000, max_seconds=60))
+    assert summary(results[0]) == summary(results[1])
+    assert results[0].verify == results[1].verify == {} and results[0].disproofs == results[1].disproofs
+
+
+@pytest.mark.parametrize("case", [c for c in CASES if not c.startswith("crank")])
+def test_the_golden_positions_keep_their_verdicts_with_everything_on(case: str) -> None:
+    build, max_nodes = CASES[case]
+    results = []
+    for on in (False, True):
+        net, marking, holdings = build()
+        search = SEARCHES["pn-andor"](net, "me")
+        search.accelerate = False
+        search.holdings = holdings
+        if on:
+            all_on(search)
+        results.append(search.prove(marking, max_nodes=max_nodes, max_seconds=600))
+    assert (results[0].status, results[0].verified) == (results[1].status, results[1].verified)
+    assert results[1].verify.get("gateRejected", 0) == 0
+
+
+# -- my lines: more damage through first ----------------------------------------------------------
+
+
+def two_plans(order: str) -> tuple[AndOrSearch, dict[str, float]]:
+    """An Ox and a 3/3 trampler into two 0/4 Walls, the opponent at 6, and fuel for one of two
+    pumps: `sink` puts +6 on the Ox (a Wall still stops all of it), `surge` +7 on the trampler
+    (6 get through whatever they block). Without blocks either plan is lethal."""
+    net, marking = main1({"Ox": (OX, 1), "Rhino": (creature("Rhino", 3, 3, "trample"), 1)}, {"Wall": (WALL, 2)}, 6)
+    for name, kind, amount in (("sink", "Ox", 6), ("surge", "Rhino", 7)):
+        net.add(Transition(name, "activate", "me", card=name.title(), label=name,
+                           inputs=[("fuel:me", const(1))], reads=[(sorcery_window("me"), const(1))],
+                           outputs=[(f"boostEot:me:{kind}", const(amount))]))
+    marking["fuel:me"] = 1
+    return ATTACK_ORDERS[order](AndOrSearch(net, "me")), marking
+
+
+def test_guaranteed_damage_is_the_share_of_life_an_all_out_attack_takes() -> None:
+    search, marking = two_plans("guaranteed-damage")
+    assert search.attack_value(marking) == 0.0  # each Wall stops one attacker
+    after = {name: search.net.settle(search.net.fire(marking, name)) for name in ("sink", "surge")}
+    assert search.attack_value(after["sink"]) == 0.0
+    assert search.attack_value(after["surge"]) == 1.0  # 6 of 6: capped at 1
+    search.net.transitions["surge"].outputs[0] = ("boostEot:me:Rhino", const(4))
+    search._attack_values.clear()
+    assert search.attack_value(search.net.settle(search.net.fire(marking, "surge"))) == 0.5  # 3 of 6
+
+
+def test_the_winning_plan_is_tried_before_the_mana_sink() -> None:
+    tried = {}
+    for order in ("relaxed", "guaranteed-damage"):
+        search, marking = two_plans(order)
+        result = search.prove(marking, max_nodes=3000, max_seconds=60)
+        assert result.status == "proven" and result.verified and moves(result)[0] == "surge"
+        children = {steps[0].transition: child for steps, child in result.root.children or []}
+        tried[order] = (children["sink"].children is not None, result.nodes)
+    # the relaxed h cannot tell the plans apart (no block in its world) and goes down the sink
+    # first; with the bound the sink is never expanded
+    assert tried["relaxed"][0] and not tried["guaranteed-damage"][0]
+    assert tried["guaranteed-damage"][1] < tried["relaxed"][1]
+
+
+def test_the_first_proof_number_is_h_discounted_never_under_one() -> None:
+    search, marking = two_plans("guaranteed-damage")
+    plain, _ = two_plans("relaxed")
+    result = search.prove(marking, max_nodes=4, max_seconds=60)
+    other = plain.prove(marking, max_nodes=4, max_seconds=60)
+    sink = next(child for steps, child in result.root.children or [] if steps[0].transition == "sink")
+    same = next(child for steps, child in other.root.children or [] if steps[0].transition == "sink")
+    assert sink.evaluated and sink.pn == sink.h_me == same.h_me  # nothing through: h as it is
+    surge = next(child for steps, child in result.root.children or [] if steps[0].transition == "surge")
+    assert surge.pn == 1.0 and (surge.h_me or 0) > 1
+
+
+# -- a proof against the strongest blocks ---------------------------------------------------------
+
+
+def false_proof(**settings: Any) -> tuple[AndOrSearch, dict[str, float]]:
+    """A 7/7 trampler into two Bears and a 0/4 Wall, the opponent at 3. The search takes the
+    natural blocks only (`max_block_sets` 2: one blocker each): against them 3 or more always get
+    through, a proof. All three on the trampler stop everything."""
+    net, marking = main1({"Rhino": (RHINO, 1)}, DEFENCE, 3)
+    search = AndOrSearch(net, "me")
+    search.max_block_sets = 2
+    for name, value in settings.items():
+        setattr(search, name, value)
+    return search, marking
+
+
+TRIPLE = {"block:me:Rhino:opponent:Bear", "block:me:Rhino:opponent:Bear#help", "block:me:Rhino:opponent:Wall#help",
+          "block:me:Rhino:opponent:Wall"}
+
+
+def test_the_natural_blocks_alone_give_a_false_proof() -> None:
+    search, marking = false_proof(verify_proofs=False)
+    result = search.prove(marking, max_nodes=3000, max_seconds=60)
+    assert result.status == "proven" and "attack:me:Rhino" in moves(result) and not search.sound(result.root)
+    assert result.verify == {}
+
+
+@pytest.mark.parametrize("block_order", ["declared", "best-first"])
+def test_the_gate_rejects_it_at_the_strongest_reply(block_order: str) -> None:
+    search, marking = false_proof(verify_proofs=False, proof_gate=3, block_order=block_order)
+    result = search.prove(marking, max_nodes=3000, max_seconds=60)
+    assert result.status != "proven" and result.line == []
+    assert result.verify["gateRejected"] == 1 and result.verify["gateRanks"] == {1: 1}
+    assert result.verify["gateChecked"] == 1
+    assert search.gated_most_proving_move(result.root) is None  # nothing left to play as "closest to a proof"
+    # the reply that beat it is in the tree: every blocker on the trampler
+    replies = [{s.transition for s in steps} for node in search._table.values() if node.blocks_ok
+               for steps, _ in node.children or []]
+    assert any(reply and reply <= TRIPLE and len(reply) == 3 for reply in replies)
+
+
+def test_the_gate_holds_a_proof_found_at_the_deadline() -> None:
+    # no time left for the verification: without the gate the false proof is what `prove` reports
+    search, marking = false_proof(proof_gate=0)
+    search.verify_passes = 0
+    assert search.prove(marking, max_nodes=3000, max_seconds=60).status == "proven"
+    search, marking = false_proof(proof_gate=3)
+    search.verify_passes = 0
+    result = search.prove(marking, max_nodes=3000, max_seconds=60)
+    assert result.status != "proven" and result.verify["gateRanks"] == {1: 1}
+
+
+def test_the_gate_at_the_commit_does_not_play_the_first_move_of_a_rejected_proof() -> None:
+    search, marking = false_proof(verify_proofs=False)
+    result = search.prove(marking, max_nodes=3000, max_seconds=60)
+    root = result.root
+    assert root is not None and root.proven
+    first = search.most_proving_move(root)
+    assert first is not None and first[1].proven  # the false proof's first move, as the agent would play it
+    search.proof_gate = 3
+    assert search.gated_most_proving_move(root) is None
+    assert not root.proven and not first[1].proven  # back to unproven: the search has the reply to answer
+    assert search.gate_counts() == {"gateChecked": 1, "gateRejected": 1, "gateRanks": {1: 1}}
+    assert search.prove(marking, max_nodes=3000, max_seconds=60, resume=True).status != "proven"
+
+
+def test_a_true_proof_passes_the_gate() -> None:
+    # at 3 life a trampler only one creature may block wins whatever they do
+    net, marking = main1({"Loner": (LONER, 1)}, DEFENCE, 3)
+    search = AndOrSearch(net, "me")
+    search.max_block_sets, search.proof_gate = 1, 3
+    result = search.prove(marking, max_nodes=3000, max_seconds=60)
+    assert result.status == "proven" and result.verified is True
+    assert result.verify["gateRejected"] == 0 and result.verify["gateChecked"] >= 1
+    move = search.gated_most_proving_move(result.root)
+    assert move is not None and move[1].proven
+
+
+@pytest.mark.parametrize("block_order", ["declared", "best-first"])
+def test_the_verification_meets_the_strongest_reply_first(block_order: str) -> None:
+    results = {}
+    for order in ("walk", "strongest"):
+        search, marking = false_proof(reply_order=order, block_order=block_order)
+        search.verify_block_sets = 2  # past it the declarations are walked in chunks
+        results[order] = search.prove(marking, max_nodes=3000, max_seconds=60)
+    assert results["walk"].status == results["strongest"].status != "proven"  # an order: the verdict is the same
+    assert results["strongest"].verify["added"] >= 1 and results["strongest"].verify["walked"] == 0
+    assert results["strongest"].verify["passes"] <= results["walk"].verify["passes"]
+
+
+def test_no_declaration_is_dropped_by_the_order() -> None:
+    # a true proof under `strongest`: verified only once the walk met every declaration
+    net, marking = main1({"Loner": (LONER, 1)}, DEFENCE, 3)
+    walked = {}
+    for order in ("walk", "strongest"):
+        search = REPLY_ORDERS[order](AndOrSearch(net, "me"))
+        search.max_block_sets, search.verify_block_sets = 1, 1
+        result = search.prove(marking, max_nodes=3000, max_seconds=60)
+        assert result.status == "proven" and result.verified is True
+        walked[order] = result.verify["walked"]
+    assert walked["strongest"] == walked["walk"] > 0
+
+
+# -- the switches ---------------------------------------------------------------------------------
+
+
+def test_everything_is_off_by_default_and_the_environment_turns_it_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    net, _ = main1({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, 20)
+    for name in ("DEEPDECK_ATTACK_ORDER", "DEEPDECK_REPLY_ORDER", "DEEPDECK_PROOF_GATE"):
+        monkeypatch.delenv(name, raising=False)
+    search = AndOrSearch(net, "me")
+    assert (search.attack_order, search.reply_order, search.proof_gate) == ("relaxed", "walk", 0)
+    monkeypatch.setenv("DEEPDECK_ATTACK_ORDER", "guaranteed-damage")
+    monkeypatch.setenv("DEEPDECK_REPLY_ORDER", "strongest")
+    monkeypatch.setenv("DEEPDECK_PROOF_GATE", "2")
+    search = AndOrSearch(net, "me")
+    assert (search.attack_order, search.reply_order, search.proof_gate) == ("guaranteed-damage", "strongest", 2)
+    monkeypatch.setenv("DEEPDECK_ATTACK_ORDER", "no such order")
+    monkeypatch.setenv("DEEPDECK_REPLY_ORDER", "")
+    monkeypatch.setenv("DEEPDECK_PROOF_GATE", "on")
+    search = AndOrSearch(net, "me")
+    assert (search.attack_order, search.reply_order, search.proof_gate) == ("relaxed", "walk", 3)
+
+
+def test_the_registries_set_the_switches() -> None:
+    net, _ = main1({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, 20)
+    search = all_on(BLOCK_ORDERS["best-first"](AndOrSearch(net, "me")))
+    assert (search.attack_order, search.reply_order, search.proof_gate) == ("guaranteed-damage", "strongest", 3)
+    assert PROOF_GATES["top-k"](search, k=5).proof_gate == 5
+    assert REPLY_ORDERS["strongest"](search, count=2).strongest_replies == 2
+    PROOF_GATES["none"](REPLY_ORDERS["walk"](ATTACK_ORDERS["relaxed"](search)))
+    assert (search.attack_order, search.reply_order, search.proof_gate) == ("relaxed", "walk", 0)
+
+
+def test_what_goes_to_a_worker_survives_pickling() -> None:
+    search, marking = false_proof(verify_proofs=False, proof_gate=3, attack_order="guaranteed-damage",
+                                  reply_order="strongest")
+    job = {"attack_order": search.attack_order, "reply_order": search.reply_order, "proof_gate": search.proof_gate}
+    assert pickle.loads(pickle.dumps(job)) == job
+    verify = search.prove(marking, max_nodes=3000, max_seconds=60).verify
+    assert pickle.loads(pickle.dumps(verify)) == verify and verify["gateRejected"] == 1
+
+
+# -- the agent ------------------------------------------------------------------------------------
+
+
+def test_the_agent_sets_the_switches_and_counts_the_gate() -> None:
+    agent = AdversarialPlannerAgent(Stub(), first_pns_ms=20000, pns_ms=20000, carry_tree=True, play_most_proving=True,
+                                   attack_order="guaranteed-damage", reply_order="strongest", proof_gate=3)
+    agent.use_deck([{**RHINO, "quantity": 1}])
+    mine = [card("r1", RHINO, ME)]
+    theirs = [card("b1", BEAR, THEM), card("b2", BEAR, THEM), card("w1", WALL, THEM)]
+    raw = {"turnNumber": 3, "step": "declareAttackers", "activePlayer": 0, "combat": {"attackers": []},
+           "players": [{"id": ME, "life": 20, "library": [], "hand": [], "battlefield": mine, "graveyard": [],
+                        "landPlaysRemaining": 0},
+                       {"id": THEM, "life": 3, "libraryCount": 40, "handCount": 0, "battlefield": theirs,
+                        "graveyard": []}]}
+    options = [FINISH, attack("r1", "Rhino")]
+    decision = Decision("d", ME, {"id": "d", "kind": "attackers", "options": options, "playerId": ME}, Game(raw, ME))
+    search = agent._searcher(decision)[1]
+    search.max_block_sets = 2  # the natural blocks only, as on a board with many blockers
+    response = asyncio.run(agent.make_decision(decision))
+    assert (search.attack_order, search.reply_order, search.proof_gate) == ("guaranteed-damage", "strongest", 3)
+    assert agent.counters["gate.rejected"] == 1 and agent.counters["gate.rank.1"] == 1
+    assert agent.counters["gate.checked"] == 1 and agent.counters["pns.proven"] == 0
+    assert response.action_id == "finish"  # not the false proof's attack: Playbook v2's move

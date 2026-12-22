@@ -66,13 +66,15 @@ list):
   flags, reading a proof);
 - `block_answers.py`: `BlockAnswers` (block declarations, for the search and the verification);
 - `block_order.py`: `BlockOrder` (the declarations best defence first, one reply per outcome);
+- `damage_through.py`: `DamageThrough` (the combat bound of `combat_bound.py`: my lines by the
+  damage they get through, the strongest block declarations first);
 - `children.py`: `ChildGenerator` (my moves, the opponent's answers, every reply, the reduction);
 - `loop_acceleration.py`: `LoopAcceleration` (pumps, loop children, the follower's loop budget);
 - `proof_search.py`: `AndOrSearch` (`prove`, the proof-number loop, the cuts, `verify`);
 - `expectimax.py`: `Expectimax`.
 
 `AndOrSearch` is one class built in layers (`SearchState` → `ProofTable` → `BlockAnswers` →
-`BlockOrder` → `ChildGenerator` → `LoopAcceleration` → `AndOrSearch`): each layer calls only the
+`BlockOrder` → `DamageThrough` → `ChildGenerator` → `LoopAcceleration` → `AndOrSearch`): each layer calls only the
 layers below it, and all of a search's state is set in `SearchState.__init__`. A test that
 replaces a module constant or function must patch the module that reads it
 (`search_state.H_CACHE`, `search_state.position_hash`, `proof_search.MEMORY_EVERY`), not this one.
