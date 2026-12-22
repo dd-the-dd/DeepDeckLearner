@@ -6,15 +6,22 @@ A game is imitated on the fixture decks (`tests/fixtures/card_ir.json`): the opp
 after the other and each new one asks for a net. For each deck pair and each number of cards seen, the
 milliseconds of every phase: `net` (`build_petri_net`), `prune`, `search` (the search object), `kernel`,
 `first` (the first position read, which builds the tables left for it) and `second` (the same reading of
-another position). CI prints them (`tests/test_net_value_timings.py`), so nobody has to time anything on
-a machine that is playing games.
+another position).
+
+Then the same imitated game is decided by the agent itself, a new card of the opponent's before each
+decision and `PAUSE` seconds between two (the Engine and the opponent): the time of each decision and what
+it read, with the work beside the decisions and without (`ASIDE`). No Engine runs and Playbook v2 is a stub
+that passes: these are times and counts, never strength.
+
+CI prints all of it (`tests/test_net_value_timings.py`), so nobody has to time anything on a machine that
+is playing games.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import cProfile
-import gc
 import hashlib
 import io
 import json
@@ -24,16 +31,23 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from deepdeck_agent import Agent, Decision, Game
+
 from deepdeck_examples.effect_graph import netkernel
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.petri import PetriNet, build_petri_net, initial_marking
 from deepdeck_examples.effect_graph.prune import prune
 from deepdeck_examples.effect_graph.relaxed import Relaxation
 from deepdeck_examples.effect_graph.win_share import WinShare
+from deepdeck_examples.net_value import NetValueAgent
 
 FIXTURE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "card_ir.json"
 PAIRS = (("Izzet Delver", "Eldrazi"), ("Eldrazi", "Reanimator"), ("Reanimator", "Izzet Delver"))
 SEEN = (0, 4, 8, 12)
+ASIDE = ("background", "stale", "ponder", "early")
+"""The agent's switches for the work beside its decisions."""
+PAUSE = 0.8
+TURNS = 8
 
 
 def fixture_deck(name: str) -> list[dict[str, Any]]:
@@ -92,12 +106,54 @@ def digest(net: PetriNet) -> str:
     return hashlib.blake2s(told.encode(), digest_size=6).hexdigest()
 
 
-def no_gc(work: Callable[[], Any]) -> Any:
-    gc.disable()
-    try:
-        return work()
-    finally:
-        gc.enable()
+class Passes(Agent):
+    """Playbook v2's place: the first legal action."""
+
+    last_decision_explanation: dict[str, object] | None = None
+
+    async def choose_priority(self, decision: Decision) -> Any:
+        return decision.actions[0]
+
+
+def turn(deck: list[dict[str, Any]], theirs: list[dict[str, Any]], number: int) -> Decision:
+    """My main phase: three lands, a creature and four spells of mine, `theirs` in play or used."""
+    def held(cards: list[dict[str, Any]], who: str) -> list[dict[str, Any]]:
+        return [{"instanceId": f"{who}{c['name']}", "controller": who, "tapped": False, "summoningSick": False,
+                 "definition": c} for c in cards]
+
+    def of(kind: str) -> list[dict[str, Any]]:
+        return [c for c in deck if kind in str(c.get("typeLine"))]
+
+    spells = [c for c in deck if "Land" not in str(c.get("typeLine"))]
+    hand = held(spells[-4:], "me")
+    stays = [c for c in theirs if not any(k in str(c.get("typeLine")) for k in ("Instant", "Sorcery"))]
+    raw = {"turnNumber": number, "step": "precombatMain", "activePlayer": 0, "combat": {"attackers": []}, "players": [
+        {"id": "me", "life": 20, "libraryCount": 45, "hand": hand, "graveyard": [], "landPlaysRemaining": 0,
+         "battlefield": held([*of("Land")[:3], *of("Creature")[:1]], "me")},
+        {"id": "them", "life": 20, "libraryCount": 45, "handCount": 4, "battlefield": held(stays, "them"),
+         "graveyard": held([c for c in theirs if c not in stays], "them")}]}
+    options = [{"id": "pass", "kind": "passPriority", "label": "Pass priority"},
+               *({"id": f"cast{i}", "kind": "castSpell", "cardInstanceId": c["instanceId"],
+                  "label": f"Cast {c['definition']['name']} from hand"} for i, c in enumerate(hand))]
+    return Decision(f"d{number}", "me", {"id": f"d{number}", "kind": "priority", "playerId": "me", "options": options},
+                    Game(raw, "me"))
+
+
+def played(deck: list[dict[str, Any]], theirs: list[dict[str, Any]], aside: bool) -> dict[str, Any]:
+    agent = NetValueAgent(Passes(), premove=False, **dict.fromkeys(ASIDE, aside))
+    agent.use_deck(deck)
+    time.sleep(PAUSE)
+    ms, read = [], []
+    for number in range(TURNS):
+        asyncio.run(agent.make_decision(turn(deck, theirs[:number], number + 1)))
+        told = agent.decision_record() or {}
+        ms.append(round(told["ms"]))
+        read.append(told.get("lines", 0))
+        time.sleep(PAUSE)
+    agent.ahead.clear()
+    nets = {k: n for k, n in agent.value_counters.items() if k.startswith(("net.", "fallback.", "noTime"))}
+    return {"ms": ms, "linesRead": read, "counts": nets, "ponderMs": round(agent.ahead.thought_ms),
+            "buildMs": [round(m) for m in agent.ahead.job_ms], "errors": agent.value_errors}
 
 
 def profiled(work: Callable[[], Any], top: int = 45) -> str:
@@ -112,11 +168,14 @@ def profiled(work: Callable[[], Any], top: int = 45) -> str:
 
 def report(say: Callable[[str], None], profile: bool = False) -> None:
     for mine, theirs in PAIRS:
+        for aside in (False, True):
+            say(f"{mine} v {theirs}, decided {'with' if aside else 'without'} work beside: "
+                f"{json.dumps(played(fixture_deck(mine), fixture_deck(theirs), aside))}")
+    for mine, theirs in PAIRS:
         deck, other = fixture_deck(mine), fixture_deck(theirs)
         for seen in SEEN:
             say(f"{mine} v {theirs}, {seen} seen: {json.dumps(one(deck, other[:seen]))}")
         if profile:
-            say(f"no gc: {json.dumps(no_gc(lambda deck=deck, other=other: one(deck, other[:SEEN[-1]])))}")
             say(profiled(lambda deck=deck, other=other: one(deck, other[:SEEN[-1]])))
 
 
