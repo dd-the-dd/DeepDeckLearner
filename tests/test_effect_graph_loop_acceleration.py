@@ -144,6 +144,17 @@ def test_a_pump_is_played_as_one_loop_step_into_a_proof() -> None:
     assert len(result.line) < 10 and "crank" in search._label(steps)
 
 
+def test_no_loop_step_comes_before_a_draw_that_waits() -> None:
+    net = _net(goal=50)
+    net.add(Transition("draw", "draw", "me", inputs=[("drawReq:me", const(1)), ("lib:me", const(1))],
+                       outputs=[("hand:me", const(1))]))
+    marking = {**_start(net), "lib:me": 9.0}
+    assert _search(net)._macro(marking, loop_id(BODY), BODY, True, 2) is not None
+    waiting = {**marking, "drawReq:me": 1.0}
+    assert _search(net)._macro(waiting, loop_id(BODY), BODY, True, 2) is None
+    assert _search(net)._macro(net.fire(waiting, "draw"), loop_id(BODY), BODY, True, 2) is not None
+
+
 def test_no_loop_while_the_opponent_has_a_reply_at_a_window() -> None:
     net = _net(goal=50, reply=True)
     marking = _start(net)

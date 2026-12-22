@@ -316,7 +316,8 @@ class LoopAcceleration(ChildGenerator):
     def _replay(self, marking: Mapping[str, float], steps: tuple[Step, ...],
                 horizon: bool) -> tuple[dict[str, float], int] | None:
         """My move `steps` from `marking` as the tree's edge plays it (`my_children`): a legal
-        move of the search's (not banned, not held out, a waiting trigger of mine first), each
+        move of the search's (not banned, not held out, in the order of `Mover.legal`: my waiting
+        triggers first, then the draws that wait), each
         step enabled, mana first, the action, the settle, then the forced passes (`_follow`, which
         must take the same ones). Unless it is a land or an attack, the opponent then answers at
         the verification's standard: the pass must be their only reply (no choice they owe, no
@@ -337,8 +338,7 @@ class LoopAcceleration(ChildGenerator):
         mover = self.my_moves
         if t.id not in self._my_ids or t.id in mover.banned or t.id in mover.held_out:
             return None
-        triggers = mover.triggers_first(marking, {p for p, v in marking.items() if v > 0})
-        if triggers and all(x.id != t.id for x in triggers):
+        if not mover.comes_next(marking, t):
             return None
         current = dict(marking)
         for s in steps[:at]:

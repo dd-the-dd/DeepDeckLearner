@@ -153,7 +153,7 @@ class ChildGenerator(DamageThrough):
         draws = theirs or mine
         if draws:
             rest = [(steps, child) for steps, child in rest
-                    if self.my_moves.beside_a_draw(self.net.transitions[steps[-1].transition])]
+                    if self.my_moves.beside_a_draw(self.net.transitions[steps[-1].transition], node.marking)]
             children = [*rest, *draws]
         ways = {(t.kind, t.card) for t in (self.net.transitions[steps[-1].transition] for steps, _ in draws)}
         if len(ways) < 2 or not theirs and self.chosen_draw(node.marking):

@@ -530,13 +530,16 @@ class Mover:
         """A draw that is nobody's choice: a card drawn, or a dredge of the other player's instead."""
         return t.kind == "draw" or t.kind == "dredge" and t.side != self.player
 
-    def beside_a_draw(self, t: Transition) -> bool:
+    def beside_a_draw(self, t: Transition, marking: Mapping[str, float]) -> bool:
         """Whether my move `t` may come before a draw that waits. The draw is part of what is
         resolving, so only: another attacker (declared before a trigger of the attack resolves), a
         move that takes the draw's place (a dredge of mine), and, with `DEEPDECK_HOLD_PRIORITY`,
-        a move at instant speed (`instants`)."""
-        return t.kind == "attack" or any(p.startswith("drawReq:") for p, _ in t.inputs) or \
-            any(u.id == t.id for u in self.instants)
+        a move at instant speed (`instants`) while every draw that waits was asked by a trigger
+        still on the stack (`drawWaits:`, `NetBuilder._draws_on_the_stack`)."""
+        if t.kind == "attack" or any(p.startswith("drawReq:") for p, _ in t.inputs):
+            return True
+        return any(u.id == t.id for u in self.instants) and all(
+            marking.get(f"drawWaits:{q}", 0.0) >= marking.get(f"drawReq:{q}", 0.0) for q in self.net.players)
 
     def draws_waiting(self, marking: Mapping[str, float]) -> list[Transition]:
         """The draws to make now: none while a trigger of mine goes on the stack first."""
@@ -550,8 +553,14 @@ class Mover:
         not: my waiting triggers first (`triggers_first`), then the draws that wait."""
         pool = [t for t in self._pool(marking, None, True)[0] if self._open(t, None)]
         if self.draws_waiting(marking):
-            pool = [t for t in pool if self.is_draw(t) or self.beside_a_draw(t)]
+            pool = [t for t in pool if self.is_draw(t) or self.beside_a_draw(t, marking)]
         return pool
+
+    def comes_next(self, marking: Mapping[str, float], t: Transition) -> bool:
+        """Whether the order of the game lets my move `t` come next (`legal`, for one move)."""
+        if not any(v > 0 and (p in self.pending or p.startswith("drawReq:")) for p, v in marking.items()):
+            return self._open(t, None)  # nothing waits
+        return any(u.id == t.id for u in self.legal(marking))
 
     def _open(self, t: Transition, after: str | None) -> bool:
         """Neither banned nor held out, and after `after` (a choice)."""

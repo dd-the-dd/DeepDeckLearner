@@ -724,6 +724,7 @@ class ZonesBuilder(TargetsBuilder):
         it is marked, every other move that is not urgent waits for the request to be done (no
         card asked of that player), and clears the mark as it is made. Before the first card, the
         request waits only for the passes (`draws_at_once`). Run last: every move is made."""
+        self._draws_on_the_stack()
         locks: list[tuple[str, str]] = []
         for q in self.net.players:
             request = f"drawReq:{q}"
@@ -747,6 +748,24 @@ class ZonesBuilder(TargetsBuilder):
                 continue
             t.guards.extend(waits)
             t.resets += [lock for _, lock in locks]
+
+    def _draws_on_the_stack(self) -> None:
+        """The draws asked by a trigger still on the stack, `drawWaits:{player}`, among those that wait
+        (`drawReq:{player}`): there players get priority first (CR 117.3b), while a draw asked by what
+        is resolving lets nothing in between (CR 608.2). A trigger the net resolves by itself
+        (`urgent`) is still on the stack in the game while its draw waits, but only when the draw is all
+        it does: any other effect of it is already there in the net. A trigger resolved by a move of
+        its own, a spell, an ability and the draw step ask for a draw that is under way. The first
+        card drawn ends the wait."""
+        marked: set[str] = set()
+        for t in self.net.transitions.values():
+            if t.urgent and t.kind == "trigger" and t.outputs and all(p.startswith("drawReq:") for p, _ in t.outputs):
+                for request, amount in list(t.outputs):
+                    player = request.split(":", 1)[1]
+                    t.outputs.append((self.net.place(f"drawWaits:{player}", "rule", player), amount))
+                    marked.add(player)
+        for t in self.net.transitions.values():
+            t.resets += [f"drawWaits:{q}" for q in sorted(marked) if any(p == f"drawReq:{q}" for p, _ in t.inputs)]
 
     def discard_requests(self) -> None:
         """A discard a spell or ability asks of a target player (`discardReq`, or `discardUnless`
