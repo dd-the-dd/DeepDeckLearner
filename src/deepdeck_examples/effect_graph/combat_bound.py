@@ -266,7 +266,7 @@ def between_steps(net: PetriNet, player: str, effects: CombatEffects) -> str | N
     when neither happens."""
     for t in net.transitions.values():
         if t.kind == "die":
-            own = ("dmg:", "pair:", "blockedKind:", "blocking:", "fallen:")
+            own: tuple[str, ...] = ("dmg:", "pair:", "blockedKind:", "blocking:", "fallen:")
             if not any(place.startswith(("pair:", "blocking:")) for place, _ in t.inputs):
                 continue
         elif t.kind in {"hit", "strike"} and _first_step(net, player, t):
