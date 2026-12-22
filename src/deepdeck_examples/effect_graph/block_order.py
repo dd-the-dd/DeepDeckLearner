@@ -65,7 +65,7 @@ from typing import Any
 
 from .block_answers import COMBAT_PASSES, WALK_CHECK, BlockAnswers
 from .petri import Transition, phase_place
-from .proof_tree import BestWalk, Node
+from .proof_tree import COVERED_SHOWN, BestWalk, Node
 from .search import MAX_BATCH, Step, marking_key
 
 WON = 0
@@ -221,7 +221,20 @@ class BlockOrder(BlockAnswers):
         self.block_classes += 1
         return Node(dict(marking), mine=False), True
 
-    def grouped_block_sets(self, marking: Mapping[str, float],
+    def _credit(self, node: Node, steps: tuple[Step, ...], passes: tuple[Step, ...]) -> None:
+        """Count a declaration at `node` that I win by passing: answered without a child, and
+        kept on the node (the first `COVERED_SHOWN`, each once) for the proof's listed responses."""
+        self.block_covered += 1
+        if node.covered is None:
+            node.covered = []
+        entry = (steps, passes)
+        if len(node.covered) < COVERED_SHOWN and entry in node.covered:
+            return  # the search left it out, the verification's walk meets it again
+        node.covered_count += 1
+        if len(node.covered) < COVERED_SHOWN:
+            node.covered.append(entry)
+
+    def grouped_block_sets(self, node: Node,
                            sets: Sequence[tuple[tuple[Step, ...], dict[str, float]]],
                            seen: set[Any]) -> list[tuple[tuple[Step, ...], Node]]:
         """The search's block answers under `BEST_FIRST`: the declarations `sets` (those
@@ -230,7 +243,10 @@ class BlockOrder(BlockAnswers):
         solve per outcome (`_block_reply`). A declaration I win by passing is left out: it
         cannot disprove the node, and a proof needs nothing more for it. Not where a block is
         required (`_must_block`): there the legal declarations are told from the others by their
-        own nodes, so each keeps one."""
+        own nodes, so each keeps one. The declarations left out are kept on `node`
+        (`Node.covered`): the proof lists them among the responses it answers."""
+        marking = node.marking
+        node.covered, node.covered_count = None, 0
         ranked: list[tuple[tuple[float, float, float, float, int, int], int, tuple[Step, ...],
                            dict[str, float], dict[str, float], tuple[Step, ...]]] = []
         for index, (steps, child) in enumerate(sets):
@@ -248,7 +264,7 @@ class BlockOrder(BlockAnswers):
         out: list[tuple[tuple[Step, ...], Node]] = []
         for _, kind, steps, child, end, passes in ranked:
             if kind == WON and not keep_won:
-                self.block_covered += 1
+                self._credit(node, steps, passes)
                 continue
             out.append((steps, self._block_reply(child, kind, end, passes, classes)[0]))
         return out
@@ -290,7 +306,7 @@ class BlockOrder(BlockAnswers):
                 outcome = self._block_outcome(child)
             kind, end, passes = outcome
             if kind == WON:
-                self.block_covered += 1
+                self._credit(node, steps, passes)
                 continue
             if kind == WON_UNSURE:
                 walk.unsure = True

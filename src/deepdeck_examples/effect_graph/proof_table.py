@@ -262,6 +262,9 @@ class ProofTable(SearchState):
             for steps, child in (and_node.children or [])[1:]:
                 answer = self._next_answer(child)
                 responses.append({"response": self._label(steps), "answer": answer or "the line goes on"})
+            for steps, passes in and_node.covered or []:
+                # a block declaration I win by passing (`BlockOrder`): answered without a child
+                responses.append({"response": self._label(steps), "answer": self._label(passes) or "pass"})
         return line, responses
 
     def _next_answer(self, node: Node) -> str | None:

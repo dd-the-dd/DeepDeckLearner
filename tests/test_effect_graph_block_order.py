@@ -18,6 +18,7 @@ from deepdeck_examples.effect_graph.adversarial import (
     AdversarialResult,
     AndOrSearch,
     Landmarks,
+    Node,
     marking_key,
 )
 from deepdeck_examples.effect_graph.components import BLOCK_ORDERS, SEARCHES
@@ -122,11 +123,15 @@ def test_declarations_with_one_outcome_share_one_position() -> None:
     search = best_first(net)
     sets = search.block_sets(marking, Landmarks())
     assert search.blocks_complete and len(sets) == 3
-    replies = search.grouped_block_sets(marking, sets, set())
+    ends = [dict(search._block_outcome(child)[1]) for _, child in sets]
+    differ = sorted({place for end in ends for place in {*end, *ends[0]} if end.get(place, 0) != ends[0].get(place, 0)})
+    assert not differ, [(place, [end.get(place, 0) for end in ends]) for place in differ]
+    node = Node(marking, mine=False, blocks_ok=True)
+    replies = search.grouped_block_sets(node, sets, set())
     assert [len(steps) for steps, _ in replies] == [1, 2, 3]  # among equals, the fewest blocks first
     assert (search.block_classes, search.block_covered) == (1, 2)
-    ends = {id(node.children[0][1]) for _, node in replies if node.children}
-    assert len(ends) == 1 and all(node.mine and node.held for _, node in replies)
+    shared = {id(reply.children[0][1]) for _, reply in replies if reply.children}
+    assert len(shared) == 1 and all(reply.mine and reply.held for _, reply in replies)
     # each reply's one move is my passes to the end of combat
     passes = [s.transition for s in replies[0][1].children[0][0]]  # type: ignore[index]
     assert passes[0] == "pass:me:declareBlockers" and all(p.startswith("pass:me:") for p in passes)
@@ -143,21 +148,17 @@ THREE_WURMS = ({"Wurm": (WURM, 3)}, {"Bear": (BEAR, 2)})
 """Three 5/5s against two 2/2s at 5 life: one attacker always gets through."""
 
 
-def _prove(order: str, mine: Board, theirs: Board, life: int, *, rig: int | None = None) -> tuple[
+def _prove(order: str, mine: Board, theirs: Board, life: int, *, walk: int | None = None) -> tuple[
         AndOrSearch, AdversarialResult]:
-    """The proof search from my declare-attackers step. `rig`: the search takes no block at
-    all (as `test_effect_graph_verify_block_walk._rig`), the verification walks `rig`
-    declarations per pass and tries no cheap block first."""
+    """The proof search from my declare-attackers step. `walk`: the search takes the natural
+    blocks only (`max_block_sets` 0), and the verification walks `walk` declarations per pass."""
     net, marking = setup(mine, theirs)
     marking["startLife:opponent"] = life
     search = SEARCHES["pn-andor"](net, "me", block_order=order)
     search.accelerate = False
-    if rig is not None:
-        search.max_block_sets = 1
-        search._natural_block_sets = lambda *_: []  # type: ignore[method-assign]
-        search._gang_blocks = lambda *_: []  # type: ignore[method-assign]
-        search._stopping_blocks = lambda *_: None  # type: ignore[method-assign]
-        search.verify_block_sets = rig
+    if walk is not None:
+        search.max_block_sets = 0
+        search.verify_block_sets = walk
     return search, search.prove(marking, max_nodes=4000, max_seconds=120)
 
 
@@ -169,32 +170,35 @@ def test_the_search_explores_one_reply_per_outcome() -> None:
     # every declaration loses to my passes: none is a reply of the grouped tree
     assert _block_replies(declared, before) >= 3 and _block_replies(grouped, after) == 0
     assert grouped.block_covered >= 3 and declared.block_covered == 0
+    # ... and the proof still names each of them among the responses it answers
+    listed = [r["response"] for r in after.responses]
+    assert sorted(listed) == sorted(r["response"] for r in before.responses) and len(listed) >= 3
+    assert all(r["answer"].startswith("pass me declareBlockers") for r in after.responses)
 
 
 def test_the_walk_credits_the_declarations_it_does_not_explore() -> None:
-    declared, before = _prove("declared", *THREE_WURMS, life=5, rig=1)
-    grouped, after = _prove("best-first", *THREE_WURMS, life=5, rig=1)
+    declared, before = _prove("declared", *THREE_WURMS, life=5, walk=1)
+    grouped, after = _prove("best-first", *THREE_WURMS, life=5, walk=1)
     assert (before.status, before.verified) == (after.status, after.verified) == ("proven", True)
     assert moves(before) == moves(after)
-    # on the way the pruned search "proves" attacks with fewer Wurms: the walk breaks each with
-    # the first declaration it settles, then credits the three that lose to the full attack
-    assert 3 <= after.verify["walked"] <= before.verify["walked"]
-    assert after.verify["covered"] >= 3 and after.verify["classes"] <= after.verify["walked"] - 3
+    assert before.verify["walked"] >= 3 and after.verify["walked"] >= 3
+    assert after.verify["covered"] >= 3 and after.verify["classes"] == 0
     assert (before.verify["covered"], before.verify["classes"]) == (0, 0)
     assert grouped.sound(after.root) and declared.sound(before.root)  # type: ignore[arg-type]
+    assert len(after.responses) >= 3  # the declarations the walk credited are listed too
 
 
 def test_the_walk_meets_the_best_defence_first() -> None:
-    # two 5/5s into two 2/2s at 5 life: they live only with a blocker on each attacker. Today's
-    # walk settles the declarations in the enumeration's order until it meets that one; best
-    # first, it is the first one walked
-    board: tuple[Board, Board] = ({"Wurm": (WURM, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 2)})
-    _, before = _prove("declared", *board, life=5, rig=1)
-    _, after = _prove("best-first", *board, life=5, rig=1)
-    assert before.status != "proven" and after.status != "proven"
-    # each walked declaration is the best defence at its node, and breaks the proof it answers
-    assert after.verify["walked"] == after.verify["classes"] >= 1 and after.verify["covered"] == 0
-    assert before.verify["walked"] > after.verify["walked"]
+    # two 5/5s into two 2/2s at 5 life: they live only with a blocker on each attacker. At a node
+    # whose blocks the search left out, the first declaration the verification settles is that one
+    net, marking = at_blocks({"Wurm": (WURM, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 2)}, life=5)
+    search = best_first(net)
+    search.verify_block_sets = 1
+    node = Node(marking, mine=False, blocks_ok=True, some_blocks=True, children=[((), Node(marking, mine=True))])
+    replies, state = search.missing_replies(node)
+    assert state == "partial" and search.walked == 1 and (search.block_classes, search.block_covered) == (1, 0)
+    assert [blocks(steps) for steps, _ in replies] == [
+        Counter({"block:me:Ox:opponent:Bear": 1, "block:me:Wurm:opponent:Bear": 1})]
 
 
 @pytest.mark.parametrize("case", [name for name in CASES if not name.startswith("crank")])

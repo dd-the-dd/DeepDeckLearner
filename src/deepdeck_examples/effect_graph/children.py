@@ -178,7 +178,7 @@ class ChildGenerator(BlockOrder):
             sets = self.block_sets(node.marking, landmarks)
             node.some_blocks = not self.blocks_complete
             if group:
-                out += self.grouped_block_sets(node.marking, sets, seen)
+                out += self.grouped_block_sets(node, sets, seen)
                 sets = []
             for steps, child in sets:
                 key = marking_key(child)

@@ -53,6 +53,8 @@ Bit 1 + i: the proof holds the search's i-th approximation place (`AndOrSearch.a
 APPROX_BITS = 62
 """Approximation places with a bit of their own; the others share the last bit (`APPROX_OTHER`)."""
 APPROX_OTHER = "approxOther"
+COVERED_SHOWN = 32
+"""Block declarations answered without a child that a node keeps to show (`Node.covered`)."""
 
 
 @dataclass
@@ -106,6 +108,12 @@ class Node:
     """An opponent's node whose children hold every reply the net allows (`AndOrSearch.verify`):
     every enabled response in the canonical order and, at the declare-blockers step, every block
     declaration. A later verification pass does not generate them again."""
+    covered: list[tuple[tuple[Step, ...], tuple[Step, ...]]] | None = None
+    """An opponent's node under `BEST_FIRST`: block declarations answered here without a child
+    (`BlockOrder`): (the blocks, my passes that win after them), the first `COVERED_SHOWN` of
+    them. They are replies the proof answers: `ProofTable.proof_line` lists them."""
+    covered_count: int = 0
+    """How many block declarations were answered here without a child (all of them, shown or not)."""
     parents: list[Node] = field(default_factory=list, repr=False, compare=False)
     """The nodes that have this one as a child: one position reached by several move orders is
     one node with several parents, and a change of its numbers is passed to each of them."""
