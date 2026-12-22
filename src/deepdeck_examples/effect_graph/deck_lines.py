@@ -667,9 +667,20 @@ class Potential:
 
     def piece_value(self, marking: Mapping[str, float], root: Mapping[str, float], kind: str) -> float:
         """What losing one permanent of mine of `kind` takes off my share (it goes to my graveyard)."""
+        return self.pieces_value(marking, root, [kind])
+
+    def pieces_value(self, marking: Mapping[str, float], root: Mapping[str, float], cards: Sequence[str]) -> float:
+        """What losing these permanents of mine together, each a kind or a card, takes off my share: its
+        attacks, its mana, and the lines that need it."""
         without = dict(marking)
-        place = next(p for z in IN_PLAY_ZONES if without.get(p := f"{z}:{self.player}:{kind}", 0.0) >= 1)
-        without[place] -= 1
-        yard = f"gy:{self.player}:{self.card(self.player, kind)}"
-        without[yard] = without.get(yard, 0.0) + 1
+        for card in cards:
+            found = [(parts[2] != card, p) for p, n in without.items() if n >= 1
+                     and (parts := self._parts(p)) is not None and parts[0] in IN_PLAY_ZONES
+                     and parts[1] == self.player and card in (parts[2], self.card(self.player, parts[2]))]
+            place = min(found)[1] if found else None  # (the kind of that name before the card's others)
+            if place is None:
+                continue
+            without[place] -= 1
+            yard = f"gy:{self.player}:{self.card(self.player, place.split(':', 2)[2])}"
+            without[yard] = without.get(yard, 0.0) + 1
         return self.share(marking, root, self.player) - self.share(without, root, self.player)

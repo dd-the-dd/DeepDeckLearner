@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from deepdeck_agent import Card, Decision, Game
 
 from deepdeck_examples import ForgeReferenceAgent
 from deepdeck_examples.equity import DeckPlan, ZoneValuer, race_equity
+from deepdeck_examples.forge_reference import sacrificed_as_cost
 
 
 def card(instance_id: str, name: str, type_line: str, **definition: object) -> dict:
@@ -401,3 +403,57 @@ async def test_atraxa_takes_the_fatty_sneak_attack_can_put_in_play() -> None:
     valuer = ZoneValuer(later, agent._plans_by_player_id["p1"])
     assert valuer.outlet_delay == 0
     assert valuer.opponent_reanimates and valuer.in_graveyard(Card(second)) < 0
+
+
+def altar_offers(current: Game, payments: list[str], *, may_pass: bool = True) -> Decision:
+    options = [
+        {
+            "id": f"altar-{paid}",
+            "kind": "activateAbility",
+            "cardInstanceId": "altar",
+            "decisions": {
+                "abilityRuleIndex": 0,
+                "activationCostPermanent0": [{"permanent": {"instanceId": paid}}],
+            },
+        }
+        for paid in payments
+    ]
+    if may_pass:
+        options.append({"id": "pass", "kind": "passPriority"})
+    return Decision("priority:4:0:0", "p1", {"kind": "priority", "options": options}, current)
+
+
+ALTAR = {
+    "kind": "activatedAbility",
+    "costs": [
+        {
+            "kind": "sacrificePermanent",
+            "permanent": {"kind": "chosenObject", "id": "activationCostPermanent0"},
+        }
+    ],
+    "effects": [],
+}
+ADD_BLUE = {"kind": "manaAbility", "effects": [{"kind": "addMana", "mana": "{U}"}]}
+
+
+def test_a_sacrifice_costs_what_the_plan_loses_without_the_permanent() -> None:
+    altar = card("altar", "Altar", "Artifact", rules=[ALTAR])
+    gem = card("gem", "Gem", "Artifact", manaCost="{0}", rules=[ADD_BLUE])
+    trinket = card("trinket", "Trinket", "Artifact", manaCost="{0}")
+    ogre = card("ogre", "Ogre", "Creature", manaCost="{3}", power="4", toughness="4")
+    spell = card("spell", "Big Spell", "Sorcery", manaCost="{4}{U}")
+    mountain = card("mountain", "Mountain", "Basic Land — Mountain")
+    paid = ["mountain", "gem", "ogre", "trinket"]
+    current = game(hand=[spell], battlefield=[altar, gem, trinket, ogre, mountain])
+    valuer = ZoneValuer(current)
+    cost = {c.id: valuer.sacrifice_cost(c) for c in current.me.battlefield}
+    # a mana source is worth its mana, whatever its type; a card that does nothing here, the least
+    assert cost["trinket"] < min(cost["mountain"], cost["gem"], cost["ogre"])
+
+    agent = ForgeReferenceAgent()
+    decision = altar_offers(current, paid)
+    offers = {a.id: [c.id for c in sacrificed_as_cost(decision, a)] for a in decision.actions}
+    assert offers == {**{f"altar-{i}": [i] for i in paid}, "pass": []}
+    for order in (paid, paid[::-1]):  # no tie left to the order of the offers
+        only = altar_offers(current, order, may_pass=False)
+        assert asyncio.run(agent.make_decision(only)).action_id == "altar-trinket"

@@ -1393,7 +1393,19 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         kind = {"castSpell": "cast", "playLand": "land", "activateAbility": "activate"}.get(action.kind)
         return kind == t.kind and t.side in (None, "me") and \
             _same_card(_acting_card(net, t), getattr(decision.card_for(action), "name", None)) and \
-            _same_face(t, action)
+            _same_face(t, action) and self._same_sacrifice(net, t, decision, action)
+
+    @staticmethod
+    def _same_sacrifice(net: PetriNet, t: Transition, decision: Decision, action: Action) -> bool:
+        """Does the action pay with the permanent the move sacrifices? An action that names none
+        fits any move; one that names some fits no move that sacrifices nothing."""
+        keys = _sacrifice_keys(decision.card_for(action))
+        paid = t.provenance.get("sacrifices")
+        if not isinstance(paid, str):
+            decisions = action.raw.get("decisions")
+            return not (isinstance(decisions, Mapping) and _target_ids([decisions.get(k) for k in keys]))
+        info = net.kinds.get((t.side or "me", paid)) or {}
+        return _sacrifices(decision, action, keys, str(info.get("card") or paid))
 
     def _action_for(self, decision: Decision, net: PetriNet, steps: Sequence[Step]) -> list[Action] | None:
         step = self._action_step(net, steps)
@@ -2253,13 +2265,15 @@ def _mana_actions(decision: Decision, net: PetriNet, t: Transition,
 
 
 def _sacrifice_keys(card: Any) -> set[str]:
-    """The decision ids under which a card's cast names the permanents it sacrifices as a cost:
-    the chosen object of each `sacrificePermanent` additional cost in its IR."""
+    """The decision ids under which a card's cast or activation names the permanents it sacrifices
+    as a cost: the chosen object of each `sacrificePermanent` cost in its IR."""
     definition = getattr(card, "definition", None)
     keys: set[str] = set()
     for rule in (definition.get("rules") or []) if isinstance(definition, Mapping) else []:
         declaration = rule.get("declaration") if isinstance(rule, Mapping) else None
-        for cost in (declaration.get("additionalCosts") or []) if isinstance(declaration, Mapping) else []:
+        costs = list(rule.get("costs") or []) if isinstance(rule, Mapping) else []
+        costs += (declaration.get("additionalCosts") or []) if isinstance(declaration, Mapping) else []
+        for cost in costs:
             if not isinstance(cost, Mapping) or cost.get("kind") != "sacrificePermanent":
                 continue
             chosen = cost.get("permanent")

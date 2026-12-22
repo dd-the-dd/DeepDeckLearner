@@ -134,6 +134,13 @@ A spell that must have a target and has none is no line and no answer (`PetriNet
 card's rules): one that counters a spell while the stack is empty, a removal with nothing it can hit. When
 Playbook v2 wants such a spell for a target the net does not read, its action stands (`kept.unvalued`).
 
+**A sacrifice costs what the plan loses without the permanent.** The net offers every permanent a cost
+accepts, creatures and noncreature cards alike, and two moves that differ in the sacrifice are two lines.
+Playbook v2's action is the line that sacrifices the same card. When no line starts with it and it pays a
+permanent, what my plan loses without that permanent is counted (its attacks, its mana, the lines that need
+it: `Potential.pieces_value`): above the margin, the best line is played instead (`unvalued.paid`). What the
+action gives is not known there, so it counts for nothing.
+
 Among lines of equal value, the one that has dealt the most is played.
 
 The horizon is short on purpose: the rest of my turn, then the opponent's next combat.

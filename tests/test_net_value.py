@@ -474,3 +474,32 @@ def test_a_switch_is_the_callers_else_the_environments_else_its_default(monkeypa
         monkeypatch.setenv(f"DEEPDECK_NET_VALUE_{name.upper()}", "0" if default else "1")
         assert getattr(NetValueAgent(Stub()), name) is not default
         assert getattr(NetValueAgent(Stub(), **{name: default}), name) is default
+
+
+ALTAR: dict[str, Any] = {"name": "Altar", "typeLine": "Artifact", "types": ["Artifact"], "manaCost": "{1}", "rules": [{
+    "kind": "activatedAbility", "source": {"kind": "self"},
+    "costs": [{"kind": "sacrificePermanent", "permanent": {"kind": "chosenObject", "id": "cost0"}}],
+    "declaration": {"decisions": [{"kind": "chooseObjects", "id": "cost0",
+                                   "quantity": {"kind": "exactly", "value": {"kind": "integer", "value": 1}},
+                                   "candidates": {"kind": "permanents", "where": {"kind": "cardTypeContains",
+                                                                                  "value": "Creature"}}}]},
+    "effects": []}]}
+
+
+def test_an_action_no_line_starts_with_is_checked_by_what_it_sacrifices(monkeypatch: Any) -> None:
+    monkeypatch.setattr(NetValueAgent, "_starts", lambda self, net, line, decision, chosen: False)
+    paying = {"id": "pay", "kind": "activateAbility", "cardInstanceId": "a1", "label": "Activate Altar",
+              "decisions": {"abilityRuleIndex": 0, "cost0": [{"permanent": {"instanceId": "w1"}}]}}
+
+    def played(margin: float) -> tuple[str, NetValueAgent]:
+        agent = agent_with(WURM, ALTAR, line_values=True, margin=margin)
+        asked = race("priority", [paying, PASS], "precombatMain")
+        asked.game.raw["players"][0]["battlefield"] = [
+            {"instanceId": i, "controller": ME, "owner": ME, "tapped": False, "summoningSick": False,
+             "definition": {**definition}} for i, definition in (("a1", ALTAR), ("w1", WURM))]
+        return asyncio.run(agent.make_decision(asked)).action_id, agent
+
+    action, agent = played(0.01)
+    assert action == "pass" and agent.value_counters["unvalued.paid"] == 1
+    action, agent = played(1.0)  # what it pays is within the margin: Playbook v2's action stands
+    assert action == "pay" and agent.value_counters["kept.unvalued"] == 1

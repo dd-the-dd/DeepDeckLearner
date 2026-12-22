@@ -84,6 +84,7 @@ from .effect_graph.prune import Pruned, prune
 from .effect_graph.scenarios import Choice, Line, ScenarioSearch
 from .effect_graph.search import NetSearch, SearchResult, Step, marking_key
 from .effect_graph.win_share import OutOfTime, WinShare
+from .forge_reference import sacrificed_as_cost
 from .net_adversary import AdversarialPlannerAgent
 from .net_ahead import Ahead, Job
 from .net_planner import PLANNED, _names
@@ -813,13 +814,19 @@ class NetValueAgent(Agent):
             return response
         best = choice.best
         policy = self._policy = choice.best_of(starts)
-        if policy is None:
+        lost = self._paid_loss(decision, seat, chosen, point.marking if point is not None else seat.marking) \
+            if policy is None and chosen is not None else 0.0
+        refusing = policy is None and self.arbiter.overrides(_p(best.value), _p(best.value - lost))
+        if refusing:
+            # no line says what the action gives, but what it pays is known: more than the margin
+            self.value_counters["unvalued.paid"] += 1
+        if policy is None and not refusing:
             self._plan = None
             self.value_counters["kept.unvalued"] += 1
             self._explain(decision, base, was, choice, None, f"{was}: Playbook v2's action, which no line of the "
                           f"net starts with; the best line weighed is {self._said(best)}.")
             return response
-        if not self.arbiter.overrides(_p(best.value), _p(policy.value)):
+        if policy is not None and not self.arbiter.overrides(_p(best.value), _p(policy.value)):
             self.value_counters["kept"] += 1
             self._keep(seat, choice, policy, origin, refused)
             self._explain(decision, base, was, choice, policy, f"{was}: Playbook v2's action stands, its best line "
@@ -846,9 +853,20 @@ class NetValueAgent(Agent):
         override = await planner._ask_fallback(self._narrowed(decision, actions))
         label = next((a.label for a in actions if a.id == override.action_id), None) or str(override.action_id)
         self._explain(decision, getattr(self.fallback, "last_decision_explanation", None) or {}, label, choice,
-                      policy, f"{label}: the best line is {self._said(best)}; Playbook v2's {was} leads to "
-                      f"{self._said(policy)}. {self._scenarios(best)}", override=True)
+                      policy, f"{label}: the best line is {self._said(best)}; Playbook v2's {was} " + (
+                          f"leads to {self._said(policy)}" if policy is not None else
+                          f"pays a permanent worth {lost:.0%} for something no line of the net shows"
+                      ) + f". {self._scenarios(best)}", override=True)
         return override
+
+    def _paid_loss(self, decision: Decision, seat: _Seat, chosen: Action, marking: Mapping[str, float]) -> float:
+        """What the permanents an action sacrifices as its cost are worth to my plan, their mana
+        included (`Potential.pieces_value`); 0 when it pays none."""
+        paid = [card.name for card in sacrificed_as_cost(decision, chosen)]
+        potential = self._search(seat.net, seat.andor).e.potential
+        if not paid or potential is None:
+            return 0.0
+        return potential.pieces_value(marking, marking, paid)
 
     async def _combat(self, decision: Decision) -> DecisionResponse:
         """The plan's declaration, or the best line's when there is no plan, settled at the combat's
