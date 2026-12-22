@@ -1369,6 +1369,12 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
   response of mine was cast above it.
 - The Engine's dredge offer is answered with a plain draw when the plan draws, and a trigger that puts a
   card of my graveyard on top of my library is given the plan's card.
+- The cards I look at and put back in the order I like: the ones the plan draws from that order
+  (`ordered:me:<card>`) go first, in the order it draws them, the others as Playbook v2 has them. While
+  the plan draws one of them, a scry or a surveil keeps them all on top, as the net does, and an
+  optional shuffle after the look is declined (`_planned_looks`). Not covered: a line whose answers to
+  the opponent draw those cards in different orders (the order is that of the line where they pass).
+- A card a trigger finds in my library, or takes among the top ones, is the one the plan takes.
 - The plan's target narrows the Engine's actions to that creature: for a removal, a keyword
   or an Aura, it is the creature the proof chose.
 
