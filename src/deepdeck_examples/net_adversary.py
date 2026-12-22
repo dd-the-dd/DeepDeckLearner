@@ -941,6 +941,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         skip = hidden_keys(decision.game.raw, decision.player_id) | {"triggers:"}
         step = _step(marking)
         found: Node | None = None
+        ahead: list[Divergence] = []  # what the Engine is ahead on at `found`
         closest: tuple[int, list[Divergence], list[str]] | None = None
         current = line.get("node")
         blocks = _observed_blocks(decision, net)
@@ -975,10 +976,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 # when the node assumes a move of mine the follower has not sent (an equip only
                 # pays mana and opens a request the view does not show: the Engine, which kept
                 # that mana, reads as ahead)
-                self.counters["line.favourable"] += 1
-                self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
-                                                          **d.to_dict()} for d in divergences)][-MAX_DIVERGENCES:]
-                divergences = []
+                favoured, divergences = divergences, []
+            else:
+                favoured = []
             if not divergences and candidate is not current and _blind(net, _after(chain, current)):
                 # a move since the line's node changed a card's place but not the view: the
                 # Engine's position cannot show it was made, so the node may assume a step the
@@ -986,9 +986,15 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["line.blindStep"] += 1
                 continue
             if not divergences:
-                found = candidate
+                found, ahead = candidate, favoured
             elif closest is None or len(divergences) < closest[0]:
                 closest = (len(divergences), divergences, path)
+        if ahead:
+            # only of the node followed: an earlier one the Engine is past reads as behind it
+            # (a trigger's mana it has not made yet), which is no disagreement
+            self.counters["line.favourable"] += 1
+            self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
+                                                      **d.to_dict()} for d in ahead)][-MAX_DIVERGENCES:]
         if found is not None or closest is None:
             return found, []
         return None, blame(net, closest[2], closest[1])
