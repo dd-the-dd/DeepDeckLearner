@@ -90,6 +90,7 @@ from .effect_graph.comparator import (
 from .effect_graph.components import VetoMarginArbiter
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
 from .effect_graph.prune import Pruned, prune
+from .effect_graph.relaxed import Relaxation
 from .effect_graph.search import SearchResult, Step
 from .forge_reference import target_players as _target_players
 from .loop_shortcut import loop_shortcut_response
@@ -265,6 +266,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """On by default: each search root searches the net without the transitions it can never
         fire (`effect_graph.prune`: a guard-free place closure, hidden cards counted as present)."""
         self._pruned: dict[int, Pruned] = {}
+        self._read_at: tuple[Decision, dict[str, float]] | None = None
+        """With `light`: the position `_pruned_net` read, for `_marking` of the same decision."""
         self._line: dict[str, Any] | None = None
         self._banned: set[str] = set()
         self._banned_turn: Any = None
@@ -285,7 +288,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if len(self._andor) > 16:
                 self._andor.clear()
             with self.clock.phase("searchObject"):
-                cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
+                if self.light:
+                    cached = self._andor[id(net)] = (net, AndOrSearch(
+                        net, "me", relaxation=Relaxation(net, "me", compiled=False),
+                        opponent_relaxation=Relaxation(net, "opponent", compiled=False)))
+                else:
+                    cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
             self.clock.note("searchObject", "built")
             if self.workers > 1:
                 # the workers load the new net now, beside this process's work before the
@@ -303,6 +311,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         with self.clock.phase("marking"):
             marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
                                             decks={"me": self._deck})
+        if self.light:
+            self._read_at = (decision, marking)
         with self.clock.phase("prune"):
             known = self._pruned.get(id(net))
             if known is not None and known.base is net and known.covers(marking):
@@ -320,6 +330,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _marking(self, net: PetriNet, decision: Decision) -> dict[str, float]:
         with self.clock.phase("marking"):
+            read, self._read_at = self._read_at, None
+            if read is not None and read[0] is decision:
+                return net.settle(read[1])  # (`_pruned_net` just read it, through the same full net)
             marking = marking_from_decision(net, {"playerId": decision.player_id, "observation": decision.game.raw},
                                             decks={"me": self._deck})
             return net.settle(marking)

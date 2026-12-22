@@ -125,6 +125,8 @@ class Line:
     in between."""
     taken: float = 0.0
     """The share of the win I took by the end of it, with no intervention: what orders equal values."""
+    start: Mapping[str, float] | None = None
+    """The position its shares count from, when its own plays moved it (`ScenarioSearch.investment`)."""
     scenarios: list[Scenario] = field(default_factory=list)
 
     @property
@@ -202,7 +204,7 @@ class ScenarioSearch:
     """My lines at a position, each weighed over the opponent's scenarios (`choose`)."""
 
     def __init__(self, evaluator: WinShare, *, moves: int = 2, max_lines: int = 64, max_attacks: int = 32,
-                 max_answers: int = 6) -> None:
+                 max_answers: int = 6, investment: bool = False) -> None:
         self.e = evaluator
         self.moves = moves
         """Plays of mine a line may make before its attack."""
@@ -210,8 +212,13 @@ class ScenarioSearch:
         self.max_attacks = max_attacks
         """Attack declarations listed per position (holding back and attacking with everything
         always among them)."""
+        self._played: list[Mapping[str, float]] = []
+        """The position each listed line's plays reach, before its attack."""
         self.max_answers = max_answers
         """Answers weighed per side, the likeliest first."""
+        self.investment = investment
+        """What my own plays cost me (life paid, cards drawn out of my library) is not counted as damage
+        the opponent dealt (`WinShare.invested`); off: it is, like any other life lost."""
         self.truncated = False
 
     def choose(self, marking: Mapping[str, float], holdings: Holdings | None = None, *, settled: bool = False,
@@ -249,6 +256,10 @@ class ScenarioSearch:
                 mine = self._answers(e.player, root, None, (ATTACK,))
             else:
                 lines = self._replies(root, settled) if replies else [Line((), root, "pass", settled=settled)]
+                self._played = [line.position for line in lines]
+            if self.investment:
+                for line, played in zip(lines, self._played, strict=True):
+                    line.start = e.invested(start, root, played)
             e.deadline = deadline
             if len(lines) == 1 and not lone:
                 return Choice(e.player, lines, lines[0], self.truncated, time.perf_counter() - started, 0,
@@ -335,6 +346,7 @@ class ScenarioSearch:
             positions += reached
             frontier = reached
         lines: list[Line] = []
+        self._played = []
         listing, e.deadline = e.deadline, None  # (the root's own lines are always listed)
         try:
             for place, (steps, marking) in enumerate(positions):
@@ -342,6 +354,7 @@ class ScenarioSearch:
                     self.truncated = True
                     break
                 lines += self._attack_lines(steps, marking, settled, plays[place])
+                self._played += [marking] * (len(lines) - len(self._played))
                 e.deadline = listing
         except OutOfTime:
             self.truncated = True
@@ -486,6 +499,7 @@ class ScenarioSearch:
     def _read(self, line: Line, root: Mapping[str, float], script: tuple[Answer, ...], mine: list[_Group]) -> Reading:
         """The line under `script`, with my best known answer to their attack (or none)."""
         e = self.e
+        root = root if line.start is None else line.start
         reading = e.read(line.position, root, script, settled=line.settled)
         for group in mine:
             if group.hand is not None and line.position.get(group.hand, 0.0) < 1:

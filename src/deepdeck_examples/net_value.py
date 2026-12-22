@@ -22,6 +22,10 @@ counts beside the damage dealt.
 **The budget** (`max_ms`) is the whole decision's: the net it may have to build is on it, and a
 line that cannot be read in time is left out. With nothing read in time, Playbook v2 decides.
 
+**What each part is worth alone.** `investment`, `clock`, `development`, `premove`, `line_values` and
+`fast` are constructor options; one left at None takes `DEEPDECK_NET_VALUE_<NAME>` (0 or 1), else its
+default (`OPTIONS`). `decision_record()` says what the last decision did, for a bench to keep.
+
 - **Attackers, blockers:** the declaration of the best line, decided once per combat and
   declared one creature at a time.
 - **Priority, no plan:** Playbook v2 names its action first. It stands while the best line that starts
@@ -47,6 +51,7 @@ Every decision says what it weighed: `explain()` (a plain dict), also under
 from __future__ import annotations
 
 import json
+import os
 import time
 import traceback
 from collections import Counter
@@ -58,6 +63,7 @@ from deepdeck_agent import Agent, Decision, DecisionResponse, Game
 from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
+from .effect_graph import netkernel
 from .effect_graph.adversarial import AndOrSearch, block_parts
 from .effect_graph.comparator import hidden_keys
 from .effect_graph.components import ARBITERS, EVALUATORS
@@ -77,6 +83,9 @@ DEFAULT_MARGIN = 0.01
 RESERVE = 0.1
 """The share of the budget kept for what follows the search: Playbook v2's say in how to play the
 move, and the plan."""
+OPTIONS = {"premove": True, "line_values": True, "investment": True, "clock": True, "development": False,
+           "fast": True}
+"""The agent's switches and their defaults (`NetValueAgent.__init__`, `_option`)."""
 _DECK_LINES: dict[str, DeckLines] = {}
 """The lines of the decks played in this process, found once per list (`_lines_of`)."""
 
@@ -97,8 +106,9 @@ class NetValueAgent(Agent):
     """Playbook v3.2 around a fallback agent (Playbook v2)."""
 
     def __init__(self, fallback: Agent, *, max_ms: float = 400.0, moves: int = 2,
-                 margin: float = DEFAULT_MARGIN, premove: bool = True, line_values: bool = True,
-                 planner: AdversarialPlannerAgent | None = None) -> None:
+                 margin: float = DEFAULT_MARGIN, premove: bool | None = None, line_values: bool | None = None,
+                 investment: bool | None = None, clock: bool | None = None, development: bool | None = None,
+                 fast: bool | None = None, planner: AdversarialPlannerAgent | None = None) -> None:
         self.planner = planner or AdversarialPlannerAgent(fallback)
         """The bridge to the Engine (the module's docstring)."""
         self.fallback = fallback
@@ -108,15 +118,32 @@ class NetValueAgent(Agent):
         """Plays of mine a line may make before its attack (`ScenarioSearch.moves`)."""
         self.margin = margin
         self.arbiter = ARBITERS["veto-margin"](margin)
-        self.premove = premove
+        self.premove = _option("premove", premove)
         """Play the plan's next move while nothing unexpected shows; off: weigh at every decision."""
-        self.line_values = line_values
+        self.line_values = _option("line_values", line_values)
         """Count what each side still has coming (`deck_lines.Potential`); off: damage alone."""
+        self.investment = _option("investment", investment)
+        """My own payments are not the opponent's progress (`ScenarioSearch.investment`), and a land that
+        finds a land counts as its mana (`Potential.land_finders`)."""
+        self.clock = _option("clock", clock)
+        """What is coming is read against the life left at the end of the line, over the attacks each side
+        has left (`Potential.clock`); off: the fixed three attacks and four turns."""
+        self.development = _option("development", development)
+        """Cards in hand and the mana to use them have a worth, on both sides (`Potential.development`)."""
+        self.fast = _option("fast", fast)
+        """Build no table of the relaxed heuristic (this agent never asks for it), read each position once,
+        and use the compiled net kernel when it is built. The values are the same either way."""
+        self.planner.light = self.fast
+        self._policy: Line | None = None
+        self._before: Counter[str] = Counter()
+        self._recorded: dict[str, Any] | None = None
         self._plan: Plan | None = None
         self._lines: DeckLines | None = None
         self._started = 0.0
         self.decision_ms: dict[str, list[float]] = {"planned": [], "premoved": []}
         self._searches: dict[int, tuple[PetriNet, ScenarioSearch]] = {}
+        self._attached: dict[int, PetriNet] = {}
+        """The nets a kernel was asked for (one it cannot express is asked once)."""
         self._explanation: dict[str, object] | None = None
         self._choice: Choice | None = None
         self.value_counters: Counter[str] = Counter()
@@ -183,12 +210,15 @@ class NetValueAgent(Agent):
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         self._explanation = None
         self._choice = None
+        self._policy = None
+        self._recorded = None
         planner = self.planner
         if decision.kind not in PLANNED or not planner._deck:
             # a choice a played step asks as it resolves, or anything Playbook v2 owns
             return await planner.make_decision(decision)
         planner.clock.start()
         self._started = time.perf_counter()
+        self._before = Counter(self.value_counters)
         self.value_counters["decisions"] += 1
         before = self.value_counters["planned"]
         try:
@@ -205,6 +235,27 @@ class NetValueAgent(Agent):
             self.decision_ms["planned" if self.value_counters["planned"] > before else "premoved"].append(ms)
             if ms > self.max_ms:
                 self.value_counters["overBudget"] += 1
+            self._recorded = {"turn": decision.game.turn, "step": decision.game.step, "kind": decision.kind,
+                              "ms": round(ms, 1)}
+
+    def decision_record(self) -> dict[str, Any] | None:
+        """What the last decision did, as a small dict (None when it was not this agent's to weigh): the
+        counters it moved (`did`: "premoved", "override", "kept", "replan.<why>", "fallback.<why>",
+        "noTime", ...), the two best lines and Playbook v2's with their values, how much was read, and
+        the time by phase."""
+        if self._recorded is None:
+            return None
+        out = dict(self._recorded)
+        out["did"] = sorted(k for k, n in self.value_counters.items() if n > self._before[k] and k != "decisions")
+        out["phases"] = {k: round(ms, 1) for k, ms in self.planner.clock.ms.items() if ms >= 0.1}
+        if (choice := self._choice) is not None:
+            ranked = sorted(choice.lines, key=Choice.rank, reverse=True)
+            out.update({"best": [[line.label, round(line.value, 4)] for line in ranked[:2]],
+                        "lines": len(ranked), "readings": choice.readings, "width": choice.width,
+                        "standing": round(choice.standing, 4)})
+            if self._policy is not None:
+                out["policy"] = [self._policy.label, round(self._policy.value, 4)]
+        return out
 
     def _note(self, error: Exception) -> None:
         if len(self.value_errors) < 5:
@@ -223,6 +274,12 @@ class NetValueAgent(Agent):
         """The decision's position on the net."""
         planner = self.planner
         net, andor = planner._searcher(decision)
+        if self.fast and net.kernel is None and id(net) not in self._attached:
+            with planner.clock.phase("kernel"):
+                if len(self._attached) > 64:
+                    self._attached.clear()
+                self._attached[id(net)] = net
+                netkernel.attach(net, wanted=True)
         marking = planner._marking(net, decision)
         return _Seat(net, andor, marking, planner._observed(net, decision, marking),
                      frozenset(hidden_keys(decision.game.raw, decision.player_id) | {"triggers:"}))
@@ -260,8 +317,10 @@ class NetValueAgent(Agent):
             evaluator = EVALUATORS[EVALUATOR](andor)
             assert isinstance(evaluator, WinShare)
             if self.line_values:
-                evaluator.potential = Potential(net, self._lines)
-            cached = self._searches[id(net)] = (net, ScenarioSearch(evaluator, moves=self.moves))
+                evaluator.potential = Potential(net, self._lines, land_finders=self.investment, clock=self.clock,
+                                                development=self.development)
+            cached = self._searches[id(net)] = (net, ScenarioSearch(evaluator, moves=self.moves,
+                                                                         investment=self.investment))
         return cached[1]
 
     # -- the plan
@@ -295,7 +354,8 @@ class NetValueAgent(Agent):
         self._plan = None
         if not self.premove or line is None or line.base is None:
             return
-        plan = make_plan(self._search(seat.net, seat.andor).e, line, choice.root, origin=origin, cap=self.moves,
+        plan = make_plan(self._search(seat.net, seat.andor).e, line, choice.root,
+                         origin=origin if line.start is None else line.start, cap=self.moves,
                          observed=seat.observed)
         plan.refused |= refused or set()
         plan.played()
@@ -390,7 +450,7 @@ class NetValueAgent(Agent):
             self._explanation = {**base, "netPlan": {"model": MODEL, "fallback": "noLine"}}
             return response
         best = choice.best
-        policy = choice.best_of(starts)
+        policy = self._policy = choice.best_of(starts)
         if policy is None:
             self._plan = None
             self.value_counters["kept.unvalued"] += 1
@@ -523,11 +583,21 @@ class NetValueAgent(Agent):
     def summary(self) -> dict[str, Any]:
         out: dict[str, Any] = dict(self.planner.summary())
         out.update({"model": MODEL, "evaluator": EVALUATOR, "margin": self.margin,
-                    "premove": self.premove, "lineValues": self.line_values,
+                    "premove": self.premove, "lineValues": self.line_values, "investment": self.investment,
+                    "clock": self.clock, "development": self.development, "fast": self.fast,
+                    "kernel": bool(self._attached) and all(n.kernel is not None for n in self._attached.values()),
                     "deckLines": len(self._lines.lines) if self._lines is not None else 0,
                     "valueMs": {how: _spread(ms) for how, ms in self.decision_ms.items()},
                     "netValue": dict(self.value_counters), "netValueErrors": list(self.value_errors)})
         return out
+
+
+def _option(name: str, given: bool | None) -> bool:
+    """A switch as the caller set it, else as `DEEPDECK_NET_VALUE_<NAME>` says, else its default."""
+    if given is not None:
+        return given
+    said = os.environ.get(f"DEEPDECK_NET_VALUE_{name.upper()}", "").strip().lower()
+    return OPTIONS[name] if not said else said not in {"0", "false", "off", "no"}
 
 
 def _p(value: float) -> float:

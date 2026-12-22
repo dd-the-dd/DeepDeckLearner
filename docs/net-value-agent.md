@@ -79,6 +79,27 @@ else.
 
 `line_values=False` turns the term off: the damage alone, as in the examples of this page.
 
+**How long is left** (`clock`). The impact of a permanent is three attacks (`win.CLOCK_HITS`) and the
+odds of a line are averaged over four turns (`TURNS`), whatever the position. With `clock` on, a side
+counts only the attacks it still makes before the other's board, unblocked, kills it (one at least,
+three at most; the player whose turn it is attacks first), a line's odds stop at the same turn, and
+both are read against the life left at the **end** of the line: damage dealt brings the rest of the win
+closer instead of being discounted by it. The weight of one half stays a guess.
+
+**Cards in hand** (`development`, off by default, unmeasured). Each card a side can pay for in those
+turns is one more independent way to win, worth the mean impact of my deck's threats: a discard, a
+draw, a one-for-one trade and a land then have a value on both sides. Cards my lines need are left to
+the lines. The risk is saturation: with full hands on both sides everything else weighs less.
+
+## What I spend is not what they deal
+
+Life I pay and cards I draw move my own loss thresholds. With `investment` on (the default) they are
+not counted as the opponent's progress: a line's shares count from the position after its plays' own
+costs (`WinShare.invested`), as a turn's own draw already did. The price is still there, where it
+matters: the opponent's board and the swing back are read against the life that is left. A land of
+mine that makes no mana but finds a land counts as that land's mana. Not covered: what I pay for an
+answer inside a scenario still counts as their damage.
+
 ## Combat is read in two steps
 
 Both are played out on the net, with the proof search's own building blocks
@@ -190,6 +211,24 @@ planned and not.
 - **A stack that is not empty:** a pass when only my own objects are on it and a plan is under way
   (they resolve), else Playbook v2 decides (the net has no stack).
 
+## The switches
+
+Constructor options of `NetValueAgent`; one left at None takes the environment's
+`DEEPDECK_NET_VALUE_<NAME>` (0 or 1), so a bench turns one off without editing code.
+
+| Option | Default | Off |
+|---|---|---|
+| `premove` | on | every decision is weighed |
+| `line_values` | on | damage alone is valued |
+| `investment` | on | life paid and cards drawn count as the opponent's damage |
+| `clock` | on | three attacks and four turns, whatever the position |
+| `development` | off | a card no line needs is worth nothing |
+| `fast` | on | the tables of the relaxed heuristic are built (nothing here reads them), the position is read twice, and the compiled kernel waits for `DEEPDECK_NET_KERNEL` |
+
+`decision_record()` says what the last decision did (the counters it moved, the two best lines and
+Playbook v2's with their values, the time by phase). `scripts/science_bench.py` keeps it per game
+(`weighed`, variant `main-pilot-v32`) and its report counts the overrides.
+
 ## What a decision says
 
 `NetValueAgent.explain()` returns a plain dict (JSON), also under `netPlan["winShare"]` of the
@@ -209,8 +248,10 @@ decision's explanation:
 - The opponent's draw for its turn is not counted in the chance that it holds a card.
 - My tricks after blocks, and the opponent's tricks after my blocks, are not lines.
 - No plays after my combat when the decision is made before it.
-- A card spent for nothing is worth the same as a pass: there is no general value of a card in hand.
+- A card spent for nothing is worth the same as a pass unless `development` is on.
 - A line's odds count mana without its colours; a condition on another permanent ("as long as you
   control ...") is not a line, so what supports it is not valued yet. A loop's pieces are.
 - The opponent's own lines: only its permanents in play count.
-- Unmeasured in games: the unit tests pin the values on small positions, no bench was run.
+- The opponent's hidden cards are drawn flat: a turn without a land drop changes nothing in `Holdings`.
+- Before the switches above, 40 paired games against Playbook v2 gave 16 wins each (6 and 4 draws).
+  The switches are unmeasured in games.

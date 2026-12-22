@@ -44,9 +44,11 @@ def available() -> bool:
     return _netkernel is not None
 
 
-def _wanted() -> bool:
+def _wanted(wanted: bool = False) -> bool:
     global _warned
     if not ENABLED:
+        if wanted:
+            return _netkernel is not None  # (asked for by one agent: no warning when it is not built)
         return False
     if _netkernel is None:
         if not _warned:
@@ -208,10 +210,11 @@ KEY: Any = None
 """`search.marking_key` compiled: set by `attach` once the flag is on."""
 
 
-def attach(net: PetriNet) -> Any:
-    """`net.kernel` when the flag is on and the kernel is built (None otherwise)."""
+def attach(net: PetriNet, wanted: bool = False) -> Any:
+    """`net.kernel` when the flag is on (or this net's user wants it: `wanted`) and the kernel is
+    built (None otherwise)."""
     global KEY
-    if not _wanted():
+    if not _wanted(wanted):
         return None
     KEY = _netkernel.marking_key
     current = getattr(net, "kernel", None)

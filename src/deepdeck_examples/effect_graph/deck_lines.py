@@ -39,16 +39,17 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from math import comb
+from math import ceil, comb
 from typing import Any
 
 from .cast_profile import matches
 from .line_odds import Group, cost_total
 from .lines import LineSearch
-from .petri import PetriNet, power_of
+from .petri import STEPS, PetriNet, phase_place, power_of
 from .petri_zones import IN_PLAY_ZONES
 from .routes import RouteFinder
-from .win import Push, WinTargets, combat_push, impact
+from .win import CLOCK_HITS, Push, WinTargets, combat_push, impact
+from .win import share as win_share
 
 TURNS = 4
 """The turns a line's odds are averaged over: now, then my next three."""
@@ -61,6 +62,9 @@ STAYING = frozenset({"loop"})
 BINS = frozenset({"binner", "outlet", "loopBinner", "loopOutlet"})
 """Roles that only put the goal (or a loop's piece) into the graveyard."""
 CACHE = 50_000
+HELD_ZONES = frozenset({"hand", "gy", "lib", "lore"})
+PAIR = "blocked"
+"""The zone `Potential._parts` gives a blocked attacker."""
 
 
 @dataclass(frozen=True)
@@ -99,10 +103,10 @@ class DeckLine:
     """What the goal does to the opponent's axes, when the impact comes from it: read against the
     life it has left."""
 
-    def size(self, targets: WinTargets) -> float:
+    def size(self, targets: WinTargets, hits: int = CLOCK_HITS) -> float:
         if self.once is None or self.per_turn is None:
             return self.impact
-        return impact(self.once, self.per_turn, targets)
+        return impact(self.once, self.per_turn, targets, hits)
 
 
 @dataclass(frozen=True)
@@ -219,17 +223,30 @@ class DeckLines:
     """The lines of one deck, and the exact odds of assembling each from a position."""
 
     def __init__(self, lines: Iterable[DeckLine], *, lands: Iterable[str] = (), tutors: Iterable[Tutor] = (),
-                 costs: Mapping[str, int] | None = None, turns: int = TURNS) -> None:
+                 costs: Mapping[str, int] | None = None, turns: int = TURNS, card_cost: float = 0.0) -> None:
         self.lines = list(lines)
         self.lands = frozenset(lands)
         self.tutors = list(tutors)
         self.costs = dict(costs or {})
         """Each card's mana value as cast (what a card found into my hand still costs)."""
         self.turns = turns
+        self.card_cost = card_cost
+        """The mean mana value of its nonland cards (`Potential.development`)."""
+        sizes: dict[tuple[str, ...], float] = {}
+        for line in self.lines:
+            sizes[line.goal] = max(sizes.get(line.goal, 0.0), line.impact)
+        self.card_worth = sum(sizes.values()) / len(sizes) if sizes else 0.0
+        """The mean impact of its threats: what one card is worth when nothing says which it is (an
+        answer is worth the threat it trades with)."""
+        self.finders = {t.card: t.finds & self.lands for t in self.tutors
+                        if t.card in self.lands and t.to_play and t.waits and t.finds & self.lands}
+        """My lands that find a land and put it into play, and which: each is the land it finds."""
         self.seconds = 0.0
         """How long the lines took to find."""
         self._needs = {line: tuple(self._widened(n) for n in line.needs) for line in self.lines}
         self._relevant = {line: self._cards(line) for line in self.lines}
+        self.pieces = frozenset(w.card for needs in self._needs.values() for n in needs for w in n.ways)
+        """The cards a line needs, or that find one."""
         self._odds: dict[Any, tuple[float, ...]] = {}
 
     @classmethod
@@ -247,6 +264,9 @@ class DeckLines:
         out = cls(search.pieces(max_lines, seconds), lands=[n for n, c in cards.items() if c["profile"]["isLand"]],
                   tutors=find_tutors(graph, search.definitions),
                   costs={n: int(c["profile"]["cost"]["total"]) for n, c in cards.items()})
+        spells = [int(cards[n]["profile"]["cost"]["total"]) for c in _main_deck(deck)
+                  if (n := str(c.get("name"))) in cards and not cards[n]["profile"]["isLand"]]
+        out.card_cost = sum(spells) / len(spells) if spells else 0.0
         out.seconds = time.monotonic() - started
         return out
 
@@ -398,13 +418,25 @@ class Potential:
     docstring): my deck's lines and the board, `weight` of it counted against damage already dealt."""
 
     def __init__(self, net: PetriNet, lines: DeckLines | None = None, *, player: str = "me",
-                 weight: float = 0.5) -> None:
+                 weight: float = 0.5, land_finders: bool = False, clock: bool = False,
+                 development: bool = False) -> None:
         self.net = net
         self.lines = lines or DeckLines([])
         self.player = player
         self.weight = weight
         """Damage dealt is certain, what a permanent will do is not: it can be blocked, removed or come too
         late. The share of a line's worth that counts."""
+        self.land_finders = land_finders
+        """A land of mine that finds a land counts as that land's mana; off: it makes none, so playing one
+        looks like losing a land drop."""
+        self.clock = clock
+        """What is coming is read against what is left to take at the end of the line (not at its start),
+        over the attacks its side still has before the other's board kills it (`attacks_left`); off:
+        `CLOCK_HITS` attacks and `TURNS` turns, whatever the position."""
+        self.development = development
+        """Both hands and the mana to use them count (`_cards`); off: a card no line needs is worth 0."""
+        self._split: dict[str, tuple[str, str, str] | None] = {}
+        self._line_worths: dict[Any, list[tuple[str, float]]] = {}
         self._makes: dict[str, float] = {}
         for t in net.transitions.values():
             if t.kind != "mana" or t.side != player:
@@ -427,23 +459,37 @@ class Potential:
         """`side`'s permanents by kind (blocked attackers included)."""
         out: Counter[str] = Counter()
         for place, count in marking.items():
-            pair = self.net.pairs.get(place)
-            if pair is not None:
-                if pair[0] == side:
-                    out[pair[1]] += int(count)
+            parts = self._parts(place)
+            if parts is None or parts[1] != side:
                 continue
-            parts = place.split(":", 2)
-            if len(parts) == 3 and parts[0] in IN_PLAY_ZONES and parts[1] == side and count >= 1:
+            if parts[0] == PAIR or parts[0] in IN_PLAY_ZONES and count >= 1:
                 out[parts[2]] += int(count)
         return out
+
+    def _parts(self, place: str) -> tuple[str, str, str] | None:
+        """(zone, side, kind) of a place that holds a card or a permanent (a blocked attacker's zone is
+        `PAIR`), None for any other: split once per net, since every reading asks for every place."""
+        try:
+            return self._split[place]
+        except KeyError:
+            pass
+        found: tuple[str, str, str] | None = None
+        if (pair := self.net.pairs.get(place)) is not None:
+            found = (PAIR, *pair)
+        else:
+            parts = place.split(":", 2)
+            if len(parts) == 3 and (parts[0] in IN_PLAY_ZONES or parts[0] in HELD_ZONES):
+                found = (parts[0], parts[1], parts[2])
+        self._split[place] = found
+        return found
 
     def seen(self, marking: Mapping[str, float]) -> Seen:
         me = self.player
         zones: dict[str, Counter[str]] = {z: Counter() for z in ("hand", "gy", "lib")}
         lore: dict[str, int] = {}
         for place, count in marking.items():
-            parts = place.split(":", 2)
-            if len(parts) != 3 or parts[1] != me or count < 1:
+            parts = self._parts(place)
+            if parts is None or parts[1] != me or count < 1:
                 continue
             if parts[0] in zones:
                 zones[parts[0]][parts[2]] += int(count)
@@ -457,8 +503,11 @@ class Potential:
             play[self.card(me, kind)] += count
         unknown = max(0, int(marking.get(f"hand:{me}", 0.0)) - sum(zones["hand"].values()))
         library = int(marking.get(f"lib:{me}", 0.0))
-        return Seen(play, zones["hand"], zones["gy"], zones["lib"], library + unknown, unknown,
-                    int(sum(self._makes.get(kind, 0.0) * count for kind, count in kinds.items())), lore)
+        mana = sum(self._makes.get(kind, 0.0) * count for kind, count in kinds.items())
+        if self.land_finders:
+            mana += sum(play[card] for card, finds in self.lines.finders.items()
+                        if any(zones["lib"][land] > 0 for land in finds))
+        return Seen(play, zones["hand"], zones["gy"], zones["lib"], library + unknown, unknown, int(mana), lore)
 
     def _targets(self, root: Mapping[str, float], loser: str) -> WinTargets:
         """What `loser` has left to lose at `root`: its life, its poison counters to ten, its library."""
@@ -468,11 +517,43 @@ class Potential:
         life = get("startLife") + get("lifeGained") - get("lifeLost")
         return WinTargets(max(1.0, life), max(1.0, 10 - get("poison")), max(1.0, get("lib")))
 
+    def attacks_left(self, marking: Mapping[str, float], player: str) -> int:
+        """The attacks `player` still makes before the other side's board, unblocked, kills it: the one
+        whose turn it is attacks first. At least one, at most `CLOCK_HITS`."""
+        other = next(p for p in self.net.players if p != player)
+        pushed = Push()
+        for kind, count in self.in_play(marking, other).items():
+            if (body := self._bodies.get((other, kind))) is not None:
+                pushed += combat_push(body[0].value(marking), body[1]).scaled(count)
+        taken = win_share(pushed, self._targets(marking, player))
+        if taken <= 0:
+            return CLOCK_HITS
+        first = any(marking.get(phase_place(player, step), 0.0) >= 1 for step in STEPS)
+        return min(CLOCK_HITS, max(1, ceil(1 / taken - 1e-9) - (0 if first else 1)))
+
+    def _cards(self, marking: Mapping[str, float], player: str, hits: int, seen: Seen | None) -> float:
+        """What `player`'s hand is worth: each card it can pay for in the turns ahead is one more way to
+        win, of the mean worth of a card of my deck (the only list I know). Cards a line of mine needs
+        are left out (the lines count them), and lands count as the mana they make."""
+        lines = self.lines
+        if not lines.card_worth or not lines.card_cost:
+            return 0.0
+        hand = marking.get(f"hand:{player}", 0.0)
+        if seen is None:
+            mana, lands, loose = marking.get(f"lands:{player}", 0.0), 0, hand
+        else:
+            held = sum(n for card, n in seen.hand.items() if card in lines.pieces)
+            lands = sum(n for card, n in seen.hand.items() if card in lines.lands)
+            mana, loose = float(seen.mana), max(0.0, hand - held - lands)
+        made = sum(mana + min(turn, lands) for turn in range(1, hits + 1))
+        return float(1.0 - (1.0 - lines.card_worth) ** min(loose, made / lines.card_cost))
+
     def worths(self, marking: Mapping[str, float], root: Mapping[str, float], player: str) -> list[tuple[str, float]]:
         """Each thing `player` has coming, and the share of the win it is worth (unweighted): the
         permanents in play, one entry a copy, then (mine only) the next assembly of each line."""
         loser = next(p for p in self.net.players if p != player)
-        targets = self._targets(root, loser)
+        targets = self._targets(marking if self.clock else root, loser)
+        hits = self.attacks_left(marking, player) if self.clock else CLOCK_HITS
         mine = player == self.player
         kinds = self.in_play(marking, player)
         goals: dict[str, float] = {}
@@ -480,25 +561,41 @@ class Potential:
             for line in self.lines.lines:
                 if line.family not in STAYING:
                     for card in line.goal:
-                        goals[card] = max(goals.get(card, 0.0), line.size(targets))
+                        goals[card] = max(goals.get(card, 0.0), line.size(targets, hits))
         out: list[tuple[str, float]] = []
         for kind, count in kinds.items():
             size = 0.0
             if (body := self._bodies.get((player, kind))) is not None:
-                size = impact(Push(), combat_push(body[0].value(marking), body[1]), targets)
+                size = impact(Push(), combat_push(body[0].value(marking), body[1]), targets, hits)
             card = self.card(player, kind)
             size = max(size, goals.get(card, 0.0))
             if size > 0:
                 out += [(card, size)] * count
-        if mine and self.lines.lines:
-            seen = self.seen(marking)
+        seen = self.seen(marking) if mine and self.lines.lines else None
+        if seen is not None:
+            out += self._lines_ahead(seen, targets, hits)
+        if self.development and (cards := self._cards(marking, player, hits, seen)) > 0:
+            out.append(("cards in hand", cards))
+        return out
+
+    def _lines_ahead(self, seen: Seen, targets: WinTargets, hits: int) -> list[tuple[str, float]]:
+        """The next assembly of each line of mine, once per hand, board and library: most readings of a
+        decision end with the same ones."""
+        key = (*(tuple(sorted(zone.items())) for zone in (seen.play, seen.hand, seen.graveyard, seen.library, seen.lore)),
+               seen.unseen, seen.unknown, seen.mana, targets.life, targets.poison, targets.library, hits)
+        found = self._line_worths.get(key)
+        if found is None:
             best: dict[tuple[str, ...], float] = {}
             for line in self.lines.lines:
                 odds = self.lines.assembled(line, seen)
-                worth = line.size(targets) * sum(odds) / len(odds)
+                if self.clock:
+                    odds = odds[:hits + 1]
+                worth = line.size(targets, hits) * sum(odds) / len(odds)
                 best[line.goal] = max(best.get(line.goal, 0.0), worth)
-            out += [(" + ".join(goal), worth) for goal, worth in best.items() if worth > 0]
-        return out
+            if len(self._line_worths) >= CACHE:
+                self._line_worths.clear()
+            found = self._line_worths[key] = [(" + ".join(goal), worth) for goal, worth in best.items() if worth > 0]
+        return found
 
     def share(self, marking: Mapping[str, float], root: Mapping[str, float], player: str) -> float:
         """The share of the win `player` has coming at `marking`, in [0, `weight`]."""

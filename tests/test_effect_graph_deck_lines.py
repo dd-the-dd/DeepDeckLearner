@@ -181,3 +181,66 @@ def test_a_card_drawn_in_a_reading_stays_unknown() -> None:
             break
     hand = Counter({p: c for p, c in current.items() if p.startswith("hand:me")})
     assert hand == {"hand:me": 1} and current["lib:me:Bear"] == current["lib:me:Mountain"] == 1
+
+
+# -- what each reading of "still coming" adds
+
+
+GROVE: dict[str, Any] = {"name": "Grove", "typeLine": "Land", "manaCost": "", "rules": [
+    {"kind": "activatedAbility", "source": {"kind": "self"},
+     "costs": [{"kind": "tap", "object": {"kind": "self"}},
+               {"kind": "payLife", "amount": {"kind": "integer", "value": 1}, "player": YOU},
+               {"kind": "sacrificePermanent", "permanent": {"kind": "self"}}],
+     "effects": [{"kind": "chooseCards", "id": "found", "minimum": 0, "maximum": 1, "player": YOU,
+                  "candidates": {"kind": "cards", "where": {"kind": "subtypeContains", "value": "Mountain"},
+                                 "zone": {"kind": "library", "player": YOU}}},
+                 {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "found"},
+                  "to": {"kind": "battlefield", "player": YOU, "tapped": False}}]}]}
+"""A land that makes no mana: it pays 1 life and leaves to put a Mountain into play."""
+
+
+def test_a_land_that_finds_a_land_counts_as_the_mana_it_finds() -> None:
+    lines = DeckLines.of_deck([*[GROVE] * 4, *[BEAR] * 16, *[MOUNTAIN] * 20])
+    assert lines.finders == {"Grove": frozenset({"Mountain"})}
+    net = build_petri_net([GROVE, BEAR, MOUNTAIN], [OGRE])
+    marking = {**initial_marking(net, active="me", step="main1", life=20), "bf:me:Grove": 1, "lib:me:Mountain": 3}
+    assert Potential(net, lines).seen(marking).mana == 0
+    counted = Potential(net, lines, land_finders=True)
+    assert counted.seen(marking).mana == 1
+    del marking["lib:me:Mountain"]
+    assert counted.seen(marking).mana == 0  # nothing left to find
+
+
+def test_with_the_clock_damage_brings_the_rest_closer_and_a_short_race_counts_fewer_attacks() -> None:
+    net, marking = setup({"Bear": (BEAR, 1)}, {"Ogre": (OGRE, 1)})
+    root = net.settle(marking)
+    plain, clocked = Potential(net), Potential(net, clock=True)
+    hit = {**root, "lifeLost:opponent": 14}
+    # three attacks of two on twenty life; on the six it has left they are the whole of it
+    assert plain.worths(hit, root, "me") == [("Bear", pytest.approx(0.3))]
+    assert clocked.worths(hit, root, "me") == [("Bear", pytest.approx(1.0))]
+    assert clocked.worths(root, root, "me") == plain.worths(root, root, "me")  # nobody is close
+    # at 4 life their 2/2 kills me in two attacks: I attack first, so I have two and it has three
+    close = {**root, "startLife:me": 4}
+    assert clocked.attacks_left(close, "me") == 2 and clocked.attacks_left(close, "opponent") == 3
+    assert clocked.worths(close, close, "me") == [("Bear", pytest.approx(0.2))]
+    # and when mine kills first, its attacks are one fewer
+    mine = {**root, "startLife:opponent": 4}
+    assert clocked.attacks_left(mine, "opponent") == 1
+
+
+def test_cards_and_the_mana_to_use_them_are_worth_something_with_development_on() -> None:
+    net = build_petri_net([BEAR, MOUNTAIN], [OGRE])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"lands:opponent": 1, "hand:opponent": 1})
+    lines = DeckLines([DeckLine(("Idol",), (need("Idol"),), 0.4)], lands={"Mountain"}, card_cost=2.0)
+
+    def theirs(**changed: float) -> float:
+        given = {**marking, **{k.replace("_", ":"): v for k, v in changed.items()}}
+        return Potential(net, lines, development=True).share(given, given, "opponent")
+
+    assert Potential(net, lines).share(marking, marking, "opponent") == 0.0
+    assert theirs() == pytest.approx(0.5 * 0.4)  # one card, and the mana for it within three turns
+    assert theirs(hand_opponent=0) == 0.0  # discarded: gone
+    assert theirs(hand_opponent=3) == theirs(hand_opponent=2) > theirs()  # three mana pay for one and a half
+    assert theirs(hand_opponent=3, lands_opponent=2) > theirs(hand_opponent=3)  # so a land is worth something

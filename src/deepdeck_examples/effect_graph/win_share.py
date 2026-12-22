@@ -387,6 +387,19 @@ class WinShare:
                 moved[place] = moved.get(place, 0.0) + grown
         return moved
 
+    def invested(self, start: Mapping[str, float], before: Mapping[str, float],
+                 after: Mapping[str, float]) -> Mapping[str, float]:
+        """`start` (the position shares count from) after my own plays led from `before` to `after`: the
+        life I paid and the cards I drew are my doing, no progress of the other side's, so they are in
+        its share of the win only through what is left to take (`rebased` does the same for a turn's
+        own draw). A play that costs me the game still loses it (`result`)."""
+        moved = dict(start)
+        for place, _ in self.routes.get(self.player, ()):
+            # (never past where I stand: `start` may be the origin of a plan that had it paid already)
+            held = min(start.get(place, 0.0), before.get(place, 0.0))
+            moved[place] = held + max(0.0, after.get(place, 0.0) - before.get(place, 0.0))
+        return moved
+
     def label(self, steps: Sequence[Step]) -> str:
         """The steps in words, passes left out."""
         return self.s._label([s for s in steps if self.net.transitions[s.transition].kind != "pass"])

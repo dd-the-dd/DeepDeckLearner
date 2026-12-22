@@ -147,13 +147,16 @@ def _lowering(weight: Expr) -> set[str]:
 class Relaxation:
     """Compiles once per net (relevance pruning, watch lists); `evaluate` runs per marking."""
 
-    def __init__(self, net: PetriNet, player: str | None = None, *, budgets: bool = True) -> None:
+    def __init__(self, net: PetriNet, player: str | None = None, *, budgets: bool = True,
+                 compiled: bool = True) -> None:
+        """`compiled` off: an empty relaxation, for a user of the search's move generators that never
+        asks for h (Playbook v3.2): nothing is compiled, no kernel is built, `evaluate` means nothing."""
         self.net = net
         self.player = player or net.players[0]
         self.goal = f"Victory:{self.player}"
         self.budgets = budgets
         self.period = len(STEPS) * len(net.players)
-        self.compiled = self._compile()
+        self.compiled: dict[str, _Compiled] = self._compile() if compiled else {}
         # aliveness: each distinct condition (a structural guard, a stuck need) is tested at most
         # once per marking, when a transition carrying it is first looked at (most transitions
         # share a few, such as "I have not lost")
@@ -196,7 +199,7 @@ class Relaxation:
         self.pump_bodies: dict[str, tuple[str, ...]] = {}
         """Each pump's transitions, all of them (the plan's landmarks read them)."""
         from .netkernel import attach_relaxation
-        self.kernel: Any = attach_relaxation(self)
+        self.kernel: Any = attach_relaxation(self) if compiled else None
         """The compiled integer net's evaluation (`netkernel`, off by default); None: Python."""
 
     def _compile(self) -> dict[str, _Compiled]:

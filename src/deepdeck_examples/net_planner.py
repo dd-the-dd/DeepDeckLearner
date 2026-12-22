@@ -37,6 +37,7 @@ from .effect_graph.petri import (
     known_library_depth,
     marking_from_decision,
 )
+from .effect_graph.relaxed import Relaxation
 from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
 
@@ -184,6 +185,10 @@ class NetPlannerAgent(Agent):
         self._deck: list[Mapping[str, Any]] = []
         self._rules: dict[str, Mapping[str, Any]] = {}
         self._nets: dict[frozenset[str], tuple[PetriNet, NetSearch]] = {}
+        self.light = False
+        """Build the nets without the relaxed heuristic's tables and read each decision's position once:
+        for an agent that uses the planner as a bridge to the Engine and never runs its searches
+        (Playbook v3.2, `net_value.py`)."""
         self._known_depth = 0
         """The deepest known library top a decision of this game has shown (`known_library_depth`):
         it only grows, so the net is not rebuilt each time fewer cards are known."""
@@ -373,7 +378,8 @@ class NetPlannerAgent(Agent):
         if key not in self._nets:
             with self.clock.phase("buildNet"):
                 net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)
-                self._nets[key] = (net, NetSearch(net, "me"))
+                self._nets[key] = (net, NetSearch(
+                    net, "me", relaxation=Relaxation(net, "me", compiled=False) if self.light else None))
             self.clock.note("buildNet", "built")
         elif "buildNet" not in self.clock.notes:
             self.clock.note("buildNet", "hit")

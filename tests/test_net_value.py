@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from deepdeck_agent import Decision, Game
+from test_effect_graph_deck_lines import GROVE
 from test_net_adversary import (
     BEAR,
     FINISH,
@@ -27,7 +28,7 @@ from test_net_adversary import (
 from deepdeck_examples import local_batch
 from deepdeck_examples.effect_graph.scenarios import ScenarioSearch
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
-from deepdeck_examples.net_value import MODEL, NetValueAgent
+from deepdeck_examples.net_value import MODEL, OPTIONS, NetValueAgent
 from deepdeck_examples.programmatic import enable_net_planner
 from deepdeck_examples.run import LEAGUE_PLAYBOOK_VARIANTS
 from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffix
@@ -315,3 +316,71 @@ def test_the_v32_seat_variant_is_named_and_no_default_changes() -> None:
     assert isinstance(agent.planner, AdversarialPlannerAgent) and agent.planner.fallback is stub
     assert type(enable_net_planner(stub, "v3.1")) is AdversarialPlannerAgent
     assert enable_net_planner(stub, False) is stub
+
+
+# -- the switches
+
+
+def a_land_that_pays(life: int = 20, theirs: int = 0) -> Decision:
+    """My main phase, a land in play that pays 1 life to find a Mountain, and `theirs` 5/5s against me."""
+    options = [PASS, {"id": "find", "kind": "activateAbility", "cardInstanceId": "g1", "label": "Activate Grove"}]
+    asked = race("priority", options, "precombatMain")
+    me, them = asked.game.raw["players"]
+    me.update({"life": life, "battlefield": [
+        {"instanceId": "g1", "controller": ME, "tapped": False, "definition": {**GROVE}}]})
+    them["battlefield"] = [card(f"x{i}", WURM, THEM) for i in range(theirs)]
+    return asked
+
+
+class Last(Stub):
+    """Playbook v2's place: the last legal action."""
+
+    async def choose_priority(self, decision: Decision) -> Any:
+        await super().choose_priority(decision)
+        return decision.actions[-1]
+
+
+def test_a_life_i_pay_is_no_damage_of_theirs() -> None:
+    # finding the land costs 1 of 20 life: five points of their share when it counts as their damage
+    for investment, played in ((True, "find"), (False, "pass")):
+        agent = agent_with(GROVE, MOUNTAIN, BEAR, stub=Last(), investment=investment)
+        assert asyncio.run(agent.make_decision(a_land_that_pays())).action_id == played
+        assert agent.value_counters["override"] == (0 if investment else 1)
+    # it still has a price where they can use it: at 6 life against a 5/5, the last life is not paid
+    agent = agent_with(GROVE, MOUNTAIN, BEAR, stub=Last(), investment=True)
+    assert asyncio.run(agent.make_decision(a_land_that_pays(6, theirs=1))).action_id == "pass"
+
+
+def test_the_record_says_what_a_decision_did() -> None:
+    agent = agent_with(GROVE, MOUNTAIN, BEAR, stub=Last(), investment=False)
+    assert agent.decision_record() is None
+    asyncio.run(agent.make_decision(a_land_that_pays()))
+    told = agent.decision_record()
+    assert told is not None and {"override", "planned", "replan.noPlan"} <= set(told["did"])
+    assert told["kind"] == "priority" and told["ms"] > 0 and told["readings"] > 0
+    assert told["policy"][1] == pytest.approx(-0.05) and told["best"][0][1] == 0.0
+    json.dumps(told)
+    asyncio.run(agent.make_decision(race("priority", [PASS], "precombatMain")))
+    forced = agent.decision_record()
+    assert forced is not None and forced["did"] == ["forced"] and "best" not in forced
+
+
+def test_the_fast_tables_change_no_value() -> None:
+    told = []
+    for fast in (True, False):
+        agent = agent_with(BEAR, MOUNTAIN, line_values=True, fast=fast, max_ms=600000)
+        asyncio.run(agent.make_decision(facing_the_wurm(resolved=False)))
+        found = agent.explain()
+        assert found is not None and found["truncated"] is False
+        told.append((found["move"], found["value"], found["lines"], found["scenarios"]))
+        assert agent.planner.light is fast
+    assert told[0] == told[1]
+
+
+def test_a_switch_is_the_callers_else_the_environments_else_its_default(monkeypatch: Any) -> None:
+    for name, default in OPTIONS.items():
+        monkeypatch.delenv(f"DEEPDECK_NET_VALUE_{name.upper()}", raising=False)
+        assert getattr(NetValueAgent(Stub()), name) is default
+        monkeypatch.setenv(f"DEEPDECK_NET_VALUE_{name.upper()}", "0" if default else "1")
+        assert getattr(NetValueAgent(Stub()), name) is not default
+        assert getattr(NetValueAgent(Stub(), **{name: default}), name) is default
