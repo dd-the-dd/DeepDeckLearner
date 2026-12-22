@@ -25,8 +25,8 @@ COMBAT_PLACES = ("atk:", "struck:", "pair:", "owedA:", "owedB:", "owedH:", "bloc
                  "help:", "helped:", "helpTough:", "fallen:", "gone:", "marked:", "carried:", "pool:", "split:",
                  "dmg:", "dmgEach:", "doom:", "swept:", "phase:", "Alive:", "Lost:", "trig:", "held:")
 """Places that are the combat, the turn or a pending effect: a move that writes one is never `inert`."""
-CONTROL_RESETS = ("drawing:",)
-"""The places the control net makes every priority move reset (a draw in progress)."""
+CONTROL_RESETS = ("drawing:", "drawWaits:")
+"""The places the control net makes moves reset (a draw in progress, a draw that waits on the stack)."""
 OPTIONS = frozenset({"cast", "activate", "mana"})
 """The moves a player makes only if it wants to."""
 POWER = ("boost:", "boostEot:", "powerEot:", "ctr:", "mctr:")

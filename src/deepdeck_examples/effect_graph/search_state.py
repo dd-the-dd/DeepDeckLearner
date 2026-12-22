@@ -34,7 +34,7 @@ from .proof_tree import APPROX, APPROX_BITS, BestWalk, BlockWalk, Node
 from .relaxed import CHOICES, HResult, Relaxation
 from .search import Step, marking_key
 
-KEY_SEEDS = ("phase:", "held:", "stack:", "lib:", "libSeen:", "hand:")
+KEY_SEEDS = ("phase:", "held:", "stack:", "lib:", "libSeen:", "hand:", "drawWaits:")
 """Places the search reads by name, never left out of the table's key (`AndOrSearch._dead`)."""
 CARD_VALUE = 0.05
 """Equity of a card in hand when the agent gives none (the order of `ZoneValuer.mean_draw`)."""

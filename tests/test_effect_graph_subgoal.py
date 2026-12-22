@@ -425,9 +425,27 @@ def test_a_planned_move_never_comes_before_a_draw_that_waits(monkeypatch: pytest
     ends = subgoal._follow(judge, Node(waiting, mine=True), planned[0][0], frozenset())
     assert ends is not None and len(ends) > 1
     assert all(end.marking["lifeLost:opponent"] == 1 and not end.marking.get("drawReq:opponent") for end in ends)
-    # with priority held, only what is legal at instant speed
+    # with priority held, only what is legal at instant speed, and only before a trigger resolves
     monkeypatch.setenv("DEEPDECK_HOLD_PRIORITY", "1")
-    assert allowed(waiting) == ["quick"]
+    assert allowed(waiting) == []  # asked by what is resolving
+    assert allowed({**waiting, "drawWaits:opponent": 1.0}) == ["quick"]
+    assert allowed({**waiting, "drawReq:opponent": 2.0, "drawWaits:opponent": 1.0}) == []  # one of the two is under way
+
+
+def test_a_draw_waits_on_the_stack_only_when_a_trigger_asks_for_nothing_else() -> None:
+    gain = {"kind": "gainLife", "amount": {"kind": "integer", "value": 1}, "player": {"kind": "controllerOf", "object": SELF}}
+    for effects, waits in ((BLOCKER_DRAWS["effects"], 2), ([gain, *BLOCKER_DRAWS["effects"]], 0)):
+        lure = {**LURE, "rules": [*BAIT["rules"], {**BLOCKER_DRAWS, "effects": effects}]}
+        net, marking = main1({"Lure": (lure, 1)}, {"Bear": (BEAR, 2)}, 40)
+        ability(net, "cram", [("drawReq:opponent", const(1))])
+        at = net.settle(shelf(marking, 9, 1))
+        assert not net.settle(net.fire(at, "cram")).get("drawWaits:opponent")
+        for step in ("pass:me:main1", "pass:me:beginCombat", "attack:me:Lure", "pass:me:declareAttackers",
+                     "block:me:Lure:opponent:Bear", "block:me:Lure:opponent:Bear#help"):
+            at = net.settle(net.fire(at, step))
+        assert at["drawReq:opponent"] == 2 and at.get("drawWaits:opponent", 0) == waits
+        drawn = next(t for t in net.enabled_transitions(at) if t.kind == "draw")
+        assert not net.fire(at, drawn).get("drawWaits:opponent")
 
 
 def test_a_planned_move_gets_the_judges_answers_and_waits_for_an_owed_choice() -> None:

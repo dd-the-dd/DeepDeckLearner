@@ -1266,8 +1266,11 @@ and a card in exile that a player other than its owner may play.
 A draw that waits comes before any other move of mine: the proof search divides no damage and casts
 nothing until it is made (`ChildGenerator._chance`). Only my other attackers may still be declared,
 since a trigger of the attack resolves after them, and a dredge of mine may take the draw's place.
-With `DEEPDECK_HOLD_PRIORITY` on, I may first make a move at instant speed. The rule is written once
-(`Mover.legal`, `Mover.beside_a_draw`), for the proof search and for the subgoal planner.
+With `DEEPDECK_HOLD_PRIORITY` on, I may first make a move at instant speed, but only while every draw
+that waits was asked by a trigger still on the stack. The net counts those draws in `drawWaits:<player>`: a
+trigger it resolves by itself whose whole effect is the draw. A draw asked by a spell, an ability, a
+trigger with another effect or the draw step lets nothing in between. The rule is written once
+(`Mover.legal`, `Mover.beside_a_draw`), for the proof search, its loop steps and the subgoal planner.
 
 A request that waits (cards to draw, to discard, a choice owed) with nothing in the net able to serve
 it is a gap of the net: the rules always go on. The search never takes it for a proof of the loss. It
