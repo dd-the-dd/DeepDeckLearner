@@ -91,12 +91,16 @@ def test_an_answer_pays_with_the_first_ones_source_and_each_draw_takes_its_card(
     kinds = {net.transitions[t].kind for t in _moves(net, waiting)}
     assert "resolve" in kinds and not kinds & {"pass", "attack", "land"}  # the step does not end
     # the answer: the other Cleric, with the first one (tapped) and the Thief
-    answered = _theirs(net, next(child for t, child in _moves(net, waiting).items() if net.transitions[t].kind == "activate"
-                                 and sorted(net.transitions[t].provenance["sacrificed"]) == ["Cleric", "Thief"]
-                                 and child["lifeLost:opponent"] == 2 and child.get("tapped:me:Cleric") == 1))
+    answered = next(child for t, child in _moves(net, waiting).items() if net.transitions[t].kind == "activate"
+                    and sorted(net.transitions[t].provenance["sacrificed"]) == ["Cleric", "Thief"]
+                    and child.get("tapped:me:Cleric") == 1)
+    assert not answered.get("lifeLost:opponent")  # its cost set off a trigger, which is above it
     triggers = _moves(net, answered)
     assert {net.transitions[t].kind for t in triggers} == {"trigger"}  # the death trigger resolves first
     on_top = next(child for t, child in triggers.items() if net.transitions[t].provenance.get("toTop") == "Cleric")
+    assert net.waiting(on_top) and "resolve" not in {net.transitions[t].kind for t in _moves(net, on_top)}
+    on_top = _theirs(net, net.resolve_held(on_top))
+    assert on_top["lifeLost:opponent"] == 2
     draws = _moves(net, on_top)
     assert "resolve" not in {net.transitions[t].kind for t in draws}  # the later ability is done first
     drawn = next(child for t, child in draws.items() if net.transitions[t].kind == "draw")

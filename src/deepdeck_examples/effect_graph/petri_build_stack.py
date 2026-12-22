@@ -200,6 +200,8 @@ class StackBuilder(CombatBuilder):
             side = str(first.side)
             lock = f"stack:{side}"
             waits = wait(self.cast_plans, [first, *variants], base)
+            # a sacrifice's: whose target too, for an id that does not depend on the other variants made
+            at = f"{q}:{kind}" if first.kind == "cast" and "sacrifices" in first.provenance else kind
             for t in variants:
                 del self.net.transitions[t.id]
             zones = _target_zones(variants, base, q, kind, self.net.pairs)
@@ -212,21 +214,21 @@ class StackBuilder(CombatBuilder):
             if base.id in self.enter_targets:
                 again = f"retarget:{side}:{base.id}"
                 steps.append(Transition(
-                    f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card,
+                    f"{base.id}@{at}~fizzle", "resolve", first.side, first.card,
                     f"{base.label}: it enters, its trigger needs another target",
                     inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=[*own, (again, const(1))],
                     provenance={**first.provenance, "held": mark, "fizzle": True}))
                 retarget.setdefault(again, (base, side))
             else:
                 steps.append(Transition(
-                    f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
+                    f"{base.id}@{at}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
                     inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=own,
                     provenance={**first.provenance, "held": mark, "fizzle": True}))
             mark = self._waits_as(mark, steps, base, alike=waits is not None)
             # the cast: the costs, the target there now (any zone a variant reads it in)
             for place in zones:
                 cast = self.net.add(Transition(
-                    f"{base.id}@{kind}~cast{_zone_suffix(place, self.net.pairs)}",
+                    f"{base.id}@{at}~cast{_zone_suffix(place, self.net.pairs)}",
                     first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
                     inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
                     guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],

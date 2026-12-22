@@ -187,11 +187,11 @@ class NetBuilder(BatchBuilder):
         self.activation_gates()
         self.riots()
         keepable = self.keepable_spells()
+        self.held_paid_activations()  # before a cost that sets off a trigger splits the move
         self.held_targets()
         self.kept_spells(keepable)
         self.copy_stack_items(keepable)
         self.held_activations()
-        self.held_paid_activations()
         self.exile_returns()
         self.graveyard_enter_returns()
         self.until_returns()
