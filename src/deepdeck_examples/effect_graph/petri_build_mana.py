@@ -413,6 +413,17 @@ class ManaBuilder(EffectsBuilder):
                                 "color": choice}))
         return place
 
+    def colors_made(self) -> dict[str, set[str]]:
+        """The colours of mana some move of the net makes for each player (a mana ability, a
+        trigger or a spell that adds mana): no other can be in a pool the moves fill."""
+        made: dict[str, set[str]] = defaultdict(set)
+        for t in self.net.transitions.values():
+            for place, _ in t.outputs:
+                parts = place.split(":")
+                if len(parts) == 3 and parts[0] == "mana" and parts[2] in "WUBRG":
+                    made[parts[1]].add(parts[2])
+        return made
+
     def generic_splits(self) -> None:
         """The generic part of a cost may be paid with any mana in the pool (CR 601.2h, 106.4):
         `fire` pays it greedily (colourless first, then the most plentiful colour), one fixed
@@ -420,7 +431,12 @@ class ManaBuilder(EffectsBuilder):
         part gets one variant per colour that pays one of it with that colour, the rest as before:
         one per distinct first mana spent. A variant whose payment is the greedy one reaches the
         same marking as the move (a search's seen markings drop it); colourless, always spent
-        first, has none."""
+        first, has none. Only the colours the net makes for that player (`colors_made`): a
+        variant for another could never be paid, and a spell with many variants of its own (a
+        target times a sacrificed creature) had five more of each. Mana already in the pool that
+        no move makes is still spent by the greedy payment. Every colour for a player the net
+        knows no source of."""
+        made = self.colors_made()
         for t in list(self.net.transitions.values()):
             if t.generic is None:
                 continue
@@ -430,7 +446,7 @@ class ManaBuilder(EffectsBuilder):
                 continue
             pool = f"mana:{side}"
             for color in COLORS:
-                if color == "C":
+                if color == "C" or made[side] and color not in made[side]:
                     continue
                 place = f"mana:{side}:{color}"
                 inputs, ok = list(t.inputs), True
@@ -466,12 +482,7 @@ class ManaBuilder(EffectsBuilder):
         them with different counters are not one kind (one power), as a fight or a block needs."""
         from itertools import combinations
 
-        makes: dict[str, set[str]] = defaultdict(set)
-        for t in self.net.transitions.values():  # a mana ability, a trigger or a spell that adds mana
-            for place, _ in t.outputs:
-                parts = place.split(":")
-                if len(parts) == 3 and parts[0] == "mana" and parts[2] in "WUBRG":
-                    makes[parts[1]].add(parts[2])
+        makes = self.colors_made()
         for t in list(self.net.transitions.values()):
             if t.kind != "cast" or t.side is None or t.generic is None or t.generic[1].constant() is None:
                 continue

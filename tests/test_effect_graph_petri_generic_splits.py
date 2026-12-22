@@ -24,3 +24,11 @@ def test_the_generic_part_may_be_paid_with_the_colour_a_later_cost_needs() -> No
     assert {c: green.get(f"mana:me:{c}", 0) for c in "GB"} == {"G": 0, "B": 1} and green["mana:me"] == 1
     assert not net.enabled(marking, net.transitions["cast:me:Glyph@gen:W"])  # its W pays the pip
     assert "cast:me:Glyph@gen:C" not in net.transitions
+
+
+def test_only_the_colours_the_player_s_moves_make_pay_the_generic_part_first() -> None:
+    # a list making G and W: no variant paying with a colour its pool never holds
+    grove = {"name": "Grove", "typeLine": "Basic Land — Forest", "manaCost": "", "rules": []}
+    plain = {"name": "Plain", "typeLine": "Basic Land — Plains", "manaCost": "", "rules": []}
+    net = build_petri_net([GLYPH] * 4 + [grove] * 4 + [plain] * 4)
+    assert {t.split("@gen:")[1] for t in net.transitions if t.startswith("cast:me:Glyph@gen:")} == {"G", "W"}
