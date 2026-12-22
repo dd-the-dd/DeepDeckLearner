@@ -12,8 +12,9 @@ a position is my share less the opponent's, in [-1, +1]. A game that is over is 
 a player is a `lose` transition of the net with a threshold guard (`place >= bound`): the life
 lost against the starting life and the life gained, the poison counters against ten, the cards
 out of the library against its size. The share taken on a route is the part of the gap to that
-threshold that was closed since the root position; a player's share is its best route. A turn's
-own draw on the way is nobody's doing and counts in no share (`rebased`).
+threshold that was closed since the root position; a player's share is its best route. A card drawn
+on the way (a turn's own, or one a spell of the line asked for) is no damage and counts in no
+share (`rebased`), as long as the library outlasts the turns ahead (`_outlasts`).
 
 **Combat is read in two steps**, each played out on the net with the proof search's own
 building blocks (`block_order.py`, `block_answers.py`: `all_out_attack`, the block declarations,
@@ -62,7 +63,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .deck_lines import Potential
+from .deck_lines import TURNS, Potential
 from .landmarks import Landmarks
 from .petri import STEPS, Expr, Transition, phase_place, sorcery_window
 from .proof_search import AndOrSearch
@@ -71,6 +72,7 @@ from .search import Step, marking_key
 
 MODEL = "win-share-v1"
 ATTACKS = STEPS.index("declareAttackers")
+DRAWS = STEPS.index("draw")
 BLOCK_SETS = 256
 """Block declarations played out per combat; past it, the first ones of the best-first order."""
 VARIANTS = 6
@@ -165,6 +167,11 @@ class WinShare:
             for q in self.net.players}
         """Each player's loss thresholds, read from the net's `lose` transitions: (the place
         that grows, the bound it must reach)."""
+        self._drawn: dict[str, frozenset[str]] = {
+            q: frozenset(p for t in self.net.transitions.values() if t.kind == "draw" and t.side == q
+                         for p, _ in t.outputs)
+            for q in self.net.players}
+        """The places a draw of each player fills."""
         self._turn_steps = [t for kind in ("draw", "pass") for t in self.net.transitions.values()
                             if t.kind == kind and not t.urgent]
         """What a turn does when nobody acts, a draw before a pass (`advance`)."""
@@ -357,10 +364,12 @@ class WinShare:
                 out[library] = out.get(library, 0.0) + 1
         return {place: count for place, count in out.items() if count != 0.0}
 
-    def fight(self, attacker: str, marking: dict[str, float]) -> dict[str, float]:
+    def fight(self, attacker: str, marking: dict[str, float], root: Mapping[str, float]) -> tuple[
+            dict[str, float], Mapping[str, float]]:
         """From a block declaration, nobody acts until combat is over (the pass out of the
         end-of-combat step), the turn is, or the game is: the walk of
-        `BlockOrder._combat_outcome`, without its check that the opponent could only pass."""
+        `BlockOrder._combat_outcome`, without its check that the opponent could only pass.
+        Gives the position then, and the root its shares count from (`rebased`)."""
         end = phase_place(attacker, "endCombat")
         current = marking
         for _ in range(len(STEPS)):
@@ -370,37 +379,50 @@ class WinShare:
             stepped = self.advance(current)
             if stepped is None:
                 break
+            root = self.rebased(root, current, stepped)
             current = stepped[1]
             if ending:
                 break
-        return current
+        return current, root
 
     def rebased(self, root: Mapping[str, float], before: Mapping[str, float],
                 stepped: tuple[Step, dict[str, float]]) -> Mapping[str, float]:
-        """`root` after a step of `advance`: a turn's own draw is nobody's doing, so what it
-        adds to the drawer's loss thresholds (a card out of its library) is added to the root
-        too, and counts in no one's share."""
+        """`root` after a step of `advance`: a card drawn is no damage, so what the draw itself adds
+        to the drawer's loss thresholds (a card out of its library) is added to the root too, and
+        counts in no one's share. What it sets off (life lost to a trigger) does count, and so does
+        a draw an effect asked for once the library no longer outlasts the turns ahead (`_outlasts`);
+        the turn's own draw comes whatever the line does."""
         t = self.net.transitions[stepped[0].transition]
         if t.kind != "draw" or t.side is None:
             return root
+        own = self.where(before) == (t.side, DRAWS)
         moved = dict(root)
-        for place, _ in self.routes.get(t.side, ()):
+        for place, bound in self.routes.get(t.side, ()):
             grown = stepped[1].get(place, 0.0) - before.get(place, 0.0)
-            if grown > 0:
+            if grown > 0 and place in self._drawn[t.side] and (own or self._outlasts(stepped[1], place, bound)):
                 moved[place] = moved.get(place, 0.0) + grown
         return moved
+
+    @staticmethod
+    def _outlasts(marking: Mapping[str, float], place: str, bound: Expr) -> bool:
+        """Whether a library (`place` counts the cards out of it, `bound` its size) still has a card for
+        each of the turns ahead the lines are read over (`deck_lines.TURNS`). One that has not is a
+        real way to lose: drawing from it is progress toward that loss."""
+        return bound.value(marking) - marking.get(place, 0.0) >= TURNS
 
     def invested(self, start: Mapping[str, float], before: Mapping[str, float],
                  after: Mapping[str, float]) -> Mapping[str, float]:
         """`start` (the position shares count from) after my own plays led from `before` to `after`: the
         life I paid and the cards I drew are my doing, no progress of the other side's, so they are in
-        its share of the win only through what is left to take (`rebased` does the same for a turn's
-        own draw). A play that costs me the game still loses it (`result`)."""
+        its share of the win only through what is left to take (`rebased` does the same for the draws
+        still to be made). Cards drawn from a library that runs out (`_outlasts`) count, and a play
+        that costs me the game still loses it (`result`)."""
         moved = dict(start)
-        for place, _ in self.routes.get(self.player, ()):
+        for place, bound in self.routes.get(self.player, ()):
             # (never past where I stand: `start` may be the origin of a plan that had it paid already)
             held = min(start.get(place, 0.0), before.get(place, 0.0))
-            moved[place] = held + max(0.0, after.get(place, 0.0) - before.get(place, 0.0))
+            forgiven = place not in self._drawn[self.player] or self._outlasts(after, place, bound)
+            moved[place] = held + (max(0.0, after.get(place, 0.0) - before.get(place, 0.0)) if forgiven else 0.0)
         return moved
 
     def label(self, steps: Sequence[Step]) -> str:
@@ -575,8 +597,8 @@ class WinShare:
         best: _Out | None = None
         best_key: Any = None
         for steps, child in candidates:
-            end = self.fight(attacker, child)
-            value, events, cut, taken = self._after(attacker, end, root, depth, script)
+            end, start = self.fight(attacker, child, root)
+            value, events, cut, taken = self._after(attacker, end, start, depth, script)
             # the least for the attacker; among equals, the most material for the defender
             key = (round(value, 9), tuple(-x for x in seat.block_value(marking, end)))
             if best is None or key < best_key:

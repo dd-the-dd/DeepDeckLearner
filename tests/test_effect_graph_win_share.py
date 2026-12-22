@@ -309,8 +309,9 @@ def glance(cards: int = 1) -> dict[str, Any]:
 
 
 def drawing(step: str, *, cards: int = 1, library: int = 50, lines: bool = False,
-            investment: bool = True) -> tuple[float, float]:
-    """(the best value of a line that casts Glance, the value of passing) on an empty board."""
+            investment: bool = True) -> tuple[float, float, float]:
+    """On an empty board: (the best value of a line that casts Glance, the value of passing, which may
+    still cast it on their turn, the value without Glance in hand)."""
     net = build_petri_net([glance(cards), BEAR, MOUNTAIN], [BEAR])
     marking = initial_marking(net, active="me", step=step, life=20, library=library)
     marking.update({"hand:me": 1, "hand:me:Glance": 1, "lib:me:Bear": min(4, library),
@@ -319,11 +320,14 @@ def drawing(step: str, *, cards: int = 1, library: int = 50, lines: bool = False
     if lines:
         bear = DeckLine(("Bear",), (Need((Way("Bear", 0),)),), 0.5)
         evaluator.potential = Potential(net, DeckLines([bear]), clock=True)
-    choice = ScenarioSearch(evaluator, investment=investment).choose(marking, settled=True, max_seconds=600)
+    search = ScenarioSearch(evaluator, investment=investment)
+    choice = search.choose(marking, settled=True, max_seconds=600)
     cast = [line.value for line in choice.lines if "Glance" in line.label]
     held = [line.value for line in choice.lines if "Glance" not in line.label]
     assert cast and held, values(choice)
-    return max(cast), max(held)
+    bare = search.choose({**marking, "hand:me": 0, "hand:me:Glance": 0}, settled=True, max_seconds=600)
+    assert bare.best is not None
+    return max(cast), max(held), bare.best.value
 
 
 @pytest.mark.parametrize("step", ["upkeep", "main1", "declareAttackers", "main2"])
@@ -331,17 +335,17 @@ def drawing(step: str, *, cards: int = 1, library: int = 50, lines: bool = False
 @pytest.mark.parametrize("lines", [False, True])
 @pytest.mark.parametrize("investment", [False, True])
 def test_a_free_card_is_never_worth_less_than_a_pass(step: str, cards: int, lines: bool, investment: bool) -> None:
-    cast, held = drawing(step, cards=cards, lines=lines, investment=investment)
+    cast, held, without = drawing(step, cards=cards, lines=lines, investment=investment)
     assert cast >= held - 1e-9
     if lines:
-        assert cast > held  # one more look at the library for the line's piece
+        assert cast > without  # one more look at the library for the line's piece
 
 
 @pytest.mark.parametrize("step", ["main1", "main2"])
 def test_a_library_about_to_run_out_is_still_a_way_to_lose(step: str) -> None:
-    cast, held = drawing(step, library=3)
+    cast, held, _ = drawing(step, library=3)
     assert held == 0.0 and cast == pytest.approx(-1 / 3)
-    cast, held = drawing(step, cards=2, library=1)  # the second draw is from an empty library
+    cast, held, _ = drawing(step, cards=2, library=1)  # the second draw is from an empty library
     assert held == 0.0 and cast == -1.0
 
 

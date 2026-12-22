@@ -126,7 +126,10 @@ class Line:
     taken: float = 0.0
     """The share of the win I took by the end of it, with no intervention: what orders equal values."""
     start: Mapping[str, float] | None = None
-    """The position its shares count from, when its own plays moved it (`ScenarioSearch.investment`)."""
+    """The position its shares count from, when its own plays moved it (`ScenarioSearch.investment`) or a
+    card was drawn on the way (`walked`)."""
+    walked: tuple[tuple[Mapping[str, float], tuple[Step, dict[str, float]]], ...] = ()
+    """The draws made between its plays and its attack: (the position before, the step and the one after)."""
     scenarios: list[Scenario] = field(default_factory=list)
 
     @property
@@ -307,9 +310,13 @@ class ScenarioSearch:
         return choice
 
     def _invest(self, lines: list[Line], start: Mapping[str, float], root: Mapping[str, float]) -> None:
-        if self.investment:
-            for line, played in zip(lines, self._played, strict=True):
+        """Set the position each line's shares count from: `start`, moved by what its plays cost me
+        (`investment`) and by the cards drawn before its attack (`WinShare.rebased`)."""
+        for line, played in zip(lines, self._played, strict=True):
+            if self.investment:
                 line.start = self.e.invested(start, root, played)
+            for before, stepped in line.walked:
+                line.start = self.e.rebased(start if line.start is None else line.start, before, stepped)
 
     def _early(self, root: dict[str, float], settled: bool, start: Mapping[str, float],
                prefer: Callable[[Line], bool] | None) -> list[Line]:
@@ -419,19 +426,22 @@ class ScenarioSearch:
         net = e.net
         owner, index = e.where(marking)
         passes: list[Step] = []
+        walked: list[tuple[Mapping[str, float], tuple[Step, dict[str, float]]]] = []
         current = marking
         while owner == e.player and index < ATTACKS and e.result(current, e.player) is None:
             stepped = e.advance(current)
             if stepped is None:
                 break
             passes.append(stepped[0])
+            if net.transitions[stepped[0].transition].kind == "draw":
+                walked.append((current, stepped))
             current = stepped[1]
             owner, index = e.where(current)
         if owner == e.player and index == ATTACKS and (passes or not settled):
             attacks = self._attacks(current)
             widest = max((len(attack) for attack, _ in attacks), default=0)
             return [Line(whole := (*steps, *passes, *attack), declared, e.label(whole) or "no attack", plays=plays,
-                         early=i == 0 or len(attack) == widest) for i, (attack, declared) in enumerate(attacks)]
+                         early=i == 0 or len(attack) == widest, walked=tuple(walked)) for i, (attack, declared) in enumerate(attacks)]
         if owner == e.player and index == ATTACKS:
             # the attack is declared already: the line goes on from it
             passing = net.transitions.get(f"pass:{e.player}:declareAttackers")
@@ -439,7 +449,8 @@ class ScenarioSearch:
                 passes.append(Step(passing.id))
                 current = net.settle(net.fire(current, passing))
         whole = (*steps, *passes)
-        return [Line(whole, current, e.label(whole) or "pass", settled=settled and not passes, plays=plays)]
+        return [Line(whole, current, e.label(whole) or "pass", settled=settled and not passes, plays=plays,
+                     walked=tuple(walked))]
 
     def _attacks(self, marking: dict[str, float]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
         """Every attack declaration the net allows at my declare-attackers step, each followed by
