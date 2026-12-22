@@ -38,6 +38,67 @@ from dataclasses import replace
 from itertools import combinations, product
 from typing import Any
 
+from .petri_combat import FIRST_STRIKE_PASS as FIRST_STRIKE_PASS
+from .petri_combat import _add_blocked_pair as _add_blocked_pair
+from .petri_combat import _add_blocking_deaths as _add_blocking_deaths
+from .petri_combat import _add_helper as _add_helper
+from .petri_combat import _add_trample_over as _add_trample_over
+from .petri_combat import _can_block as _can_block
+from .petri_combat import _counter_damage as _counter_damage
+from .petri_combat import _deaths as _deaths
+from .petri_combat import _dies as _dies
+from .petri_combat import _doom as _doom
+from .petri_combat import _gains_life as _gains_life
+from .petri_combat import _player_damage as _player_damage
+from .petri_combat import _strike_steps as _strike_steps
+from .petri_combat import _to_graveyard as _to_graveyard
+from .petri_combat import add_combat as add_combat
+from .petri_combat import block_requirements as block_requirements
+from .petri_combat import combat_pass_arcs as combat_pass_arcs
+from .petri_combat import defender_of as defender_of
+from .petri_combat import first_strikers_in_combat as first_strikers_in_combat
+from .petri_combat import lasting_counters as lasting_counters
+from .petri_combat import shielded as shielded
+from .petri_kinds import ALL_MUST_BLOCK as ALL_MUST_BLOCK
+from .petri_kinds import ANIMATED as ANIMATED
+from .petri_kinds import BLOCKS_ONLY_FLYERS as BLOCKS_ONLY_FLYERS
+from .petri_kinds import COLOR_WORDS as COLOR_WORDS
+from .petri_kinds import COMBAT_KEYWORDS as COMBAT_KEYWORDS
+from .petri_kinds import COUNTER_DAMAGE as COUNTER_DAMAGE
+from .petri_kinds import DESTROYS_DAMAGED as DESTROYS_DAMAGED
+from .petri_kinds import GRANTED as GRANTED
+from .petri_kinds import LIFE_ON_DAMAGE as LIFE_ON_DAMAGE
+from .petri_kinds import MADE_TOKEN as MADE_TOKEN
+from .petri_kinds import MUST_BE_BLOCKED as MUST_BE_BLOCKED
+from .petri_kinds import PROTECTION as PROTECTION
+from .petri_kinds import RESTRICTIONS as RESTRICTIONS
+from .petri_kinds import SELF_PUMP_COPIES as SELF_PUMP_COPIES
+from .petri_kinds import SHOWN_KEYWORDS as SHOWN_KEYWORDS
+from .petri_kinds import STACKED_PROTECTIONS as STACKED_PROTECTIONS
+from .petri_kinds import UNKNOWN_KIND as UNKNOWN_KIND
+from .petri_kinds import UNKNOWN_KINDS as UNKNOWN_KINDS
+from .petri_kinds import UNKNOWN_TOKEN as UNKNOWN_TOKEN
+from .petri_kinds import UNTARGETABLE as UNTARGETABLE
+from .petri_kinds import _keyword_kind as _keyword_kind
+from .petri_kinds import _land_aura_kind as _land_aura_kind
+from .petri_kinds import _lasting as _lasting
+from .petri_kinds import _present as _present
+from .petri_kinds import _protection_choices as _protection_choices
+from .petri_kinds import counted_kind as counted_kind
+from .petri_kinds import derive_kind as derive_kind
+from .petri_kinds import has_keyword as has_keyword
+from .petri_kinds import in_play_places as in_play_places
+from .petri_kinds import is_combat_keyword as is_combat_keyword
+from .petri_kinds import lineage as lineage
+from .petri_kinds import merged_keywords as merged_keywords
+from .petri_kinds import power_of as power_of
+from .petri_kinds import protected_colors as protected_colors
+from .petri_kinds import protection_keyword as protection_keyword
+from .petri_kinds import pumped_kind as pumped_kind
+from .petri_kinds import register_kind as register_kind
+from .petri_kinds import same_kind as same_kind
+from .petri_kinds import toughness_left as toughness_left
+from .petri_kinds import toughness_of as toughness_of
 from .petri_net import APPROX_PREFIX as APPROX_PREFIX
 from .petri_net import BIG_GUARD as BIG_GUARD
 from .petri_net import ORDER as ORDER
@@ -69,6 +130,16 @@ from .petri_net import mark_approximate as mark_approximate
 from .petri_net import merge_duplicates as merge_duplicates
 from .petri_net import net_summary as net_summary
 from .petri_net import tokens as tokens
+from .petri_turn import POISON as POISON
+from .petri_turn import _set_phase as _set_phase
+from .petri_turn import _step_pass as _step_pass
+from .petri_turn import add_control_net as add_control_net
+from .petri_turn import add_draws as add_draws
+from .petri_turn import add_end_of_game as add_end_of_game
+from .petri_turn import add_player_places as add_player_places
+from .petri_turn import initial_marking as initial_marking
+from .petri_turn import life_payable as life_payable
+from .petri_turn import rules_net as rules_net
 from .petri_zones import BATTLEFIELD_ZONES as BATTLEFIELD_ZONES
 from .petri_zones import BIG as BIG
 from .petri_zones import BONUS_ZONES as BONUS_ZONES
@@ -92,336 +163,11 @@ from .petri_zones import instant_window as instant_window
 from .petri_zones import phase_place as phase_place
 from .petri_zones import sorcery_window as sorcery_window
 
-POISON = 10
-
-
-def add_player_places(net: PetriNet, player: str) -> None:
-    """Rule parameters and counters of one player."""
-    places = {
-        f"landDrops:{player}": ("rule", True),
-        f"extraLand:{player}": ("permission", False),
-        f"handLimit:{player}": ("rule", False),
-        f"noMaxHand:{player}": ("permission", False),
-        f"attacks:{player}": ("rule", True),
-        f"drawReq:{player}": ("rule", True),
-        f"hand:{player}": ("zone", True),
-        f"lib:{player}": ("zone", True),
-        f"gy:{player}": ("zone", True),
-        f"exile:{player}": ("zone", True),
-        f"lands:{player}": ("zone", True),
-        f"creatures:{player}": ("zone", True),
-        f"artifacts:{player}": ("zone", True),
-        f"perms:{player}": ("zone", True),
-        f"leftThisTurn:{player}": ("counter", False),
-        f"creaturesDied:{player}": ("counter", False),
-        f"powerEot:{player}": ("clock", True),
-        f"anthem:{player}": ("clock", False),
-        f"unblockedHits:{player}": ("combat", True),
-        f"storm:{player}": ("counter", False),
-        f"counters:{player}": ("counter", True),
-        f"lifeLost:{player}": ("counter", False),
-        f"lifeGained:{player}": ("counter", False),
-        f"startLife:{player}": ("rule", False),
-        f"poison:{player}": ("counter", False),
-        f"libOut:{player}": ("counter", False),
-        f"discarded:{player}": ("counter", False),
-        f"libSeen:{player}": ("rule", False),
-        f"libSize:{player}": ("rule", False),
-        f"wins:{player}": ("counter", False),
-        f"Alive:{player}": ("victory", True),
-        f"Lost:{player}": ("victory", False),
-        f"Victory:{player}": ("victory", False),
-        f"mana:{player}": ("mana", True),
-        sorcery_window(player): ("window", False),
-        instant_window(player): ("window", False),
-    }
-    for color in COLORS:
-        places[f"mana:{player}:{color}"] = ("mana", True)
-    for place_id, (kind, conserved) in places.items():
-        net.place(place_id, kind, player, conserved=conserved)
-    for step in STEPS:
-        net.place(phase_place(player, step), "phase", player)
-
-
-def add_control_net(net: PetriNet) -> None:
-    """One phase token runs through every player's steps. `pass` moves it; on its way it empties
-    the mana pools (every step), untaps and ends summoning sickness (turn start), resets the land
-    drops to 1 + the extra-land permissions and the attack, draws (draw step), and in cleanup
-    discards down to the hand limit, ends "until end of turn" effects and the storm count.
-    Combat (`add_combat`) is added first: the passes also carry its arcs.
-
-    The first-strike combat damage step happens only when an attacking or blocking creature has
-    first strike or double strike as the combat damage step begins (CR 510.4); else the Engine
-    goes from declare blockers straight to the combat damage step, and nobody gets priority in
-    between. So the pass out of declare blockers is two moves: `pass:{p}:declareBlockers` into the
-    combat damage step while no first or double striker is in combat, and
-    `pass:{p}:declareBlockers#firstStrike` into the first-strike step while one is (only in a net
-    with such a kind: else the first is the only one, unguarded)."""
-    add_combat(net)
-    players = net.players
-    cycle = [(p, s) for p in players for s in STEPS]
-    early = first_strikers_in_combat(net)
-    for index, (player, step) in enumerate(cycle):
-        nxt_player, nxt_step = cycle[(index + 1) % len(cycle)]
-        if step != "declareBlockers":
-            net.add(_step_pass(net, player, step, nxt_player, nxt_step, f"pass:{player}:{step}"))
-            continue
-        direct = _step_pass(net, player, step, player, "combatDamage", f"pass:{player}:{step}")
-        if early:
-            # some first or double striker in combat (their count >= 1), or none (<= 0)
-            rest = tuple((-1.0, place, False) for place in early[1:])
-            first = _step_pass(net, player, step, nxt_player, nxt_step, f"pass:{player}:{step}{FIRST_STRIKE_PASS}")
-            first.guards.append(Guard(early[0], ">=", Lin(1.0, rest, floor=-1e9), ORDER))
-            direct.guards.append(Guard(early[0], "<=", Lin(0.0, rest, floor=-1e9), ORDER))
-            net.add(direct)
-            net.add(first)
-        else:
-            net.add(direct)
-    lasting_counters(net)
-
-
-FIRST_STRIKE_PASS = "#firstStrike"
-"""The suffix of the pass out of declare blockers into the first-strike damage step (`add_control_net`)."""
-
-
-def first_strikers_in_combat(net: PetriNet) -> list[str]:
-    """The places that hold a creature with first strike or double strike in combat as the
-    declare-blockers step ends: an unblocked or a blocked attacker (`atk`, its BlockedBy pair)
-    and a blocker (`blocking`), for every kind with either keyword (CR 510.4)."""
-    out: list[str] = []
-    for (side, kind), info in net.kinds.items():
-        if {"firstStrike", "doubleStrike"} & set(info["keywords"]):
-            out += [place for place in (f"atk:{side}:{kind}", f"blocking:{side}:{kind}") if place in net.places]
-    out += [place for place, (side, kind) in net.pairs.items()
-            if {"firstStrike", "doubleStrike"} & set(net.kinds[(side, kind)]["keywords"])]
-    return sorted(set(out))
-
-
-def _step_pass(net: PetriNet, player: str, step: str, nxt_player: str, nxt_step: str, tid: str) -> Transition:
-    """The pass of `player`'s `step` into `nxt_player`'s `nxt_step` with its arcs (`add_control_net`)."""
-    players = net.players
-    t = Transition(
-        tid, "pass", player, label=f"pass {player} {step} -> {nxt_player} {nxt_step}",
-        inputs=[(phase_place(player, step), const(1))],
-        outputs=[(phase_place(nxt_player, nxt_step), const(1))],
-    )
-    # mana empties at the end of each step
-    t.resets += [f"mana:{q}" for q in players] + [f"mana:{q}:{c}" for q in players for c in COLORS]
-    # windows: sorcery speed in the active player's main phases, instant speed with priority
-    if step in SORCERY_STEPS:
-        t.inputs.append((sorcery_window(player), const(1)))
-    if nxt_step in SORCERY_STEPS:
-        t.outputs.append((sorcery_window(nxt_player), const(1)))
-    if step in PRIORITY_STEPS and nxt_step not in PRIORITY_STEPS:
-        t.inputs += [(instant_window(q), const(1)) for q in players]
-    if step not in PRIORITY_STEPS and nxt_step in PRIORITY_STEPS:
-        t.outputs += [(instant_window(q), const(1)) for q in players]
-    if nxt_step == "untap":
-        # turn start: land drops back to 1 + extra-land permissions, one attack
-        p = nxt_player
-        t.resets.append(f"landDrops:{p}")
-        t.resets += [f"attacked:{q}" for q in players]  # "this turn" counts start again
-        t.resets += [f"leftThisTurn:{q}" for q in players]
-        t.resets += [f"creaturesDied:{q}" for q in players]
-        # the life each player has lost so far: "life lost this turn" counts from here
-        # (`lifeLost` less this snapshot; outputs read the marking before the resets)
-        t.resets += [f"lostAtTurn:{q}" for q in players]
-        t.outputs += [(f"lostAtTurn:{q}", tokens(f"lifeLost:{q}")) for q in players]
-        t.outputs.append((f"landDrops:{p}", Lin(1.0, ((1.0, f"extraLand:{p}", False),))))
-        for place in list(net.places):
-            if place.startswith((f"tapped:{p}:", f"new:{p}:")):
-                t.transfers.append((place, f"bf:{p}:{place.split(':', 2)[2]}"))
-            elif place.startswith(f"once:{p}:"):
-                t.resets.append(place)
-                t.outputs.append((place, const(1)))
-            elif place.startswith(f"fresh:{p}:"):
-                t.resets.append(place)  # its lands entered before this turn (`animated_variants`)
-    if nxt_step == "declareBlockers":
-        # summoning sickness keeps a creature from attacking and from {T}, not from blocking
-        # (CR 302.6): the defending player's creatures that entered this turn (an undying
-        # return, a flash creature) block as the others do
-        for q in players:
-            if q != nxt_player:
-                t.transfers += [(place, f"bf:{q}:{place.split(':', 2)[2]}") for place in list(net.places)
-                                if place.startswith(f"new:{q}:")]
-    if nxt_step == "draw":
-        t.outputs.append((f"drawReq:{nxt_player}", const(1)))
-    if step == "cleanup":
-        # discard down to the hand limit (no limit with the permission), end of turn
-        hand = f"hand:{player}"
-        excess = Unless(f"noMaxHand:{player}",
-                        Lin(0.0, ((1.0, hand, False), (-1.0, f"handLimit:{player}", False))))
-        t.inputs.append((hand, excess))
-        t.outputs.append((f"gy:{player}", excess))
-        t.resets += [f"powerEot:{q}" for q in players] + [f"storm:{q}" for q in players]
-        # damage wears off, like the mana pool
-        t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("dmg", "dmgEach")]
-        t.resets += [f"{zone}:{side}:{kind}" for side, kind in net.kinds for zone in ("boostEot", "toughEot")]
-        t.resets += [place for place in net.places if place.startswith("shield:")]  # regeneration shields
-        t.resets += [place for place in net.places
-                     if place.startswith(("untapLands:", "granted:", "equipped:", "installed:"))]
-        # a keyword granted until end of turn ends: the creature is its base kind again
-        for (side, kind), info in net.kinds.items():
-            if info.get("base"):
-                # (a permanent that was a creature is no summoning-sick one: it is ready again)
-                t.transfers += [(f"{zone}:{side}:{kind}",
-                                 f"{'bf' if zone == 'new' and info.get('animated') else zone}:{side}:{info['base']}")
-                                for zone in ("bf", "tapped", "new")]
-            if info.get("animated"):
-                # and it is no creature any more
-                t.inputs.append((f"creatures:{side}", Lin(0.0, tuple((1.0, f"{zone}:{side}:{kind}", False)
-                                                                    for zone in ("bf", "tapped", "new")))))
-    if step == "declareBlockers":
-        t.guards += block_requirements(net, player)
-    combat_pass_arcs(net, t, player, step, nxt_step)
-    for q in players:
-        for event_place in list(net.places):
-            if event_place.startswith(f"trig:{q}:") and net.places[event_place].label == f"step:{nxt_step}":
-                owner = event_place.split(":")[1]
-                if owner == nxt_player:
-                    card = event_place.split(":")[2]
-                    t.outputs.append((event_place, tokens(f"bf:{owner}:{card}")))
-    return t
-
-
-BLOCKS_ONLY_FLYERS = "blocksOnlyFlyers"
-"""The kind's keyword for "can block only creatures with flying" (a `blockRestriction`)."""
-DESTROYS_DAMAGED = "destroysDamaged"
-"""The kind keyword for "whenever this deals combat damage to a creature, destroy that
-creature" (a trigger of its own, `_destroys_damaged`): its strike leaves the creature it hits a
-pending destruction (`doom:`, `dooms`)."""
-LIFE_ON_DAMAGE = "lifeOnDamage"
-"""The kind's keyword for an Aura's "whenever enchanted creature deals damage, you gain that much
-life" (`_damage_lifegain`): its combat damage adds to its controller's life, as lifelink does; the
-Engine does not show it as a keyword."""
-RESTRICTIONS = frozenset({BLOCKS_ONLY_FLYERS, "cantBlock", "cantAttack"})
-"""Keywords that keep a creature from blocking or attacking (a malus: an Aura with one goes on the
-other side's creature first)."""
-COUNTER_DAMAGE = frozenset({"infect", "wither"})
-"""Keywords whose damage to a creature is dealt as -1/-1 counters (CR 702.80, 702.90): lasting,
-not marked damage. Infect also deals its damage to a player as poison counters."""
-ALL_MUST_BLOCK = "allMustBlockIfAble"
-"""The kind's keyword for "all creatures able to block it do so" (CR 509.1c, `block_requirements`)."""
-MUST_BE_BLOCKED = frozenset({"mustBeBlockedIfAble", ALL_MUST_BLOCK})
-"""Block requirements on an attacker (CR 509.1c): it must be blocked if able; all creatures able
-to block it do so (`block_requirements`)."""
-COMBAT_KEYWORDS = frozenset({"flying", "reach", "menace", "trample", "deathtouch", "lifelink", "firstStrike",
-                             "doubleStrike", "vigilance", "haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE,
-                             DESTROYS_DAMAGED, *RESTRICTIONS, *COUNTER_DAMAGE, *MUST_BE_BLOCKED})
-SHOWN_KEYWORDS = COMBAT_KEYWORDS - {"haste", "unblockable", "maxOneBlocker", LIFE_ON_DAMAGE, DESTROYS_DAMAGED,
-                                    *RESTRICTIONS, *MUST_BE_BLOCKED}
-"""The kind keywords the Engine lists on a creature (its live stats' `keywords`) and that make a kind
-of their own: haste is read with summoning sickness; the others are not keywords the Engine shows."""
-GRANTED = {"cantBeBlocked": "unblockable"}
-"""IR keywords a grant gives, under the kind's keyword name."""
-PROTECTION = "protection:"
-"""The prefix of a kind keyword "protection from" colours (CR 702.16): `protection:G`, the colour
-letters in WUBRG order. A creature of one of those colours can't block it (CR 702.16e)."""
-COLOR_WORDS = {"white": "W", "blue": "U", "black": "B", "red": "R", "green": "G"}
-"""The IR's colour names (a protection quality) and their mana letters."""
-
-
-def is_combat_keyword(keyword: str) -> bool:
-    """A keyword a creature kind keeps: a combat keyword, or protection from colours."""
-    return keyword in COMBAT_KEYWORDS or keyword.startswith(PROTECTION)
-
-
-def protection_keyword(colors: Iterable[str]) -> str:
-    """The kind keyword for protection from these colour letters."""
-    return PROTECTION + "".join(c for c in "WUBRG" if c in set(colors))
-
-
-def protected_colors(keywords: Iterable[str]) -> set[str]:
-    """The colour letters a kind's protection keywords cover."""
-    return {c for k in keywords if k.startswith(PROTECTION) for c in k[len(PROTECTION):]}
-
-
-def merged_keywords(keywords: Iterable[str]) -> frozenset[str]:
-    """A kind's keywords with its protections from colours as one keyword (`protection:RG` for
-    protection from red and from green, gained in either order): one set of qualities, one kind."""
-    keywords = set(keywords)
-    colors = protected_colors(keywords)
-    return frozenset({k for k in keywords if not k.startswith(PROTECTION)} |
-                     ({protection_keyword(colors)} if colors else set()))
-
-
-def has_keyword(keywords: Iterable[str], keyword: str) -> bool:
-    """Whether a kind's keywords hold `keyword` (protection from colours: from each of them)."""
-    keywords = set(keywords)
-    if keyword.startswith(PROTECTION):
-        return protected_colors([keyword]) <= protected_colors(keywords)
-    return keyword in keywords
-
-
-STACKED_PROTECTIONS = 2
-"""The most colours a creature's protections from its own "the colour of your choice" ability
-may cover in the net (each activation a colour): a kind per set of colours, so the bound keeps
-the kinds and moves few (16 kinds per creature)."""
-
-
-def _protection_choices(ability: Mapping[str, Any], effects: Iterable[Any] = ()) -> list[str] | None:
-    """The kind keywords an IR `protection` ability may give, one per outcome: protection from
-    fixed colours is one keyword; "the color of your choice" (a `chosenColor` quality whose
-    decision is a `chooseColor` step of the same `effects`) is one keyword per colour. None when a
-    quality is not a colour the net reads (everything, a card type, a filter)."""
-    if ability.get("kind") != "protection" or not isinstance(ability.get("from"), list) or not ability["from"]:
-        return None
-    chosen_ids = {str(e.get("id")) for e in effects if isinstance(e, Mapping) and e.get("kind") == "chooseColor"}
-    fixed: set[str] = set()
-    chosen = False
-    for quality in ability["from"]:
-        if isinstance(quality, str) and quality.lower() in COLOR_WORDS:
-            fixed.add(COLOR_WORDS[quality.lower()])
-        elif isinstance(quality, Mapping) and quality.get("kind") == "chosenColor" and \
-                str(quality.get("decisionId")) in chosen_ids:
-            chosen = True
-        else:
-            return None
-    options = [fixed | {c} for c in "WUBRG"] if chosen else [fixed]
-    return list(dict.fromkeys(protection_keyword(o) for o in options))
-
-
 LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
 """Trigger events read from a permanent leaving the battlefield (`zone_change_signals`)."""
-MADE_TOKEN: Mapping[str, Any] = {"name": "", "typeLine": "Token Creature", "types": ["Creature"], "rules": []}
-"""What the net knows of a creature token a card makes with no kind of its own (`token:card:i`)."""
-UNTARGETABLE = frozenset({"hexproof", "shroud"})
-"""Keywords that keep another player's spells and abilities from targeting a permanent."""
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
                             "tapPermanent", "gainControlPermanent", "damageByPower", "installLoseAllAbilities"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
-UNKNOWN_KIND = "unlisted"
-"""The kind of a creature on the battlefield that no list names (a card no deck shows): power 0,
-its live power carried by the kind's boost."""
-UNKNOWN_TOKEN = "unlistedToken"
-"""The same for a token no card of the decks makes: dying, it goes nowhere (CR 111.7)."""
-UNKNOWN_KINDS = (UNKNOWN_KIND, UNKNOWN_TOKEN)
-SELF_PUMP_COPIES = 4
-"""A creature's pump on itself is shared over its kind's creatures up to this many (and more)."""
-
-
-def register_kind(net: PetriNet, side: str, kind: str, *, power: float, toughness: float,
-                  keywords: Iterable[str] = (), card: str | None = None) -> str:
-    """A creature kind: its tokens move through Untapped (`bf`), `tapped`, `new` (summoning
-    sick), Attacking (`atk`, then `struck` between the two hits of double strike, `done` once it
-    dealt damage), Blocking, and its DamageMarked place `dmg`."""
-    net.kinds[(side, kind)] = {"power": float(power), "toughness": float(max(1.0, toughness)),
-                               "keywords": merged_keywords(k for k in keywords if is_combat_keyword(k)),
-                               "card": card or (None if kind in UNKNOWN_KINDS else kind),
-                               "cardCopy": not kind.startswith("token:") and kind not in UNKNOWN_KINDS,
-                               "token": kind.startswith("token:") or kind == UNKNOWN_TOKEN}
-    for zone in ("bf", "tapped", "new", "atk", "struck", "done", "blocking", "dmg", *BONUS_ZONES):
-        net.place(f"{zone}:{side}:{kind}", "combat" if zone not in {"bf", "tapped", "new"} else "card", side,
-                  conserved=zone not in BONUS_ZONES)
-    return kind
-
-
-def in_play_places(net: PetriNet, side: str, kind: str) -> list[str]:
-    """The places a creature of `kind` of `side`'s is in while it is on the battlefield: its
-    kind's battlefield zones (`IN_PLAY_ZONES`) and the pair places it waits in once blocked
-    (made with combat, `add_combat`)."""
-    return [*(f"{zone}:{side}:{kind}" for zone in IN_PLAY_ZONES if zone == "bf" or f"{zone}:{side}:{kind}" in net.places),
-            *sorted(pair for pair, held in net.pairs.items() if held == (side, kind))]
 
 
 X_DECISION = "xValue"
@@ -439,354 +185,6 @@ MAX_MODE_SETS = 16
 """The most casts of several modes at once read for a spell of "choose one or more" (`modal_casts`)."""
 
 
-def same_kind(net: PetriNet, side: str, card: Any, *, token: bool, stolen: bool, keywords: Iterable[str],
-              power: float, toughness: float, pumped: bool = False) -> str | None:
-    """A kind of `side` that is this node of the kind lattice: the same card, token or not,
-    stolen or not, the same keywords, power and toughness (reached another way), pumped until end
-    of turn or not (`pumped_kind`: a body that is its base kind's again in cleanup is no lasting
-    one's, an Aura's)."""
-    key = (card, token, stolen, frozenset(keywords), float(power), float(max(1.0, toughness)), pumped)
-    for (q, other), info in net.kinds.items():
-        if q == side and not info.get("blank") and \
-                (info.get("card"), bool(info.get("token")), other.startswith("stolen:"),
-                 info["keywords"], info["power"], info["toughness"], bool(info.get("pumped"))) == key:
-            return other
-    return None
-
-
-def derive_kind(net: PetriNet, side: str, kind: str, added: Iterable[str], *, power: float, toughness: float) -> str:
-    """The kind a creature of `kind` becomes with the keywords `added` (a grant, an Aura) and the
-    body `power`/`toughness`: a node of the kind lattice, named `kind+added`. One body, one root
-    card and one set of keywords make one kind, whatever order the keywords came in (an Aura on a
-    creature that gained a keyword, a keyword gained by an enchanted one): an equal kind already
-    made is that kind, its parents joined (`lineage`)."""
-    info = net.kinds[(side, kind)]
-    keywords = merged_keywords({*info["keywords"], *(k for k in added if is_combat_keyword(k))})
-    parents = lineage(kind, info)
-    root = parents[-1]
-    other = same_kind(net, side, info.get("card"), token=bool(info.get("token")), stolen=kind.startswith("stolen:"),
-                      keywords=keywords, power=power, toughness=toughness, pumped=bool(info.get("pumped")))
-    if other is not None and other != kind:
-        other_info = net.kinds[(side, other)]
-        if other_info.get("parents"):
-            # its parents, then this way's, the root last
-            joined = (*other_info["parents"][:-1], *(k for k in parents if k not in other_info["parents"]))
-            other_info["parents"] = (*joined, root) if joined[-1:] != (root,) else joined
-        return other
-    derived = register_kind(net, side, f"{kind}+{'+'.join(dict.fromkeys(added))}", power=power,
-                            toughness=toughness, keywords=keywords, card=info.get("card"))
-    net.kinds[(side, derived)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
-                                      parents=parents)
-    if info.get("pumped"):
-        net.kinds[(side, derived)]["pumped"] = True  # still pumped until end of turn
-    return derived
-
-
-def pumped_kind(net: PetriNet, side: str, kind: str, pump: tuple[float, float]) -> str:
-    """The kind one creature of `kind` is in while a +X/+Y until end of turn aimed at it alone
-    lasts (CR 611.2c, 613.1: the effect is on that object, not on the other creatures of its
-    kind): its body raised by the pump, the same keywords and card, its lasting bonuses read from
-    the kinds it came from (`lineage`), and its base kind again in cleanup (`base`). Marked
-    `pumped`: a further pump on it goes on this kind's bonus places, never on a kind of its own."""
-    info = net.kinds[(side, kind)]
-    name = f"{kind}+pump{pump[0]:+g}{pump[1]:+g}"
-    if (side, name) not in net.kinds or not net.kinds[(side, name)].get("pumped"):
-        register_kind(net, side, name, power=info["power"] + pump[0], toughness=info["toughness"] + pump[1],
-                      keywords=info["keywords"], card=info.get("card"))
-        net.kinds[(side, name)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
-                                       parents=lineage(kind, info), base=info.get("base") or kind, pumped=True)
-    return name
-
-
-def counted_kind(net: PetriNet, side: str, kind: str, counters: int) -> str:
-    """The kind of a creature of `kind` that entered with `counters` +1/+1 counters (as many as
-    the colours spent to cast it), or with -`counters` -1/-1 counters when it is below 0 (persist):
-    a kind of its own, its body the card's plus the counters. `uncounted` is `kind`."""
-    name = f"{kind} [{counters}]"
-    if (side, name) not in net.kinds:
-        info = net.kinds[(side, kind)]
-        register_kind(net, side, name, power=info["power"] + counters, toughness=info["toughness"] + counters,
-                      keywords=info["keywords"], card=info.get("card"))
-        net.kinds[(side, name)].update(cardCopy=info.get("cardCopy", False), token=info.get("token", False),
-                                       counted=counters, uncounted=kind)
-    return name
-
-
-def _keyword_kind(net: PetriNet, side: str, kind: str, shown: Iterable[str]) -> str:
-    """The kind a creature of `kind` is in when the Engine shows it with the keywords `shown`: the
-    kind derived from it (a keyword grant, an Aura) whose keywords are the most of its own and the
-    shown ones (`SHOWN_KEYWORDS`), without one it is not shown with; `kind` itself when none adds any."""
-    info = net.kinds[(side, kind)]
-    own, root = info["keywords"], lineage(kind, info)[-1]
-    want = own | {k for k in shown if k in SHOWN_KEYWORDS}
-    best, rank = kind, (True, len(own), -len(kind))
-    for (q, other), other_info in net.kinds.items():
-        # derived from the same card's kind, in either order (an Aura on a creature that gained a
-        # keyword, a keyword gained by an enchanted one): the one derived from `kind` first
-        if q != side or not own < other_info["keywords"] <= want or lineage(other, other_info)[-1] != root:
-            continue
-        candidate = (kind in lineage(other, other_info), len(other_info["keywords"]), -len(other))
-        if candidate > rank or best == kind:
-            best, rank = other, candidate
-    return best
-
-
-def lineage(kind: str, info: Mapping[str, Any]) -> tuple[str, ...]:
-    """A kind and the kinds it was derived from (a keyword grant, an Aura with keywords): a
-    derived creature keeps the bonuses of the kinds it came from, lasting and until end of turn,
-    read in place."""
-    return (kind, *info.get("parents", ()))
-
-
-def _lasting(side: str, kind: str, info: Mapping[str, Any], zone: str) -> tuple[tuple[float, str, bool], ...]:
-    """A kind's lasting bonus terms: its own place, then its parents' kept out of the relaxed
-    bound (exact when fired; counting them in the bound made the proof search 6 times slower)."""
-    return tuple((1.0, f"{zone}:{side}:{k}", k != kind) for k in lineage(kind, info))
-
-
-def power_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
-    """A kind's power: its body's, its side's anthem, its lasting bonuses and its end-of-turn
-    bonuses, its own and its parents' (a pump before a keyword grant moved it to a derived kind
-    stays on it: CR 611.2c, the effect follows the object)."""
-    return Lin(float(info["power"]), ((1.0, f"anthem:{side}", False), *_lasting(side, kind, info, "boost"),
-                                      *_lasting(side, kind, info, "boostEot")))
-
-
-def toughness_of(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
-    """A kind's toughness: its body's, plus its `tough` and `toughEot` places (the live bonus or
-    malus the Engine shows, an Aura's toughness, a pump until end of turn)."""
-    return Lin(float(info["toughness"]), (*_lasting(side, kind, info, "tough"), *_lasting(side, kind, info, "toughEot")),
-               floor=0.0)
-
-
-def toughness_left(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
-    """What damage a creature of a kind still needs to be lethal (CR 704.5g): its toughness less
-    the damage marked on each creature of the kind (`dmgEach`: damage to each creature, CR 120.3,
-    or what every creature of the kind had marked as the Engine showed it), its own kind's only:
-    damage is on the object, and one that changes kind takes its share along as `dmg`
-    (`marks_follow`), so a parent's `dmgEach` is the other creatures' left there. The kind's `dmg`
-    is the damage on one creature only, on top of that."""
-    toughness = toughness_of(side, kind, info)
-    return Lin(toughness.const, (*toughness.terms, (-1.0, f"dmgEach:{side}:{kind}", False)), floor=0.0)
-
-
-def life_payable(side: str, amounts: Iterable[Expr]) -> list[Guard]:
-    """A cost that pays life is paid only with that much life (CR 119.4: a player may pay life
-    equal to their life total, not more; CR 601.2h): life, `startLife + lifeGained - lifeLost`,
-    at least the total paid, as a guard on `lifeLost`. A payment that is no plain count (none here
-    is) adds no guard."""
-    paid = [a for a in amounts if isinstance(a, Lin)]
-    if not paid:
-        return []
-    total = sum(a.const for a in paid)
-    terms = tuple((-c, p, h) for a in paid for c, p, h in a.terms)
-    return [Guard(f"lifeLost:{side}", "<=", Lin(-total, ((1.0, f"startLife:{side}", False),
-                                                         (1.0, f"lifeGained:{side}", False), *terms),
-                                                 floor=-BIG_GUARD))]
-
-
-def defender_of(net: PetriNet, player: str) -> str:
-    """Who a player's creatures attack: the next player (the opponent, with two)."""
-    index = net.players.index(player)
-    return net.players[(index + 1) % len(net.players)]
-
-
-def _gains_life(keywords: Iterable[str]) -> bool:
-    """Its damage adds to its controller's life: lifelink, or an Aura's lifegain on it."""
-    return "lifelink" in keywords or LIFE_ON_DAMAGE in keywords
-
-
-def _doom(net: PetriNet, q: str, kind: str, dealt: Expr, keywords: frozenset[str]) -> list[tuple[str, Expr]]:
-    """The pending destruction a striker with `DESTROYS_DAMAGED` leaves the creature it deals
-    damage to (none for no damage)."""
-    if DESTROYS_DAMAGED not in keywords:
-        return []
-    return [(net.place(f"doom:{q}:{kind}", "rule", q), Least(const(1), dealt))]
-
-
-def _strike_steps(keywords: frozenset[str]) -> tuple[str, ...]:
-    if "doubleStrike" in keywords:
-        return ("firstStrikeDamage", "combatDamage")
-    if "firstStrike" in keywords:
-        return ("firstStrikeDamage",)
-    return ("combatDamage",)
-
-
-def _can_block(attacker: Mapping[str, Any], blocker: Mapping[str, Any]) -> bool:
-    if "unblockable" in attacker["keywords"] or "cantBlock" in blocker["keywords"]:
-        return False
-    if BLOCKS_ONLY_FLYERS in blocker["keywords"] and "flying" not in attacker["keywords"]:
-        return False
-    if protected_colors(attacker["keywords"]) & set(blocker.get("colors") or ()):
-        return False  # protection from a colour of the blocker's (CR 702.16e)
-    if "flying" in attacker["keywords"]:
-        return bool({"flying", "reach"} & blocker["keywords"])
-    return True
-
-
-def block_requirements(net: PetriNet, p: str) -> list[Guard]:
-    """The declare-blockers step of `p`'s combat ends only once each attacker that must be blocked
-    if able is blocked, or no creature that could still block it is left (CR 509.1c): per such
-    attacker kind, its unblocked attackers (`atk`) must be 0 while the defender's untapped
-    creatures able to block it number one (two with menace) or more. For an attacker that all
-    creatures able to block it must block (`ALL_MUST_BLOCK`), besides: once the kind is blocked
-    (`blockedKind`), each untapped creature of the defender able to block it is 0 (it joins the
-    block, `_add_helper`). `order` guards: they only put the blocks before the pass. A creature
-    that blocks another attacker is no longer untapped there, so the defender may use its
-    blockers elsewhere (a requirement the defender could still obey by blocking otherwise is not
-    enforced: a sound subset)."""
-    q = defender_of(net, p)
-    big = 1e6
-    out: list[Guard] = []
-    for (side, a), info in net.kinds.items():
-        if side != p or not MUST_BE_BLOCKED & info["keywords"] or "cantAttack" in info["keywords"]:
-            continue
-        menace = "menace" in info["keywords"]
-        alone = "maxOneBlocker" in info["keywords"]
-        if menace and alone:
-            continue  # it can't be blocked
-        able = [b for (side_b, b), binfo in net.kinds.items() if side_b == q and _can_block(info, binfo)]
-        if not able:
-            continue
-        need = 2.0 if menace else 1.0
-        out.append(Guard(f"atk:{p}:{a}", "<=", Lin(need * big, tuple((-big, f"bf:{q}:{b}", False) for b in able),
-                                                   floor=0.0), ORDER))
-        # every able creature joins the block: not when no more than one creature may block it
-        # (`maxOneBlocker`, or given by a counter while its source is there, `one_if`)
-        if ALL_MUST_BLOCK in info["keywords"] and not alone and \
-                not any(keyword == "maxOneBlocker" for keyword, _ in net.counter_grants.get(p, [])):
-            blocked = Lin(big, ((-big, f"blockedKind:{p}:{a}", False),), floor=0.0)
-            out += [Guard(f"bf:{q}:{b}", "<=", blocked, ORDER) for b in able]
-    return out
-
-
-def shielded(net: PetriNet, amount: Expr, recipient: str, source: str, combat: bool) -> Expr:
-    """Damage a source of `source`'s deals to player `recipient`, less what the recipient's
-    prevention statics take off each damage (CR 615.7: "prevent N of that damage"), at least 0."""
-    places = [place for place, combat_only in net.shields.get((recipient, source), []) if combat or not combat_only]
-    if not places:
-        return amount
-    if not isinstance(amount, Lin):
-        net.unclassified["replaceDamage:amountNotLinear"] += 1
-        return amount
-    return Lin(amount.const, (*amount.terms, *((-1.0, place, False) for place in places)), floor=max(0.0, amount.floor))
-
-
-def add_combat(net: PetriNet) -> None:
-    """Combat as tokens of creature kinds. For each kind: `attack` (Untapped -> Attacking,
-    spending one of the attacks left, in the declare-attackers step); `hit` per damage step of the
-    kind (an unblocked attacker adds its power to the defender's life lost; lifelink to its
-    controller's life gained); per pair of an attacker kind and the blocker kinds that may block
-    it, the defender's `block` (flying needs flying or reach, menace two blockers), the two
-    strikes of a blocked pair (DamageMarked; trample sends the excess on, deathtouch makes any
-    damage lethal) and `die` when DamageMarked reaches toughness (urgent, a state-based action).
-    First strike and double strike hit in the first-strike damage step. Pumps until end of turn
-    (`powerEot`) land with the first unblocked hit of the combat."""
-    kinds = dict(net.kinds)
-    for (p, a), info in kinds.items():
-        if "cantAttack" in info["keywords"]:
-            continue  # it can't attack (an Aura's "enchanted creature can't attack")
-        if info.get("blank") and not info.get("mayAttack", True):
-            # blanked by an attack trigger while its controller defends, until that turn ends: it
-            # only blocks (its blocks and its death blocking are the attackers' kinds' moves)
-            _add_blocking_deaths(net, p, a, info)
-            continue
-        q = defender_of(net, p)
-        card = info["card"]
-        power = power_of(p, a, info)
-        net.add(Transition(
-            f"attack:{p}:{a}", "attack", p, card, f"{p} attacks with {a}", batch=True,
-            inputs=[(f"bf:{p}:{a}", const(1)), (f"attacks:{p}", const(1))],
-            reads=[(phase_place(p, "declareAttackers"), const(1))],
-            outputs=[(f"atk:{p}:{a}", const(1)), (f"attacked:{p}", const(1))],
-        ))
-        steps = _strike_steps(info["keywords"])
-        lifelink = _gains_life(info["keywords"])
-        for i, step in enumerate(steps):
-            source = f"atk:{p}:{a}" if i == 0 else f"struck:{p}:{a}"
-            target = f"struck:{p}:{a}" if i < len(steps) - 1 else f"done:{p}:{a}"
-            net.add(Transition(
-                f"hit:{p}:{a}:{step}", "hit", p, card, f"{a} hits {q} ({step})", batch=True,
-                urgent=True, priority=1,
-                inputs=[(source, const(1))], reads=[(phase_place(p, step), const(1))],
-                outputs=[(target, const(1)), (_player_damage(info["keywords"], q), shielded(net, power, q, p, True)),
-                         (f"unblockedHits:{p}", const(1)),
-                         *([(f"lifeGained:{p}", power)] if lifelink else [])],
-            ))
-        blockers = [(b, binfo) for (side, b), binfo in kinds.items() if side == q and _can_block(info, binfo)]
-        groups: list[tuple[tuple[str, ...], list[Mapping[str, Any]]]] = []
-        alone = "maxOneBlocker" in info["keywords"]  # it can't be blocked by more than one creature
-        # the same, given while the kind has a +1/+1 counter and the source is there: more than
-        # one blocker only while the source is gone or the kind has no counter
-        big = 1e6
-        one_if = [Guard(net.place(f"ctr:{p}:{a}", "rule", p), "<=", Lin(big, tuple((-big, f"{z}:{p}:{source}", False)
-                                                        for z in BATTLEFIELD_ZONES), floor=-1e9))
-                  for keyword, source in net.counter_grants.get(p, []) if keyword == "maxOneBlocker"]
-        if "menace" in info["keywords"] and alone:
-            pass  # two blockers needed, one allowed: it can't be blocked
-        elif "menace" in info["keywords"]:
-            for x, (b1, i1) in enumerate(blockers):
-                for b2, i2 in blockers[x:]:
-                    groups.append(((b1, b2), [i1, i2]))
-        else:
-            groups = [((b,), [binfo]) for b, binfo in blockers]
-        for names, infos in groups:
-            _add_blocked_pair(net, p, a, info, q, names, infos, power, steps)
-        for b, binfo in blockers if not alone else []:
-            _add_helper(net, p, a, info, q, b, binfo, steps, one_if)
-        if "trample" in info["keywords"] and blockers and not alone:
-            _add_trample_over(net, p, a, info, q, [b for b, _ in blockers])
-        _add_blocking_deaths(net, p, a, info)
-    for p in net.players:
-        q = defender_of(net, p)
-        bonus = tokens(f"powerEot:{p}")
-        net.add(Transition(
-            f"hit:{p}:untilEndOfTurn", "hit", p, None, f"{p}'s pumps hit {q}", urgent=True, priority=1,
-            inputs=[(f"powerEot:{p}", bonus)], reads=[(phase_place(p, "combatDamage"), const(1)),
-                                                     (f"unblockedHits:{p}", const(1))],
-            guards=[Guard(f"powerEot:{p}", ">=", const(1))], outputs=[(f"lifeLost:{q}", bonus)],
-        ))
-    for t in net.transitions.values():
-        # a creature dying of its damage takes the -1/-1 counters it was dealt with it
-        if t.kind == "die":
-            for place, _ in list(t.inputs):
-                if place.startswith("dmg:") and f"wilt:{place[4:]}" in net.places:
-                    t.resets.append(f"wilt:{place[4:]}")
-
-
-def _add_blocking_deaths(net: PetriNet, p: str, a: str, info: Mapping[str, Any]) -> None:
-    """A blocker of kind `a` dying of the damage marked on it (`_deaths`)."""
-    q = defender_of(net, p)
-    for suffix, guards, damage in _deaths(p, a, info, f"blocking:{p}:{a}"):
-        net.add(Transition(
-            f"die:{p}:{a}:blocking{suffix}", "die", p, info["card"], f"{a} dies blocking", urgent=True, guards=guards,
-            inputs=[(f"dmg:{p}:{a}", damage), (f"blocking:{p}:{a}", const(1)), *_dies(p)],
-            # it absorbs no more damage from the attacker it blocked (a later damage step)
-            outputs=[*_to_graveyard(p, info), (net.place(f"fallen:{q}:{p}:{a}", "combat", q), const(1))],
-        ))
-
-
-def _deaths(p: str, a: str, info: Mapping[str, Any], fellows: str) -> list[tuple[str, list[Guard], Expr]]:
-    """The ways a creature of a kind dies of the damage marked on the kind: (id suffix, guards, the
-    damage it takes away). Damage beyond lethal leaves with the creature (CR 704.5g, 120.6). The
-    kind's damage is one place: the dying creature takes all of it, unless what is marked could
-    kill a second creature of the kind in its situation (`fellows` counts them: two blockers of
-    the kind, two blocked attackers), then it takes its toughness and leaves the rest."""
-    toughness = toughness_left(p, a, info)
-    marked = f"dmg:{p}:{a}"
-    twice_less = Lin(2 * toughness.const - 1e-6, tuple((2 * c, place, h) for c, place, h in toughness.terms),
-                     floor=-1e9)
-    twice = Lin(2 * toughness.const, tuple((2 * c, place, h) for c, place, h in toughness.terms), floor=0.0)
-    return [("", [Guard(marked, ">=", toughness), Guard(marked, "<=", twice_less)], tokens(marked)),
-            ("#alone", [Guard(marked, ">=", twice), Guard(fellows, "<=", const(1))], tokens(marked)),
-            ("#more", [Guard(marked, ">=", twice), Guard(fellows, ">=", const(2))], toughness)]
-
-
-def _dies(side: str) -> list[tuple[str, Expr]]:
-    return [(f"creatures:{side}", Least(const(1), tokens(f"creatures:{side}"))),
-            (f"perms:{side}", Least(const(1), tokens(f"perms:{side}")))]
-
-
 def _creatures_may_match(where: Any) -> bool:
     """Whether a filter may take a creature whose definition is not known: it names no card type
     other than Creature (a subtype, a color or a name can't be checked, so they may match)."""
@@ -799,437 +197,6 @@ def _creatures_may_match(where: Any) -> bool:
     if where.get("kind") == "or":
         return any(_creatures_may_match(o) for o in where.get("operands") or [])
     return True
-
-
-def _to_graveyard(side: str, info: Mapping[str, Any]) -> list[tuple[str, Expr]]:
-    """A dying card adds to its owner's graveyard and to its card's copies there; an unlisted
-    creature only to the count; a token to nothing (it ceases to exist, CR 111.7)."""
-    if info.get("token"):
-        return []
-    out: list[tuple[str, Expr]] = [(f"gy:{side}", const(1))]
-    if info["cardCopy"]:
-        out.append((f"gy:{side}:{info['card']}", const(1)))
-    return out
-
-
-def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, names: tuple[str, ...],
-                      infos: list[Mapping[str, Any]], power: Lin, steps: tuple[str, ...]) -> None:
-    """A pair place `pair:p:a:q:b` (BlockedBy) holds the blocked attacker; `owedA` and `owedB`
-    count the strikes still due in this combat."""
-    label = "+".join(names)
-    pair = net.place(f"pair:{p}:{a}:{q}:{label}", "combat", p)
-    net.pairs[pair] = (p, a)
-    owed_a = net.place(f"owedA:{p}:{a}:{q}:{label}", "combat", p)
-    keywords = info["keywords"]
-    first = infos[0]
-    # lethal damage counts the damage already marked on the blocker (CR 702.2c, 702.19c)
-    tough = toughness_left(q, names[0], first)
-    lethal: Lin = const(1.0) if "deathtouch" in keywords else \
-        Lin(tough.const, (*tough.terms, (-1.0, f"dmg:{q}:{names[0]}", False)), floor=0.0)
-    inputs: list[tuple[str, Expr]] = [(f"atk:{p}:{a}", const(1))]
-    outputs: list[tuple[str, Expr]] = [(pair, const(1)), (owed_a, const(len(steps))),
-                                       (net.place(f"blockedKind:{p}:{a}", "combat", p), const(1))]
-    for b, count in Counter(names).items():
-        inputs.append((f"bf:{q}:{b}", const(count)))
-        outputs.append((f"blocking:{q}:{b}", const(count)))
-        outputs.append((net.place(f"firstB:{p}:{a}:{q}:{b}", "combat", p), const(count)))
-    for b, binfo in zip(names, infos, strict=True):
-        owed_b = net.place(f"owedB:{p}:{a}:{q}:{label}:{b}", "combat", q)
-        outputs.append((owed_b, const(len(_strike_steps(binfo["keywords"])))))
-    net.add(Transition(
-        f"block:{p}:{a}:{q}:{label}", "block", q, net.kinds[(q, names[0])]["card"],
-        f"{q} blocks {a} with {label}", batch=True,
-        inputs=inputs, reads=[(phase_place(p, "declareBlockers"), const(1))], outputs=outputs,
-    ))
-    # the attacker's strikes: lethal damage to the first blocker, the excess to the player with trample
-    if "deathtouch" in keywords:
-        to_blocker: Expr = tough  # any damage is lethal: mark the toughness left
-    else:
-        to_blocker = Least(power, lethal) if "trample" in keywords else power
-    strike_out: list[tuple[str, Expr]] = [(f"dmg:{q}:{names[0]}", to_blocker),
-                                          *_doom(net, q, names[0], to_blocker, keywords),
-                                          *_counter_damage(net, keywords, q, names[0], to_blocker)]
-    if "trample" in keywords:
-        # with trample, only what is left once every blocker has lethal damage goes to the player
-        # (CR 702.19c): the blockers of the pair (two with menace) and the helpers that joined
-        # (`helpTough`); unassigned, the lethal shares past the first blocker's are left out.
-        # A blocker's share is its toughness less the damage marked on it, and nothing once it
-        # died blocking (a blocker that died in the first-strike step, `fallen`), both as the
-        # damage step began (`marked`, `gone`: taken by the passes into the damage steps, so a
-        # strike never reads what its own step did). Per kind: a creature of the kind that died
-        # blocking another attacker counts too
-        shares: list[tuple[float, str, bool]] = []
-        base = 0.0
-        for b, count in Counter(names).items():
-            binfo = infos[names.index(b)]
-            unit = 1.0 if "deathtouch" in keywords else float(binfo["toughness"])
-            base += count * unit
-            shares.append((-unit, net.place(f"gone:{p}:{q}:{b}", "combat", p), False))
-            if "deathtouch" not in keywords:
-                shares += [(count * c, place, h) for c, place, h in toughness_left(q, b, binfo).terms]
-                shares.append((-1.0, net.place(f"marked:{p}:{q}:{b}", "combat", p), False))
-        excess = Lin(power.const - base, (*power.terms, *((-c, place, h) for c, place, h in shares),
-                                   (-1.0, net.place(f"helpTough:{p}:{a}", "combat", p), False)),
-                     floor=0.0)
-        strike_out.append((_player_damage(keywords, q), shielded(net, excess, q, p, True)))
-    if _gains_life(keywords):
-        strike_out.append((f"lifeGained:{p}", power))
-    # once its controller has assigned the damage among several blockers (CR 510.1c): all of
-    # it to the pool the assigned blockers take from, ahead of the plain strike
-    split_out: list[tuple[str, Expr]] = [(f"pool:{p}:{a}", power),
-                                         *([(f"lifeGained:{p}", power)] if _gains_life(keywords) else [])]
-    for i, step in enumerate(steps):
-        # one strike per damage step (double strike: the first-strike step takes one of the two)
-        due = [Guard(owed_a, ">=", const(len(steps) - i))]
-        net.add(Transition(
-            f"strike:{p}:{a}:{q}:{label}:{step}", "strike", p, info["card"], f"{a} strikes {label} ({step})",
-            batch=True, urgent=True, priority=1, inputs=[(owed_a, const(1))], guards=list(due),
-            reads=[(phase_place(p, step), const(1)), (pair, const(1))], outputs=list(strike_out),
-        ))
-        net.add(Transition(
-            f"strike:{p}:{a}:{q}:{label}:{step}#split", "strike", p, info["card"],
-            f"{a} strikes {label} and its helpers ({step})", batch=True, urgent=True, priority=2,
-            inputs=[(owed_a, const(1)), (f"split:{p}:{a}", const(1))], guards=list(due),
-            reads=[(phase_place(p, step), const(1)), (pair, const(1))], outputs=split_out,
-        ))
-    # the blockers' strikes on the attacker
-    for b, binfo in zip(names, infos, strict=True):
-        owed_b = f"owedB:{p}:{a}:{q}:{label}:{b}"
-        dealt: Expr = toughness_of(p, a, info) if "deathtouch" in binfo["keywords"] else \
-            power_of(q, b, binfo)
-        b_steps = _strike_steps(binfo["keywords"])
-        for i, step in enumerate(b_steps):
-            net.add(Transition(
-                f"strike:{q}:{b}:{p}:{a}:{label}:{step}", "strike", q, binfo["card"],
-                f"{b} strikes {a} ({step})", batch=True, urgent=True, priority=1, inputs=[(owed_b, const(1))],
-                guards=[Guard(owed_b, ">=", const(len(b_steps) - i))],
-                reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
-                outputs=[(f"dmg:{p}:{a}", dealt), *_counter_damage(net, binfo["keywords"], p, a, dealt),
-                         *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
-                         *_doom(net, p, a, dealt, binfo["keywords"])],
-            ))
-    for suffix, guards, damage in _deaths(p, a, info, f"blockedKind:{p}:{a}"):
-        net.add(Transition(
-            f"die:{p}:{a}:{q}:{label}{suffix}", "die", p, info["card"], f"{a} dies blocked by {label}",
-            urgent=True, guards=guards,
-            # it leaves the kind's blocked attackers: the last one takes all the damage left
-            inputs=[(f"dmg:{p}:{a}", damage), (pair, const(1)), *_dies(p),
-                    (f"blockedKind:{p}:{a}", Least(const(1), tokens(f"blockedKind:{p}:{a}")))],
-            outputs=_to_graveyard(p, info),
-        ))
-
-
-def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, b: str,
-                binfo: Mapping[str, Any], steps: tuple[str, ...], guards: Sequence[Guard] = ()) -> None:
-    """A creature joining a block already made (CR 509.1a: any number of creatures may block one
-    attacker), and the division of the attacker's damage among its blockers (CR 510.1c).
-
-    One helper block per (attacker kind, blocker kind), not per group of blockers: it reads that
-    the attacker kind is blocked, and the helper strikes the attacker like a first blocker. The
-    attacker's controller divides the damage: once a helper joined, it may assign a blocker of
-    the attacker kind lethal damage or the rest (`assign`, once per blocker of the kind blocking
-    that attacker kind: in a pair, `firstB`, or helping, `help`). The search makes all of one
-    combat's assignments in one move (`Mover.assignments`, CR 510.1c). An assignment makes the attacker's
-    strike put all its damage in a pool, which the assigned blockers take, lethal first; damage
-    left in the pool is lost, as if assigned beyond lethal to a blocker, or goes to the player
-    with trample.
-    Bounded approximation: blocks, assignments and the pool are per kind, so with two attackers of
-    one kind blocked, an assignment may land on the other one; a blocker kind takes as many shares
-    as creatures of the kind block the attacker kind (any attacker of the kind)."""
-    share = const(1.0) if "deathtouch" in info["keywords"] else toughness_left(q, b, binfo)
-    help_place = net.place(f"help:{p}:{a}:{q}:{b}", "combat", q)
-    owed = net.place(f"owedH:{p}:{a}:{q}:{b}", "combat", q)
-    pool = net.place(f"pool:{p}:{a}", "combat", p)
-    split = net.place(f"split:{p}:{a}", "combat", p)
-    assigned = net.place(f"assigned:{p}:{a}:{q}:{b}", "combat", p)
-    first = net.place(f"firstB:{p}:{a}:{q}:{b}", "combat", p)
-    net.add(Transition(
-        f"block:{p}:{a}:{q}:{b}#help", "block", q, binfo["card"], f"{q} also blocks {a} with {b}",
-        inputs=[(f"bf:{q}:{b}", const(1))], guards=list(guards),
-        reads=[(phase_place(p, "declareBlockers"), const(1)), (f"blockedKind:{p}:{a}", const(1))],
-        outputs=[(f"blocking:{q}:{b}", const(1)), (help_place, const(1)),
-                 (net.place(f"helped:{p}:{a}", "combat", p), const(1)),
-                 # the lethal damage the helper needs before any tramples over (CR 702.19c)
-                 *([(net.place(f"helpTough:{p}:{a}", "combat", p), share)]
-                   if "trample" in info["keywords"] else []),
-                 (owed, const(len(_strike_steps(binfo["keywords"]))))],
-    ))
-    dealt: Expr = toughness_of(p, a, info) if "deathtouch" in binfo["keywords"] else power_of(q, b, binfo)
-    h_steps = _strike_steps(binfo["keywords"])
-    for i, step in enumerate(h_steps):
-        net.add(Transition(
-            f"strike:{q}:{b}:{p}:{a}:help:{step}", "strike", q, binfo["card"], f"{b} strikes {a} ({step})",
-            batch=True, urgent=True, priority=1, inputs=[(owed, const(1))],
-            # one strike per helper and damage step: the strikes of the later steps stay owed
-            guards=[Guard(owed, ">=", Lin(1.0, ((len(h_steps) - i - 1.0, help_place, False),)))],
-            reads=[(phase_place(p, step), const(1)), (help_place, const(1)), (f"blocking:{q}:{b}", const(1))],
-            outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
-                     *_doom(net, p, a, dealt, binfo["keywords"]), *_counter_damage(net, binfo["keywords"], p, a, dealt)],
-        ))
-    deathtouch = "deathtouch" in info["keywords"]
-    # lethal damage counts the damage already marked (CR 702.19c, 510.1c), at least 1: the
-    # toughness left (less the damage on each creature of the kind), and on one share of the
-    # kind per damage step, less the kind's damage on one creature as the step began (`carried`,
-    # a snapshot the passes into the damage steps take, spent by that share)
-    left = toughness_left(q, b, binfo)
-    carried = net.place(f"carried:{p}:{q}:{b}", "combat", p)
-    lethal: Expr = const(1.0) if deathtouch else Lin(left.const, (*left.terms, (-1.0, carried, False)), floor=1.0)
-    pooled = tokens(pool)
-    for mode, priority, taken in (("lethal", 2, Least(pooled, lethal)), ("rest", 1, pooled)):
-        spent = [(carried, tokens(carried))] if mode == "lethal" and not deathtouch else []
-        # a share per damage step (`take...:step`): a double striker's second strike takes again
-        # from the blockers still there, and goes over the ones its first strike killed
-        takes = {step: net.place(f"take{mode.title()}:{p}:{a}:{q}:{b}:{step}", "combat", p) for step in steps}
-        net.add(Transition(
-            f"assign:{p}:{a}:{q}:{b}:{mode}", "assign", p, info["card"],
-            f"{a} assigns {mode} damage to {b}",
-            reads=[(phase_place(p, "declareBlockers"), const(1)), (f"helped:{p}:{a}", const(1)),
-                   (f"blocking:{q}:{b}", const(1))],
-            # one share per blocker of the kind blocking this attacker kind (two of a kind
-            # blocking take two lethal shares); none for a kind that blocks another attacker
-            guards=[Guard(assigned, "<=", Lin(-1.0, ((1.0, first, False), (1.0, help_place, False)),
-                                              floor=-1.0))],
-            outputs=[(assigned, const(1)), *((take, const(1)) for take in takes.values()),
-                     (split, const(len(steps)))],
-            provenance={"split": split},
-        ))
-        for step, take in takes.items():
-            net.add(Transition(
-                f"take:{p}:{a}:{q}:{b}:{mode}:{step}", "strike", p, info["card"],
-                f"{b} takes {mode} damage from {a} ({step})",
-                urgent=True, priority=priority, inputs=[(pool, taken), (take, const(1)), *spent],
-                reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
-                guards=[Guard(pool, ">=", const(1))],
-                outputs=[(f"dmg:{q}:{b}", left if deathtouch else taken),
-                         *_counter_damage(net, info["keywords"], q, b,
-                                          left if deathtouch else taken)],
-            ))
-
-
-def _add_trample_over(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, kinds: Sequence[str]) -> None:
-    """With trample, the damage left in the pool once the assigned blockers took theirs goes to
-    the player, after every take, lethal and rest alike; only once every blocker of the attacker
-    was assigned a share (CR 702.19c: lethal damage to all its blockers first): per blocker kind,
-    as many assignments as blockers of the kind in the pair (`firstB`) and helping (`help`)."""
-    pool = f"pool:{p}:{a}"
-    guards = [Guard(pool, ">=", const(1))]
-    for b in dict.fromkeys(kinds):
-        due = Lin(0.0, ((1.0, net.place(f"firstB:{p}:{a}:{q}:{b}", "combat", p), False),
-                        (1.0, f"help:{p}:{a}:{q}:{b}", False)))
-        guards.append(Guard(f"assigned:{p}:{a}:{q}:{b}", ">=", due))
-    net.add(Transition(
-        f"trample:{p}:{a}:{q}", "strike", p, info["card"], f"{a} tramples over its blockers", urgent=True,
-        priority=0, inputs=[(pool, tokens(pool))], guards=guards,
-        outputs=[(_player_damage(info["keywords"], q), shielded(net, tokens(pool), q, p, True))],
-    ))
-
-
-def _player_damage(keywords: Iterable[str], player: str) -> str:
-    """Where a source's damage to a player goes: poison counters with infect (CR 702.90b), else
-    life lost."""
-    return f"poison:{player}" if "infect" in keywords else f"lifeLost:{player}"
-
-
-def _counter_damage(net: PetriNet, keywords: Iterable[str], side: str, kind: str,
-                    amount: Expr) -> list[tuple[str, Expr]]:
-    """Damage dealt to a creature by a source with infect or wither: as -1/-1 counters (CR
-    702.80, 702.90). It is marked (`dmg`) for the deaths of this combat, and counted in `wilt`,
-    which turns into the kind's lasting counters when combat ends (`combat_pass_arcs`)."""
-    if not COUNTER_DAMAGE & set(keywords):
-        return []
-    return [(net.place(f"wilt:{side}:{kind}", "combat", side), amount)]
-
-
-def lasting_counters(net: PetriNet) -> None:
-    """At the end of combat, the -1/-1 counters dealt to another player's kind (`wilt`) last
-    only while that kind has a single creature: the counters are per kind, so with more of them
-    they would weaken creatures that were never dealt damage, in my favour, and a proof could
-    rest on it. Then none last (the damage stays marked, to heal at cleanup), which leaves them
-    stronger than they are, and `approxCounters` counts it for the bench to see. My own kinds
-    take them in `combat_pass_arcs`: weakening mine too much only costs me proofs."""
-    for (side, kind) in sorted(net.kinds):
-        wilt = f"wilt:{side}:{kind}"
-        if wilt not in net.places or side == "me":
-            continue
-        ending = [Guard(phase_place(p, "endCombat"), ">=", const(1)) for p in net.players
-                  if phase_place(p, "endCombat") in net.places]
-        if not ending:
-            continue
-        zones = [f"{z}:{side}:{kind}" for z in BATTLEFIELD_ZONES if f"{z}:{side}:{kind}" in net.places]
-        if not zones:
-            continue
-        # how many of the kind are out: the first zone against the others
-        rest = tuple((-1.0, z, False) for z in zones[1:])
-        single = Guard(zones[0], "<=", Lin(1.0, rest, floor=-1e9))
-        several = Guard(zones[0], ">=", Lin(2.0, rest, floor=-1e9))
-        plus, minus = net.place(f"ctr:{side}:{kind}", "rule", side), net.place(f"mctr:{side}:{kind}", "rule", side)
-        down = Lin(0.0, ((-1.0, wilt, False),), floor=-1e9)
-        approx = net.place("approxCounters", "rule", None, conserved=False)
-        for guard in ending:
-            net.add(Transition(
-                f"wilt:{side}:{kind}:lasts@{guard.place}", "combat", side, kind, f"{kind} keeps its -1/-1 counters",
-                urgent=True, guards=[guard, Guard(wilt, ">=", const(1)), single],
-                inputs=[(wilt, tokens(wilt)), (plus, Least(tokens(wilt), tokens(plus))),
-                        (f"dmg:{side}:{kind}", Least(tokens(wilt), tokens(f"dmg:{side}:{kind}")))],
-                outputs=[(f"boost:{side}:{kind}", down), (f"tough:{side}:{kind}", down),
-                         (minus, Lin(0.0, ((1.0, wilt, False), (-1.0, plus, False)), floor=0.0))],
-                provenance={"path": "counterDamage"}))
-            net.add(Transition(
-                f"wilt:{side}:{kind}:dropped@{guard.place}", "combat", side, kind,
-                f"{kind}'s -1/-1 counters are not kept (several of its kind)",
-                urgent=True, guards=[guard, Guard(wilt, ">=", const(1)), several],
-                inputs=[(wilt, tokens(wilt))], outputs=[(approx, const(1))],
-                provenance={"path": "counterDamage", "approx": "counters"}))
-
-
-def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_step: str) -> None:
-    """The control net's combat arcs: attacks left = creatures when attackers are declared (none
-    after); at the end of combat attackers end tapped (untapped with vigilance), blockers untap,
-    the strikes still owed are dropped."""
-    if nxt_step == "declareAttackers":
-        t.resets.append(f"attacks:{player}")
-        t.outputs.append((f"attacks:{player}", tokens(f"creatures:{player}")))
-    if step == "declareAttackers":
-        t.resets.append(f"attacks:{player}")
-    if step in ("declareBlockers", "firstStrikeDamage"):
-        # as a damage step begins: the damage marked on each blocker kind a trampler's pair
-        # reads, and how many of the kind died blocking (`_add_blocked_pair`); the damage one
-        # lethal share of the kind does not need again (`_add_helper`)
-        for (side, kind) in list(net.kinds):
-            for snapshot, source in (("marked", f"dmg:{side}:{kind}"), ("carried", f"dmg:{side}:{kind}"),
-                                     ("gone", f"fallen:{player}:{side}:{kind}")):
-                place = f"{snapshot}:{player}:{side}:{kind}"
-                if place in net.places:
-                    t.resets.append(place)
-                    t.outputs.append((place, tokens(source)))
-    if step == "endCombat":
-        for (side, kind) in list(net.kinds):
-            wilt = f"wilt:{side}:{kind}"
-            if wilt not in net.places or side != "me":
-                continue  # the other players' kinds: `lasting_counters`
-            # damage dealt as -1/-1 counters lasts: the kind's toughness and power go down by it
-            # (no longer marked damage), and as many of its +1/+1 counters as there are new -1/-1
-            # counters cancel out (CR 704.5q): the -1/-1 counters left are the rest
-            plus, minus = net.place(f"ctr:{side}:{kind}", "rule", side), net.place(f"mctr:{side}:{kind}", "rule", side)
-            down = Lin(0.0, ((-1.0, wilt, False),), floor=-1e9)
-            t.inputs += [(plus, Least(tokens(wilt), tokens(plus))),
-                         (f"dmg:{side}:{kind}", Least(tokens(wilt), tokens(f"dmg:{side}:{kind}")))]
-            t.outputs += [(f"boost:{side}:{kind}", down), (f"tough:{side}:{kind}", down),
-                          (minus, Lin(0.0, ((1.0, wilt, False), (-1.0, plus, False)), floor=0.0))]
-            t.resets.append(wilt)
-        for (side, kind), info in net.kinds.items():
-            if side == player:
-                rest = f"{'bf' if 'vigilance' in info['keywords'] else 'tapped'}:{side}:{kind}"
-                for zone in ("atk", "struck", "done"):
-                    t.transfers.append((f"{zone}:{side}:{kind}", rest))
-            else:
-                t.transfers.append((f"blocking:{side}:{kind}", f"bf:{side}:{kind}"))
-        for place, (p, a) in net.pairs.items():
-            if p == player:
-                vigilant = "vigilance" in net.kinds[(p, a)]["keywords"]
-                t.transfers.append((place, f"{'bf' if vigilant else 'tapped'}:{p}:{a}"))
-        for place in list(net.places):
-            if place.startswith(tuple(f"{prefix}:{player}:" for prefix in COMBAT_SCRATCH)):
-                t.resets.append(place)
-        t.resets.append(f"unblockedHits:{player}")
-
-
-def add_draws(net: PetriNet, libraries: Mapping[str, Mapping[str, int]] | None = None) -> None:
-    """A draw spends a draw request and a card of the library (by name when the library is known,
-    all outcomes kept) and counts a card removed from it; with no card left, the request is a loss."""
-    for player in net.players:
-        common_in: list[tuple[str, Expr]] = [(f"drawReq:{player}", const(1)), (f"lib:{player}", const(1))]
-        common_out: list[tuple[str, Expr]] = [(f"hand:{player}", const(1)), (f"libOut:{player}", const(1))]
-        names = sorted((libraries or {}).get(player, {}))
-        if names:
-            for name in names:
-                net.add(Transition(
-                    f"draw:{player}:{name}", "draw", player, card=name, label=f"{player} draws {name}",
-                    inputs=[*common_in, (f"lib:{player}:{name}", const(1))],
-                    outputs=[*common_out, (f"hand:{player}:{name}", const(1))],
-                ))
-        else:
-            net.add(Transition(f"draw:{player}", "draw", player, label=f"{player} draws",
-                               inputs=common_in, outputs=common_out))
-
-
-def add_end_of_game(net: PetriNet, *, zero_test_library: bool = False) -> None:
-    """Loss thresholds (urgent, once), the `Alive` cascade and the `Victory` claim."""
-    players = net.players
-    n = len(players)
-    for player in players:
-        alive = [(f"Alive:{q}", Unless(f"Lost:{q}", const(1))) for q in players if q != player]
-        not_lost = Guard(f"Lost:{player}", "<=", const(0))
-        losses = {
-            "life": [Guard(f"lifeLost:{player}", ">=",
-                           Lin(0.0, ((1.0, f"startLife:{player}", False), (1.0, f"lifeGained:{player}", False)),
-                               floor=1.0))],
-            "poison": [Guard(f"poison:{player}", ">=", const(POISON))],
-            "opponentWon": [Guard(f"wins:{q}", ">=", const(1)) for q in players if q != player][:1],
-        }
-        for reason, guards in losses.items():
-            for i, guard in enumerate(guards):
-                net.add(Transition(
-                    f"lose:{player}:{reason}{'' if i == 0 else i}", "lose", player, label=f"{player} loses ({reason})",
-                    guards=[guard, not_lost], resets=[f"Alive:{player}"],
-                    outputs=[(f"Lost:{player}", const(1)), *alive], max_fires=1, urgent=True,
-                ))
-        for q in players:
-            if q != player and len(players) > 2:
-                net.add(Transition(
-                    f"lose:{player}:wonBy:{q}", "lose", player, label=f"{player} loses ({q} won)",
-                    guards=[Guard(f"wins:{q}", ">=", const(1)), not_lost], resets=[f"Alive:{player}"],
-                    outputs=[(f"Lost:{player}", const(1)), *alive], max_fires=1, urgent=True,
-                ))
-        # an empty library: the growing counter, then a draw (or the zero test, to compare)
-        deck_guard = (Guard(f"lib:{player}", "<=", const(0)) if zero_test_library
-                      else Guard(f"libOut:{player}", ">=", tokens(f"libSize:{player}")))
-        net.add(Transition(
-            f"lose:{player}:library", "lose", player, label=f"{player} loses (draws from an empty library)",
-            inputs=[(f"drawReq:{player}", const(1))], guards=[deck_guard, not_lost],
-            resets=[f"Alive:{player}"], outputs=[(f"Lost:{player}", const(1)), *alive], max_fires=1, urgent=True,
-        ))
-        net.add(Transition(
-            f"claim:{player}", "claim", player, label=f"{player} claims victory",
-            inputs=[(f"Alive:{player}", const(n))], outputs=[(f"Victory:{player}", const(1))], max_fires=1,
-        ))
-
-
-def rules_net(players: Sequence[str], *, libraries: Mapping[str, Mapping[str, int]] | None = None,
-              zero_test_library: bool = False) -> PetriNet:
-    """The net of the rules alone: players' places, draws, combat, the end of the game. Card
-    transitions are added next; the control net is added last (it reads the card places)."""
-    net = PetriNet(players)
-    for player in players:
-        add_player_places(net, player)
-    add_draws(net, libraries)
-    add_end_of_game(net, zero_test_library=zero_test_library)
-    return net
-
-
-def initial_marking(net: PetriNet, *, active: str | None = None, step: str = "main1", life: int = 20,
-                    library: int = 53, hand_limit: int = 7) -> dict[str, float]:
-    """A plain marking for hand-built nets: every player alive at `life`, the phase token at
-    `active`'s `step`, its land drop and attack unused."""
-    active = active or net.players[0]
-    marking: dict[str, float] = {}
-    for player in net.players:
-        marking.update({f"Alive:{player}": 1, f"startLife:{player}": life, f"libSize:{player}": library,
-                        f"lib:{player}": library, f"handLimit:{player}": hand_limit})
-        if f"startTotal:{player}" in net.places:
-            marking[f"startTotal:{player}"] = life
-    _set_phase(marking, net.players, active, step)
-    marking[f"landDrops:{active}"] = 1
-    return marking
-
-
-def _set_phase(marking: dict[str, float], players: Sequence[str], active: str, step: str) -> None:
-    marking[phase_place(active, step)] = 1
-    if step in SORCERY_STEPS:
-        marking[sorcery_window(active)] = 1
-    if step in PRIORITY_STEPS:
-        for q in players:
-            marking[instant_window(q)] = 1
 
 
 PERMISSIONS = {"additionalLandPlay", "noMaximumHandSize", "playLandsFromGraveyard", "castingPermission",
@@ -1458,10 +425,6 @@ def _aura_granted_abilities(definition: Mapping[str, Any]) -> list[Mapping[str, 
 
 def _is_type(definition: Mapping[str, Any], card_type: str) -> bool:
     return card_type in str(definition.get("typeLine", ""))
-
-
-ANIMATED = "+creature"
-"""The suffix of the kind a noncreature permanent is while it is a creature (`_animation`)."""
 
 
 def _animation(definition: Mapping[str, Any]) -> tuple[int, float, float, frozenset[str]] | None:
@@ -12249,12 +11212,6 @@ def _counter_filter(where: Any) -> tuple[Any, str | None]:
     return where, None
 
 
-def _present(side: str, kind: str) -> Guard:
-    """A creature of the kind is on the battlefield, in any of its places there."""
-    return Guard(f"bf:{side}:{kind}", ">=", Lin(1.0, tuple((-1.0, f"{z}:{side}:{kind}", False)
-                                                        for z in BATTLEFIELD_ZONES if z != "bf"), floor=-1e9))
-
-
 def _kind_matches(definition: Mapping[str, Any], keywords: Iterable[str], where: Any,
                   matches: Callable[[Mapping[str, Any], Any], bool]) -> bool:
     """A filter on a creature kind: its `hasKeyword` tests read on the kind's keywords (granted
@@ -12737,11 +11694,6 @@ def _poison_condition(condition: Any) -> float | None:
         return None
     least = _number(right.get("value"))
     return {">=": least, ">": least + 1}.get(str(inner.get("operator")))
-
-
-def _land_aura_kind(land: str, aura: str) -> str:
-    """The land of a name an Aura enchants, as a land of its own (`land_attach_variants`)."""
-    return f"{land}+{aura}"
 
 
 def _enchants_land(definition: Mapping[str, Any]) -> bool:
