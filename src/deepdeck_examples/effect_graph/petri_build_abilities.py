@@ -29,7 +29,7 @@ from .petri_ir import (
     _pool_arcs,
     _walk_effects,
 )
-from .petri_kinds import UNKNOWN_KINDS, power_of, toughness_of
+from .petri_kinds import UNKNOWN_KINDS, lineage, power_of, toughness_of
 from .petri_net import (
     AFTER_CHECKS,
     BIG_GUARD,
@@ -1020,6 +1020,21 @@ class AbilitiesBuilder(CastsBuilder):
         definition = self.definitions.get(side, {}).get(str(info.get("card") or kind))
         return definition is not None and self.kind_accepts(definition, info, where)
 
+    def _copies_of(self, side: str, card: str) -> list[str]:
+        """The kinds of `side`'s creatures that have the abilities of `card`: its own kind, those
+        derived from it (a keyword it gained, counters it entered with) and its token copies (CR
+        707.2), not one that lost its abilities. A noncreature card is its own only one."""
+        out = [card]
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            if q != side or kind == card or info.get("blank"):
+                continue
+            root = lineage(kind, info)[-1]
+            while (made := self.net.kinds.get((q, root), {}).get("uncounted")) is not None:
+                root = lineage(made, self.net.kinds[(q, made)])[-1]
+            if root == card or self.net.kinds.get((q, root), {}).get("copyOf") == card:
+                out.append(kind)
+        return out
+
     def zone_change_signals(self) -> None:
         """A permanent leaving the battlefield fires the dies / leaves triggers that watch it.
 
@@ -1032,6 +1047,7 @@ class AbilitiesBuilder(CastsBuilder):
         the watcher out when it is the one leaving)."""
         if not self.watchers:
             return
+        watching: dict[tuple[str, str, int], list[str]] = {}  # `_copies_of`, by the kinds made so far
         for t in list(self.net.transitions.values()):
             for side, kind, zone in self._leaving(t):
                 info = self.net.kinds.get((side, kind))
@@ -1055,10 +1071,12 @@ class AbilitiesBuilder(CastsBuilder):
                         continue
                     # the watcher's copies there as the event began: those that died with it in
                     # the same check too (`dying:`, CR 603.10a)
-                    dying = f"dying:{w['side']}:{w['card']}"
-                    presence: Expr = Lin(-1.0 if (w["another"] and leaving_self) else 0.0,
-                                         tuple((1.0, f"{z}:{w['side']}:{w['card']}", False) for z in BATTLEFIELD_ZONES) +
-                                         (((1.0, dying, False),) if dying in self.net.places else ()),
+                    key = (w["side"], w["card"], len(self.net.kinds))
+                    copies = watching.get(key) or watching.setdefault(key, self._copies_of(*key[:2]))
+                    presence: Expr = Lin(-1.0 if (w["another"] and side == w["side"] and kind in copies) else 0.0,
+                                         tuple((1.0, f"{z}:{w['side']}:{k}", False)
+                                               for k in copies for z in (*BATTLEFIELD_ZONES, "dying")
+                                               if k == w["card"] and z != "dying" or f"{z}:{w['side']}:{k}" in self.net.places),
                                          floor=0.0)
                     if counter is not None:
                         # "a creature with a counter on it": its kind's counters (`ctr:`, `mctr:`)

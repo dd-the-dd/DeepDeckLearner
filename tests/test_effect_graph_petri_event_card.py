@@ -123,6 +123,17 @@ def test_two_such_creatures_dying_at_once_each_copies_the_other() -> None:
     assert after["new:me:token:Warden:copy:1x1"] == 2 and not after.get("gy:me:Warden") and after["exile:me"] == 2
 
 
+def test_a_token_copy_of_the_watcher_watches_too() -> None:
+    net = build_petri_net([WARDEN] * 10 + [DRAINER] * 10, [BEAR] * 20)
+    token = "token:Warden:copy:1x1"
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({f"bf:me:{token}": 2, "bf:me:Drainer": 1, "creatures:me": 3, "perms:me": 3})
+    assert _play(marking, net, "act:me:Drainer:1")["trig:me:Warden:0@Drainer"] == 2
+    # the card itself, with no copy there, counts once
+    marking.update({f"bf:me:{token}": 0, "bf:me:Warden": 1, "creatures:me": 2, "perms:me": 2})
+    assert _play(marking, net, "act:me:Drainer:1")["trig:me:Warden:0@Drainer"] == 1
+
+
 def test_an_aura_returns_the_creature_it_enchanted_which_enters_again() -> None:
     net = build_petri_net([RETURNER] * 10 + [DRAINER] * 10, [SMITE] * 20)
     marking = initial_marking(net, active="me", step="main1")

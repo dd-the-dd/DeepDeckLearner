@@ -1214,6 +1214,10 @@ A bonus or malus until end of turn is kept per creature kind. It is spent once n
 left (`turn_bonuses_leave`), so a creature that enters or comes back later does not have it. One entering
 while another of its kind is there still shares it.
 
+A creature that watches others die ("whenever another creature you control dies") is counted in every kind
+that has its abilities (`_copies_of`): its own, one derived from it and its token copies, those dying in the
+same check included.
+
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
 An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a
