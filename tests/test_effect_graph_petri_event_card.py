@@ -170,6 +170,35 @@ def test_a_created_trigger_shrinks_the_others_and_one_death_kills_the_other() ->
     assert listener in net.transitions["pass:me:cleanup"].resets  # it ends with the turn
 
 
+def _two_triggers(step: str = "main1", **more: float) -> tuple[Any, dict[str, float]]:
+    """An Imp dies beside a Warden (it may copy it) and a Reaper's created trigger (the others shrink)."""
+    net = build_petri_net([REAPER] * 5 + [WARDEN] * 5 + [IMP] * 5 + [GNAT] * 5, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step=step)
+    size = 3 + int(sum(more.values()))
+    marking.update({"installed:me:Reaper:0:0": 1, "bf:me:Reaper": 1, "bf:me:Warden": 1, "bf:me:Imp": 1,
+                    "creatures:me": size, "perms:me": size, **{f"bf:me:{k}": v for k, v in more.items()}})
+    return net, _play(marking, net, "act:me:Imp:0")
+
+
+def test_my_triggers_of_one_moment_resolve_in_the_order_i_choose() -> None:
+    net, died = _two_triggers()
+    shrink, copy = "trigger:me:Reaper:0:installed0~ordered", "trigger:me:Warden:0@Imp"
+    assert died["trig:me:Reaper:0:installed0"] == 1 and died["trig:me:Warden:0@Imp"] == 1
+    token = "new:me:token:Imp:copy:1x1"
+    shrunk = _play(_play(died, net, shrink), net, copy)  # the token comes after the -1/-1
+    assert shrunk[token] == 1 and shrunk["bf:me:Warden"] == 1
+    copied = _play(died, net, copy)  # nothing else asks: the -1/-1 resolves, on the token too
+    assert not copied.get(token) and not copied.get("trig:me:Reaper:0:installed0")
+
+
+def test_a_trigger_set_off_later_does_not_wait_for_an_earlier_one() -> None:
+    net, died = _two_triggers(Gnat=1)
+    # the -1/-1 kills the Gnat, whose death is above the Warden's first trigger: it resolves at once
+    after = _play(died, net, "trigger:me:Reaper:0:installed0~ordered")
+    assert after["gy:me:Gnat"] == 1 and after["gy:me:Warden"] == 1
+    assert not after.get("trig:me:Reaper:0:installed0")
+
+
 def test_an_aura_may_enchant_a_creature_that_entered_this_turn() -> None:
     net = build_petri_net([MIGHT] * 10 + [BEAR] * 10, [BEAR] * 20)
     marking = initial_marking(net, active="me", step="main1")
