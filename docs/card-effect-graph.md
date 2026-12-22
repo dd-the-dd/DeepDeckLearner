@@ -1440,11 +1440,27 @@ arcs and guards, what would close that gap:
 | `cant_block` | a prohibition guard on a block made false, when that alone makes the attack lethal; else a set of them that does, with none to spare |
 
 First and double strike and the bounded block triggers change the numbers in these conditions.
-Where the bound abstains there is no subgoal; `join` has no generator of its own. Subgoals are
+Where the bound abstains because it cannot read the damage or the blocks there is no subgoal. Where
+it abstains for an effect on top of a combat it does read (`ESTIMATED`: a block requirement, a
+blocker's lifelink, a move or a trigger on a blocked attacker, deaths in the first-strike step), the
+subgoals are read as if that effect did nothing: a gate needs the right number, a subgoal only has to
+point somewhere, and the proof search judges what it leads to. The position is never called short
+there, so the judge gives it its full look. `join` has no generator of its own. Subgoals are
 read once, from the root: one that needs two primitives at once (one blocker fewer *and* a pump)
 is not proposed as such, though the proof search may still find the second half from the first.
 A guard that my own pass out of the main phase has too is no prohibition on blocks: it is a choice
 that waits and holds every move (where an Equipment goes), and nothing is proposed from it.
+
+**Attack first, finish after.** The table asks for an attack that is lethal by itself. Another kind of
+win keeps cards for later: the attack forces blocks, and what is left (burn for the last points, a
+small damage spell on a blocker already damaged, a creature of mine whose death deals damage) ends
+the turn. `after_combat` values a position for that: everything attacks, the block that lets the
+least through is declared, both sides pass to the end of combat, and the relaxed plan from there
+must win before my cleanup step. `SubgoalSearch.after_combat` orders my main-phase positions by the
+casts and activations left in that plan, then by the life left, starting with the root: attack at
+once and keep every card. The judge starts at the beginning of combat. The root's attack gets
+`JUDGE_AT_ONCE` (4000) expansions, the others `JUDGE_NODES`. The search gives up when its first
+`BARREN` (300) positions have no such plan. The relaxed plan is optimistic, so it only orders.
 
 **Whose turn it is.** Each subgoal has its own search. The next one to expand a position is the one
 with the least `made × 4^closest` (`Effort`): the positions it made and the nodes its rejected positions
@@ -1471,7 +1487,8 @@ of the decision's proof budget and `subgoal_nodes` (4000) expansions. It has a p
 own, so when it finds nothing the main search starts from the same state as without it, with the
 time left. It does not run outside my first main phase, against a hidden hand, or when the
 opponent has a move to make at once (`subgoal.skipped.<reason>`). The other counters:
-`subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.unreachable`,
+`subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.estimated.<primitive>`
+(subgoals read where the bound abstains), `subgoal.reached.after_combat`, `subgoal.unreachable`,
 `subgoal.nodes`, `subgoal.generated`, `subgoal.reached`, `subgoal.short` (the bound called the
 position reached short), `subgoal.rejected`, `subgoal.proven`,
 `subgoal.proven.<primitive>`, `subgoal.judgeNodes`, `subgoal.ms`.

@@ -8,6 +8,7 @@ not win is dropped); the switch, off by default.
 from __future__ import annotations
 
 import time
+from collections import Counter
 from typing import Any
 
 import pytest
@@ -45,6 +46,7 @@ from deepdeck_examples.effect_graph.petri import (
     sorcery_window,
 )
 from deepdeck_examples.effect_graph.subgoal import (
+    BARREN,
     JUDGE_SHORT,
     Effort,
     SubgoalPlanner,
@@ -54,6 +56,7 @@ from deepdeck_examples.effect_graph.subgoal import (
 from deepdeck_examples.effect_graph.subgoal_sources import (
     GENERATORS,
     Subgoal,
+    after_combat,
     falls_short,
     negated,
     propose,
@@ -233,6 +236,16 @@ def test_no_subgoal_where_the_bound_abstains_or_the_attack_is_lethal() -> None:
     assert set(GENERATORS) == {"unblocked", "evasion", "menace", "single_block", "trample", "blocker_cap", "cant_block"}
 
 
+def test_an_effect_on_top_of_the_combat_leaves_an_estimate() -> None:
+    # a blocker with lifelink: no bound to gate a proof with, but the attack still lacks 1 to be lethal
+    medic = creature("Medic", 2, 2, "lifelink")
+    net, marking = main1({"Ox": (OX, 1)}, {"Medic": (medic, 1)}, 6)
+    search, estimated = AndOrSearch(net, "me"), Counter[str]()
+    goals, abstained = propose(search, marking, estimated)
+    assert goals and not abstained and estimated == {"lifelink": 1}
+    assert not falls_short(search, marking)  # an estimate never cuts the judge's look at a position
+
+
 # -- how do I reach X -----------------------------------------------------------------------------
 
 
@@ -386,6 +399,65 @@ def test_the_work_goes_to_the_subgoal_the_search_comes_nearer_to() -> None:
     planner = SubgoalPlanner(AndOrSearch(net, "me"))
     planner.plan(marking, max_nodes=10, max_seconds=60, goals=[*far, near])
     assert planner.counts["reached"] >= 1  # in equal turns, four subgoals at four steps would take 16
+
+
+# -- attack first, finish after combat ---------------------------------------------------------------
+
+
+def smite(damage: int = 2, life: int = 2, *, face: bool = True) -> tuple[PetriNet, dict[str, float]]:
+    """Two 2/2s against one Wall, the opponent at `life` more than one of them deals: an attack takes
+    2 whatever it blocks, and an ability of mine deals `damage` to it, in a main phase."""
+    net, marking = main1({"Raider": (RAIDER, 2)}, {"Wall": (WALL, 1)}, 2 + life)
+    net.add(Transition("smite", "activate", "me", inputs=[("fuel:me", const(1))],
+                       reads=[(sorcery_window("me"), const(1))],
+                       outputs=[("lifeLost:opponent" if face else "spent:me", const(damage))]))
+    return net, {**marking, "fuel:me": 1.0}
+
+
+def test_after_combat_counts_what_my_cards_left_still_have_to_do() -> None:
+    net, marking = smite()
+    assert after_combat(AndOrSearch(net, "me"), marking) == (1, 2.0)
+    assert after_combat(AndOrSearch(net, "me"), {**marking, "fuel:me": 0.0}) is None  # next turn at best
+    net, marking = main1({"Ox": (OX, 1)}, {}, 5)
+    assert after_combat(AndOrSearch(net, "me"), marking) == (0, 0.0)
+    net, marking = main1({}, {"Bear": (BEAR, 1)}, 5)
+    assert after_combat(AndOrSearch(net, "me"), marking) is None  # no attack to read
+
+
+def test_the_planner_attacks_first_and_finishes_after_combat() -> None:
+    net, marking = smite()
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.status == "proven" and result.verified is True
+    assert planner.counts["proven.after_combat"] == 1
+    mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
+    assert mine[0] == "pass:me:main1" and "attack:me:Raider" in mine  # nothing cast before the attack
+    # the ability is what wins once the Wall blocks: without it there is no line
+    assert SubgoalPlanner(AndOrSearch(net, "me")).plan({**marking, "fuel:me": 0.0}, max_seconds=60) is None
+
+
+def test_a_move_before_combat_that_makes_the_finish_possible_is_found() -> None:
+    # the ability needs a token that only a move of the first main phase makes
+    net, marking = smite()
+    net.add(Transition("kindle", "activate", "me", inputs=[("wood:me", const(1))],
+                       reads=[("phase:me:main1", const(1))], outputs=[("fuel:me", const(1))]))
+    marking.update({"fuel:me": 0.0, "wood:me": 1.0})
+    search = AndOrSearch(net, "me")
+    assert after_combat(search, marking) is None
+    effort = Effort(100.0)
+    found = [r for r in SubgoalSearch(net).after_combat(search, marking, float("inf"), effort) if r is not None]
+    assert [[s.transition for move in r.moves for s in move] for r in found] == \
+        [["kindle", "pass:me:main1"], ["kindle", "smite", "pass:me:main1"]]  # kept for after, then used at once
+    assert found[0].marking["phase:me:beginCombat"] == 1 and effort.closest == 0.0
+
+
+def test_the_search_after_combat_gives_up_where_the_cards_never_finish() -> None:
+    net, marking = smite(face=False)
+    net.add(Transition("idle", "activate", "me", inputs=[("spare:me", const(1))], outputs=[("done:me", const(1))]))
+    marking["spare:me"] = 10.0 * BARREN
+    search = SubgoalSearch(net)
+    assert not any(search.after_combat(AndOrSearch(net, "me"), marking, float("inf"), Effort(100.0)))
+    assert search.expanded <= BARREN + 1
 
 
 # -- having X, do I win -----------------------------------------------------------------------------

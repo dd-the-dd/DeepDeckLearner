@@ -20,12 +20,22 @@ A subgoal is a list of `Guard`s over the places of the main phase, all of which 
 neither sufficient (the opponent then blocks otherwise) nor claimed to be necessary: the planner
 only looks for it, and the proof search judges each position reached.
 
-**Unknown primitive, no subgoal.** Where the bound abstains (`CombatModel.abstains`) nothing is
-proposed; a kind whose arcs the bound does not read is left out; a guard whose right side is not
-linear has no opposite here. Each is counted under its name. First and double strike and the block
-triggers the bound reads change the numbers in these conditions, not their shape
-(`Shortfall.excess`). `join` has no generator: one more creature on an attacker matters only
+**An estimate is enough here.** The bound abstains (`CombatModel.abstains`) when its number could
+be wrong. A gate needs the right number; a subgoal only needs to point somewhere, and the proof
+search judges what it leads to. So where the reason is an effect on top of a combat the bound does
+read (`ESTIMATED`), the subgoals are read as if that effect did nothing, and counted
+(`Shortfall.estimated`). Where the damage or the blocks themselves are not read (`infect`, a cost to
+block, a weight that is not linear) nothing is proposed; a kind with such arcs is left out; a guard
+whose right side is not linear has no opposite here. Each is counted under its name. First and
+double strike and the block triggers the bound reads change the numbers in these conditions, not
+their shape (`Shortfall.excess`). `join` has no generator: one more creature on an attacker matters only
 through `trample` and `blocker_cap`.
+
+**A win after combat.** Every condition above asks that the attack alone be lethal. `after_combat` asks
+the other question of a position: once the attack is over, blocked as well as it can be, do my cards
+left finish it this turn? (A blocker damaged in combat that a small burn spell now kills, a creature
+whose death deals damage, burn for the life left.) Yes, and the planner has the proof search
+judge the attack from there.
 """
 
 from __future__ import annotations
@@ -38,6 +48,7 @@ from .adversarial import AndOrSearch
 from .block_answers import block_parts
 from .combat_bound import AttackerArcs, blocker_cap, cant_block, join, menace
 from .petri import Guard, Lin, Transition
+from .relaxed import INF
 
 BIG = 1e6
 """The weight that switches a guard off (as the net's own guards use it)."""
@@ -45,6 +56,11 @@ LOW = -1e12
 """The floor of a linear form that may go negative."""
 NOTHING = "subgoal:zero"
 """A place that never holds a token: the left side of a condition on a linear form alone."""
+ESTIMATED = ("mustBlock", "lifelink", "blockedEffect", "blockTrigger", "firstStrike")
+"""The bound's reasons to abstain (their family) that leave its arcs readable: an effect tied to a
+block, or a rule on who must block. Subgoals are read without that effect."""
+MY_ACTIONS = frozenset({"cast", "activate", "land"})
+"""The moves `after_combat` counts in a plan."""
 
 
 @dataclass(frozen=True)
@@ -91,6 +107,11 @@ def negated(guard: Guard) -> Guard | None:
     return Guard(guard.place, ">=" if guard.op == "<=" else "<=", rhs)
 
 
+def estimable(reason: str) -> bool:
+    """The bound abstains for an effect on top of a combat it reads: good enough for a subgoal."""
+    return reason.split(":", 1)[0] in ESTIMATED
+
+
 # -- the shortfall --------------------------------------------------------------------------------
 
 
@@ -104,15 +125,21 @@ class Shortfall:
         self.marking = marking
         self.model = search._combat_model()
         self.abstained: Counter[str] = Counter()
+        self.estimated: Counter[str] = Counter()
+        """Why the numbers here are an estimate (`ESTIMATED`), by the bound's reason."""
         self.missing = 0.0
         """The damage the attack lacks to be lethal (0: lethal, or no attack to read)."""
+        self.blocked: Mapping[str, float] | None = None
+        """The attack with the block that lets the least through declared; None: no attack read."""
         position = search._blocks_position(marking)
         if position is None:
             return
         reason = self.model.abstains(position)
         if reason is not None:
-            self.abstained[reason] += 1
-            return
+            if not estimable(reason):
+                self.abstained[reason] += 1
+                return
+            self.estimated[reason] += 1
         self.attacking = self.model.attacking(position)
         self.count = {arcs.place: position.get(arcs.place, 0.0) for arcs in self.attacking}
         declared: Mapping[str, float] = position
@@ -123,6 +150,7 @@ class Shortfall:
             for tid in best[0][1]:
                 declared = self.net.fire(declared, tid)
         self.position = position
+        self.blocked = declared
         self.declared = self.model.as_damage_begins(self.model.resolved(declared))
         them = self.opponent
         self.life = position.get(f"startLife:{them}", 0.0) + position.get(f"lifeGained:{them}", 0.0) \
@@ -175,7 +203,7 @@ class Shortfall:
         for other in self.model.attackers.values():
             if other is arcs or self.net.kinds.get((self.player, self.kind(other)), {}).get("card") != card:
                 continue
-            if other.unknown is not None:
+            if other.unknown is not None and not estimable(other.unknown):
                 self.abstained[other.unknown] += 1
                 continue
             out.append(other)
@@ -403,15 +431,43 @@ GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
 
 def falls_short(search: AndOrSearch, marking: Mapping[str, float]) -> bool:
     """The bound reads an attack from `marking`, and neither all my attackers nor those of one kind
-    alone are lethal. False where the bound says nothing (it abstains, or there is no attack)."""
+    alone are lethal. False where the bound says nothing sure (it abstains, or there is no attack)."""
     gap = Shortfall(search, marking)
-    return gap.missing > 0 and not gap.lethal_alone()
+    return gap.missing > 0 and not gap.estimated and not gap.lethal_alone()
 
 
-def propose(search: AndOrSearch, marking: Mapping[str, float]) -> tuple[list[Subgoal], Counter[str]]:
+def after_combat(search: AndOrSearch, marking: Mapping[str, float]) -> tuple[int, float] | None:
+    """What a win after combat still takes from a main-phase position: (my casts and activations in
+    the relaxed plan that finishes it this turn, the defender's life then), once I attack with
+    everything against the block that lets the least through and both sides pass to the end of
+    combat. (0, 0) when that wins by itself; None when my cards left cannot finish it this turn, even
+    relaxed, or when there is no attack to read. It orders positions and proves nothing."""
+    gap = Shortfall(search, marking)
+    if gap.blocked is None:
+        return None
+    end = search._combat_outcome(search.their_moves.settle(gap.blocked))[0]
+    over = search.terminal(end, horizon=False)
+    if over is not None:
+        return (0, 0.0) if over == "win" else None
+    if not search.my_turn(end):
+        return None
+    found = search.h(end)
+    if found.h == INF or f"pass:{search.player}:cleanup" in found.plan:
+        return None  # out of reach, or a win of a later turn
+    moves = [search.net.transitions[tid] for tid in found.plan if tid in search.net.transitions]
+    them = search.opponent
+    life = end.get(f"startLife:{them}", 0.0) + end.get(f"lifeGained:{them}", 0.0) - end.get(f"lifeLost:{them}", 0.0)
+    return sum(t.kind in MY_ACTIONS and t.side == search.player for t in moves), life
+
+
+def propose(search: AndOrSearch, marking: Mapping[str, float],
+            estimated: Counter[str] | None = None) -> tuple[list[Subgoal], Counter[str]]:
     """The subgoals at a main-phase position that do not hold yet, in the generators' order, and
-    what the generators abstained on (by primitive)."""
+    what the generators abstained on (by primitive). `estimated`: counts the reasons that made the
+    subgoals an estimate (`ESTIMATED`)."""
     gap = Shortfall(search, marking)
+    if estimated is not None:
+        estimated.update(gap.estimated)
     if gap.missing <= 0:
         return [], gap.abstained
     goals = [goal for make in GENERATORS.values() for goal in make(gap) if not goal.reached(marking)]

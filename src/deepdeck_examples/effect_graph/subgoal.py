@@ -32,6 +32,12 @@ that lever: the cost is the best split between raising it for some and removing 
 step backward: the cheapest of my moves that would help, with its own failing conditions and the mana
 it lacks. It is an estimate, not a bound (one action may do several things), and is used for order only.
 
+**Attack first, finish after** (`SubgoalSearch.after_combat`). The subgoals ask for a lethal attack. One
+more search looks for the other kind of line: a position where, once the attack is over against its
+best block, the cards I kept finish the turn (`subgoal_sources.after_combat`). It starts with the
+root (attack at once, keep every card), and the judge starts at the beginning of combat, so nothing
+is spent there on what could be cast before.
+
 There is no dead-end cut. "No helpful move can be paid for any more" is not a proof: a move may
 untap a source, or a trigger may help for free. Such a position goes to the back of the queue.
 """
@@ -60,9 +66,9 @@ from .adversarial import (
     marking_key,
     phase_place,
 )
-from .petri import Expr, Guard, Least, Lin, PetriNet, Transition, Unless
+from .petri import Expr, Guard, Least, Lin, PetriNet, Transition, Unless, const
 from .petri_net import expr_reads
-from .subgoal_sources import Subgoal, falls_short, propose
+from .subgoal_sources import NOTHING, Subgoal, after_combat, falls_short, propose
 
 COMBAT_BOUND = "combat-bound"
 """The planner's name: its subgoals come from the combat bound (`subgoal_sources.py`)."""
@@ -82,6 +88,13 @@ JUDGE_NODES = 400
 JUDGE_SHORT = 40
 """The same where the combat bound still finds a block that saves the opponent: a win there is
 one the bound does not read, worth a look and no more."""
+JUDGE_AT_ONCE = 4000
+"""The same for attacking at once with every card kept: one position, and every block to answer."""
+BARREN = 300
+"""Positions `SubgoalSearch.after_combat` values before the first one it would have judged: past them
+it gives up (these cards do not win after combat)."""
+AFTER_COMBAT = Subgoal("after_combat", "attack, then finish", (Guard(NOTHING, ">=", const(1)),))
+"""What `SubgoalSearch.after_combat` looks for: its condition never holds, the search reads positions."""
 JUDGE_SHARE = 0.25
 """The share of the planner's time left that one position reached may take."""
 UNPAID = 100.0
@@ -498,6 +511,56 @@ class SubgoalSearch:
             yield None
 
 
+    def _to_combat(self, marking: Mapping[str, float]) -> tuple[Move, dict[str, float]] | None:
+        """My pass from the main phase into combat, the opponent passing: (the move, my position
+        there). None when there is none to make, or a choice of theirs comes first."""
+        passing = self.net.transitions.get(f"pass:{self.player}:main1")
+        if passing is None or not self.net.enabled(marking, passing):
+            return None
+        after = self.net.resolve_held(self.net.fire(marking, passing))
+        if any(after.get(p, 0.0) > 0 for p in self.owed_places):
+            return None
+        return (Step(passing.id),), after
+
+    def after_combat(self, judge: AndOrSearch, marking: Mapping[str, float], deadline: float,
+                     effort: Effort) -> Iterator[Reached | None]:
+        """The positions from which attacking and then playing what I kept may win this turn
+        (`subgoal_sources.after_combat`), `marking` itself first, each as my position at the
+        beginning of combat; None after every expansion. Best first: the fewest moves left after
+        combat, then the least life left, then the fewest moves made. `effort.closest` is that
+        least number of moves (`UNPAID` while there is no such position)."""
+        serial = itertools.count()
+        start = dict(marking)
+        heap: list[tuple[float, float, int, int, dict[str, float], tuple[Move, ...]]] = []
+
+        def push(at: dict[str, float], moves: tuple[Move, ...]) -> None:
+            found = after_combat(judge, at)
+            left, life = (UNPAID, 0.0) if found is None else (float(found[0]), found[1])
+            effort.closest = min(effort.closest, left)
+            heapq.heappush(heap, (left, life, len(moves), next(serial), at, moves))
+
+        push(start, ())
+        yield None
+        seen = {marking_key(start)}
+        while heap and time.perf_counter() < deadline:
+            if effort.closest >= UNPAID and len(seen) > BARREN:
+                return
+            left, _, _, _, here, moves = heapq.heappop(heap)
+            if left < UNPAID and (combat := self._to_combat(here)) is not None:
+                yield Reached(combat[1], (*moves, combat[0]), AFTER_COMBAT)
+            self.expanded += 1
+            for more, child in self.children(here, AFTER_COMBAT):
+                if (key := marking_key(child)) in seen:
+                    continue
+                if time.perf_counter() >= deadline:
+                    return
+                seen.add(key)
+                self.generated += 1
+                effort.made += 1
+                push(child, (*moves, *more))
+            yield None
+
+
 # -- having X, do I win -----------------------------------------------------------------------------
 
 
@@ -557,7 +620,8 @@ def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Mov
 
 
 class SubgoalPlanner:
-    """Subgoals from the combat bound, a search toward each, the proof search as the judge.
+    """Subgoals from the combat bound, a search toward each and one for the attacks I finish after
+    combat, the proof search as the judge.
 
     `judge` is a proof search of the planner's own: its tables and learned loops are never the
     main search's, which therefore runs exactly as without the planner when no line is found."""
@@ -567,6 +631,7 @@ class SubgoalPlanner:
         self.reacher = SubgoalSearch(judge.net, judge.player, owed_places=judge._owed_places)
         self.counts: Counter[str] = Counter()
         """The last `plan`'s counts: `proposed.<primitive>`, `abstained.<primitive>`,
+        `estimated.<primitive>` (subgoals read where the bound abstains), `reached.after_combat`,
         `unreachable`, `unranked`, `nodes`, `generated`, `reached`, `rejected`, `proven`, `judgeNodes`, `ms`,
         and why it did not start (`skipped.<reason>`)."""
 
@@ -616,7 +681,10 @@ class SubgoalPlanner:
     def _goals(self, root: Mapping[str, float], goals: Sequence[Subgoal] | None, deadline: float) -> list[tuple[Subgoal, float]]:
         """The subgoals to search for, each with its distance, the closest first."""
         if goals is None:
-            goals, abstained = propose(self.judge, root)
+            estimated: Counter[str] = Counter()
+            goals, abstained = propose(self.judge, root, estimated)
+            for primitive, n in estimated.items():
+                self.counts[f"estimated.{primitive}"] += n
             for primitive, n in abstained.items():
                 self.counts[f"abstained.{primitive}"] += n
         ranked = []
@@ -639,6 +707,11 @@ class SubgoalPlanner:
         for goal, far in self._goals(root, goals, deadline):
             effort = Effort(far)
             searches.append((effort, self.reacher.reach(root, goal, deadline, effort)))
+        if goals is None:
+            effort = Effort(UNPAID)
+            finishing = self.reacher.after_combat(self.judge, root, deadline, effort)
+            next(finishing)  # the root's own value: this search takes its turns by it, like the others
+            searches.append((effort, finishing))
         judged: set[Any] = set()
         while searches:
             if self.reacher.expanded >= max_nodes or time.perf_counter() >= deadline:
@@ -654,10 +727,16 @@ class SubgoalPlanner:
                 continue
             judged.add(key)
             self.counts["reached"] += 1
-            short = falls_short(self.judge, found.marking)
-            self.counts["short"] += short
+            if found.goal is AFTER_COMBAT:
+                # (the bound calls every one of them short: the attack is not what kills)
+                self.counts["reached.after_combat"] += 1
+                nodes = JUDGE_AT_ONCE if len(found.moves) == 1 else JUDGE_NODES
+            else:
+                short = falls_short(self.judge, found.marking)
+                self.counts["short"] += short
+                nodes = JUDGE_SHORT if short else JUDGE_NODES
             before = self.counts["judgeNodes"]
-            result = self._judge(root, found, deadline, JUDGE_SHORT if short else JUDGE_NODES)
+            result = self._judge(root, found, deadline, nodes)
             turn[0].made += self.counts["judgeNodes"] - before
             if result is not None:
                 self.counts["proven"] += 1
