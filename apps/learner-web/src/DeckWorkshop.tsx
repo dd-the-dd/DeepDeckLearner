@@ -14,6 +14,7 @@ import { DeckArtwork, ManaColors, ManaCost } from './DeckVisuals';
 import Notice from './Notice';
 import { formatLabel } from './deck-search';
 import EmptyState from './EmptyState';
+import FormatPicker from './FormatPicker';
 import {
   autocompleteCards,
   ApiError,
@@ -271,6 +272,7 @@ function DeckEditor({
       <aside className="deck-editor-meta feature-card">
         <fieldset disabled={saving} style={{border:0,padding:0,margin:0,minWidth:0,display:'grid',gap:16}}>
         <label>Deck name<input value={deck.name} onChange={(event) => setDeck({ ...deck, name: event.target.value })} /></label>
+        <label>Format<FormatPicker ariaLabel="Deck format" value={deck.format} onChange={(format) => { if (format !== deck.format) void persist({ format }, `Format changed to ${formatLabel(format)}.`); }} /></label>
         <label>Game plan<textarea rows={6} value={deck.description} onChange={(event) => setDeck({ ...deck, description: event.target.value })} placeholder="What should this deck accomplish? The assistant uses this intent when teaching an agent." /></label>
         {supportsEntityLabels(initial) ? <EntityLabels tags={entityTags} collections={entityCollections} onChange={(field, value) => field === 'tags' ? setEntityTags(value) : setEntityCollections(value)} /> : <p>Restart the app after your active games finish to enable tags and collections.</p>}
         </fieldset><div className="deck-health"><span><i className={total > 0 ? 'ready' : ''} />{total > 0 ? 'Ready for experiments' : 'Add cards to play'}</span><small>Deck size, copy limits and the banned list are checked on every save.</small></div>
