@@ -31,7 +31,9 @@ class ChildGenerator(DamageThrough):
     # -- my moves
 
     def my_children(self, node: Node, *, every: bool = False,
-                    greedy_only: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
+                    greedy_only: bool = False, averaged: bool = False) -> list[tuple[tuple[Step, ...], Node]]:
+        """My moves at `node`. Those whose effect the net only averages (cards revealed until some
+        are found, `known_library_picks`) are left out unless `averaged`: an average proves nothing."""
         out: list[tuple[tuple[Step, ...], Node]] = []
         mover = self.all_my_moves if every else self.my_moves
         moves = mover.moves(node.marking, greedy_only=greedy_only)
@@ -43,6 +45,8 @@ class ChildGenerator(DamageThrough):
             if key == here:
                 # a move that changes nothing (an X ability paid with X = 0) proves nothing; with
                 # the opponent's pass back to this node it would be a cycle whose numbers grow
+                continue
+            if not averaged and self.net.transitions[steps[-1].transition].provenance.get("averaged"):
                 continue
             action = self.net.transitions[steps[-1].transition].kind  # mana first, then the action
             # two moves that reach one settled position (cast variants: a mode, a target or a
@@ -87,13 +91,6 @@ class ChildGenerator(DamageThrough):
             child = after[0][1]
         return tuple(chain), child
 
-    def chosen_draw(self, marking: Mapping[str, float]) -> bool:
-        """Is my next draw mine to choose? Only when I have seen and ordered the whole library
-        left (the net's `libSeen:{player}` at least `lib:{player}`). It says nothing of the
-        opponent's draws, which are never mine to choose (`_chance`)."""
-        left = marking.get(f"lib:{self.player}", 0.0)
-        return left > 0 and marking.get(f"libSeen:{self.player}", 0.0) >= left
-
     def _chance(self, node: Node,
                 children: list[tuple[tuple[Step, ...], Node]]) -> list[tuple[tuple[Step, ...], Node]]:
         """The draws waiting that are not mine to choose, when they may go several ways: one
@@ -102,7 +99,8 @@ class ChildGenerator(DamageThrough):
 
         The opponent's draws come first, mine once theirs are made. They are never mine to choose,
         whatever I know of my own library, and neither is a dredge of theirs in place of a draw
-        (CR 702.52a: its owner's choice). Mine are, only when `chosen_draw` says so."""
+        (CR 702.52a: its owner's choice). Mine are only among the cards I looked at and put back in
+        the order I like (`ordered`, `known_library_order`): seeing a library is not ordering it."""
         theirs: list[tuple[tuple[Step, ...], Node]] = []
         mine: list[tuple[tuple[Step, ...], Node]] = []
         rest: list[tuple[tuple[Step, ...], Node]] = []
@@ -116,7 +114,9 @@ class ChildGenerator(DamageThrough):
                 rest.append((steps, child))
         draws = theirs or mine
         ways = {(t.kind, t.card) for t in (self.net.transitions[steps[-1].transition] for steps, _ in draws)}
-        if len(ways) < 2 or not theirs and self.chosen_draw(node.marking):
+        chosen = not theirs and all(self.net.transitions[steps[-1].transition].provenance.get("ordered")
+                                    for steps, _ in draws)
+        if len(ways) < 2 or chosen:
             return [*rest, *draws] if theirs and mine else children
         return [*rest, (draws[0][0], Node(dict(node.marking), mine=False, outcomes=draws))]
 

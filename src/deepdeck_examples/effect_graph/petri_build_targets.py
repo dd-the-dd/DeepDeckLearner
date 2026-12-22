@@ -1306,6 +1306,9 @@ class TargetsBuilder(CountersBuilder):
                     t.outputs = [(f"bf:{owner}:{name}", w) if p == f"new:{owner}:{name}" else (p, w)
                                  for p, w in t.outputs]
             t.provenance["picks"] = name
+            if zone == "lib" and edge.get("looked"):
+                # a pick among the top cards looked at, not a search (`known_library_picks`)
+                t.provenance["lookedAt"] = self._looked_count(base, str(edge["looked"]))[0]
             out.append(t)
         if not out:
             self.net.unclassified[f"pick:{source}->{target}:noMatch"] += 1
@@ -1327,12 +1330,32 @@ class TargetsBuilder(CountersBuilder):
                     guards=[*base.guards, Guard(f"lib:{owner}", ">=", Lin(1.0, named))], generic=base.generic,
                     outputs=[*base.outputs, (f"libOut:{owner}", const(1)), (f"hand:{owner}", const(1))],
                     max_fires=base.max_fires, provenance={**base.provenance, "picks": None}))
+            # none taken of the cards looked at, where the card lets its controller take none: which
+            # card is on top is then not known (the others go where the effect says)
+            none = bool(edge.get("looked")) and self._looked_count(base, str(edge["looked"]))[1]
             out.append(Transition(
-                f"{base.id}:nothing", base.kind, base.side, base.card, f"{base.label} -> nothing (an empty library)",
-                inputs=list(base.inputs), reads=list(base.reads), guards=[*base.guards, Guard(f"lib:{owner}", "<=", const(0))],
+                f"{base.id}:nothing", base.kind, base.side, base.card,
+                f"{base.label} -> nothing{'' if none else ' (an empty library)'}",
+                inputs=list(base.inputs), reads=list(base.reads),
+                guards=[*base.guards, *([] if none else [Guard(f"lib:{owner}", "<=", const(0))])],
                 outputs=list(base.outputs), generic=base.generic, max_fires=base.max_fires,
-                provenance={**base.provenance, "picks": None}))
+                provenance={**base.provenance, "picks": None, **({"shuffles": owner} if none else {})}))
         return out
+
+    def _looked_count(self, base: Transition, bind: str) -> tuple[int, bool]:
+        """Of a move that takes a card among the top ones it looked at (`lookAtTopCards` bound to
+        `bind`): how many it looks at (0 when the count is not a number), and whether its
+        controller may take none (`chooseCards` with a minimum of 0)."""
+        from .cast_profile import _walk
+
+        rules = (self.definitions.get(str(base.side), {}).get(str(base.card)) or {}).get("rules") or []
+        nodes = [node for rule in rules for node in _walk(rule)]
+        count = next((node.get("count") or {} for node in nodes
+                      if node.get("kind") == "lookAtTopCards" and node.get("bind") == bind), {})
+        least = [node.get("minimum") for node in nodes
+                 if node.get("kind") == "chooseCards" and (node.get("from") or {}).get("binding") == bind]
+        none = bool(least) and all((m.get("value") if isinstance(m, Mapping) else m) == 0 for m in least)
+        return int(_number(count.get("value"))) if count.get("kind") == "integer" else 0, none
 
     def _no_card_picked(self, base: Transition, picked: list[Transition], zone: str, owner: str) -> None:
         """A trigger that picks a card from a graveyard, with no card there its filter accepts: it
