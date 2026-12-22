@@ -1250,6 +1250,13 @@ place another blocker `c` takes, so the attacker still strikes the blockers left
 the attacker's damage is divided. Not covered: a blocker of a menace pair, the only blocker of a
 trampler, two blocked attackers of one kind for `first>c`, and a player saving their own blocker.
 
+#### Playing a move that names a card (`_planned_name`)
+
+A cast that names a card (`...#named:<card>`) is played in three answers: the cast, the name, and
+the cards found. The follower gives the plan's name when the Engine asks for one, then takes the
+cards with that name, as many as it may, from the zones the plan takes them from only. With no such
+name among the options, or no name in the plan, the choice is left to Playbook v2.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With
