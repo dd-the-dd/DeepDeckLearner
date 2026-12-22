@@ -291,9 +291,7 @@ class StackBuilder(CombatBuilder):
         (the deaths they cause happen now) and adds a token to `pending:{side}:{card}:{index}:paid<n>`
         and to the `stack:{side}` lock; `~resolve` gives the effects. The immediate move stays, and is
         the answer: made while another waits, its triggers, its draw and what the opponent owes are done
-        before the first resolves. So one activation at most waits this way, and it resolves last:
-        the order they were made in matters here, since the answer may pay with the first one's source
-        (`held_activations` lets a line reorder them).
+        before the first resolves. So one activation at most waits this way, and it resolves last.
 
         Only where the effects can be told from the costs and depend on nothing that may change: no
         target but the opponent, a constant amount of mana, draws, life or a sacrifice they owe
