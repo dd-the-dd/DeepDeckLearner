@@ -1245,6 +1245,11 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
 - The net has no stack. When the stack holds only my own objects, or a line is waiting, the agent
   passes priority so that they resolve, then searches the position they leave. The opponent's
   objects are answered by Playbook v2.
+- A trigger of mine that pays as it resolves is paid with the plan's mana (`_tap_for_trigger`): the
+  Engine empties my pool first, then takes lands of its own choice, maybe those the plan keeps for a
+  later spell. So the follower makes the plan's taps once that trigger is on top of the stack, and
+  passes after them. The trigger's number, payment and target are read past those taps, also when a
+  response of mine was cast above it.
 - The plan's target narrows the Engine's actions to that creature: for a removal, a keyword
   or an Aura, it is the creature the proof chose.
 

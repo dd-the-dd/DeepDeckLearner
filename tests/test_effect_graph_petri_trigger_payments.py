@@ -4,6 +4,7 @@ chooses to pay; and the follower's answers to the Engine's payment choices."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from deepdeck_agent import Agent, Decision, Game
@@ -166,3 +167,45 @@ def test_the_follower_pays_the_number_the_plan_pays_or_declines_as_it_does() -> 
         response = agent._planned_payment(_choice("optionalPayment:s", options))
         assert response is not None and answer in str(response)
         assert not agent._payments
+
+
+def test_the_plans_own_mana_pays_for_a_trigger_that_resolves_after_a_response() -> None:
+    """A spell paid by a tap is cast while the trigger waits; the trigger is then paid with the lands
+    the plan taps for it, not with those the Engine would choose."""
+    swamp, forest = (_card(name, f"Basic Land — {kind}", "") for name, kind in (("Swamp", "Swamp"), ("Forest", "Forest")))
+    trick = _card("Test Trick", "Instant", "{G}", {"kind": "spellAbility", "source": SELF, "effects": [DRAW]})
+    net, _ = _net_at(RAISER, WISP, swamp, forest, trick)
+    pays = next(t for t in _triggers(net, "Test Raiser") if t.provenance.get("chosen") == 4)
+    cast = next(t for t in net.transitions.values() if t.kind == "cast" and t.card == "Test Trick" and t.side == "me")
+    taps = {t.card or t.id: t for t in net.transitions.values() if t.kind == "mana" and t.side == "me"}
+    black = next(t for name, t in taps.items() if "Swamp" in name)
+    agent = AdversarialPlannerAgent(_Stub())
+    agent._line = {"net": net}
+    trigger = {"abilityKind": "triggeredAbility", "controller": "seat-1", "card": {"definition": RAISER}}
+    spell = {"controller": "seat-1", "card": {"definition": trick}}
+
+    def asks(stack: list[dict[str, Any]]) -> Decision:
+        lands = [{"instanceId": i, "controller": "seat-1", "owner": "seat-1", "tapped": False, "definition": d}
+                 for i, d in (("f1", forest), ("s1", swamp))]
+        game = {"turnNumber": 3, "step": "declareAttackers", "activePlayer": 0, "stack": stack,
+                "players": [{"id": "seat-1", "life": 20, "library": [], "hand": [], "battlefield": lands, "graveyard": []},
+                            {"id": "seat-2", "life": 20, "library": [], "hand": [], "battlefield": [], "graveyard": []}]}
+        options = [{"id": "pass", "kind": "passPriority", "label": "Pass"},
+                   *({"id": f"tap-{i}", "kind": "activateAbility", "cardInstanceId": i, "label": f"Tap {i}",
+                      "decisions": {"manaAbility": True, "manaProduced": [colour]}} for i, colour in (("f1", "G"), ("s1", "B")))]
+        return Decision("d", "seat-1", {"id": "d", "kind": "priority", "options": options, "playerId": "seat-1"},
+                        Game(game, "seat-1"))
+
+    def answer(stack: list[dict[str, Any]]) -> str | None:
+        return asyncio.run(agent._priority(asks(stack))).action_id
+
+    # the cast's own tap is made: what is left of the move is the cast, the rest comes after it
+    agent._later = [Step(black.id), Step(black.id), Step(pays.id), Step("pass:me:declareAttackers")]
+    plan = [Step(cast.id)]
+    assert agent._first_action(net, plan) is plan[0]
+    assert [number for *_, number in agent._payments] == [4]
+    assert [card for _, card, _, _ in agent._trigger_aims] == ["Test Wisp"]
+    agent._held_line = lambda decision, stack: False  # type: ignore[method-assign]
+    assert answer([trigger, spell]) == "pass"  # my spell resolves first
+    assert [answer([trigger]) for _ in range(3)] == ["tap-s1", "tap-s1", "pass"]
+    assert agent.counters["pay.trigger"] == 2

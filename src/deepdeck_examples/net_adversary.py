@@ -285,6 +285,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._rest: tuple[PetriNet, list[Step]] | None = None
         """The plan's steps after its last move played (`_first_action`), in its net: what the
         choices made as the move resolves follow (the order of its triggers, a copy's target)."""
+        self._trigger_taps: tuple[PetriNet, frozenset[str], list[Step]] | None = None
+        """The mana the plan makes for its next trigger to pay with as it resolves (`_trigger_taps`):
+        (the net, the trigger's card, the taps left), made while that trigger is on top of the stack."""
         self._delves: tuple[Counter[str], int, frozenset[str]] | None = None
         """The plan's delve exiles after its last move (`_plan_delves`): (the cards it exiles by
         name, how many with no use there, the graveyard cards its later steps use)."""
@@ -453,6 +456,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self._paying is not None and plan and net.transitions[plan[0].transition].kind == "mana":
             return plan[0]  # a tap of the move being paid for
         step = NetPlannerAgent._first_action(net, plan)
+        self._convoke = _convoke_payment(net, plan, step)
+        # a move paid for tap by tap was cut at the plan's next tap, which may pay for a trigger that
+        # resolves before my next move: its choices are in the rest (each reader stops at that move)
+        plan = [*plan, *self._later]
         self._colours = _trigger_colours(net, plan, step)
         self._equip = _equip_aim(net, plan, step)
         self._trigger_aims = _trigger_aims(net, plan, step)
@@ -460,10 +467,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._payments = _trigger_payments(net, plan, step)
         self._dredge = _dredge_after(net, plan, step)
         self._riots = _riots_after(net, plan, step)
-        self._convoke = _convoke_payment(net, plan, step)
         self._discards = _plan_discards(net, plan, step)
         start = next((i for i, s in enumerate(plan) if s is step), None)
-        rest = [*plan[start + 1:], *self._later] if start is not None else []
+        rest = plan[start + 1:] if start is not None else []
+        self._trigger_taps = _trigger_taps(net, rest) if self.pay_as_planned else None
         self._later = []
         self._rest = (net, rest) if rest else None
         self._delves = _plan_delves(net, rest)
@@ -1226,6 +1233,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # (`kept_spells`): it goes on (another move, its payment, or a pass that resolves the
             # top activation)
             return await super()._priority(decision)
+        tap = self._tap_for_trigger(decision, stack)
+        if tap is not None:
+            return tap
         if stack and self._line is None and all(str(o.get("controller")) != decision.player_id for o in stack):
             answer = await self._answer_stack(decision)
             if answer is not None:
@@ -1258,6 +1268,31 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return await super()._priority(decision)  # searched again, without its shortcut
             return await self._act(decision, net, result)
         return await super()._priority(decision)
+
+    def _tap_for_trigger(self, decision: Decision, stack: Sequence[Mapping[str, Any]]) -> DecisionResponse | None:
+        """The plan's next tap for a trigger of mine on top of the stack that pays as it resolves:
+        the Engine takes that payment from my pool first, else from the lands it chooses, which may
+        be those the plan keeps for a later spell. None: nothing to tap, or not that trigger yet."""
+        if self._trigger_taps is None or self._line is None or not stack:
+            return None
+        net, sources, taps = self._trigger_taps
+        top = stack[-1]
+        name = ((top.get("card") or {}).get("definition") or {}).get("name")
+        if top.get("abilityKind") != "triggeredAbility" or str(top.get("controller")) != decision.player_id or \
+                not taps or not sources & _names(name):
+            return None
+        actions = self._matching(decision, net, taps[0])
+        if not actions:
+            self._trigger_taps = None
+            self.counters["pay.engine"] += 1  # the Engine shows no such mana ability: it pays
+            return None
+        del taps[0]
+        self.counters["pay.trigger"] += 1
+        self._explanation = {"kind": decision.kind, "choice": actions[0].label or actions[0].id,
+                             "reason": f"{actions[0].label or actions[0].id}: the plan pays for the waiting trigger "
+                                       "with this mana.",
+                             "netPlan": {"model": MODEL, "proof": "waiting"}}
+        return decision.choose(actions[0])
 
     async def _answer_stack(self, decision: Decision) -> DecisionResponse | None:
         """Only the opponent's objects on the stack, no line held: Playbook v2's answer (an
@@ -2703,6 +2738,23 @@ def _trigger_payments(net: PetriNet, plan: Sequence[Step],
         out += [(frozenset(_names(_acting_card(net, t))), declined, discards if isinstance(discards, str) else None,
                  number if isinstance(number, int) else None)] * max(1, s.times)
     return out
+
+
+def _trigger_taps(net: PetriNet, rest: Sequence[Step]) -> tuple[PetriNet, frozenset[str], list[Step]] | None:
+    """The taps that come next in `rest`, when what follows them is a trigger of mine that pays as it
+    resolves (provenance `optional`): (the net, the trigger's card, one step per tap). None else."""
+    taps: list[Step] = []
+    for s in rest:
+        t = net.transitions[s.transition]
+        if t.kind == "mana" and not t.provenance.get("convoke"):
+            taps += [Step(s.transition)] * max(1, s.times)
+            continue
+        if not taps and t.kind == "trigger":
+            continue  # one that resolves before, without paying
+        if not taps or t.kind != "trigger" or t.side not in (None, "me") or not t.provenance.get("optional"):
+            return None
+        return net, frozenset(_names(_acting_card(net, t))), taps
+    return None
 
 
 def _paid_cards(action: Action) -> set[str]:
