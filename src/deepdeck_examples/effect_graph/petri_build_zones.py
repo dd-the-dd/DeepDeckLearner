@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -70,6 +70,12 @@ def _granted_returns(definition: Mapping[str, Any]) -> list[tuple[str, str, bool
                         isinstance(to, Mapping) and to.get("kind") == "battlefield":
                     found.append((f"rules[{index}].effects[{position}]", str(target.get("id")), bool(to.get("tapped"))))
     return found
+
+
+LOOKS = frozenset({"lookAtTopCards", "libraryTopCards", "revealFromTopUntilCount"})
+"""The effects (and the values bound) that show the top cards of a library."""
+AVERAGED = frozenset({"revealUntil", "revealTake", "revealRest"})
+"""The quantities of cards revealed that the net knows on average only (`quantities.evaluate_quantity`)."""
 
 
 def _library_effects(effects: Any, optional: bool = False) -> Iterator[tuple[Mapping[str, Any], bool]]:
@@ -846,7 +852,7 @@ class ZonesBuilder(TargetsBuilder):
             t.provenance = {**t.provenance, "discardNamed": q}
 
     def library_seen_leaves(self) -> None:
-        """The cards a player has looked at and ordered on top of their library (`libSeen`) are
+        """The cards a player has seen on top of their library (`libSeen`) are
         the first to leave it: a move that takes cards from the library (a draw, a mill) takes
         as many from the seen ones, down to none. Run once every transition exists."""
         for t in self.net.transitions.values():
@@ -881,27 +887,36 @@ class ZonesBuilder(TargetsBuilder):
                 if any(p.startswith(f"{library}:") for p, _ in t.inputs):
                     continue  # a move that names its card already
                 for name in names:
-                    # big while the library holds `name` only and no card on top is known (those
-                    # are named by `known_library_order`), else 0
+                    # big while the library holds `name` only (no copy of another name that may
+                    # be left) and no card on top is known (those are named by
+                    # `known_library_order`), else 0
                     only = Lin(big, ((big, f"{library}:{name}", False), (-big, library, False),
-                                     (-big, f"known:{side}", False)))
+                                     (-big, f"known:{side}", False),
+                                     *((-big * big, f"{library}:{other}", False) for other in names if other != name)))
                     moved = Least(taken[0], only)
                     t.inputs.append((f"{library}:{name}", moved))
                     t.outputs.append((self.net.place(f"{yard}:{name}", "card", side),
                                       moved if reached is taken[0] else Least(reached, only)))
 
+    def _rules_of(self, t: Transition) -> list[Mapping[str, Any]]:
+        """The rules whose effects a move does: its own, or a cast's spell abilities."""
+        rules = (self.definitions.get(str(t.side), {}).get(str(t.card)) or {}).get("rules") or []
+        rule = _node_at(rules, str(t.provenance.get("path") or ""))
+        # a cast's path is its mana cost: the card's spell abilities
+        return [rule] if isinstance(rule, Mapping) and "effects" in rule else \
+            [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] if t.kind == "cast" else []
+
     def _library_reordered(self, t: Transition) -> str | None:
         """"shuffle" when the move's rule shuffles its controller's library for sure, "order" when
         it puts cards of it back in an order its controller chooses or may shuffle it ("look at
         the top N, put them back in any order, you may shuffle"), else None."""
-        rules = (self.definitions.get(str(t.side), {}).get(str(t.card)) or {}).get("rules") or []
-        rule = _node_at(rules, str(t.provenance.get("path") or ""))
-        # a cast's path is its mana cost: the card's spell abilities
-        found = [rule] if isinstance(rule, Mapping) and "effects" in rule else \
-            [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] if t.kind == "cast" else []
+        found = self._rules_of(t)
         mine = {"controllerOf", "ownerOf", "you"}
         out: str | None = None
         for r in found:
+            # cards looked at that go back, on top or to the bottom, chosen or not
+            looks = any(effect.get("kind") in LOOKS or (effect.get("value") or {}).get("kind") in LOOKS
+                        for effect, _ in _library_effects(r.get("effects")) if isinstance(effect.get("value") or {}, Mapping))
             for effect, optional in _library_effects(r.get("effects")):
                 zone = effect.get("zone") or effect.get("to") or {}
                 if not isinstance(zone, Mapping) or zone.get("kind") != "library" or \
@@ -910,19 +925,113 @@ class ZonesBuilder(TargetsBuilder):
                 if effect.get("kind") == "shuffleZone" and not optional:
                     return "shuffle"
                 if effect.get("kind") == "shuffleZone" or \
-                        (effect.get("kind") == "moveCards" and effect.get("order")):
+                        (effect.get("kind") == "moveCards" and (effect.get("order") or looks)):
                     out = "order"
         return out
+
+    def known_library_picks(self) -> None:
+        """What a card taken out of my library by name may rest on. A search (CR 701.19) finds any
+        card that is there: a copy surely left, when some cards left the library unnamed (a mill
+        of unknown cards: the copies by name are then more than the cards left). A card taken
+        among the top N looked at (`lookedAt`) is one of those N: the known top ones, or any card
+        when the library holds no more than N. And a move that reveals cards until some are found,
+        or takes those of a kind among the top ones, gives a number of cards the net averages:
+        marked `averaged`, no proof plays it (`ChildGenerator.my_children`). Mine only: a pick of
+        the opponent's is left as free as it can be. Run once every transition exists."""
+        library = "lib:me"
+        names = sorted(p.split(":", 2)[2] for p in self.net.places if p.startswith(f"{library}:"))
+        for t in self.net.transitions.values():
+            if t.side != "me":
+                continue
+            if self._reveals_averaged(t):
+                t.provenance = {**t.provenance, "averaged": True}
+            name = t.provenance.get("picks")
+            if t.kind == "draw" or name not in names or not any(p == f"{library}:{name}" for p, _ in t.inputs):
+                continue
+            others = tuple((1.0, f"{library}:{other}", False) for other in names if other != name)
+            # copies of it >= 1 + the copies by name - the cards left: the others <= the cards left - 1
+            t.guards.append(Guard(library, ">=", Lin(1.0, others), ORDER))
+            looked = t.provenance.get("lookedAt")
+            if looked is not None:
+                tops = tuple((BIG_GUARD, f"top:me:{depth}:{name}", False)
+                             for depth in range(1, min(int(looked), self.known_depth) + 1))
+                t.guards.append(Guard(library, "<=", Lin(float(looked), tops), ORDER))
+
+    def _reveals_averaged(self, t: Transition) -> bool:
+        """Whether a move's rule shows the top cards of a library in a number, or takes a number of
+        them, that the net only averages (`AVERAGED`)."""
+        rules = (self.definitions.get(str(t.side), {}).get(str(t.card)) or {}).get("rules") or []
+        at = re.match(r"rules\[(\d+)\]", str(t.provenance.get("path") or ""))
+        indexes = [int(at.group(1))] if at and t.kind != "cast" else \
+            [i for i, r in enumerate(rules) if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] \
+            if t.kind == "cast" else []
+        return any((edge.get("quantity") or {}).get("kind") in AVERAGED
+                   for i in indexes for edge in self.edges.get(f"ability:{t.side}:{t.card}:{i}", ())
+                   if isinstance(edge.get("quantity") or {}, Mapping))
+
+    def _split(self, t: Transition, suffix: str, guards: Sequence[Guard], **changes: Any) -> Transition:
+        """Another way `t` goes, under `guards`: a move of its own (`suffix`), resolved from the
+        stack where `t` is."""
+        fields: dict[str, Any] = {name: list(getattr(t, name)) for name in
+                                  ("inputs", "reads", "outputs", "transfers", "resets")}
+        way = self.net.add(replace(t, id=f"{t.id}@{suffix}", guards=[*t.guards, *guards],
+                                   provenance=dict(t.provenance), **{**fields, **changes}))
+        for steps in self.net.resolvers.values():
+            at = next((i for i, step in enumerate(steps) if step is t), None)
+            if at is not None:
+                steps.insert(at + 1, way)
+        return way
+
+    def _order_looked_at(self, t: Transition, count: int, names: list[str], stack: list[list[str]],
+                         forget: list[str], shift: Any) -> None:
+        """My move `t` looks at the top `count` cards of my library and puts them back in the order
+        I choose. When I know which cards they are, they are mine to order (`ordered:me:name`, of
+        which the next draws are): all that is left, when it holds no more than `count`, else the
+        known top ones, those under them staying known in their order. Cards I ordered before and
+        have not drawn yet: with at least `count` left, the order is mine already. Otherwise which
+        cards I see is not known beforehand, and neither is the next draw. One way per case, never
+        two at once."""
+        library, known, ordered = "lib:me", "known:me", "ordered:me"
+        copies = tuple((1.0, f"{library}:{name}", False) for name in names)
+        fewer = Guard(ordered, "<=", const(count - 1), ORDER)
+        deeper = Guard(library, ">=", const(count + 1), ORDER)
+        whole = Guard(library, "<=", const(count), ORDER)
+        if t.kind == "cast" and not _is_type(self.definitions.get("me", {}).get(str(t.card)) or {}, "Instant"):
+            # a draw still asked for as a sorcery is cast is of a spell resolved before it
+            t.guards.append(Guard("drawReq:me", "<=", const(0), ORDER))
+        self._split(t, "ordered", [Guard(ordered, ">=", const(count), ORDER)])  # as it is
+        if count <= len(stack):
+            transfers, resets = shift(count)
+            self._split(
+                t, "top", [Guard(known, ">=", const(count), ORDER), deeper, Guard(ordered, "<=", const(0), ORDER)],
+                inputs=[*t.inputs, (known, const(count))],
+                outputs=[*t.outputs, (ordered, const(count)), *(
+                    (f"{ordered}:{name}", Lin(0.0, tuple((1.0, stack[depth][i], False) for depth in range(count))))
+                    for i, name in enumerate(names))],
+                transfers=[*t.transfers, *transfers], resets=[*t.resets, *resets])
+        unknown = [Guard(known, "<=", Lin(count - 1.0, ((BIG_GUARD, ordered, False),)), ORDER)] \
+            if count <= len(stack) else []
+        self._split(t, "unknown", [deeper, fewer, *unknown], resets=[*t.resets, *forget])
+        # some cards left it unnamed: which ones are left is not known
+        self._split(t, "unnamed", [whole, fewer, Guard(library, "<=", Lin(-1.0, copies, floor=-1.0), ORDER)],
+                    resets=[*t.resets, *forget])
+        t.guards += [whole, fewer, Guard(library, ">=", Lin(0.0, copies), ORDER)]
+        t.outputs += [(ordered, tokens(library)), *((f"{ordered}:{name}", tokens(f"{library}:{name}")) for name in names)]
+        t.resets += forget
 
     def known_library_order(self) -> None:
         """The cards a player knows on top of their library, in order (`top:side:depth:name`,
         `known_depth` deep, `known:side` of them; the reader fills them from the Engine's ordered
         library): a draw takes the known top card as itself (CR 121.1), the next one rising to the
-        top; with none known, a draw is the chance it was. A move that takes a set number of cards
-        from the top (a mill) moves the known ones up by that many; one that takes a card from
-        anywhere in the library (a search, then a shuffle, CR 701.20) or an unset number forgets
-        the order, and a search forgets the seen cards too (`libSeen`). Run once every transition
-        exists."""
+        top; with none known, a draw is the chance it was, however many cards of the library I
+        have seen (the names left are no order). Over them, the cards I looked at and put back in
+        the order I choose (`ordered:me`, `ordered:me:name`, `_order_looked_at`): the next draws
+        are those, in the order I like (`draw:me:name@ordered`), so each is mine to choose among
+        them. A move that takes a set number of cards from the top (a mill) moves the known ones up
+        by that many; one that takes a card from anywhere in the library (a search, then a shuffle,
+        CR 701.20) or an unset number forgets the order, and a search forgets the seen cards too
+        (`libSeen`); so does a card milled from, or put on, the cards I ordered: their order is
+        not written down. Run once every transition exists."""
         depth_of = self.known_depth
         for side in self.net.players:
             library = f"lib:{side}"
@@ -943,19 +1052,60 @@ class ZonesBuilder(TargetsBuilder):
                 return transfers, [gone]
 
             forget = [place for level in stack for place in level] + [known]
-            for t in list(self.net.transitions.values()):
+            moves = list(self.net.transitions.values())
+            looks: dict[str, int] = {}
+            """My moves that let me order the top cards, and how many (`_library_seen`)."""
+            for t in moves:
+                top_cards = next((w.a.constant() for p, w in t.outputs
+                              if p == f"libSeen:{side}" and isinstance(w, Least)), None)
+                # a limited move is counted by its id: it goes one way only, the order forgotten
+                if top_cards and side == t.side == "me" and t.max_fires is None and self._library_reordered(t) != "shuffle" \
+                        and not any(p == library for p, _ in t.inputs):
+                    looks[t.id] = int(top_cards)
+            ordered = f"ordered:{side}"
+            unordered: list[Guard] = []
+            if looks:
+                self.net.place(ordered, "rule", side)
+                forget += [ordered, *(self.net.place(f"{ordered}:{name}", "rule", side) for name in names)]
+                unordered = [Guard(ordered, "<=", const(0), ORDER)]
+
+            def apart(t: Transition, ordered: str = ordered, unordered: list[Guard] = unordered,
+                      forget: list[str] = forget) -> Transition | None:
+                """`t` made while cards I ordered are on top, with their order forgotten, `t` itself
+                being the move made while there are none; None when there never are."""
+                if not unordered:
+                    return None
+                if t.max_fires is not None:  # counted by its id: one way only, the order forgotten
+                    t.resets += forget
+                    return None
+                way = self._split(t, "ordered", [Guard(ordered, ">=", const(1), ORDER)], resets=[*t.resets, *forget])
+                t.guards += unordered
+                return way
+
+            for t in moves:
+                if t.id in looks:
+                    self._order_looked_at(t, looks[t.id], names, stack, forget, shift)
+                    continue
                 top = t.provenance.get("toTop")
                 if top in names and any(p == library for p, _ in t.outputs):
                     # a card put on top of the library: the known cards one deeper, it the known top,
                     # and one more seen card on top (`libSeen`): one known card pushed past
                     # `KNOWN_DEPTH` is still seen, a library seen whole stays seen whole
+                    seen = (self.net.place(f"libSeen:{side}", "rule", side, conserved=False), const(1))
+                    limited = t.max_fires is not None
+                    way = apart(t)
+                    if way is not None:
+                        way.outputs += [(stack[0][names.index(str(top))], const(1)), (known, const(1)), seen]
+                    if unordered and limited:
+                        t.outputs += [(stack[0][names.index(str(top))], const(1)), (known, const(1)), seen]
+                        continue
                     t.transfers += [(place, gone) for place in stack[-1]]
                     t.transfers += [(stack[depth][i], stack[depth + 1][i]) for depth in range(depth_of - 2, -1, -1)
                                     for i in range(len(names))]
                     t.resets.append(gone)
                     t.outputs += [(stack[0][names.index(str(top))], const(1)),
                                   (known, Least(const(1), Lin(float(depth_of), ((-1.0, known, False),), floor=0.0))),
-                                  (self.net.place(f"libSeen:{side}", "rule", side, conserved=False), const(1))]
+                                  seen]
                     continue
                 reordered = self._library_reordered(t) if t.side == side else None
                 if reordered:
@@ -971,23 +1121,28 @@ class ZonesBuilder(TargetsBuilder):
                 if not taken or any(p == library for p, _ in t.outputs):
                     continue
                 if t.kind == "draw":
-                    t.guards.append(Guard(known, "<=", const(0), ORDER))  # the chance: nothing known on top
                     name = next((p.split(":", 2)[2] for p, _ in t.inputs if p.startswith(f"{library}:")), None)
-                    if name is None:
-                        continue
-                    transfers, resets = shift(1)
-                    self.net.add(Transition(
-                        f"{t.id}@top", "draw", t.side, t.card, f"{t.label} (the known top card)",
-                        inputs=[*t.inputs, (stack[0][names.index(name)], const(1)), (known, const(1))],
-                        reads=list(t.reads), guards=t.guards[:-1], outputs=list(t.outputs),
-                        transfers=[*t.transfers, *transfers], resets=[*t.resets, *resets],
-                        urgent=t.urgent, priority=t.priority, provenance={**t.provenance, "knownTop": True}))
+                    if name is not None:
+                        transfers, resets = shift(1)
+                        self._split(t, "top", unordered,
+                                    inputs=[*t.inputs, (stack[0][names.index(name)], const(1)), (known, const(1))],
+                                    transfers=[*t.transfers, *transfers], resets=[*t.resets, *resets],
+                                    label=f"{t.label} (the known top card)")
+                        self.net.transitions[f"{t.id}@top"].provenance["knownTop"] = True
+                        if unordered:
+                            self._split(t, "ordered", [],
+                                        inputs=[*t.inputs, (f"{ordered}:{name}", const(1)), (ordered, const(1))],
+                                        label=f"{t.label} (of the cards I ordered)").provenance["ordered"] = True
+                    # the chance: nothing known on top
+                    t.guards += [Guard(known, "<=", const(0), ORDER), *unordered]
                     continue
                 milled = any(p == f"gy:{side}" and w is taken[0] for p, w in t.outputs) or \
                     any(p == f"libOut:{side}" and w is taken[0] for p, w in t.outputs)
                 count = taken[0].a if isinstance(taken[0], Least) else taken[0]
                 fixed = int(count.const) if isinstance(count, Lin) and not count.terms else 0
-                if milled and fixed >= 1:
+                picked = t.provenance.get("picks") in names
+                if milled and fixed >= 1 and not reordered and not picked:
+                    apart(t)
                     k = min(fixed, depth_of)
                     if any(p == f"gy:{side}" for p, _ in t.outputs):
                         # the known cards among those milled reach the graveyard as themselves; when
@@ -1003,10 +1158,26 @@ class ZonesBuilder(TargetsBuilder):
                     t.inputs.append((known, Least(const(float(k)), tokens(known))))
                     t.transfers += transfers
                     t.resets += resets
-                elif milled:
+                elif milled and not picked:
                     t.resets += forget
                 else:  # a card picked from the library: it is shuffled after
                     t.resets += [*forget, f"libSeen:{side}"]
+
+    def unnamed_library_draws(self) -> None:
+        """A draw of mine from a library that holds more cards than the copies I can name (a list
+        that is not complete): the card may be one of those, a card in hand with no name, so a
+        draw is not sure to be the one name left."""
+        library = "lib:me"
+        copies = tuple((1.0, p, False) for p in sorted(self.net.places) if p.startswith(f"{library}:"))
+        if not copies or "drawReq:me" not in self.net.places:
+            return
+        empty = [Guard(p, "<=", const(0), ORDER) for p in ("known:me", "ordered:me") if p in self.net.places]
+        self.net.add(Transition(
+            "draw:me@unnamed", "draw", "me", None, "me draws a card I cannot name",
+            inputs=[("drawReq:me", const(1)), (library, const(1)), ("libSeen:me", Least(const(1), tokens("libSeen:me")))],
+            guards=[Guard(library, ">=", Lin(1.0, copies), ORDER), *empty],
+            outputs=[("hand:me", const(1)), ("libOut:me", const(1)), *self.signal("cardDrawn:me")],
+            provenance={"unnamed": True}))
 
     def until_returns(self) -> None:
         """A card exiled until its source leaves the battlefield (CR 610.3a) returns under its

@@ -130,7 +130,6 @@ def summary(case: str, accelerate: bool) -> dict[str, Any]:
     return out
 
 
-INF = float("inf")
 PASS_TO_ATTACKS = "pass me main1 -> me beginCombat; pass me beginCombat -> me declareAttackers"
 TO_COMBAT = [("me", ["pass:me:main1", "pass:me:beginCombat"]), ("them", [])]
 THROUGH_BLOCKS = [("me", ["pass:me:declareAttackers"]), ("them", []), ("me", ["pass:me:declareBlockers"])]
@@ -157,8 +156,8 @@ SAME: dict[str, dict[str, Any]] = {
     "hidden-zap": {
         "status": "proven", "nodes": 6, "verified": True,
         "line": [*TO_COMBAT, ("me", ["attack:me:Bear"]), *THROUGH_BLOCKS],
-        "disproofs": {}, "h": [8, INF], "leaf": 0.996827,
-        "expectimax": {"status": "done", "nodes": 3, "moves": [(PASS_TO_ATTACKS, 0.935)]}},
+        "disproofs": {}, "h": [8, 1326], "leaf": 0.996827,
+        "expectimax": {"status": "done", "nodes": 3, "moves": [(PASS_TO_ATTACKS, 0.942)]}},
 }
 """Cases with no pump: loop acceleration on or off gives the same values."""
 

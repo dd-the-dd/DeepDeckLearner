@@ -74,7 +74,6 @@ def test_the_opponents_draw_is_a_chance_node_even_with_my_library_known() -> Non
     net, marking = _position([OX, ELK], **{"drawReq:opponent": 1, "lib:opponent": 9, "libSize:opponent": 9})
     search = AndOrSearch(net, "me")
     root = Node(net.settle(marking), mine=True)
-    assert search.chosen_draw(root.marking)  # my own draws are mine to choose, theirs are not
     chance = [child for _, child in search._chance(root, search.my_children(root)) if child.outcomes is not None]
     assert len(chance) == 1 and not chance[0].mine
     drawn = [steps[-1].transition for steps, _ in chance[0].outcomes or []]

@@ -1252,6 +1252,29 @@ hidden from me: a move that names a card does not count the copies drawn this wa
 Not covered: in the branch of each card drawn, my other moves may still differ from those of the other
 branches, although I could not tell them apart in the game.
 
+#### My own draws: the order of my library (`known_library_order`, `known_library_picks`)
+
+Seeing my library says which cards are left, not their order. A draw of mine is one of three things:
+
+- certain, when the top card is known (`top:me:<depth>:<card>`: the Engine shows my library in order,
+  or I put the card there), or when one card name is left;
+- mine to choose, among the cards I looked at and may put back on top in any order (`ordered:me`,
+  `ordered:me:<card>`; a scry counts, since it may keep them all). Only when I know which cards they
+  are: the look covers all that is left (the move itself), or the known top cards (`@top`, those under
+  them staying known). Otherwise (`@unknown`, `@unnamed`) the look orders nothing the net can use;
+- chance: a proof answers every card name left, and a card with no name when the library holds more
+  cards than the net can name (`draw:me@unnamed`).
+
+The net keeps at most `KNOWN_DEPTH_CAP` known cards: past them a draw is chance. A mill of an unset
+number, a card taken from the library, or a card milled from (or put on) the cards I ordered forgets
+the order. A mill names the known top cards, or the only name left. A card taken among the top N
+looked at is one of the known top N, or any card when no more than N are left. A search finds only a copy
+surely left. A move that reveals cards until some are found is averaged by the net (`averaged`), so
+no proof plays it.
+
+Not covered: a draw asked for stands for a trigger I may answer too, so a card put on top while it waits
+is the one drawn, even when that draw would already have been made.
+
 #### A removal aimed at a creature that blocks (`removed_blockers`)
 
 Once blocks are declared, an instant that destroys, exiles or returns a creature may take one that

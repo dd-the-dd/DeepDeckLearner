@@ -3218,9 +3218,11 @@ def _drawn_as_shown(net: PetriNet, player: str, marking: Mapping[str, float],
         side, _, name = rest.partition(":")
         if zone != "hand" or side != player or not name:
             continue
-        t = net.transitions.get(f"draw:{player}:{name}")
+        # the known top card, one of those I ordered, or any card
+        ways = [t for way in ("@top", "@ordered", "") if (t := net.transitions.get(f"draw:{player}:{name}{way}"))]
         for _ in range(int(shown - seen.get(place, 0.0))):
-            if t is None or current.get(request, 0.0) < 1 or not net.enabled(current, t):
+            t = next((t for t in ways if net.enabled(current, t)), None)
+            if t is None or current.get(request, 0.0) < 1:
                 break
             current = net.fire(current, t)
             drew = True

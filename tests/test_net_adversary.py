@@ -428,10 +428,12 @@ def test_a_draw_i_do_not_choose_is_proven_only_when_every_card_wins() -> None:
     net, marking = drawing({"Bolt": 1, "Mountain": 3})
     result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
     assert result.status == "unproven"  # a Mountain may come: no win this turn (a later one may)
-    net, marking = drawing({"Bolt": 1, "Mountain": 3}, seen=4)  # the whole library seen and ordered
+    net, marking = drawing({"Bolt": 1, "Mountain": 3}, seen=4)  # seen whole: the order is not known for all that
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "unproven"
+    marking.update({"known:me": 1, "top:me:1:Bolt": 1})  # the top card is known
     result = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
     assert result.status == "proven"
-    assert "draw:me:Bolt" in [s.transition for steps, side in result.line if side == "me" for s in steps]
+    assert "draw:me:Bolt@top" in [s.transition for steps, side in result.line if side == "me" for s in steps]
     net, marking = drawing({"Bolt": 2})  # one card name left: no choice to make
     assert AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
 
