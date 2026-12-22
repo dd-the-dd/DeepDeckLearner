@@ -287,6 +287,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._later: list[Step] = []
         """The plan's steps after the move being paid for (`_pay`): its rest, once it is made."""
         self._rest: tuple[PetriNet, list[Step]] | None = None
+        self._resolved_before: int | None = None  # `_note_resolved`: the last event it has seen
         """The plan's steps after its last move played (`_first_action`), in its net: what the
         choices made as the move resolves follow (the order of its triggers, a copy's target)."""
         self._delves: tuple[Counter[str], int, frozenset[str]] | None = None
@@ -2224,6 +2225,29 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return self._aimed_choice(decision, action, "planned.delve", reason)
         return None
 
+    def _note_resolved(self, decision: Decision) -> None:
+        """Take the triggers of mine that have resolved since the last decision (the Engine's
+        `triggeredAbilityResolved` events) off the rest of the plan (`_rest`), one step of their card
+        each: two triggers of one card set off one after the other are two steps."""
+        events = decision.game.raw.get("events")
+        seen, self._resolved_before = self._resolved_before, _last_sequence(events)
+        if self._rest is None or seen is None or not isinstance(events, list):
+            return
+        net, rest = self._rest
+        for event in events:
+            if not isinstance(event, Mapping) or event.get("kind") != "triggeredAbilityResolved" or \
+                    event.get("playerId") != decision.player_id or \
+                    not isinstance(event.get("sequence"), int) or event["sequence"] <= seen:
+                continue
+            names = _names(getattr(decision.game.card(str(event.get("cardInstanceId"))), "name", None))
+            done = next((k for k, s in enumerate(rest) if net.transitions[s.transition].kind == "trigger"
+                         and names & {_fold(str(_acting_card(net, net.transitions[s.transition])))}), None)
+            if done is not None:
+                step = rest[done]
+                rest = [*rest[:done], *([Step(step.transition, step.times - 1)] if step.times > 1 else []),
+                        *rest[done + 1:]]
+        self._rest = (net, rest) if rest else None
+
     def _planned_trigger_order(self, decision: Decision) -> DecisionResponse | None:
         """The order of my triggers put on the stack at once (`triggerOrder`): the one whose step
         comes first in the rest of the plan (`_rest`) resolves first."""
@@ -2242,9 +2266,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if index is not None:
                 ranked.append((index, action))
         ranked.sort(key=lambda r: r[0])
-        if not ranked or len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
-            return None
-        action = ranked[0][1]
+        tied = [a for k, a in ranked if k == ranked[0][0]]
+        if not tied or len({a.label for a in tied}) > 1:
+            return None  # (the same trigger of two copies of a card: either one)
+        action = tied[0]
         return self._aimed_choice(decision, action, "planned.triggerOrder",
                                   f"{action.label or action.id}: the plan resolves this trigger first.")
 
@@ -2321,6 +2346,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
         self._note_shortcut(decision)
+        self._note_resolved(decision)
         response = await super().make_decision(decision)
         if isinstance(self._explanation, dict):
             # at the top and in `netPlan` (a bench trace keeps only `netPlan`)
@@ -2351,6 +2377,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._misplay = None
         self._paying = None
         self._unoffered = set()
+        self._resolved_before = None
         await super().on_game_start(game, known_deck)
 
     # -- report
