@@ -10,7 +10,14 @@ import pytest
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.cast_profile import cast_profile, parse_cost
 from deepdeck_examples.effect_graph.hypothesis_verifier import Verifier, victory
-from deepdeck_examples.effect_graph.line_odds import Alternative, DeckView, Group, LineModel, cost_key, exact_curve
+from deepdeck_examples.effect_graph.line_odds import (
+    Alternative,
+    DeckView,
+    Group,
+    LineModel,
+    cost_key,
+    exact_curve,
+)
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
 SELF = {"kind": "self"}
