@@ -257,7 +257,7 @@ for it. Beside a build, a reading took more than twice as long. The build ends l
 thread), `net.waited`, `net.stale` and `net.failed` (made again on the decision's time).
 
 `summary()["netValue"]` counts `planned`, `premoved`, `forced` (nothing but a pass to choose),
-`resolving`, `replan.*`, `truncated`, `noTime`, `overBudget`; `valueMs` has the time per decision,
+`resolving`, `replan.*`, `truncated` (of which `outOfTime`, `atCap`: a reading may be both), `noTime`, `overBudget`; `valueMs` has the time per decision,
 planned and not.
 
 ## Which decision does what
@@ -296,8 +296,15 @@ follows the plan costs next to nothing. The Engine's deadline still bounds each 
 on. `decision_record()["quick"]` keeps that first choice (its best line, how much it read, what limited it) and
 `changed`: whether the added time changed what is played.
 
-`limits`, in the record, names what left something out of a reading: `clock`, or a cap that no time lifts:
+`limits`, in the record, names what left something out of a reading: `clock`, or a cap:
 `lines` (64), `attacks` (32 per position), `answers` (6 cards a side), `blocks` (more declarations than `width`).
+
+**Wider when time is left.** With `turn_ms`, a reading that has read everything under the caps goes on, a step at
+a time: twice the answers while some are left out, then twice the lines and the attacks, then a third play before
+the attack. Each step reads all the lines again (the tables have what was read) and begins only when three times
+the last one's time is left. The last complete pass is the answer: one the clock cuts replaces nothing. `passes`
+counts the complete ones and `reach` says what the one that gave the choice was allowed (`width`, `moves`,
+`answers`, `lines`, `attacks`). Without `turn_ms` the caps are never raised.
 
 `decision_record()` says what the last decision did (the counters it moved, the two best lines and
 Playbook v2's with their values, the time by phase). `scripts/science_bench.py` keeps it per game
@@ -314,7 +321,8 @@ decision's explanation:
 | `scenarios` | for that line: `scenario` (1, 2 or 3), `name`, `answer`, `holds` (the chance that they can make it), `probability` (its weight), `value`, `line` (what each side does) |
 | `myLine`, `theirLine` | my best line and the opponent's best line with no intervention (given even when no answer exists) |
 | `lines` | the other lines' values |
-| `truncated`, `bounded` | a cap or the clock left something out |
+| `truncated`, `bounded` | a cap or the clock left something out: `atCap`, `outOfTime` |
+| `passes`, `reach` | the complete passes over the lines, and what the last one was allowed |
 
 ## What it does not do yet
 

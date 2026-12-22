@@ -365,7 +365,8 @@ class NetValueAgent(Agent):
             ranked = sorted(choice.lines, key=Choice.rank, reverse=True)
             out.update({"best": [[line.label, round(line.value, 4)] for line in ranked[:2]],
                         "lines": len(ranked), "readings": choice.readings, "width": choice.width,
-                        "standing": round(choice.standing, 4), "moves": self.moves, "limits": sorted(choice.limits)})
+                        "standing": round(choice.standing, 4), "moves": self.moves, "limits": sorted(choice.limits),
+                        "passes": choice.passes, "reach": dict(choice.reach)})
             if self._quick is not None:
                 out["quick"] = self._quick
             if self._policy is not None:
@@ -418,16 +419,16 @@ class NetValueAgent(Agent):
         search = self._search(seat.net, seat.andor)
         holdings = planner._holdings(decision, seat.net, root)
 
-        def read(seconds: float, liked: Callable[[Line], bool] | None) -> Choice:
+        def read(seconds: float, liked: Callable[[Line], bool] | None, widen: bool = False) -> Choice:
             return search.choose(root, holdings, settled=priority, moves=self.moves if priority else 0,
                                  replies=priority, max_seconds=seconds,
                                  origin=going_on.origin if going_on is not None else None, prefer=liked,
-                                 lone=decision.kind == "blockers", early=self.early)
+                                 lone=decision.kind == "blockers", early=self.early, widen=widen)
 
         def go_on(seconds: float, halted: Callable[[], bool]) -> None:
             search.e.halted = halted
             try:
-                read(seconds, None)
+                read(seconds, None, self.turn_ms is not None)
             finally:
                 search.e.halted = None
 
@@ -442,15 +443,20 @@ class NetValueAgent(Agent):
         self._choice = choice
         if choice.truncated:
             self.value_counters["truncated"] += 1
+        if choice.out_of_time:
+            self.value_counters["outOfTime"] += 1
+        if choice.at_cap:
+            self.value_counters["atCap"] += 1
         if choice.best is None and choice.lines:
             self.value_counters["lone"] += 1  # (one line read, its rivals not: no choice was made)
         return choice if choice.best is not None else None
 
-    def _read_on(self, read: Callable[[float, Callable[[Line], bool] | None], Choice], seconds: float,
+    def _read_on(self, read: Callable[..., Choice], seconds: float,
                  prefer: Callable[[Line], bool] | None) -> Choice:
         """The reading a decision of `max_ms` has time for, then, with more time (`turn_ms`), the same one
-        begun again with all of it: what was read is in the tables. The first is kept (`_quick`), so a game
-        says which choices the time changed."""
+        begun again with all of it: what was read is in the tables, and once all is read the caps are raised
+        (`ScenarioSearch._widen`). The first is kept (`_quick`), so a game says which choices the time
+        changed; it stands when the second had fewer complete passes."""
         spent = time.perf_counter() - self._started
         short = max(self.max_ms * (1 - RESERVE) / 1000 - spent, min(EARLY_MS, self.max_ms / 4) / 1000)
         if self.turn_ms is None or seconds <= short:
@@ -459,14 +465,15 @@ class NetValueAgent(Agent):
         first = choice = read(short, prefer)
         ms = 1000 * (time.perf_counter() - began)
         left = self._left()
-        if first.cut and left > 0:
-            more = read(left, prefer)
+        if first.open and left > 0:
+            more = read(left, prefer, True)
             more.readings += first.readings
             more.seconds = time.perf_counter() - began
-            if more.best is not None or first.best is None:
+            if first.best is None or more.best is not None and more.passes >= first.passes:
                 choice = more
         self._quick = {**self._outcome(first, prefer), "ms": round(ms, 1), "lines": len(first.lines),
-                       "readings": first.readings, "width": first.width, "limits": sorted(first.limits)}
+                       "readings": first.readings, "width": first.width, "limits": sorted(first.limits),
+                       "passes": first.passes, "reach": dict(first.reach)}
         self._quick["changed"] = self._quick["plays"] != self._outcome(choice, prefer)["plays"]
         return choice
 

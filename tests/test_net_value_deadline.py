@@ -55,8 +55,8 @@ def decided(agent: NetValueAgent, clock: Clock, asked: Decision) -> tuple[Any, f
 
 
 def test_every_step_looks_at_the_clock(clock: Clock) -> None:
-    # each look costs 10 ms: the readings take many times the budget
-    agent = ready(line_values=True)
+    # each look costs 10 ms: the readings take many times the budget (no thread may look at it meanwhile)
+    agent = ready(line_values=True, ponder=False)
     clock.step = 10
     move, took = decided(agent, clock, facing_the_wurm(resolved=False))
     assert move in ("pass", "cast") and took < 400 + 150 and agent.value_counters["truncated"] >= 1
