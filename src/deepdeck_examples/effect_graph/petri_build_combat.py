@@ -20,6 +20,7 @@ from .petri_kinds import (
     UNKNOWN_KINDS,
     _lasting,
     _present,
+    in_play_places,
     lineage,
     power_of,
     toughness_left,
@@ -397,6 +398,35 @@ class CombatBuilder(AbilitiesBuilder):
         if a[0] == b[0]:
             return a[1] in lineage(b[1], second) or b[1] in lineage(a[1], first)
         return a[1].startswith("stolen:") != b[1].startswith("stolen:")
+
+    def turn_bonuses_leave(self) -> None:
+        """A bonus or malus until end of turn is on the creatures there as it was given (CR 611.2c):
+        a creature that enters later, or comes back (a new object, CR 400.7), does not have it. A
+        kind's (`boostEot`, `toughEot`) is spent once no creature of the kind is left, nor of a kind
+        that reads it (derived from it, `lineage`, or that becomes it again in cleanup, `base`).
+        One entering while another of its kind is there still shares it. Run once every move that
+        gives such a bonus is made: only the kinds one is given to have the move, and not those a
+        trigger reads (its last known power, CR 608.2h, once the creature has left)."""
+        given = {p for t in self.net.transitions.values() for p, _ in t.outputs
+                 if p.startswith(("boostEot:", "toughEot:"))}
+        read = {p for t in self.net.transitions.values() if t.kind == "trigger"
+                for _, w in (*t.inputs, *t.outputs) for p in w.places()}
+        for (q, kind), info in sorted(self.net.kinds.items()):
+            places = [p for p in (f"boostEot:{q}:{kind}", f"toughEot:{q}:{kind}") if p in given]
+            if not places or kind in UNKNOWN_KINDS or read & set(places):
+                continue
+            readers = [k for (s, k), other in sorted(self.net.kinds.items())
+                       if s == q and (k == kind or kind in lineage(k, other) or other.get("base") == kind)]
+            there = [p for k in readers for p in in_play_places(self.net, q, k)]
+            gone = Guard(there[0], "<=", Lin(0.0, tuple((-1.0, p, False) for p in there[1:]), floor=-BIG_GUARD))
+            for name, op, least in (("up", ">=", 1e-9), ("down", "<=", -1e-9)):
+                if name == "down" and (q, kind) not in self.shrunk:
+                    continue
+                marked = places[0] if name == "up" else places[-1]
+                self.net.add(Transition(
+                    f"eot:{q}:{kind}:{name}:leaves", "clear", q, info.get("card"),
+                    f"what {kind} got until end of turn leaves with it", urgent=True,
+                    guards=[Guard(marked, op, carried_const(least)), gone], resets=list(places)))
 
     def marks_follow(self) -> None:
         """A creature that changes kind stays the same object (CR 613: a grant, an Aura, an

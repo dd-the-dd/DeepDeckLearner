@@ -221,6 +221,7 @@ class NetBuilder(RiotBuilder):
         self.targeted_pumps()
         self.walkers_die()
         self.self_pumps_shared()
+        self.turn_bonuses_leave()
         self.lost_players_triggers()
         self.delves()
         self.attacks_declared_first()

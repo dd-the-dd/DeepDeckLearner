@@ -45,3 +45,15 @@ def test_a_creature_with_no_toughness_dies_before_the_next_trigger_resolves() ->
     after = net.settle(marking)
     assert after.get("bf:me:Bear", 0) == 0 and after.get("trig:me:Mourner:0", 0) == 0
     assert after.get("lifeGained:me", 0) == 0  # it counts the creatures left as it resolves
+
+
+def test_a_creature_entering_later_does_not_have_the_earlier_malus() -> None:
+    net = _net()
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Bear": 1, "bf:me:Mourner": 1, "creatures:me": 2, "perms:me": 2,
+                    "trig:me:Blight:0:installed0": 1})
+    after = net.settle(marking)
+    assert after["bf:me:Bear"] == 1 and after["toughEot:me:Bear"] == -1  # it was there
+    assert after["gy:me:Mourner"] == 1 and after.get("toughEot:me:Mourner", 0) == 0
+    after.update({"new:me:Mourner": 1, "creatures:me": 2, "perms:me": 2})  # it comes back
+    assert net.settle(after)["new:me:Mourner"] == 1
