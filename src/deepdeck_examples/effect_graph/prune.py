@@ -30,6 +30,7 @@ import copy
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
+from .pace import breathe
 from .petri import PetriNet, Transition
 
 
@@ -70,6 +71,7 @@ def closure(net: PetriNet, marked: Iterable[str]) -> tuple[set[str], set[str]]:
     waiting: dict[str, list[str]] = defaultdict(list)
     ready: list[str] = []
     for tid, t in net.transitions.items():
+        breathe()
         needs = _needs(t)
         missing[tid] = len(needs)
         for place in needs:

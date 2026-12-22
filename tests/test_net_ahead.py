@@ -27,7 +27,8 @@ from test_net_adversary import (
 from test_net_value import PASS, agent_with, facing_the_wurm, plan, race
 
 from deepdeck_examples.effect_graph.cast_profile import _walk
-from deepdeck_examples.effect_graph.mover import Mover, _form, _shape
+from deepdeck_examples.effect_graph.mover import Mover, _form, _shape, mana_classes
+from deepdeck_examples.effect_graph.pace import breathe, paced
 from deepdeck_examples.effect_graph.petri import PetriNet, build_petri_net
 from deepdeck_examples.effect_graph.petri_build_casts import CastsBuilder
 from deepdeck_examples.effect_graph.petri_net import _transition_key, _transition_outline
@@ -75,6 +76,60 @@ def test_a_job_is_made_once_and_the_newest_one_waiting_replaces_the_others() -> 
     assert last.wait(WAIT) and first.value == "a" and last.value == "c" and not skipped.done and made == ["a", "c"]
     assert ahead.finished() == [first, last] and ahead.finished() == []
     assert ahead.ask("c", job("new")) is not last
+
+
+def test_a_job_stands_still_while_a_decision_reads() -> None:
+    ahead, count = Ahead(), [0]
+    began, stop = threading.Event(), threading.Event()
+
+    def make() -> str:
+        while not stop.is_set():
+            breathe()
+            count[0] += 1
+            began.set()
+            time.sleep(0.001)
+        return "made"
+
+    job = ahead.ask("a", make)
+    assert began.wait(WAIT)
+    with ahead.held():
+        time.sleep(0.05)  # (it is at its next breath by now)
+        still = count[0]
+        stop.set()
+        time.sleep(0.05)
+        assert count[0] == still and not job.done
+    assert job.wait(WAIT) and job.value == "made" and 0.04 <= job.held < WAIT
+    until(lambda: bool(ahead.job_ms))
+    breathe()  # (no other thread is held)
+
+
+def test_a_net_made_with_stops_is_the_same_net() -> None:
+    def made() -> tuple[Any, Any]:
+        net = build_petri_net([BEAR, OX, MOUNTAIN], [WURM, MOUNTAIN])
+        return net.to_dict(), mana_classes(net, [t for t in net.transitions.values() if t.kind == "mana"])[0]
+
+    stops = [0]
+
+    def wait() -> None:
+        stops[0] += 1
+
+    alone = made()
+    with paced(wait):
+        assert made() == alone
+    assert stops[0] > len(alone[0]["transitions"])
+
+
+def test_the_build_is_held_during_the_reading_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = agent_with(BEAR, MOUNTAIN)
+    choose, free = ScenarioSearch.choose, []
+
+    def looked(*args: Any, **options: Any) -> Any:
+        free.append(agent.ahead._free.is_set())
+        return choose(*args, **options)
+
+    monkeypatch.setattr(ScenarioSearch, "choose", looked)
+    asyncio.run(agent.make_decision(facing_the_wurm(resolved=False)))
+    assert free and not free[0] and agent.ahead._free.is_set()
 
 
 def test_a_job_that_fails_says_why_and_the_thread_goes_on() -> None:

@@ -24,6 +24,7 @@ import warnings
 from collections.abc import Mapping
 from typing import Any
 
+from .pace import breathe
 from .petri import COLORS, Expr, Least, Lin, PetriNet, Unless
 
 try:  # the compiled kernel is optional
@@ -138,6 +139,7 @@ def build_net_kernel(net: PetriNet) -> Any:
         "side_pool", "side_col", "maxf", "fired_place", "urgent", "in_dup", "in_twice", "u_list", "u_prio", "always")}
     sides: dict[str, int] = {}
     for t in tobjs:
+        breathe()
         for key, place_key, expr_key, items in (("in0", "in_place", "in_expr", t.inputs),
                                                 ("rd0", "rd_place", "rd_expr", t.reads),
                                                 ("ou0", "ou_place", "ou_expr", t.outputs)):

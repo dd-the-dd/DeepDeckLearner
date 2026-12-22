@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .pace import breathe
 from .petri_zones import COLORS
 
 SCHEMA = "deepdeck-effect-graph/v2"
@@ -273,6 +274,7 @@ class PetriNet:
         return place_id
 
     def add(self, transition: Transition) -> Transition:
+        breathe()
         base, n = transition.id, 1
         while transition.id in self.transitions:
             n += 1
@@ -445,7 +447,11 @@ def merge_duplicates(net: PetriNet) -> None:
     (`max_fires`, counted per id) is kept as it is."""
     kept: dict[tuple[Any, ...], Transition] = {}
     alias: dict[str, Transition] = {}
-    outlines = {tid: _transition_outline(t) for tid, t in net.transitions.items() if t.max_fires is None}
+    outlines: dict[str, Any] = {}
+    for tid, t in net.transitions.items():
+        breathe()
+        if t.max_fires is None:
+            outlines[tid] = _transition_outline(t)
     alike = Counter(outlines.values())
     for tid, t in list(net.transitions.items()):
         if t.max_fires is not None or alike[outlines[tid]] == 1:

@@ -14,7 +14,8 @@ nothing is shared while it is being written. A thought uses the caller's objects
 
 **What it costs.** At most one core per agent: Python runs one thread of a process at a time, so a job
 that runs while the agent (or another agent of the process) computes slows it down, and one that runs
-while the process waits for the Engine costs a core that was idle.
+while the process waits for the Engine costs a core that was idle. So a decision reads under `held`: the
+job that runs stops at its next `pace.breathe` and goes on when the reading is over.
 """
 
 from __future__ import annotations
@@ -22,8 +23,10 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterator
 from typing import Any
+
+from .effect_graph.pace import paced
 
 
 class Job:
@@ -36,6 +39,9 @@ class Job:
         self.error: Exception | None = None
         self.began: float | None = None
         self.ms = 0.0
+        """How long it took, the time it was held left out."""
+        self.held = 0.0
+        """The seconds it stood still for a reading (`Ahead.held`)."""
         self._done = threading.Event()
 
     @property
@@ -46,13 +52,21 @@ class Job:
         """Whether it is done, after at most `seconds`."""
         return self._done.wait(max(0.0, min(seconds, threading.TIMEOUT_MAX)))
 
-    def run(self) -> None:
+    def run(self, free: threading.Event) -> None:
+        """Make the value, standing still while `free` is not set."""
+        def wait() -> None:
+            if not free.is_set():
+                stopped = time.perf_counter()
+                free.wait()
+                self.held += time.perf_counter() - stopped
+
         self.began = time.perf_counter()
         try:
-            self.value = self.make()
+            with paced(wait):
+                self.value = self.make()
         except Exception as error:  # noqa: BLE001 - the caller reads it
             self.error = error
-        self.ms = 1000 * (time.perf_counter() - self.began)
+        self.ms = 1000 * (time.perf_counter() - self.began - self.held)
 
     def over(self) -> None:
         self._done.set()
@@ -70,6 +84,9 @@ class Ahead:
         self._thought: Callable[[Callable[[], bool]], None] | None = None
         self._thinking = False
         self._halt = threading.Event()
+        self._free = threading.Event()
+        """Off while a decision reads (`held`)."""
+        self._free.set()
         self._thread: threading.Thread | None = None
         self.job_ms: list[float] = []
         self.thought_ms = 0.0
@@ -100,7 +117,7 @@ class Ahead:
                 return 0.0
             each = self.job_ms[-1] / 1000
             running = self._running
-            spent = time.perf_counter() - running.began if running is not None and running.began is not None else 0.0
+            spent = time.perf_counter() - running.began - running.held if running is not None and running.began is not None else 0.0
             left = max(0.0, each - spent) if running is not None else 0.0
             return left if job is running else left + each
 
@@ -117,6 +134,16 @@ class Ahead:
             self._thought = None
             self._halt.set()
             self._turn.wait_for(lambda: not self._thinking)
+
+    @contextlib.contextmanager
+    def held(self) -> Iterator[None]:
+        """The job that runs stands still during the block (from its next `pace.breathe`). Never wait
+        for a job inside it."""
+        self._free.clear()
+        try:
+            yield
+        finally:
+            self._free.set()
 
     def clear(self) -> None:
         """Forget every job that is not running, and the thought."""
@@ -145,7 +172,7 @@ class Ahead:
                     self._thread = None
                     return
             if job is not None:
-                job.run()
+                job.run(self._free)
                 with self._turn:
                     self._running = None
                     self._done[job.key] = job

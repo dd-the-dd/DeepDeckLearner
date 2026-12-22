@@ -233,6 +233,10 @@ The cost is at most one core for each agent, and the thread only exists while it
 one thread of a process at a time: while another agent of the same process computes, the two share
 one core and both are slower. Time spent waiting for the Engine is where the thread gains.
 
+**A reading goes first** (`Ahead.held`). While a decision reads its lines, a net being built stands still
+(`effect_graph/pace.py`: the building loops look once per transition) and goes on once the reading is
+over. Beside a build, a reading took more than twice as long. The build ends later by the time it lost.
+
 `summary()` has `aheadMs` (the builds) and `ponderMs`; `netValue` counts `net.ahead` (nets taken from the
 thread), `net.waited`, `net.stale` and `net.failed` (made again on the decision's time).
 

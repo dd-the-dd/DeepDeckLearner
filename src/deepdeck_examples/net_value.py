@@ -400,7 +400,7 @@ class NetValueAgent(Agent):
         if left <= 0:
             self.value_counters["noTime"] += 1  # (the net took it all; the next decision has it)
             return None
-        with planner.clock.phase("winShare"):
+        with planner.clock.phase("winShare"), self.ahead.held():
             choice = read(left, prefer)
         if not choice.cut:
             self._rest = None

@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .landmarks import expr_places
+from .pace import breathe
 from .petri import BATTLEFIELD_ZONES, Lin, PetriNet, Transition
 from .relaxed import CHOICES
 from .search import MAX_BATCH, PLENTY, Step, marking_key
@@ -430,6 +431,8 @@ def _swap(place: str, a: str, b: str) -> str:
 
 def _form(t: Transition, a: str = "", b: str = "") -> tuple[Any, ...]:
     """`t` without its id, every place of card `a` renamed to card `b`'s and back."""
+    breathe()
+
     def weight(w: Any) -> str:
         text = repr(w)
         moved = [(q, _swap(q, a, b)) for q in sorted(w.places()) if _swap(q, a, b) != q]
@@ -468,6 +471,7 @@ def mana_classes(net: PetriNet, mana: Sequence[Transition]) -> tuple[dict[str, i
         abilities[str(m.card or m.id)].append(m)
     touching: dict[str, set[str]] = defaultdict(set)
     for t in net.transitions.values():
+        breathe()
         places = {p for p, _ in [*t.inputs, *t.reads, *t.outputs]} | {g.place for g in t.guards} | set(t.resets) \
             | {p for pair in t.transfers for p in pair}
         for _, w in [*t.inputs, *t.reads, *t.outputs]:
