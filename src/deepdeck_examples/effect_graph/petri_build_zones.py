@@ -765,17 +765,16 @@ class ZonesBuilder(TargetsBuilder):
         hidden: their discard is forced and unnamed (their named cards stay), as many as the hand
         holds up to the count. With a way out ("unless you discard a land"), I may instead discard
         one card the filter accepts while the whole count still waits. A discard at random
-        (`discardRandom:`) has the same moves, marked `random`: chance makes one of them, not me
+        (`discardReq:<player>:random`) has the same moves, marked `random`: chance makes one of them, not me
         (`by_chance`, `ChildGenerator._chance`)."""
-        requests = sorted(p for p in self.net.places if p.startswith(("discardReq:", "discardRandom:"))) + \
-            sorted(self.discard_unless)
+        requests = sorted(p for p in self.net.places if p.startswith("discardReq:")) + sorted(self.discard_unless)
         waits = [Guard(place, "<=", const(0), ORDER) for place in requests]
         for place in requests:
-            q = self.discard_unless[place][0] if place in self.discard_unless else place.split(":", 1)[1]
+            q = self.discard_unless[place][0] if place in self.discard_unless else place.split(":")[1]
             hand = f"hand:{q}"
             after = [Guard(f"drawReq:{q}", "<=", const(0), ORDER)] if f"drawReq:{q}" in self.net.places else []
-            random = place.startswith("discardRandom:")
-            tag = "" if place.startswith("discardReq:") else "@random" if random else \
+            random = place.startswith("discardReq:") and place.endswith(":random")
+            tag = "@random" if random else "" if place.startswith("discardReq:") else \
                 f"@{place.split(':', 1)[1].rsplit(':', 1)[0]}"
             base = f"discard:{q}{tag}"
             moved = [(f"gy:{q}", const(1)), (f"discarded:{q}", const(1))]
@@ -800,7 +799,7 @@ class ZonesBuilder(TargetsBuilder):
                 self.net.add(Transition(
                     f"{base}:hidden?", "discard", q, None, f"{q} discards a card the net does not name",
                     guards=[hidden, *after], **unnamed))  # type: ignore[arg-type]
-            if place.startswith("discardReq:"):
+            if place.startswith("discardReq:") and not random:
                 self._named_request_discards(place, q, names)
             way_out = self.discard_unless.get(place)
             for c in names:

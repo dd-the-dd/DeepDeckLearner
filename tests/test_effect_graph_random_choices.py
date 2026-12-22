@@ -71,7 +71,7 @@ def _proven(card: str, hand: list[str], graveyard: list[str] | None = None) -> b
 
 def test_a_card_discarded_at_random_is_chance() -> None:
     net, marking = _position("Fumble", ["Spark"])
-    marking.update({"discardRandom:me": 1, "hand:me": 2, "hand:me:Fumble": 0, "hand:me:Pebble": 1})
+    marking.update({"discardReq:me:random": 1, "hand:me": 2, "hand:me:Fumble": 0, "hand:me:Pebble": 1})
     search = AndOrSearch(net, "me")
     node = Node(net.settle(marking), mine=True)
     children = search._chance(node, search.my_children(node))
@@ -103,4 +103,4 @@ def test_as_many_cards_go_as_were_picked_at_random() -> None:
     net = build_petri_net([PEBBLE, _spell("Tumble", *_discard(2, random=True))], [PEBBLE])
     after = net.settle(net.fire({**initial_marking(net, active="me", step="main1"), "hand:me": 3, "hand:me:Tumble": 1,
                                  "hand:me:Pebble": 2, "mana:me": 1, "mana:me:C": 1}, "cast:me:Tumble"))
-    assert after["discardRandom:me"] == 2
+    assert after["discardReq:me:random"] == 2

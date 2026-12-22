@@ -632,7 +632,7 @@ def _at_random(node: Any) -> bool:
 
 def _random_unread(rule: Mapping[str, Any]) -> bool:
     """Whether a rule picks cards at random in a way the net does not make chance: anything but the
-    discard of an effect (`discardRandom:`), and that one only with no draw after it: the request
+    discard of an effect (`discardReq:<player>:random`), and that one only with no draw after it: the request
     waits for the draws, and a hand empty before them has nothing to discard."""
     nodes = list(_walk_effects(rule))
     costs = [rule.get("costs"), (rule.get("declaration") or {}).get("additionalCosts"), *(n.get("cost") for n in nodes)]

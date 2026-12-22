@@ -102,7 +102,7 @@ class ChildGenerator(DamageThrough):
         whatever I know of my own library, and neither is a dredge of theirs in place of a draw
         (CR 702.52a: its owner's choice). Mine are only among the cards I looked at and put back in
         the order I like (`ordered`, `known_library_order`): seeing a library is not ordering it.
-        A card I discard at random (`discardRandom:`) is chance the same way."""
+        A card I discard at random (`discardReq:me:random`) is chance the same way."""
         theirs: list[tuple[tuple[Step, ...], Node]] = []
         mine: list[tuple[tuple[Step, ...], Node]] = []
         rest: list[tuple[tuple[Step, ...], Node]] = []
