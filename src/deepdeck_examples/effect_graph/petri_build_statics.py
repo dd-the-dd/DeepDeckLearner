@@ -409,6 +409,8 @@ class StaticsBuilder(BuilderCore):
         self.gated_grants: list[tuple[str, str, tuple[str, ...], tuple[Guard, Guard]]] = []
         """(side, card, keywords, gate): combat keywords a static gives its own creature while its
         condition holds (`conditional_grants`)."""
+        self.riot_grants: list[tuple[str, str, str, Any]] = []
+        """(player whose creatures have riot, the source's side, the source, the creatures' filter)."""
         self.counter_plus: dict[str, float] = {}
         """Per player, how many more counters each placement on their permanents gets per copy of
         a replacement static ("that many plus one"); `ctrPlus:<player>` counts it in play."""
@@ -531,6 +533,14 @@ class StaticsBuilder(BuilderCore):
                     # combat, from its kind's counters (`ctr`) while the source is there
                     self.net.families["grant:withCounter"] += 1
                     self.net.counter_grants[side].append((str(modifier.get("keyword")), name))
+                elif kind == "grantKeyword" and modifier.get("keyword") == "riot" and not rule.get("condition") and \
+                        (modifier.get("objects") or {}).get("kind") == "permanents":
+                    # "creatures you control have riot": a choice as each enters (`riots`)
+                    self.net.families["grant:riot"] += 1
+                    controller = (modifier["objects"].get("controller") or {}).get("kind")
+                    for q in [side] if controller in {"controllerOf", "you"} else \
+                            [other(side)] if controller in {"opponentsOf", "opponent"} else [side, other(side)]:
+                        self.riot_grants.append((q, side, name, modifier["objects"].get("where")))
                 elif kind == "grantKeyword" and str(modifier.get("keyword")) in UNTARGETABLE and \
                         (modifier.get("objects") or {}).get("kind") in {"permanents", "union"}:
                     # "other creatures you control have hexproof": a target move on one of them waits

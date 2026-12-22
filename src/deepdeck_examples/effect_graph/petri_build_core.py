@@ -468,7 +468,7 @@ class BuilderCore:
         self.until_links: set[str] = set()
         """`held:` places of a card exiled "until the source leaves the battlefield" (an exile's
         `until`): it returns as soon as no copy of its source is left (`until_returns`)."""
-        self._presence_guards: list[tuple[Guard, str, str, bool]] = []
+        self._presence_guards: list[tuple[Guard, str, str, float]] = []
         """(guard, side, card, present): a guard on a card being on the battlefield, its terms
         read once every kind of the card is registered (`until_returns`)."""
         self._count_guards: list[tuple[Guard, str, str, float]] = []
@@ -831,7 +831,8 @@ class BuilderCore:
         self._presence_guards.append((guard, side, card, present))
         return guard
 
-    def _presence_rhs(self, side: str, card: str, present: bool) -> Lin:
+    def _presence_rhs(self, side: str, card: str, present: float) -> Lin:
+        """`present` copies of `card` (True: one, False: none), less those not in its `bf` place."""
         anchor = f"bf:{side}:{card}"
         # a copy attacking, blocked (its pair place) or done striking is still there
         places = in_play_places(self.net, side, card)
@@ -840,7 +841,7 @@ class BuilderCore:
                     (s == side and not kind.startswith("stolen:") or s != side and kind.startswith("stolen:")):
                 places += in_play_places(self.net, s, kind)
         terms = tuple((-1.0, p, False) for p in dict.fromkeys(places) if p != anchor and p in self.net.places)
-        return Lin(1.0 if present else 0.0, terms, floor=-BIG_GUARD)
+        return Lin(float(present), terms, floor=-BIG_GUARD)
 
     def stolen_kind(self, side: str, owner: str, kind: str) -> str:
         """The kind on `side` of a creature of `owner`'s `kind` that `side` gains control of: an

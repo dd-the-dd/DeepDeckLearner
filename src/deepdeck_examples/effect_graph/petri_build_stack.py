@@ -82,7 +82,7 @@ def _card_move_place(place: str, side: str, card: str) -> bool:
         return True
     if q != side:
         return False
-    return name == card or name.startswith(card + "+") or not name and zone in {"gy", "exile", "adventure"}
+    return name == card or name.startswith((card + "+", card + " [")) or not name and zone in {"gy", "exile", "adventure"}
 
 
 def _own_place(place: str, side: str, card: str) -> bool:
@@ -94,7 +94,7 @@ def _own_place(place: str, side: str, card: str) -> bool:
         return True
     if q != side:
         return False
-    return name in {"", card} or bool(card) and name.startswith(card + "+")
+    return name in {"", card} or bool(card) and name.startswith((card + "+", card + " ["))  # or counted
 
 
 class StackBuilder(CombatBuilder):

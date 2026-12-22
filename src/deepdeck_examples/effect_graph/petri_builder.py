@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .petri_build_stack import StackBuilder
+from .petri_build_riot import RiotBuilder
 from .petri_ir import (
     _animation,
     _damage_lifegain,
@@ -33,7 +33,7 @@ from .petri_net import BIG_GUARD, Lin, PetriNet, merge_duplicates
 from .petri_turn import add_control_net
 
 
-class NetBuilder(StackBuilder):
+class NetBuilder(RiotBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def build(self) -> PetriNet:
@@ -180,6 +180,7 @@ class NetBuilder(StackBuilder):
         self.suppressions_leave()
         self.left_this_turn()
         self.activation_gates()
+        self.riots()
         keepable = self.keepable_spells()
         self.held_targets()
         self.kept_spells(keepable)
@@ -201,6 +202,7 @@ class NetBuilder(StackBuilder):
         self.zone_change_signals()
         self.attached_death_signals()
         self.granted_return_deaths()
+        self.riots()  # the returns made since
         self.installed_signals()
         self.combat_signals()
         self.life_gain_bonuses()

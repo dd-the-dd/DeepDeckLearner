@@ -235,6 +235,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         the "add one mana of any colour" choice each asks as it resolves."""
         self._dredge: str | None = None
         """The card the plan dredges in place of the draw its next move makes (`_dredge_after`)."""
+        self._riots: list[tuple[str, int, bool]] = []
+        """The riot choices of the creatures of mine the plan's next move puts onto the battlefield
+        (`_riots_after`), in order: (the card, the +1/+1 counters left to take, then haste)."""
         self._trigger_aims: list[tuple[frozenset[str], str, bool, int | None]] = []
         """The targets the plan's triggers pick after its next move (`trigger:...@<kind>`), in
         order: (their card, the target's card, it is the opponent's, its +1/+1 counters when the
@@ -456,6 +459,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._trigger_players = _trigger_players(net, plan, step)
         self._payments = _trigger_payments(net, plan, step)
         self._dredge = _dredge_after(net, plan, step)
+        self._riots = _riots_after(net, plan, step)
         self._convoke = _convoke_payment(net, plan, step)
         self._discards = _plan_discards(net, plan, step)
         start = next((i for i, s in enumerate(plan) if s is step), None)
@@ -1494,6 +1498,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             action = decision.first("passPriority")
             return [action] if action is not None else None
         self._equip = _equip_aim(net, steps, step)
+        self._riots = _riots_after(net, steps, step)
         self._convoke = _convoke_payment(net, steps, step)  # the expectimax move's own payment
         return self._matching(decision, net, step) or None
 
@@ -1830,6 +1835,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
             self._planned_colour(decision) or self._planned_trigger_target(decision) or \
             self._planned_trigger_player(decision) or self._planned_dredge(decision) or \
+            self._planned_riot(decision) or \
             self._planned_return(decision) or self._planned_payment(decision) or \
             self._planned_discards(decision) or \
             self._planned_proliferate(decision) or self._planned_delve(decision) or \
@@ -1962,6 +1968,24 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 card, self._dredge = self._dredge, None
                 return self._aimed_choice(decision, action, "planned.dredge",
                                           f"{action.label or action.id}: the plan dredges {card}.")
+        return None
+
+    def _planned_riot(self, decision: Decision) -> DecisionResponse | None:
+        """What the plan takes for the riot of the creature that enters (`_riots`): the option of
+        the entry's replacement choice (one per riot ability) that gives the counter or haste."""
+        if not self._riots or decision.kind != "replacementChoice":
+            return None
+        given = [(a, riot) for a in decision.actions if (riot := _riot_option(a)) is not None]
+        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        for k, (card, plus, haste) in enumerate(self._riots):
+            wanted = "+1/+1 counter" if plus else "haste"
+            for action, riot in given:
+                if riot != wanted or not _same_card(card, getattr(decision.card_for(action), "name", None) or source):
+                    continue
+                left = (card, plus - 1, haste) if plus else (card, 0, False)
+                self._riots[k:k + 1] = [left] if left[1] or left[2] else []
+                return self._aimed_choice(decision, action, "planned.riot",
+                                          f"{action.label or action.id}: the plan's {card} enters with it.")
         return None
 
     def _planned_picks(self, decision: Decision) -> DecisionResponse | None:
@@ -2585,6 +2609,29 @@ def _dredge_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> str
     return None
 
 
+def _riots_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str, int, bool]]:
+    """The riot choices of my creatures that `step`, or a step after it before the plan's next
+    move, puts onto the battlefield (provenance `riot`): (card, +1/+1 counters, haste), in order."""
+    out: list[tuple[str, int, bool]] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    for i, s in enumerate(plan[start:] if start is not None else ()):
+        t = net.transitions[s.transition]
+        if i and t.kind not in NOT_ACTIONS:
+            break
+        out += [(str(r["card"]), int(r["plus"]), bool(r["haste"])) for r in t.provenance.get("riot") or []
+                if r["side"] == "me"] * max(1, s.times)
+    return out
+
+
+def _riot_option(action: Action) -> str | None:
+    """What an option of a riot choice gives (the Engine's label): the choice printed on the card
+    is `riotChoice`, one a permanent grants `grantedRiotChoice:<permanent>:<n>`."""
+    for key, value in (action.raw.get("decisions") or {}).items():
+        if isinstance(value, str) and (key == "riotChoice" or str(key).startswith("grantedRiotChoice:")):
+            return value
+    return None
+
+
 def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], str, bool, int | None]]:
     """The targets the triggers right after `step` in `plan` (before its next move) pick
     (`trigger:...@<kind>`, provenance `target`), and the permanent an Aura a trigger returns to
@@ -2979,6 +3026,9 @@ def _named(net: PetriNet, t: Transition) -> list[tuple[str, str, int | None]]:
     tapped = p.get("tapped")
     if isinstance(tapped, list | tuple):
         out += [card(side, k) for k in tapped]
+    sacrificed = p.get("sacrificed")
+    if t.kind == "activate" and isinstance(sacrificed, list | tuple):
+        out += [card(side, k) for k in sacrificed]  # each permanent the cost sacrifices
     return out
 
 

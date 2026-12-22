@@ -1191,6 +1191,19 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   - **Not read:** "dies after this source damaged it this turn", the death of the permanent an
     Aura or Equipment is attached to, and "whenever you sacrifice".
 
+#### Riot (`petri_build_riot.py`)
+
+A creature with riot (CR 702.136), printed or granted by a permanent, enters with a +1/+1 counter or
+haste. `riots` gives each move it enters through one variant per choice, for either player: `~haste`
+enters ready (`bf`, haste only lifts summoning sickness), `~plus<n>` enters as the counted kind
+`X [n]`. A granted riot is a case per number of copies of its source there as the creature enters;
+at most `MAX_RIOTS` riot abilities of one creature are told apart. A return nobody chooses (an urgent
+move) takes haste for me, the counter for the opponent. The follower answers the Engine's
+replacement choice (`riotChoice`, `grantedRiotChoice:...`) from the step's provenance `riot`.
+
+A cost that sacrifices "another creature" may take another copy of its source's card
+(`sacrificesTwin`), and a creature on a counted kind keeps its activated abilities.
+
 ### Checking in the Engine
 
 - At the root, a net move with no legal Engine action (a cast the Engine does not offer at that
