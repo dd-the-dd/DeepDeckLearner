@@ -1,11 +1,11 @@
-"""The proof search's memory: hashed transposition keys and a memory budget (`effect_graph/adversarial.py`)."""
+"""The proof search's memory: hashed transposition keys and a memory budget (`effect_graph/search_state.py`, `proof_search.py`)."""
 
 from __future__ import annotations
 
 import pytest
 from test_net_adversary import position
 
-from deepdeck_examples.effect_graph import adversarial
+from deepdeck_examples.effect_graph import proof_search, search_state
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch, default_memory_mb, position_hash
 
 PAIRS = (("bf:me:Wurm", 1.0), ("life:opponent", 5.0))
@@ -23,7 +23,7 @@ def test_a_position_hash_tells_side_window_and_marking_apart() -> None:
 def test_positions_with_the_same_hash_are_kept_apart(monkeypatch: pytest.MonkeyPatch) -> None:
     net, marking = position(["Wurm", "Ox"])
     alone = AndOrSearch(net, "me").prove(marking, max_nodes=2000, max_seconds=10)
-    monkeypatch.setattr(adversarial, "position_hash", lambda *fields: 7)  # every position collides
+    monkeypatch.setattr(search_state, "position_hash", lambda *fields: 7)  # every position collides
     search = AndOrSearch(net, "me")
     result = search.prove(marking, max_nodes=2000, max_seconds=10)
     assert search.collisions > 0
@@ -32,7 +32,7 @@ def test_positions_with_the_same_hash_are_kept_apart(monkeypatch: pytest.MonkeyP
 
 def test_a_search_stops_cleanly_at_its_memory_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     net, marking = position(["Wurm", "Ox"])
-    monkeypatch.setattr(adversarial, "MEMORY_EVERY", 1)
+    monkeypatch.setattr(proof_search, "MEMORY_EVERY", 1)
     search = AndOrSearch(net, "me")
     reads = iter([90.0, 100.0])  # past the soft share (the caches go), then at the budget
     monkeypatch.setattr(search, "_memory", lambda: next(reads))

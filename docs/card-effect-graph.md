@@ -1016,7 +1016,9 @@ the opponent's min nodes (AO\*), and the unclassified shapes these positions use
 
 ## Playbook v3.1: AND-OR search against the opponent's answers
 
-Code: `src/deepdeck_examples/effect_graph/adversarial.py` (the search) and
+Code: `src/deepdeck_examples/effect_graph/adversarial.py` (the search's front door: its docstring
+maps the modules behind it, from `mover.py` and `proof_tree.py` up to `proof_search.py` and
+`expectimax.py`) and
 `src/deepdeck_examples/net_adversary.py` (the agent, on top of Playbook v3). Seat variant
 `playbook: "v3.1"` ("Playbook v3.1"; `playbook-v3.1` in local batches; `main-pilot-v31` in
 `scripts/science_bench.py`).
@@ -1328,8 +1330,8 @@ biases. On replayed states, the vetoes dropped from 27 to 1 in 42 decisions.
 
 ### Compiled search (optional)
 
-`python scripts/build_mypyc.py` compiles `relaxed.py`, `search.py` and `adversarial.py` with
-mypyc, in place. It needs the dev extra (mypy) and a C compiler (MSVC Build Tools on Windows).
+`python scripts/build_mypyc.py` compiles `relaxed.py`, `search.py` and the adversarial search's
+modules (`adversarial.py` and those it re-exports, the script's `MODULES`) with mypyc, in place. It needs the dev extra (mypy) and a C compiler (MSVC Build Tools on Windows).
 Python then loads the compiled modules instead of the sources; `--clean` removes them. Without
 them, everything runs as plain Python, as in CI. The package warns when a compiled module is
 older than its source: rebuild after editing one.

@@ -266,7 +266,7 @@ def test_carry_tree_alone_falls_back_on_a_budget_and_resumes_the_next_search() -
 
 
 def test_a_full_evaluation_cache_starts_over_without_losing_the_new_entry(monkeypatch: Any) -> None:
-    monkeypatch.setattr("deepdeck_examples.effect_graph.adversarial.H_CACHE", 2)
+    monkeypatch.setattr("deepdeck_examples.effect_graph.search_state.H_CACHE", 2)
     net, marking = position(["Wurm"])
     search = AndOrSearch(net, "me")
     for life in (3, 4, 5, 6):
