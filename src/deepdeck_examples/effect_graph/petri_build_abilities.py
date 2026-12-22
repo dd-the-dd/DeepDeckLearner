@@ -21,6 +21,7 @@ from .petri_ir import (
     _damage_lifegain,
     _destroys_damaged,
     _events_this_turn,
+    _good_or_bad,
     _is_type,
     _keyword_abilities,
     _mana_added,
@@ -1213,11 +1214,13 @@ class AbilitiesBuilder(CastsBuilder):
     def attached_death_signals(self) -> None:
         """"When the creature this is attached to dies": every move that puts a creature of a kind
         into the graveyard fires the trigger of each Aura (`enchants:`) or Equipment (`carry:`) of
-        that name linked to the kind, once. Which creature of a kind dies is not told apart: an
-        attachment of the opponent's is taken to be on the one that dies, one of mine only when the
-        creatures of the kind left are too few to wear them all (the case that is worse for me; the
-        attachment stays on one of them, `auras_fall`). Run once every move that takes a creature
-        away is built."""
+        that name linked to the kind, once. Which creature of a kind dies is not told apart, so the
+        case that is worse for me is taken: a trigger that may help me (mine, or one of the
+        opponent's that is bad for them, `_good_or_bad`) fires only when the creatures of the kind
+        left are too few to wear them all; any other fires (the attachment stays on one of them,
+        `auras_fall`). For one that does both, or is not read, neither case is surely the worse: it
+        is `approxAttached` where the two differ. Run once every move that takes a creature away is
+        built."""
         if not self.attached_deaths:
             return
         for t in list(self.net.transitions.values()):
@@ -1242,8 +1245,17 @@ class AbilitiesBuilder(CastsBuilder):
                             continue
                         fired = split
                     worn = tuple((1.0, p, False) for p in links)
-                    there = [*in_play_places(self.net, q, kind),
-                             *(p for p in (f"dying:{q}:{kind}",) if p in self.net.places)] if side == "me" else []
+                    twins = [*in_play_places(self.net, q, kind),
+                             *(p for p in (f"dying:{q}:{kind}",) if p in self.net.places)]
+                    rules = [r for r in self.definitions[side][name].get("rules") or [] if isinstance(r, Mapping)]
+                    # a card that comes back to the other player: not read
+                    sign = _good_or_bad(rules[int(place.rsplit(":", 1)[1])].get("effects")) \
+                        if q == side or place not in self.card_triggers else 0
+                    there = twins if (sign < 0) != (side == "me") else []
+                    if not sign:
+                        spare = Lin(0.0, (*((1.0, p, False) for p in twins), *((-1.0, p, False) for p in links)), floor=0.0)
+                        t.outputs.append((self.net.place("approxAttached", "rule", None, conserved=False),
+                                          Least(Least(const(1), Lin(0.0, worn)), spare)))
                     t.outputs.append((fired, Least(const(1), Lin(1.0 if there else 0.0, (
                         *worn, *((-1.0, p, False) for p in there)), floor=0.0))))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), fired]}
