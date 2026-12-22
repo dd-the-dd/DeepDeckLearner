@@ -17,6 +17,7 @@ from .petri_kinds import UNKNOWN_KINDS
 from .petri_net import (
     BIG_GUARD,
     ORDER,
+    Expr,
     Guard,
     Least,
     Lin,
@@ -26,6 +27,7 @@ from .petri_net import (
     _summed,
     carried_const,
     const,
+    tokens,
 )
 from .petri_zones import BATTLEFIELD_ZONES, _other, sorcery_window
 
@@ -191,10 +193,14 @@ class StackBuilder(CombatBuilder):
         `~hold` pays the costs, reads the source and the window as the move does, and adds a token
         to `pending:{side}:{card}:{index}[:n{X}]` (and to the `stack:{side}` lock);
         `~resolve` (kind `resolve`, a choice of mine: `Mover`) takes one token and gives the move's
-        outputs, without reading the source. Several may wait at once, and any of them may resolve
-        next (the stack's order is the order they were held in: a line holds them in the reverse
-        of the order it resolves them). No step ends, and no sorcery-speed move is made, while one
-        waits (CR 117.4, 307.1). An ability that cannot hit its own source stays atomic."""
+        outputs, without reading the source. Several may wait at once: the last one held resolves
+        first (CR 405.5). `above:{...}` counts, for each waiting activation, those of another kind
+        held since: a hold adds one to every other kind that waits, a resolution takes it back, and
+        one resolves only with none above it. An activation is not held again under another kind
+        (X = 1, X = 2, X = 1): the count would not tell its two copies apart, so the net leaves that
+        line out. Nor is a spell kept (`kept_spells`) above one that waits. No step ends, and no
+        sorcery-speed move is made, while one waits (CR 117.4, 307.1). An ability that cannot hit its
+        own source stays atomic."""
         sources: dict[tuple[str, str], set[str]] = defaultdict(set)  # each card's kinds
         for (q, kind), info in self.net.kinds.items():
             sources[(q, str(info.get("card") or kind))].add(kind)
@@ -219,35 +225,48 @@ class StackBuilder(CombatBuilder):
                 known = pending if not group else f"{pending}#{len(group)}"
             group.append((t, known))
         lock = ""
+        waiting = sorted({pending for group in made.values() for _, pending in group})
+        above = {p: f"above:{p.split(':', 1)[1]}" for p in waiting} if len(waiting) > 1 else {}
+        for place in [*waiting, *above.values()]:
+            self.net.place(place, "rule", "me")
+
+        def last(pending: str) -> list[Guard]:
+            return [Guard(above[pending], "<=", const(0), ORDER)] if above else []
+
+        def others(pending: str) -> list[tuple[str, Expr]]:
+            # one arc per other kind that waits now
+            return [(above[p], Least(const(1), tokens(p))) for p in above if p != pending]
+
         for group in made.values():
             resolved: set[str] = set()
             for t, pending in group:
                 side = str(t.side)
                 lock = f"stack:{side}"
-                self.net.place(pending, "rule", side)
                 self.net.place(lock, "rule", side)
                 # on top of one that waits, it is held too (the same as its immediate move, and
                 # each step is one the Engine shows: an activation, then a pass that resolves it)
                 t.guards.append(Guard(lock, "<=", const(0), ORDER))
                 self.net.add(Transition(
                     f"{t.id}~hold", "activate", t.side, t.card, f"{t.label} (on the stack)",
-                    inputs=list(t.inputs), reads=list(t.reads), guards=t.guards[:-1],
-                    outputs=[(pending, const(1)), (lock, const(1))], generic=t.generic, max_fires=t.max_fires,
-                    priority=t.priority, provenance={**t.provenance, "pending": pending, "hold": True}))
+                    inputs=list(t.inputs), reads=list(t.reads), guards=[*t.guards[:-1], *last(pending)],
+                    outputs=[(pending, const(1)), (lock, const(1)), *others(pending)],
+                    generic=t.generic, max_fires=t.max_fires, priority=t.priority, provenance={**t.provenance, "pending": pending, "hold": True}))
                 if pending in resolved:
                     continue
                 resolved.add(pending)
                 self.net.add(Transition(
                     f"act:{pending.split(':', 1)[1]}~resolve", "resolve",
-                    t.side, t.card, f"{t.label} (resolves)", inputs=[(pending, const(1)), (lock, const(1))],
-                    outputs=list(t.outputs), transfers=list(t.transfers), resets=list(t.resets),
+                    t.side, t.card, f"{t.label} (resolves)",
+                    inputs=[(pending, const(1)), (lock, const(1)), *others(pending)],
+                    guards=last(pending), outputs=list(t.outputs), transfers=list(t.transfers), resets=list(t.resets),
                     provenance={**t.provenance, "pending": pending}))
         if not lock:
             return
         sorcery = sorcery_window(lock.split(":", 1)[1])
         for t in self.net.transitions.values():
-            # nothing ends the step and no sorcery-speed move is made while an activation waits
-            if t.side == lock.split(":", 1)[1] and (t.kind in {"pass", "attack", "land"} or any(
+            # nothing ends the step and no sorcery-speed move is made while an activation waits; nor
+            # is a spell kept above it, which would have to resolve first
+            if t.side == lock.split(":", 1)[1] and (t.kind in {"pass", "attack", "land"} or "kept" in t.provenance or any(
                     p == sorcery for p, _ in (*t.inputs, *t.reads))) and \
                     not any(g.place == lock and g.op == "<=" for g in t.guards):
                 t.guards.append(Guard(lock, "<=", const(0), ORDER))
