@@ -42,6 +42,7 @@ from .petri_net import (
     _bind_expr,
     _guard_difference,
     _move_key,
+    _renamed_arcs,
     const,
     tokens,
 )
@@ -321,12 +322,10 @@ class AbilitiesBuilder(CastsBuilder):
             for kind in kinds:
                 to = {p: f"{p.rsplit(':', 1)[0]}:{kind}" for p in own}
 
-                def moved(arcs: list[tuple[str, Expr]], to: dict[str, str] = to) -> list[tuple[str, Expr]]:
-                    return [(to.get(p, p), w) for p, w in arcs]
-
                 self.net.add(Transition(
                     f"{t.id}^{kind}", t.kind, t.side, t.card, f"{t.label} ({kind})",
-                    inputs=moved(t.inputs), reads=moved(t.reads), guards=list(t.guards), outputs=moved(t.outputs),
+                    inputs=_renamed_arcs(t.inputs, to), reads=_renamed_arcs(t.reads, to), guards=list(t.guards),
+                    outputs=_renamed_arcs(t.outputs, to),
                     resets=list(t.resets), generic=t.generic, max_fires=t.max_fires, urgent=t.urgent,
                     provenance={**t.provenance, "sourceKind": kind}))
 
@@ -386,14 +385,12 @@ class AbilitiesBuilder(CastsBuilder):
                         for kind in kinds:
                             mine = {f"{zone}:{side}:{piece}": f"{zone}:{side}:{kind}" for zone in BATTLEFIELD_ZONES}
 
-                            def moved(arcs: list[tuple[str, Expr]], to: dict[str, str] = mine) -> list[tuple[str, Expr]]:
-                                return [(to.get(p, p), w) for p, w in arcs]
-
                             self.net.place(f"granted:{side}:{piece}:{kind}", "rule", side)
                             self.net.add(Transition(
                                 f"{t.id}@by:{kind}", t.kind, t.side, t.card, f"{t.label} by {kind}",
-                                inputs=[*moved(t.inputs), (f"granted:{side}:{piece}:{kind}", const(1))],
-                                reads=moved(t.reads), guards=list(t.guards), outputs=moved(t.outputs),
+                                inputs=[*_renamed_arcs(t.inputs, mine), (f"granted:{side}:{piece}:{kind}", const(1))],
+                                reads=_renamed_arcs(t.reads, mine), guards=list(t.guards),
+                                outputs=_renamed_arcs(t.outputs, mine),
                                 resets=list(t.resets), generic=t.generic, max_fires=t.max_fires,
                                 provenance={**t.provenance, "grantedTo": kind}))
 

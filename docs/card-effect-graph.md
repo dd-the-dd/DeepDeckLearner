@@ -718,7 +718,8 @@ v1 says which resources a card touches. v2 makes the graph *executable*: a marki
 place) can be read from a live decision, transitions fire, and a relaxed reachability over the
 net estimates how far `Victory(me)` is. It is the base of Playbook v3 and the heuristic of the
 planned A* (later AO\*/expectimax) over cloned Engine states. Code:
-`src/deepdeck_examples/effect_graph/petri.py` (the net, its semantics, the marking) and
+`src/deepdeck_examples/effect_graph/petri.py` (the net, its semantics, the marking; it re-exports the
+`petri_*.py` modules, one per rule family, listed in its docstring) and
 `relaxed.py` (h). The net is read from the v1 graph (`build_effect_graph`, `walker.py`): no IR
 reading is forked, except three fields v1 does not keep (activation costs such as tap and
 sacrifice itself, mana colours, the statics' modifiers). No card is named in the code.
@@ -1336,7 +1337,7 @@ older than its source: rebuild after editing one.
 
 On the bench positions' nets, offline, the results are the same: the same h on the recorded
 markings, and the same tree at a fixed node budget. In CPU time, a relaxed evaluation runs
-×1.8–2.0 faster and the proof search ×1.35–1.65. `petri.py` stays in Python. Its net builder
+×1.8–2.0 faster and the proof search ×1.35–1.65. `petri.py` and its `petri_*.py` modules stay in Python. The net builder
 picks an arc and then drops it by identity (`arc is not own`), and mypyc copies small tuples,
 so that test would fail.
 

@@ -12,8 +12,8 @@ style): a cost reducer lowers the generic weight of a cast by the number of its 
 The net is read from the v1 graph (`graph.build_effect_graph`, which walks the Engine IR with
 `walker.py`): its ability nodes and their consumes / produces / moves / targets edges become arcs.
 A few IR fields the v1 graph does not keep are read from the rule itself: activation costs (tap,
-sacrifice itself), mana colours and the statics' modifiers, which this module sorts into four
-families (permission, prohibition, cost, timing). Nothing here names a card.
+sacrifice itself), mana colours and the statics' modifiers, which the builder sorts into four
+families (permission, prohibition, cost, timing). Nothing in these modules names a card.
 
 Rules of the end of the game (the user's design):
 
@@ -26,6 +26,21 @@ Rules of the end of the game (the user's design):
   tests, so a relaxation that never removes tokens can still reach them.
 
 Losses are urgent transitions (state-based actions): while one is enabled, nothing else fires.
+
+This module only re-exports: the code lives in one module per responsibility.
+
+- `petri_zones`: steps, zones and place names; `petri_net`: expressions, places, guards,
+  transitions, `PetriNet` (marking, `enabled`, `fire`);
+- the rules net no card changes: `petri_kinds` (creature kinds and keywords), `petri_combat`
+  (attacks, blocks, damage), `petri_turn` (control net, draws, end of the game);
+- `petri_ir`: readers of the Engine IR several families share;
+- `NetBuilder`, one class cut into layers (`petri_build_core`, `_statics`, `_effects`, `_mana`,
+  `_counters`, `_targets`, `_zones`, `_attachments`, `_casts`, `_abilities`, `_combat`,
+  `_stack`), each a subclass of the one before, then `petri_builder` (the build order and
+  `build_petri_net`);
+- `petri_marking`: a marking from a live Engine decision.
+
+Import from here: `from deepdeck_examples.effect_graph.petri import build_petri_net`.
 """
 
 from __future__ import annotations
@@ -77,10 +92,10 @@ from .petri_build_counters import _target_conditions as _target_conditions
 from .petri_build_counters import _target_player_edict as _target_player_edict
 from .petri_build_effects import TARGET_EFFECTS as TARGET_EFFECTS
 from .petri_build_effects import X_GATE as X_GATE
-from .petri_build_effects import _delayed as _delayed
 from .petri_build_effects import _delayed_exile_step as _delayed_exile_step
 from .petri_build_effects import _departed_condition as _departed_condition
-from .petri_build_effects import _paths as _paths
+from .petri_build_effects import _in_delayed_trigger as _in_delayed_trigger
+from .petri_build_effects import _kind_nodes as _kind_nodes
 from .petri_build_effects import _targets_a_player as _targets_a_player
 from .petri_build_effects import _unless_discard as _unless_discard
 from .petri_build_effects import _x_gate as _x_gate
@@ -100,12 +115,12 @@ from .petri_build_statics import PROHIBITIONS as PROHIBITIONS
 from .petri_build_statics import TIMING as TIMING
 from .petri_build_statics import _card_types as _card_types
 from .petri_build_statics import _conjuncts as _conjuncts
-from .petri_build_statics import _counted as _counted
 from .petri_build_statics import _counter_grant as _counter_grant
 from .petri_build_statics import _object_sources as _object_sources
 from .petri_build_statics import _own_card_count_guards as _own_card_count_guards
 from .petri_build_statics import _own_grant as _own_grant
 from .petri_build_statics import _poison_condition as _poison_condition
+from .petri_build_statics import _scaled_count as _scaled_count
 from .petri_build_statics import _smaller_cant_block as _smaller_cant_block
 from .petri_build_targets import COMBAT_STATES as COMBAT_STATES
 from .petri_build_targets import MAX_X_PICKS as MAX_X_PICKS
@@ -166,11 +181,10 @@ from .petri_ir import _events_this_turn as _events_this_turn
 from .petri_ir import _is_type as _is_type
 from .petri_ir import _keyword_abilities as _keyword_abilities
 from .petri_ir import _keywords as _keywords
-from .petri_ir import _kicked_branch as _kicked_branch
 from .petri_ir import _kicker as _kicker
 from .petri_ir import _kicker_branch as _kicker_branch
 from .petri_ir import _kind_matches as _kind_matches
-from .petri_ir import _main as _main
+from .petri_ir import _main_deck as _main_deck
 from .petri_ir import _mana_added as _mana_added
 from .petri_ir import _mentions_x as _mentions_x
 from .petri_ir import _modal_effects as _modal_effects
@@ -186,6 +200,7 @@ from .petri_ir import _split_faces as _split_faces
 from .petri_ir import _target_controllers as _target_controllers
 from .petri_ir import _target_decision as _target_decision
 from .petri_ir import _target_pump as _target_pump
+from .petri_ir import _threshold_guards as _threshold_guards
 from .petri_ir import _token_key as _token_key
 from .petri_ir import _toughness as _toughness
 from .petri_ir import _walk_effects as _walk_effects
@@ -236,12 +251,13 @@ from .petri_marking import _aura_kinds as _aura_kinds
 from .petri_marking import _card_name as _card_name
 from .petri_marking import _combat_progress as _combat_progress
 from .petri_marking import _first_strikes_only as _first_strikes_only
-from .petri_marking import _granted as _granted
 from .petri_marking import _held_links as _held_links
 from .petri_marking import _hidden_card as _hidden_card
 from .petri_marking import _incarnation as _incarnation
 from .petri_marking import _live_power as _live_power
+from .petri_marking import _live_stat as _live_stat
 from .petri_marking import _live_toughness as _live_toughness
+from .petri_marking import _mark_granted_abilities as _mark_granted_abilities
 from .petri_marking import _stolen_aura_kind as _stolen_aura_kind
 from .petri_marking import _used_this_turn as _used_this_turn
 from .petri_marking import known_library_depth as known_library_depth
@@ -266,6 +282,7 @@ from .petri_net import _guard_difference as _guard_difference
 from .petri_net import _input_takes as _input_takes
 from .petri_net import _move_key as _move_key
 from .petri_net import _pay_generic as _pay_generic
+from .petri_net import _renamed_arcs as _renamed_arcs
 from .petri_net import _summed as _summed
 from .petri_net import _transition_key as _transition_key
 from .petri_net import carried as carried
@@ -288,7 +305,6 @@ from .petri_turn import initial_marking as initial_marking
 from .petri_turn import life_payable as life_payable
 from .petri_turn import rules_net as rules_net
 from .petri_zones import BATTLEFIELD_ZONES as BATTLEFIELD_ZONES
-from .petri_zones import BIG as BIG
 from .petri_zones import BONUS_ZONES as BONUS_ZONES
 from .petri_zones import COLORS as COLORS
 from .petri_zones import COMBAT_SCRATCH as COMBAT_SCRATCH

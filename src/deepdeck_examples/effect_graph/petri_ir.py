@@ -49,7 +49,7 @@ def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
     return definition if isinstance(definition, Mapping) else card
 
 
-def _main(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+def _main_deck(deck: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     out = []
     for card in deck:
         if card.get("isSideboard") or str(card.get("section", "main")) in {"sideboard", "considering"}:
@@ -263,11 +263,6 @@ def _kicker_branch(definition: Mapping[str, Any], path: str) -> str | None:
     return None
 
 
-def _kicked_branch(definition: Mapping[str, Any], path: str) -> bool:
-    """Is the effect at `path` in the `then` branch of an "if this spell was kicked" conditional?"""
-    return _kicker_branch(definition, path) == "then"
-
-
 def _kicker(definition: Mapping[str, Any]) -> tuple[str, bool, Any] | None:
     """A kicker the net pays (CR 702.33a): (its mana, whether it sacrifices a permanent, that
     permanent's filter). None: no kicker, a multikicker, or a cost of another kind (a discard, two
@@ -472,6 +467,17 @@ def _walk_effects(node: Any) -> Iterator[Mapping[str, Any]]:
             yield from _walk_effects(value)
 
 
+def _threshold_guards(place: str, op: Any, n: float) -> tuple[list[Guard], list[Guard]] | None:
+    """Guards for "the count in `place` `op` n" (`<=`, `<`, `>=`, `>` on whole numbers) holding
+    and not holding; None for another operator."""
+    bounds = {"<=": (("<=", n), (">=", n + 1)), "<": (("<=", n - 1), (">=", n)),
+              ">=": ((">=", n), ("<=", n - 1)), ">": ((">=", n + 1), ("<=", n))}.get(str(op))
+    if bounds is None:
+        return None
+    (hold_op, hold), (fail_op, fail) = bounds
+    return [Guard(place, hold_op, const(hold))], [Guard(place, fail_op, const(fail))]
+
+
 def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list[Guard]] | None:
     """Guards for a condition comparing the creatures a player controls with a number ("if
     your opponents control no creatures": `countPermanentsControlledByOpponents` of creatures)
@@ -486,13 +492,7 @@ def _creature_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
     if left.get("kind") != "countPermanentsControlledByOpponents" or player not in {"controllerOf", "you"} or \
             where != {"kind": "cardTypeContains", "value": "Creature"} or right.get("kind") != "integer":
         return None
-    n, place = _number(right.get("value")), f"creatures:{other(side)}"
-    bounds = {"<=": (("<=", n), (">=", n + 1)), "<": (("<=", n - 1), (">=", n)),
-              ">=": ((">=", n), ("<=", n - 1)), ">": ((">=", n + 1), ("<=", n))}.get(str(op))
-    if bounds is None:
-        return None
-    (hold_op, hold), (fail_op, fail) = bounds
-    return [Guard(place, hold_op, const(hold))], [Guard(place, fail_op, const(fail))]
+    return _threshold_guards(f"creatures:{other(side)}", op, _number(right.get("value")))
 
 
 def _events_this_turn(condition: Mapping[str, Any], side: str) -> tuple[str, float] | None:

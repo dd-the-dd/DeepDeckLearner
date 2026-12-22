@@ -16,8 +16,6 @@ STEPS = (
 PRIORITY_STEPS = frozenset(STEPS) - {"untap", "cleanup"}
 SORCERY_STEPS = frozenset({"main1", "main2"})
 COLORS = "WUBRGC"
-BIG = 10 ** 6
-"""A weight no hand reaches: "no maximum hand size" adds it to the limit."""
 ENGINE_STEPS = {
     "untap": "untap", "upkeep": "upkeep", "draw": "draw", "precombatMain": "main1", "main1": "main1",
     "beginCombat": "beginCombat", "beginningOfCombat": "beginCombat", "declareAttackers": "declareAttackers",
@@ -53,11 +51,11 @@ IN_PLAY_ZONES = (*BATTLEFIELD_ZONES, "struck", "done")
 (`net.pairs`, `in_play_places`): between a double strike's hits (`struck`) and once it has dealt
 its combat damage (`done`) an attacker is still on the battlefield, and still attacking."""
 IDLE_ZONES = ("bf", "tapped", "new")
+"""Where a creature out of combat is: ready, tapped, or arrived this turn."""
 SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
 """Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
 (before or after its combat damage; it then deals none). A blocked or blocking creature is held by
 its block pair, which the net does not undo."""
-"""Where a creature out of combat is: ready, tapped, or arrived this turn."""
 
 BONUS_ZONES = ("boost", "tough", "boostEot", "toughEot")
 """A kind's power and toughness bonuses: lasting (`boost`, `tough`: an Aura, counters, the live

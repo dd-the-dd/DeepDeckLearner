@@ -16,7 +16,13 @@ from itertools import product
 from typing import Any
 
 from .petri_build_core import BuilderCore
-from .petri_ir import _blocks_only_flyers, _creature_count_guards, _keyword_abilities, _number
+from .petri_ir import (
+    _blocks_only_flyers,
+    _creature_count_guards,
+    _keyword_abilities,
+    _number,
+    _threshold_guards,
+)
 from .petri_kinds import (
     BLOCKS_ONLY_FLYERS,
     COMBAT_KEYWORDS,
@@ -138,16 +144,10 @@ def _own_card_count_guards(condition: Any, side: str) -> tuple[list[Guard], list
             player.get("kind") not in {"controllerOf", "you"} or \
             (player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") != "self"):
         return None
-    n, place = _number(right.get("value")), f"{short}:{side}"
-    bounds = {"<=": (("<=", n), (">=", n + 1)), "<": (("<=", n - 1), (">=", n)),
-              ">=": ((">=", n), ("<=", n - 1)), ">": ((">=", n + 1), ("<=", n))}.get(str(op))
-    if bounds is None:
-        return None
-    (hold_op, hold), (fail_op, fail) = bounds
-    return [Guard(place, hold_op, const(hold))], [Guard(place, fail_op, const(fail))]
+    return _threshold_guards(f"{short}:{side}", op, _number(right.get("value")))
 
 
-def _counted(quantity: Any) -> tuple[float, Mapping[str, Any]] | None:
+def _scaled_count(quantity: Any) -> tuple[float, Mapping[str, Any]] | None:
     """`count` or `k * count` of permanents: (k, the count)."""
     if not isinstance(quantity, Mapping):
         return None
@@ -158,7 +158,7 @@ def _counted(quantity: Any) -> tuple[float, Mapping[str, Any]] | None:
     if quantity.get("kind") == "multiply":
         left, right = quantity.get("left") or {}, quantity.get("right") or {}
         for factor, count in ((left, right), (right, left)):
-            inner = _counted(count)
+            inner = _scaled_count(count)
             if isinstance(factor, Mapping) and factor.get("kind") == "integer" and inner is not None:
                 return _number(factor.get("value")) * inner[0], inner[1]
     return None
@@ -770,7 +770,7 @@ class StaticsBuilder(BuilderCore):
         kept for `count_bonuses`. The count reads every player's permanents (`allPlayers`) or its
         controller's. The affected creature left out of the count (`excludeAffectedObject`) is
         not told apart: it counts only when it matches the filter itself."""
-        parsed = [_counted(modifier.get(key)) for key in ("power", "toughness")]
+        parsed = [_scaled_count(modifier.get(key)) for key in ("power", "toughness")]
         counts = [count for _, count in (p for p in parsed if p is not None)]
         if any(p is None for p in parsed) or any(c != counts[0] for c in counts):
             return False

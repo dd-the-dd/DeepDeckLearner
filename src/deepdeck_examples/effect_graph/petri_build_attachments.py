@@ -25,7 +25,17 @@ from .petri_kinds import (
     protected_colors,
     same_kind,
 )
-from .petri_net import Expr, Guard, Least, Lin, Transition, carried_const, const, tokens
+from .petri_net import (
+    Expr,
+    Guard,
+    Least,
+    Lin,
+    Transition,
+    _renamed_arcs,
+    carried_const,
+    const,
+    tokens,
+)
 from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, sorcery_window
 
 
@@ -310,16 +320,13 @@ class AttachmentsBuilder(ZonesBuilder):
                         mine = {f"{zone}:{q}:{piece}": f"{zone}:{q}:{kind}"
                                 for zone in (*BATTLEFIELD_ZONES, "boostEot", "toughEot")}
 
-                        def moved(arcs: list[tuple[str, Expr]], to: dict[str, str] = mine) -> list[tuple[str, Expr]]:
-                            return [(to.get(p, p), w) for p, w in arcs]
-
-                        inputs = moved(t.inputs)
+                        inputs = _renamed_arcs(t.inputs, mine)
                         if kind not in lands and any(p in mine for p, _ in t.inputs) and \
                                 f"creatures:{q}" not in {p for p, _ in inputs}:
                             inputs.append((f"creatures:{q}", const(1)))  # the creature itself is sacrificed
                         made = replace(
-                            t, id=f"{t.id}@by:{kind}", inputs=inputs, outputs=moved(t.outputs),
-                            reads=[*moved(t.reads), (f"enchants:{side}:{aura}:{q}:{kind}", const(1))],
+                            t, id=f"{t.id}@by:{kind}", inputs=inputs, outputs=_renamed_arcs(t.outputs, mine),
+                            reads=[*_renamed_arcs(t.reads, mine), (f"enchants:{side}:{aura}:{q}:{kind}", const(1))],
                             guards=list(t.guards), resets=list(t.resets),
                             provenance={**t.provenance, "grantedTo": kind, "grantedBy": aura})
                         for variant in [made] if kind in lands else self._self_keywords(made, q, kind, piece):

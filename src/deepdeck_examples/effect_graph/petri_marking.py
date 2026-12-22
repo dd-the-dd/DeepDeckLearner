@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .petri_combat import _strike_steps
-from .petri_ir import _definition, _keywords, _main, _number
+from .petri_ir import _definition, _keywords, _main_deck, _number
 from .petri_kinds import (
     ANIMATED,
     UNKNOWN_KIND,
@@ -395,7 +395,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 if parents and place in marking:
                     marking[place] -= parents
         if side == "me" and decks and decks.get("me"):
-            known = Counter(str(_definition(c).get("name", "")) for c in _main(decks["me"]))
+            known = Counter(str(_definition(c).get("name", "")) for c in _main_deck(decks["me"]))
             for name, copies in known.items():
                 left = copies - seen.get(name, 0)
                 if left > 0 and f"lib:me:{name}" in net.places:
@@ -447,7 +447,7 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
         place = f"enchants:{side}:{name}:{carrier[0]}:{carrier[1]}" if carrier else ""
         if place in net.places:
             marking[place] += 1
-    _granted(net, marking, observation, placed)
+    _mark_granted_abilities(net, marking, observation, placed)
     remaining = sides.get(active, {}).get("landPlaysRemaining")
     marking[f"landDrops:{active}"] = float(remaining) if isinstance(remaining, (int, float)) else \
         1 + marking[f"extraLand:{active}"]
@@ -493,8 +493,8 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     return {k: v for k, v in marking.items() if v}
 
 
-def _granted(net: PetriNet, marking: dict[str, float], observation: Mapping[str, Any],
-             placed: Mapping[str, tuple[str, str]]) -> None:
+def _mark_granted_abilities(net: PetriNet, marking: dict[str, float], observation: Mapping[str, Any],
+                            placed: Mapping[str, tuple[str, str]]) -> None:
     """An activated ability granted this turn (an `abilityGranted` event) to a creature on the
     battlefield: a `granted` token on its kind, for the piece whose rule is that ability; one the
     creature has activated since is used up (only for a creature with no activated ability of its
@@ -603,24 +603,23 @@ def _combat_progress(net: PetriNet, marking: dict[str, float], combat: Mapping[s
             marking[f"owedH:{p}:{a}:{q}:{b}"] += len(owed)
 
 
-def _live_power(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float:
-    """Printed power, its modifier and +1/+1 and -1/-1 counters, as the SDK's `Card.power`."""
-    printed = str(definition.get("power") or "0")
+def _live_stat(card: Mapping[str, Any], definition: Mapping[str, Any], stat: str) -> float:
+    """A creature's live `stat` ("power" or "toughness"): the printed one, its modifier and +1/+1
+    and -1/-1 counters, as the SDK's `Card.power`."""
+    printed = str(definition.get(stat) or "0")
     base = float(printed) if printed.lstrip("-").isdigit() else 0.0
     counters = card.get("counters") or {}
     plus = _number(counters.get("+1/+1")) if isinstance(counters, Mapping) else 0.0
     minus = _number(counters.get("-1/-1")) if isinstance(counters, Mapping) else 0.0
-    return base + _number(card.get("powerModifier")) + plus - minus
+    return base + _number(card.get(f"{stat}Modifier")) + plus - minus
+
+
+def _live_power(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float:
+    return _live_stat(card, definition, "power")
 
 
 def _live_toughness(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float:
-    """Printed toughness, its modifier and +1/+1 and -1/-1 counters."""
-    printed = str(definition.get("toughness") or "0")
-    base = float(printed) if printed.lstrip("-").isdigit() else 0.0
-    counters = card.get("counters") or {}
-    plus = _number(counters.get("+1/+1")) if isinstance(counters, Mapping) else 0.0
-    minus = _number(counters.get("-1/-1")) if isinstance(counters, Mapping) else 0.0
-    return base + _number(card.get("toughnessModifier")) + plus - minus
+    return _live_stat(card, definition, "toughness")
 
 
 def known_library_depth(observation: Mapping[str, Any]) -> int:

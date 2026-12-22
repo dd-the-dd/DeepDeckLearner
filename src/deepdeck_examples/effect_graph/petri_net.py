@@ -632,6 +632,11 @@ def _bind_arcs(arcs: Iterable[tuple[str, Expr]], stats: Mapping[str, Lin]) -> li
     return [(place, _bind_expr(weight, stats)) for place, weight in arcs]
 
 
+def _renamed_arcs(arcs: Iterable[tuple[str, Expr]], to: Mapping[str, str]) -> list[tuple[str, Expr]]:
+    """The arcs with each place `to` names replaced by its new name (a move copied to another kind)."""
+    return [(to.get(p, p), w) for p, w in arcs]
+
+
 def _summed(arcs: Iterable[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
     """Constant arcs on the same place added up (two creatures of one kind take 2 of its place)."""
     total: dict[str, float] = {}

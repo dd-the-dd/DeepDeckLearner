@@ -154,7 +154,7 @@ def _delayed_exile_step(definition: Mapping[str, Any], path: str) -> str | None:
     return None
 
 
-def _delayed(definition: Mapping[str, Any], path: str) -> bool:
+def _in_delayed_trigger(definition: Mapping[str, Any], path: str) -> bool:
     """The effect at `path` lies inside a delayed trigger an ability installs (CR 603.7)."""
     head = re.match(r"rules\[\d+\](?:\.effects\[\d+\])+", path)
     if not head:
@@ -169,16 +169,16 @@ def _delayed(definition: Mapping[str, Any], path: str) -> bool:
     return False
 
 
-def _paths(node: Any, path: str) -> Iterator[tuple[str, Mapping[str, Any]]]:
+def _kind_nodes(node: Any, path: str) -> Iterator[tuple[str, Mapping[str, Any]]]:
     """Every mapping with a `kind` in an IR node, with its provenance path (`rules[0].effects[1]`)."""
     if isinstance(node, Mapping):
         if node.get("kind"):
             yield path, node
         for key, value in node.items():
-            yield from _paths(value, f"{path}.{key}")
+            yield from _kind_nodes(value, f"{path}.{key}")
     elif isinstance(node, list):
         for i, value in enumerate(node):
-            yield from _paths(value, f"{path}[{i}]")
+            yield from _kind_nodes(value, f"{path}[{i}]")
 
 
 class EffectsBuilder(StaticsBuilder):
@@ -307,7 +307,7 @@ class EffectsBuilder(StaticsBuilder):
             if self._only_path is not None:
                 if not str(edge.get("provenance", {}).get("path", "")).startswith(self._only_path):
                     continue  # another effect of the ability than the created trigger's
-            elif _delayed(ability_card, str(edge.get("provenance", {}).get("path", ""))):
+            elif _in_delayed_trigger(ability_card, str(edge.get("provenance", {}).get("path", ""))):
                 # a delayed trigger's effect ("at the beginning of the next end step, sacrifice
                 # it"): not done as the ability resolves, so the next main phase and combat do not see it
                 self.net.unclassified[f"delayed:{edge.get('effect')}"] += 1
@@ -798,7 +798,7 @@ class EffectsBuilder(StaticsBuilder):
         if not 0 <= index < len(rules):
             return []
         out: list[tuple[str, Expr]] = []
-        for n, (path, node) in enumerate(p for p in _paths(rules[index], f"rules[{index}]")
+        for n, (path, node) in enumerate(p for p in _kind_nodes(rules[index], f"rules[{index}]")
                                          if p[1].get("kind") == "installCreatedTrigger"):
             event = node.get("event") or {}
             if (node.get("duration") or {}).get("kind") != "untilEndOfCurrentTurn" or node.get("oneShot") or \

@@ -25,7 +25,7 @@ from .petri_ir import (
     _is_type,
     _keywords,
     _kind_matches,
-    _main,
+    _main_deck,
     _number,
     _permanent_types,
     _power,
@@ -252,7 +252,7 @@ class BuilderCore:
         from .game_pieces import game_piece, inline_tokens, named_tokens
         from .graph import build_effect_graph
 
-        given = {"me": _main(deck_a), "opponent": _main(deck_b)}
+        given = {"me": _main_deck(deck_a), "opponent": _main_deck(deck_b)}
         # a token given with the lists (one in play): a kind of its own, in no library
         tokens = {side: [d for d in deck if d.get("isToken")] for side, deck in given.items()}
         self.decks = {side: [d for d in deck if not d.get("isToken")] for side, deck in given.items()}
