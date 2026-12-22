@@ -1437,12 +1437,25 @@ arcs and guards, what would close that gap:
 | `single_block` | so few creatures able to block that the attackers left alone are lethal |
 | `trample` | enough power over the toughness of all its possible blockers, or of each one alone when only one may block it |
 | `blocker_cap` | the guard that lets a second creature join closed, and enough power over each blocker alone |
-| `cant_block` | a prohibition guard on a block made false |
+| `cant_block` | a prohibition guard on a block made false, when that alone makes the attack lethal; else a set of them that does, with none to spare |
 
 First and double strike and the bounded block triggers change the numbers in these conditions.
 Where the bound abstains there is no subgoal; `join` has no generator of its own. Subgoals are
 read once, from the root: one that needs two primitives at once (one blocker fewer *and* a pump)
 is not proposed as such, though the proof search may still find the second half from the first.
+A guard that my own pass out of the main phase has too is no prohibition on blocks: it is a choice
+that waits and holds every move (where an Equipment goes), and nothing is proposed from it.
+
+**Whose turn it is.** Each subgoal has its own search. The next one to expand a position is the one
+with the least `made × 4^closest` (`Effort`): the positions it made and the nodes its rejected positions
+cost the judge, four times lighter per action its closest position is nearer to its subgoal. A
+search that comes nearer gets most of the work, none waits for ever, and the order does not depend
+on the clock.
+
+**What the judge spends.** Before the proof search looks at a position reached, the combat bound
+does. Where neither an all-out attack nor the attackers of one kind alone are lethal, it gets
+`JUDGE_SHORT` (40) expansions instead of `JUDGE_NODES` (400), since a win may still be one the
+bound does not read. Nothing is dropped unseen.
 
 **The distance** orders the positions. It estimates actions: a failing condition costs its gap
 over the most one transition moves it, so a removal is one action and a pump is one action. A
@@ -1459,7 +1472,8 @@ own, so when it finds nothing the main search starts from the same state as with
 time left. It does not run outside my first main phase, against a hidden hand, or when the
 opponent has a move to make at once (`subgoal.skipped.<reason>`). The other counters:
 `subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.unreachable`,
-`subgoal.nodes`, `subgoal.generated`, `subgoal.reached`, `subgoal.rejected`, `subgoal.proven`,
+`subgoal.nodes`, `subgoal.generated`, `subgoal.reached`, `subgoal.short` (the bound called the
+position reached short), `subgoal.rejected`, `subgoal.proven`,
 `subgoal.proven.<primitive>`, `subgoal.judgeNodes`, `subgoal.ms`.
 
 ## Hypothesis verifier (`effect_graph/hypothesis_verifier.py`)

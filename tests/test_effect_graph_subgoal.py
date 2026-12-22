@@ -36,6 +36,7 @@ from deepdeck_examples.effect_graph.adversarial import INF, AndOrSearch, Holding
 from deepdeck_examples.effect_graph.components import SUBGOAL_PLANNERS
 from deepdeck_examples.effect_graph.petri import (
     Guard,
+    Lin,
     PetriNet,
     Transition,
     build_petri_net,
@@ -44,11 +45,19 @@ from deepdeck_examples.effect_graph.petri import (
     sorcery_window,
 )
 from deepdeck_examples.effect_graph.subgoal import (
+    JUDGE_SHORT,
+    Effort,
     SubgoalPlanner,
     SubgoalSearch,
     default_subgoal_planner,
 )
-from deepdeck_examples.effect_graph.subgoal_sources import GENERATORS, Subgoal, negated, propose
+from deepdeck_examples.effect_graph.subgoal_sources import (
+    GENERATORS,
+    Subgoal,
+    falls_short,
+    negated,
+    propose,
+)
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 
 SELF = {"kind": "self"}
@@ -142,6 +151,48 @@ def test_cant_block_asks_for_the_prohibition() -> None:
     net.transitions["block:me:Ox:opponent:Wall"].guards.append(ban)
     goals = goals_of(net, marking, "cant_block")
     assert goals and reached(goals, marking, pacified__opponent__Wall=1)
+
+
+def pacifiable(walls: int, life: int) -> tuple[PetriNet, dict[str, float]]:
+    """An Ox against `walls` creatures, each of which a counter of its own forbids to block it."""
+    names = ["Wall", "Bear", "Spider"][:walls]
+    net, marking = main1({"Ox": (OX, 1)}, {n: ({"Wall": WALL, "Bear": BEAR, "Spider": SPIDER}[n], 1) for n in names}, life)
+    for name in names:
+        ban = Guard(net.place(f"pacified:opponent:{name}", "rule", "opponent"), "<=", const(0), "prohibition")
+        net.transitions[f"block:me:Ox:opponent:{name}"].guards.append(ban)
+    return net, marking
+
+
+def test_cant_block_asks_together_for_what_no_prohibition_does_alone() -> None:
+    net, marking = pacifiable(2, 5)
+    goals = goals_of(net, marking, "cant_block")
+    assert len(goals) == 1 and len(goals[0].conditions) == 2
+    assert not reached(goals, marking, pacified__opponent__Wall=1)
+    assert reached(goals, marking, pacified__opponent__Wall=1, pacified__opponent__Bear=1)
+    net, marking = pacifiable(2, 6)  # not lethal even with every block forbidden
+    assert goals_of(net, marking, "cant_block") == []
+
+
+def test_a_choice_that_holds_every_move_is_no_prohibition_to_ask_for() -> None:
+    net, marking = main1({"Ox": (OX, 1)}, {"Wall": (WALL, 1)}, 5)
+    asked = Guard(net.place("asked:me", "rule", "me"), "<=", const(0), "prohibition")
+    for t in net.transitions.values():
+        if t.kind in {"block", "pass"}:
+            t.guards.append(asked)
+    assert goals_of(net, marking, "cant_block") == []
+
+
+def test_the_bound_tries_one_kind_of_attacker_alone() -> None:
+    # a second creature may join the Rhino's block unless the Raider stays home
+    net, marking = main1({"Rhino": (RHINO, 1), "Raider": (RAIDER, 1)}, DEFENCE, 3)
+    home = Guard("ctr:me:Rhino", "<=", Lin(1e6, ((-1e6, "bf:me:Raider", False),), floor=-1e9))
+    net.place("ctr:me:Rhino", "rule", "me")
+    for t in net.transitions.values():
+        if t.id.startswith("block:me:Rhino:") and t.id.endswith("#help"):
+            t.guards.append(home)
+    search = AndOrSearch(net, "me")
+    assert falls_short(search, marking)  # no counter yet: they block the Rhino together
+    assert not falls_short(search, {**marking, "ctr:me:Rhino": 1.0})  # 7 over the Wall's 4, alone
 
 
 def test_the_opposite_of_a_guard() -> None:
@@ -297,6 +348,46 @@ def test_an_action_and_the_choice_it_leaves_owing_are_one_move() -> None:
     assert mine[:2] == ["call", "trigger:me:Herald:0@Wall"]
 
 
+def test_where_an_equipment_goes_is_a_choice_an_action_leaves_owing() -> None:
+    # `attach` is no choice for `Mover` (it is among the moves a turn makes): it must not be lost
+    net, marking = main1({"Ox": (OX, 1)}, {"Wall": (WALL, 1)}, 5)
+    asked = Guard(net.place("asked:me", "rule", "me"), "<=", const(0), "prohibition")
+    for t in net.transitions.values():
+        if not t.urgent:
+            t.guards.append(asked)
+    net.add(Transition("call", "activate", "me", inputs=[("fuel:me", const(1))], guards=[asked],
+                       outputs=[("asked:me", const(1))]))
+    for where in ("Ox", "stays"):
+        net.add(Transition(f"attach:{where}", "attach", "me", inputs=[("asked:me", const(1))],
+                           outputs=[(f"on:me:{where}", const(1))]))
+    search = SubgoalSearch(net)
+    goal = Subgoal("test", "it is on the Ox", (Guard("on:me:Ox", ">=", const(1)),))
+    marking["fuel:me"] = 1.0
+    assert [[s.transition for move in moves for s in move] for moves, _ in search.children(marking, goal)] == \
+        [["call", "attach:Ox"], ["call", "attach:stays"]]
+    found = [r for r in search.reach(marking, goal) if r is not None]
+    assert [[s.transition for move in r.moves for s in move] for r in found] == [["call", "attach:Ox"]]
+
+
+def test_the_work_goes_to_the_subgoal_the_search_comes_nearer_to() -> None:
+    assert Effort(2.0, 1000).due() < Effort(5.0, 100).due()
+    assert Effort(3.0, 10).due() < Effort(3.0, 11).due()  # equally near: in turns
+    assert Effort(2.0, 10**6).due() > Effort(5.0, 100).due()  # and none waits for ever
+    net, marking = main1({"Ox": (OX, 1)}, {"Wall": (WALL, 1)}, 5)
+    for i in range(4):  # four ways to get nowhere, and a road of four steps to an open door
+        net.add(Transition(f"idle{i}", "activate", "me", inputs=[(f"spare{i}:me", const(1))], outputs=[(f"done{i}:me", const(1))]))
+        marking[f"spare{i}:me"] = 6.0
+    net.add(Transition("step", "activate", "me", inputs=[("road:me", const(1))], outputs=[("walked:me", const(1))]))
+    net.add(Transition("never", "activate", "me", inputs=[("moon:me", const(1))], outputs=[("far:me", const(1))]))
+    net.add(Transition("moonrise", "activate", "me", inputs=[("sun:me", const(1))], outputs=[("moon:me", const(1))]))
+    marking["road:me"] = 4.0
+    far = [Subgoal("test", f"far {n}", (Guard("far:me", ">=", const(n)),)) for n in (4, 5, 6)]
+    near = Subgoal("test", "walked", (Guard("walked:me", ">=", const(4)),))
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    planner.plan(marking, max_nodes=10, max_seconds=60, goals=[*far, near])
+    assert planner.counts["reached"] >= 1  # in equal turns, four subgoals at four steps would take 16
+
+
 # -- having X, do I win -----------------------------------------------------------------------------
 
 
@@ -309,6 +400,16 @@ def test_a_position_that_reaches_the_subgoal_and_does_not_win_is_dropped() -> No
     result = planner.plan(marking, max_seconds=60, goals=[goal])
     assert result is not None and result.status == "proven" and result.verified is True
     assert (planner.counts["reached"], planner.counts["rejected"], planner.counts["proven"]) == (2, 1, 1)
+
+
+def test_a_position_the_bound_calls_short_gets_a_short_look() -> None:
+    net, marking = main1({"Ox": (OX, 1)}, {"Wall": (WALL, 1)}, 5)
+    net.add(Transition("wait", "activate", "me", inputs=[("fuel:me", const(1))], outputs=[("spent:me", const(1))]))
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    goal = Subgoal("test", "the fuel spent", (Guard("spent:me", ">=", const(1)),))
+    assert planner.plan({**marking, "fuel:me": 1.0}, max_seconds=60, goals=[goal]) is None
+    assert planner.counts["short"] == planner.counts["rejected"] == 1
+    assert planner.counts["judgeNodes"] <= JUDGE_SHORT
 
 
 def test_the_planner_leaves_a_position_where_the_opponent_may_answer() -> None:

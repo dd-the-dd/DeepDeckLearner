@@ -307,6 +307,22 @@ def _blocked_effect(net: PetriNet, player: str, kind: str, effects: CombatEffect
     return None, sorted(pending)
 
 
+def damage_snapshots(net: PetriNet, player: str) -> dict[str, str]:
+    """What `player`'s passes out of the declare-blockers step copy as the damage step begins:
+    each place set to another place's count -> that place. A trampler's excess reads the damage
+    already marked on its blockers (`marked:`) there, not where a fight or a burn spell put it."""
+    out: dict[str, str] = {}
+    for t in net.transitions.values():
+        if t.kind != "pass" or t.side != player or \
+                not any(place == phase_place(player, "declareBlockers") for place, _ in t.inputs):
+            continue
+        for place, weight in t.outputs:
+            if place in t.resets and isinstance(weight, Lin) and weight.const == 0 and \
+                    len(weight.terms) == 1 and weight.terms[0][0] == 1:
+                out[place] = weight.terms[0][1]
+    return out
+
+
 # -- the composition ------------------------------------------------------------------------------
 
 
@@ -373,6 +389,7 @@ class CombatModel:
                        *(over.weight for over in (strikes if not isinstance(strikes, str) else ()))]
             read = read.union(*(expr_reads(w) for w in weights))
         self.effects = CombatEffects(net, player, read)
+        self.snapshots = damage_snapshots(net, player)
         between = between_steps(net, player, self.effects)
         for place, (hits, strikes) in damage.items():
             kind = place.split(":", 2)[2]
@@ -426,6 +443,15 @@ class CombatModel:
             return self.net.settle(marking)
         return marking
 
+    def as_damage_begins(self, marking: Mapping[str, float]) -> Mapping[str, float]:
+        """`marking` with what the pass into the damage step copies (`damage_snapshots`) already
+        copied; itself outside the declare-blockers step or when there is nothing to copy."""
+        if marking.get(phase_place(self.player, "declareBlockers"), 0.0) < 1:
+            return marking
+        copied = {place: marking.get(source, 0.0) for place, source in self.snapshots.items()
+                  if marking.get(source, 0.0) != marking.get(place, 0.0)}
+        return {**marking, **copied} if copied else marking
+
     def damage_through(self, marking: Mapping[str, float]) -> float:
         """The damage the defender takes from this combat as `marking` declares it: each unblocked
         attacker's hits, each blocked attacker's excess over its blockers (`trample`; not the one
@@ -438,6 +464,7 @@ class CombatModel:
             defender = self.effects.defender
             for place, sign in ((f"lifeLost:{defender}", 1.0), (f"lifeGained:{defender}", -1.0)):
                 total += sign * (marking.get(place, 0.0) - declared.get(place, 0.0))
+        marking = self.as_damage_begins(marking)
         free = False
         for arcs in self.attackers.values():
             count = marking.get(arcs.place, 0.0)

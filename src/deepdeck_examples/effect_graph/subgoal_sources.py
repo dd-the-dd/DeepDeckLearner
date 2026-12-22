@@ -14,7 +14,7 @@ and damage arcs, the conditions that would close the gap:
 | `single_block` | so few untapped creatures able to block that the attackers they leave alone are lethal |
 | `trample` | the attacker's power over the toughness left in front of it: all its possible blockers together, or each one alone when only one may block it |
 | `blocker_cap` | the guard that lets a second creature join the block closed, and then the `trample` condition for each blocker alone |
-| `cant_block` | a prohibition guard on a block, true now, made false |
+| `cant_block` | a prohibition guard on a block, true now, made false: one that makes the attack lethal alone, else a set of them that does |
 
 A subgoal is a list of `Guard`s over the places of the main phase, all of which must hold. It is
 neither sufficient (the opponent then blocks otherwise) nor claimed to be necessary: the planner
@@ -106,7 +106,6 @@ class Shortfall:
         self.abstained: Counter[str] = Counter()
         self.missing = 0.0
         """The damage the attack lacks to be lethal (0: lethal, or no attack to read)."""
-        self._snapshots = self._damage_snapshots()
         position = search._blocks_position(marking)
         if position is None:
             return
@@ -123,28 +122,47 @@ class Shortfall:
             self.least = best[0][0]
             for tid in best[0][1]:
                 declared = self.net.fire(declared, tid)
-        self.declared = self.model.resolved(declared)
+        self.position = position
+        self.declared = self.model.as_damage_begins(self.model.resolved(declared))
         them = self.opponent
         self.life = position.get(f"startLife:{them}", 0.0) + position.get(f"lifeGained:{them}", 0.0) \
             - position.get(f"lifeLost:{them}", 0.0)
         self.missing = max(0.0, self.life - self.least)
 
-    def _damage_snapshots(self) -> dict[str, str]:
-        """The places my passes set to another place's count (the damage marked on a blocker as
-        the damage step begins): before combat, the other place is the one to read."""
-        out: dict[str, str] = {}
-        for t in self.net.transitions.values():
-            if t.kind != "pass" or not t.id.startswith(f"pass:{self.player}:"):
-                continue
-            for place, weight in t.outputs:
-                if place in t.resets and isinstance(weight, Lin) and weight.const == 0 and \
-                        len(weight.terms) == 1 and weight.terms[0][0] == 1:
-                    out[place] = weight.terms[0][1]
-        return out
+    def closes(self, conditions: Iterable[Guard]) -> bool:
+        """Whether the same attack is lethal through every block once `conditions` hold, nothing
+        else changed: each one's place set to its right side, the declarations searched again."""
+        changed = dict(self.position)
+        for g in conditions:
+            changed[g.place] = g.rhs.value(self.position)
+        return self._least(changed) >= self.life
+
+    def _least(self, position: Mapping[str, float]) -> float:
+        best = self.model.strongest(position, 1)
+        return min([self.model.damage_through(position), *(through for through, _ in best)])
+
+    def lethal_alone(self) -> bool:
+        """Whether the attackers of one kind are lethal through every block with the others at
+        home: a creature that stays may keep on what its attack, once blocked, turns off."""
+        for arcs in self.attacking if len(self.attacking) > 1 else ():
+            position = dict(self.position)
+            for other in self.attacking:
+                if other is not arcs:
+                    home = f"bf:{self.player}:{self.kind(other)}"
+                    position[home] = position.get(home, 0.0) + position.pop(other.place, 0.0)
+            if self._least(position) >= self.life:
+                return True
+        return False
+
+    def stops_me(self, guard: Guard) -> bool:
+        """The guard also closes my own pass out of the main phase: a choice that waits, which holds
+        every move until it is made, not a rule about blocks."""
+        passing = self.net.transitions.get(f"pass:{self.player}:main1")
+        return passing is not None and any(repr(g) == repr(guard) for g in passing.guards)
 
     def _now(self, form: Lin) -> Lin:
         """A damage weight on the main phase's places."""
-        return Lin(form.const, tuple((c, self._snapshots.get(p, p), h) for c, p, h in form.terms), LOW)
+        return Lin(form.const, tuple((c, self.model.snapshots.get(p, p), h) for c, p, h in form.terms), LOW)
 
     def kind(self, arcs: AttackerArcs) -> str:
         return arcs.place.split(":", 2)[2]
@@ -344,11 +362,13 @@ def blocker_cap_goals(gap: Shortfall) -> list[Subgoal]:
 
 
 def cant_block_goals(gap: Shortfall) -> list[Subgoal]:
+    """The prohibitions that make the attack lethal: each one that does alone; when none does, a set
+    of them with none to spare. Nothing when all of them together leave it short."""
     guards: dict[str, Guard] = {}
     for arcs in gap.attacking:
         for t in arcs.blocks:
             if all(gap.marking.get(p, 0.0) >= (w.constant() or 0.0) for p, w in t.inputs if p.startswith("bf:")):
-                guards.update({repr(g): g for g in t.guards if cant_block(g) and g.holds(gap.marking)})
+                guards.update({repr(g): g for g in t.guards if cant_block(g) and g.holds(gap.marking) and not gap.stops_me(g)})
     opposite = []
     for _, guard in sorted(guards.items()):
         closed = negated(guard)
@@ -356,10 +376,17 @@ def cant_block_goals(gap: Shortfall) -> list[Subgoal]:
             gap.abstained["cant_block"] += 1
             continue
         opposite.append(closed)
-    out = [Subgoal("cant_block", f"{g.place} forbids a block", (g,)) for g in opposite]
-    if len(opposite) > 1:
-        out.append(Subgoal("cant_block", "every such block forbidden", tuple(opposite)))
-    return out
+    if not opposite or not gap.closes(opposite):
+        return []
+    alone = [Subgoal("cant_block", f"{g.place} forbids a block", (g,)) for g in opposite if gap.closes((g,))]
+    if alone:
+        return alone
+    needed = list(opposite)
+    for g in opposite:
+        fewer = [x for x in needed if x is not g]
+        if gap.closes(fewer):
+            needed = fewer
+    return [Subgoal("cant_block", f"{len(needed)} blocks forbidden", tuple(needed))]
 
 
 GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
@@ -372,6 +399,13 @@ GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
     "cant_block": cant_block_goals,
 }
 """Block primitive (`combat_bound.py`) -> the subgoals it proposes for a shortfall."""
+
+
+def falls_short(search: AndOrSearch, marking: Mapping[str, float]) -> bool:
+    """The bound reads an attack from `marking`, and neither all my attackers nor those of one kind
+    alone are lethal. False where the bound says nothing (it abstains, or there is no attack)."""
+    gap = Shortfall(search, marking)
+    return gap.missing > 0 and not gap.lethal_alone()
 
 
 def propose(search: AndOrSearch, marking: Mapping[str, float]) -> tuple[list[Subgoal], Counter[str]]:
