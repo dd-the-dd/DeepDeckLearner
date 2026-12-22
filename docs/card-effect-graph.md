@@ -1240,6 +1240,18 @@ from the top, one to exile and two to the graveyard, never more than the library
 counts the cards looked at less those chosen, when the number chosen is fixed. Which card is exiled
 is a choice the net does not make: with the top cards known, none is named in the graveyard.
 
+#### Cards the opponent draws from a library I have not seen (`unseen_draws`)
+
+Each such draw is a chance node: a proof answers every card of the opponent's list and one more
+outcome, a card the list does not hold (`draw:opponent@unseen`, a card in hand with no name), because
+the list may only be the cards seen so far. The draw is never mine to choose, even when I know my own
+library whole, and a dredge the opponent may make instead is one of the outcomes. What was drawn stays
+hidden from me: a move that names a card does not count the copies drawn this way
+(`drawnUnseen:opponent:<card>`).
+
+Not covered: in the branch of each card drawn, my other moves may still differ from those of the other
+branches, although I could not tell them apart in the game.
+
 #### A removal aimed at a creature that blocks (`removed_blockers`)
 
 Once blocks are declared, an instant that destroys, exiles or returns a creature may take one that

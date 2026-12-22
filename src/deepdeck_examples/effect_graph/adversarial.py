@@ -34,7 +34,7 @@ only right after the pass into the declare-blockers step. In the proof search a 
 choose (the best draw) only when there is no choice to make (one card name left to draw) or when
 the net says I have seen and ordered the whole library left (`libSeen:{player}` at least
 `lib:{player}`): otherwise the draw is a chance node, proven only when every card I may draw wins
-(an AND node over the outcomes). The opponent's hand is what the net knows of it: puzzles are full
+(an AND node over the outcomes). A draw of the opponent's is never mine to choose. The opponent's hand is what the net knows of it: puzzles are full
 information, where everything is 0 or 1. Next: determinization (sample whole hidden hands and
 vote) instead of independent per-card probabilities.
 

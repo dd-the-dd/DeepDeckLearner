@@ -89,24 +89,36 @@ class ChildGenerator(DamageThrough):
 
     def chosen_draw(self, marking: Mapping[str, float]) -> bool:
         """Is my next draw mine to choose? Only when I have seen and ordered the whole library
-        left (the net's `libSeen:{player}` at least `lib:{player}`)."""
+        left (the net's `libSeen:{player}` at least `lib:{player}`). It says nothing of the
+        opponent's draws, which are never mine to choose (`_chance`)."""
         left = marking.get(f"lib:{self.player}", 0.0)
         return left > 0 and marking.get(f"libSeen:{self.player}", 0.0) >= left
 
     def _chance(self, node: Node,
                 children: list[tuple[tuple[Step, ...], Node]]) -> list[tuple[tuple[Step, ...], Node]]:
-        """My draws, when they may give different cards and the draw is not mine to choose: one
+        """The draws waiting that are not mine to choose, when they may go several ways: one
         chance node in their place, its outcomes the draws (each the node it would have been).
-        A Step of the first draw leads to it: a draw is no Engine action (the plan skips it)."""
-        draws = [(steps, child) for steps, child in children
-                 if self.net.transitions[steps[-1].transition].kind == "draw"]
-        names = {self.net.transitions[steps[-1].transition].card for steps, _ in draws}
-        if len(names) < 2 or self.chosen_draw(node.marking):
-            return children
-        chance = Node(dict(node.marking), mine=False, outcomes=draws)
-        rest = [(steps, child) for steps, child in children
-                if self.net.transitions[steps[-1].transition].kind != "draw"]
-        return [*rest, (draws[0][0], chance)]
+        A Step of the first draw leads to it: a draw is no Engine action (the plan skips it).
+
+        The opponent's draws come first, mine once theirs are made. They are never mine to choose,
+        whatever I know of my own library, and neither is a dredge of theirs in place of a draw
+        (CR 702.52a: its owner's choice). Mine are, only when `chosen_draw` says so."""
+        theirs: list[tuple[tuple[Step, ...], Node]] = []
+        mine: list[tuple[tuple[Step, ...], Node]] = []
+        rest: list[tuple[tuple[Step, ...], Node]] = []
+        for steps, child in children:
+            t = self.net.transitions[steps[-1].transition]
+            if t.side == self.opponent and t.kind in {"draw", "dredge"}:
+                theirs.append((steps, child))
+            elif t.kind == "draw":
+                mine.append((steps, child))
+            else:
+                rest.append((steps, child))
+        draws = theirs or mine
+        ways = {(t.kind, t.card) for t in (self.net.transitions[steps[-1].transition] for steps, _ in draws)}
+        if len(ways) < 2 or not theirs and self.chosen_draw(node.marking):
+            return [*rest, *draws] if theirs and mine else children
+        return [*rest, (draws[0][0], Node(dict(node.marking), mine=False, outcomes=draws))]
 
     def _filtered_out(self, node: Node) -> bool:
         """Whether a node of mine left with no move had a legal move that the search left out:
