@@ -41,7 +41,7 @@ import heapq
 import itertools
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import ceil, comb
 from typing import Any
@@ -463,6 +463,8 @@ class Potential:
         """What is coming is read against what is left to take at the end of the line (not at its start),
         over the attacks its side still has before the other's board kills it (`attacks_left`); off:
         `CLOCK_HITS` attacks and `TURNS` turns, whatever the position."""
+        self.tick: Callable[[], None] | None = None
+        """Called for each line whose odds are counted: it may raise to stop."""
         self.development = development
         """Both hands and the mana to use them count (`_cards`); off: a card no line needs is worth 0."""
         self._split: dict[str, tuple[str, str, str] | None] = {}
@@ -644,6 +646,8 @@ class Potential:
         if found is None:
             best: dict[tuple[str, ...], float] = {}
             for line in self.lines.lines:
+                if self.tick is not None:
+                    self.tick()
                 odds = self.lines.assembled(line, seen)
                 if self.clock:
                     odds = odds[:hits + 1]

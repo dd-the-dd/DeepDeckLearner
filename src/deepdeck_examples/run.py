@@ -45,6 +45,7 @@ from .configuration import (
     programmatic_config,
     random_config,
 )
+from .deadlines import pass_deadlines
 from .forge_reference import ForgeReferenceProfile, build_forge_reference_agent
 from .oracle_checkpoint_agent import OracleCheckpointAgent, is_oracle_checkpoint
 from .programmatic import load_programmatic_agent
@@ -512,7 +513,7 @@ async def run(arguments: argparse.Namespace) -> None:
             platform_url=league_platform_url(), agent_url=league_agent_url()
         )
     )
-    runner = AgentRunner(agent=agent, config=config, target=target, speed=arguments.speed)
+    runner = pass_deadlines(AgentRunner(agent=agent, config=config, target=target, speed=arguments.speed))
     logging.getLogger(__name__).info(
         "connecting %s to %s as %s",
         config.name,

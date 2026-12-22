@@ -241,6 +241,8 @@ class ScenarioSearch:
         self.investment = investment
         """What my own plays cost me (life paid, cards drawn out of my library) is not counted as damage
         the opponent dealt (`WinShare.invested`); off: it is, like any other life lost."""
+        self._end: float | None = None
+        """When `choose` must be over."""
         self.truncated = False
         self._cut = False
         """The clock stopped something (`Choice.cut`)."""
@@ -262,7 +264,9 @@ class ScenarioSearch:
         e = self.e
         started = time.perf_counter()
         before = e.readings
-        deadline = started + max_seconds
+        deadline = self._end = started + max_seconds
+        if e.potential is not None:
+            e.potential.tick = e.check
         e.deadline = started + LISTING * max_seconds
         self.truncated = False
         read: list[Line] = []
@@ -419,6 +423,7 @@ class ScenarioSearch:
         e = self.e
         net = e.net
         mover = e.s.all_my_moves
+        mover.tick = e.check
         positions: list[tuple[tuple[Step, ...], dict[str, float], int]] = [((), root, 0)]
         plays = {0: 0}  # each position's plays, by its place in the list
         seen = {marking_key(root)}
@@ -433,7 +438,11 @@ class ScenarioSearch:
                     break
                 here = marking_key(marking)
                 if here not in self._moved:
-                    self._moved[here] = list(mover.moves(marking, greedy_only=True))
+                    try:
+                        self._moved[here] = list(mover.moves(marking, greedy_only=True))
+                    except OutOfTime:
+                        self.truncated = self._cut = True
+                        break
                 for move, child in self._moved[here]:
                     if net.transitions[move[-1].transition].kind not in PLAYS or move[-1].transition in net.aimless:
                         continue
@@ -448,7 +457,7 @@ class ScenarioSearch:
             frontier = reached
         lines: list[Line] = []
         self._played = []
-        listing, e.deadline = e.deadline, None  # (the root's own lines are always listed)
+        listing, e.deadline = e.deadline, self._end  # (the root's own lines have all the time there is)
         try:
             for place, (steps, marking, spent) in enumerate(positions):
                 if len(lines) >= self.max_lines:
@@ -562,7 +571,7 @@ class ScenarioSearch:
         e = self.e
         lines = [Line((), root, "pass", settled=settled)]
         seen = {marking_key(root)}
-        mover = e.seat(e.opponent)._reply_mover()  # every move of mine
+        mover = e.replies(e.player)
         choices = [t for t in mover.choices if t.kind in ANSWERS and t.id not in e.net.aimless]
         for move, child in mover.moves(root, choices=choices, forced=False):
             if e.net.waiting(child):
@@ -587,7 +596,7 @@ class ScenarioSearch:
         hold (`holdings`). In the other player's turn only the moves that do not need the
         sorcery window (read from their arcs)."""
         e = self.e
-        mover = e.seat(e.other(side))._reply_mover()
+        mover = e.replies(side)
         sorcery = sorcery_window(side)
         found: dict[tuple[str, bool], dict[str, Any]] = {}
         for t in mover.choices:

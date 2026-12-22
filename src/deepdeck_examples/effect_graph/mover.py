@@ -9,7 +9,7 @@ first), the classes of interchangeable mana abilities it pays with (`mana_classe
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .landmarks import expr_places
@@ -128,6 +128,9 @@ class Mover:
             else:
                 self._free.append((order, t))
         self._first_forced = len(self.choices)
+        self.tick: Callable[[], None] | None = None
+        """Called for each move looked at and each payment tried: it may raise to stop (nothing is left
+        half made). A position with many targets and mana sources takes long to go through."""
         self._settled: dict[Any, dict[str, float]] = {}
         """`net.settle` by marking: the same marking settles the same way, and moves in another
         order (or another move with the same effect) reach it again."""
@@ -231,6 +234,8 @@ class Mover:
                          and self.net.enabled(current, m)), None)
 
         def walk(current: dict[str, float], first: int, taps: list[Transition]) -> None:
+            if self.tick is not None:
+                self.tick()
             for group in range(first, len(self.groups)):
                 if len(out) >= PAYMENTS:
                     self.truncated += 1
@@ -350,6 +355,8 @@ class Mover:
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held:
                 continue
+            if self.tick is not None:
+                self.tick()
             if greedy_only and t.provenance.get("genericFirst") and \
                     str(t.id).rsplit(GENERIC_FIRST, 1)[0] in ids:
                 # a move paying its generic with one colour first is another payment of its base

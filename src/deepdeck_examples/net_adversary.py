@@ -277,6 +277,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.expectimax_ms_list: list[float] = []
         self._card_value: tuple[Any, float] | None = None
 
+        self.refit: Callable[[PetriNet, dict[str, float]], Pruned] | None = None
+        """Prunes a net again for a position its last pruning does not cover, and keeps the result where
+        the decisions look for it (Playbook v3.2: beside the decision; it raises when that takes too long)."""
+
     # -- the search: follow a proven line, else prove one
 
     def _searcher(self, decision: Decision, net: PetriNet | None = None) -> tuple[PetriNet, AndOrSearch]:
@@ -325,6 +329,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 return known.net
             if len(self._pruned) > 16:
                 self._pruned.clear()
+            if self.refit is not None:
+                return self.refit(net, marking).net
             known = self._pruned[id(net)] = prune(net, [marking])
         self.clock.note("prune", "built")
         self.counters["prune.built"] += 1

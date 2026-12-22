@@ -42,6 +42,7 @@ from deepdeck_learner.statistics_store import (
 )
 
 from .configuration import programmatic_config
+from .deadlines import pass_deadlines
 from .programmatic import attach_playbook, load_programmatic_agent
 
 TERMINAL_STATUSES = frozenset(
@@ -237,12 +238,12 @@ def _runner(
             formats=tuple(dict.fromkeys((*config.formats, *extra_formats))),
             decks=DeckPolicy.all(),
         )
-    return AgentRunner(
+    return pass_deadlines(AgentRunner(
         agent=agent,
         config=config,
         target=ServerTarget.local(engine_url),
         speed=speed,
-    )
+    ))
 
 
 def seat_variant(seat: dict[str, Any]) -> str | None:

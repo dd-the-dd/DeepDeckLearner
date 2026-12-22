@@ -65,6 +65,7 @@ from typing import Any
 
 from .deck_lines import TURNS, Potential
 from .landmarks import Landmarks
+from .mover import Mover
 from .petri import STEPS, Expr, Transition, phase_place, sorcery_window
 from .proof_search import AndOrSearch
 from .proof_tree import Node
@@ -209,6 +210,13 @@ class WinShare:
             found = self._seats[player] = AndOrSearch(self.net, player, relaxation=self.s.them,
                                                       opponent_relaxation=self.s.me, classes=self.s.classes)
         return found
+
+    def replies(self, side: str) -> Mover:
+        """Every move `side` may make in the other player's turn, or as an answer in its own. It looks at
+        the clock as it goes (`check`)."""
+        mover = self.seat(self.other(side))._reply_mover()
+        mover.tick = self.check
+        return mover
 
     def other(self, player: str) -> str:
         return self.opponent if player == self.player else self.player
@@ -436,7 +444,7 @@ class WinShare:
     def warm(self) -> None:
         """Build now what the first reading would: the opponent's seat and both sides' reply movers."""
         for player in (self.player, self.opponent):
-            self.seat(player)._reply_mover()
+            self.replies(player)
 
     def check(self) -> None:
         if self.late():
@@ -548,7 +556,7 @@ class WinShare:
         """The ways the net allows `answer` at `marking` (its mana, its timing, its targets),
         each resolved, at most `VARIANTS`: (the steps, the position after it)."""
         self.check()
-        mover = self.seat(self.other(answer.side))._reply_mover()  # every move of the answer's side
+        mover = self.replies(answer.side)
         tried = dict(marking)
         if answer.hidden is not None:
             tried[answer.hidden] = tried.get(answer.hidden, 0.0) + 1  # one of its hidden cards

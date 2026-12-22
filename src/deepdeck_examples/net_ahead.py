@@ -14,8 +14,9 @@ nothing is shared while it is being written. A thought uses the caller's objects
 
 **What it costs.** At most one core per agent: Python runs one thread of a process at a time, so a job
 that runs while the agent (or another agent of the process) computes slows it down, and one that runs
-while the process waits for the Engine costs a core that was idle. So a decision reads under `held`: the
-job that runs stops at its next `pace.breathe` and goes on when the reading is over.
+while the process waits for the Engine costs a core that was idle. So a decision is made under `held`:
+the job that runs stops at its next `pace.breathe` and goes on when the decision waits for it (`wait`)
+or is over.
 """
 
 from __future__ import annotations
@@ -110,6 +111,11 @@ class Ahead:
             self._done.clear()
             return jobs
 
+    def busy(self, key: Hashable) -> bool:
+        """Whether a job other than `key` is waiting or running: a new one would take its place."""
+        with self._turn:
+            return any(job is not None and job.key != key for job in (self._running, self._next))
+
     def remaining(self, job: Job) -> float:
         """The seconds `job` still needs, guessed from the last one (0 when none has run)."""
         with self._turn:
@@ -137,13 +143,23 @@ class Ahead:
 
     @contextlib.contextmanager
     def held(self) -> Iterator[None]:
-        """The job that runs stands still during the block (from its next `pace.breathe`). Never wait
-        for a job inside it."""
+        """The job that runs stands still during the block (from its next `pace.breathe`), but for the
+        time a `wait` gives it."""
         self._free.clear()
         try:
             yield
         finally:
             self._free.set()
+
+    def wait(self, job: Job, seconds: float) -> bool:
+        """Whether `job` is done, after at most `seconds` in which it is not held."""
+        free = self._free.is_set()
+        self._free.set()
+        try:
+            return job.wait(seconds)
+        finally:
+            if not free:
+                self._free.clear()
 
     def clear(self) -> None:
         """Forget every job that is not running, and the thought."""

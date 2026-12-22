@@ -210,6 +210,22 @@ line and a rival of it are both weighed, all the lines are compared with no inte
 reading they all have. When one line was read and its rivals were not, nothing is chosen and Playbook v2
 decides (`lone` counts these).
 
+**The Engine's deadline comes first.** The Engine plays a random legal move for an agent that is late.
+
+- The deadline of each request reaches the agent through the runner (`deadlines.pass_deadlines`,
+  `answer_by`): the SDK does not give it. A decision has `max_ms`, or what is left until 100 ms before the
+  deadline when that is less. Requests are answered one after another, so without it one late answer made
+  the next ones late too.
+- A request that is late already is Playbook v2's, with no net (`fallback.late`), so the agent catches up.
+- A net that must be pruned again for a position, with its tables, is made by the thread like a new net.
+  When it is not ready in half the time left, Playbook v2 decides (`net.unfit`).
+- The loops over moves, payments and the deck's lines look at the clock (`Mover.tick`, `Potential.tick`).
+- When the best line is found with no time left to ask how to play it, Playbook v2's action, already in
+  hand, goes out (`kept.late`).
+
+What nothing here can cut: Playbook v2's own time, one step of Python's memory collector, and a machine that
+gives the process no time.
+
 ## Beside the decisions
 
 A net and its search tables take from half a second to several seconds to build, and cannot be
@@ -233,9 +249,9 @@ The cost is at most one core for each agent, and the thread only exists while it
 one thread of a process at a time: while another agent of the same process computes, the two share
 one core and both are slower. Time spent waiting for the Engine is where the thread gains.
 
-**A reading goes first** (`Ahead.held`). While a decision reads its lines, a net being built stands still
-(`effect_graph/pace.py`: the building loops look once per transition) and goes on once the reading is
-over. Beside a build, a reading took more than twice as long. The build ends later by the time it lost.
+**A decision goes first** (`Ahead.held`). While a decision is made, a net being built stands still
+(`effect_graph/pace.py`: the building loops look once per transition), but for the time the decision waits
+for it. Beside a build, a reading took more than twice as long. The build ends later by the time it lost.
 
 `summary()` has `aheadMs` (the builds) and `ponderMs`; `netValue` counts `net.ahead` (nets taken from the
 thread), `net.waited`, `net.stale` and `net.failed` (made again on the decision's time).

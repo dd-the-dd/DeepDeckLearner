@@ -81,8 +81,8 @@ from .effect_graph.petri_kinds import UNKNOWN_KIND, UNKNOWN_TOKEN
 from .effect_graph.premove import END, PASS, Plan, Point, make_plan
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.scenarios import Choice, Line, ScenarioSearch
-from .effect_graph.search import NetSearch, SearchResult, Step
-from .effect_graph.win_share import WinShare
+from .effect_graph.search import NetSearch, SearchResult, Step, marking_key
+from .effect_graph.win_share import OutOfTime, WinShare
 from .net_adversary import AdversarialPlannerAgent
 from .net_ahead import Ahead, Job
 from .net_planner import PLANNED, _names
@@ -101,6 +101,9 @@ WAITING = 0.5
 """The share of the time left that a decision waits for a net being built, before it does without."""
 EARLY_MS = 100.0
 """With `early`, a reading has this long (a quarter of the budget at most) whatever was spent before it."""
+DEADLINE_MARGIN_MS = 100.0
+"""The answer is ready this long before the Engine stops waiting for it: what the default budget leaves
+of the Engine's shortest time control (500 ms)."""
 PONDER_SECONDS = 2.0
 """How long the thread goes on with one position, over all the pauses."""
 COUNTED = ("perms", "creatures", "lands", "artifacts")
@@ -198,6 +201,12 @@ class NetValueAgent(Agent):
         self._plan: Plan | None = None
         self._lines: DeckLines | None = None
         self._started = 0.0
+        self._answer_by: float | None = None
+        """When the Engine stops waiting for the decision to come, on this process's clock (`answer_by`)."""
+        self._budget = max_ms
+        """The milliseconds the decision has from `_started`: `max_ms`, less when the Engine's deadline is
+        nearer (`_allowed`)."""
+        self.planner.refit = self._refit
         self.decision_ms: dict[str, list[float]] = {"planned": [], "premoved": []}
         self._searches: dict[int, tuple[PetriNet, ScenarioSearch]] = {}
         self._attached: dict[int, PetriNet] = {}
@@ -274,6 +283,11 @@ class NetValueAgent(Agent):
         opponent's. None when Playbook v2 decided alone."""
         return self._choice.explain() if self._choice is not None else None
 
+    def answer_by(self, deadline_unix_ms: float) -> None:
+        """The next decision's deadline, as the Engine's request gives it (`deadlines.pass_deadlines`): one
+        that waited behind another has less than `max_ms` left, or nothing."""
+        self._answer_by = time.perf_counter() + deadline_unix_ms / 1000 - time.time()
+
     # -- decisions -----------------------------------------------------------------------------
 
     async def make_decision(self, decision: Decision) -> DecisionResponse:
@@ -283,8 +297,10 @@ class NetValueAgent(Agent):
         self._recorded = None
         self.ahead.pause()  # (from here on the nets and their tables are this thread's)
         try:
-            return await self._answer(decision)
+            with self.ahead.held():
+                return await self._answer(decision)
         finally:
+            self._answer_by = None
             self._foresee(decision.game.raw, decision.player_id)
             self._think_on()
 
@@ -295,10 +311,14 @@ class NetValueAgent(Agent):
             return await planner.make_decision(decision)
         planner.clock.start()
         self._started = time.perf_counter()
+        self._budget = self._allowed()
         self._before = Counter(self.value_counters)
         self.value_counters["decisions"] += 1
         before = self.value_counters["planned"]
         try:
+            if self._budget <= 0:
+                self._plan = None
+                return await self._fall_back(decision, "late")
             if decision.kind == "priority":
                 return await self._priority(decision)
             return await self._combat(decision)
@@ -313,7 +333,7 @@ class NetValueAgent(Agent):
         finally:
             ms = 1000 * (time.perf_counter() - self._started)
             self.decision_ms["planned" if self.value_counters["planned"] > before else "premoved"].append(ms)
-            if ms > self.max_ms:
+            if ms > self._budget:
                 self.value_counters["overBudget"] += 1
             self._recorded = {"turn": decision.game.turn, "step": decision.game.step, "kind": decision.kind,
                               "ms": round(ms, 1)}
@@ -377,7 +397,7 @@ class NetValueAgent(Agent):
         self.value_counters["planned"] += 1
         left = self._left()
         if self.early:
-            left = max(left, min(EARLY_MS, self.max_ms / 4) / 1000)
+            left = max(left, min(EARLY_MS / 1000, self._budget / 4000, self._remaining()))
         priority = decision.kind == "priority"
         root = seat.marking if marking is None else marking
         search = self._search(seat.net, seat.andor)
@@ -400,7 +420,7 @@ class NetValueAgent(Agent):
         if left <= 0:
             self.value_counters["noTime"] += 1  # (the net took it all; the next decision has it)
             return None
-        with planner.clock.phase("winShare"), self.ahead.held():
+        with planner.clock.phase("winShare"):
             choice = read(left, prefer)
         if not choice.cut:
             self._rest = None
@@ -429,7 +449,18 @@ class NetValueAgent(Agent):
 
     def _left(self) -> float:
         """The seconds the decision still has for its search."""
-        return self.max_ms * (1 - RESERVE) / 1000 - (time.perf_counter() - self._started)
+        return self._remaining() - self._budget * RESERVE / 1000
+
+    def _remaining(self) -> float:
+        """The seconds until the answer must be ready."""
+        return self._budget / 1000 - (time.perf_counter() - self._started)
+
+    def _allowed(self) -> float:
+        """The decision's milliseconds: `max_ms`, or what is left until `DEADLINE_MARGIN_MS` before the
+        Engine's deadline when that is less."""
+        if self._answer_by is None:
+            return self.max_ms
+        return max(0.0, min(self.max_ms, 1000 * (self._answer_by - self._started) - DEADLINE_MARGIN_MS))
 
     # -- beside the decisions
 
@@ -445,7 +476,7 @@ class NetValueAgent(Agent):
             known = self._closest(key) if self.stale else None
             if known is None or self.ahead.remaining(job) <= left:
                 with planner.clock.phase("waitNet"):
-                    job.wait(left)
+                    self.ahead.wait(job, left)
                 self.value_counters["net.waited"] += 1
                 self._collect()
                 known = self._closest(key) if self.stale else None
@@ -454,7 +485,51 @@ class NetValueAgent(Agent):
                     raise _NoNet
                 self.value_counters["net.stale"] += 1
                 return known
+        if key not in planner._nets:  # (it could not be made: failing again here would only take time)
+            known = self._closest(key) if self.stale else None
+            if known is None:
+                raise _NoNet
+            return known
         return planner._net(decision)[0]
+
+    def _refit(self, net: PetriNet, marking: dict[str, float]) -> Pruned:
+        """`net` pruned again for `marking`, with its tables: made by the thread and waited for like a net
+        (`_net_of`), since it takes as long. `_NoNet` when it is not ready in time."""
+        planner = self.planner
+        key = next((k for k, built in planner._nets.items() if built[0] is net), None)
+        if not self.background or key is None:
+            found = planner._pruned[id(net)] = prune(net, [marking])
+            return found
+        built, lines = planner._nets[key], self._lines
+        name = (id(planner._deck), key, marking_key(marking))
+        if self.ahead.busy(name):  # (a net is on its way: it comes first)
+            self.value_counters["net.unfit"] += 1
+            raise _NoNet
+        job = self.ahead.ask(name, lambda: self._fitted(_Ready(built, lines=lines), marking))
+        left = WAITING * self._left()
+        if self.ahead.remaining(job) <= left:
+            with planner.clock.phase("waitNet"):
+                self.ahead.wait(job, left)
+            self.value_counters["net.waited"] += 1
+        self._collect()
+        fitted = planner._pruned.get(id(net))
+        if fitted is None or not fitted.covers(marking):
+            self.value_counters["net.unfit"] += 1
+            raise _NoNet
+        return fitted
+
+    def _fitted(self, ready: _Ready, *markings: Mapping[str, float]) -> _Ready:
+        """`ready` with its net pruned for these positions, and the tables of the pruned net."""
+        net = ready.built[0]
+        if self.planner.prune_dead:
+            ready.pruned = prune(net, markings, strangers=True)
+            net = ready.pruned.net
+        if self.fast:
+            netkernel.attach(net, wanted=True)
+        ready.andor = self.planner._tables(net)
+        ready.search = self._scenarios_on(net, ready.andor, ready.lines)
+        ready.search.e.warm()
+        return ready
 
     def _closest(self, key: frozenset[str]) -> PetriNet | None:
         """The net made so far that knows the most of what `key` names, and the least besides."""
@@ -481,23 +556,9 @@ class NetValueAgent(Agent):
             if not placed:  # before the game: the net alone, for the job that has a position
                 self._bare = ((id(deck), key), built)
                 return None
-            ready = _Ready(built, lines=lines)
-            net = built[0]
-            if planner.prune_dead:
-                # and for a permanent it does not know on either side: it may stand in for the next net
-                unknown = {f"{side}:{kind}" for side in net.players for kind in (UNKNOWN_KIND, UNKNOWN_TOKEN)}
-                counts = {f"{what}:{side}" for side in net.players for what in COUNTED}
-                ready.pruned = prune(net, [
-                    marking_from_decision(net, {"playerId": player_id, "observation": raw}, decks={"me": deck}),
-                    {place: 1.0 for place in net.places if place in counts or place.partition(":")[2] in unknown}],
-                    strangers=True)
-                net = ready.pruned.net
-            if self.fast:
-                netkernel.attach(net, wanted=True)
-            ready.andor = planner._tables(net)
-            ready.search = self._scenarios_on(net, ready.andor, lines)
-            ready.search.e.warm()
-            return ready
+            # and for a permanent it does not know on either side: it may stand in for the next net
+            position = marking_from_decision(built[0], {"playerId": player_id, "observation": raw}, decks={"me": deck})
+            return self._fitted(_Ready(built, lines=lines), position, _strangers(built[0]))
 
         return self.ahead.ask(name, make)
 
@@ -511,8 +572,10 @@ class NetValueAgent(Agent):
             if isinstance(job.value, _Ready):
                 self._adopt(key, job.value)
             elif job.error is not None:
-                self._failed.add(key)
+                if key not in self.planner._nets:  # (else only new tables for it could not be made)
+                    self._failed.add(key)
                 self.value_counters["net.failed"] += 1
+                self._note(job.error)
 
     def _adopt(self, key: frozenset[str], ready: _Ready) -> None:
         """Put what the thread made where the decisions look for it."""
@@ -585,9 +648,15 @@ class NetValueAgent(Agent):
         self._plan = None
         if not self.premove or line is None or line.base is None:
             return
-        plan = make_plan(self._search(seat.net, seat.andor).e, line, choice.root,
-                         origin=origin if line.start is None else line.start, cap=self.moves,
-                         observed=seat.observed)
+        evaluator = self._search(seat.net, seat.andor).e
+        evaluator.deadline = self._started + self._budget / 1000
+        try:
+            plan = make_plan(evaluator, line, choice.root, origin=origin if line.start is None else line.start,
+                             cap=self.moves, observed=seat.observed)
+        except OutOfTime:
+            return  # (the next decision is weighed)
+        finally:
+            evaluator.deadline = None
         plan.refused |= refused or set()
         plan.played()
         self._plan = plan
@@ -702,6 +771,13 @@ class NetValueAgent(Agent):
             self.value_counters["kept.unmapped"] += 1
             self._explain(decision, base, was, choice, policy, f"{was}: Playbook v2's action; the best line "
                           f"({self._said(best)}) starts with a move the Engine does not offer.")
+            return response
+        if self._remaining() <= 0:
+            # no time to ask how to play it: the answer already in hand goes out
+            self._plan = None
+            self.value_counters["kept.late"] += 1
+            self._explain(decision, base, was, choice, policy, f"{was}: Playbook v2's action, the time was up; the "
+                          f"best line weighed is {self._said(best)}.")
             return response
         self.value_counters["override"] += 1
         self._keep(seat, choice, best, origin, refused | {was})
@@ -828,6 +904,13 @@ class NetValueAgent(Agent):
 
 class _NoNet(Exception):
     """The decision's net is still being made, and there is no other to read it on."""
+
+
+def _strangers(net: PetriNet) -> dict[str, float]:
+    """A marking with a permanent the net does not know on either side."""
+    unknown = {f"{side}:{kind}" for side in net.players for kind in (UNKNOWN_KIND, UNKNOWN_TOKEN)}
+    counts = {f"{what}:{side}" for side in net.players for what in COUNTED}
+    return {place: 1.0 for place in net.places if place in counts or place.partition(":")[2] in unknown}
 
 
 def _resolved(raw: Mapping[str, Any], player_id: str) -> Mapping[str, Any]:
