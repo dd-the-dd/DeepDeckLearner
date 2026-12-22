@@ -1204,6 +1204,24 @@ replacement choice (`riotChoice`, `grantedRiotChoice:...`) from the step's prove
 A cost that sacrifices "another creature" may take another copy of its source's card
 (`sacrificesTwin`), and a creature on a counted kind keeps its activated abilities.
 
+#### An Aura put onto the battlefield without being cast (`returned_auras`)
+
+An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a
+creature its controller chooses then, without targeting it (CR 303.4f). The move has one variant per
+creature kind the Aura may enchant, with the arcs of its cast on that kind: `^kind` for a ready
+creature, `^kind@tapped`, `@new` and `@atk` where the creature moves to a derived kind. So an attacking
+creature gets the bonus and the keyword at once, before blocks. An Aura that moves nothing (power and
+toughness alone) has one variant per kind, wherever the creature is. Hexproof does not matter, a filter
+of the Aura's enchant ability and protection from its colour do. The other side's creatures only when
+its own side has none for it. With no creature it stays in its zone (`^none`, CR 303.4g). An Aura
+returned by a trigger folded into a cast cannot go on the creature being cast; one returned by a trigger
+that waits on the stack can.
+
+The card a waiting enter trigger returns has its own enter triggers too (`picked_enters` reads the
+moves it makes until none is new).
+
+Size: about four moves per return and creature kind of the Aura's side, one per kind of the other side.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With

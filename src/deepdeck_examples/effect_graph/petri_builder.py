@@ -135,6 +135,7 @@ class NetBuilder(RiotBuilder):
         self.installed_triggers()
         self.owed_pick_moves()
         self.picked_enters()
+        self.returned_auras()
         self.granted_abilities()
         self.granted_returns()
         self.copies_for_each_target()
@@ -230,6 +231,7 @@ class NetBuilder(RiotBuilder):
         self.life_gain_prohibited()
         for guard, side, card, present in self._presence_guards:
             guard.rhs = self._presence_rhs(side, card, present)  # every kind of the card now known
+        self.host_guards()
         for guard, side, kind, n in self._count_guards:
             # its creatures in play, blocked attackers in their pair places included
             others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
