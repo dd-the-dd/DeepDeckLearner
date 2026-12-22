@@ -61,7 +61,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from .combat_effects import CONTROL_RESETS, CombatEffects, waits_on
-from .petri import ORDER, Expr, Guard, Lin, PetriNet, Transition, expr_reads, phase_place
+from .petri import ORDER, Expr, Guard, Least, Lin, PetriNet, Transition, expr_reads, phase_place
 
 BLOCK_OUTPUTS = ("pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blocking:", "firstB:", "help:",
                  "helped:", "helpTough:")
@@ -310,13 +310,15 @@ def _blocked_effect(net: PetriNet, player: str, kind: str, effects: CombatEffect
 def damage_snapshots(net: PetriNet, player: str) -> dict[str, str]:
     """What `player`'s passes out of the declare-blockers step copy as the damage step begins:
     each place set to another place's count -> that place. A trampler's excess reads the damage
-    already marked on its blockers (`marked:`) there, not where a fight or a burn spell put it."""
+    already marked on its blockers (`marked:`) there, not where a fight or a burn spell put it (all
+    of it, also where the pass copies none because a twin may carry it, `certain_damage`)."""
     out: dict[str, str] = {}
     for t in net.transitions.values():
         if t.kind != "pass" or t.side != player or \
                 not any(place == phase_place(player, "declareBlockers") for place, _ in t.inputs):
             continue
         for place, weight in t.outputs:
+            weight = weight.a if isinstance(weight, Least) else weight
             if place in t.resets and isinstance(weight, Lin) and weight.const == 0 and \
                     len(weight.terms) == 1 and weight.terms[0][0] == 1:
                 out[place] = weight.terms[0][1]
