@@ -774,9 +774,11 @@ class ZonesBuilder(TargetsBuilder):
                         inputs=[(place, way_out[1]), *named_in], outputs=list(named_out), guards=list(after),
                         provenance={**prov, "discards": c, "instead": True}))
         for t in self.net.transitions.values():
-            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None or \
+                    t.kind == "trigger" and not t.urgent:
                 # the discards are made as the effect resolves: no player gets priority (CR
-                # 608.2) until the last one, so no land, cast, activation or tap comes between
+                # 608.2) until the last one, so no land, cast, activation or tap comes between,
+                # and a trigger on one of them goes on the stack after the last (CR 603.3)
                 t.guards.extend(waits)
 
     def _named_request_discards(self, place: str, q: str, names: list[str]) -> None:

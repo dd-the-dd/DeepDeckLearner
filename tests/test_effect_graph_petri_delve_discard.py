@@ -145,3 +145,27 @@ def test_a_discard_aimed_at_the_opponent_takes_only_their_hand() -> None:
     after = net.settle(net.fire(marking, cast))
     assert after["hand:me"] == 1 and after["hand:me:Heap"] == 1  # my hand is untouched
     assert after.get("drawReq:opponent") == 3
+
+
+def test_my_own_discard_of_two_comes_after_the_draws_and_names_the_cards() -> None:
+    # "draw two cards, then discard two cards": the cards discarded leave the hand by name (kept
+    # there, a card discarded could still be cast), and a drawn card may be one of them
+    you = {"kind": "controllerOf", "object": SELF}
+    two = {"kind": "integer", "value": 2}
+    sift = {"name": "Sift", "typeLine": "Sorcery", "manaCost": "{U}", "rules": [
+        {"kind": "spellAbility", "source": SELF, "effects": [{"kind": "drawCards", "count": two, "player": you},
+                                                             {"kind": "discardCards", "count": two, "player": you}]}]}
+    net = build_petri_net([sift] * 4 + [HEAP] * 8 + [MIRE] * 8)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 2, "hand:me:Sift": 1, "hand:me:Heap": 1, "mana:me": 1, "mana:me:U": 1,
+                    "lib:me": 2, "lib:me:Mire": 2, "libSize:me": 2})
+    marking = net.settle(net.fire(marking, "cast:me:Sift"))
+    for _ in range(2):
+        assert not any(t.kind == "discard" for t in net.enabled_transitions(marking))  # the draws first
+        marking = net.settle(net.fire(marking, next(t for t in net.enabled_transitions(marking) if t.kind == "draw")))
+    assert {t.kind for t in net.enabled_transitions(marking)} == {"discard"}
+    for card in ("Heap", "Mire"):
+        marking = net.settle(net.fire(marking, next(t for t in net.enabled_transitions(marking)
+                                                    if t.provenance.get("discards") == card)))
+    assert marking["hand:me"] == 1 and marking["hand:me:Mire"] == 1 and not marking.get("hand:me:Heap")
+    assert marking["gy:me:Heap"] == 1 and marking["gy:me:Mire"] == 1
