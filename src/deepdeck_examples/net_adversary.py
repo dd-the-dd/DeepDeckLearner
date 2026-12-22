@@ -2653,7 +2653,7 @@ def _trigger_payments(net: PetriNet, plan: Sequence[Step],
         if t.kind != "trigger" or t.side not in (None, "me") or not (declined or t.provenance.get("optional")):
             continue
         discards, number = t.provenance.get("discards"), t.provenance.get("chosen")
-        out += [(_names(_acting_card(net, t)), declined, discards if isinstance(discards, str) else None,
+        out += [(frozenset(_names(_acting_card(net, t))), declined, discards if isinstance(discards, str) else None,
                  number if isinstance(number, int) else None)] * max(1, s.times)
     return out
 
