@@ -1378,6 +1378,7 @@ one block primitive. It only orders the search's work: every reply is still play
 | trample | the blocked attacker's `strike` on the defender: power less the toughness left of every blocker | `trample` |
 | first strike, double strike | a `hit` or a `strike` in the first-strike damage step; a double striker has one per step | `unblocked`, `trample` |
 | a blocker's first strike | its `strike` in that step: a blocked attacker it kills deals nothing in the next one | `first_strikes` |
+| a creature that must be blocked, or that all must block | the guards on the pass out of the blocks: only declarations that obey them are listed | `CombatModel.unmet` |
 | a trigger a block feeds | a forced move that changes power, adds toughness, puts counters or moves the defender's life | `combat_effects.py`, `block_trigger` |
 | an effect on a blocked attacker | a move of mine is an option I may leave; one that writes nothing the damage reads contributes nothing | `combat_effects.py`, `blocked_effect` |
 
@@ -1390,7 +1391,7 @@ search does there what it does without one. The reasons are counted by name
 (`AdversarialResult.verify["boundAbstained"]`, the agent's `bound.abstained.<primitive>`):
 `infect`, `lifelink` (a blocker's), `blockCost` (a block with a cost or a limit), `guard:<place>`
 (a guard of another shape on a block), `damage` (a damage weight that is not linear), `mustBlock`
-(a block requirement), `block` (a block of another shape), and three families that say why:
+(no declaration found obeys the block requirements), `block` (a block of another shape), and three families that say why:
 
 - `blockTrigger:<why>`, a block feeds a trigger that is not bounded: `choice` (a player chooses),
   `cost`, `shrink` (toughness lost: a creature may die before damage), `notLinear`, `unread` (an
@@ -1441,7 +1442,7 @@ arcs and guards, what would close that gap:
 
 First and double strike and the bounded block triggers change the numbers in these conditions.
 Where the bound abstains because it cannot read the damage or the blocks there is no subgoal. Where
-it abstains for an effect on top of a combat it does read (`ESTIMATED`: a block requirement, a
+it abstains for an effect on top of a combat it does read (`ESTIMATED`: a block requirement nothing obeys, a
 blocker's lifelink, a move or a trigger on a blocked attacker, deaths in the first-strike step), the
 subgoals are read as if that effect did nothing: a gate needs the right number, a subgoal only has to
 point somewhere, and the proof search judges what it leads to. The position is never called short

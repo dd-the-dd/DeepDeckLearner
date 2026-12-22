@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .block_order import WON, WON_UNSURE, BlockOrder
-from .combat_bound import CombatModel
+from .combat_bound import MUST_BLOCK, CombatModel
 from .petri import phase_place
 from .proof_tree import Node
 from .relaxed import INF
@@ -49,7 +49,7 @@ class DamageThrough(BlockOrder):
         size = len(self.net.transitions)
         held = self._combat
         if held is None or held[0] != size:
-            held = self._combat = (size, CombatModel(self.net, self.player, must_block=bool(self._must_block)))
+            held = self._combat = (size, CombatModel(self.net, self.player, required=self._must_block))
         model: CombatModel = held[1]
         return model
 
@@ -62,9 +62,11 @@ class DamageThrough(BlockOrder):
         if reason is not None:
             self.bound_abstained[reason] += 1
             return None
-        least = model.damage_through(marking)
-        best = model.strongest(marking, 1)
-        return min(least, best[0][0]) if best else least
+        least = model.least(marking)
+        if least is None:
+            self.bound_abstained[MUST_BLOCK] += 1
+            return None
+        return least[0]
 
     def strongest_block_sets(self, marking: Mapping[str, float],
                              limit: int) -> list[tuple[tuple[Step, ...], dict[str, float]]] | None:
@@ -76,7 +78,11 @@ class DamageThrough(BlockOrder):
             self.bound_abstained[reason] += 1
             return None
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
-        for _, ids in model.strongest(marking, limit):
+        ranked = model.strongest(marking, limit)
+        if not ranked and model.unmet(marking):
+            self.bound_abstained[MUST_BLOCK] += 1
+            return None
+        for _, ids in ranked:
             current = dict(marking)
             for tid in ids:
                 current = self.net.fire(current, tid)

@@ -16,6 +16,7 @@ contributions, each read from how the net encodes one block primitive (`petri_co
 | trample | the attacker's `strike` of a blocked pair sends its excess over the blockers' toughness left to the defender | `trample` |
 | first strike, double strike | a `hit` or a `strike` read in the first-strike damage step; a double striker has one per step | `unblocked`, `trample` |
 | a blocker's first strike | its `strike` in that step: an attacker it kills deals nothing in the next one | `first_strikes` |
+| a creature that must be blocked, or that all must block | the `block_requirements` guards of the pass out of the blocks: a declaration counts once they hold | `CombatModel.unmet` |
 | a trigger a block feeds | a `trig:` place among the block's outputs, resolved by a forced move | `CombatEffects.block_trigger` |
 | an effect on a blocked attacker | a move outside combat's own that reads the attacker as blocked | `CombatEffects.blocked_effect` |
 
@@ -34,7 +35,7 @@ killed still absorbs its share.
 (`CombatModel.unknown`). Anything else that touches its combat gives a reason to abstain, named
 after what was met: a block with a cost or a guard of another shape (`blockCost`, `guard:<place>`),
 infect (`infect`), a blocker that gains its controller life (`lifelink`), a damage weight that is
-no linear expression (`damage`), a block requirement (`mustBlock`, told by the search), and
+no linear expression (`damage`), a block requirement that no declaration found obeys (`mustBlock`), and
 
 - `blockTrigger:<why>`: a block feeds a trigger that is not bounded: a `choice` to make, a `cost`,
   toughness lost (`shrink`), an amount that is `notLinear`, an effect the net does not have
@@ -56,7 +57,7 @@ judge of every reply.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -69,6 +70,8 @@ BLOCK_OUTPUTS = ("pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blockin
 this module does not read (a block trigger)."""
 COMBAT_KINDS = frozenset({"block", "strike", "die", "assign", "hit", "pass"})
 """The transitions that may read an attacker as blocked without changing what the bound reads."""
+MUST_BLOCK = "mustBlock"
+"""The reason to abstain where no declaration found obeys the block requirements."""
 EPS = 1e-9
 
 
@@ -359,11 +362,11 @@ class AttackerArcs:
 class CombatModel:
     """`player`'s combat as the bound reads it: each attacker kind's blocks and damage arcs."""
 
-    def __init__(self, net: PetriNet, player: str, *, must_block: bool = False) -> None:
+    def __init__(self, net: PetriNet, player: str, *, required: Sequence[Guard] = ()) -> None:
         self.net = net
         self.player = player
-        self.must_block = must_block
-        """The net has a block requirement for this combat: the defender is not free to choose."""
+        self.required = tuple(required)
+        """The block requirements (`petri_combat.block_requirements`): the declaration ends once they hold."""
         self.attackers: dict[str, AttackerArcs] = {}
         sources = {place for t in net.transitions.values() if t.kind == "attack" and t.side == player
                    for place, _ in t.outputs if place.startswith("atk:")}
@@ -421,8 +424,6 @@ class CombatModel:
 
     def abstains(self, marking: Mapping[str, float]) -> str | None:
         """Why there is no bound at `marking` (a primitive's name), None when there is one."""
-        if self.must_block:
-            return "mustBlock"
         attacking = self.attacking(marking)
         for arcs in attacking:
             if arcs.unknown is not None:
@@ -485,13 +486,29 @@ class CombatModel:
             over = [(blocked, strike) for blocked, strike in over if strike.first]
         return sum(blocked * strike.weight.value(marking) for blocked, strike in over)
 
+    def unmet(self, marking: Mapping[str, float]) -> set[str]:
+        """The places of the block requirements that do not hold at `marking`: attackers still to
+        block (`atk:`), creatures that still have to block (`bf:`). Empty: the declaration is legal."""
+        return {g.place for g in self.required if not g.holds(marking)}
+
+    def least(self, marking: Mapping[str, float]) -> tuple[float, tuple[str, ...]] | None:
+        """The declaration found that lets the least damage through, no block included where that is
+        legal: (damage through, its blocks' ids). None when none found obeys the block requirements."""
+        best = self.strongest(marking, 1)
+        if self.unmet(marking):
+            return best[0] if best else None
+        none = self.damage_through(marking)
+        return best[0] if best and best[0][0] < none else (none, ())
+
     def strongest(self, marking: Mapping[str, float], limit: int) -> list[tuple[float, tuple[str, ...]]]:
         """The block declarations that let the least damage through, the least first (among
         equals the fewest blocks): (damage through, the blocks' ids in the order to fire them,
         first blocks before joins). At most `limit`; the empty declaration is not listed.
 
         A beam over the net's own blocks: from each declaration kept, every enabled block that
-        lowers the damage is tried, and the `2 * limit` best go on (at least 4). The search is
+        lowers the damage, or that a requirement asks for (`unmet`), is tried, and the `2 * limit`
+        best go on (at least 4). A declaration that leaves a requirement unmet goes on but is not
+        listed: the defender cannot make it. The search is
         greedy, so the least listed is an upper bound on the true least; it never lists a
         declaration the net does not allow, and a block that stops nothing is not added."""
         order = [t for arcs in self.attacking(marking) for t in arcs.blocks]
@@ -503,6 +520,7 @@ class CombatModel:
         for _ in range(64):
             reached: dict[tuple[str, ...], tuple[float, dict[str, float]]] = {}
             for value, chosen, current in beam:
+                asked = self.unmet(current)
                 for t in order:
                     if not self.net.enabled(current, t):
                         continue
@@ -511,13 +529,14 @@ class CombatModel:
                         continue
                     child = self.net.fire(current, t)
                     through = self.damage_through(child)
-                    if through < value - EPS:
+                    if through < value - EPS or any(place in asked for place, _ in t.inputs):
                         reached[key] = (through, child)
             if not reached:
                 break
             ranked = sorted(reached.items(), key=lambda item: (item[1][0], item[0]))
-            for key, (through, _) in ranked:
-                found[key] = through
+            for key, (through, child) in ranked:
+                if not self.unmet(child):
+                    found[key] = through
             beam = [(through, key, child) for key, (through, child) in ranked[:width]]
         best = sorted(found.items(), key=lambda item: (item[1], len(item[0]), item[0]))[:limit]
         return [(through, key) for key, through in best]

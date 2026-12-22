@@ -46,7 +46,7 @@ from dataclasses import dataclass
 
 from .adversarial import AndOrSearch
 from .block_answers import block_parts
-from .combat_bound import AttackerArcs, blocker_cap, cant_block, join, menace
+from .combat_bound import MUST_BLOCK, AttackerArcs, blocker_cap, cant_block, join, menace
 from .petri import Guard, Lin, Transition
 from .relaxed import INF
 
@@ -56,7 +56,7 @@ LOW = -1e12
 """The floor of a linear form that may go negative."""
 NOTHING = "subgoal:zero"
 """A place that never holds a token: the left side of a condition on a linear form alone."""
-ESTIMATED = ("mustBlock", "lifelink", "blockedEffect", "blockTrigger", "firstStrike")
+ESTIMATED = (MUST_BLOCK, "lifelink", "blockedEffect", "blockTrigger", "firstStrike")
 """The bound's reasons to abstain (their family) that leave its arcs readable: an effect tied to a
 block, or a rule on who must block. Subgoals are read without that effect."""
 IN_COMBAT = 4
@@ -145,12 +145,13 @@ class Shortfall:
         self.attacking = self.model.attacking(position)
         self.count = {arcs.place: position.get(arcs.place, 0.0) for arcs in self.attacking}
         declared: Mapping[str, float] = position
-        self.least = self.model.damage_through(position)
-        best = self.model.strongest(position, 1)
-        if best and best[0][0] < self.least:
-            self.least = best[0][0]
-            for tid in best[0][1]:
-                declared = self.net.fire(declared, tid)
+        best = self.model.least(position)
+        if best is None:  # no declaration found obeys the block requirements
+            self.estimated[MUST_BLOCK] += 1
+            best = (self.model.damage_through(position), ())
+        self.least = best[0]
+        for tid in best[1]:
+            declared = self.net.fire(declared, tid)
         self.position = position
         self.blocked = declared
         self.declared = self.model.as_damage_begins(self.model.resolved(declared))
@@ -168,8 +169,8 @@ class Shortfall:
         return self._least(changed) >= self.life
 
     def _least(self, position: Mapping[str, float]) -> float:
-        best = self.model.strongest(position, 1)
-        return min([self.model.damage_through(position), *(through for through, _ in best)])
+        best = self.model.least(position)
+        return self.model.damage_through(position) if best is None else best[0]
 
     def lethal_alone(self) -> bool:
         """Whether the attackers of one kind are lethal through every block with the others at
