@@ -1164,6 +1164,15 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   and is read from the Engine's events) and "not met". A trigger whose effects are a "you may"
   choice, with nothing done on a refusal, may be declined. Any other condition on an enter
   trigger makes the trigger optional.
+- **Mana a trigger asks as it resolves** ("you may pay {2}. If you do, ..."): paid by the move that
+  accepts, never by the event that triggered it; without the mana only the declined move is left.
+  "You may pay {X}" where X is the mana value of the card then returned: one move per X that some
+  card of the graveyard's owner has. Another use of X is not read (the trigger is only declined). An
+  enter trigger with its own condition still reads its payment as free.
+- **A trigger that returns or exiles its own permanent** moves that permanent, from wherever it is
+  on the battlefield, and does nothing once it has left. It targets nothing.
+- **Subtypes in an enter trigger** ("whenever a Goblin enters") are read on the entering card's type
+  line, unless a rule in either list changes subtypes: then any permanent may be one.
 - `{S}` (snow) in a cost is one more mana.
 - **Dies and leaves-the-battlefield triggers** (`permanentDied`, `permanentLeftBattlefield`) are
   read once the whole net is built (`NetBuilder.zone_change_signals`), from the arcs of each
