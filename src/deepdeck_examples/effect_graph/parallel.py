@@ -69,8 +69,11 @@ from .adversarial import (
     Node,
     default_memory_mb,
 )
-from .petri import PetriNet
+from .collector import collector_paused
+from .petri import PetriNet, known_dead_places
+from .proof_tree import APPROX
 from .search import Step
+from .search_state import KEY_SEEDS
 from .shared_table import SLOTS, SharedTable
 
 MODES = ("split", "portfolio")
@@ -177,7 +180,8 @@ def _worker(conn: Connection, stop: Any, kernel: bool, table: tuple[str, int, in
             began = time.time()
             if len(message) > 3 and message[3]:
                 time.sleep(float(message[3]))
-            search = AndOrSearch(pickle.loads(message[1]), message[2])
+            with collector_paused():
+                search = AndOrSearch(pickle.loads(message[1]), message[2])
             loaded_ms = 1000 * (time.time() - began)
             continue
         if message[0] == "subtree":
@@ -307,9 +311,14 @@ class ParallelProver:
             self.share = False
 
     def _send_net(self, net: PetriNet, player: str) -> None:
+        # read once here and sent with the net, as its mana classes are: each worker needs them
+        known_dead_places(net, (*KEY_SEEDS, APPROX))
         clone = copy.copy(net)
         clone.kernel = None  # each worker builds its own
-        blob = pickle.dumps(clone, protocol=pickle.HIGHEST_PROTOCOL)
+        clone.full = None  # only a live decision is read through the unpruned net, never a search
+        clone.compiled_cache = {}
+        with collector_paused():
+            blob = pickle.dumps(clone, protocol=pickle.HIGHEST_PROTOCOL)
         for conn in self._conns:
             conn.send(("net", blob, player, self.load_delay))
         self._net = net

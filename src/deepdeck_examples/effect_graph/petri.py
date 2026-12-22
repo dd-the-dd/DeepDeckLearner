@@ -290,6 +290,7 @@ from .petri_net import carried_const as carried_const
 from .petri_net import const as const
 from .petri_net import dead_places as dead_places
 from .petri_net import expr_reads as expr_reads
+from .petri_net import known_dead_places as known_dead_places
 from .petri_net import mark_approximate as mark_approximate
 from .petri_net import merge_duplicates as merge_duplicates
 from .petri_net import net_summary as net_summary

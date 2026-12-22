@@ -26,8 +26,8 @@ from .petri import (
     PetriNet,
     Transition,
     block_requirements,
-    dead_places,
     instant_window,
+    known_dead_places,
     phase_place,
 )
 from .proof_tree import APPROX, APPROX_BITS, BestWalk, BlockWalk, Node
@@ -535,7 +535,7 @@ class SearchState:
         read from (`_own_flags`), so a proof never stands for a position whose approximations differ."""
         size = (len(self.net.transitions), self.dead_keys)
         if self._dead_for != size:
-            dead = dead_places(self.net, (*KEY_SEEDS, APPROX)) if self.dead_keys else frozenset()
+            dead = known_dead_places(self.net, (*KEY_SEEDS, APPROX)) if self.dead_keys else frozenset()
             if dead != self._dead_set and self._tree is not None:
                 self._tree = None  # the kept tree's keys read other places: it is not resumed
             self._dead_set = dead

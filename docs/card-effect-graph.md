@@ -1076,6 +1076,20 @@ same tree:
    another move's P(win) is at least 5 points higher, or when another wins whatever the opponent
    holds. Budget: depth 2, 300 ms.
 
+### What is read from the net once
+
+Before the first position is searched, the whole net is read several times: which mana sources are
+interchangeable, which places can never matter for the result (`dead_places`), and which moves can
+lead to a win and what they need (the relaxation's compiled moves). A net can hold more than a
+hundred thousand moves, so each reading takes seconds. The answers depend on the net alone. They are
+therefore kept with it (`PetriNet.mana_class_cache`, `dead_cache`, `compiled_cache`) and read again
+only when the net grows. The subgoal planner's search, which runs on the same net, shares them.
+
+The worker processes get the pruned net with its mana classes and dead places, without the full net
+it was cut from: only the reading of a live decision goes through that one, and a worker never does
+it. The plain A* search over the full net is built only for the agent that uses it. Python's search
+for unreachable cycles is paused while these large structures are made (`collector_paused`).
+
 ### Which answers the opponent gets
 
 The opponent has more legal moves than a search can visit, so its answers are cut by

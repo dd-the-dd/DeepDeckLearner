@@ -77,6 +77,7 @@ from .effect_graph.adversarial import (
     Node,
     loop_body,
 )
+from .effect_graph.collector import collector_paused
 from .effect_graph.comparator import (
     Divergence,
     _keys_of_place,
@@ -323,7 +324,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if cached is None or cached[0] is not net:
             if len(self._andor) > 16:
                 self._andor.clear()
-            with self.clock.phase("searchObject"):
+            with self.clock.phase("searchObject"), collector_paused():
                 cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
             self.clock.note("searchObject", "built")
             if self.workers > 1:
@@ -669,7 +670,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if cached is None or cached[0] is not net:
                 if len(self._planners) > 16:
                     self._planners.clear()
-                cached = self._planners[id(net)] = (net, SUBGOAL_PLANNERS[self.subgoal_planner](AndOrSearch(net, "me")))
+                with collector_paused():
+                    cached = self._planners[id(net)] = (
+                        net, SUBGOAL_PLANNERS[self.subgoal_planner](AndOrSearch(net, "me")))
             planner = cached[1]
             if planner is None:
                 return None

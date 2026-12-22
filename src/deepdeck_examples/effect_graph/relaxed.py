@@ -153,7 +153,10 @@ class Relaxation:
         self.goal = f"Victory:{self.player}"
         self.budgets = budgets
         self.period = len(STEPS) * len(net.players)
-        self.compiled = self._compile()
+        known = net.compiled_cache.get(self.player)
+        if known is None or known[0] != len(net.transitions):
+            known = net.compiled_cache[self.player] = (len(net.transitions), self._compile())
+        self.compiled: dict[str, _Compiled] = known[1]
         # aliveness: each distinct condition (a structural guard, a stuck need) is tested at most
         # once per marking, when a transition carrying it is first looked at (most transitions
         # share a few, such as "I have not lost")
