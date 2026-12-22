@@ -31,6 +31,7 @@ from .petri_ir import (
 )
 from .petri_kinds import UNKNOWN_KINDS, power_of, toughness_of
 from .petri_net import (
+    AFTER_CHECKS,
     BIG_GUARD,
     Expr,
     Guard,
@@ -889,7 +890,10 @@ class AbilitiesBuilder(CastsBuilder):
         "you may", no mode) resolves without its controller's say: its transition is urgent, so
         no search can leave it pending (an opponent's "when this dies, each player loses 4 life"
         hits me in the middle of my turn; my own "when this dies, I lose 2" costs me even when a
-        plan would rather skip it). Run last, once every transition exists."""
+        plan would rather skip it). It resolves after the state-based actions (CR 704.3: they are
+        checked before any player would get priority, so before each trigger resolves): a creature
+        the trigger before left without toughness is gone, an Aura with no creature too. Run last,
+        once every transition exists."""
         consumers: dict[str, list[Transition]] = defaultdict(list)
         for t in self.net.transitions.values():
             for place, _ in t.inputs:
@@ -904,6 +908,10 @@ class AbilitiesBuilder(CastsBuilder):
                     all(t.kind == "trigger" and t.id.startswith("trigger:") for t in ts):
                 for t in ts:
                     t.urgent = True
+        for ts in consumers.values():
+            for t in ts:
+                if t.urgent and t.kind == "trigger":
+                    t.priority = min(t.priority, AFTER_CHECKS)
 
     def _event_amount(self, t: Transition, place: str, amount: str | None) -> Transition:
         """A trigger that reads its event's value ("whenever you gain life, ... that much") takes
