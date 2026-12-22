@@ -1,6 +1,7 @@
 """The search taps more than a move needs when a later card needs the mana left over: a land
 making two colours at once whose second colour a known draw needs floats it (CR 106.4), and a
-land a bounce land returns is tapped for mana first (its `@tapped` play). From hand-built IR."""
+land a bounce land or an ability returns is tapped for mana first (the `@tapped` move). From
+hand-built IR."""
 
 from __future__ import annotations
 
@@ -177,3 +178,49 @@ def test_the_taps_whose_mana_floats_are_made_last() -> None:
     # a payment that keeps nothing stays in the plan's order
     minimal = [Step(twin), Step(plain), *after[:1]]
     assert _floating_taps_last(net, net.settle(marking), minimal) == minimal
+
+
+ADEPT = {"name": "Tide Adept", "typeLine": "Creature — Wizard", "manaCost": "{1}{U}", "power": "1", "toughness": "2",
+         "rules": [{"kind": "activatedAbility", "source": SELF,
+                    "costs": [{"kind": "payMana", "manaCost": "{U}"}, {"kind": "tap", "object": SELF}],
+                    "declaration": {"kind": "castingDeclaration", "decisions": [
+                        {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1,
+                         "candidates": {"kind": "permanents", "controller": YOU, "where": None}}]},
+                    "effects": [{"kind": "returnToOwnersHand", "object": {"kind": "chosenTarget", "id": "target"}}]}]}
+VAULT, GREY = _land("Vault", "{C}{C}"), _bolt("Grey Bolt", "{4}")
+
+
+def _returning() -> tuple[Any, dict[str, float]]:
+    # Shore ({U}), Vault ({C}{C}), an Adept that returns a permanent for {U}, one land drop, a {4} Bolt
+    net = build_petri_net([ADEPT, SHORE, VAULT, GREY], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"hand:me": 1, "hand:me:Grey Bolt": 1, "bf:me:Shore": 1, "bf:me:Vault": 1, "lands:me": 2,
+                    "bf:me:Tide Adept": 1, "creatures:me": 1, "perms:me": 3, "landDrops:me": 1, "lib:me": 5,
+                    "lib:me:Shore": 5, "startLife:opponent": 3})
+    return net, marking
+
+
+def test_a_source_is_tapped_before_an_ability_returns_it() -> None:
+    # Vault tapped ({C}{C} stays in the pool), Shore pays the Adept, Vault is returned, played again and
+    # tapped again: four mana for the Bolt. Without the tap first there are three at most
+    net, marking = _returning()
+    search = AndOrSearch(net, "me")
+    settled = search.my_moves.settle(marking)
+    move = next(steps for steps, _ in search.my_moves.moves(settled)
+                if "Vault@tapped" in steps[-1].transition and "Tide Adept" in steps[-1].transition)
+    assert sorted(s.transition.split(":")[2] for s in move[:-1]) == ["Shore", "Vault"]
+    assert net.transitions[move[-1].transition] in search.my_moves.payable(settled)
+    result = search.prove(marking, max_nodes=5000, max_seconds=20)
+    assert result.status == "proven" and result.verified is True
+    without = AndOrSearch(net, "me")
+    for mover in (without.my_moves, without.all_my_moves):
+        mover.tap_first.clear()
+    assert without.prove(marking, max_nodes=5000, max_seconds=20).status != "proven"
+
+
+def test_a_source_already_tapped_is_not_tapped_again() -> None:
+    net, marking = _returning()
+    marking.update({"bf:me:Vault": 0, "tapped:me:Vault": 1})
+    mover = AndOrSearch(net, "me").my_moves
+    moves = [steps for steps, _ in mover.moves(mover.settle(marking)) if "Vault@tapped" in steps[-1].transition]
+    assert [[s.transition.split(":")[2] for s in steps[:-1]] for steps in moves] == [["Shore"]]
