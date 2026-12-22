@@ -260,6 +260,8 @@ class BuilderCore:
         """How many cards on top of a library the net keeps known in order (`known_library_order`)."""
         self.held_costs: dict[str, list[tuple[str, Expr]]] = {}
         """Per `held:` place, what paying the costs of its move makes (`StackBuilder._costs_paid`)."""
+        self._held_alike: dict[Any, str] = {}
+        """The resolutions of a waiting move whose cost is paid -> its `held:` place (`_waits_as`)."""
         self.target_bases: dict[str, Transition] = {}
         self.holdable: set[tuple[str, str, int]] = set()
         """Activated abilities paid with mana alone whose effects take nothing and pick nothing:
