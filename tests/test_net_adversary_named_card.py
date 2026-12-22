@@ -16,7 +16,7 @@ SELF = {"kind": "self"}
 YOU = {"kind": "controllerOf", "object": SELF}
 AIMED = {"kind": "chosenTarget", "id": "targetPlayer"}
 NAMED = {"kind": "chosenCardName", "decisionId": "cardName"}
-ERASE: dict[str, Any] = {"name": "Erase", "typeLine": "Sorcery", "manaCost": "{1}", "rules": [{
+ERASE: dict[str, Any] = {"name": "Test Name Hunt", "typeLine": "Sorcery", "manaCost": "{1}", "rules": [{
     "kind": "spellAbility", "source": SELF,
     "declaration": {"kind": "castingDeclaration", "decisions": [
         {"kind": "chooseTargets", "id": "targetPlayer", "minimum": 1, "maximum": 1, "candidates": {
@@ -52,7 +52,7 @@ def _decision(kind: str, options: list[dict[str, Any]], **extra: Any) -> Decisio
 
 def _planned(move: str) -> AdversarialPlannerAgent:
     agent = AdversarialPlannerAgent(_Stub())
-    cast = _decision("priority", [{"id": "cast:e1", "kind": "castSpell", "cardInstanceId": "e1", "label": "Cast Erase",
+    cast = _decision("priority", [{"id": "cast:e1", "kind": "castSpell", "cardInstanceId": "e1", "label": "Cast Test Name Hunt",
                                    "decisions": {}}])
     assert agent._matching(cast, build_petri_net([ERASE] * 10, [OX] * 10 + [ELK] * 10), Step(move))
     return agent
@@ -60,7 +60,7 @@ def _planned(move: str) -> AdversarialPlannerAgent:
 
 NAMES = _decision("resolutionChoice", [
     {"id": f"name:{i}", "kind": "chooseResolution", "cardInstanceId": "e1", "label": f"Choose {name}",
-     "decisions": {"resolutionCardName": [name]}} for i, name in enumerate(("Elk", "Erase", "Ox"))],
+     "decisions": {"resolutionCardName": [name]}} for i, name in enumerate(("Elk", "Test Name Hunt", "Ox"))],
     choice={"decisionId": "resolutionCardName", "kind": "cardNameSelection"})
 FOUND = _decision("resolutionChoice", [], choice={
     "decisionId": "searched", "kind": "cardSelection", "minimum": 0, "maximum": 3,
@@ -68,7 +68,7 @@ FOUND = _decision("resolutionChoice", [], choice={
 
 
 def test_it_names_the_plan_s_card_and_takes_every_copy_the_plan_takes() -> None:
-    agent = _planned("cast:me:Erase#named:Ox@hand")
+    agent = _planned("cast:me:Test Name Hunt#named:Ox@hand")
     named = agent._planned_sacrifice(NAMES)
     assert named is not None and named.action_id == "name:2"
     taken = agent._planned_sacrifice(FOUND)
@@ -76,11 +76,11 @@ def test_it_names_the_plan_s_card_and_takes_every_copy_the_plan_takes() -> None:
 
 
 def test_a_plan_on_the_graveyard_leaves_the_hand_alone() -> None:
-    agent = _planned("cast:me:Erase#named:Ox")
+    agent = _planned("cast:me:Test Name Hunt#named:Ox")
     assert agent._planned_sacrifice(NAMES) is not None
     taken = agent._planned_sacrifice(FOUND)
     assert taken is not None and list(taken.card_instance_ids or ()) == ["o3"]
 
 
 def test_without_a_name_in_the_plan_the_follower_leaves_the_choice() -> None:
-    assert _planned("cast:me:Erase")._planned_sacrifice(NAMES) is None
+    assert _planned("cast:me:Test Name Hunt")._planned_sacrifice(NAMES) is None
