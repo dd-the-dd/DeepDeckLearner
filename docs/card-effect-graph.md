@@ -818,6 +818,10 @@ nodes handle them. Every attacker is unblocked in h, so h stays optimistic and a
 blockers the opponent has. A batch transition (an attack, a hit) fired k times in one layer costs
 one action: declaring 20 goblins is one decision.
 
+- **The opponent's unseen draws** (`Relaxation._moves`): one move with what every card they may draw gives,
+  that is a card less in the library, one more in hand and the triggers on the draw, never a card of my
+  choice. So a win by a draw from the empty library has a finite `h`; it was cut as lost before. The
+  draws of the opponent's own turns are left out: decking it turn after turn is no plan.
 - **Plain delete relaxation** (`budgets=False`): each layer fires every applicable transition once.
 - **Budgets** (`budgets=True`, default): a transition that spends a *conserved* place (a card, a
   land drop, the phase token, mana, a draw request) may spend only the tokens that place ever got;
