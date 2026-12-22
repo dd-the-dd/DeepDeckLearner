@@ -1,0 +1,597 @@
+"""Net builder, layer 4: mana and payments.
+
+Owns mana costs and their reducers, convoke, delve, the generic part of a cost, life and tap
+costs, mana abilities, and the lands an effect untaps.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
+from typing import Any
+
+from .petri_build_effects import EffectsBuilder
+from .petri_ir import (
+    COLOR_LETTERS,
+    GRAVEYARD_CASTS,
+    _creatures_may_match,
+    _is_type,
+    _keyword_abilities,
+    _mana_added,
+    _number,
+    _own_counter,
+)
+from .petri_kinds import UNKNOWN_KINDS, counted_kind
+from .petri_net import ORDER, Expr, Guard, Lin, Transition, const
+from .petri_turn import life_payable
+from .petri_zones import COLORS, IDLE_ZONES, SACRIFICE_ZONES
+
+
+def _chosen_color_amount(rule: Mapping[str, Any]) -> Any:
+    """The amount of an "add X mana of any one colour" (`chooseColor` with an amount), or None."""
+    from .cast_profile import _walk
+
+    for node in _walk(rule.get("effects")):
+        mana = node.get("mana") if node.get("kind") == "addMana" else None
+        if isinstance(mana, Mapping) and mana.get("kind") == "chooseColor" and isinstance(mana.get("amount"), Mapping):
+            return mana["amount"]
+    return None
+
+
+def _counts_colors_spent(definition: Mapping[str, Any]) -> bool:
+    """Does the card enter with a +1/+1 counter per colour of mana spent to cast it?"""
+    from .cast_profile import _walk
+
+    return any(r.get("kind") == "replacementEffect" and (r.get("event") or {}).get("kind") == "wouldEnterBattlefield"
+               and any(n.get("kind") == "putEnteringCounters" and n.get("counter") == "+1/+1"
+                       and (n.get("count") or {}).get("kind") == "colorsOfManaSpentToCastSource"
+                       for n in _walk(r.get("replacement")))
+               for r in definition.get("rules") or [] if isinstance(r, Mapping))
+
+
+class ManaBuilder(EffectsBuilder):
+    """Mana costs, payments and mana abilities."""
+
+    def mana_cost_arcs(self, side: str, mana_cost: Any, reducers: Iterable[tuple[float, str, bool]] = (), *,
+                       convoke: bool = False) -> tuple[list[tuple[str, Expr]], tuple[str, Expr] | None]:
+        """The arcs of a mana cost: each colour's pips, the pool they come out of, and the generic
+        part (less the `reducers`). With `convoke` (CR 702.51a), the creatures tapped for the spell
+        (`convoke_taps`) pay first: each colour's pips less the creatures of that colour tapped
+        for it (`cvk:side:C`), the generic part less the ones tapped for {1} (`cvk:side`). The
+        cast spends them all (`convoke_resets`): a creature tapped for more than the cost needs
+        pays nothing."""
+        from .cast_profile import parse_cost
+
+        cost = parse_cost(mana_cost)
+        reducers = tuple(reducers)
+        if convoke:
+            arcs: list[tuple[str, Expr]] = []
+            for c, n in cost["pips"].items():
+                credit = self.net.place(f"cvk:{side}:{c}", "mana", side)
+                left = Lin(float(n), ((-1.0, credit, False),), floor=0.0)
+                arcs += [(f"mana:{side}:{c}", left), (f"mana:{side}", left)]
+            self.convoke_colors[side] |= set(cost["pips"])
+            reducers = (*reducers, (-1.0, self.net.place(f"cvk:{side}", "mana", side), False))
+            return arcs, (side, Lin(float(cost["generic"]), reducers, floor=0.0))
+        arcs = [(f"mana:{side}:{c}", const(n)) for c, n in cost["pips"].items()]
+        pips = float(sum(cost["pips"].values()))
+        if pips:
+            arcs.append((f"mana:{side}", const(pips)))
+        generic = None
+        if cost["generic"] or reducers:
+            generic = (side, Lin(float(cost["generic"]), reducers, floor=0.0))
+        return arcs, generic
+
+    def convoke_guards(self, side: str, mana_cost: Any,
+                       reducers: Iterable[tuple[float, str, bool]] = ()) -> list[Guard]:
+        """What the creatures tapped for a convoke cast may pay, as the Engine counts them (CR
+        702.51a): each creature one mana of the cost, {1} or a pip of its colour. So no more
+        credit for {1} (`cvk:side`) than the generic part the `reducers` leave, and no more for a
+        colour (`cvk:side:C`) than the spell's pips of it: a creature tapped for a mana the cost
+        no longer asks is no payment the Engine offers (its `convokeCount` is at most the cost's
+        symbols, each creature it taps paying one), and the follower would ask it for a cast
+        with more creatures than the plan's mana leaves to pay. `order` guards: the relaxation,
+        where credits only grow, ignores them."""
+        from .cast_profile import parse_cost
+
+        cost = parse_cost(mana_cost)
+        guards = [Guard(f"cvk:{side}", "<=", Lin(float(cost["generic"]), tuple(reducers), floor=0.0), ORDER)]
+        guards += [Guard(f"cvk:{side}:{c}", "<=", const(float(cost["pips"].get(c, 0))), ORDER) for c in "WUBRG"]
+        return guards
+
+    def convoke_resets(self, side: str) -> list[str]:
+        """The convoke places of a side (`mana_cost_arcs`): what a convoke cast spends, and what
+        a step's end empties like the mana pool."""
+        return [f"cvk:{side}", *(f"cvk:{side}:{c}" for c in sorted(self.convoke_colors[side]))]
+
+    def convoke_taps(self) -> None:
+        """Convoke (CR 702.51a): tapping an untapped creature while casting a convoke spell pays
+        {1} or one mana of the creature's colour. Each creature kind of a side with a convoke
+        spell gets a tap (kind `mana`, `convoke` in its provenance: a payment of the convoke cast
+        only, `Mover.with_mana`) per way it pays: for {1} (`cvk:side`), and for each of its
+        colours a convoke spell of the side has pips of (`cvk:side:C`). A summoning-sick
+        creature may be tapped (convoke is not a {T} ability, CR 302.6). The credit empties
+        with the mana pool, at each step's end."""
+        from .cast_profile import card_colors
+
+        for side in sorted(self.convoke_colors):
+            places = self.convoke_resets(side)
+            for t in self.net.transitions.values():
+                if t.kind == "pass":
+                    t.resets += places
+            for (q, kind), info in sorted(self.net.kinds.items()):
+                if q != side or kind in UNKNOWN_KINDS:
+                    continue
+                definition = self.definitions.get(side, {}).get(str(info.get("card") or kind)) or {}
+                shown = definition.get("colors")
+                colors = {COLOR_LETTERS.get(str(c), str(c)) for c in shown} if isinstance(shown, list) \
+                    else card_colors(definition)
+                ways = [(None, f"cvk:{side}"),
+                        *((c, f"cvk:{side}:{c}") for c in sorted(colors & self.convoke_colors[side]))]
+                for zone in ("bf", "new"):
+                    for color, credit in ways:
+                        self.net.add(Transition(
+                            f"convoke:{side}:{kind}{'' if color is None else ':' + color}@{zone}", "mana", side,
+                            info.get("card") or kind, f"{kind} is tapped for convoke ({color or '1'})",
+                            inputs=[(f"{zone}:{side}:{kind}", const(1))],
+                            outputs=[(f"tapped:{side}:{kind}", const(1)), (credit, const(1))],
+                            provenance={"convoke": kind, "pays": color or "generic", "path": "rules.keywordAbility"}))
+
+    def costs(self, side: str, name: str, rule: Mapping[str, Any]) -> tuple[
+            list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]], tuple[str, Expr] | None, str]:
+        """Inputs, outputs, reads and the generic mana of an ability's costs; and where the card is."""
+        inputs: list[tuple[str, Expr]] = []
+        outputs: list[tuple[str, Expr]] = []
+        reads: list[tuple[str, Expr]] = []
+        generic = None
+        zone = str(rule.get("activationZone") or "battlefield")
+        here = {"hand": "hand", "graveyard": "gy"}.get(zone, "bf")
+        tapped = sacrificed = discarded = False
+        for cost in rule.get("costs") or []:
+            if not isinstance(cost, Mapping):
+                continue
+            kind = cost.get("kind")
+            own = (cost.get("permanent") or cost.get("object") or {}).get("kind") == "self"
+            if kind == "tap" and own:
+                tapped = True
+            elif kind in {"sacrificePermanent", "exileSource"} and own:
+                sacrificed = True
+            elif kind == "payMana":
+                arcs, generic = self.mana_cost_arcs(side, cost.get("manaCost"))
+                inputs += arcs
+            elif kind == "payLife":
+                outputs.append((f"lifeLost:{side}", self.quantity(cost.get("amount"), side)))
+            elif kind == "discardCard":
+                if here == "hand":
+                    sacrificed = discarded = True
+                # else: the walker's hand -> graveyard move of the cost counts the card (`effect_arcs`)
+            elif kind == "millCards":
+                # a cost is paid in full (CR 118.3): the library must hold the cards to mill; the
+                # walker's library -> graveyard move mills them (`effect_arcs`)
+                count = self.quantity(cost.get("count"), side) if cost.get("count") is not None else const(1)
+                reads.append((f"lib:{side}", count))
+            elif kind == "payLoyalty":
+                once = self.net.place(f"once:{side}:{name}", "rule", side)
+                inputs.append((once, const(1)))
+                amount = float((cost.get("amount") or {}).get("value", 0) or 0)
+                loyalty = self.net.place(f"loyalty:{side}:{name}", "counter", side)  # the walker's own
+                if amount < 0:
+                    inputs.append((loyalty, const(-amount)))
+                else:
+                    outputs.append((loyalty, const(amount)))
+            elif kind == "removeCounters" and (own := _own_counter(cost)):
+                # "remove N counters from this permanent": from its own counters (`pctr:`)
+                place = self.net.place(f"pctr:{side}:{name}:{own}", "counter", side)
+                self.spent_counters.add(place)
+                inputs.append((place, self.quantity(cost.get("count"), side)))
+            elif kind in {"removeCounters", "payPlayerCounters"}:
+                inputs.append((f"counters:{side}", self.quantity(cost.get("count"), side)))
+        if rule.get("activationLimit"):
+            once = self.net.place(f"once:{side}:{name}", "rule", side)
+            if not any(place == once for place, _ in inputs):  # a loyalty cost is once per turn already
+                inputs.append((once, const(1)))
+        if here == "bf":
+            if tapped:
+                inputs.append((f"bf:{side}:{name}", const(1)))
+                outputs.append((f"tapped:{side}:{name}", const(1)))
+            if sacrificed:
+                if not tapped:
+                    inputs.append((f"bf:{side}:{name}", const(1)))
+                else:
+                    outputs.remove((f"tapped:{side}:{name}", const(1)))
+                if name not in self.pieces[side]:  # a token ceases to exist (CR 111.7)
+                    outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
+                inputs.append((f"perms:{side}", const(1)))
+                if name in self.pieces[side] and _is_type(self.definitions[side][name], "Artifact"):
+                    inputs.append((f"artifacts:{side}", const(1)))
+            if not tapped and not sacrificed:
+                reads.append((f"bf:{side}:{name}", const(1)))
+        else:
+            if sacrificed:
+                inputs += [(f"{here}:{side}:{name}", const(1)), (f"{here}:{side}", const(1))]
+                outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))] if here == "hand" else \
+                    [(f"exile:{side}", const(1))]
+                if discarded:
+                    outputs.append((f"discarded:{side}", const(1)))  # cycling discards the card itself
+            else:
+                reads.append((f"{here}:{side}:{name}", const(1)))
+        return inputs, outputs, reads, generic, here
+
+    def life_costs(self, side: str, rule: Mapping[str, Any]) -> list[Guard]:
+        """The guard that its controller has the life its rule's life costs pay (`life_payable`)."""
+        return life_payable(side, [self.quantity(cost.get("amount"), side) for cost in rule.get("costs") or []
+                                   if isinstance(cost, Mapping) and cost.get("kind") == "payLife"])
+
+    def mana_ability(self, side: str, name: str, index: int, rule: Mapping[str, Any],
+                     definition: Mapping[str, Any]) -> None:
+        inputs, outputs, reads, generic, _ = self.costs(side, name, rule)
+        added_by_choice = _mana_added(rule)
+        if not added_by_choice:
+            self.net.unclassified["manaAbility:noAddMana"] += 1
+            return
+        # its other effects (a painland's damage to its controller): the ability's own arcs
+        ins, outs, _ = self.effect_arcs(side, name, index)
+        amount = _chosen_color_amount(rule)
+        for choice, added in added_by_choice:
+            weights: dict[str, Expr] = {c: const(n) for c, n in added.items()}
+            if amount is not None and choice is not None:
+                # "add X mana of any one colour": X of the colour chosen (devotion to it, for one)
+                weights = {choice: self.devotion(self._player_side(amount.get("player"), side), [choice])
+                           if amount.get("kind") == "devotionToChosenColor"
+                           else self.quantity(amount, side)}
+            t = Transition(
+                f"mana:{side}:{name}:{index}{'' if choice is None else ':' + choice}", "mana", side, name,
+                f"{name} adds {''.join(c * n for c, n in added.items()) if amount is None else 'X ' + str(choice)}",
+                inputs=[*inputs, *ins], reads=list(reads), generic=generic, guards=self.life_costs(side, rule),
+                outputs=[*outputs, *outs, *[(f"mana:{side}:{c}", w) for c, w in weights.items()],
+                         (f"mana:{side}", weights[choice] if amount is not None and choice is not None
+                          else const(sum(added.values())))],
+                provenance={"card": name, "ability": index, "path": f"rules[{index}]"},
+            )
+            for anywhere in self.sacrificed_itself(t, side, name, rule):
+                for source in self.untapped_source(anywhere, side, name):
+                    for paid in self.tap_chosen_variants(source, side, name, rule):
+                        self.net.add(paid)
+
+    def basic_mana(self, side: str, name: str, definition: Mapping[str, Any], rules: list[Mapping[str, Any]]) -> None:
+        from .cast_profile import LAND_COLORS, subtypes
+
+        if any(r.get("kind") == "manaAbility" for r in rules):
+            return
+        for color in [LAND_COLORS[t] for t in subtypes(str(definition.get("typeLine", ""))) if t in LAND_COLORS]:
+            self.net.add(Transition(
+                f"mana:{side}:{name}:type:{color}", "mana", side, name, f"{name} adds {color}",
+                inputs=[(f"bf:{side}:{name}", const(1))],
+                outputs=[(f"tapped:{side}:{name}", const(1)), (f"mana:{side}:{color}", const(1)),
+                         (f"mana:{side}", const(1))],
+                provenance={"card": name, "path": "typeLine (basic land type)"},
+            ))
+
+    def tap_chosen_variants(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """A cost that taps untapped permanents its controller chooses ("tap two untapped
+        artifacts you control"): `tap` costs on the chosen objects of a `chooseObjects`. One
+        variant per choice of that many ready permanents (the same card may be chosen more than
+        once) that the choice's filter accepts, each tapped. No permanent to choose: no activation."""
+        from itertools import combinations_with_replacement
+
+        decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
+                     if isinstance(d, Mapping) and d.get("kind") == "chooseObjects"}
+        counts: Counter[str] = Counter()
+        for cost in rule.get("costs") or []:
+            obj = (cost.get("object") or {}) if isinstance(cost, Mapping) and cost.get("kind") == "tap" else {}
+            chosen = str(obj.get("id", "")).rsplit(":", 1)[0] if obj.get("kind") == "chosenTarget" else ""
+            if chosen in decisions:
+                counts[chosen] += 1
+        if not counts:
+            return [t]
+        out = [t]
+        for chosen, count in counts.items():
+            candidates = decisions[chosen].get("candidates") or {}
+            names = [n for n, d in sorted(self.definitions.get(side, {}).items())
+                     if not (n in self.pieces[side] and _is_type(d, "Ability"))
+                     and (not candidates.get("where") or self._matches(d, candidates["where"]))
+                     and not (candidates.get("excludeSource") and n == name)]
+            if _creatures_may_match(candidates.get("where")):
+                # a creature no list names (a card or a token) may be one the filter takes (its
+                # subtypes are not known)
+                names += [k for k in UNKNOWN_KINDS if (side, k) in self.net.kinds]
+            variants: list[Transition] = []
+            for base in out:
+                for pick in combinations_with_replacement(names, count):
+                    taken = Counter(pick)
+                    variants.append(Transition(
+                        f"{base.id}@tap:{'+'.join(pick)}", base.kind, base.side, base.card,
+                        f"{base.label} tapping {', '.join(pick)}",
+                        inputs=[*base.inputs, *((f"bf:{side}:{n}", const(k)) for n, k in taken.items())],
+                        outputs=[*base.outputs, *((f"tapped:{side}:{n}", const(k)) for n, k in taken.items())],
+                        reads=list(base.reads), guards=list(base.guards), resets=list(base.resets),
+                        generic=base.generic, max_fires=base.max_fires,
+                        provenance={**base.provenance, "tapped": list(pick)}))
+            out = variants
+        return out
+
+    def untapped_source(self, t: Transition, side: str, name: str) -> list[Transition]:
+        """An ability with no {T} in its cost, whose source only has to be on the battlefield:
+        the source may as well be tapped, have just arrived (CR 302.6 binds {T} only), attack or
+        block, one variant per place it may be in. An attacker blocked is held by its block pair:
+        the variant reads that its kind has one (`blockedKind`); a pump on it then reaches the
+        power its strike deals (`power_of` reads the kind's bonuses as it strikes). An attacker
+        between the two hits of double strike is `struck`."""
+        ready = next((arc for arc in t.reads if arc[0] == f"bf:{side}:{name}"), None)
+        if ready is None:
+            return [t]
+        zones = [z for z in (*SACRIFICE_ZONES, "struck", "blocking", "blockedKind") if z != "bf"] \
+            if (side, name) in self.net.kinds else ["tapped"]
+        if "blockedKind" in zones:
+            self.net.place(f"blockedKind:{side}:{name}", "combat", side)
+        return [t, *(Transition(
+            f"{t.id}@source:{zone}", t.kind, t.side, t.card, f"{t.label} ({zone})",
+            inputs=list(t.inputs), reads=[(f"{zone}:{side}:{name}", const(1)) if arc is ready else arc for arc in t.reads],
+            guards=list(t.guards), outputs=list(t.outputs), resets=list(t.resets), generic=t.generic,
+            max_fires=t.max_fires, provenance={**t.provenance, "source": zone}) for zone in zones)]
+
+    def sacrificed_itself(self, t: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
+        """A cost that sacrifices the source itself without tapping it: the source may be tapped
+        or have just arrived (only a {T} cost needs it ready, CR 302.6), one variant per zone; a
+        creature leaves the creature count too."""
+        costs = [c for c in rule.get("costs") or [] if isinstance(c, Mapping)]
+        if not any(c.get("kind") == "sacrificePermanent" and (c.get("permanent") or {}).get("kind") == "self"
+                   for c in costs) or any(c.get("kind") == "tap" for c in costs):
+            return [t]
+        ready = next((arc for arc in t.inputs if arc[0] == f"bf:{side}:{name}"), None)
+        if ready is None:
+            return [t]
+        creature = (side, name) in self.net.kinds
+        if creature and not any(arc[0] == f"creatures:{side}" for arc in t.inputs):
+            t.inputs.append((f"creatures:{side}", const(1)))
+        out = [t]
+        for zone in [z for z in SACRIFICE_ZONES if z != "bf"] if creature else ("tapped",):
+            out.append(Transition(
+                f"{t.id}@{zone}", t.kind, t.side, t.card, f"{t.label} ({zone})",
+                inputs=[(f"{zone}:{side}:{name}", const(1)) if arc is ready else arc for arc in t.inputs],
+                reads=list(t.reads), guards=list(t.guards), outputs=list(t.outputs), resets=list(t.resets),
+                generic=t.generic, max_fires=t.max_fires, provenance={**t.provenance, "from": zone}))
+        return out
+
+    def land_untaps(self, side: str, rule: Mapping[str, Any]) -> list[tuple[str, Expr]]:
+        """A spell that untaps up to N lands its controller chooses: N tokens of `untapLands`, each
+        spent by `untapLand:side:L` on one tapped land L (no choice made at the cast)."""
+        chosen: dict[str, float] = {}
+        out: list[tuple[str, Expr]] = []
+        for effect in rule.get("effects") or []:
+            if not isinstance(effect, Mapping):
+                continue
+            if effect.get("kind") == "choosePermanents":
+                from .walker import _types_in
+
+                where = (effect.get("candidates") or {}).get("where")
+                most = effect.get("maximum") or {}
+                if "Land" in _types_in(where) and most.get("kind") == "integer":
+                    chosen[str(effect.get("id"))] = _number(most.get("value"))
+            elif effect.get("kind") == "untapPermanents":
+                decision = str((effect.get("objects") or {}).get("decisionId"))
+                if decision in chosen:
+                    out.append((f"untapLands:{side}", const(chosen[decision])))
+                    self.untapped_lands.add(side)
+                else:
+                    self.net.unclassified["untap:notChosenLands"] += 1
+        return out
+
+    def add_land_untaps(self) -> None:
+        """Each chosen land untaps (`untapLand:side:L`, one `untapLands` token); `untapLands:side:done`
+        drops the tokens left, the choice made. All are chosen as the spell resolves
+        (`untaps_at_once`): no token waits for a land tapped later."""
+        for side in sorted(self.untapped_lands):
+            self.net.add(Transition(
+                f"untapLands:{side}:done", "untap", side, None, f"{side} untaps no more lands",
+                guards=[Guard(f"untapLands:{side}", ">=", const(1))], resets=[f"untapLands:{side}"],
+                provenance={"path": "untapPermanents"}))
+            for card, definition in sorted(self.definitions.get(side, {}).items()):
+                if _is_type(definition, "Land"):
+                    self.net.add(Transition(
+                        f"untapLand:{side}:{card}", "untap", side, card, f"{side} untaps {card}",
+                        inputs=[(f"untapLands:{side}", const(1)), (f"tapped:{side}:{card}", const(1))],
+                        outputs=[(f"bf:{side}:{card}", const(1))],
+                        provenance={"card": card, "path": "untapPermanents"},
+                    ))
+
+    def _enter_mana(self, side: str, name: str, index: int, added: list[tuple[str | None, Counter[str]]]) -> str:
+        """The place of an enter trigger that adds mana of a colour its controller chooses
+        (`trig:side:name:enterMana<index>`) and its resolutions, one per colour (CR 106.4: the
+        mana stays in the pool until the step ends)."""
+        place = f"trig:{side}:{name}:enterMana{index}"
+        if place not in self.net.places:
+            self.net.place(place, "event", side, "enters (mana)")
+            for choice, units in added:
+                self.net.add(Transition(
+                    f"trigger:{side}:{name}:enterMana{index}:{choice}", "trigger", side, name,
+                    f"{name} trigger (enters, adds {choice})", inputs=[(place, const(1))],
+                    outputs=[*[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
+                             (f"mana:{side}", const(sum(units.values())))],
+                    provenance={"card": name, "ability": index, "path": f"rules[{index}].effects",
+                                "color": choice}))
+        return place
+
+    def generic_splits(self) -> None:
+        """The generic part of a cost may be paid with any mana in the pool (CR 601.2h, 106.4):
+        `fire` pays it greedily (colourless first, then the most plentiful colour), one fixed
+        choice, when a later cost may need the colour it spends. Each move with a constant generic
+        part gets one variant per colour that pays one of it with that colour, the rest as before:
+        one per distinct first mana spent. A variant whose payment is the greedy one reaches the
+        same marking as the move (a search's seen markings drop it); colourless, always spent
+        first, has none."""
+        for t in list(self.net.transitions.values()):
+            if t.generic is None:
+                continue
+            side, amount = t.generic
+            n = amount.constant()
+            if n is None or n < 1:
+                continue
+            pool = f"mana:{side}"
+            for color in COLORS:
+                if color == "C":
+                    continue
+                place = f"mana:{side}:{color}"
+                inputs, ok = list(t.inputs), True
+                for target in (place, pool):
+                    at = [i for i, (p, _) in enumerate(inputs) if p == target]
+                    if not at:
+                        inputs.append((target, const(1)))
+                    elif (w := inputs[at[0]][1].constant()) is not None and len(at) == 1:
+                        inputs[at[0]] = (target, const(w + 1))
+                    else:
+                        ok = False
+                if not ok:
+                    continue
+                guards, outputs = list(t.guards), list(t.outputs)
+                if t.max_fires is not None:
+                    # a limited move's variants count against its own limit (`fired:<move>`)
+                    fired = self.net.place(f"fired:{t.id}", "rule", side, conserved=False)
+                    guards.append(Guard(fired, "<=", const(t.max_fires - 1)))
+                    outputs.append((fired, const(1)))
+                self.net.add(replace(
+                    t, id=f"{t.id}@gen:{color}", label=f"{t.label} (pays its generic with {color} first)",
+                    inputs=inputs, reads=list(t.reads), guards=guards, outputs=outputs, max_fires=None,
+                    resets=list(t.resets), transfers=list(t.transfers),
+                    generic=(side, const(n - 1)) if n > 1 else None,
+                    provenance={**t.provenance, "genericFirst": color}))
+
+    def colors_spent_counters(self) -> None:
+        """A creature that enters with a +1/+1 counter per colour of mana spent to cast it (a
+        `putEnteringCounters` counting `colorsOfManaSpentToCastSource`, its own or the one of the
+        creature a clone copies, CR 707.2): one cast per set of extra colours its controller's mana
+        can make, each paid with one mana of that colour from the generic part. With k colours
+        spent it enters as `counted_kind` k, a kind of its own with k counters in its body: two of
+        them with different counters are not one kind (one power), as a fight or a block needs."""
+        from itertools import combinations
+
+        makes: dict[str, set[str]] = defaultdict(set)
+        for t in self.net.transitions.values():  # a mana ability, a trigger or a spell that adds mana
+            for place, _ in t.outputs:
+                parts = place.split(":")
+                if len(parts) == 3 and parts[0] == "mana" and parts[2] in "WUBRG":
+                    makes[parts[1]].add(parts[2])
+        for t in list(self.net.transitions.values()):
+            if t.kind != "cast" or t.side is None or t.generic is None or t.generic[1].constant() is None:
+                continue
+            side = t.side
+            kind = str(t.provenance.get("copies") or t.card or "")
+            info = self.net.kinds.get((side, kind))
+            definition = self.definitions.get(side, {}).get(str((info or {}).get("card") or kind)) or {}
+            if info is None or info.get("parents") or not _counts_colors_spent(definition):
+                continue
+            # a copy of one that entered with counters copies the card, not its counters (CR 707.2)
+            entered = kind
+            if info.get("counted") is not None and (side, str(info.get("card"))) in self.net.kinds:
+                kind = str(info.get("card"))
+            pips = {p.split(":")[2] for p, _ in t.inputs if p.count(":") == 2 and p.startswith(f"mana:{side}:")
+                    and p.split(":")[2] in "WUBRG"}
+            generic = t.generic[1].constant() or 0.0
+            extra = sorted(makes[side] - pips)
+            variants: list[Transition] = []
+            for size in range(0, min(len(extra), int(generic)) + 1):
+                for added in combinations(extra, size):
+                    spent = len(pips) + size
+                    into = counted_kind(self.net, side, kind, spent) if spent else kind
+                    entering = {f"{zone}:{side}:{entered}": f"{zone}:{side}:{into}" for zone in IDLE_ZONES}
+                    variants.append(replace(
+                        t, id=f"{t.id}@colors:{''.join(added)}" if added else t.id,
+                        label=f"{t.label} ({spent} colours)",
+                        inputs=[*t.inputs, *((f"mana:{side}:{c}", const(1)) for c in added),
+                                *([(f"mana:{side}", const(size))] if size else [])],
+                        generic=(side, const(generic - size)), reads=list(t.reads), resets=list(t.resets),
+                        transfers=list(t.transfers), guards=list(t.guards),
+                        outputs=[(entering.get(p, p), w) for p, w in t.outputs],
+                        provenance={**t.provenance, "colorsSpent": spent}))
+            del self.net.transitions[t.id]
+            for variant in variants:
+                self.net.add(variant)
+
+    def delves(self) -> None:
+        """Delve (CR 702.66): each card its caster exiles from their graveyard as the spell is cast
+        pays for {1} of its generic cost. One variant of each cast per number k of cards exiled,
+        from 1 to the generic cost, the generic cost lowered by k (none with a cost reducer: what is
+        left to pay is then no constant). The variant needs k cards in the graveyard and asks k
+        exiles (`delveReq`), which come before anything else reads the graveyard or a step ends.
+        Mine are my choice: by name for a card with a use there (a move reads it by name, or a rule
+        of its own works from the graveyard: a trigger, a cast from it, dredge), unnamed for the
+        others (forced when no card with a use is there). The opponent's are forced and unnamed:
+        their named cards stay (more moves of theirs, never fewer)."""
+        casts = [t for t in self.net.transitions.values() if t.kind == "cast" and t.side is not None
+                 and t.generic is not None and "delve" in {str(a.get("kind")) for a in _keyword_abilities(
+                     self.definitions.get(t.side, {}).get(str(t.card)) or {})}]
+        sides = sorted({str(t.side) for t in casts})
+        used: dict[str, list[str]] = {}
+        for side in sides:
+            gy = f"gy:{side}:"
+            names = {p[len(gy):] for t in self.net.transitions.values()
+                     for p in [*(a for a, _ in [*t.inputs, *t.reads]), *(g.place for g in t.guards)]
+                     if p.startswith(gy)}
+            names |= {name for name, definition in self.definitions.get(side, {}).items()
+                      if any(isinstance(r, Mapping) and r.get("triggerZone") == "graveyard"
+                             for r in definition.get("rules") or [])
+                      or {str(a.get("kind")) for a in _keyword_abilities(definition)} & {*GRAVEYARD_CASTS, "dredge"}}
+            used[side] = sorted(n for n in names if f"{gy}{n}" in self.net.places)
+        for t in casts:
+            generic = t.generic[1] if t.generic else None
+            if not isinstance(generic, Lin) or generic.terms:
+                self.net.unclassified["delve:reducedCost"] += 1
+                continue
+            side = str(t.side)
+            request = self.net.place(f"delveReq:{side}", "rule", side)
+            for k in range(1, int(generic.const) + 1):
+                left = generic.const - k
+                self.net.add(replace(
+                    t, id=f"{t.id}+delve{k}", label=f"{t.label}, exiling {k} from the graveyard (delve)",
+                    inputs=list(t.inputs), reads=list(t.reads), outputs=[*t.outputs, (request, const(float(k)))],
+                    resets=list(t.resets), transfers=list(t.transfers),
+                    guards=[*t.guards, Guard(f"gy:{side}", ">=", const(float(k)))],
+                    generic=(side, Lin(left, (), floor=0.0)) if left > 0 else None,
+                    provenance={**t.provenance, "delve": k}))
+        for side in sides:
+            request, graveyard = f"delveReq:{side}", f"gy:{side}"
+            if request not in self.net.places:
+                continue
+            exile = self.net.place(f"exile:{side}", "zone", side)
+            waits = Guard(request, "<=", const(0), ORDER)
+            for t in self.net.transitions.values():
+                if t.kind == "pass" or any(p == graveyard or p.startswith(f"{graveyard}:")
+                                           for p, _ in [*t.inputs, *t.reads]):
+                    t.guards.append(waits)
+            # each exile is one of the request's (`request`: the relaxation spends its count only)
+            unnamed = dict(inputs=[(request, const(1)), (graveyard, const(1))], outputs=[(exile, const(1))],
+                           provenance={"request": request})
+            if side != "me":
+                self.net.add(Transition(f"delve:{side}", "delve", side, None, f"{side} exiles a card (delve)",
+                                        urgent=True, **unnamed))  # type: ignore[arg-type]
+                continue
+            kept = tuple((1.0, f"{graveyard}:{c}", False) for c in used[side])
+            spare = Guard(graveyard, ">=", Lin(1.0, kept))
+            self.net.add(Transition(  # no card with a use there: no choice
+                f"delve:{side}:spare", "delve", side, None, f"{side} exiles a card with no use there (delve)",
+                guards=[spare, *(Guard(p, "<=", const(0)) for _, p, _ in kept)], urgent=True,
+                **unnamed))  # type: ignore[arg-type]
+            if kept:
+                self.net.add(Transition(
+                    f"delve:{side}:spare?", "delve", side, None, f"{side} exiles a card with no use there (delve)",
+                    guards=[spare], **unnamed))  # type: ignore[arg-type]
+            for c in used[side]:
+                self.net.add(Transition(
+                    f"delve:{side}:{c}", "delve", side, c, f"{side} exiles {c} (delve)",
+                    inputs=[(request, const(1)), (graveyard, const(1)), (f"{graveyard}:{c}", const(1))],
+                    outputs=[(exile, const(1))], provenance={"delves": c, "request": request}))
+
+    def untaps_at_once(self) -> None:
+        """"Untap up to N lands" is chosen in full as the spell resolves (CR 608.2): while its
+        tokens (`untapLands`) are left, the moves of its controller wait but the untaps, the
+        `:done` that drops the rest and the urgent ones. A token kept for later would untap a land
+        tapped after the spell resolved. Prohibition guards (none left): the relaxation ignores
+        them. Run last."""
+        for side in sorted(self.untapped_lands):
+            place = f"untapLands:{side}"
+            guard = Guard(place, "<=", const(0), "prohibition")
+            for t in self.net.transitions.values():
+                if t.side == side and not t.urgent and not any(p == place for p, _ in t.inputs) and \
+                        not any(g.place == place for g in t.guards):
+                    t.guards.append(guard)
