@@ -23,7 +23,7 @@ from .petri import Expr, Lin, PetriNet, Transition, expr_reads
 
 COMBAT_PLACES = ("atk:", "struck:", "pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blocking:", "firstB:",
                  "help:", "helped:", "helpTough:", "fallen:", "gone:", "marked:", "carried:", "pool:", "split:",
-                 "dmg:", "dmgEach:", "doom:", "swept:", "phase:", "Alive:", "Lost:", "trig:", "held:")
+                 "dmg:", "dmgEach:", "doom:", "swept:", "phase:", "Alive:", "Lost:", "trig:", "below:", "held:")
 """Places that are the combat, the turn or a pending effect: a move that writes one is never `inert`."""
 CONTROL_RESETS = ("drawing:",)
 """The places the control net makes every priority move reset (a draw in progress)."""

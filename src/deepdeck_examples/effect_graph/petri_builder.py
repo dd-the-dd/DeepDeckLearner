@@ -10,7 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .petri_build_riot import RiotBuilder
+from .petri_build_batches import BatchBuilder
 from .petri_ir import (
     _animation,
     _damage_lifegain,
@@ -33,7 +33,7 @@ from .petri_net import BIG_GUARD, Lin, PetriNet, merge_duplicates
 from .petri_turn import add_control_net
 
 
-class NetBuilder(RiotBuilder):
+class NetBuilder(BatchBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
 
     def build(self) -> PetriNet:
@@ -241,7 +241,7 @@ class NetBuilder(RiotBuilder):
         self.stack_waits()
         self.draws_atomic()
         self.event_objects_kept()
-        self.own_trigger_order()
+        self.trigger_batches()
         merge_duplicates(self.net)
         self.cost_asks()
         self.net.builder_base_kinds = self.base_kinds

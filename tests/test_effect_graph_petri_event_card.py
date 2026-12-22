@@ -163,20 +163,21 @@ def test_a_trigger_left_waiting_does_not_take_the_card_back_from_the_graveyard_l
                     "bf:me:Returner": 1, "enchants:me:Returner:me:Drainer": 1})
     died = _play(marking, net, "act:me:Drainer:1")
     # two triggers, one card: the first to resolve takes it, the other finds nothing
-    once = net.fire(died, copy)
+    once = net.settle(net.fire(died, copy))
     assert once["trig:me:Warden:0@Drainer"] == 1 and not net.enabled(once, net.transitions[copy])
-    returned = net.fire(died, next(t for t in (f"{back}~ordered", back) if net.enabled(died, net.transitions[t])))
+    returned = _play(died, net, f"{back}~ordered")
     assert returned["trig:me:Warden:0@Drainer"] == 2 and not returned.get("gy:me:Drainer")
     assert not net.enabled(returned, net.transitions[copy])
     returned.update({"bf:me:Warden": 0, "bf:me:Drainer": 1, "new:me:Drainer": 0,
-                     "held:me:act:me:Drainer:1": 0, "stack:me": 0})  # (the first activation is over)
+                     "held:me:act:me:Drainer:1": 0, "stack:me": 0,  # (the first activation is over)
+                     "below:1": 0, "below:1:trigHeld": 0})
     again = _play(returned, net, "act:me:Drainer:1")
     assert again["gy:me:Drainer"] == 1 and again["trig:me:Warden:0@Drainer"] == 2
     assert not net.enabled(again, net.transitions[copy])
     # watched this time: one of the triggers waiting names the new card, one only
     watched = _play({**returned, "bf:me:Warden": 1}, net, "act:me:Drainer:1")
     assert net.enabled(watched, net.transitions[copy])
-    assert not net.enabled(net.fire(watched, copy), net.transitions[copy])
+    assert not net.enabled(net.settle(net.fire(watched, copy)), net.transitions[copy])
 
 
 def test_declining_leaves_no_card_awaited_for_a_later_trigger() -> None:
@@ -231,12 +232,28 @@ def test_my_triggers_of_one_moment_resolve_in_the_order_i_choose() -> None:
     assert not copied.get(token) and not copied.get("trig:me:Reaper:0:installed0")
 
 
-def test_a_trigger_set_off_later_does_not_wait_for_an_earlier_one() -> None:
+def test_the_triggers_set_off_later_resolve_before_an_earlier_one() -> None:
     net, died = _two_triggers(Gnat=1)
-    # the -1/-1 kills the Gnat, whose death is above the Warden's first trigger: it resolves at once
-    after = _play(died, net, "trigger:me:Reaper:0:installed0~ordered")
-    assert after["gy:me:Gnat"] == 1 and after["gy:me:Warden"] == 1
-    assert not after.get("trig:me:Reaper:0:installed0")
+    shrink, older, newer = "trigger:me:Reaper:0:installed0~ordered", "trigger:me:Warden:0@Imp", "trigger:me:Warden:0@Gnat"
+    # the -1/-1 kills the Gnat, whose death sets off two triggers above the Warden's first one
+    after = _play(died, net, shrink)
+    assert after["gy:me:Gnat"] == 1 and after["trig:me:Warden:0@Gnat"] == 1 and after["trig:me:Reaper:0:installed0"] == 1
+    assert after["below:1:trig:me:Warden:0@Imp"] == 1 and not after.get("trig:me:Warden:0@Imp")
+    assert not net.enabled(after, net.transitions[older])  # though it asks: it is below
+    # those two in the order I choose
+    assert net.enabled(after, net.transitions[newer]) and net.enabled(after, net.transitions[shrink])
+    # once both are done, the older one is next, then the ability whose cost set them off
+    done = _play(after, net, f"{newer}:declined")
+    assert done["gy:me:Warden"] == 1 and done["trig:me:Warden:0@Imp"] == 1 and not done.get("lifeGained:me")
+    last = _play(done, net, f"{older}:declined")
+    assert last["lifeGained:me"] == 1
+    assert not any(v for p, v in last.items() if p.startswith(("trig", "below:", "held:", "stack:", "there:")))
+
+
+def test_the_net_keeps_batches_only_where_two_may_wait_together() -> None:
+    batches = [p for p in build_petri_net([WARDEN] * 5 + [IMP] * 5 + [GNAT] * 5, [BEAR] * 20).places
+               if p.startswith("below:")]
+    assert not batches  # what a Warden's trigger does sets off nothing
 
 
 def test_an_aura_may_enchant_a_creature_that_entered_this_turn() -> None:
