@@ -102,7 +102,13 @@ class ChildGenerator(DamageThrough):
 
         The opponent's draws come first, mine once theirs are made. They are never mine to choose,
         whatever I know of my own library, and neither is a dredge of theirs in place of a draw
-        (CR 702.52a: its owner's choice). Mine are, only when `chosen_draw` says so."""
+        (CR 702.52a: its owner's choice). Mine are, only when `chosen_draw` says so.
+
+        A draw that waits is made before any other move of mine (damage divided, a spell): it is
+        part of what is resolving, and what it brings is known by then. Two kinds of moves stay
+        beside it: my other attackers, declared before a trigger of the attack resolves, and a
+        move that takes the draw's place (a dredge of mine). With `DEEPDECK_HOLD_PRIORITY` I may
+        act while a trigger waits, so every move stays."""
         theirs: list[tuple[tuple[Step, ...], Node]] = []
         mine: list[tuple[tuple[Step, ...], Node]] = []
         rest: list[tuple[tuple[Step, ...], Node]] = []
@@ -115,10 +121,18 @@ class ChildGenerator(DamageThrough):
             else:
                 rest.append((steps, child))
         draws = theirs or mine
+        if draws and not self.my_moves.instants:
+            rest = [(steps, child) for steps, child in rest if self._beside_a_draw(steps[-1].transition)]
+            children = [*rest, *draws]
         ways = {(t.kind, t.card) for t in (self.net.transitions[steps[-1].transition] for steps, _ in draws)}
         if len(ways) < 2 or not theirs and self.chosen_draw(node.marking):
             return [*rest, *draws] if theirs and mine else children
         return [*rest, (draws[0][0], Node(dict(node.marking), mine=False, outcomes=draws))]
+
+    def _beside_a_draw(self, tid: str) -> bool:
+        """Whether my move `tid` may come before a draw that waits (`_chance`)."""
+        t = self.net.transitions[tid]
+        return t.kind == "attack" or any(p.startswith("drawReq:") for p, _ in t.inputs)
 
     def _filtered_out(self, node: Node) -> bool:
         """Whether a node of mine left with no move had a legal move that the search left out:

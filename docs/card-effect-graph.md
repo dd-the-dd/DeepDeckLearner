@@ -1254,6 +1254,11 @@ zones, so each is drawn by name, in order. A shown card the net has no place for
 list that lacks it) counts as unseen, with every card under it: otherwise nobody could draw it, the
 draw would wait for ever and the step could not end.
 
+A draw that waits comes before any other move of mine: the proof search divides no damage and casts
+nothing until it is made (`ChildGenerator._chance`). Only my other attackers may still be declared,
+since a trigger of the attack resolves after them, and a dredge of mine may take the draw's place.
+With `DEEPDECK_HOLD_PRIORITY` on, I may act first.
+
 A request that waits (cards to draw, to discard, a choice owed) with nothing in the net able to serve
 it is a gap of the net: the rules always go on. The search never takes it for a proof of the loss. It
 counts such a leaf as `unserved` (`AndOrSearch.unserved`) and its verdict is at most `unproven`.
