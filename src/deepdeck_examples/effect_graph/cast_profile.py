@@ -15,23 +15,29 @@ COLORS = "WUBRG"
 COLOR_NAMES = {"White": "W", "Blue": "U", "Black": "B", "Red": "R", "Green": "G"}
 LAND_COLORS = {"Plains": "W", "Island": "U", "Swamp": "B", "Mountain": "R", "Forest": "G"}
 PIP = re.compile(r"\{([^}]+)\}")
+COLORLESS = "C"
+UNKNOWN_MANA = "?"
+"""A unit of mana whose type is not known: it pays generic costs only, neither a colour nor {C}."""
 
 
 def parse_cost(mana_cost: Any) -> dict[str, Any]:
-    """`{4}{B}{B}` -> generic 4, pips {B: 2}. Phyrexian and X symbols cost no mana here."""
+    """`{4}{B}{B}` -> generic 4, pips {B: 2}. `{C}` is a pip too (`COLORLESS`): only colourless mana
+    pays it (CR 107.4c). Phyrexian and X symbols cost no mana here."""
     generic = 0
     pips: dict[str, int] = {}
     for symbol in PIP.findall(str(mana_cost or "")):
         if symbol.isdigit():
             generic += int(symbol)
-        elif symbol in COLORS:
+        elif symbol in COLORS or symbol == COLORLESS:
             pips[symbol] = pips.get(symbol, 0) + 1
-        elif symbol in {"C", "S"}:
-            # colourless, or snow (one mana from a snow source): one mana of any colour here
+        elif symbol == "S":
+            # snow (one mana from a snow source): one mana of any type here
             generic += 1
         elif "/" in symbol and not symbol.endswith("/P"):
-            # Hybrid: either colour; count it as its first colour, or 2 generic.
-            first = symbol.split("/")[0]
+            # Hybrid: either colour; count it as its first colour, or 2 generic. {C/W} (colourless
+            # or white) counts as its colour, which always pays it.
+            halves = symbol.split("/")
+            first = halves[1] if halves[0] == COLORLESS else halves[0]
             if first in COLORS:
                 pips[first] = pips.get(first, 0) + 1
             else:
@@ -54,9 +60,13 @@ def subtypes(type_line: str) -> list[str]:
 
 
 def _mana_units(mana: Any) -> list[str]:
-    """A mana expression as units: a colour letter, "C" or "*" (any colour)."""
+    """A mana expression as units: a colour letter, "C" (colourless), "*" (any colour, never
+    colourless) or `UNKNOWN_MANA`; none for a kind not read here."""
     if isinstance(mana, str):
-        return [s if s in COLORS else "C" for s in PIP.findall(mana)]
+        return [s if s in COLORS else COLORLESS if s == COLORLESS or s.isdigit() else UNKNOWN_MANA
+                for s in PIP.findall(mana)]
+    if isinstance(mana, Mapping) and mana.get("kind") == "fixedMana":
+        return _mana_units(f"{{{mana.get('symbol')}}}") * _fixed_amount(mana.get("amount", 1))
     if isinstance(mana, Mapping) and mana.get("kind") == "chooseColor":
         return ["*"] * _fixed_amount(mana.get("amount", 1))
     return []
@@ -239,7 +249,7 @@ def cast_profile(definition: Mapping[str, Any]) -> dict[str, Any]:
     }
     profile: dict[str, Any] = {
         "cost": cost,
-        "colors": sorted(cost["pips"]),
+        "colors": sorted(set(cost["pips"]) - {COLORLESS}),
         "isLand": "Land" in type_line,
         "legendary": type_line.startswith("Legendary"),
         "timing": "instant" if "Instant" in type_line or "flash" in keywords else "sorcery",
@@ -312,7 +322,7 @@ def cast_profile(definition: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def card_colors(card: Mapping[str, Any]) -> set[str]:
-    return set(parse_cost(card.get("manaCost"))["pips"])
+    return set(parse_cost(card.get("manaCost"))["pips"]) - {COLORLESS}  # {C} is no colour (CR 105.2c)
 
 
 def matches(card: Mapping[str, Any], where: Mapping[str, Any] | None) -> bool:

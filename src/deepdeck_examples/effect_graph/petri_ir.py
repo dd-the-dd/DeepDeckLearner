@@ -20,7 +20,7 @@ from .petri_kinds import (
     GRANTED,
     _protection_choices,
 )
-from .petri_net import Guard, const
+from .petri_net import Expr, Guard, const
 
 LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
 """Trigger events read from a permanent leaving the battlefield (`zone_change_signals`)."""
@@ -69,8 +69,9 @@ COLOR_LETTERS = {"White": "W", "Blue": "U", "Black": "B", "Red": "R", "Green": "
 
 def _mana_added(rule: Mapping[str, Any]) -> list[tuple[str | None, Counter[str]]]:
     """The mana an ability's effects add, one entry per colour choice of a single "any colour"
-    unit (with that colour), fixed units added up; none when it adds no mana."""
-    from .cast_profile import _mana_units, _walk
+    unit (with that colour), fixed units added up; none when it adds no mana. Mana whose type is
+    not read (a colour of my commander, a type my lands make) is `UNKNOWN_MANA`, not colourless."""
+    from .cast_profile import UNKNOWN_MANA, _mana_units, _walk
 
     units: list[str] = []
     for node in _walk(rule.get("effects")):
@@ -81,7 +82,7 @@ def _mana_added(rule: Mapping[str, Any]) -> list[tuple[str | None, Counter[str]]
             if picks and all(len(p) == 1 and len(p[0]) == 1 for p in picks):
                 units.append("".join(dict.fromkeys(p[0] for p in picks)))  # one of these colours
             else:
-                units += _mana_units(mana) or ["C"]
+                units += _mana_units(mana) or [UNKNOWN_MANA]
     if not units:
         return []
     options = ["WUBRG" if u == "*" else u for u in units]
@@ -93,6 +94,15 @@ def _mana_added(rule: Mapping[str, Any]) -> list[tuple[str | None, Counter[str]]
             added[choice if choice else (unit if len(unit) == 1 else unit[0])] += 1
         out.append((choice, added))
     return out
+
+
+def _pool_arcs(side: str, units: Mapping[str, int]) -> list[tuple[str, Expr]]:
+    """The arcs that add `units` of mana (`_mana_added`) to a side's pool: each type's place and the
+    pool's total. Mana of an unknown type adds to the total only: it pays generic costs."""
+    from .cast_profile import UNKNOWN_MANA
+
+    return [*((f"mana:{side}:{c}", const(n)) for c, n in units.items() if c != UNKNOWN_MANA),
+            (f"mana:{side}", const(sum(units.values())))]
 
 
 def _split_faces(definition: Mapping[str, Any]) -> list[Mapping[str, Any]]:

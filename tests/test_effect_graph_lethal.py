@@ -32,6 +32,10 @@ from deepdeck_examples.effect_graph.matchup_report import build_side, matchup_re
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "card_ir.json").read_text(encoding="utf-8"))
 CARDS: dict[str, dict[str, Any]] = FIXTURE["cards"]
+# an invented land that makes {C}, for a deck whose spells cost {C}
+CARDS["Barrens"] = {"name": "Barrens", "typeLine": "Land", "manaCost": "", "rules": [
+    {"kind": "manaAbility", "source": {"kind": "self"}, "costs": [{"kind": "tap", "object": {"kind": "self"}}],
+     "effects": [{"kind": "addMana", "mana": "{C}", "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
 
 
 def counted(counts: dict[str, int], filler: str, size: int = 60) -> list[dict[str, Any]]:
@@ -224,7 +228,7 @@ STOMPY = {"Reality Smasher": 4, "Thought-Knot Seer": 4}
 
 @pytest.fixture(scope="module")
 def lattice_vs_stompy() -> dict[str, Any]:
-    return report(STOMPY, "Forest", LATTICE, "Forest")
+    return report(STOMPY, "Barrens", LATTICE, "Forest")
 
 
 def test_lattice_lock_is_a_win_on_its_assembly_turn_when_i_have_no_out(lattice_vs_stompy: dict[str, Any]) -> None:
@@ -241,7 +245,7 @@ def test_lattice_lock_is_a_win_on_its_assembly_turn_when_i_have_no_out(lattice_v
 
 
 def test_a_spirit_guide_is_an_out_line_to_the_lattice_lock(lattice_vs_stompy: dict[str, Any]) -> None:
-    out = report({**STOMPY, "Simian Spirit Guide": 4, "Dragon's Rage Channeler": 4}, "Forest", LATTICE, "Forest")
+    out = report({**STOMPY, "Simian Spirit Guide": 4, "Dragon's Rage Channeler": 4}, "Barrens", LATTICE, "Forest")
     lock = next(lock for lock in out["verdict"]["me"]["locks"] if "Mycosynth Lattice" in lock["label"])
     channeler = next(o for o in lock["outLines"] if "Dragon's Rage Channeler" in o["label"])
     assert channeler["out"] == "clock" and channeler["curve"][-1] > 0  # cast with the Guide's {R} from hand

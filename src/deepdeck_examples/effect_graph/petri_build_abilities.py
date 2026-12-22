@@ -26,6 +26,7 @@ from .petri_ir import (
     _mana_added,
     _number,
     _permanent_types,
+    _pool_arcs,
     _walk_effects,
 )
 from .petri_kinds import UNKNOWN_KINDS, power_of, toughness_of
@@ -309,8 +310,7 @@ class AbilitiesBuilder(CastsBuilder):
         added = _mana_added(rule)
         if len(added) == 1 and added[0][0] is None and not any(p.startswith(f"mana:{side}") for p, _ in t.outputs):
             # an ability that adds mana among other effects (it targets: not a mana ability, CR 605.1a)
-            t.outputs += [*[(f"mana:{side}:{c}", const(n)) for c, n in added[0][1].items()],
-                          (f"mana:{side}", const(sum(added[0][1].values())))]
+            t.outputs += _pool_arcs(side, added[0][1])
         untaps = any(isinstance(e, Mapping) and e.get("kind") == "untapPermanent" for e in rule.get("effects") or [])
         if not t.outputs and not untaps:
             self.net.unclassified["activated:noProduct"] += 1
@@ -603,9 +603,7 @@ class AbilitiesBuilder(CastsBuilder):
                 added = _mana_added(rule)
                 if len(added) == 1:
                     # mana it adds as it enters (CR 106.4: it stays in the pool until the step ends)
-                    units = added[0][1]
-                    arcs = (arcs[0], [*arcs[1], *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
-                                      (f"mana:{side}", const(sum(units.values())))], arcs[2])
+                    arcs = (arcs[0], [*arcs[1], *_pool_arcs(side, added[0][1])], arcs[2])
                 elif added:
                     # one mana of a colour chosen as it resolves: the entering leaves the trigger
                     # waiting (`trig:`, put on the stack before its controller acts, CR 603.3),
@@ -796,8 +794,7 @@ class AbilitiesBuilder(CastsBuilder):
         colored = [t] if not (added := _mana_added(rule)) else [Transition(
             f"{t.id}{'' if choice is None else ':' + choice}", t.kind, t.side, t.card, t.label,
             inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards), generic=t.generic,
-            outputs=[*t.outputs, *[(f"mana:{side}:{c}", const(n)) for c, n in units.items()],
-                     (f"mana:{side}", const(sum(units.values())))],
+            outputs=[*t.outputs, *_pool_arcs(side, units)],
             provenance=dict(t.provenance)) for choice, units in added]
         amount = EVENT_AMOUNTS.get(str(kind))
         for one in colored:
