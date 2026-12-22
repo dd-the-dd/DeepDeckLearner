@@ -123,6 +123,7 @@ def pruned(net: PetriNet, live: set[str]) -> PetriNet:
     out.resolvers = {place: [t for t in steps if t.id in live] for place, steps in net.resolvers.items()}
     out._urgent = (-1, [])
     out._anchors = {}
+    out.mana_class_cache = {}
     out.kernel = None
     out.full = net.full or net  # the reader reads the full net (`marking_from_decision`)
     return out
