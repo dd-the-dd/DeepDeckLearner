@@ -947,15 +947,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if not candidate.mine:
                 continue
             divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
-            assumed = _blocks(net, candidate.marking)
-            if blocks and assumed and assumed != blocks:
-                # the view counts attackers and blockers, not who blocks whom: a node of another
-                # block's branch shows the same counts, and its answers are not this block's
-                divergences = [Divergence("blocks", 0.0, 1.0), *divergences]
+            # the view counts attackers and blockers, not who blocks whom: a node of another
+            # block's branch shows the same counts, and its answers are not this block's
+            other_blocks = [] if _same_blocks(_blocks(net, candidate.marking), _joined_blocks(net, candidate.marking),
+                                              blocks) else [Divergence("blocks", 0.0, 1.0)]
+            divergences = [*other_blocks, *divergences]
             if divergences:
                 drawn = _drawn_as_shown(net, andor.player, candidate.marking, observed)
                 if drawn is not None:
-                    early = compare(view(net, drawn), observed, baseline=line["baseline"], skip=skip)
+                    early = [*other_blocks,
+                             *compare(view(net, drawn), observed, baseline=line["baseline"], skip=skip)]
                     if len(early) < len(divergences):
                         if not early:
                             self.counters["line.drawnEarly"] += 1
@@ -3035,7 +3036,8 @@ def _adds(action: Action, colour: str) -> bool:
 
 def _blocks(net: PetriNet, marking: Mapping[str, float]) -> Counter[tuple[str, tuple[str, ...]]]:
     """The blocks a node assumes (its BlockedBy pair places): (attacker's card, its blockers'
-    cards), folded, each as many times as the pair holds."""
+    cards), folded, each as many times as the pair holds. Without the creatures that joined a
+    block already made (`_joined_blocks`)."""
     out: Counter[tuple[str, tuple[str, ...]]] = Counter()
     for place, value in marking.items():
         pair = net.pairs.get(place) if value > 0 else None
@@ -3048,6 +3050,59 @@ def _blocks(net: PetriNet, marking: Mapping[str, float]) -> Counter[tuple[str, t
         attacker = str((net.kinds.get(pair) or {}).get("card") or kind.split("+", 1)[0])
         out[(_fold(attacker), blockers)] += int(round(value))
     return out
+
+
+def _joined_blocks(net: PetriNet, marking: Mapping[str, float]) -> dict[str, Counter[str]]:
+    """The creatures that joined a block already made (the net's `help:` places), by attacker's
+    card: how many of each blocker's card, folded. The net counts them per attacker kind, not per
+    attacker."""
+    out: dict[str, Counter[str]] = {}
+    for place, value in marking.items():
+        if value <= 0 or not place.startswith("help:"):
+            continue
+        for (side, kind), info in net.kinds.items():
+            if not place.startswith(f"help:{side}:{kind}:"):
+                continue
+            q, _, joined = place[len(f"help:{side}:{kind}:"):].partition(":")
+            blocker = net.kinds.get((q, joined))
+            if blocker is None:
+                continue  # (a kind whose name begins another's)
+            attacker = _fold(str(info.get("card") or kind.split("+", 1)[0]))
+            card = _fold(str(blocker.get("card") or joined.split("+", 1)[0]))
+            out.setdefault(attacker, Counter())[card] += int(round(value))
+            break
+    return out
+
+
+def _same_blocks(assumed: Counter[tuple[str, tuple[str, ...]]], joined: Mapping[str, Counter[str]],
+                 observed: Counter[tuple[str, tuple[str, ...]]]) -> bool:
+    """Whether the blocks a node assumes (`_blocks`, and the creatures that joined them) can be
+    those the Engine shows; true when either has none. Per attacker's card: every blocker shown is
+    one the node has there, and with all of them shown, each of the node's pairs is part of a
+    different block shown, the creatures that joined making up the rest. A blocker the node has
+    and the Engine does not show has left combat (it died or was removed, the pair stays): the
+    view compares how many creatures still block."""
+    if not assumed or not observed:
+        return True
+    none: Counter[str] = Counter()
+    for attacker in {card for card, _ in (*assumed, *observed)}:
+        pairs = [Counter(blockers) for (card, blockers), n in assumed.items() if card == attacker for _ in range(n)]
+        shown = [Counter(blockers) for (card, blockers), n in observed.items() if card == attacker for _ in range(n)]
+        held = sum(pairs, none) + (joined.get(attacker, none) if pairs else none)
+        seen = sum(shown, none)
+        if seen - held or len(shown) > len(pairs):
+            return False
+        if held == seen and not (len(shown) == len(pairs) and _each_in_one(pairs, shown)):
+            return False
+    return True
+
+
+def _each_in_one(parts: Sequence[Counter[str]], wholes: Sequence[Counter[str]]) -> bool:
+    """Whether each of `parts` is contained in a different one of `wholes`."""
+    if not parts:
+        return True
+    return any(not parts[0] - whole and _each_in_one(parts[1:], [*wholes[:i], *wholes[i + 1:]])
+               for i, whole in enumerate(wholes))
 
 
 def _observed_blocks(decision: Decision, net: PetriNet | None = None) -> Counter[tuple[str, tuple[str, ...]]]:
