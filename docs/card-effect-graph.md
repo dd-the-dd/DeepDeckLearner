@@ -1134,7 +1134,8 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   chooses among its controller's own permanents is not removal.
 - A keyword granted until end of turn (haste, flying, trample, first strike, can't be blocked,
   can't block, …) to a chosen creature or to the source. Haste readies a summoning-sick creature,
-  can't block takes a blocker out, and any other keyword moves one creature to a derived kind
+  can't block takes a blocker out (it goes to `tapped`; a defender's creature the Engine shows as
+  unable to block this turn is read there too), and any other keyword moves one creature to a derived kind
   with that keyword. The derived kind reverts to its base kind in the cleanup step.
 - An Aura's power, toughness and keywords go to the creature it enchants, one cast variant per
   creature kind, instead of to all creatures. An Aura with a malus enchants the opponent's
@@ -1395,7 +1396,8 @@ attribute of `AndOrSearch`, registry in `components.py`, environment variable):
 | `reply_order`, `REPLY_ORDERS`, `DEEPDECK_REPLY_ORDER` | `strongest` | where the search took the natural blocks only, the verification first adds the `strongest_replies` (8) declarations that let the least damage through, then walks the others as before. An order: no declaration is left out |
 | `proof_gate`, `PROOF_GATES`, `DEEPDECK_PROOF_GATE` | k (`on`: 3) | before `prove` reports a proof, and before the agent plays the move closest to a proof (`play_most_proving`), the proof must survive the k strongest declarations at each of its combat nodes. One that does not is unproven again, the search goes on with those replies, and the root move it went through is not played as "closest to a proof" |
 
-The gate's counts are in `AdversarialResult.verify` (`gateChecked`, `gateRejected`, `gateRanks`:
+The replies the gate adds count in `verify`'s `added`, the proofs it sends back in `resumed`. Its own
+counts are in `AdversarialResult.verify` (`gateChecked`, `gateRejected`, `gateRanks`:
 the rank of the reply that beat each rejected proof, 1 being the strongest) and in the agent's
 counters (`gate.checked`, `gate.rejected`, `gate.rank.<n>`, `gate.noMove`).
 

@@ -113,6 +113,9 @@ def summary(case: str, accelerate: bool) -> dict[str, Any]:
     net, marking, holdings = build()
     search = SEARCHES["pn-andor"](net, "me")
     search.accelerate = accelerate  # the agent turns it on; pinned here whatever the environment says
+    # the values are those of the default switches: another order counts other nodes (the verdicts
+    # with the switches on: `test_effect_graph_combat_bound.py`, `test_effect_graph_block_order.py`)
+    search.block_order, search.attack_order, search.reply_order, search.proof_gate = "declared", "relaxed", "walk", 0
     search.holdings = holdings
     root = net.settle(marking)
     proof = search.prove(marking, max_nodes=max_nodes, max_seconds=600)

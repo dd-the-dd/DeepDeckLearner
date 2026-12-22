@@ -193,6 +193,7 @@ def test_the_walk_meets_the_best_defence_first() -> None:
     # whose blocks the search left out, the first declaration the verification settles is that one
     net, marking = at_blocks({"Wurm": (WURM, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 2)}, life=5)
     search = best_first(net)
+    search.reply_order = "walk"  # the walk alone (`strongest` offers this block before it, unwalked)
     search.verify_block_sets = 1
     node = Node(marking, mine=False, blocks_ok=True, some_blocks=True, children=[((), Node(marking, mine=True))])
     replies, state = search.missing_replies(node)

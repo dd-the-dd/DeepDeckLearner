@@ -44,6 +44,7 @@ def _agent(passes: list[int]) -> tuple[AdversarialPlannerAgent, Stub, list[AndOr
         net, andor = searcher(decision)
         if andor not in searches:
             searches.append(andor)
+            andor.proof_gate = 0  # the unverified proof is under test: the gate would reject it first
             andor.max_block_sets = 1  # past it: the natural block sets ...
             andor._natural_block_sets = lambda *_: []  # type: ignore[method-assign]  # ... which miss here
             prove = andor.prove

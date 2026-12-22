@@ -362,6 +362,8 @@ class SearchState:
         """Combat nodes the gate checked in the last `prove` (and the commit after it)."""
         self.gate_rejected = 0
         """Proofs the gate sent back to the search."""
+        self.gate_added = 0
+        """Replies the gate added to the tree."""
         self.gate_ranks: Counter[int] = Counter()
         """The rank (1: the strongest) of the first reply that beat each rejected proof."""
         self.bound_abstained: Counter[str] = Counter()

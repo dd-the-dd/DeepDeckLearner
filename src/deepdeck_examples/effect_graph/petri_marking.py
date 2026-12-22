@@ -72,6 +72,16 @@ def _stolen_aura_kind(net: PetriNet, sides: Mapping[str, Mapping[str, Any]], sid
                      keywords=info["keywords"], power=info["power"], toughness=info["toughness"])
 
 
+def _kept_from_blocking(definition: Mapping[str, Any], turn: Any) -> bool:
+    """Did an effect make this creature unable to block this turn? The Engine shows it as a
+    `cantBlock` keyword rule with the turn it lasts until, not among its live keywords."""
+    return any(isinstance(rule, Mapping) and rule.get("kind") == "keywordAbility"
+               and (rule.get("ability") or {}).get("kind") == "cantBlock"
+               and rule.get("temporaryUntilTurn") is not None
+               and _number(rule["temporaryUntilTurn"]) >= _number(turn)
+               for rule in definition.get("rules") or [])
+
+
 def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                           decks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None) -> dict[str, float]:
     """The marking of the visible state of one Engine decision, as an agent receives it:
@@ -301,6 +311,9 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
                 and not (blocks_now and (side == "me") != (active_now == me_id)) \
                 and "haste" not in (net.kinds.get((side, kind)) or {}).get("keywords", ()) \
                 and "haste" not in _keywords(definition)
+            if creature and (side == "me") != (active_now == me_id) and _kept_from_blocking(definition, turn) \
+                    and "cantBlock" not in (net.kinds.get((side, kind)) or {}).get("keywords", ()):
+                tapped = True  # where the net's own "can't block this turn" puts it (`expand_grant`)
             zone = "tapped" if tapped else "new" if sick else "bf"
             instance = str(card.get("instanceId") or "")
             permanents[instance] = (side, kind)
