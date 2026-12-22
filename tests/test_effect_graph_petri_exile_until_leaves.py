@@ -113,3 +113,56 @@ def test_a_card_held_in_exile_is_no_move_waiting_on_the_stack() -> None:
     node = Node(net.settle(net.fire(attacking, "pass:me:declareAttackers")), mine=False, blocks_ok=True)
     answers = search.their_children(node, Landmarks(), frozenset())
     assert any(steps and net.transitions[steps[0].transition].kind == "block" for steps, _ in answers)
+
+
+HARE: dict[str, Any] = {"name": "Hare", "typeLine": "Creature — Hare", "manaCost": "{G}", "power": "1", "toughness": "1",
+                        "rules": [{"kind": "keywordAbility", "source": SELF, "ability": {"kind": "hexproof"}}]}
+
+
+def _aura(name: str, *modifiers: dict[str, Any]) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Enchantment — Aura", "manaCost": "{W}", "rules": [
+        {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "enchant", "where": CREATURE}},
+        {"kind": "staticAbility", "source": SELF,
+         "activeWhile": {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}},
+         "modifiers": [{"objects": {"kind": "attachedPermanent", "attachment": SELF}, **m} for m in modifiers]}]}
+
+
+SHACKLE = _aura("Shackle", {"kind": "grantKeyword", "keyword": "cantBlock"})
+GIFT = _aura("Gift", {"kind": "modifyPowerToughness", "power": {"kind": "integer", "value": 2},
+                      "toughness": {"kind": "integer", "value": 2}}, {"kind": "grantKeyword", "keyword": "trample"})
+
+
+def _hare_decision() -> dict[str, Any]:
+    """Their Hare (hexproof) wears their Gift and my Shackle, which a Ring's trigger put there."""
+    def card(instance: str, definition: dict[str, Any], owner: str, on: str | None = None) -> dict[str, Any]:
+        return {"instanceId": instance, "controller": owner, "owner": owner, "definition": definition,
+                **({"attachedTo": on} if on else {})}
+
+    return {"playerId": "p1", "observation": {
+        "players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "exile": [],
+                     "battlefield": [card("s1", SHACKLE, "p1", "h1")]},
+                    {"id": "p2", "life": 20, "hand": [], "graveyard": [], "exile": [],
+                     "battlefield": [card("h1", HARE, "p2"), card("g1", GIFT, "p2", "h1")]}],
+        "activePlayer": 0, "step": "precombatMain"}}
+
+
+def test_the_auras_of_a_creature_stay_on_it_as_a_trigger_returns_another() -> None:
+    net = build_petri_net([RING] * 10 + [SHACKLE] * 10, [HARE] * 10 + [GIFT] * 10)
+    gifted = net.aura_kinds[("opponent", "Gift", "opponent", "Hare")]
+    both = net.aura_kinds[("me", "Shackle", "opponent", gifted)]
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"trig:me:Ring:1": 1, "held:me:Ring:me:Shackle": 1, "exile:me": 1, f"bf:opponent:{gifted}": 1,
+                    "bf:opponent:Gift": 1, f"enchants:opponent:Gift:opponent:{gifted}": 1,
+                    "creatures:opponent": 1, "perms:opponent": 2})
+    back = net.settle(net.fire(marking, f"trigger:me:Ring:1^Shackle@{gifted}"))
+    assert back[f"bf:opponent:{both}"] == 1 and back["bf:me:Shackle"] == 1
+    assert back["bf:opponent:Gift"] == 1 and not back.get("gy:opponent")  # their Aura did not fall
+    assert back[f"enchants:opponent:Gift:opponent:{both}"] == 1
+
+
+def test_the_reader_places_an_untargetable_creature_in_the_kind_an_aura_put_on_it_gives() -> None:
+    net = build_petri_net([RING] * 10 + [SHACKLE] * 10, [HARE] * 10 + [GIFT] * 10)
+    assert not any(t.kind == "cast" and t.card == "Shackle" and "Hare" in t.id for t in net.transitions.values())
+    marking = marking_from_decision(net, _hare_decision())
+    held = [k for q, k in net.kinds if q == "opponent" and marking.get(f"bf:opponent:{k}")]
+    assert len(held) == 1 and {"cantBlock", "trample"} <= net.kinds[("opponent", held[0])]["keywords"]

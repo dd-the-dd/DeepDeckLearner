@@ -220,6 +220,7 @@ class NetBuilder(StackBuilder):
         self.delves()
         self.attacks_declared_first()
         self.conditions_read_after_costs()
+        self.auras_follow()
         self.marks_follow()
         self.generic_splits()
         self.life_gain_prohibited()

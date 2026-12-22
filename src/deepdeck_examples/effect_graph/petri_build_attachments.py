@@ -149,6 +149,7 @@ class AttachmentsBuilder(ZonesBuilder):
             if extra:
                 derived = derive_kind(self.net, q, kind, extra, power=info["power"] + power,
                                       toughness=info["toughness"] + toughness)
+                self.net.aura_kinds[(side, name, q, kind)] = derived
                 inputs = [(f"bf:{q}:{kind}", const(1))]
                 outputs = [(f"bf:{q}:{derived}", const(1))]
                 arrived = [([(f"new:{q}:{kind}", const(1))], [(f"{'bf' if hasty else 'new'}:{q}:{derived}", const(1))])]
@@ -372,25 +373,18 @@ class AttachmentsBuilder(ZonesBuilder):
                     if self.kind_accepts(creature, info, where):
                         self.net.place(f"enchants:{side}:{name}:{q}:{kind}", "rule", side)
 
-    def auras_fall(self) -> None:
-        """An Aura attached to a creature that leaves the battlefield goes to its owner's graveyard
-        (CR 704.5m), as a state-based check. `enchants:side:Aura:q:kind` counts the Auras of that
-        name on creatures of the kind (its casts, the reader). A move that turns a creature of the
-        kind into one of another kind (a derived kind, a change of control) takes one of its Auras
-        along. While more Auras of a name are on a kind than creatures of the kind are left, one
-        goes to the graveyard. Which creature of a kind leaves is not told apart: an Aura falls only
-        once no creature of the kind is left to wear it. A kind with protection from the Aura's
-        colour sheds it at once (`falls:...:protection`), its bonus taken off. Run after the
-        combat net."""
-        from .cast_profile import card_colors
-
+    def auras_follow(self) -> None:
+        """The Auras on a creature go with it when a move turns it into another kind (CR 613: it is
+        the same object). Run by `auras_fall`, and again once every move is made: a move built
+        after it (an Aura a trigger returns onto a creature, an Aura leaving a creature that wears
+        others, a pump aimed at one creature) would leave the creature's Auras on a kind no
+        creature is left in, and they would fall. A move followed already is left as it is."""
         links: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
         for place in [p for p in self.net.places if p.startswith("enchants:")]:
             _, side, aura, q, kind = place.split(":", 4)
             links[(q, kind)].append((side, aura))
         if not links:
             return
-        held = (*BATTLEFIELD_ZONES, "struck", "done")
         for t in list(self.net.transitions.values()):
             # a blocked attacker sits in its pair place (`pairs`): a move between pairs moves it too
             taken = [(p.split(":", 2)[1], p.split(":", 2)[2]) for p, _ in t.inputs
@@ -409,6 +403,8 @@ class AttachmentsBuilder(ZonesBuilder):
                     continue
                 for side, aura in links[source]:
                     old = f"enchants:{side}:{aura}:{source[0]}:{source[1]}"
+                    if any(p == old for p, _ in t.inputs):
+                        continue  # followed already, or the move takes this link itself
                     new = self.net.place(f"enchants:{side}:{aura}:{target[0]}:{target[1]}", "rule", side)
                     t.inputs.append((old, Least(const(1), tokens(old))))
                     t.outputs.append((new, Least(const(1), tokens(old))))
@@ -428,8 +424,31 @@ class AttachmentsBuilder(ZonesBuilder):
                     moved.setdefault((q, kind), (q, to_kind))
             for (q, kind), (_, to_kind) in moved.items():
                 for side, aura in links[(q, kind)]:
+                    old = f"enchants:{side}:{aura}:{q}:{kind}"
                     new = self.net.place(f"enchants:{side}:{aura}:{q}:{to_kind}", "rule", side)
-                    t.transfers.append((f"enchants:{side}:{aura}:{q}:{kind}", new))
+                    if (old, new) not in t.transfers:
+                        t.transfers.append((old, new))
+
+    def auras_fall(self) -> None:
+        """An Aura attached to a creature that leaves the battlefield goes to its owner's graveyard
+        (CR 704.5m), as a state-based check. `enchants:side:Aura:q:kind` counts the Auras of that
+        name on creatures of the kind (its casts, the reader). A move that turns a creature of the
+        kind into one of another kind (a derived kind, a change of control) takes one of its Auras
+        along. While more Auras of a name are on a kind than creatures of the kind are left, one
+        goes to the graveyard. Which creature of a kind leaves is not told apart: an Aura falls only
+        once no creature of the kind is left to wear it. A kind with protection from the Aura's
+        colour sheds it at once (`falls:...:protection`), its bonus taken off. Run after the
+        combat net."""
+        from .cast_profile import card_colors
+
+        links: dict[tuple[str, str], list[tuple[str, str]]] = defaultdict(list)
+        for place in [p for p in self.net.places if p.startswith("enchants:")]:
+            _, side, aura, q, kind = place.split(":", 4)
+            links[(q, kind)].append((side, aura))
+        if not links:
+            return
+        held = (*BATTLEFIELD_ZONES, "struck", "done")
+        self.auras_follow()
         pairs: dict[tuple[str, str], list[str]] = defaultdict(list)
         for place, owner in self.net.pairs.items():
             pairs[owner].append(place)
