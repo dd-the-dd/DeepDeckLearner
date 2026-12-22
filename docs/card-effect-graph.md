@@ -1230,6 +1230,16 @@ energy" copied for four creatures gives the energy five times. Player counters, 
 gained of a constant amount are repeated, once per creature a copy is made for; any other effect that
 names no target is counted (`copyForEach:repeat:`), not repeated.
 
+#### Cards looked at on top of a player's library
+
+"Whenever this deals combat damage to a player, look at the top three cards of that player's library,
+exile one, put the rest into their graveyard": `triggeringPlayer` is an opponent of the trigger's
+controller when the event says so (combat damage by the source itself, a trigger on opponents'
+events). The cards looked at (`looked` on the `moves` edges) leave the library together: three
+from the top, one to exile and two to the graveyard, never more than the library holds. "The rest"
+counts the cards looked at less those chosen, when the number chosen is fixed. Which card is exiled
+is a choice the net does not make: with the top cards known, none is named in the graveyard.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With

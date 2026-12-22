@@ -841,8 +841,11 @@ class ZonesBuilder(TargetsBuilder):
             for side in self.net.players:
                 library, yard = f"lib:{side}", f"gy:{side}"
                 taken = [w for p, w in t.inputs if p == library]
-                # a mill: what leaves the library (the same weight) reaches the graveyard
-                if not taken or not any(p == yard and w is taken[0] for p, w in t.outputs):
+                # a mill: what leaves the library (the same weight) reaches the graveyard, or the
+                # part of it the move does not exile
+                reached = next((w for p, w in t.outputs if taken and p == yard
+                                and (w is taken[0] or library in w.places())), None)
+                if reached is None:
                     continue
                 names = named[side]
                 if any(p.startswith(f"{library}:") for p, _ in t.inputs):
@@ -854,7 +857,8 @@ class ZonesBuilder(TargetsBuilder):
                                      (-big, f"known:{side}", False)))
                     moved = Least(taken[0], only)
                     t.inputs.append((f"{library}:{name}", moved))
-                    t.outputs.append((self.net.place(f"{yard}:{name}", "card", side), moved))
+                    t.outputs.append((self.net.place(f"{yard}:{name}", "card", side),
+                                      moved if reached is taken[0] else Least(reached, only)))
 
     def _library_reordered(self, t: Transition) -> str | None:
         """"shuffle" when the move's rule shuffles its controller's library for sure, "order" when
@@ -956,12 +960,15 @@ class ZonesBuilder(TargetsBuilder):
                 if milled and fixed >= 1:
                     k = min(fixed, depth_of)
                     if any(p == f"gy:{side}" for p, _ in t.outputs):
-                        # the known cards among those milled reach the graveyard as themselves
+                        # the known cards among those milled reach the graveyard as themselves; when
+                        # some of them are exiled instead (a choice), which ones is not known
+                        whole = any(p == f"gy:{side}" and w is taken[0] for p, w in t.outputs)
                         for level in stack[:k]:
                             for i, place in enumerate(level):
                                 card = names[i]
                                 t.inputs.append((f"{library}:{card}", tokens(place)))
-                                t.outputs.append((self.net.place(f"gy:{side}:{card}", "card", side), tokens(place)))
+                                if whole:
+                                    t.outputs.append((self.net.place(f"gy:{side}:{card}", "card", side), tokens(place)))
                     transfers, resets = shift(k)
                     t.inputs.append((known, Least(const(float(k)), tokens(known))))
                     t.transfers += transfers
