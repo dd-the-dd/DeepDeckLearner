@@ -30,6 +30,7 @@ import copy
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
+from .cast_steps import with_transitions
 from .petri import PetriNet, Transition
 
 
@@ -119,10 +120,11 @@ def pruned(net: PetriNet, live: set[str]) -> PetriNet:
     the transitions start empty, and the copy gets its own kernel. `full` is the net it was
     pruned from, which the reader reads a position through."""
     out = copy.copy(net)
-    out.transitions = {tid: t for tid, t in net.transitions.items() if tid in live}
+    out.transitions = with_transitions(net, {tid: t for tid, t in net.transitions.items() if tid in live})
     out.resolvers = {place: [t for t in steps if t.id in live] for place, steps in net.resolvers.items()}
     out._urgent = (-1, [])
     out._anchors = {}
+    out.mana_class_cache, out.dead_cache, out.compiled_cache = {}, {}, {}
     out.kernel = None
     out.full = net.full or net  # the reader reads the full net (`marking_from_decision`)
     return out

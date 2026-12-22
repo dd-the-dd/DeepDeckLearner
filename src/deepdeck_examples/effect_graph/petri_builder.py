@@ -6,10 +6,11 @@ statics (they change casts), triggers and abilities, casts, the control net.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .cast_steps import Classes, split
 from .petri_build_batches import BatchBuilder
 from .petri_ir import (
     _animation,
@@ -35,6 +36,9 @@ from .petri_turn import add_control_net
 
 class NetBuilder(BatchBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
+
+    unsplit: set[str]
+    """The casts that could not be held as steps (`cast_steps.split`): the net lacks variants of theirs."""
 
     def build(self) -> PetriNet:
         """Order: card places, statics (they change casts), triggers and abilities, casts, control."""
@@ -187,6 +191,7 @@ class NetBuilder(BatchBuilder):
         self.kept_spells(keepable)
         self.copy_stack_items(keepable)
         self.held_activations()
+        self.held_paid_activations()
         self.exile_returns()
         self.graveyard_enter_returns()
         self.until_returns()
@@ -238,10 +243,13 @@ class NetBuilder(BatchBuilder):
             others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
             guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
         self.draw_signals()
+        self.holds_that_matter()
         self.stack_waits()
         self.draws_atomic()
         self.event_objects_kept()
         self.trigger_batches()
+        self.bonuses_leave()
+        self.unsplit = split(self.net, self.cast_plans)
         merge_duplicates(self.net)
         self.cost_asks()
         self.net.builder_base_kinds = self.base_kinds
@@ -263,15 +271,29 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
     `known_depth`: how many cards on top of a library the net keeps known in order, at least
     `KNOWN_DEPTH` and at most `KNOWN_DEPTH_CAP` (`known_library_depth` reads it from a decision)."""
     seed: dict[tuple[str, str], Mapping[str, Any]] | None = None
-    net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, known_depth=known_depth).build()
-    for _ in range(KIND_PASSES - 1):
+    whole: set[str] = set()
+    classes: dict[str, Classes] = {}
+    tries: Counter[str] = Counter()
+    again = KIND_PASSES - 1
+    while True:
+        builder = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
+                             known_depth=known_depth)
+        builder.whole_casts, builder.cast_classes = frozenset(whole), dict(classes)
+        net = builder.build()
         known = set(seed) if seed is not None else set(net.builder_base_kinds)
-        if set(net.kinds) <= known:
-            break
-        seed = {key: dict(info) for key, info in net.kinds.items()}
-        net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
-                         known_depth=known_depth).build()
-    return net
+        classes.update({name: p.found for name, p in builder.cast_plans.items()})
+        if again and not set(net.kinds) <= known:
+            again -= 1
+            seed = {key: dict(info) for key, info in net.kinds.items()}
+        elif not builder.unsplit:
+            net.whole_casts = frozenset(whole)
+            return net
+        else:
+            # a cast that could not be held as steps: once more with the classes this build found,
+            # if its variants were chosen by others, then with every variant of it
+            tries.update(builder.unsplit)
+            whole |= {name for name in builder.unsplit if tries[name] > 2
+                      or builder.cast_plans[name].classes == builder.cast_plans[name].found}
 
 
 KIND_PASSES = 3

@@ -46,6 +46,7 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, linprog, milp
 from scipy.sparse import coo_matrix, csr_matrix, hstack, vstack
 
+from .cast_steps import whole_net
 from .petri import (
     COLORS,
     FIRST_STRIKE_PASS,
@@ -492,7 +493,7 @@ class Verifier:
 
     def __init__(self, net: PetriNet, marking: Mapping[str, float], player: str | None = None, *,
                  last_step: str = "end", integral: bool = True, max_attack_choices: int = 64) -> None:
-        self.net = net
+        self.net = net = whole_net(net)  # it reads each transition as a move
         self.m0 = {p: float(v) for p, v in marking.items()}
         self.player = player or net.players[0]
         self.opponent = defender_of(net, self.player)

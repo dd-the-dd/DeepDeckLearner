@@ -121,5 +121,7 @@ def test_counters_on_the_fighters_target_go_on_the_fighter_when_it_meets_their_c
     assert {t.provenance["fight"][0] for t in casts.values()} == {"Hero", "Bear"}
     marking = _ready(net)
     marking.update({"bf:me:Hero": 1, "creatures:me": 2, "perms:me": 2, "hand:me:Brawl": 0, "hand:me:Duel": 1})
-    after = net.settle(net.fire(marking, "cast:me:Duel#me:Hero@fight:Hero:Wolf"))  # 3/3 with its counter
-    assert after["ctr:me:Hero"] == 1 and after["gy:opponent:Wolf"] == 1 and after["gy:me:Hero"] == 1
+    cast = net.fire(marking, "cast:me:Duel#me:Hero@fight:Hero:Wolf")
+    assert cast["ctr:me:Hero"] == 1  # 3/3 with its counter
+    after = net.settle(cast)
+    assert after["gy:opponent:Wolf"] == 1 and after["gy:me:Hero"] == 1 and not after.get("ctr:me:Hero")
