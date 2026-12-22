@@ -90,7 +90,7 @@ class Mover:
         """How many mana abilities each permanent has (a land making one colour, or one of several)."""
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
                             or p.startswith(f"mana:{player}:") and len(p.split(":")) == 3]
-        self.mana_group, self.groups = mana_classes(net, self.mana)
+        self.mana_group, self.groups = player_mana_classes(net, player, self.mana)
         """Each mana ability's class of interchangeable abilities (`mana_classes`), and each class's
         abilities in order: a payment taps one ability per class and count, not per source."""
         self.truncated = 0
@@ -693,6 +693,17 @@ def _form(t: Transition, a: str = "", b: str = "") -> tuple[Any, ...]:
     return (t.kind, t.side, t.urgent, t.priority, t.batch, t.max_fires, generic, tuple(sorted(map(repr, swapped))))
 
 
+def player_mana_classes(net: PetriNet, player: str,
+                        mana: Sequence[Transition]) -> tuple[dict[str, int], list[list[Transition]]]:
+    """`mana_classes` of all of `player`'s mana abilities, read once per net (`mana_class_cache`): a
+    search makes several move generators for one player. Read again when the net has grown."""
+    known = net.mana_class_cache.get(player)
+    if known is None or known[0] != len(net.transitions):
+        known = net.mana_class_cache[player] = (len(net.transitions), mana_classes(net, mana))
+    found: tuple[dict[str, int], list[list[Transition]]] = known[1]
+    return found
+
+
 def mana_classes(net: PetriNet, mana: Sequence[Transition]) -> tuple[dict[str, int], list[list[Transition]]]:
     """Mana abilities that are interchangeable, read from the net. Two sources (cards whose
     permanents a mana ability taps) are interchangeable when swapping their names in every place
@@ -705,19 +716,34 @@ def mana_classes(net: PetriNet, mana: Sequence[Transition]) -> tuple[dict[str, i
     for m in mana:
         abilities[str(m.card or m.id)].append(m)
     touching: dict[str, set[str]] = defaultdict(set)
-    for t in net.transitions.values():
+    named: dict[str, tuple[str, ...]] = {}
+    """The cards with a mana ability each place names."""
+    # (one card alone has no twin to look for)
+    for t in net.transitions.values() if len(abilities) > 1 else ():
         places = {p for p, _ in [*t.inputs, *t.reads, *t.outputs]} | {g.place for g in t.guards} | set(t.resets) \
             | {p for pair in t.transfers for p in pair}
         for _, w in [*t.inputs, *t.reads, *t.outputs]:
             places |= expr_places(w)
         for p in places:
-            for part in p.split(":"):
-                if part in abilities:
-                    touching[part].add(t.id)
-    known = {_form(t) for t in net.transitions.values()}
+            cards = named.get(p)
+            if cards is None:
+                cards = named[p] = tuple({part for part in p.split(":") if part in abilities})
+            for card in cards:
+                touching[card].add(t.id)
+    forms: dict[str, tuple[Any, ...]] = {}
+
+    def form(tid: str) -> tuple[Any, ...]:
+        done = forms.get(tid)
+        if done is None:
+            done = forms[tid] = _form(net.transitions[tid])
+        return done
 
     def same(a: str, b: str) -> bool:
-        return all(_form(net.transitions[i], a, b) in known for i in touching[a] | touching[b])
+        # the image of a transition that names one of the two names one of them too: it is looked
+        # for among those only, not in the whole net
+        touched = touching[a] | touching[b]
+        known = {form(i) for i in touched}
+        return all(_form(net.transitions[i], a, b) in known for i in touched)
 
     group: dict[str, int] = {}
     groups: list[list[Transition]] = []

@@ -267,6 +267,9 @@ class PetriNet:
         """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
         self.full: PetriNet | None = None
         """The net this one was pruned from (`prune.pruned`): a position is read through it."""
+        self.mana_class_cache: dict[str, tuple[int, Any]] = {}
+        """Per player: the transitions the net had and its `mover.mana_classes` then. Every move
+        generator of a player reads one, a worker's too (it comes with the net it is sent)."""
         # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
         self.resolvers: dict[str, list[Transition]] = {}
 
