@@ -110,6 +110,14 @@ def _protection_choices(ability: Mapping[str, Any], effects: Iterable[Any] = ())
     return list(dict.fromkeys(protection_keyword(o) for o in options))
 
 
+def chosen_colour(choice: str, choices: Iterable[str]) -> str:
+    """The colour letter chosen for the keyword `choice` of `_protection_choices`' `choices`: the
+    one it adds to the fixed colours every choice covers (one of those when it adds none)."""
+    fixed = set.intersection(*(protected_colors([c]) for c in choices))
+    own = protected_colors([choice])
+    return min(own - fixed or own)
+
+
 MADE_TOKEN: Mapping[str, Any] = {"name": "", "typeLine": "Token Creature", "types": ["Creature"], "rules": []}
 """What the net knows of a creature token a card makes with no kind of its own (`token:card:i`)."""
 UNTARGETABLE = frozenset({"hexproof", "shroud"})

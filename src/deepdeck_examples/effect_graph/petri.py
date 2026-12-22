@@ -231,6 +231,7 @@ from .petri_kinds import _land_aura_kind as _land_aura_kind
 from .petri_kinds import _lasting as _lasting
 from .petri_kinds import _present as _present
 from .petri_kinds import _protection_choices as _protection_choices
+from .petri_kinds import chosen_colour as chosen_colour
 from .petri_kinds import counted_kind as counted_kind
 from .petri_kinds import derive_kind as derive_kind
 from .petri_kinds import has_keyword as has_keyword

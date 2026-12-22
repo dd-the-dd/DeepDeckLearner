@@ -89,6 +89,7 @@ from .effect_graph.comparator import (
 )
 from .effect_graph.components import SUBGOAL_PLANNERS, VetoMarginArbiter
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
+from .effect_graph.petri_kinds import COLOR_WORDS
 from .effect_graph.petri_zones import COLORS
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
@@ -233,6 +234,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._colours: list[tuple[str, str]] = []
         """The colours the plan's mana triggers add after its next move (card, colour), in order:
         the "add one mana of any colour" choice each asks as it resolves."""
+        self._chosen_colours: list[list[tuple[frozenset[str], str]]] = []
+        """The colours the plan's moves on the stack choose as they resolve (`_colours_chosen`:
+        the asking cards' names, the colour), one entry per move played: the last one resolves
+        first. Emptied once the stack is (`_priority`)."""
+        self._colours_before: list[list[tuple[frozenset[str], str]]] = []
+        """`_chosen_colours` before the last planned move: what stays when it is not played."""
         self._dredge: str | None = None
         """The card the plan dredges in place of the draw its next move makes (`_dredge_after`)."""
         self._riots: list[tuple[str, int, bool]] = []
@@ -454,6 +461,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return plan[0]  # a tap of the move being paid for
         step = NetPlannerAgent._first_action(net, plan)
         self._colours = _trigger_colours(net, plan, step)
+        self._await_colours(net, plan, step)
         self._equip = _equip_aim(net, plan, step)
         self._trigger_aims = _trigger_aims(net, plan, step)
         self._trigger_players = _trigger_players(net, plan, step)
@@ -472,6 +480,18 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
         return step
+
+    def _await_colours(self, net: PetriNet, plan: Sequence[Step], step: Step | None) -> None:
+        """Keep the colours `step` chooses as it resolves, on top of those of the moves still on
+        the stack."""
+        self._colours_before = self._chosen_colours
+        asked = _colours_chosen(net, plan, step)
+        if asked:
+            self._chosen_colours = [*self._chosen_colours, asked]
+
+    def _unmapped(self, what: str) -> None:
+        self._chosen_colours = self._colours_before  # the planned move is not the one played
+        super()._unmapped(what)
 
     def _search_plan(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         started = time.perf_counter()
@@ -1215,6 +1235,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     async def _priority(self, decision: Decision) -> DecisionResponse:
         stack = [o for o in decision.game.raw.get("stack") or [] if isinstance(o, Mapping)]
+        if not stack:
+            self._chosen_colours = []  # every move has resolved: no colour is left to choose
         if stack and self._line is not None and self._line.get("loop") is not None and \
                 any(str(o.get("controller")) != decision.player_id for o in stack):
             # the opponent answered inside the loop (the proof had them pass): the line is dropped,
@@ -1500,7 +1522,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._equip = _equip_aim(net, steps, step)
         self._riots = _riots_after(net, steps, step)
         self._convoke = _convoke_payment(net, steps, step)  # the expectimax move's own payment
-        return self._matching(decision, net, step) or None
+        actions = self._matching(decision, net, step) or None
+        if actions is not None:
+            self._await_colours(net, steps, step)
+        return actions
 
     def _match_actions(self, decision: Decision, net: PetriNet, step: Step) -> list[Action]:
         """Playbook v3's legal actions for the card, narrowed to the target the plan chose (the
@@ -1833,7 +1858,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _planned_sacrifice(self, decision: Decision) -> DecisionResponse | None:
         planned = self._planned_loop_count(decision) or \
             super()._planned_sacrifice(decision) or self._planned_copy(decision) or \
-            self._planned_colour(decision) or self._planned_trigger_target(decision) or \
+            self._planned_colour(decision) or self._planned_chosen_colour(decision) or \
+            self._planned_trigger_target(decision) or \
             self._planned_trigger_player(decision) or self._planned_dredge(decision) or \
             self._planned_riot(decision) or \
             self._planned_return(decision) or self._planned_payment(decision) or \
@@ -2049,6 +2075,25 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 del self._colours[k]
                 return self._aimed_choice(decision, action, "planned.colour",
                                           f"{action.label or action.id}: the plan's trigger adds {{{colour}}}.")
+        return None
+
+    def _planned_chosen_colour(self, decision: Decision) -> DecisionResponse | None:
+        """The colour the plan's move chose for what it grants ("protection from the colour of
+        your choice"), asked as the move resolves: the option of the card's colour choice naming
+        it. Of two moves on the stack, the last one played resolves first."""
+        if decision.kind != "resolutionChoice":
+            return None
+        source_card = decision.raw.get("sourceCard") or {}
+        source = _names((source_card.get("definition") or {}).get("name") or source_card.get("name"))
+        for asked in reversed(self._chosen_colours):
+            for k, (sources, colour) in enumerate(asked):
+                for action in decision.actions:
+                    if not sources & (source | _names(getattr(decision.card_for(action), "name", None))) or \
+                            not _names_colour(action, colour):
+                        continue
+                    del asked[k]
+                    return self._aimed_choice(decision, action, "planned.chosenColour",
+                                              f"{action.label or action.id}: the colour the plan's move chose.")
         return None
 
     def _planned_copy(self, decision: Decision) -> DecisionResponse | None:
@@ -2325,6 +2370,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._distrust = None
         self._misplay = None
         self._paying = None
+        self._chosen_colours = []
         self._unoffered = set()
         await super().on_game_start(game, known_deck)
 
@@ -2572,6 +2618,23 @@ def _trigger_colours(net: PetriNet, plan: Sequence[Step], step: Step | None) -> 
         colours = [p.rsplit(":", 1)[1] for p, _ in t.outputs if p.startswith(f"mana:{t.side}:")]
         if t.kind == "trigger" and len(colours) == 1 and t.id.endswith(":" + colours[0]):
             out.append((_fold(str(_acting_card(net, t))), colours[0]))
+    return out
+
+
+def _colours_chosen(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], str]]:
+    """The colours `step`, and the triggers right after it in `plan` (before its next move), choose
+    as they resolve (provenance `chosenColours`): (the asking card's names, the colour), in order.
+    An activation that resolves from the stack (`resolve`) has its colour kept since it was made."""
+    out: list[tuple[frozenset[str], str]] = []
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    for i, s in enumerate(plan[start:] if start is not None else ()):
+        t = net.transitions[s.transition]
+        if i and t.kind not in NOT_ACTIONS:
+            break
+        if t.side not in (None, "me") or t.kind == "resolve":
+            continue
+        out += [(frozenset(_names(source) | _names(_acting_card(net, t))), colour)
+                for source, colour in t.provenance.get("chosenColours") or []] * max(1, s.times)
     return out
 
 
@@ -2935,6 +2998,16 @@ def _adds(action: Action, colour: str) -> bool:
     if f"{{{colour}}}" in (action.label or ""):
         return True
     return any(value == colour or value == [colour] for value in (action.raw.get("decisions") or {}).values())
+
+
+def _names_colour(action: Action, colour: str) -> bool:
+    """Whether an option of a "choose a colour" request is `colour` (its word, or its letter, as
+    the option's decision)."""
+    for value in (action.raw.get("decisions") or {}).values():
+        word = value[0] if isinstance(value, list) and len(value) == 1 else value
+        if isinstance(word, str) and COLOR_WORDS.get(word.lower(), word) == colour:
+            return True
+    return False
 
 
 def _blocks(net: PetriNet, marking: Mapping[str, float]) -> Counter[tuple[str, tuple[str, ...]]]:
