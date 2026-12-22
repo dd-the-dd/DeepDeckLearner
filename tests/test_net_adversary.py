@@ -133,9 +133,10 @@ def test_a_block_the_natural_sets_miss_breaks_the_proof() -> None:
     search = AndOrSearch(net, "me")
     search.max_block_sets = 0
     search._natural_block_sets = lambda *_: []  # type: ignore[method-assign]
-    search.verify_proofs = False
+    # nothing checks the first proof: neither the verification nor the gate, when it is on
+    search.verify_proofs, gate, search.proof_gate = False, search.proof_gate, 0
     assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "proven"
-    search.verify_proofs = True
+    search.verify_proofs, search.proof_gate = True, gate
     assert search.prove(marking, max_nodes=2000, max_seconds=10).status == "unproven"  # (no win this turn)
 
 
