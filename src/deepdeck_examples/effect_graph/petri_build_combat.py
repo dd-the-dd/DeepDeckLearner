@@ -12,7 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 from .petri_build_abilities import AbilitiesBuilder
-from .petri_combat import _dies, _gains_life, _to_graveyard
+from .petri_combat import _dies, _gains_life, _strike_steps, _to_graveyard
 from .petri_ir import _is_type, _kind_matches, _number, _x_entering
 from .petri_kinds import (
     LIFE_ON_DAMAGE,
@@ -764,6 +764,54 @@ class CombatBuilder(AbilitiesBuilder):
             place = f"attacks:{t.side}"
             if place not in t.resets:
                 t.resets.append(place)
+
+    def removed_blockers(self) -> None:
+        """An instant-speed removal (destroy, exile, return to hand) of a creature that blocks one
+        of its caster's attackers, once blocks are declared: it leaves combat (CR 506.4), its
+        strikes with it, and the attacker stays blocked (CR 509.1h). One variant per attacker kind
+        it may be blocking: as the one blocker of a pair, or as a creature that joined the block
+        (`help`). With its blocker gone the attacker deals no damage (CR 510.1c), unless its damage
+        is already divided among several blockers (`split`): a helper's damage, or a trampler's
+        over an empty block, is then left out, never more than the rules give. Not covered: a
+        blocker of a pair that takes two (menace), and my own blocker on the opponent's attack.
+        Run once combat exists."""
+        for t in list(self.net.transitions.values()):
+            base = self.target_bases.get(t.id)
+            p, b = t.side, t.provenance.get("target")
+            if base is None or p is None or b is None or t.provenance.get("targets") or \
+                    t.provenance.get("effect") not in {"destroyPermanent", "exilePermanent", "returnToOwnersHand"} or \
+                    not any(place == f"window:instant:{p}" for place, _ in (*t.reads, *t.inputs)):
+                continue
+            at = next((i for i, (place, _) in enumerate(t.inputs) if place.startswith("bf:")
+                       and place.split(":", 2)[2] == b and place.split(":")[1] != p), None)
+            if at is None:
+                continue
+            q = t.inputs[at][0].split(":")[1]
+            info = self.net.kinds.get((q, str(b)))
+            if info is None or f"blocking:{q}:{b}" not in self.net.places:
+                continue
+            strikes = const(len(_strike_steps(info["keywords"])))
+            for (side, a), attacker in sorted(self.net.kinds.items()):
+                if side != p:
+                    continue
+                pair, joined = f"{p}:{a}:{q}:{b}", f"help:{p}:{a}:{q}:{b}"
+                undivided = Lin(BIG_GUARD, ((-BIG_GUARD, f"split:{p}:{a}", False),), floor=0.0)
+                ways = [("first", f"firstB:{pair}", [
+                    (f"pair:{pair}", None), (f"owedB:{pair}:{b}", strikes),
+                    (f"owedA:{pair}", Least(const(len(_strike_steps(attacker["keywords"]))), undivided))])] \
+                    if f"pair:{pair}" in self.net.places else []
+                ways += [("help", joined, [(f"owedH:{pair}", strikes)])] if joined in self.net.places else []
+                for tag, counted, others in ways:
+                    inputs = list(t.inputs)
+                    inputs[at] = (f"blocking:{q}:{b}", const(1))
+                    inputs += [(counted, const(1)), *((place, weight) for place, weight in others if weight is not None)]
+                    variant = self.net.add(replace(
+                        t, id=f"{t.id}@blocking:{a}:{tag}", label=f"{t.label} (blocking {a})", inputs=inputs,
+                        reads=[*t.reads, (phase_place(p, "declareBlockers"), const(1)),
+                               *((place, const(1)) for place, weight in others if weight is None)],
+                        outputs=list(t.outputs), guards=list(t.guards), resets=list(t.resets),
+                        transfers=list(t.transfers), provenance=dict(t.provenance)))
+                    self.target_bases[variant.id] = base
 
     def blocked_targets(self) -> None:
         """A move aimed at an attacking creature (its `:attacking` target variant, taken or read
