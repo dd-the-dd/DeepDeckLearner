@@ -16,6 +16,7 @@ from typing import Any
 from .cast_profile import _walk, entering_options
 from .game_pieces import game_piece
 from .graph import GraphBuilder, other
+from .performers import _as_player
 from .quantities import LAND_FILTER
 
 TRIGGERING_OBJECTS = frozenset({"triggeringPermanent", "triggeringObject", "observedEventObject"})
@@ -987,7 +988,9 @@ class CardWalker:
             for resource in self.zone_resources({"kind": "anyGraveyard"}):
                 self.emit("targets", self.ability, resource, path, effect=kind)
         elif kind == "gainLife":
-            self.emit("produces", self.ability, res(me, "life"), path, quantity=effect.get("amount"))
+            # the opponent's gain only when the effect names them alone ("target opponent gains 3 life")
+            gainer = other(me) if self.sides(effect.get("player")) == [other(me)] else me
+            self.emit("produces", self.ability, res(gainer, "life"), path, quantity=effect.get("amount"))
         elif kind == "loseLife":
             # "each opponent (who ...) loses": the player bound by `forEachPlayer`, its filter kept
             performer = effect.get("performer") or {}
@@ -1348,17 +1351,6 @@ class CardWalker:
                     # (Mystic Sanctuary puts a spell on top, Life from the Loam returns lands).
                     self.emit("recurs", self.ability, origin, path, to=target, filter=filter_,
                               position=to.get("position"))
-
-
-def _as_player(node: Any, player: Mapping[str, Any]) -> Any:
-    """`node` with each "controllerOf self" read as `player` (an effect a bound player performs)."""
-    if isinstance(node, Mapping):
-        if node.get("kind") == "controllerOf" and (node.get("object") or {}).get("kind") == "self":
-            return player
-        return {key: _as_player(value, player) for key, value in node.items()}
-    if isinstance(node, list):
-        return [_as_player(value, player) for value in node]
-    return node
 
 
 def walk_card(builder: GraphBuilder, side: str, definition: Mapping[str, Any]) -> None:

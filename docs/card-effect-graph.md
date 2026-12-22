@@ -1204,6 +1204,15 @@ replacement choice (`riotChoice`, `grantedRiotChoice:...`) from the step's prove
 A cost that sacrifices "another creature" may take another copy of its source's card
 (`sacrificesTwin`), and a creature on a counted kind keeps its activated abilities.
 
+#### Effects another player performs (`performers.py`)
+
+"They shuffle, then draw a card for each card exiled from their hand": the IR names the acting player
+in the effect's `performer` and may leave its `player` as the source's controller. The Engine runs
+the effect as the performer's own. `with_performers` writes that player into the effect where a deck
+enters the graph and the net, so the walker and the net builders, which read `player`, see it. It
+covers the effects done to that player (draw, discard, mill, life, counters, tokens, shuffle), not a
+choice of cards or permanents another player makes: that one stays unread.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With
