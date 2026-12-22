@@ -914,6 +914,48 @@ class AbilitiesBuilder(CastsBuilder):
                 if t.urgent and t.kind == "trigger":
                     t.priority = min(t.priority, AFTER_CHECKS)
 
+    def event_objects_kept(self) -> None:
+        """A trigger that moves the card its event names acts on that object only: once it left
+        the zone it was put into, the trigger does nothing, even if the card is back there since
+        (a new object, CR 400.7) or another card of that name is (CR 603.10a, 608.2h).
+
+        The net counts cards by name, so beside each such trigger place (`event_objects`) it
+        counts the cards still there that the waiting triggers name (`there:`): one per card put
+        there with a trigger set off, never more than the triggers waiting (once all are resolved
+        or declined, none is awaited). Resolving takes one; so does any other move that takes a
+        card of that name away. When there are others of that name, the trigger's controller takes
+        another one first where the choice is theirs; the other player, and a move of mine with no
+        card to choose (a trigger that names its own), take an awaited one. Run once every move is
+        built."""
+        for at, (side, zone) in self.event_objects.items():
+            there = self.net.place(f"there:{at.partition(':')[2]}", "event", side,
+                                   f"{self.net.places[at].label}: still there")
+            for t in self.net.transitions.values():
+                chosen = not t.urgent and (t.kind != "trigger" or "picks" in t.provenance)
+                put = int(sum(w.constant() or 1.0 for p, w in t.outputs if p == zone))
+                fired = [w for p, w in t.outputs if p == at][:put]
+                if any(p == at for p, _ in t.inputs):
+                    if not t.provenance.get("declined"):
+                        t.inputs.append((there, const(1)))
+                    elif t.urgent:  # it does nothing: its card is gone
+                        t.guards = [Guard(there, "<=", const(0)) if g.place == zone else g for g in t.guards]
+                    else:  # no more cards awaited than triggers left
+                        t.inputs.append((there, Lin(1.0, ((1.0, there, False), (-1.0, at, False)))))
+                elif taken := [w for p, w in t.inputs if p == zone]:
+                    amount = Lin(sum(w.const for w in taken if isinstance(w, Lin)),
+                                 tuple(term for w in taken if isinstance(w, Lin) for term in w.terms))
+                    if not all(isinstance(w, Lin) for w in taken):
+                        if side == "me":  # an amount not read here: all of mine, none of the opponent's
+                            t.inputs.append((there, tokens(there)))
+                    elif t.side == side and (chosen or side != "me"):
+                        t.inputs.append((there, Lin(amount.const, (
+                            *amount.terms, (1.0, there, False), (-1.0, zone, False)))))
+                    else:
+                        t.inputs.append((there, Least(amount, tokens(there))))
+                if zone in t.resets or any(source == zone for source, _ in t.transfers):
+                    t.resets.append(there)
+                t.outputs += [(there, Least(const(1), w)) for w in fired]
+
     def own_trigger_order(self) -> None:
         """My triggers put on the stack at once resolve in the order I choose (CR 603.3b): in my
         main phases, while one of them asks me something (a "you may", a target: a move of mine),
@@ -1306,9 +1348,9 @@ class AbilitiesBuilder(CastsBuilder):
         resolution, built once: the card moves from that zone ("exile it", "return that card to
         the battlefield" with its enter triggers, "return it to its owner's hand"), then a token
         copy of it enters ("If you do, create a token that's a copy of it", with the card's enter
-        triggers, CR 707.2). A move needs the card still there; with it gone the trigger does
-        nothing. None (not built) for another player's card, a card in another zone than the
-        graveyard or exile, or a copy of a noncreature card."""
+        triggers, CR 707.2). A move needs that very card still there (`event_objects_kept`); with
+        it gone the trigger does nothing. None (not built) for another player's card, a card in
+        another zone than the graveyard or exile, or a copy of a noncreature card."""
         spec = self.card_triggers[place]
         side, name, index, plan = spec["side"], spec["card"], spec["index"], spec["plan"]
         definition = self.definitions.get(q, {}).get(card)
@@ -1327,6 +1369,7 @@ class AbilitiesBuilder(CastsBuilder):
         to = plan["to"]
         if to is not None:
             inputs += held
+            self.event_objects[at] = (side, held[0][0])
             if to == "exile":
                 outputs.append((f"exile:{q}", const(1)))
             elif to == "hand":

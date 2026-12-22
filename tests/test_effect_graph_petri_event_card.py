@@ -151,6 +151,43 @@ def test_an_aura_returns_the_creature_it_enchanted_which_enters_again() -> None:
     assert alone["gy:me:Drainer"] == 1 and alone["lifeLost:opponent"] == 2
 
 
+def test_a_trigger_left_waiting_does_not_take_the_card_back_from_the_graveyard_later() -> None:
+    """The Drainer dies watched by two Wardens and enchanted: the Aura returns it, so the Wardens'
+    triggers name a card that left. Dying again, unwatched, it is a new object (CR 400.7)."""
+    net = build_petri_net([WARDEN] * 5 + [DRAINER] * 10 + [RETURNER] * 5, [BEAR] * 20)
+    copy, back = "trigger:me:Warden:0@Drainer", "trigger:me:Returner:1@Drainer"
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Warden": 2, "bf:me:Drainer": 1, "creatures:me": 3, "perms:me": 4,
+                    "bf:me:Returner": 1, "enchants:me:Returner:me:Drainer": 1})
+    died = _play(marking, net, "act:me:Drainer:1")
+    # two triggers, one card: the first to resolve takes it, the other finds nothing
+    once = net.fire(died, copy)
+    assert once["trig:me:Warden:0@Drainer"] == 1 and not net.enabled(once, net.transitions[copy])
+    returned = net.fire(died, next(t for t in (f"{back}~ordered", back) if net.enabled(died, net.transitions[t])))
+    assert returned["trig:me:Warden:0@Drainer"] == 2 and not returned.get("gy:me:Drainer")
+    assert not net.enabled(returned, net.transitions[copy])
+    returned.update({"bf:me:Warden": 0, "bf:me:Drainer": 1, "new:me:Drainer": 0})
+    again = _play(returned, net, "act:me:Drainer:1")
+    assert again["gy:me:Drainer"] == 1 and again["trig:me:Warden:0@Drainer"] == 2
+    assert not net.enabled(again, net.transitions[copy])
+    # watched this time: one of the triggers waiting names the new card, one only
+    watched = _play({**returned, "bf:me:Warden": 1}, net, "act:me:Drainer:1")
+    assert net.enabled(watched, net.transitions[copy])
+    assert not net.enabled(net.fire(watched, copy), net.transitions[copy])
+
+
+def test_declining_leaves_no_card_awaited_for_a_later_trigger() -> None:
+    net = build_petri_net([MOURNER] * 10 + [DRAINER] * 10, [BEAR] * 20)
+    copy = "trigger:me:Mourner:0@Drainer"
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Mourner": 1, "bf:me:Drainer": 2, "creatures:me": 2, "perms:me": 3})
+    declined = _play(_play(marking, net, "act:me:Drainer:1"), net, f"{copy}:declined")
+    assert declined["gy:me:Drainer"] == 1 and not declined.get("there:me:Mourner:0@Drainer")
+    both = _play(declined, net, "act:me:Drainer:1")
+    assert both["gy:me:Drainer"] == 2 and both["there:me:Mourner:0@Drainer"] == 1
+    assert _play(both, net, copy)["gy:me:Drainer"] == 1
+
+
 def test_a_created_trigger_shrinks_the_others_and_one_death_kills_the_other() -> None:
     net = build_petri_net([REAPER] * 10 + [IMP] * 10, [GNAT] * 20)
     marking = initial_marking(net, active="me", step="main1")
