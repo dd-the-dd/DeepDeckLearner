@@ -43,23 +43,23 @@ def _ready(marking: Any, **places: float) -> Any:
 
 def test_prowess_pumps_on_a_noncreature_spell_only() -> None:
     net = build_petri_net([SPARK] * 10 + [MONK] * 5 + [BEAR] * 5, [BEAR] * 20)
-    spark = net.transitions["cast:me:Spark"]
+    spark = net.transitions["cast:me:Spark~resolve"]  # it waits on the stack: prowess comes first
     assert {"boostEot:me:Monk", "toughEot:me:Monk"} <= {p for p, _ in spark.outputs}
     assert not any(p.startswith("boostEot:me:Monk") for p, _ in net.transitions["cast:me:Bear"].outputs)
     marking = _ready(initial_marking(net, active="me", step="main1"),
                      **{"bf:me:Monk": 2, "creatures:me": 2, "perms:me": 2, "hand:me": 1, "hand:me:Spark": 1})
-    marking = net.settle(net.fire(marking, "cast:me:Spark"))
+    marking = net.resolve_held(net.fire(marking, "cast:me:Spark~cast"))
     assert marking["boostEot:me:Monk"] == 1 and marking["toughEot:me:Monk"] == 1  # each Monk gets +1/+1
     marking = _ready(initial_marking(net, active="me", step="main1"), **{"hand:me": 1, "hand:me:Spark": 1})
-    assert not net.settle(net.fire(marking, "cast:me:Spark")).get("boostEot:me:Monk")
+    assert not net.resolve_held(net.fire(marking, "cast:me:Spark~cast")).get("boostEot:me:Monk")
 
 
 def test_a_transformed_card_is_read_as_its_back_face_and_dies_as_its_card() -> None:
     net = build_petri_net([SEEKER] * 4 + [SPARK] * 10 + [BEAR] * 6, [BEAR] * 20)
     assert net.kinds[("me", "Sage")]["power"] == 3 and net.kinds[("me", "Sage")]["card"] == "Seeker // Sage"
     assert not any(t.id.startswith("cast:me:Sage") for t in net.transitions.values())
-    assert any(p == "boostEot:me:Sage" for p, _ in net.transitions["cast:me:Spark"].outputs)
-    assert not any(p == "boostEot:me:Seeker // Sage" for p, _ in net.transitions["cast:me:Spark"].outputs)
+    assert any(p == "boostEot:me:Sage" for p, _ in net.transitions["cast:me:Spark~resolve"].outputs)
+    assert not any(p == "boostEot:me:Seeker // Sage" for p, _ in net.transitions["cast:me:Spark~resolve"].outputs)
     card = {"instanceId": "s1", "controller": "p1", "owner": "p1", "flags": {"transformed": True},
             "definition": {**SEEKER, "name": "Sage", "power": "3", "toughness": "2", "manaCost": ""}}
     observation = {"players": [{"id": "p1", "life": 20, "hand": [], "graveyard": [], "battlefield": [card]},
