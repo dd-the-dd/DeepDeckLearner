@@ -25,7 +25,14 @@ PACKAGE = SRC / "deepdeck_examples" / "effect_graph"
 
 # Hot path of the proof search (profiled on the bench positions' nets): the net
 # and its marking core, the relaxed heuristic, move generation and the AND-OR search.
-MODULES = ["relaxed.py", "search.py", "adversarial.py"]
+# A compiled class may only inherit from classes compiled with it: every layer of `AndOrSearch` is listed.
+MODULES = [
+    "relaxed.py", "search.py",
+    # the adversarial search (`adversarial.py` re-exports it), bottom up
+    "loop_steps.py", "landmarks.py", "mover.py", "holdings.py", "proof_tree.py", "search_state.py",
+    "proof_table.py", "block_answers.py", "children.py", "loop_acceleration.py", "proof_search.py",
+    "expectimax.py", "adversarial.py",
+]
 GROUP = "deepdeck_effect_graph"
 # compiled in a first trial build: a leftover one is removed too
 EARLIER = ["petri.py"]
