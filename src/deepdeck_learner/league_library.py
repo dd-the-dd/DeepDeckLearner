@@ -26,11 +26,20 @@ from urllib.parse import urlencode
 from .deck_sync import DeckSyncConflict, import_server_workspace
 from .deck_workshop import find_deck, list_decks, update_deck
 from .entity_selection import labels
-from .league_account import LeagueAccountError, deck_sync_client, request
+from .league_account import (
+    LeagueAccountError,
+    LeagueAuthenticationError,
+    deck_sync_client,
+    request,
+)
 
 PAGE_SIZE = 100
 MAX_PAGES = 50
 DRAFT_TAG = "draft"
+KEY_CANNOT_DELETE = (
+    "The League kept this deck: deleting a League deck needs your website sign-in "
+    "(Settings › League account), not only an account key. Delete it on the site meanwhile."
+)
 _ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 
 
@@ -223,6 +232,9 @@ def delete_league_decks(
             try:
                 request(client, "DELETE", f"{route}/{_safe(item)}")
                 deleted.append(item)
+            except LeagueAuthenticationError:
+                # The League lets only a website sign-in delete a deck, not an account key.
+                refused.append({"id": item, "reason": KEY_CANNOT_DELETE})
             except (LeagueAccountError, ValueError) as error:
                 refused.append({"id": item, "reason": str(error)})
     return {"deleted": deleted, "refused": refused}

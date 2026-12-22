@@ -121,7 +121,7 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
   async function act(work: () => Promise<ReactNode>, clear = true) {
     setBusy(true); setNotice(null);
     try { const text = await work(); setNotice({ tone: 'success', text }); if (clear) setPicked(new Set()); setMenu(null); await onChanged(); }
-    catch (reason) { setNotice({ tone: 'error', text: reason instanceof Error ? reason.message : 'The League could not make this change.' }); }
+    catch (reason) { setNotice({ tone: 'error', text: reason instanceof Error ? reason.message : 'The League could not make this change.' }); await onChanged().catch(() => undefined); }
     finally { setBusy(false); }
   }
 
@@ -167,11 +167,12 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
   };
 
   const remove = () => act(async () => {
-    const locals = pickedRows.flatMap((row) => row.localId ? [row.localId] : []);
-    const local = locals.length ? await deleteDeckWorkspaces(locals) : { deleted: [], refused: [] };
-    const refusedLocal = new Set(local.refused.map((item) => item.id));
-    const leagueIds = pickedRows.flatMap((row) => row.leagueId && !(row.localId && refusedLocal.has(row.localId)) ? [row.leagueId] : []);
+    // The League first: a deck it keeps (an account key cannot delete one) keeps its copy here too.
+    const leagueIds = pickedRows.flatMap((row) => row.leagueId ? [row.leagueId] : []);
     const site = leagueIds.length || pickedFolders.length ? await deleteLeagueDecks(leagueIds, pickedFolders.map((item) => item.id)) : { deleted: [], refused: [] };
+    const keptOnLeague = new Set(site.refused.map((item) => item.id));
+    const locals = pickedRows.flatMap((row) => row.localId && !(row.leagueId && keptOnLeague.has(row.leagueId)) ? [row.localId] : []);
+    const local = locals.length ? await deleteDeckWorkspaces(locals) : { deleted: [], refused: [] };
     setConfirming(false);
     const refused = [...local.refused, ...site.refused];
     const kept = pickedRows.filter((row) => row.downloaded).length;
@@ -264,7 +265,7 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
 
     {confirming && <ConfirmPanel title={`Delete ${what}?`} confirmLabel="Delete" busyLabel="Deleting…" busy={busy} onConfirm={() => void remove()} onCancel={() => setConfirming(false)}>
       <ul>{[...pickedFolders.map((item) => item.name), ...pickedRows.map((row) => row.name)].map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>
-      <p>The deck is deleted on the League and on this computer. A deck an agent or an unfinished tournament still uses is kept. A published deck stays in match history. A deleted folder never deletes its decks: they move up one level.</p>
+      <p>The deck is deleted on the League and on this computer. A deck the League keeps stays here too; a copy an agent or an unfinished tournament still uses stays on this computer. A published deck stays in match history. A deleted folder never deletes its decks: they move up one level.</p>
     </ConfirmPanel>}
     {notice && <Notice tone={notice.tone} onDismiss={() => setNotice(null)}>{notice.text}</Notice>}
 

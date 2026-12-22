@@ -150,3 +150,19 @@ def test_a_random_draw_never_picks_a_draft_deck(tmp_path: Path) -> None:
     assert CompetitionService._is_draft(owner, "a")
     assert not CompetitionService._is_draft(owner, "b")
     assert not CompetitionService._is_draft(owner, "missing")
+
+
+def test_a_deck_the_league_will_not_delete_with_a_key_is_reported(
+    tmp_path: Path, league: League, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deepdeck_learner.league_account import LeagueAuthenticationError
+
+    def refuse(_client: Any, method: str, path: str, payload: Any = None) -> Any:
+        if method == "DELETE" and path.startswith("me/decks/"):
+            raise LeagueAuthenticationError("A DDL session is required")
+        return {}
+
+    monkeypatch.setattr(league_library, "request", refuse)
+    report = league_library.delete_league_decks(tmp_path, ["L1"], ["F1"])
+    assert report["deleted"] == ["F1"]
+    assert report["refused"] == [{"id": "L1", "reason": league_library.KEY_CANNOT_DELETE}]
