@@ -130,8 +130,45 @@ def summary(case: str, accelerate: bool) -> dict[str, Any]:
     return out
 
 
-GOLDEN: dict[tuple[str, bool], dict[str, Any] | None] = {
-    (case, accelerate): None for case in CASES for accelerate in (False, True)
+INF = float("inf")
+PASS_TO_ATTACKS = "pass me main1 -> me beginCombat; pass me beginCombat -> me declareAttackers"
+TO_COMBAT = [("me", ["pass:me:main1", "pass:me:beginCombat"]), ("them", [])]
+THROUGH_BLOCKS = [("me", ["pass:me:declareAttackers"]), ("them", []), ("me", ["pass:me:declareBlockers"])]
+
+SAME: dict[str, dict[str, Any]] = {
+    "two-attackers": {
+        "status": "proven", "nodes": 16, "verified": True,
+        "line": [*TO_COMBAT, ("me", ["attack:me:Wurm"]), ("me", ["attack:me:Ox"]), *THROUGH_BLOCKS],
+        "disproofs": {}, "h": [8, 280], "leaf": 0.99478,
+        "expectimax": {"status": "done", "nodes": 2, "moves": [(PASS_TO_ATTACKS, 0.995)]}},
+    "no-lethal": {
+        "status": "unproven", "nodes": 8, "verified": None, "line": [], "disproofs": {"horizon": 2},
+        "h": [80, 280], "leaf": 0.977023,
+        "expectimax": {"status": "done", "nodes": 2, "moves": [(PASS_TO_ATTACKS, 0.977)]}},
+    "slay-one-wurm": {
+        "status": "unproven", "nodes": 3, "verified": None, "line": [], "disproofs": {"extrapolation": 1},
+        "h": [8, 129], "leaf": 0.996827,
+        "expectimax": {"status": "done", "nodes": 3, "moves": [(PASS_TO_ATTACKS, 0.562)]}},
+    "slay-two-wurms": {
+        "status": "proven", "nodes": 14, "verified": True,
+        "line": [*TO_COMBAT, ("me", ["attack:me:Wurm"]), ("me", ["attack:me:Wurm"]), *THROUGH_BLOCKS],
+        "disproofs": {}, "h": [8, 129], "leaf": 0.996827,
+        "expectimax": {"status": "done", "nodes": 3, "moves": [(PASS_TO_ATTACKS, 0.997)]}},
+    "hidden-zap": {
+        "status": "proven", "nodes": 6, "verified": True,
+        "line": [*TO_COMBAT, ("me", ["attack:me:Bear"]), *THROUGH_BLOCKS],
+        "disproofs": {}, "h": [8, INF], "leaf": 0.996827,
+        "expectimax": {"status": "done", "nodes": 3, "moves": [(PASS_TO_ATTACKS, 0.935)]}},
+}
+"""Cases with no pump: loop acceleration on or off gives the same values."""
+
+GOLDEN: dict[tuple[str, bool], dict[str, Any]] = {
+    **{(case, accelerate): values for case, values in SAME.items() for accelerate in (False, True)},
+    ("crank-50", False): {"status": "budget", "nodes": 60, "verified": None, "line": [], "disproofs": {},
+                          "h": [53, 1326]},
+    ("crank-50", True): {"status": "proven", "nodes": 4, "verified": True,
+                         "line": [("me", ["crank"]), ("them", []), ("me", ["loop:crankx49"]), ("me", ["finish"])],
+                         "disproofs": {}, "h": [4, 1326]},
 }
 """Recorded from CI (see the module docstring)."""
 
