@@ -1490,6 +1490,12 @@ holds ends that attack. Blocks that held are looked at first in the next one. Th
 the judge's own tree, and the proof is then verified against every reply like any other. When no
 attack passes, the judge searches as before. `subgoal.byCases` counts the attacks proven this way.
 
+**Choices still open.** A subgoal may hold while a trigger of mine waits, or while a spell of mine is
+kept on the stack for a copy to read. Where that is a loop, the judge can spend its whole budget going
+round it. So the position is finished up first (`SubgoalSearch.finish_up`): the fewest moves that empty
+what keeps me from going on to combat, the subgoal still holding, among at most `FINISHING` (64)
+positions. The judge gets that position, then the one reached. Draws are left to the judge.
+
 **Whose turn it is.** Each subgoal has its own search. The next one to expand a position is the one
 with the least `made × 4^closest` (`Effort`): the positions it made and the nodes its rejected positions
 cost the judge, four times lighter per action its closest position is nearer to its subgoal. A
