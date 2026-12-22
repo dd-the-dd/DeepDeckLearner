@@ -24,6 +24,8 @@ from .relaxed import INF
 from .search import Step, marking_key
 from .search_state import BEST_FIRST, default_memory_mb
 
+VERIFY_COUNTS = ("passes", "added", "resumed", "opened", "moved", "walked", "walkCapped", "classes", "covered", "seconds")
+"""The counts of a proof's check (`AndOrSearch._refine`), the keys of `AdversarialResult.verify`."""
 TREE_CAP = 200000
 """Nodes a kept proof tree may hold before a search starts a new one."""
 PROPAGATE_CAP = 5000
@@ -79,7 +81,7 @@ class AndOrSearch(LoopAcceleration):
             self._strongest_given = {}
         if self._gate_root is not root:
             self._gate_root, self._gate_refused = root, {}
-        self.gate_checked = self.gate_rejected = 0
+        self.gate_checked = self.gate_rejected = self.gate_added = 0
         self.gate_ranks = Counter()
         self.bound_abstained = Counter()
         self._tree = tree
@@ -124,6 +126,12 @@ class AndOrSearch(LoopAcceleration):
             nodes = self.expanded
         if root.proven and self.verify_proofs and verified is None:
             verified = False  # the memory budget stopped the search before the check
+        if self.gate_added:
+            # the gate checks a proof before the verification does: its replies and the searches
+            # they sent back are the check's too, also when no proof was left to verify
+            counts = {**dict.fromkeys(VERIFY_COUNTS, 0), **counts}
+            counts["added"] += self.gate_added
+            counts["resumed"] += self.gate_rejected
         counts.update(self.gate_counts())
         status = self.verdict(root)
         if self.memory_stopped and not root.proven:
@@ -483,6 +491,7 @@ class AndOrSearch(LoopAcceleration):
                 replies, rank = self._strongest_answers(node, marking_key(node.marking), limit)
                 if replies:
                     self._add_replies(node, replies, horizon)
+                    self.gate_added += len(replies)
                     self._propagate(node)
                     if not node.proven and rank is not None:
                         return rank

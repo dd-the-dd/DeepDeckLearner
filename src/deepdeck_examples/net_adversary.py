@@ -1568,6 +1568,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # an Aura whose enter trigger aims elsewhere ("enchant my A; when it enters, tap their
             # B"): the cast goes on the creature it enchants, the trigger's target is chosen later
             self._aim(net, t, str(t.provenance["target"]))
+        granted = _granted_creature(net, t)
+        if actions and granted is not None and (isinstance(enchants, str) or not any(
+                _aims_shown(decision, a, costs.get(a.id, set()), others) for a in actions)):
+            # an enter trigger that gives a chosen creature a keyword ("when this enters, target
+            # creature can't block this turn"): its target is chosen later too
+            self._aim(net, t, granted[1], granted[0])
         kind = enchants if isinstance(enchants, str) else \
             t.provenance.get("target") or t.provenance.get("enchants") or t.provenance.get("kind") or \
             t.provenance.get("granted") or t.provenance.get("counters") or \
@@ -1749,10 +1755,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                                                  if isinstance(t.provenance.get(k), str))}
         return frozenset(face for n in sources for face in _names(n))  # each face of a card with faces
 
-    def _aim(self, net: PetriNet, t: Transition, kind: str) -> None:
+    def _aim(self, net: PetriNet, t: Transition, kind: str, side: str | None = None) -> None:
         """The target the move's trigger chooses as it resolves (`_aimed`), when the cast itself
-        is narrowed by something else (the creature an Aura enchants)."""
-        holder = _target_side(net, t, kind)
+        is narrowed by something else (the creature an Aura enchants) or names no target. `side`:
+        whose creature it is, when the caller knows (else read from the move, `_target_side`)."""
+        holder = side or _target_side(net, t, kind)
         sides = (holder,) if holder is not None else ("opponent", "me")
         found = next((side for side in sides if (side, kind) in net.kinds), None)
         card = (net.kinds.get((found, kind)) or {}).get("card") if found is not None else None
@@ -2455,7 +2462,8 @@ def _dredge_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> str
 
 def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[frozenset[str], str, bool, int | None]]:
     """The targets the triggers right after `step` in `plan` (before its next move) pick
-    (`trigger:...@<kind>`, provenance `target`), and the permanent an Aura a trigger returns to
+    (`trigger:...@<kind>`, provenance `target`, or `trigger:...+<keyword>@<kind>`,
+    `_granted_creature`), and the permanent an Aura a trigger returns to
     the battlefield enchants (provenance `returns` + `enchants`, the Engine's card selection as
     the trigger resolves): (their card, the target kind's card, it is the other side's, the
     kind's counters when counted), in order."""
@@ -2469,10 +2477,11 @@ def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> lis
             break
         returned, enchants = t.provenance.get("returns"), t.provenance.get("enchants")
         attaches = isinstance(returned, str) and isinstance(enchants, str)
-        kind = enchants if attaches else t.provenance.get("target")
+        granted = None if attaches else _granted_creature(net, t)
+        kind = enchants if attaches else granted[1] if granted is not None else t.provenance.get("target")
         if t.kind != "trigger" or not isinstance(kind, str):
             continue
-        side = _target_side(net, t, kind)
+        side = granted[0] if granted is not None else _target_side(net, t, kind)
         info = net.kinds.get((side, kind)) if side is not None else None
         if info is None:
             continue
@@ -2790,6 +2799,19 @@ def _target_side(net: PetriNet, t: Transition, kind: str) -> str | None:
              if place.count(":") >= 2 and place.split(":", 2)[2] == kind
              and place.split(":", 1)[0] in BATTLEFIELD_PLACES}
     return next(iter(sides)) if len(sides) == 1 and sides <= set(net.players) else None
+
+
+def _granted_creature(net: PetriNet, t: Transition) -> tuple[str, str] | None:
+    """(side, kind) of the creature chosen for a keyword the move gives until end of turn, when
+    that creature is the move's only target (the `+<keyword>@<kind>` variants of `expand_grant`):
+    the other side's for "can't block", the mover's own for every other keyword. None for a move
+    with another target, or whose source gives itself the keyword (nothing is chosen)."""
+    p = t.provenance
+    if not p.get("grant") or p.get("target") or p.get("granted") or p.get("again") or not isinstance(p.get("kind"), str):
+        return None
+    mover = t.side or "me"
+    other = next((q for q in net.players if q != mover), "opponent")
+    return (other if p["grant"] == "cantBlock" else mover), str(p["kind"])
 
 
 def _named(net: PetriNet, t: Transition) -> list[tuple[str, str, int | None]]:

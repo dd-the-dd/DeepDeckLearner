@@ -48,7 +48,10 @@ def _attack(attackers: list[tuple[str, dict[str, Any]]], bears: int, life: int,
 
 def _rig(andor: AndOrSearch, cap: int, *, cheap: bool = True) -> None:
     """The search takes only the pass as the opponent's block answer, the verification
-    enumerates `cap` declarations at once; without `cheap`, it tries no gang or stopping block."""
+    enumerates `cap` declarations at once; without `cheap`, it tries no gang or stopping block.
+    The walk itself is under test: the switches that answer before it are off whatever the
+    environment says (`test_effect_graph_combat_bound.py` has them on)."""
+    andor.block_order, andor.reply_order, andor.proof_gate = "declared", "walk", 0
     andor.max_block_sets = 1  # past it: the natural block sets ...
     andor._natural_block_sets = lambda *_: []  # type: ignore[method-assign]  # ... which miss here
     andor.verify_block_sets = cap

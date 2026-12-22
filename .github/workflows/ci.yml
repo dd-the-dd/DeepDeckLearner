@@ -37,6 +37,15 @@ jobs:
       - run: pytest tests/test_net_adversary.py tests/test_effect_graph_block_order.py
         env:
           DEEPDECK_BLOCK_ORDER: best-first
+      # and with every switch of the combat bound on as well
+      - run: >-
+          pytest tests/test_net_adversary.py tests/test_net_adversary_sound_proofs.py tests/test_search_golden.py
+          tests/test_effect_graph_block_order.py tests/test_effect_graph_verify_block_walk.py
+        env:
+          DEEPDECK_BLOCK_ORDER: best-first
+          DEEPDECK_ATTACK_ORDER: guaranteed-damage
+          DEEPDECK_REPLY_ORDER: strongest
+          DEEPDECK_PROOF_GATE: "3"
 
   frontend:
     runs-on: ubuntu-latest
