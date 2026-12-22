@@ -59,6 +59,8 @@ NOTHING = "subgoal:zero"
 ESTIMATED = ("mustBlock", "lifelink", "blockedEffect", "blockTrigger", "firstStrike")
 """The bound's reasons to abstain (their family) that leave its arcs readable: an effect tied to a
 block, or a rule on who must block. Subgoals are read without that effect."""
+IN_COMBAT = 4
+"""What a finish before combat damage counts for in moves, over one after combat (`finish`)."""
 MY_ACTIONS = frozenset({"cast", "activate", "land"})
 """The moves `after_combat` counts in a plan."""
 
@@ -447,20 +449,33 @@ def after_combat(search: AndOrSearch, marking: Mapping[str, float]) -> tuple[int
 
 
 def finish(search: AndOrSearch, blocked: Mapping[str, float]) -> tuple[int, float] | None:
-    """`after_combat`'s reading of one attack, from the position with its blocks declared."""
-    end = search._combat_outcome(search.their_moves.settle(blocked))[0]
+    """`after_combat`'s reading of one attack, from the position with its blocks declared. Where my
+    cards left cannot finish once combat is over, they may still do so before the damage (a move
+    that only counts while an attacker is blocked or undamaged): the same reading of the declared
+    position, `IN_COMBAT` moves further so that it comes after most finishes after combat."""
+    declared = search.their_moves.settle(blocked)
+    end = search._combat_outcome(declared)[0]
     over = search.terminal(end, horizon=False)
     if over is not None:
         return (0, 0.0) if over == "win" else None
     if not search.my_turn(end):
         return None
-    found = search.h(end)
+    them = search.opponent
+    life = end.get(f"startLife:{them}", 0.0) + end.get(f"lifeGained:{them}", 0.0) - end.get(f"lifeLost:{them}", 0.0)
+    for position, further in ((end, 0), (declared, IN_COMBAT)):
+        left = _this_turn(search, position)
+        if left is not None:
+            return left + further, life
+    return None
+
+
+def _this_turn(search: AndOrSearch, position: Mapping[str, float]) -> int | None:
+    """My casts and activations in the relaxed plan that wins from `position` this turn, if any."""
+    found = search.h(position)
     if found.h == INF or f"pass:{search.player}:cleanup" in found.plan:
         return None  # out of reach, or a win of a later turn
     moves = [search.net.transitions[tid] for tid in found.plan if tid in search.net.transitions]
-    them = search.opponent
-    life = end.get(f"startLife:{them}", 0.0) + end.get(f"lifeGained:{them}", 0.0) - end.get(f"lifeLost:{them}", 0.0)
-    return sum(t.kind in MY_ACTIONS and t.side == search.player for t in moves), life
+    return sum(t.kind in MY_ACTIONS and t.side == search.player for t in moves)
 
 
 def propose(search: AndOrSearch, marking: Mapping[str, float],

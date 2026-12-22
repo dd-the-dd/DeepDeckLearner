@@ -1456,7 +1456,9 @@ win keeps cards for later: the attack forces blocks, and what is left (burn for 
 small damage spell on a blocker already damaged, a creature of mine whose death deals damage) ends
 the turn. `after_combat` values a position for that: everything attacks, the block that lets the
 least through is declared, both sides pass to the end of combat, and the relaxed plan from there
-must win before my cleanup step. `SubgoalSearch.after_combat` orders my main-phase positions by the
+must win before my cleanup step. Where it cannot, the plan is read once more with the blocks just
+declared, for a finish that only works before the damage, and counts `IN_COMBAT` (4) moves more, so it comes
+after most finishes after combat. `SubgoalSearch.after_combat` orders my main-phase positions by the
 casts and activations left in that plan, then by the life left, starting with the root: attack at
 once and keep every card. The judge starts at the beginning of combat. The root's attack gets
 `JUDGE_AT_ONCE` (4000) expansions, the others `JUDGE_NODES`. The search gives up when its first

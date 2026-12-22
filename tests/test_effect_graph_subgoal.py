@@ -55,6 +55,7 @@ from deepdeck_examples.effect_graph.subgoal import (
 )
 from deepdeck_examples.effect_graph.subgoal_sources import (
     GENERATORS,
+    IN_COMBAT,
     Subgoal,
     after_combat,
     falls_short,
@@ -434,6 +435,20 @@ def test_the_planner_attacks_first_and_finishes_after_combat() -> None:
     assert mine[0] == "pass:me:main1" and "attack:me:Raider" in mine  # nothing cast before the attack
     # the ability is what wins once the Wall blocks: without it there is no line
     assert SubgoalPlanner(AndOrSearch(net, "me")).plan({**marking, "fuel:me": 0.0}, max_seconds=60) is None
+
+
+def test_a_finish_before_the_damage_is_is_valued_too() -> None:
+    # the ability works only once blocks are declared: over by the end of combat
+    net, marking = main1({"Raider": (RAIDER, 2)}, {"Wall": (WALL, 1)}, 4)
+    net.add(Transition("ambush", "activate", "me", inputs=[("fuel:me", const(1))],
+                       reads=[("phase:me:declareBlockers", const(1))], outputs=[("lifeLost:opponent", const(2))]))
+    search = AndOrSearch(net, "me")
+    assert after_combat(search, marking) is None  # no fuel, no finish
+    marking["fuel:me"] = 1.0
+    assert after_combat(search, marking) == (1 + IN_COMBAT, 2.0)
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.verified is True and planner.counts["proven.after_combat"] == 1
 
 
 def siege() -> tuple[PetriNet, dict[str, float]]:
