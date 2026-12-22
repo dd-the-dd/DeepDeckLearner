@@ -1251,6 +1251,9 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
 - A proven line is followed decision by decision. The Engine's position is matched against the
   proof tree's OR nodes on the comparator's whole view (next section), not on a few counters. A
   granted keyword counts as its base kind, since the Engine's position does not show it.
+- Who blocks whom is compared too (`_same_blocks`), the view only counting blockers. Several creatures
+  blocking one attacker are one pair and the creatures that joined it (`help:`), which the net counts per
+  attacker kind: with two blocked attackers of one kind, which of them a creature joined is not known.
 - The view counts permanents, life and mana, so a node could agree while it assumes a move I have not
   made: the same ability activated twice looks like once with more mana left. A node therefore agrees
   only if every move of mine on the way to it was sent, each copy counted (`_unsent`), and if the same
