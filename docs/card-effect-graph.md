@@ -1399,6 +1399,52 @@ The gate's counts are in `AdversarialResult.verify` (`gateChecked`, `gateRejecte
 the rank of the reply that beat each rejected proof, 1 being the strongest) and in the agent's
 counters (`gate.checked`, `gate.rejected`, `gate.rank.<n>`, `gate.noMove`).
 
+#### The subgoal planner (`subgoal.py`, `subgoal_sources.py`)
+
+Off by default. When the opponent has no answer before combat, the search for a win is cut in
+two: *how do I reach X?*, a best-first search over my own main-phase moves with no opponent in
+it, then *having X, do I win?*, the proof search from the position reached. X is not
+sufficient, so this is generate and test: a position the proof search refuses is dropped and the
+next one is tried. A position it proves is joined to the root by its moves in the same proof tree
+(`graft`), and the whole tree is verified against every reply the net allows. The line is then
+followed like any other.
+
+**Where X comes from.** The combat bound says what an all-out attack from here lacks against the
+block that lets the least through. One generator per block primitive reads, from the net's
+arcs and guards, what would close that gap:
+
+| Primitive | Subgoal |
+|---|---|
+| `unblocked` | the attacker strong enough and nothing left able to block it, or enough of the pumps that land with the first unblocked hit |
+| `evasion` | the same for a kind of its card that fewer creatures can block |
+| `menace` | the same for a kind that takes two blockers, at most one of them left |
+| `single_block` | so few creatures able to block that the attackers left alone are lethal |
+| `trample` | enough power over the toughness of all its possible blockers, or of each one alone when only one may block it |
+| `blocker_cap` | the guard that lets a second creature join closed, and enough power over each blocker alone |
+| `cant_block` | a prohibition guard on a block made false |
+
+Where the bound abstains there is no subgoal; `join` has no generator of its own. Subgoals are
+read once, from the root: one that needs two primitives at once (one blocker fewer *and* a pump)
+is not proposed as such, though the proof search may still find the second half from the first.
+
+**The distance** orders the positions. It estimates actions: a failing condition costs its gap
+over the most one transition moves it, so a removal is one action and a pump is one action. A
+lever several conditions share (one attacker's power against each blocker) is counted once. It
+looks one step back: the cheapest of my moves that helps, with its own failing conditions and
+the mana it lacks. Ties go to the position with the most mana still to be made. It is an
+estimate, not a bound: it only orders. There is no dead-end cut on mana, since a later move may
+untap a source or a trigger may help for free; such positions go to the back.
+
+**The switch.** `AdversarialPlannerAgent(subgoal_planner="combat-bound")`, `SUBGOAL_PLANNERS` in
+`components.py`, or `DEEPDECK_SUBGOAL_PLANNER=1`. The planner takes at most `subgoal_share` (0.25)
+of the decision's proof budget and `subgoal_nodes` (4000) expansions. It has a proof search of its
+own, so when it finds nothing the main search starts from the same state as without it, with the
+time left. It does not run outside my first main phase, against a hidden hand, or when the
+opponent has a move to make at once (`subgoal.skipped.<reason>`). The other counters:
+`subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.unreachable`,
+`subgoal.nodes`, `subgoal.generated`, `subgoal.reached`, `subgoal.rejected`, `subgoal.proven`,
+`subgoal.proven.<primitive>`, `subgoal.judgeNodes`, `subgoal.ms`.
+
 ## Hypothesis verifier (`effect_graph/hypothesis_verifier.py`)
 
 A hypothesis is a set of linear constraints on the marking at the end of named steps of the

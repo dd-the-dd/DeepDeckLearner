@@ -1,0 +1,347 @@
+"""The subgoal planner (`subgoal.py`) and where its subgoals come from (`subgoal_sources.py`).
+
+Invented cards only. One test per generator; the search toward a subgoal (owed choices, the
+distance in actions); the proof search as the judge (a position that reaches the subgoal and does
+not win is dropped); the switch, off by default.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import pytest
+from deepdeck_agent import Decision, Game
+from test_effect_graph_combat_bound import (
+    BEAR,
+    DEFENCE,
+    DRAKE,
+    LONER,
+    OX,
+    RHINO,
+    ROGUE,
+    SPIDER,
+    WALL,
+    Board,
+    creature,
+    main1,
+)
+from test_net_adversary import ME, THEM, Stub
+
+from deepdeck_examples.effect_graph import netkernel
+from deepdeck_examples.effect_graph.adversarial import INF, AndOrSearch, Holdings
+from deepdeck_examples.effect_graph.components import SUBGOAL_PLANNERS
+from deepdeck_examples.effect_graph.petri import (
+    Guard,
+    PetriNet,
+    Transition,
+    build_petri_net,
+    const,
+    initial_marking,
+    sorcery_window,
+)
+from deepdeck_examples.effect_graph.subgoal import (
+    SubgoalPlanner,
+    SubgoalSearch,
+    default_subgoal_planner,
+)
+from deepdeck_examples.effect_graph.subgoal_sources import GENERATORS, Subgoal, negated, propose
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent
+
+SELF = {"kind": "self"}
+TARGET = {"kind": "chosenTarget", "id": "target"}
+
+
+def spell(name: str, effect: dict[str, Any]) -> dict[str, Any]:
+    return {"name": name, "typeLine": "Sorcery", "manaCost": "{1}", "rules": [{
+        "kind": "spellAbility", "source": SELF,
+        "declaration": {"kind": "castingDeclaration", "decisions": [
+            {"kind": "chooseTargets", "id": "target", "minimum": 1, "maximum": 1, "candidates": {
+                "kind": "permanents", "where": {"kind": "cardTypeContains", "value": "Creature"}}}]},
+        "effects": [effect]}]}
+
+
+FIELD: dict[str, Any] = {"name": "Field", "typeLine": "Land", "rules": [
+    {"kind": "manaAbility", "source": SELF, "costs": [{"kind": "tap", "object": SELF}],
+     "effects": [{"kind": "addMana", "mana": "{C}", "player": {"kind": "controllerOf", "object": SELF}}]}]}
+SNARE = spell("Snare", {"kind": "tapPermanent", "permanent": TARGET})
+RAIDER = creature("Raider", 2, 2)
+
+
+def goals_of(net: PetriNet, marking: dict[str, float], primitive: str) -> list[Subgoal]:
+    goals, abstained = propose(AndOrSearch(net, "me"), marking)
+    assert not abstained
+    return [g for g in goals if g.primitive == primitive]
+
+
+def reached(goals: list[Subgoal], marking: dict[str, float], **places: float) -> bool:
+    changed = {**marking, **{p.replace("__", ":"): v for p, v in places.items()}}
+    return any(g.reached(changed) for g in goals)
+
+
+# -- one generator per primitive --------------------------------------------------------------------
+
+
+def test_unblocked_asks_for_the_power_missing() -> None:
+    net, marking = main1({"Ox": (OX, 1)}, {}, 7)
+    goals = goals_of(net, marking, "unblocked")
+    assert goals and not reached(goals, marking, boostEot__me__Ox=1)
+    assert reached(goals, marking, boostEot__me__Ox=2)
+
+
+def test_evasion_asks_for_the_few_creatures_that_can_block_to_be_gone() -> None:
+    net, marking = main1({"Drake": (DRAKE, 1)}, {"Bear": (BEAR, 1), "Spider": (SPIDER, 1)}, 3)
+    goals = goals_of(net, marking, "evasion")
+    assert not reached(goals, marking, bf__opponent__Bear=0)
+    assert reached(goals, marking, bf__opponent__Spider=0)
+
+
+def test_menace_asks_for_one_blocker_left() -> None:
+    net, marking = main1({"Rogue": (ROGUE, 1)}, {"Bear": (BEAR, 2)}, 4)
+    assert reached(goals_of(net, marking, "menace"), marking, bf__opponent__Bear=1)
+
+
+def test_single_block_counts_the_blockers_the_attack_can_face() -> None:
+    net, marking = main1({"Ox": (OX, 3)}, {"Bear": (BEAR, 3)}, 10)
+    goals = goals_of(net, marking, "single_block")  # two unblocked Oxen are lethal: one blocker at most
+    assert not reached(goals, marking, bf__opponent__Bear=2)
+    assert reached(goals, marking, bf__opponent__Bear=1)
+
+
+def test_trample_asks_for_power_over_every_possible_blocker() -> None:
+    net, marking = main1({"Rhino": (RHINO, 1)}, DEFENCE, 3)  # 7 power, 8 toughness in front
+    goals = goals_of(net, marking, "trample")
+    assert not reached(goals, marking, boostEot__me__Rhino=3)
+    assert reached(goals, marking, boostEot__me__Rhino=4)
+    assert reached(goals, marking, bf__opponent__Wall=0)  # or less toughness in front
+
+
+def test_trample_with_one_blocker_at_most_asks_it_of_each_blocker_alone() -> None:
+    net, marking = main1({"Loner": (LONER, 1)}, DEFENCE, 5)  # 3 over the Wall, 5 over a Bear
+    goals = goals_of(net, marking, "trample")
+    assert not reached(goals, marking, bf__opponent__Bear=0)
+    assert reached(goals, marking, bf__opponent__Wall=0) and reached(goals, marking, boostEot__me__Loner=2)
+
+
+def test_blocker_cap_asks_for_the_joins_to_close() -> None:
+    net, marking = main1({"Rhino": (RHINO, 1)}, DEFENCE, 3)
+    cap = Guard(net.place("ctr:me:Rhino", "rule", "me"), "<=", const(0))
+    for t in net.transitions.values():
+        if t.id.startswith("block:me:Rhino:") and t.id.endswith("#help"):
+            t.guards.append(cap)
+    goals = goals_of(net, marking, "blocker_cap")
+    assert goals and not reached(goals, marking) and reached(goals, marking, ctr__me__Rhino=1)
+
+
+def test_cant_block_asks_for_the_prohibition() -> None:
+    net, marking = main1({"Ox": (OX, 1)}, {"Wall": (WALL, 1)}, 5)
+    ban = Guard(net.place("pacified:opponent:Wall", "rule", "opponent"), "<=", const(0), "prohibition")
+    net.transitions["block:me:Ox:opponent:Wall"].guards.append(ban)
+    goals = goals_of(net, marking, "cant_block")
+    assert goals and reached(goals, marking, pacified__opponent__Wall=1)
+
+
+def test_the_opposite_of_a_guard() -> None:
+    for op in ("<=", ">="):
+        guard = Guard("p", op, const(2))
+        opposite = negated(guard)
+        assert opposite is not None
+        assert all(guard.holds({"p": n}) != opposite.holds({"p": n}) for n in range(6))
+
+
+def test_no_subgoal_where_the_bound_abstains_or_the_attack_is_lethal() -> None:
+    knight: Board = {"Knight": (creature("Knight", 2, 2, "firstStrike"), 1)}
+    net, marking = main1(knight, {"Bear": (BEAR, 1)}, 5)
+    goals, abstained = propose(AndOrSearch(net, "me"), marking)
+    assert goals == [] and abstained == {"firstStrike": 1}
+    net, marking = main1({"Ox": (OX, 1)}, {}, 5)
+    assert propose(AndOrSearch(net, "me"), marking) == ([], {})
+    assert set(GENERATORS) == {"unblocked", "evasion", "menace", "single_block", "trample", "blocker_cap", "cant_block"}
+
+
+# -- how do I reach X -----------------------------------------------------------------------------
+
+
+def snares(life: int = 6) -> tuple[PetriNet, dict[str, float]]:
+    """Four 2/2s against four creatures, the opponent at 6, three Snares (tap a creature) and
+    five lands: with one blocker left, three Raiders are lethal."""
+    theirs = [creature("Guard", 1, 1), creature("Hound", 2, 2), WALL, creature("Giant", 4, 6)]
+    net = build_petri_net([RAIDER, FIELD, SNARE], theirs)
+    marking = initial_marking(net, active="me", step="main1", life=life)
+    marking.update({"bf:me:Raider": 4, "creatures:me": 4, "bf:me:Field": 5, "lands:me": 5, "perms:me": 9,
+                    "hand:me:Snare": 3, "hand:me": 3, "creatures:opponent": 4, "perms:opponent": 4})
+    marking.update({f"bf:opponent:{c['name']}": 1 for c in theirs})
+    return net, net.settle(marking)
+
+
+def crowd() -> tuple[PetriNet, dict[str, float]]:
+    """Four 2/2s against six creatures, the opponent at 6. Five of my cards each remove a blocker
+    their own way, which leaves one; two pumps and a creature waste the mana."""
+    theirs = [creature("Guard", 1, 1), creature("Hound", 2, 2), WALL, creature("Sentry", 1, 4),
+              creature("Giant", 4, 6), creature("Scout", 1, 2)]
+    zap = spell("Zap", {"kind": "dealDamage", "amount": {"kind": "integer", "value": 3}, "recipient": TARGET,
+                        "source": SELF})
+    gust = spell("Gust", {"kind": "returnToOwnersHand", "object": TARGET})
+    growth = spell("Growth", {"kind": "modifyPowerToughness", "object": TARGET,
+                              "power": {"kind": "integer", "value": 2}, "toughness": {"kind": "integer", "value": 2},
+                              "duration": {"kind": "untilEndOfCurrentTurn"}})
+    net = build_petri_net([RAIDER, creature("Calf", 1, 3), FIELD, SNARE, zap, gust, growth], theirs)
+    marking = initial_marking(net, active="me", step="main1", life=6)
+    hand = {"Snare": 3, "Zap": 1, "Gust": 1, "Growth": 2, "Calf": 1}
+    marking.update({f"hand:me:{name}": n for name, n in hand.items()})
+    marking.update({"hand:me": 8, "bf:me:Raider": 4, "creatures:me": 4, "bf:me:Field": 7, "lands:me": 7,
+                    "perms:me": 11, "creatures:opponent": 6, "perms:opponent": 6})
+    marking.update({f"bf:opponent:{c['name']}": 1 for c in theirs})
+    return net, net.settle(marking)
+
+
+def test_the_planner_proves_in_a_few_nodes_what_the_search_does_not() -> None:
+    net, marking = crowd()
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_nodes=200, max_seconds=60)
+    assert result is not None and result.status == "proven" and result.verified is True
+    counts = planner.counts
+    assert counts["proposed.single_block"] == 1 and counts["proven"] == 1
+    spent = counts["nodes"] + counts["judgeNodes"]
+    # the line starts at the root: five blockers removed, then the attack
+    mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
+    assert sum(t.startswith("cast:me:") for t in mine) == 5 and "attack:me:Raider" in mine
+    plain = AndOrSearch(net, "me").prove(marking, max_nodes=10 * spent, max_seconds=60)
+    assert plain.status == "budget", (spent, plain.nodes)  # ten times the nodes are not enough from the root
+
+
+@pytest.mark.skipif(not netkernel.available(), reason="the net kernel is not built")
+def test_the_planner_runs_on_the_kernel_with_the_same_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    counts = []
+    for on in (False, True):
+        monkeypatch.setattr(netkernel, "ENABLED", on)
+        net, marking = snares()
+        planner = SubgoalPlanner(AndOrSearch(net, "me"))
+        assert (net.kernel is not None) is on
+        assert planner.plan(marking, max_nodes=200, max_seconds=60) is not None
+        counts.append((planner.counts["nodes"], planner.counts["judgeNodes"]))
+    assert counts[0] == counts[1]
+
+
+def test_a_removal_is_one_action_and_a_shared_lever_counts_once() -> None:
+    net, marking = main1({"Loner": (LONER, 1)}, DEFENCE, 7)
+    net.add(Transition("surge", "activate", "me", inputs=[("fuel:me", const(1))],
+                       outputs=[("boostEot:me:Loner", const(4))]))
+    net.add(Transition("banish", "activate", "me", inputs=[("salt:me", const(1)), ("bf:opponent:Wall", const(1))]))
+    goal = goals_of(net, marking, "trample")[0]
+    distance = SubgoalSearch(net).distance(goal)
+    marking.update({"fuel:me": 1, "salt:me": 1})
+    # 4 more power answers the Bears and the Wall at once: one action, not one per blocker
+    assert distance(marking) == 1.0
+    assert distance({**marking, "boostEot:me:Loner": 4}) == 0.0
+    assert distance({**marking, "boostEot:me:Loner": 2, "fuel:me": 0}) == 1.0  # only the Wall is left: remove it
+
+
+def test_a_subgoal_nothing_in_the_net_can_move_is_dropped() -> None:
+    net, marking = main1({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, 5)
+    goal = Subgoal("test", "a place no transition writes", (Guard("moon:me", ">=", const(1)),))
+    assert SubgoalSearch(net).distance(goal)(marking) == INF
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    assert planner.plan(marking, goals=[goal]) is None
+    assert planner.counts["unreachable"] == 1 and planner.counts["nodes"] == 0
+
+
+def owed() -> tuple[PetriNet, dict[str, float]]:
+    """An Ox against a Wall, the opponent at 5: calling the herald leaves a trigger that must
+    choose what it taps."""
+    net, marking = main1({"Ox": (OX, 1)}, {"Wall": (WALL, 1)}, 5)
+    net.add(Transition("call", "activate", "me", card="Herald", label="call", inputs=[("fuel:me", const(1))],
+                       reads=[(sorcery_window("me"), const(1))], outputs=[("trig:me:Herald:0", const(1))]))
+    for side, kind in (("me", "Ox"), ("opponent", "Wall")):
+        net.add(Transition(f"trigger:me:Herald:0@{kind}", "trigger", "me", card="Herald", label=f"tap {kind}",
+                           inputs=[("trig:me:Herald:0", const(1)), (f"bf:{side}:{kind}", const(1))],
+                           outputs=[(f"tapped:{side}:{kind}", const(1))]))
+    return net, {**marking, "fuel:me": 1.0}
+
+
+def test_an_action_and_the_choice_it_leaves_owing_are_one_move() -> None:
+    net, marking = owed()
+    search = SubgoalSearch(net)
+    goal = goals_of(net, marking, "single_block")[0]
+    children = search.children(marking, goal)
+    assert [[s.transition for move in moves for s in move] for moves, _ in children] == \
+        [["call", "trigger:me:Herald:0@Ox"], ["call", "trigger:me:Herald:0@Wall"]]
+    assert not any(child.get("trig:me:Herald:0") for _, child in children)  # never half an action
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.verified is True and planner.counts["nodes"] == 1
+    mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
+    assert mine[:2] == ["call", "trigger:me:Herald:0@Wall"]
+
+
+# -- having X, do I win -----------------------------------------------------------------------------
+
+
+def test_a_position_that_reaches_the_subgoal_and_does_not_win_is_dropped() -> None:
+    # "the fuel is spent" holds after either choice; tapping my own Ox comes first and loses
+    net, marking = owed()
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    goal = Subgoal("test", "the fuel spent, nothing owed",
+                   (Guard("fuel:me", "<=", const(0)), Guard("trig:me:Herald:0", "<=", const(0))))
+    result = planner.plan(marking, max_seconds=60, goals=[goal])
+    assert result is not None and result.status == "proven" and result.verified is True
+    assert (planner.counts["reached"], planner.counts["rejected"], planner.counts["proven"]) == (2, 1, 1)
+
+
+def test_the_planner_leaves_a_position_where_the_opponent_may_answer() -> None:
+    net, marking = snares()
+    judge = AndOrSearch(net, "me")
+    planner = SubgoalPlanner(judge)
+    judge.holdings = Holdings({}, unseen=10.0, hand=2.0)
+    assert planner.plan(marking) is None and planner.counts["skipped.hiddenHand"] == 1
+    judge.holdings = None
+    assert planner.plan({**marking, "phase:me:main1": 0.0, "phase:me:declareAttackers": 1.0}) is None
+    assert planner.counts["skipped.notMain"] == 1
+
+
+# -- the switch -------------------------------------------------------------------------------------
+
+
+def ask(agent: AdversarialPlannerAgent, net: PetriNet, marking: dict[str, float]) -> tuple[Any, AndOrSearch]:
+    """The agent's proof search at `marking` (no Engine position behind it: the line's baseline
+    only is read from the raw state)."""
+    raw = {"turnNumber": 3, "step": "main1", "activePlayer": 0,
+           "players": [{"id": p, "life": 20, "library": [], "hand": [], "battlefield": [], "graveyard": []}
+                       for p in (ME, THEM)]}
+    decision = Decision("d", ME, {"id": "d", "kind": "attackers", "options": [], "playerId": ME}, Game(raw, ME))
+    search = AndOrSearch(net, "me")
+    return agent._prove_here(decision, net, search, marking, time.perf_counter())[1], search
+
+
+def test_it_is_off_by_default_and_the_environment_turns_it_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DEEPDECK_SUBGOAL_PLANNER", raising=False)
+    assert default_subgoal_planner() == "none" and AdversarialPlannerAgent(Stub()).subgoal_planner == "none"
+    for told, name in (("1", "combat-bound"), ("combat-bound", "combat-bound"), ("0", "none"), ("other", "none")):
+        monkeypatch.setenv("DEEPDECK_SUBGOAL_PLANNER", told)
+        assert AdversarialPlannerAgent(Stub()).subgoal_planner == name
+    assert AdversarialPlannerAgent(Stub(), subgoal_planner="none").subgoal_planner == "none"
+    net, _ = main1({"Ox": (OX, 1)}, {}, 5)
+    assert SUBGOAL_PLANNERS["none"](AndOrSearch(net, "me")) is None
+    assert isinstance(SUBGOAL_PLANNERS["combat-bound"](AndOrSearch(net, "me")), SubgoalPlanner)
+
+
+def test_the_agent_plays_the_planners_line_when_it_is_on() -> None:
+    net, marking = snares()
+    agent = AdversarialPlannerAgent(Stub(), first_pns_ms=60000, subgoal_planner="combat-bound", subgoal_share=0.9)
+    found, _ = ask(agent, net, marking)
+    assert found.status == "found" and agent._line is not None and agent._line["verified"] is True
+    assert net.transitions[agent._first_action(net, found.plan).transition].card == "Snare"  # type: ignore[union-attr]
+    assert agent.counters["subgoal.proven.single_block"] == 1 and agent.counters["pns.proven"] == 1
+
+
+def test_the_search_is_todays_when_it_is_off_and_when_it_finds_nothing() -> None:
+    net, marking = snares(life=20)  # no subgoal wins at 20 life
+    plain = AndOrSearch(net, "me")
+    plain.accelerate = True
+    expected = plain.prove(marking, max_nodes=60, max_seconds=60)
+    for name in ("none", "combat-bound"):
+        agent = AdversarialPlannerAgent(Stub(), pns_nodes=60, first_pns_ms=60000, subgoal_planner=name)
+        found, search = ask(agent, net, marking)
+        assert found.nodes == expected.nodes and agent.counters[f"pns.{expected.status}"] == 1
+        assert len(search._table) == len(plain._table) and dict(search.disproofs) == dict(plain.disproofs)
+        assert any(k.startswith("subgoal.") for k in agent.counters) is (name != "none")

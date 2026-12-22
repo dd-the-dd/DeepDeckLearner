@@ -87,10 +87,11 @@ from .effect_graph.comparator import (
     observed_view,
     view,
 )
-from .effect_graph.components import VetoMarginArbiter
+from .effect_graph.components import SUBGOAL_PLANNERS, VetoMarginArbiter
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
+from .effect_graph.subgoal import SubgoalPlanner, default_subgoal_planner
 from .forge_reference import target_players as _target_players
 from .loop_shortcut import loop_shortcut_response
 from .net_planner import (
@@ -138,8 +139,19 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                  prune_dead: bool = True, loop_acceleration: bool | None = None,
                  loop_seconds: float = LOOP_SECONDS, loop_shortcut: bool | None = None,
                  block_order: str | None = None, attack_order: str | None = None,
-                 reply_order: str | None = None, proof_gate: int | None = None) -> None:
+                 reply_order: str | None = None, proof_gate: int | None = None,
+                 subgoal_planner: str | None = None, subgoal_share: float = 0.25,
+                 subgoal_nodes: int = 4000) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
+        self.subgoal_planner = default_subgoal_planner() if subgoal_planner is None else subgoal_planner
+        """The planner run before the proof search at my first main phase
+        (`components.SUBGOAL_PLANNERS`): "none" (the default) or "combat-bound"
+        (`effect_graph/subgoal.py`). None: what `DEEPDECK_SUBGOAL_PLANNER` says."""
+        self.subgoal_share = subgoal_share
+        """The share of a decision's proof budget the planner may take; the search has the rest."""
+        self.subgoal_nodes = subgoal_nodes
+        """Positions the planner may expand toward its subgoals in one decision."""
+        self._planners: dict[int, tuple[PetriNet, SubgoalPlanner | None]] = {}
         self.attack_order = attack_order
         """The proof search's first proof numbers (`AndOrSearch.attack_order`,
         `components.ATTACK_ORDERS`): "relaxed" or "guaranteed-damage". None: the search's own
@@ -535,16 +547,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 budget = cap
                 self.counters["pns.deadlineCapped"] += 1
         deadline = time.perf_counter() + budget / 1000
-        andor.accelerate = self.loop_acceleration
-        andor.loop_budget = self._loop_budget(decision)
-        if self.block_order is not None:
-            andor.block_order = self.block_order
-        if self.attack_order is not None:
-            andor.attack_order = self.attack_order
-        if self.reply_order is not None:
-            andor.reply_order = self.reply_order
-        if self.proof_gate is not None:
-            andor.proof_gate = self.proof_gate
+        self._configure(andor, decision)
+        planned = self._plan_subgoals(decision, net, andor, marking, budget)
+        if planned is not None:
+            return self._adopt(decision, net, planned[0], marking, planned[1], started)
+        if self.subgoal_planner != "none":
+            budget = max(1.0, 1000 * (deadline - time.perf_counter()))  # what the planner left
         # the walk through block declarations gets one share of this decision's budget, across
         # the search and every round of `_verify_on`: past it the proof stays unverified
         andor.walk_budget, andor.walk_spent = VERIFY_WALK_SHARE * budget / 1000, 0.0
@@ -613,6 +621,57 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # only a disproof with proof is a dead position; an unproven one falls back as a budget
             status = "dead" if result.status == DISPROVEN else "budget"
             return net, SearchResult(status, nodes=result.nodes, seconds=result.seconds)
+        return self._adopt(decision, net, andor, marking, result, started)
+
+    def _configure(self, andor: AndOrSearch, decision: Decision) -> None:
+        """The agent's switches on a proof search, before it runs for `decision`."""
+        andor.accelerate = self.loop_acceleration
+        andor.loop_budget = self._loop_budget(decision)
+        if self.block_order is not None:
+            andor.block_order = self.block_order
+        if self.attack_order is not None:
+            andor.attack_order = self.attack_order
+        if self.reply_order is not None:
+            andor.reply_order = self.reply_order
+        if self.proof_gate is not None:
+            andor.proof_gate = self.proof_gate
+
+    def _plan_subgoals(self, decision: Decision, net: PetriNet, andor: AndOrSearch, marking: Mapping[str, float],
+                       budget: float) -> tuple[AndOrSearch, AdversarialResult] | None:
+        """The subgoal planner (`subgoal_planner`) on its share of `budget` (ms): the proof search
+        that holds its line's tree, and that proof, verified; None when it is off or found none.
+        Its counts go to the counters as `subgoal.<name>` (`SubgoalPlanner.counts`)."""
+        if self.subgoal_planner == "none":
+            return None
+        cached = self._planners.get(id(net))
+        with self.clock.phase("subgoal"):
+            if cached is None or cached[0] is not net:
+                if len(self._planners) > 16:
+                    self._planners.clear()
+                cached = self._planners[id(net)] = (net, SUBGOAL_PLANNERS[self.subgoal_planner](AndOrSearch(net, "me")))
+            planner = cached[1]
+            if planner is None:
+                return None
+            self._configure(planner.judge, decision)
+            planner.judge.holdings, planner.judge.card_value = andor.holdings, andor.card_value
+            planner.ban(self._banned)
+            result = planner.plan(marking, max_nodes=self.subgoal_nodes,
+                                  max_seconds=self.subgoal_share * budget / 1000)
+        for name, n in planner.counts.items():
+            self.counters[f"subgoal.{name}"] += n
+        if result is None or result.root is None:
+            return None
+        if not planner.judge.loops_fit(result.root):
+            self.counters["loop.overCap"] += 1  # not playable: the search looks for another line
+            return None
+        self._record(result)
+        self.counters[f"pns.{result.status}"] += 1
+        return planner.judge, result
+
+    def _adopt(self, decision: Decision, net: PetriNet, andor: AndOrSearch, marking: Mapping[str, float],
+               result: AdversarialResult, started: float) -> tuple[PetriNet, SearchResult]:
+        """Take a proof as the line to follow, unless the opponent's hidden hand makes it a risk."""
+        assert result.root is not None
         with self.clock.phase("hiddenRisk"):
             risk = self._hidden_risk(andor, result, marking)
         if risk is not None:

@@ -26,6 +26,10 @@ lines that get more damage through are tried first), `REPLY_ORDERS` (`strongest`
 checked against the blocks that let the least through first) and `PROOF_GATES` (`top-k`: a
 proof must survive those blocks before it is reported or played).
 
+One part runs before the `Search`, off by default: `SUBGOAL_PLANNERS` (`combat-bound`: search my
+own moves toward what the combat bound says is missing, the `Search` judging each position
+reached, `subgoal.py`).
+
 Which heuristic each part uses today:
 
 - `Search` (`pn-andor`): the relaxed h of both sides (`Relaxation`, `budgets=True`), each cached
@@ -69,6 +73,7 @@ from .search_state import (
     STRONGEST,
     WALK,
 )
+from .subgoal import COMBAT_BOUND, NONE, SubgoalPlanner, combat_bound_planner
 
 if TYPE_CHECKING:
     from deepdeck_agent import Agent, Decision, DecisionResponse
@@ -294,6 +299,11 @@ def top_k_gate(search: AndOrSearch, *, k: int = PROOF_GATE) -> AndOrSearch:
     return search
 
 
+def no_planner(judge: AndOrSearch) -> None:
+    """Today's behaviour: the proof search alone."""
+    return None
+
+
 def race_v1(search: AndOrSearch) -> Expectimax:
     """The expectimax whose leaf is today's `win_probability`: the race between the two relaxed
     clocks (`equity.race_equity`) plus `search.card_value` x cards up."""
@@ -367,6 +377,12 @@ REPLY_ORDERS: dict[str, Callable[..., AndOrSearch]] = {WALK: walk_replies, STRON
 PROOF_GATES: dict[str, Callable[..., AndOrSearch]] = {"none": no_gate, "top-k": top_k_gate}
 """(search) -> the same search, its gate set: `none` (today's, the default) or `top-k` (`k=`).
 `AndOrSearch.proof_gate` and `DEEPDECK_PROOF_GATE` set the same switch."""
+
+SUBGOAL_PLANNERS: dict[str, Callable[[AndOrSearch], SubgoalPlanner | None]] = {
+    NONE: no_planner, COMBAT_BOUND: combat_bound_planner}
+"""(a proof search of the planner's own) -> the planner run before the `Search` at my main phase:
+`none` (the default) or `combat-bound`. `AdversarialPlannerAgent.subgoal_planner` and
+`DEEPDECK_SUBGOAL_PLANNER` pick one."""
 
 POLICIES: dict[str, Callable[..., Agent]] = {"playbook-v2": playbook_v2}
 """(agent or nothing) -> a `MovePolicy`."""
