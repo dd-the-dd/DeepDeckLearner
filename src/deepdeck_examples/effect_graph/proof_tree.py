@@ -36,10 +36,12 @@ FILTERED = "filtered"
 HORIZON = "horizon"
 REAL = "real"
 LOOP_CUT = "loop"
-DISPROOF_SOURCES = (CUT, CAPPED, EXTRAPOLATION, FILTERED, HORIZON, LOOP_CUT, REAL)
+UNSERVED = "unserved"
+DISPROOF_SOURCES = (CUT, CAPPED, EXTRAPOLATION, FILTERED, HORIZON, LOOP_CUT, REAL, UNSERVED)
 """Where a disproven leaf's dn = 0 came from (`AndOrSearch.disproofs`): `CUT` a cycle cut (`_run`),
 `CAPPED` a relaxation out of layers, `EXTRAPOLATION` a relaxation's unsure extrapolation,
-`FILTERED` my moves filtered down to none, `HORIZON` the turn's end with a later win still possible
+`FILTERED` my moves filtered down to none, `UNSERVED` a request every pass waits for and that
+nothing in the net can serve (`AndOrSearch.unserved`: a gap of the net, not of the game), `HORIZON` the turn's end with a later win still possible
 in the relaxation; `REAL` a proof of the loss (a lost game, a sound inf h, no legal move, the
 turn's end with no win left in the relaxation). Every source but `REAL` sets `Node.cut`, except
 `LOOP_CUT`: loop acceleration's limits (a pump learned after a disproof, a loop at its cap), counted
