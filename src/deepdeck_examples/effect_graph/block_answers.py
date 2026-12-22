@@ -326,7 +326,7 @@ class BlockAnswers(ProofTable):
         """Whether the opponent is still in the game at the end of combat when, from a block
         declaration, both sides only pass (a draw waiting is made first): combat damage, deaths
         and losses settle on the way. A step with no pass (a choice of mine left to make) counts
-        as survived."""
+        as survived, and so does a draw that may give different cards: the search answers each."""
         current: Mapping[str, float] = marking
         end = phase_place(self.player, "endCombat")
         for _ in range(COMBAT_PASSES):
@@ -335,7 +335,10 @@ class BlockAnswers(ProofTable):
             if current.get(end, 0.0) >= 1 or not self.my_turn(current):
                 return True
             ready = self.net.enabled_transitions(current)
-            step = next((t for t in ready if t.kind == "draw"), None) or next((t for t in ready if t.kind == "pass"), None)
+            draws = [t for t in ready if t.kind == "draw"]
+            if len({(t.side, t.card) for t in draws}) > 1:
+                return True
+            step = next(iter(draws), None) or next((t for t in ready if t.kind == "pass"), None)
             if step is None:
                 return True
             current = self.net.settle(self.net.fire(current, step))
