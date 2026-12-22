@@ -16,11 +16,17 @@ and damage arcs, the conditions that would close the gap:
 | `blocker_cap` | the guard that lets a second creature join the block closed, and then the `trample` condition for each blocker alone |
 | `cant_block` | a prohibition guard on a block, true now, made false: one that makes the attack lethal alone, else a set of them that does |
 | `kept_home` | what keeps a creature of mine from attacking gone, when the attack with it is lethal: a prohibition on the attack lifted, the mana an attack tax asks for kept (or its source gone) |
-| `direct_damage` | the defender's life down to what the attack takes anyway, by losses outside combat (a ping, a drain, burn); and down to nothing, with no attack at all |
+| `direct_damage` | the defender's life down to what the attack takes anyway, by losses outside combat (a ping, a drain, burn); and down to nothing, with no attack at all; the same for its poison counters |
 
 **Life lost outside combat** counts with combat damage: where a move of mine or a trigger can take life
 before combat, the conditions on an attacker's damage read it too (`Shortfall.drained`), so a pump and
 a ping add up. `direct_damage` is the one subgoal proposed where there is no attack to read.
+
+**Two totals.** An attacker with infect gives poison counters, the others take life, and each condition
+aims at the total its attacker deals to (`Shortfall.short`): what is missing there, what the other
+attackers add to that same total, and what moves outside combat add to it (`drained`: proliferate or
+a poison counter given count with infect as a ping does with life). A kind that gains infect
+is asked for the whole of the other total.
 
 **An attack tax.** Where my attack costs mana, every condition on the attack comes with one more: my
 sources left can still pay for the attackers it counts (`Shortfall.paid`). Where they cannot pay for
@@ -34,7 +40,7 @@ only looks for it, and the proof search judges each position reached.
 be wrong. A gate needs the right number; a subgoal only needs to point somewhere, and the proof
 search judges what it leads to. So where the reason is an effect on top of a combat the bound does
 read (`ESTIMATED`), the subgoals are read as if that effect did nothing, and counted
-(`Shortfall.estimated`). Where the damage or the blocks themselves are not read (`infect`, a cost to
+(`Shortfall.estimated`). Where the damage or the blocks themselves are not read (`mixed`, a cost to
 block, a weight that is not linear) nothing is proposed; a kind with such arcs is left out; a guard
 whose right side is not linear has no opposite here. Each is counted under its name. First and
 double strike and the block triggers the bound reads change the numbers in these conditions, not
@@ -57,9 +63,9 @@ from functools import cached_property
 
 from .adversarial import AndOrSearch
 from .block_answers import block_parts
-from .combat_bound import MUST_BLOCK, AttackerArcs, blocker_cap, cant_block, join, menace
+from .combat_bound import MUST_BLOCK, AttackerArcs, Dealt, blocker_cap, cant_block, join, menace
 from .mover import Mover
-from .petri import Guard, Lin, Transition
+from .petri import POISON, Guard, Lin, Transition, expr_reads
 from .relaxed import INF
 
 NOT_BEFORE_COMBAT = frozenset({"pass", "attack", "block", "draw", "assign", "strike", "hit"})
@@ -163,13 +169,15 @@ class Shortfall:
         self.estimated: Counter[str] = Counter()
         """Why the numbers here are an estimate (`ESTIMATED`), by the bound's reason."""
         self.missing = 0.0
-        """The damage the attack lacks to be lethal (0: lethal, or no attack to read)."""
+        """The damage the attack lacks to be lethal by the nearer of the two totals, in life
+        (`CombatModel.damage_through`; 0: lethal, or no attack to read)."""
         self.blocked: Mapping[str, float] | None = None
         """The attack with the block that lets the least through declared; None: no attack read."""
-        self.least = 0.0
-        """The damage the attack deals through that block (0: no attack read)."""
-        self.life = self._life(marking)
-        """The defender's life as it blocks (now, when no attack is read)."""
+        self.least = Dealt(0.0, 0.0)
+        """The life and the poison the attack deals through that block (0: no attack read)."""
+        self.left = self.model.left(marking)
+        """The life the defender has as it blocks, and the poison counters it can still take (now,
+        when no attack is read)."""
         position = search._blocks_position(marking)
         if position is None:
             return
@@ -188,28 +196,41 @@ class Shortfall:
         if best is None:  # no declaration found obeys the block requirements
             self.estimated[MUST_BLOCK] += 1
             best = (self.model.damage_through(position), ())
-        self.least = best[0]
         for tid in best[1]:
             declared = self.net.fire(declared, tid)
         self.position = position
         self.blocked = declared
         self.declared = self.model.as_damage_begins(self.model.resolved(declared))
-        self.life = self._life(position)
-        self.missing = max(0.0, self.life - self.least)
+        self.least = self.model.dealt(declared)
+        self.left = self.model.left(position)
+        self.missing = max(0.0, self.life - best[0])
+
+    @property
+    def life(self) -> float:
+        return self.left.life
+
+    def short(self, poison: bool) -> float:
+        """What the attack lacks to be lethal by one of the two totals alone."""
+        return max(0.0, self.left[poison] - self.least[poison])
 
     @cached_property
     def burns(self) -> bool:
         """A move of mine or a trigger may take the defender's life before combat. (Read when a
         condition asks: most positions valued ask for none.)"""
-        life = f"lifeLost:{self.opponent}"
-        return any(p == life and w.constant() != 0 for t in self.net.transitions.values()
+        return self._grows(f"lifeLost:{self.opponent}")
+
+    @cached_property
+    def poisons(self) -> bool:
+        """The same for its poison counters. What only adds to those there (proliferate) counts once
+        it has one."""
+        return self._grows(f"poison:{self.opponent}")
+
+    def _grows(self, total: str) -> bool:
+        some = self.marking.get(total, 0.0) > 0
+        return any(p == total and w.constant() != 0 and (some or total not in expr_reads(w))
+                   for t in self.net.transitions.values()
                    if (t.urgent or t.side in (None, self.player)) and t.kind not in NOT_BEFORE_COMBAT
                    for p, w in t.outputs)
-
-    def _life(self, marking: Mapping[str, float]) -> float:
-        them = self.opponent
-        return marking.get(f"startLife:{them}", 0.0) + marking.get(f"lifeGained:{them}", 0.0) \
-            - marking.get(f"lifeLost:{them}", 0.0)
 
     def paid(self, position: Mapping[str, float]) -> Guard | None:
         """My mana sources left pay what the attack declared at `position` costs (one unit of mana per
@@ -227,8 +248,12 @@ class Shortfall:
         sources = Lin(0.0, tuple((n, place, False) for place, n in sorted(made.items()) if n > 0), LOW)
         return at_least(add(sources, owed, -1.0), 0.0)
 
-    def drained(self, form: Lin) -> Lin:
-        """`form`, a damage, with the life the defender loses from here on outside combat."""
+    def drained(self, form: Lin, poison: bool = False) -> Lin:
+        """`form`, a damage, with the life the defender loses from here on outside combat (`poison`:
+        with the poison counters it gets)."""
+        if poison:
+            total = f"poison:{self.opponent}"
+            return add(form, Lin(-self.marking.get(total, 0.0), ((1.0, total, False),), LOW)) if self.poisons else form
         if not self.burns:
             return form
         lost, gained = f"lifeLost:{self.opponent}", f"lifeGained:{self.opponent}"
@@ -297,11 +322,16 @@ class Shortfall:
             total = add(total, self._now(weight))
         return total
 
-    def need(self, arcs: AttackerArcs) -> float:
-        """What one attacker of the kind must get through, the others dealing what they do now."""
+    def need(self, arcs: AttackerArcs, variant: AttackerArcs | None = None) -> float:
+        """What one attacker of the kind must get through, the others dealing what they do now.
+        `variant`: once it is of that kind, toward the total that one deals to."""
+        if variant is not None and variant.poison != arcs.poison:
+            return self.short(variant.poison)  # it adds nothing to that total now
         through = sum(self.declared.get(arcs.place, 0.0) * w.value(self.declared) for w in arcs.hits)
-        through += self.model.tramples(arcs, self.declared) - self.model.healed(arcs, self.declared)
-        return self.missing + through / max(1.0, self.count.get(arcs.place, 1.0))
+        through += self.model.tramples(arcs, self.declared)
+        if not arcs.poison:
+            through -= self.model.healed(arcs, self.declared)
+        return self.short(arcs.poison) + through / max(1.0, self.count.get(arcs.place, 1.0))
 
     def first_blocks(self, arcs: AttackerArcs) -> list[Transition]:
         return [t for t in arcs.blocks if not join(t)]
@@ -331,9 +361,10 @@ class Shortfall:
 
     def healed(self, arcs: AttackerArcs) -> dict[str, float]:
         """Per creature that may block the kind alone, by its place: the life its strikes give the
-        opponent (lifelink), as it is now. Only those that give some."""
+        opponent (lifelink), as it is now. Only those that give some; none where the kind deals
+        poison, which no life makes up for."""
         out: dict[str, float] = {}
-        for t in self.first_blocks(arcs) if arcs.gains else ():
+        for t in self.first_blocks(arcs) if arcs.gains and not arcs.poison else ():
             names = block_parts(t)[3]
             life = self.model.healed(arcs, {**self.marking, **{p: w.value(self.marking) for p, w in t.outputs}})
             if len(names) == 1 and life > 0:
@@ -360,9 +391,10 @@ class Shortfall:
 
 def _alone(gap: Shortfall, arcs: AttackerArcs, variant: AttackerArcs, primitive: str, left: float) -> Subgoal:
     """`variant` unblocked (at most `left` creatures able to block it) and strong enough."""
-    need = gap.need(arcs)
+    need = gap.need(arcs, variant)
     return Subgoal(primitive, f"{gap.kind(variant)} unblocked for {need:g}",
-                   (gap.present(variant), at_most(gap.blockers(variant), left), at_least(gap.drained(gap.power(variant)), need)))
+                   (gap.present(variant), at_most(gap.blockers(variant), left),
+                    at_least(gap.drained(gap.power(variant), variant.poison), need)))
 
 
 def _by_blockers(gap: Shortfall, primitive: str) -> list[Subgoal]:
@@ -386,7 +418,7 @@ def unblocked_goals(gap: Shortfall) -> list[Subgoal]:
         # pumps kept per player land with the first unblocked hit: one attacker must get past
         form = gap._now(rider)
         out.append(Subgoal("unblocked", "the pumps on an unblocked attacker",
-                           (at_least(gap.drained(form), form.value(gap.marking) + gap.missing), at_most(blockers, attackers - 1))))
+                           (at_least(gap.drained(form), form.value(gap.marking) + gap.short(False)), at_most(blockers, attackers - 1))))
     return out
 
 
@@ -399,12 +431,19 @@ def menace_goals(gap: Shortfall) -> list[Subgoal]:
 
 
 def single_block_goals(gap: Shortfall) -> list[Subgoal]:
-    """How many blockers the attack can face and still be lethal, each stopping the most it can."""
+    """How many blockers the attack can face and still be lethal, each stopping the most it can: by
+    the attackers that take life, by those that give poison."""
+    return [*_single_block(gap, False), *_single_block(gap, True)]
+
+
+def _single_block(gap: Shortfall, poison: bool) -> list[Subgoal]:
     total = 0.0
     stops: list[tuple[int, float]] = []
     """Per attacker that can be blocked: (the creatures it takes, the damage that stops)."""
     legal: set[str] = set()
     for arcs in gap.attacking:
+        if arcs.poison != poison:
+            continue
         power = gap.power(arcs).value(gap.marking)
         count = int(gap.count[arcs.place])
         total += count * power
@@ -417,13 +456,13 @@ def single_block_goals(gap: Shortfall) -> list[Subgoal]:
         size = 2 if any(menace(t) for t in gap.first_blocks(arcs)) else 1
         stops += [(size, power - min(over, default=0.0))] * count
     blockers = int(sum(gap.marking.get(p, 0.0) for p in legal))
-    if total < gap.life or not stops:
+    if total < gap.left[poison] or not stops:
         return []  # not lethal even with nobody to block
     best = [0.0] * (blockers + 1)
     for size, stopped in stops:
         for n in range(blockers, size - 1, -1):
             best[n] = max(best[n], best[n - size] + stopped)
-    left = max(n for n in range(blockers + 1) if total - best[n] >= gap.life)
+    left = max(n for n in range(blockers + 1) if total - best[n] >= gap.left[poison])
     if left >= blockers:
         return []  # the count alone does not explain the shortfall (creatures joining a trampler's block)
     return [Subgoal("single_block", f"at most {left} creatures able to block", (at_most(sorted(legal), left),))]
@@ -436,7 +475,7 @@ def _over_each(gap: Shortfall, variant: AttackerArcs, need: float) -> tuple[Guar
     healed = gap.healed(variant)
     return tuple(Guard(place, "<=", Lin(BIG * (form.const - need - healed.get(place, 0.0) + 1.0),
                                         tuple((BIG * c, p, False) for c, p, _ in form.terms), 0.0))
-                 for place, form in sorted((p, gap.drained(f)) for p, f in gap.excess(variant).items()))
+                 for place, form in sorted((p, gap.drained(f, variant.poison)) for p, f in gap.excess(variant).items()))
 
 
 def trample_goals(gap: Shortfall) -> list[Subgoal]:
@@ -446,7 +485,7 @@ def trample_goals(gap: Shortfall) -> list[Subgoal]:
             excess = gap.excess(variant)
             if not excess:
                 continue
-            need = gap.need(arcs)
+            need = gap.need(arcs, variant)
             if gap.capped(variant):
                 over = _over_each(gap, variant, need)
             else:
@@ -455,7 +494,7 @@ def trample_goals(gap: Shortfall) -> list[Subgoal]:
                 healed = gap.healed(variant)
                 walls = tuple((-max(0.0, add(power, form, -1.0).value(gap.marking)) - healed.get(place, 0.0), place, False)
                               for place, form in sorted(excess.items()))
-                over = (at_least(gap.drained(add(power, Lin(0.0, walls, LOW))), need),)
+                over = (at_least(gap.drained(add(power, Lin(0.0, walls, LOW)), variant.poison), need),)
             out.append(Subgoal("trample", f"{gap.kind(variant)} tramples over for {need:g}",
                                (gap.present(variant), *over)))
     return out
@@ -476,7 +515,7 @@ def blocker_cap_goals(gap: Shortfall) -> list[Subgoal]:
                 if closed is None:
                     gap.abstained["blocker_cap"] += 1
                     continue
-                need = gap.need(arcs)
+                need = gap.need(arcs, variant)
                 out.append(Subgoal("blocker_cap", f"one blocker at most on {gap.kind(variant)}, over it for {need:g}",
                                    (gap.present(variant), closed, *_over_each(gap, variant, need))))
     return out
@@ -545,16 +584,16 @@ def kept_home_goals(gap: Shortfall) -> list[Subgoal]:
 
 def direct_damage_goals(gap: Shortfall) -> list[Subgoal]:
     """The defender's life down to what the attack takes through every block; and to nothing, for a win
-    that needs no attack (or whose moves tap the attackers)."""
-    if not gap.burns:
-        return []
+    that needs no attack (or whose moves tap the attackers). The same for its poison counters."""
     them = gap.opponent
-    left = Lin(0.0, ((1.0, f"startLife:{them}", False), (1.0, f"lifeGained:{them}", False)), LOW)
     price = None if gap.blocked is None else gap.paid(gap.position)
-    return [Subgoal(DIRECT_DAMAGE, f"{life:g} life left before combat",
-                    (Guard(f"lifeLost:{them}", ">=", add(left, Lin(-life))),
-                     *([price] if price is not None and life else ())))
-            for life in sorted({max(0.0, gap.least), 0.0}, reverse=True)]
+    all_life = Lin(0.0, ((1.0, f"startLife:{them}", False), (1.0, f"lifeGained:{them}", False)), LOW)
+    totals = [("life", f"lifeLost:{them}", all_life, gap.least.life)] if gap.burns else []
+    if gap.poisons:
+        totals.append(("poison counters", f"poison:{them}", Lin(float(POISON)), gap.least.poison))
+    return [Subgoal(DIRECT_DAMAGE, f"{left:g} {what} left before combat",
+                    (Guard(place, ">=", add(whole, Lin(-left))), *([price] if price is not None and left else ())))
+            for what, place, whole, dealt in totals for left in sorted({max(0.0, dealt), 0.0}, reverse=True)]
 
 
 GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
@@ -581,7 +620,8 @@ def falls_short(search: AndOrSearch, marking: Mapping[str, float]) -> bool:
 
 def after_combat(search: AndOrSearch, marking: Mapping[str, float]) -> tuple[int, float] | None:
     """What a win after combat still takes from a main-phase position: (my casts and activations in
-    the relaxed plan that finishes it this turn, the defender's life then), once I attack with
+    the relaxed plan that finishes it this turn, the life the defender has left then, or the poison
+    counters it can still take when those are fewer and it has some), once I attack with
     everything against the block that lets the least through and both sides pass to the end of
     combat. (0, 0) when that wins by itself; None when my cards left cannot finish it this turn, even
     relaxed, or when there is no attack to read. It orders positions and proves nothing."""
@@ -601,8 +641,9 @@ def finish(search: AndOrSearch, blocked: Mapping[str, float]) -> tuple[int, floa
         return (0, 0.0) if over == "win" else None
     if not search.my_turn(end):
         return None
-    them = search.opponent
-    life = end.get(f"startLife:{them}", 0.0) + end.get(f"lifeGained:{them}", 0.0) - end.get(f"lifeLost:{them}", 0.0)
+    life, poison = search._combat_model().left(end)
+    if poison < POISON:
+        life = min(life, poison)
     for position, further in ((end, 0), (declared, IN_COMBAT)):
         left = _this_turn(search, position)
         if left is not None:

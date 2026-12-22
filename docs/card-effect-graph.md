@@ -1384,14 +1384,17 @@ one block primitive. It only orders the search's work: every reply is still play
 | an effect on a blocked attacker | a move of mine is an option I may leave; one that writes nothing the damage reads contributes nothing | `combat_effects.py`, `blocked_effect` |
 
 The number is the damage dealt when both players only pass after the blocks, less the life a block
-trigger or a blocker with lifelink gives the defender (under 0 when it gains more than it takes). It is kept low where it is not exact: a double striker's second strike
+trigger or a blocker with lifelink gives the defender (under 0 when it gains more than it takes).
+Infect gives the defender poison counters, so there are two totals, life and poison, which never add up
+(`CombatModel.dealt`). As one number, poison is scaled to reach the life left when it reaches the
+counters missing to 10 (those already there count), and the larger of the two is taken. It is kept low where it is not exact: a double striker's second strike
 counts the blockers as if the first had left no damage on them.
 
 **Unknown primitive, no bound.** A combat that involves anything else gives no bound, and the
 search does there what it does without one. The reasons are counted by name
 (`AdversarialResult.verify["boundAbstained"]`, the agent's `bound.abstained.<primitive>`):
-`infect`, `lifelink` (a blocker gains life in the regular damage step while an attacker of mine
-strikes in the first one, and may win before the gain), `blockCost` (a block with a cost or a limit), `guard:<place>`
+`mixed` (a creature that deals both life loss and poison), `lifelink` (a blocker gains life in the regular
+damage step while an attacker of mine strikes in the first one, and may win or kill it before the gain), `blockCost` (a block with a cost or a limit), `guard:<place>`
 (a guard of another shape on a block), `damage` (a damage weight that is not linear), `mustBlock`
 (no declaration found obeys the block requirements), `block` (a block of another shape), and three families that say why:
 
@@ -1454,6 +1457,11 @@ also asks for the mana that attack costs, so a line that spends it does not reac
 combat (a ping, a drain, burn), it counts with combat damage: the conditions on an attacker's damage
 read the life lost since the root too, so a pump and a ping add up. `direct_damage` is also proposed
 where there is no attack to read, or where the bound abstains on it.
+
+**Poison.** Each condition aims at the total its attacker deals to: the poison counters missing for a
+creature with infect (or one that gains it), the life left for the others. Counters given outside combat
+count with infect as a ping does with life, and `direct_damage` has the same two subgoals for them.
+Proliferate counts once the opponent has a counter.
 
 First and double strike and the bounded block triggers change the numbers in these conditions.
 Where the bound abstains because it cannot read the damage or the blocks there is no subgoal on the attack. Where

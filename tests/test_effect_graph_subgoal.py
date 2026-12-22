@@ -21,6 +21,7 @@ from test_effect_graph_combat_bound import (
     DRAKE,
     LONER,
     OX,
+    RAT,
     RHINO,
     ROGUE,
     SLAYER,
@@ -40,6 +41,7 @@ from deepdeck_examples.effect_graph.adversarial import INF, AndOrSearch, Holding
 from deepdeck_examples.effect_graph.components import SUBGOAL_PLANNERS
 from deepdeck_examples.effect_graph.petri import (
     Guard,
+    Least,
     Lin,
     PetriNet,
     Transition,
@@ -47,6 +49,7 @@ from deepdeck_examples.effect_graph.petri import (
     const,
     initial_marking,
     sorcery_window,
+    tokens,
 )
 from deepdeck_examples.effect_graph.subgoal import (
     BARREN,
@@ -231,10 +234,10 @@ def test_trample_over_a_first_striker_that_kills_it_asks_for_it_to_be_gone() -> 
 
 
 def test_no_subgoal_where_the_bound_abstains_or_the_attack_is_lethal() -> None:
-    rat: Board = {"Rat": (creature("Rat", 2, 2, "infect"), 1)}
-    net, marking = main1(rat, {"Bear": (BEAR, 1)}, 5)
+    net, marking = main1({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, 5)
+    net.transitions["hit:me:Ox:combatDamage"].outputs.append(("poison:opponent", const(1)))  # both totals at once
     goals, abstained = propose(AndOrSearch(net, "me"), marking)
-    assert goals == [] and abstained == {"infect": 1}
+    assert goals == [] and abstained == {"mixed": 1}
     net, marking = main1({"Ox": (OX, 1)}, {}, 5)
     assert propose(AndOrSearch(net, "me"), marking) == ([], {})
     assert set(GENERATORS) == {"unblocked", "evasion", "menace", "single_block", "trample", "blocker_cap", "cant_block",
@@ -307,6 +310,47 @@ def test_the_planner_wins_with_no_attack_at_all() -> None:
     assert planner.counts["proven.direct_damage"] == 1
     assert [s.transition for steps, side in result.line if side == "me" for s in steps] == ["ping", "ping"]
     assert planner.plan({**marking, "startLife:opponent": 5.0}, max_seconds=60) is None
+
+
+def taint(net: PetriNet, marking: dict[str, float], fuel: int) -> dict[str, float]:
+    """An ability of my first main phase that adds one poison counter where there is one, `fuel` times."""
+    net.add(Transition("taint", "activate", "me", inputs=[("fuel:me", const(1))], reads=[("phase:me:main1", const(1))],
+                       outputs=[("poison:opponent", Least(const(1), tokens("poison:opponent")))]))
+    return {**marking, "fuel:me": float(fuel)}
+
+
+def test_an_infect_attack_asks_for_the_poison_missing() -> None:
+    net, marking = main1({"Rat": (RAT, 1), "Ox": (OX, 1)}, {}, 20)
+    marking["poison:opponent"] = 7.0
+    search = AndOrSearch(net, "me")
+    assert falls_short(search, marking) and not falls_short(search, {**marking, "poison:opponent": 8.0})
+    goals = goals_of(net, marking, "unblocked")
+    assert reached(goals, marking, boostEot__me__Rat=1)  # 3 counters, whatever the life left
+    assert not reached(goals, marking, boostEot__me__Ox=14) and reached(goals, marking, boostEot__me__Ox=15)
+
+
+def test_poison_given_outside_combat_counts_with_infect() -> None:
+    net, marking = main1({"Rat": (RAT, 1)}, {}, 20)
+    marking = taint(net, marking, 3)
+    assert goals_of(net, marking, "direct_damage") == []  # nothing to add to yet
+    marking["poison:opponent"] = 6.0
+    direct = goals_of(net, marking, "direct_damage")
+    assert [reached([g], marking, poison__opponent=n) for n in (7, 8, 9, 10) for g in direct] == \
+        [False, False, True, False, True, False, True, True]  # the 2 of the Rat, or all 10
+    assert SubgoalSearch(net).distance(direct[0])(marking) == 2.0  # one counter at a time
+    alone = goals_of(net, marking, "unblocked")
+    assert not reached(alone, marking, boostEot__me__Rat=1)
+    assert reached(alone, marking, boostEot__me__Rat=1, poison__opponent=7)
+
+
+def test_the_planner_wins_by_poison() -> None:
+    net, marking = main1({"Rat": (RAT, 1)}, {}, 20)
+    marking = {**taint(net, marking, 1), "poison:opponent": 7.0}
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.status == "proven" and result.verified is True
+    assert not any(k.startswith("abstained") for k in planner.counts)
+    assert "taint" in [s.transition for steps, side in result.line if side == "me" for s in steps]
 
 
 def test_an_attack_tax_is_paid_for_the_attackers_that_deal_the_most() -> None:

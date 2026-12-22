@@ -228,16 +228,24 @@ class Levers:
         return self.steps(left - right, self.down.get(g.place, 0.0)), self.lift(g.rhs, left, m)
 
 
+def _most(e: Expr) -> float:
+    """The most a weight can be: its constant, the constant side of the smaller of two (one more
+    counter where there is one), else `inf`."""
+    if isinstance(e, Least):
+        return min(_most(e.a), _most(e.b))
+    amount = e.constant()
+    return INF if amount is None else amount
+
+
 def changes(t: Transition) -> dict[str, float]:
-    """What a transition adds to each place less what it takes (`inf` for an amount read from
-    the marking), mana left out."""
+    """What a transition adds to each place less what it takes (the most it can be, `_most`),
+    mana left out."""
     out: dict[str, float] = {}
     for sign, arcs in ((1.0, t.outputs), (-1.0, t.inputs)):
         for place, weight in arcs:
             if place.startswith("mana:"):
                 continue
-            amount = weight.constant()
-            moved = sign * (INF if amount is None else amount)
+            moved = sign * _most(weight)
             total = out.get(place, 0.0) + moved
             out[place] = moved if math.isnan(total) else total
     return {p: v for p, v in out.items() if v}
@@ -800,10 +808,10 @@ class SubgoalPlanner:
               deadline: float) -> AdversarialResult | None:
         searches: list[tuple[Effort, Iterator[Reached | None]]] = []
         burning: list[tuple[Effort, Iterator[Reached | None]]] = []
-        life = f"lifeLost:{self.judge.opponent}"
+        totals = {f"lifeLost:{self.judge.opponent}", f"poison:{self.judge.opponent}"}
         for goal, far in self._goals(root, goals, deadline):
             effort = Effort(far)
-            burns = any(life in (g.place, *expr_reads(g.rhs)) for g in goal.conditions)
+            burns = any(not totals.isdisjoint((g.place, *expr_reads(g.rhs))) for g in goal.conditions)
             (burning if burns else searches).append((effort, self.reacher.reach(root, goal, deadline, effort)))
         if goals is None:
             effort = Effort(UNPAID)
