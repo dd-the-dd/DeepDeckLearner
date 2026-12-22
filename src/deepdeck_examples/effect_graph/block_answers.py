@@ -16,6 +16,7 @@ from typing import Any
 
 from .landmarks import Landmarks, expr_places
 from .petri import Transition, phase_place
+from .petri_net import by_chance
 from .proof_table import ProofTable
 from .proof_tree import BlockWalk, Node
 from .search import Step, marking_key
@@ -335,7 +336,7 @@ class BlockAnswers(ProofTable):
             if current.get(end, 0.0) >= 1 or not self.my_turn(current):
                 return True
             ready = self.net.enabled_transitions(current)
-            draws = [t for t in ready if t.kind == "draw"]
+            draws = [t for t in ready if by_chance(t)]
             if len({(t.side, t.card) for t in draws}) > 1:
                 return True
             step = next(iter(draws), None) or next((t for t in ready if t.kind == "pass"), None)

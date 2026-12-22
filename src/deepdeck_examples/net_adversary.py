@@ -2744,7 +2744,7 @@ def _plan_discards(net: PetriNet, plan: Sequence[Step], step: Step | None) -> li
         if t.kind not in NOT_ACTIONS:
             break
         card = t.provenance.get("discards")
-        if t.kind != "discard" or t.side != "me" or not isinstance(card, str):
+        if t.kind != "discard" or t.side != "me" or not isinstance(card, str) or t.provenance.get("random"):
             continue
         request = str(t.provenance.get("request") or "")
         source = _fold(request.split(":", 1)[1].split("@", 1)[0]) if request.startswith("discardUnless:") else None

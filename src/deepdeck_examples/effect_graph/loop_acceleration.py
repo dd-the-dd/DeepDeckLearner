@@ -19,6 +19,7 @@ from typing import Any
 from .children import ChildGenerator
 from .loop_steps import LOOP, NOT_PROMPTS, loop_body, loop_id
 from .petri import Transition, Unless, phase_place
+from .petri_net import by_chance
 from .proof_tree import LOOP_CUT, Node
 from .relaxed import CHOICES
 from .search import Step, marking_key
@@ -119,7 +120,7 @@ class LoopAcceleration(ChildGenerator):
                 return None
             for s in steps:
                 t = self.net.transitions.get(s.transition)
-                if t is None or t.kind == "draw":
+                if t is None or by_chance(t):
                     return None
             moves.append(tuple(steps))
         return tuple(moves) if moves else None
@@ -330,7 +331,7 @@ class LoopAcceleration(ChildGenerator):
             return None
         action = steps[at]
         t = net.transitions.get(action.transition)
-        if t is None or t.kind == "draw":
+        if t is None or by_chance(t):
             return None
         if self._my_ids is None:
             self._my_ids = frozenset(x.id for x in [*self.my_moves.choices, *self.my_moves.forced])

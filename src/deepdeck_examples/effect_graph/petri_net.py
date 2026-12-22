@@ -572,6 +572,11 @@ def carried(place: str) -> Lin:
     return Lin(0.0, ((1.0, place, False),), floor=-1e9)
 
 
+def by_chance(t: Transition) -> bool:
+    """Whether which move of its kind is made is nobody's choice: a draw, a card discarded at random."""
+    return t.kind == "draw" or bool(t.provenance.get("random"))
+
+
 APPROX_PREFIX = "approx"
 """The places a move that approximates the rules fills (`approxCounters`, `approxTargets`,
 `mark_approximate`): a proof whose positions hold one rests on an approximation, and the

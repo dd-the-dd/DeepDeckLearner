@@ -19,6 +19,7 @@ from .petri_ir import (
     _kicker_branch,
     _node_at,
     _number,
+    _random_unread,
     _target_controllers,
     _target_decision,
 )
@@ -763,17 +764,21 @@ class ZonesBuilder(TargetsBuilder):
         is named), and a forced one ends the request on an empty hand. The opponent's hand is
         hidden: their discard is forced and unnamed (their named cards stay), as many as the hand
         holds up to the count. With a way out ("unless you discard a land"), I may instead discard
-        one card the filter accepts while the whole count still waits."""
+        one card the filter accepts while the whole count still waits. A discard at random
+        (`discardReq:<player>:random`) has the same moves, marked `random`: chance makes one of them, not me
+        (`by_chance`, `ChildGenerator._chance`)."""
         requests = sorted(p for p in self.net.places if p.startswith("discardReq:")) + sorted(self.discard_unless)
         waits = [Guard(place, "<=", const(0), ORDER) for place in requests]
         for place in requests:
-            q = self.discard_unless[place][0] if place in self.discard_unless else place.split(":", 1)[1]
+            q = self.discard_unless[place][0] if place in self.discard_unless else place.split(":")[1]
             hand = f"hand:{q}"
             after = [Guard(f"drawReq:{q}", "<=", const(0), ORDER)] if f"drawReq:{q}" in self.net.places else []
-            tag = "" if place.startswith("discardReq:") else f"@{place.split(':', 1)[1].rsplit(':', 1)[0]}"
+            random = place.startswith("discardReq:") and place.endswith(":random")
+            tag = "@random" if random else "" if place.startswith("discardReq:") else \
+                f"@{place.split(':', 1)[1].rsplit(':', 1)[0]}"
             base = f"discard:{q}{tag}"
             moved = [(f"gy:{q}", const(1)), (f"discarded:{q}", const(1))]
-            prov = {"request": place}
+            prov: dict[str, Any] = {"request": place, **({"random": True} if random else {})}
             self.net.add(Transition(
                 f"{base}:none", "discard", q, None, f"{q} has no card left to discard",
                 inputs=[(place, const(1))], guards=[Guard(hand, "<=", const(0)), *after], urgent=True,
@@ -794,7 +799,7 @@ class ZonesBuilder(TargetsBuilder):
                 self.net.add(Transition(
                     f"{base}:hidden?", "discard", q, None, f"{q} discards a card the net does not name",
                     guards=[hidden, *after], **unnamed))  # type: ignore[arg-type]
-            if place.startswith("discardReq:"):
+            if place.startswith("discardReq:") and not random:
                 self._named_request_discards(place, q, names)
             way_out = self.discard_unless.get(place)
             for c in names:
@@ -936,14 +941,16 @@ class ZonesBuilder(TargetsBuilder):
         among the top N looked at (`lookedAt`) is one of those N: the known top ones, or any card
         when the library holds no more than N. And a move that reveals cards until some are found,
         or takes those of a kind among the top ones, gives a number of cards the net averages:
-        marked `averaged`, no proof plays it (`ChildGenerator.my_children`). Mine only: a pick of
+        marked `averaged`, no proof plays it (`ChildGenerator.my_children`). Nor does it play a move
+        that takes a card at random other than by a discard (`_random_unread`): its variants name the
+        card as if I chose it. Mine only: a pick of
         the opponent's is left as free as it can be. Run once every transition exists."""
         library = "lib:me"
         names = sorted(p.split(":", 2)[2] for p in self.net.places if p.startswith(f"{library}:"))
         for t in self.net.transitions.values():
             if t.side != "me":
                 continue
-            if self._reveals_averaged(t):
+            if self._reveals_averaged(t) or self._picks_at_random(t):
                 t.provenance = {**t.provenance, "averaged": True}
             name = t.provenance.get("picks")
             if t.kind == "draw" or name not in names or not any(p == f"{library}:{name}" for p, _ in t.inputs):
@@ -956,6 +963,20 @@ class ZonesBuilder(TargetsBuilder):
                 tops = tuple((BIG_GUARD, f"top:me:{depth}:{name}", False)
                              for depth in range(1, min(int(looked), self.known_depth) + 1))
                 t.guards.append(Guard(library, "<=", Lin(float(looked), tops), ORDER))
+
+    def _picks_at_random(self, t: Transition) -> bool:
+        """Whether a rule `t` carries out picks a card at random in a way the net reads as a choice."""
+        if t.kind not in {"cast", "activate", "trigger"}:
+            return False
+        rules = (self.definitions.get(str(t.side), {}).get(str(t.card)) or {}).get("rules") or []
+        at = re.match(r"rules\[(\d+)\]", str(t.provenance.get("path") or ""))
+        index = int(at.group(1)) if at else t.provenance.get("ability")
+        if t.kind == "cast":  # its effects, and the enter triggers its cast carries out
+            mine = [r for r in rules if isinstance(r, Mapping) and (
+                r.get("kind") == "spellAbility" or (r.get("event") or {}).get("kind") == "enterBattlefield")]
+        else:  # an unknown source: any rule of the card
+            mine = [r for i, r in enumerate(rules) if isinstance(r, Mapping) and index in {None, i}]
+        return any(_random_unread(r) for r in mine)
 
     def _reveals_averaged(self, t: Transition) -> bool:
         """Whether a move's rule shows the top cards of a library in a number, or takes a number of

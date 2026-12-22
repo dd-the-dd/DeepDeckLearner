@@ -16,6 +16,7 @@ from typing import Any
 
 from ..equity import NO_CLOCK, race_equity
 from .landmarks import Landmarks
+from .petri_net import by_chance
 from .proof_search import AndOrSearch
 from .proof_tree import AdversarialResult, Node
 from .relaxed import INF
@@ -142,7 +143,7 @@ class Expectimax:
             if not children:
                 return self.win_probability(node.marking, self.root_marking), None
             draws = [(steps, child) for steps, child in children
-                     if s.net.transitions[steps[0].transition].kind == "draw"]
+                     if by_chance(s.net.transitions[steps[0].transition])]
             if draws:
                 return self._chance(draws, depth, their_plan, state), None
             # prune: a move after which my relaxed h is infinite cannot win; keep it only if all are
@@ -160,11 +161,13 @@ class Expectimax:
     def _chance(self, draws: list[tuple[tuple[Step, ...], Node]], depth: int, their_plan: frozenset[str],
                 state: dict[str, Any]) -> float:
         """Each draw weighted by its card's copies left in the library before it (the child has
-        one less): the hypergeometric law of one draw. An unnamed draw has weight 1."""
+        one less): the hypergeometric law of one draw. A card discarded at random the same way, by its
+        copies in hand. An unnamed card has weight 1."""
         weighted = []
         for steps, child in draws:
             t = self.s.net.transitions[steps[0].transition]
-            weighted.append((1.0 if t.card is None else child.marking.get(f"lib:{t.side}:{t.card}", 0.0) + 1.0, child))
+            zone = "lib" if t.kind == "draw" else "hand"
+            weighted.append((1.0 if t.card is None else child.marking.get(f"{zone}:{t.side}:{t.card}", 0.0) + 1.0, child))
         total = sum(w for w, _ in weighted)
         value = 0.0
         for w, child in weighted:
