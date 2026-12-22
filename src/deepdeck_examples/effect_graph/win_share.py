@@ -1,0 +1,427 @@
+"""The win share of a position: one signed scale for every line (`win-share-v1`).
+
+Owns `WinShare`, an `Evaluator` (`components.EVALUATORS["win-share-v1"]`), and the reading of a
+position it is made of (`WinShare.read`).
+
+**The scale.** A player's *share of the win* is how far it has pushed the other player toward a
+loss, from 0 to 1: 10 damage on 20 life is 0.5, 12 damage on 10 life is 1 (capped). The value of
+a position is my share less the opponent's, in [-1, +1]. A game that is over is worth exactly +1
+(I won) or -1 (I lost), whatever was dealt before: the side that dies first has lost.
+
+**The routes come from the net.** Nothing here names life, poison or the library. Each loss of
+a player is a `lose` transition of the net with a threshold guard (`place >= bound`): the life
+lost against the starting life and the life gained, the poison counters against ten, the cards
+out of the library against its size. The share taken on a route is the part of the gap to that
+threshold that was closed since the root position; a player's share is its best route. A turn's
+own draw on the way is nobody's doing and counts in no share (`rebased`).
+
+**Combat is read in two steps**, each played out on the net with the proof search's own
+building blocks (`block_order.py`, `block_answers.py`: `all_out_attack`, the block declarations,
+and `_combat_outcome`'s walk to the end of combat, here `fight`):
+
+1. the active player's attack against the defender's best block;
+2. the defender's swing back on its own turn, with everything it can attack with, against the
+   blockers the first player kept untapped and alive (the net untaps, wears damage off and keeps
+   a vigilant attacker untapped: none of that is written here).
+
+A block is "best" by this same value, read at the end of the second combat: the defender of
+each combat takes the declaration that leaves the attacker the least. Among equal values it
+keeps the most material (`BlockOrder.block_value`). Where the declarations are too many to play
+out (`block_sets`), the best-first order of `block_order.py` gives the first ones and the
+reading says it is `bounded`: the cheap order chooses which declarations are played out, the
+net still gives each one's result.
+
+On its own (`value`, `win_probability`) the evaluator lets the active player choose between
+holding back and attacking with everything. An agent that wants every attack declaration valued
+declares it on the net first and reads the position after it (`scenarios.py`).
+
+**Answers.** `read` takes a script of `Answer`s: a move one side makes at one window of the
+line (the defender once attackers are declared, a player in its own main phase before it
+attacks), a card it is known to hold or one it may hold (`Answer.hidden`). The net says whether
+the move is legal there (timing, mana, targets); when it is not, nothing happens. Among the
+ways to make it (targets, modes), the side takes the one that is best for it.
+
+The value is antisymmetric between the two seats by construction: both combats are read through
+the same code, from the attacker's side, and negated for the other player.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from .petri import STEPS, Expr, phase_place, sorcery_window
+from .proof_search import AndOrSearch
+from .search import Step, marking_key
+
+MODEL = "win-share-v1"
+ATTACKS = STEPS.index("declareAttackers")
+BLOCK_SETS = 256
+"""Block declarations played out per combat; past it, the first ones of the best-first order."""
+VARIANTS = 6
+"""Ways to make one answer (targets, modes, payments) played out at its window."""
+WALK = 3 * len(STEPS)
+"""Passes from a position to the next declare-attackers step, at most."""
+EPS = 1e-9
+ATTACK, MAIN = "attack", "main"
+"""An answer's window: once the other player has declared its attackers, before blocks; or in
+the player's own main phase, before its attack."""
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A move `side` makes at `window` of a line: any of `transitions` (the ways to make it:
+    targets, modes), whichever is best for `side`. `hidden`: the hand place of a card it may
+    hold, given one token for the try."""
+
+    side: str
+    window: str
+    transitions: tuple[str, ...]
+    label: str = ""
+    hidden: str | None = None
+
+
+@dataclass(frozen=True)
+class Event:
+    """One thing that happens on a line: `what` is "attack", "block" or "answer"."""
+
+    side: str
+    what: str
+    label: str
+    steps: tuple[Step, ...] = ()
+    answer: Answer | None = None
+
+    def to_dict(self) -> dict[str, str]:
+        return {"side": self.side, "what": self.what, "move": self.label}
+
+
+@dataclass
+class Reading:
+    """A position read to the end of the second combat: `value` for the reader's player, the
+    principal line (`events`), and whether a cap or the clock cut something (`bounded`)."""
+
+    value: float
+    events: list[Event] = field(default_factory=list)
+    bounded: bool = False
+
+    def used(self, answer: Answer) -> bool:
+        return any(e.answer is answer for e in self.events)
+
+    def line(self) -> list[dict[str, str]]:
+        return [e.to_dict() for e in self.events]
+
+
+_Out = tuple[float, tuple[Event, ...], bool]
+"""(the value for the attacker of the combat being read, the line, bounded)."""
+
+
+class WinShare:
+    """`Evaluator` `win-share-v1`: my share of the win less the opponent's, in [-1, +1]
+    (`value`), or as P(win) in [0, 1] (`win_probability`: 0.5 is an even position)."""
+
+    def __init__(self, search: AndOrSearch) -> None:
+        self.s = search
+        self.net = search.net
+        self.player = search.player
+        self.opponent = search.opponent
+        self._seats: dict[str, AndOrSearch] = {search.player: search}
+        self.routes: dict[str, list[tuple[str, Expr]]] = {
+            q: [(g.place, g.rhs) for t in self.net.transitions.values() if t.kind == "lose" and t.side == q
+                for g in t.guards if g.op == ">="]
+            for q in self.net.players}
+        """Each player's loss thresholds, read from the net's `lose` transitions: (the place
+        that grows, the bound it must reach)."""
+        self._turn_steps = [t for kind in ("draw", "pass") for t in self.net.transitions.values()
+                            if t.kind == kind and not t.urgent]
+        """What a turn does when nobody acts, a draw before a pass (`advance`)."""
+        self.block_sets = BLOCK_SETS
+        self.deadline: float | None = None
+        """`time.perf_counter()` after which a reading stops playing out more declarations."""
+        self.readings = 0
+        """Positions read (`read`) since the evaluator was built."""
+
+    # -- the two seats
+
+    def seat(self, player: str) -> AndOrSearch:
+        """The search's layers from `player`'s side (its attack, the other side's blocks). The
+        opponent's is built once, on the same net and the same two relaxations."""
+        found = self._seats.get(player)
+        if found is None:
+            found = self._seats[player] = AndOrSearch(self.net, player, relaxation=self.s.them,
+                                                      opponent_relaxation=self.s.me)
+        return found
+
+    def other(self, player: str) -> str:
+        return self.opponent if player == self.player else self.player
+
+    # -- the scale
+
+    def taken(self, root: Mapping[str, float], marking: Mapping[str, float], loser: str) -> float:
+        """The share of the win taken from `loser` between `root` and `marking`, in [0, 1]: on its
+        best route, the part of the gap to the loss threshold that was closed."""
+        if marking.get(f"Lost:{loser}", 0.0) >= 1:
+            return 1.0
+        best = 0.0
+        for place, bound in self.routes[loser]:
+            gap = bound.value(root) - root.get(place, 0.0)
+            if gap <= 0:
+                continue
+            left = bound.value(marking) - marking.get(place, 0.0)
+            best = max(best, min(1.0, (gap - left) / gap))
+        return best
+
+    def result(self, marking: Mapping[str, float], player: str) -> float | None:
+        """+1 when `player` has won, -1 when it has lost, 0 when both have; None while the game
+        goes on."""
+        def lost(q: str) -> bool:
+            return marking.get(f"Lost:{q}", 0.0) >= 1 or any(
+                marking.get(f"Victory:{o}", 0.0) >= 1 for o in self.net.players if o != q)
+
+        mine, theirs = lost(player), lost(self.other(player))
+        if mine or theirs:
+            return 0.0 if mine and theirs else -1.0 if mine else 1.0
+        return None
+
+    def signed(self, root: Mapping[str, float], marking: Mapping[str, float], player: str) -> float:
+        """`player`'s share since `root` less the other's; a game that is over is +1 or -1."""
+        over = self.result(marking, player)
+        if over is not None:
+            return over
+        return self.taken(root, marking, self.other(player)) - self.taken(root, marking, player)
+
+    # -- the evaluator
+
+    def value(self, marking: Mapping[str, float], root: Mapping[str, float] | None = None) -> float:
+        return self.read(marking, root).value
+
+    def win_probability(self, marking: Mapping[str, float], root: Mapping[str, float]) -> float:
+        return (1.0 + self.value(marking, root)) / 2.0
+
+    def read(self, marking: Mapping[str, float], root: Mapping[str, float] | None = None,
+             script: Sequence[Answer] = ()) -> Reading:
+        """`marking` read through the two combats ahead (the active player's, then the other's),
+        shares counted from `root` (None: from `marking`), with the `script`'s answers made at
+        their windows."""
+        self.readings += 1
+        current = self.net.settle(marking)
+        start = current if root is None else root
+        over = self.result(current, self.player)
+        if over is not None:
+            return Reading(over)
+        attacker = self.where(current)[0] or self.player
+        value, events, bounded = self._turn(attacker, current, start, 2, tuple(script))
+        return Reading((value if attacker == self.player else -value) + 0.0, list(events), bounded)
+
+    # -- the walk through a turn
+
+    def where(self, marking: Mapping[str, float]) -> tuple[str | None, int]:
+        """(the active player, the index of its step in `STEPS`); (None, -1) with no phase token."""
+        for player in self.net.players:
+            for index, step in enumerate(STEPS):
+                if marking.get(phase_place(player, step), 0.0) >= 1:
+                    return player, index
+        return None, -1
+
+    def advance(self, marking: Mapping[str, float]) -> tuple[Step, dict[str, float]] | None:
+        """One step of a turn nobody acts in: a draw that waits is made, else the pass. None when
+        the net offers neither."""
+        step = next((t for t in self._turn_steps if self.net.enabled(marking, t)), None)
+        if step is None:
+            return None
+        return Step(step.id), self.net.settle(self.net.fire(marking, step))
+
+    def fight(self, attacker: str, marking: dict[str, float]) -> dict[str, float]:
+        """From a block declaration, nobody acts until combat is over (the pass out of the
+        end-of-combat step), the turn is, or the game is: the walk of
+        `BlockOrder._combat_outcome`, without its check that the opponent could only pass."""
+        end = phase_place(attacker, "endCombat")
+        current = marking
+        for _ in range(len(STEPS)):
+            if self.result(current, attacker) is not None or self.where(current)[0] != attacker:
+                break
+            ending = current.get(end, 0.0) >= 1
+            stepped = self.advance(current)
+            if stepped is None:
+                break
+            current = stepped[1]
+            if ending:
+                break
+        return current
+
+    def rebased(self, root: Mapping[str, float], before: Mapping[str, float],
+                stepped: tuple[Step, dict[str, float]]) -> Mapping[str, float]:
+        """`root` after a step of `advance`: a turn's own draw is nobody's doing, so what it
+        adds to the drawer's loss thresholds (a card out of its library) is added to the root
+        too, and counts in no one's share."""
+        t = self.net.transitions[stepped[0].transition]
+        if t.kind != "draw" or t.side is None:
+            return root
+        moved = dict(root)
+        for place, _ in self.routes.get(t.side, ()):
+            grown = stepped[1].get(place, 0.0) - before.get(place, 0.0)
+            if grown > 0:
+                moved[place] = moved.get(place, 0.0) + grown
+        return moved
+
+    def label(self, steps: Sequence[Step]) -> str:
+        """The steps in words, passes left out."""
+        return self.s._label([s for s in steps if self.net.transitions[s.transition].kind != "pass"])
+
+    def late(self) -> bool:
+        return self.deadline is not None and time.perf_counter() >= self.deadline
+
+    def _turn(self, attacker: str, marking: dict[str, float], root: Mapping[str, float], depth: int,
+              script: tuple[Answer, ...]) -> _Out:
+        """`attacker`'s combat from `marking` (in its turn, or before it), then at `depth` 2 the
+        other player's: the value for `attacker` at the end."""
+        seat = self.seat(attacker)
+        current = marking
+        for _ in range(WALK):
+            if self.result(current, attacker) is not None:
+                break
+            owner, index = self.where(current)
+            if owner is None or (owner == attacker and index >= ATTACKS):
+                break
+            if owner == attacker and current.get(sorcery_window(attacker), 0.0) >= 1:
+                answer = next((a for a in script if a.side == attacker and a.window == MAIN), None)
+                if answer is not None:
+                    rest = tuple(a for a in script if a is not answer)
+                    return self._answered(answer, current, True, self._resumed(attacker, root, depth, rest))
+            stepped = self.advance(current)
+            if stepped is None:
+                break
+            root = self.rebased(root, current, stepped)
+            current = stepped[1]
+        over = self.result(current, attacker)
+        if over is not None:
+            return over, (), False
+        owner, index = self.where(current)
+        if owner != attacker:
+            return self.signed(root, current, attacker), (), True  # the walk did not get there
+        options: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        if index == ATTACKS:
+            passing = self.net.transitions.get(f"pass:{attacker}:declareAttackers")
+            if passing is not None and self.net.enabled(current, passing):
+                options.append(((), self.net.settle(self.net.fire(current, passing))))
+            everything = seat.all_out_attack(current)
+            if everything is not None and all(marking_key(everything[1]) != marking_key(m) for _, m in options):
+                options.append(everything)
+        if not options:
+            options = [((), current)]
+        best: _Out | None = None
+        for steps, declared in options:
+            value, events, bounded = self._declared(attacker, declared, root, depth, script)
+            if index == ATTACKS:
+                events = (Event(attacker, "attack", self.label(steps) or "no attack", steps), *events)
+            if best is None or value > best[0] + EPS:  # among equals, the first: holding back
+                best = (value, events, bounded)
+        assert best is not None
+        return best
+
+    def _resumed(self, attacker: str, root: Mapping[str, float], depth: int,
+                 script: tuple[Answer, ...]) -> Callable[[dict[str, float]], _Out]:
+        """`attacker`'s turn going on from the position an answer of its own left."""
+        return lambda marking: self._turn(attacker, marking, root, depth, script)
+
+    def _declared(self, attacker: str, marking: dict[str, float], root: Mapping[str, float], depth: int,
+                  script: tuple[Answer, ...]) -> _Out:
+        """After `attacker`'s declaration: the defender's answer at that window, then its blocks."""
+        defender = self.other(attacker)
+        answer = next((a for a in script if a.side == defender and a.window == ATTACK), None)
+        if answer is not None:
+            rest = tuple(a for a in script if a is not answer)
+            return self._answered(answer, marking, False,
+                                  lambda m: self._declared(attacker, m, root, depth, rest))
+        return self._blocks(attacker, marking, root, depth, script)
+
+    def _answered(self, answer: Answer, marking: dict[str, float], maximise: bool,
+                  then: Callable[[dict[str, float]], _Out]) -> _Out:
+        """`answer` made at `marking`, the way that is best for its side (`maximise`: its side is
+        the attacker `then` values for); where the net allows no way, nothing happens."""
+        ways = self.ways(answer, marking)
+        if not ways:
+            return then(marking)
+        best: _Out | None = None
+        for steps, child in ways:
+            if best is not None and self.late():
+                best = (best[0], best[1], True)
+                break
+            value, events, bounded = then(child)
+            better = best is None or (value > best[0] + EPS if maximise else value < best[0] - EPS)
+            if better:
+                label = self.label(steps) or answer.label
+                best = (value, (Event(answer.side, "answer", label, steps, answer), *events), bounded)
+        assert best is not None
+        return best[0], best[1], best[2] or len(ways) >= VARIANTS
+
+    def ways(self, answer: Answer, marking: Mapping[str, float]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
+        """The ways the net allows `answer` at `marking` (its mana, its timing, its targets),
+        each resolved, at most `VARIANTS`: (the steps, the position after it)."""
+        mover = self.seat(self.other(answer.side))._reply_mover()  # every move of the answer's side
+        tried = dict(marking)
+        if answer.hidden is not None:
+            tried[answer.hidden] = tried.get(answer.hidden, 0.0) + 1  # one of its hidden cards
+        choices = [self.net.transitions[t] for t in answer.transitions if t in self.net.transitions]
+        seen = {marking_key(tried)}
+        out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        for steps, child in mover.moves(tried, choices=choices, forced=False):
+            if self.net.waiting(child):
+                child = self.net.resolve_held(child)
+            key = marking_key(child)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((steps, child))
+            if len(out) >= VARIANTS:
+                break
+        return out
+
+    def _blocks(self, attacker: str, marking: dict[str, float], root: Mapping[str, float], depth: int,
+                script: tuple[Answer, ...]) -> _Out:
+        """The defender's best block declaration (no block included), each played out to the end
+        of combat on the net and valued at the end of the line."""
+        over = self.result(marking, attacker)
+        if over is not None:
+            return over, (), False
+        seat = self.seat(attacker)
+        defender = seat.opponent
+        bounded = False
+        sets = seat._every_block_set(marking, seat._blocks, limit=self.block_sets)
+        if sets is None:
+            # too many to play out: the best-first order's first ones (it orders, the net values)
+            sets = seat.best_block_sets(marking, limit=self.block_sets)
+            bounded = True
+        candidates: list[tuple[tuple[Step, ...], dict[str, float]]] = [((), marking), *sets]
+        if seat._must_block:
+            # a declaration that leaves a block requirement unmet is not legal (CR 509.1c)
+            candidates = [c for c in candidates if all(g.holds(c[1]) for g in seat._must_block)] or candidates
+        best: _Out | None = None
+        best_key: Any = None
+        for steps, child in candidates:
+            if best is not None and self.late():
+                bounded = True
+                break
+            end = self.fight(attacker, child)
+            value, events, cut = self._after(attacker, end, root, depth, script)
+            # the least for the attacker; among equals, the most material for the defender
+            key = (round(value, 9), tuple(-x for x in seat.block_value(marking, end)))
+            if best is None or key < best_key:
+                if sets:
+                    events = (Event(defender, "block", self.label(steps) or "no block", steps), *events)
+                best, best_key = (value, events, cut), key
+        assert best is not None
+        return best[0], best[1], best[2] or bounded
+
+    def _after(self, attacker: str, marking: dict[str, float], root: Mapping[str, float], depth: int,
+               script: tuple[Answer, ...]) -> _Out:
+        """Once `attacker`'s combat is over: the other player's swing back (at `depth` 2), or the
+        end of the line."""
+        over = self.result(marking, attacker)
+        if over is not None:
+            return over, (), False
+        if depth > 1:
+            value, events, bounded = self._turn(self.other(attacker), marking, root, depth - 1, script)
+            return -value, events, bounded
+        return self.signed(root, marking, attacker), (), False

@@ -29,6 +29,8 @@ Which heuristic each part uses today:
 - `Evaluator` (`race-v1`): the same two relaxed h (through the search's cache) turned into turns
   (h / passes per round, never faster than the board's damage clock), then
   `equity.race_equity` of the two clocks, plus `card_value` x cards up, mapped to [0, 1].
+  `win-share-v1` (`win_share.py`, not a default) uses no h: it plays my attack against their
+  best block and their swing back on the net and reads each side's share of the win.
 - The expectimax that the evaluator serves orders my moves by my h, prunes the ones after which
   my h is infinite, and ranks the opponent's hidden-hand answers by my h after them.
 - `MovePolicy` (`playbook-v2`): no net h at all. `CastScorer` values a cast with
@@ -53,6 +55,7 @@ from .adversarial import AdversarialResult, AndOrSearch, Expectimax, Landmarks, 
 from .petri import PetriNet
 from .relaxed import INF, HResult, Relaxation
 from .search_state import BEST_FIRST, DECLARED, MATERIAL
+from .win_share import WinShare
 
 if TYPE_CHECKING:
     from deepdeck_agent import Agent, Decision, DecisionResponse
@@ -243,6 +246,12 @@ def race_v1(search: AndOrSearch) -> Expectimax:
     return Expectimax(search)
 
 
+def win_share_v1(search: AndOrSearch) -> WinShare:
+    """The win share (`win_share.py`): my share of the win less the opponent's, read through my
+    attack against their best block and their swing back, as P(win) = (1 + value) / 2."""
+    return WinShare(search)
+
+
 def playbook_v2(agent: Agent | None = None) -> Agent:
     """Playbook v2: the Forge reference agent with priority casts scored in equity
     (`CastScorer`). `agent`: a deck's own agent (`programmatic.load_programmatic_agent`) turned
@@ -290,8 +299,9 @@ HEURISTICS: dict[str, RelaxedFactory] = {
 SEARCHES: dict[str, Callable[..., Search]] = {"pn-andor": pn_andor}
 """(net, player) -> a `Search`."""
 
-EVALUATORS: dict[str, Callable[[AndOrSearch], Evaluator]] = {"race-v1": race_v1}
-"""(search) -> an `Evaluator` (today the `Expectimax`, whose `run` is the veto's search)."""
+EVALUATORS: dict[str, Callable[[AndOrSearch], Evaluator]] = {"race-v1": race_v1, "win-share-v1": win_share_v1}
+"""(search) -> an `Evaluator`: `race-v1` (today's, the `Expectimax`, whose `run` is the veto's
+search) or `win-share-v1` (`win_share.WinShare`, the value Playbook v3.2 plays by, `net_value.py`)."""
 
 BLOCK_ORDERS: dict[str, Callable[..., AndOrSearch]] = {DECLARED: declared_blocks, BEST_FIRST: best_first_blocks}
 """(search) -> the same search, its block answers set: `declared` (today's, the default) or
@@ -317,5 +327,6 @@ if TYPE_CHECKING:
         _adapter: Heuristic = RelaxedHeuristic(relaxation, relaxation)
         _search: Search = search
         _evaluator: Evaluator = expectimax
+        _win_share: Evaluator = WinShare(search)
         _policy: MovePolicy = agent
         _arbiter: Arbiter = VetoMarginArbiter()

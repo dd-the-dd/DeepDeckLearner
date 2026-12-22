@@ -10,19 +10,23 @@ MAX_SEED = 2**31 - 1
 PLAYBOOK_FORMATS = frozenset({"legacy", "commander"})
 """Formats whose pilots get the "<pilot> · Playbook" variant (the deck's shared generic playbook;
 in Commander it leans toward the most threatening opponent, see `deepdeck_examples.playbook.threat`)."""
-PLAYBOOK_LABELS = {"v1": "Playbook", "v2": "Playbook v2", "v3": "Playbook v3", "v3.1": "Playbook v3.1"}
+PLAYBOOK_LABELS = {"v1": "Playbook", "v2": "Playbook v2", "v3": "Playbook v3", "v3.1": "Playbook v3.1",
+                   "v3.2": "Playbook v3.2"}
 """Playbook v2: the same shared playbook, plus the cast scorer (`deepdeck_examples.cast_scorer`).
 Playbook v3: a search in the card effect net picks the action, Playbook v2 as its fallback
 (`deepdeck_examples.net_planner`). Playbook v3.1: v3 against an opponent who answers (an AND-OR
-search, `deepdeck_examples.net_adversary`)."""
+search, `deepdeck_examples.net_adversary`). Playbook v3.2: the line with the best expected win
+share, probability x value over the opponent's scenarios (`deepdeck_examples.net_value`); the
+web app does not offer it yet (a seat's `playbook: "v3.2"` selects it)."""
 
 
 def playbook_variant(value: Any) -> str | None:
     """A seat's or entrant's `playbook` field: True is "v1" (as stored before v2 existed),
-    "v2" is Playbook v2, "v3" Playbook v3, "v3.1" Playbook v3.1; anything else is the plain pilot."""
+    "v2" is Playbook v2, "v3" Playbook v3, "v3.1" Playbook v3.1, "v3.2" Playbook v3.2; anything else
+    is the plain pilot."""
     if value is True:
         return "v1"
-    return value if value in ("v2", "v3", "v3.1") else None
+    return value if value in ("v2", "v3", "v3.1", "v3.2") else None
 
 
 def playbook_field(variant: str | None) -> dict[str, Any]:

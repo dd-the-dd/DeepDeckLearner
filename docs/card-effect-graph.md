@@ -1360,6 +1360,12 @@ today's verdicts, node counts, lines and values on small positions so a refactor
 The expectimax that serves the evaluator also reads my h: it orders my moves by it, prunes a
 move after which it is infinite, and ranks the opponent's hidden-hand answers by it.
 
+A second `Evaluator`, `win-share-v1` (`effect_graph/win_share.py`, not a default), uses no h: it
+plays my attack against their best block and their swing back on the net, and reads each side's
+share of the win (damage ÷ life, capped at 1; the opponent's share negative). Playbook v3.2
+(`net_value.py`, seat variant `playbook: "v3.2"`) plays the line with the best expected value
+of it over the opponent's scenarios: see [net-value-agent.md](net-value-agent.md).
+
 ## Hypothesis verifier (`effect_graph/hypothesis_verifier.py`)
 
 A hypothesis is a set of linear constraints on the marking at the end of named steps of the
