@@ -1056,12 +1056,12 @@ class ZonesBuilder(TargetsBuilder):
             looks: dict[str, int] = {}
             """My moves that let me order the top cards, and how many (`_library_seen`)."""
             for t in moves:
-                count = next((w.a.constant() for p, w in t.outputs
+                top_cards = next((w.a.constant() for p, w in t.outputs
                               if p == f"libSeen:{side}" and isinstance(w, Least)), None)
                 # a limited move is counted by its id: it goes one way only, the order forgotten
-                if count and side == t.side == "me" and t.max_fires is None and self._library_reordered(t) != "shuffle" \
+                if top_cards and side == t.side == "me" and t.max_fires is None and self._library_reordered(t) != "shuffle" \
                         and not any(p == library for p, _ in t.inputs):
-                    looks[t.id] = int(count)
+                    looks[t.id] = int(top_cards)
             ordered = f"ordered:{side}"
             unordered: list[Guard] = []
             if looks:
