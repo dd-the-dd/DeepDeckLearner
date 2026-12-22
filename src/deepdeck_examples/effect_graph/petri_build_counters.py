@@ -702,8 +702,9 @@ class CountersBuilder(ManaBuilder):
                     f"trigger:{side}:{card}:undying", "trigger", side, card, f"{card} returns (undying)",
                     inputs=[(place, const(1)), (f"gy:{side}:{card}", const(1)), (f"gy:{side}", const(1))],
                     outputs=[(f"new:{side}:{back}", const(1)), (f"perms:{side}", const(1)),
-                             (f"creatures:{side}", const(1))],
+                             (f"creatures:{side}", const(1))], urgent=True,
                     provenance={"card": card, "keyword": "undying", "path": "rules.keywordAbility"}))
+                self._returns_itself(place, side, card, "undying")
 
     def persist_returns(self) -> None:
         """Persist (CR 702.79a): when a creature with persist dies, if it had no -1/-1 counters on
@@ -730,9 +731,21 @@ class CountersBuilder(ManaBuilder):
                     f"trigger:{side}:{card}:persist", "trigger", side, card, f"{card} returns (persist)",
                     inputs=[(place, const(1)), (f"gy:{side}:{card}", const(1)), (f"gy:{side}", const(1))],
                     outputs=[(f"new:{side}:{back}", const(1)), (f"perms:{side}", const(1)),
-                             (f"creatures:{side}", const(1))],
+                             (f"creatures:{side}", const(1))], urgent=True,
                     provenance={"card": card, "keyword": "persist", "path": "rules.keywordAbility"}))
+                self._returns_itself(place, side, card, "persist")
                 self.persist_cancels(side, back)
+
+    def _returns_itself(self, place: str, side: str, card: str, keyword: str) -> None:
+        """The undying or persist trigger waiting on `place` returns the very card that died
+        (`event_objects_kept`): it does nothing once that card left the graveyard (CR 400.7), nor
+        for a token, which never came there."""
+        zone = f"gy:{side}:{card}"
+        self.event_objects[place] = (side, zone)
+        self.net.add(Transition(
+            f"trigger:{side}:{card}:{keyword}:gone", "trigger", side, card, f"{card} is gone ({keyword})", urgent=True,
+            inputs=[(place, const(1))], guards=[Guard(zone, "<=", const(0))],
+            provenance={"card": card, "keyword": keyword, "path": "rules.keywordAbility", "declined": True}))
 
     def persist_cancels(self, side: str, kind: str) -> None:
         """A +1/+1 counter on a creature of a kind with a -1/-1 counter in its body (`counted_kind`
