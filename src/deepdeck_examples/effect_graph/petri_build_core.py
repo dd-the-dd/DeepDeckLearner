@@ -258,6 +258,8 @@ class BuilderCore:
         self.seed_kinds = dict(seed_kinds or {})
         self.known_depth = min(KNOWN_DEPTH_CAP, max(KNOWN_DEPTH, known_depth))
         """How many cards on top of a library the net keeps known in order (`known_library_order`)."""
+        self.held_costs: dict[str, list[tuple[str, Expr]]] = {}
+        """Per `held:` place, what paying the costs of its move makes (`StackBuilder._costs_paid`)."""
         self.target_bases: dict[str, Transition] = {}
         self.holdable: set[tuple[str, str, int]] = set()
         """Activated abilities paid with mana alone whose effects take nothing and pick nothing:
