@@ -288,6 +288,17 @@ Constructor options of `NetValueAgent`; one left at None takes the environment's
 | `development` | off | a card no line needs is worth nothing |
 | `fast` | on | the tables of the relaxed heuristic are built (nothing here reads them), the position is read twice, and the compiled kernel waits for `DEEPDECK_NET_KERNEL` |
 
+**Time by the turn** (`turn_ms`, `DEEPDECK_NET_VALUE_TURN_MS`, in ms; off by default). The decisions of a turn
+share that time. Each may take half of what is left, and `max_ms` at least: nobody knows how many of them
+will bring something new, so as much is kept for the later ones as this one may take. A decision that
+follows the plan costs next to nothing. The Engine's deadline still bounds each decision, so a turn of
+10 seconds needs a time control that allows it. A decision reads first what `max_ms` has time for, then goes
+on. `decision_record()["quick"]` keeps that first choice (its best line, how much it read, what limited it) and
+`changed`: whether the added time changed what is played.
+
+`limits`, in the record, names what left something out of a reading: `clock`, or a cap that no time lifts:
+`lines` (64), `attacks` (32 per position), `answers` (6 cards a side), `blocks` (more declarations than `width`).
+
 `decision_record()` says what the last decision did (the counters it moved, the two best lines and
 Playbook v2's with their values, the time by phase). `scripts/science_bench.py` keeps it per game
 (`weighed`, variant `main-pilot-v32`) and its report counts the overrides.

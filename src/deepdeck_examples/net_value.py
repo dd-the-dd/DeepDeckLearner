@@ -59,6 +59,7 @@ Every decision says what it weighed: `explain()` (a plain dict), also under
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 import traceback
@@ -148,7 +149,7 @@ class _Rest:
 class NetValueAgent(Agent):
     """Playbook v3.2 around a fallback agent (Playbook v2)."""
 
-    def __init__(self, fallback: Agent, *, max_ms: float = 400.0, moves: int = 2,
+    def __init__(self, fallback: Agent, *, max_ms: float = 400.0, turn_ms: float | None = None, moves: int = 2,
                  margin: float = DEFAULT_MARGIN, premove: bool | None = None, line_values: bool | None = None,
                  investment: bool | None = None, clock: bool | None = None, development: bool | None = None,
                  fast: bool | None = None, background: bool | None = None, stale: bool | None = None,
@@ -158,6 +159,12 @@ class NetValueAgent(Agent):
         self.fallback = fallback
         self.max_ms = max_ms
         """The time of one decision; the lines not read when it runs out are left out (`truncated`)."""
+        self.turn_ms = _turn_ms(turn_ms)
+        """The time of all the decisions of one turn (`_share`); None: `max_ms` each."""
+        self._turn: tuple[int, float] = (0, 0.0)
+        """The turn the decisions are in, and the milliseconds they have taken."""
+        self._quick: dict[str, Any] | None = None
+        """With `turn_ms`, what the decision was worth after the time it has without (`_weigh`)."""
         self.moves = moves
         """Plays of mine a line may make before its attack (`ScenarioSearch.moves`)."""
         self.margin = margin
@@ -204,8 +211,8 @@ class NetValueAgent(Agent):
         self._answer_by: float | None = None
         """When the Engine stops waiting for the decision to come, on this process's clock (`answer_by`)."""
         self._budget = max_ms
-        """The milliseconds the decision has from `_started`: `max_ms`, less when the Engine's deadline is
-        nearer (`_allowed`)."""
+        """The milliseconds the decision has from `_started`: `max_ms` or its share of the turn's, less when
+        the Engine's deadline is nearer (`_allowed`)."""
         self.planner.refit = self._refit
         self.decision_ms: dict[str, list[float]] = {"planned": [], "premoved": []}
         self._searches: dict[int, tuple[PetriNet, ScenarioSearch]] = {}
@@ -236,6 +243,7 @@ class NetValueAgent(Agent):
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
         self._plan = self._rest = None
+        self._turn = (0, 0.0)
         self.ahead.pause()
         deck = self.planner._deck
         await self.planner.on_game_start(game, known_deck)
@@ -295,12 +303,17 @@ class NetValueAgent(Agent):
         self._choice = None
         self._policy = None
         self._recorded = None
+        self._quick = None
+        came = time.perf_counter()
+        if self._turn[0] != decision.game.turn:
+            self._turn = (decision.game.turn, 0.0)
         self.ahead.pause()  # (from here on the nets and their tables are this thread's)
         try:
             with self.ahead.held():
                 return await self._answer(decision)
         finally:
             self._answer_by = None
+            self._turn = (self._turn[0], self._turn[1] + 1000 * (time.perf_counter() - came))
             self._foresee(decision.game.raw, decision.player_id)
             self._think_on()
 
@@ -336,7 +349,7 @@ class NetValueAgent(Agent):
             if ms > self._budget:
                 self.value_counters["overBudget"] += 1
             self._recorded = {"turn": decision.game.turn, "step": decision.game.step, "kind": decision.kind,
-                              "ms": round(ms, 1)}
+                              "ms": round(ms, 1), "budget": round(self._budget, 1)}
 
     def decision_record(self) -> dict[str, Any] | None:
         """What the last decision did, as a small dict (None when it was not this agent's to weigh): the
@@ -352,7 +365,9 @@ class NetValueAgent(Agent):
             ranked = sorted(choice.lines, key=Choice.rank, reverse=True)
             out.update({"best": [[line.label, round(line.value, 4)] for line in ranked[:2]],
                         "lines": len(ranked), "readings": choice.readings, "width": choice.width,
-                        "standing": round(choice.standing, 4)})
+                        "standing": round(choice.standing, 4), "moves": self.moves, "limits": sorted(choice.limits)})
+            if self._quick is not None:
+                out["quick"] = self._quick
             if self._policy is not None:
                 out["policy"] = [self._policy.label, round(self._policy.value, 4)]
         return out
@@ -421,7 +436,7 @@ class NetValueAgent(Agent):
             self.value_counters["noTime"] += 1  # (the net took it all; the next decision has it)
             return None
         with planner.clock.phase("winShare"):
-            choice = read(left, prefer)
+            choice = self._read_on(read, left, prefer)
         if not choice.cut:
             self._rest = None
         self._choice = choice
@@ -430,6 +445,43 @@ class NetValueAgent(Agent):
         if choice.best is None and choice.lines:
             self.value_counters["lone"] += 1  # (one line read, its rivals not: no choice was made)
         return choice if choice.best is not None else None
+
+    def _read_on(self, read: Callable[[float, Callable[[Line], bool] | None], Choice], seconds: float,
+                 prefer: Callable[[Line], bool] | None) -> Choice:
+        """The reading a decision of `max_ms` has time for, then, with more time (`turn_ms`), the same one
+        begun again with all of it: what was read is in the tables. The first is kept (`_quick`), so a game
+        says which choices the time changed."""
+        spent = time.perf_counter() - self._started
+        short = max(self.max_ms * (1 - RESERVE) / 1000 - spent, min(EARLY_MS, self.max_ms / 4) / 1000)
+        if self.turn_ms is None or seconds <= short:
+            return read(seconds, prefer)
+        began = time.perf_counter()
+        first = choice = read(short, prefer)
+        ms = 1000 * (time.perf_counter() - began)
+        left = self._left()
+        if first.cut and left > 0:
+            more = read(left, prefer)
+            more.readings += first.readings
+            more.seconds = time.perf_counter() - began
+            if more.best is not None or first.best is None:
+                choice = more
+        self._quick = {**self._outcome(first, prefer), "ms": round(ms, 1), "lines": len(first.lines),
+                       "readings": first.readings, "width": first.width, "limits": sorted(first.limits)}
+        self._quick["changed"] = self._quick["plays"] != self._outcome(choice, prefer)["plays"]
+        return choice
+
+    def _outcome(self, choice: Choice, prefer: Callable[[Line], bool] | None) -> dict[str, Any]:
+        """The best line of a choice, Playbook v2's best one, and the line that is played: the best one
+        when it is above the margin, or when no move of Playbook v2's was asked for; None is its action."""
+        best = choice.best
+        policy = choice.best_of(prefer) if prefer is not None else None
+        plays = best
+        if prefer is not None and best is not None and \
+                (policy is None or not self.arbiter.overrides(_p(best.value), _p(policy.value))):
+            plays = None
+        return {"best": [best.label, round(best.value, 4)] if best is not None else None,
+                "policy": [policy.label, round(policy.value, 4)] if policy is not None else None,
+                "plays": plays.label if plays is not None else None}
 
     def _search(self, net: PetriNet, andor: AndOrSearch) -> ScenarioSearch:
         cached = self._searches.get(id(net))
@@ -449,18 +501,28 @@ class NetValueAgent(Agent):
 
     def _left(self) -> float:
         """The seconds the decision still has for its search."""
-        return self._remaining() - self._budget * RESERVE / 1000
+        return self._remaining() - min(self._budget, self.max_ms) * RESERVE / 1000
 
     def _remaining(self) -> float:
         """The seconds until the answer must be ready."""
         return self._budget / 1000 - (time.perf_counter() - self._started)
 
     def _allowed(self) -> float:
-        """The decision's milliseconds: `max_ms`, or what is left until `DEADLINE_MARGIN_MS` before the
-        Engine's deadline when that is less."""
+        """The decision's milliseconds: `max_ms` (or `_share`), or what is left until `DEADLINE_MARGIN_MS`
+        before the Engine's deadline when that is less."""
+        most = self._share()
         if self._answer_by is None:
+            return most
+        return max(0.0, min(most, 1000 * (self._answer_by - self._started) - DEADLINE_MARGIN_MS))
+
+    def _share(self) -> float:
+        """What a decision may take of its turn's time: half of what is left, and `max_ms` at least. How many
+        decisions of the turn will bring something new (a card drawn, an answer, blocks) is not known, and
+        none is known to matter more than the others: as much is kept for them as this one may take. A
+        decision that follows the plan takes next to nothing, so its share stays for the others."""
+        if self.turn_ms is None:
             return self.max_ms
-        return max(0.0, min(self.max_ms, 1000 * (self._answer_by - self._started) - DEADLINE_MARGIN_MS))
+        return max(self.max_ms, (self.turn_ms - self._turn[1]) / 2)
 
     # -- beside the decisions
 
@@ -941,6 +1003,17 @@ def _option(name: str, given: bool | None) -> bool:
         return given
     said = os.environ.get(f"DEEPDECK_NET_VALUE_{name.upper()}", "").strip().lower()
     return OPTIONS[name] if not said else said not in {"0", "false", "off", "no"}
+
+
+def _turn_ms(given: float | None) -> float | None:
+    """The time of a turn as the caller set it, else as `DEEPDECK_NET_VALUE_TURN_MS` says; none by default, and
+    for 0 or what is not a number."""
+    if given is None:
+        try:
+            given = float(os.environ.get("DEEPDECK_NET_VALUE_TURN_MS", "").strip() or 0)
+        except ValueError:
+            given = 0.0
+    return given if math.isfinite(given) and given > 0 else None
 
 
 def _p(value: float) -> float:

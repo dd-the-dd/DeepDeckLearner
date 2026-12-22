@@ -185,6 +185,9 @@ class Choice:
     """The block declarations per combat the lines were read against (`WIDTHS`)."""
     cut: bool = False
     """The clock left something out that more time would read (a wider pass included)."""
+    limits: frozenset[str] = frozenset()
+    """What left something out: "clock", or a cap no time lifts: "lines", "attacks", "answers" (`ScenarioSearch`),
+    "blocks" (more declarations than `width`)."""
 
     @staticmethod
     def rank(line: Line) -> tuple[float, float]:
@@ -244,6 +247,8 @@ class ScenarioSearch:
         self._end: float | None = None
         """When `choose` must be over."""
         self.truncated = False
+        self._limits: set[str] = set()
+        """`Choice.limits`, so far."""
         self._cut = False
         """The clock stopped something (`Choice.cut`)."""
 
@@ -273,6 +278,7 @@ class ScenarioSearch:
         lines: list[Line] = []
         first: list[Line] = []
         self._cut = False
+        self._limits.clear()
         self._moved.clear()
         full = width = e.block_sets
         standing = 0.0
@@ -324,7 +330,9 @@ class ScenarioSearch:
         if len(read) < len(first):
             read, width = first, WIDTHS[0]  # (the clock stopped the pass before it was back where `_early` was)
         choice = Choice(e.player, read, None, self.truncated or any(line.bounded for line in read),
-                        time.perf_counter() - started, e.readings - before, standing, root, width, self._cut)
+                        time.perf_counter() - started, e.readings - before, standing, root, width, self._cut,
+                        frozenset(self._limits | ({"clock"} if self._cut else set())
+                                  | ({"blocks"} if any(line.bounded for line in read) else set())))
         if len(read) != 1 or len(lines) == 1:
             choice.best = choice.best_of(lambda line: True)
         return choice
@@ -462,6 +470,7 @@ class ScenarioSearch:
             for place, (steps, marking, spent) in enumerate(positions):
                 if len(lines) >= self.max_lines:
                     self.truncated = True
+                    self._limits.add("lines")
                     break
                 found = self._attack_lines(steps, marking, settled, plays[place])
                 for line in found:
@@ -553,6 +562,7 @@ class ScenarioSearch:
         def walk(current: Mapping[str, float], first: int, steps: tuple[Step, ...]) -> None:
             if len(out) >= self.max_attacks:
                 self.truncated = True
+                self._limits.add("attacks")
                 return
             offer(steps, current)
             for j in range(first, len(attacks)):
@@ -581,6 +591,7 @@ class ScenarioSearch:
                 continue
             if len(lines) >= self.max_lines:
                 self.truncated = True
+                self._limits.add("lines")
                 break
             seen.add(key)
             lines.append(Line(move, child, e.label(move) or "pass", settled=settled, plays=1,
@@ -630,6 +641,7 @@ class ScenarioSearch:
         groups.sort(key=lambda g: (-g.holds, g.label))
         if len(groups) > self.max_answers:
             self.truncated = True
+            self._limits.add("answers")
         return groups[:self.max_answers]
 
     # -- probability x value
