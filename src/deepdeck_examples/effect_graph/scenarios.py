@@ -167,6 +167,18 @@ class _Group:
 
 
 @dataclass
+class _Source:
+    """A card in hand, or a permanent's ability, that a side may answer with: its moves' ids."""
+
+    label: str
+    hand: str | None
+    """The place of the card in hand; None for an ability."""
+    any: list[str] = field(default_factory=list)
+    instant: list[str] = field(default_factory=list)
+    """The ones that do not need the sorcery window."""
+
+
+@dataclass
 class Choice:
     """The lines weighed at one position, the best one first in `best` (None: nothing was read, or one
     line alone while the clock left its rivals out: there is nothing it is better than)."""
@@ -241,6 +253,7 @@ class ScenarioSearch:
         self.investment = investment
         """What my own plays cost me (life paid, cards drawn out of my library) is not counted as damage
         the opponent dealt (`WinShare.invested`); off: it is, like any other life lost."""
+        self._answer_sources: dict[str, list[_Source]] = {}
         self._end: float | None = None
         """When `choose` must be over."""
         self.truncated = False
@@ -535,8 +548,7 @@ class ScenarioSearch:
         e = self.e
         net = e.net
         passing = net.transitions.get(f"pass:{e.player}:declareAttackers")
-        attacks = sorted((t for t in net.transitions.values() if t.kind == "attack" and t.side == e.player),
-                         key=lambda t: t.id)
+        attacks = e.seat(e.player).attack_moves()
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         seen: set[Any] = set()
 
@@ -595,42 +607,48 @@ class ScenarioSearch:
         its hand, a move from elsewhere (an ability of a permanent), or a card the opponent may
         hold (`holdings`). In the other player's turn only the moves that do not need the
         sorcery window (read from their arcs)."""
-        e = self.e
-        mover = e.replies(side)
-        sorcery = sorcery_window(side)
-        found: dict[tuple[str, bool], dict[str, Any]] = {}
-        for t in mover.choices:
-            if t.kind not in ANSWERS or t.id in e.net.aimless:
-                continue
-            hand = f"hand:{side}:{t.card}" if t.card else None
-            from_hand = hand is not None and any(place == hand for place, _ in t.inputs)
+        groups: list[_Group] = []
+        for source in self._sources(side):
             holds, hidden = 1.0, None
-            if from_hand and root.get(str(hand), 0.0) < 1:  # not shown in hand: a card it may hold
-                if holdings is None or side != e.opponent:
+            if source.hand is not None and root.get(source.hand, 0.0) < 1:  # not shown in hand: a card it may hold
+                if holdings is None or side != self.e.opponent:
                     continue
-                holds, hidden = holdings.p_holds(str(t.card)), hand
+                holds, hidden = holdings.p_holds(source.label), source.hand
                 if holds <= 0:
                     continue
-            entry = found.setdefault((str(t.card or t.id), from_hand), {
-                "label": str(t.card or t.label or t.id), "holds": holds, "hidden": hidden,
-                "hand": hand if from_hand else None, "any": [], "instant": []})
-            entry["any"].append(t.id)
-            if not any(place == sorcery for place, _ in (*t.inputs, *t.reads)):
-                entry["instant"].append(t.id)
-        groups: list[_Group] = []
-        for (_, from_hand), entry in found.items():
             answers = []
             for window in windows:
                 # a move of a permanent is weighed at the first window only
-                ids = entry["instant"] if window == ATTACK else entry["any"] if from_hand else []
+                ids = source.instant if window == ATTACK else source.any if source.hand is not None else []
                 if ids:
-                    answers.append(Answer(side, window, tuple(ids), entry["label"], entry["hidden"]))
+                    answers.append(Answer(side, window, tuple(ids), source.label, hidden))
             if answers:
-                groups.append(_Group(entry["label"], entry["holds"], answers, entry["hand"]))
+                groups.append(_Group(source.label, holds, answers, source.hand))
         groups.sort(key=lambda g: (-g.holds, g.label))
         if len(groups) > self.max_answers:
             self.truncated = True
         return groups[:self.max_answers]
+
+    def _sources(self, side: str) -> list[_Source]:
+        """What `side` may answer with, whatever the position: the net's moves gone through once."""
+        known = self._answer_sources.get(side)
+        if known is not None:
+            return known
+        e = self.e
+        sorcery = sorcery_window(side)
+        found: dict[tuple[str, bool], _Source] = {}
+        for t in e.replies(side).choices:
+            if t.kind not in ANSWERS or t.id in e.net.aimless:
+                continue
+            hand = f"hand:{side}:{t.card}" if t.card else None
+            from_hand = hand is not None and any(place == hand for place, _ in t.inputs)
+            source = found.setdefault((str(t.card or t.id), from_hand),
+                                      _Source(str(t.card or t.label or t.id), hand if from_hand else None))
+            source.any.append(t.id)
+            if not any(place == sorcery for place, _ in (*t.inputs, *t.reads)):
+                source.instant.append(t.id)
+        self._answer_sources[side] = list(found.values())
+        return self._answer_sources[side]
 
     # -- probability x value
 

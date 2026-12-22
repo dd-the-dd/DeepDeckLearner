@@ -498,15 +498,20 @@ class BlockOrder(BlockAnswers):
             least = min(least, self._hurt(self._combat_outcome(child)[0]) - base)
         return least
 
+    def attack_moves(self) -> list[Transition]:
+        """My attacks in the net, by id: looked for once, a net has thousands of transitions."""
+        if self._attack_moves is None:
+            self._attack_moves = sorted((t for t in self.net.transitions.values()
+                                         if t.kind == "attack" and t.side == self.player), key=_by_id)
+        return self._attack_moves
+
     def all_out_attack(self, marking: Mapping[str, float]) -> tuple[tuple[Step, ...], dict[str, float]] | None:
         """From my declare-attackers step: every attack the net allows declared, then the pass
         into the declare-blockers step: (the steps, the position the opponent blocks in). None
         when no attack can be declared, or the pass does not lead there."""
         current = self.net.settle(marking)
-        attacks = sorted((t for t in self.net.transitions.values() if t.kind == "attack" and t.side == self.player),
-                         key=_by_id)
         steps: list[Step] = []
-        for t in attacks:
+        for t in self.attack_moves():
             for _ in range(MAX_BATCH):
                 if not self.net.enabled(current, t):
                     break

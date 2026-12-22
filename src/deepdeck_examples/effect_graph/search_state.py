@@ -199,6 +199,10 @@ class SearchState:
         """Past this many distinct block declarations at one node, only the natural ones."""
         self._blocks: list[Transition] = [t for t in self.their_moves.choices if t.kind == "block"]
         """The defender's block transitions."""
+        self._trades: dict[str, int] = {}
+        """`_block_trade` by block: it depends on the net alone."""
+        self._attack_moves: list[Transition] | None = None
+        """`attack_moves`, once it was asked for."""
         self._block_needs: dict[str, frozenset[str]] | None = None
         """Each block's places that it needs a token from and that no block writes (computed once)."""
         self._block_places: frozenset[str] | None = None

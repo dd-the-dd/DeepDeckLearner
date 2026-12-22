@@ -196,6 +196,9 @@ class BlockAnswers(ProofTable):
         same without chump blocks (a blocker that neither survives nor kills stays home); and for
         each attacking kind my plan uses (a landmark), that kind blocked by its best blocker alone."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
+        # the others lack a token here, and still do after any block
+        listed = {t.id for t in blocks}
+        blocks = [t for t in self._able_blocks(self._blocks, marking) if t.id in listed]
         for chump in (True, False):
             current = dict(marking)
             steps: list[Step] = []
@@ -225,6 +228,12 @@ class BlockAnswers(ProofTable):
 
     def _block_trade(self, t: Transition) -> int:
         """2 when the blockers kill the attacker and one survives, 1 when either, 0 for a chump."""
+        found = self._trades.get(t.id)
+        if found is None:
+            found = self._trades[t.id] = self._trade(t)
+        return found
+
+    def _trade(self, t: Transition) -> int:
         p, a, q, names = block_parts(t)
         attacker = self.net.kinds.get((p, a), {})
         blockers = [self.net.kinds.get((q, b), {}) for b in names]
