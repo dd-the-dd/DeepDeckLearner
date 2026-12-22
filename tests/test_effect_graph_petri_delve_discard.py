@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
 SELF = {"kind": "self"}
@@ -61,6 +62,37 @@ def test_delve_names_a_card_with_a_use_in_the_graveyard() -> None:
     assert {t.id for t in net.enabled_transitions(marking) if t.kind == "delve"} == {"delve:me:Echo"}
     marking = net.settle(net.fire(marking, "delve:me:Echo"))
     assert marking["exile:me"] == 5 and not marking.get("gy:me") and not marking.get("gy:me:Echo")
+
+
+def test_the_delve_exiles_come_before_the_triggers_of_the_creature_entering() -> None:
+    # an Aura in the graveyard may return onto a big creature that enters: the cards exiled pay for
+    # the spell, so the trigger, declined or not, waits for them (declined first, it was the
+    # search's only move and the Aura never came back)
+    you = {"kind": "controllerOf", "object": SELF}
+    creature = {"kind": "cardTypeContains", "value": "Creature"}
+    ember = {"name": "Ember", "typeLine": "Enchantment — Aura", "manaCost": "{1}{R}", "rules": [
+        {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "enchant", "where": creature}},
+        {"kind": "staticAbility", "source": SELF,
+         "activeWhile": {"kind": "inZone", "object": SELF, "zone": {"kind": "battlefield"}},
+         "modifiers": [{"kind": "grantKeyword", "keyword": "haste",
+                        "objects": {"kind": "attachedPermanent", "attachment": SELF}}]},
+        {"kind": "triggeredAbility", "source": SELF, "triggerZone": "graveyard",
+         "event": {"kind": "permanentEntered", "anyController": True, "where": creature},
+         "effects": [{"kind": "optionalEffects", "player": you, "effects": [
+             {"kind": "moveCards", "cards": SELF, "bind": "back", "from": {"kind": "graveyard", "player": you},
+              "to": {"kind": "battlefield", "player": you, "tapped": False}},
+             {"kind": "attachPermanent", "attachment": {"kind": "boundObjects", "binding": "back"},
+              "to": {"kind": "observedEventObject", "event": "permanentEntered"}}]}]}]}
+    net = build_petri_net([LURKER] * 4 + [ember] * 4 + [HEAP] * 8 + [MIRE] * 8, [HEAP] * 20)
+    marking = initial_marking(net, active="me", step="main1", life=5)
+    marking.update({"hand:me": 1, "hand:me:Lurker": 1, "gy:me": 6, "gy:me:Ember": 1, "mana:me": 2, "mana:me:B": 2,
+                    "lib:me": 5, "lib:me:Mire": 5, "lib:opponent": 20, "lib:opponent:Heap": 20})
+    search = AndOrSearch(net, "me")
+    paying = search.my_moves.settle(net.fire(marking, "cast:me:Lurker+delve5"))
+    assert paying["delveReq:me"] == 5 and any(paying.get(p) for p in net.places if p.startswith("trig:me:Ember"))
+    assert {net.transitions[steps[-1].transition].kind for steps, _ in search.my_moves.moves(paying)} == {"delve"}
+    result = search.prove(marking, max_nodes=2000, max_seconds=20)
+    assert result.status == "proven"  # the Aura returns: 5 hasty damage against no blocker
 
 
 def test_the_discards_come_after_the_draws_and_name_a_drawn_card() -> None:
