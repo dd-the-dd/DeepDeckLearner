@@ -450,10 +450,13 @@ def test_a_sacrifice_costs_what_the_plan_loses_without_the_permanent() -> None:
     # a mana source is worth its mana, whatever its type; a card that does nothing here, the least
     assert cost["trinket"] < min(cost["mountain"], cost["gem"], cost["ogre"])
 
-    agent = ForgeReferenceAgent()
+    # of two sources, the one whose color a card in hand needs
+    assert cost["gem"] > cost["mountain"]
+
     decision = altar_offers(current, paid)
     offers = {a.id: [c.id for c in sacrificed_as_cost(decision, a)] for a in decision.actions}
     assert offers == {**{f"altar-{i}": [i] for i in paid}, "pass": []}
     for order in (paid, paid[::-1]):  # no tie left to the order of the offers
         only = altar_offers(current, order, may_pass=False)
-        assert asyncio.run(agent.make_decision(only)).action_id == "altar-trinket"
+        # (a new agent each time: one does not repeat an activation that changed nothing)
+        assert asyncio.run(ForgeReferenceAgent().make_decision(only)).action_id == "altar-trinket"

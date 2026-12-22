@@ -331,7 +331,7 @@ class ZoneValuer:
         return value - (0.0 if token else self.in_graveyard(card))
 
     def _mana_lost(self, card: Card) -> float:
-        """What a mana source in play is worth: a source more to a board without it, or the cards in
+        """What a mana source in play is worth: a source more to a board without it, and the cards in
         hand that need a color no other source of ours makes."""
         others = [c for c in self.game.me.battlefield if c.id != card.id and _makes_mana(c)]
         held = sum(c.is_type("Land") for c in self.game.me.hand)
@@ -341,7 +341,7 @@ class ZoneValuer:
             c for c in self.game.me.hand
             if not c.is_type("Land") and gone & set(re.findall(r"[WUBRG]", card_mana_cost(c).upper()))
         ]
-        return max(self._source_value(len(others) + held), sum(self._in_hand(c) for c in stranded))
+        return self._source_value(len(others) + held) + sum(self._in_hand(c) for c in stranded)
 
     # -- helpers ------------------------------------------------------------
 
