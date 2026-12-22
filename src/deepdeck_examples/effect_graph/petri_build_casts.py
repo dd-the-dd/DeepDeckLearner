@@ -34,7 +34,13 @@ from .petri_ir import (
 from .petri_kinds import UNKNOWN_KINDS, _present
 from .petri_net import ORDER, Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const
 from .petri_turn import life_payable
-from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, SACRIFICE_ZONES, instant_window, sorcery_window
+from .petri_zones import (
+    BATTLEFIELD_ZONES,
+    IDLE_ZONES,
+    SACRIFICE_ZONES,
+    instant_window,
+    sorcery_window,
+)
 
 MAX_CHOSEN = 10
 """The largest number a variant chooses when only its controller's counters bound it."""
