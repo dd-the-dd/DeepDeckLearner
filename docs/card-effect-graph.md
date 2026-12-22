@@ -1261,6 +1261,11 @@ resolve (`PetriNet.waiting`). The power of a sacrificed creature is kept as it w
 (`paid:`). A move waits only if a trigger of a card in the net watches what its cost does
 (`_cost_sets_off`); any other stays one step. Not covered: the opponent's own moves, and the triggers
 of casting a spell, which still come after its effect.
+  A cast of mine that feeds a "whenever a player casts a spell" trigger waits the same way: the
+  triggers resolve before the spell and count it among the spells cast, while its own storm copies
+  do not. What its effect takes (cards off the library, the creatures a sweep destroys) is taken as
+  it resolves. Not read this way: my Aura spells, prowess, a creature that counts the colours of
+  mana spent on it, and the opponent's casts.
 
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
