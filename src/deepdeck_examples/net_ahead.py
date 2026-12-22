@@ -30,7 +30,7 @@ class Job:
     """One result being made: `value`, or the `error` that stopped it, once `done`."""
 
     def __init__(self, key: Hashable, make: Callable[[], Any]) -> None:
-        self.key = key
+        self.key: Any = key
         self.make = make
         self.value: Any = None
         self.error: Exception | None = None
