@@ -1182,7 +1182,8 @@ export function createDeckFolder(name: string, parentId: string | null = null): 
   return postJson('/api/v1/deck-library/folders', { name, parentId });
 }
 /** Delete League decks and folders; a deleted folder's decks move up one level. */
-export function deleteLeagueDecks(leagueIds: string[], folderIds: string[] = []): Promise<{ deleted: string[]; refused: Array<{ id: string; reason: string }> }> {
+/** `signInRequired`: the League deletes a deck only for a website sign-in, not an account key. */
+export function deleteLeagueDecks(leagueIds: string[], folderIds: string[] = []): Promise<{ deleted: string[]; refused: Array<{ id: string; reason: string; signInRequired?: boolean }> }> {
   return postJson('/api/v1/deck-library/delete', { leagueIds, folderIds });
 }
 /** Copy League decks to this computer: every deck with the tags (draft decks only when asked), or the named ones. */

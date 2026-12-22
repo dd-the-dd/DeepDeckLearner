@@ -36,9 +36,9 @@ from .league_account import (
 PAGE_SIZE = 100
 MAX_PAGES = 50
 DRAFT_TAG = "draft"
-KEY_CANNOT_DELETE = (
-    "The League kept this deck: deleting a League deck needs your website sign-in "
-    "(Settings › League account), not only an account key. Delete it on the site meanwhile."
+NOT_SIGNED_IN = (
+    "Not deleted on the League: deleting a League deck needs your website sign-in, and only "
+    "an account key is connected."
 )
 _ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 
@@ -224,7 +224,7 @@ def delete_league_decks(
     (a deleted folder never deletes its decks: the League moves them up one level). A refusal
     is reported and does not stop the others."""
     deleted: list[str] = []
-    refused: list[dict[str, str]] = []
+    refused: list[dict[str, Any]] = []
     with deck_sync_client(root) as client:
         targets = [("me/decks", i) for i in dict.fromkeys(league_ids)]
         targets += [("me/deck-folders", i) for i in dict.fromkeys(folder_ids)]
@@ -233,8 +233,9 @@ def delete_league_decks(
                 request(client, "DELETE", f"{route}/{_safe(item)}")
                 deleted.append(item)
             except LeagueAuthenticationError:
-                # The League lets only a website sign-in delete a deck, not an account key.
-                refused.append({"id": item, "reason": KEY_CANNOT_DELETE})
+                # The League lets only a website sign-in delete a deck, not an account key: the
+                # page then deletes the copy here only and says so (`signInRequired`).
+                refused.append({"id": item, "reason": NOT_SIGNED_IN, "signInRequired": True})
             except (LeagueAccountError, ValueError) as error:
                 refused.append({"id": item, "reason": str(error)})
     return {"deleted": deleted, "refused": refused}

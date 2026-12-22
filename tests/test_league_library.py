@@ -165,4 +165,6 @@ def test_a_deck_the_league_will_not_delete_with_a_key_is_reported(
     monkeypatch.setattr(league_library, "request", refuse)
     report = league_library.delete_league_decks(tmp_path, ["L1"], ["F1"])
     assert report["deleted"] == ["F1"]
-    assert report["refused"] == [{"id": "L1", "reason": league_library.KEY_CANNOT_DELETE}]
+    assert report["refused"] == [
+        {"id": "L1", "reason": league_library.NOT_SIGNED_IN, "signInRequired": True}
+    ]

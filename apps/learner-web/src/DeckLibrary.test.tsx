@@ -123,3 +123,15 @@ test('offline, the decks here are filed by format and Move to is off', () => {
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select Offline idea' }));
   expect(screen.getByRole('button', { name: 'Move to ▾' })).toBeDisabled();
 });
+
+test('without a website sign-in, a deck is deleted only on this computer, with a warning', async () => {
+  vi.mocked(api.deleteLeagueDecks).mockResolvedValueOnce({ deleted: [], refused: [{ id: 'L1', reason: 'Not deleted on the League.', signInRequired: true }] });
+  vi.mocked(api.deleteDeckWorkspaces).mockResolvedValueOnce({ deleted: [{ id: 'localdeck-aaaaaaaaaaaa', name: 'Ruby storm' }], refused: [] });
+  renderLibrary();
+  fireEvent.click(screen.getByRole('radio', { name: 'All decks' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select Ruby storm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  fireEvent.click(within(screen.getByRole('alertdialog', { name: 'Delete 1 deck?' })).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(api.deleteDeckWorkspaces).toHaveBeenCalledWith(['localdeck-aaaaaaaaaaaa']));
+  expect(await screen.findByText(/Deleted only on this computer: Ruby storm\. The League copy is unchanged, because syncing with the League was not possible: you are not signed in/)).toBeInTheDocument();
+});

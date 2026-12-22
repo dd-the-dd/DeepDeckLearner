@@ -86,6 +86,7 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warn'; text: ReactNode } | null>(null);
   const [newName, setNewName] = useState('');
+  const [localOnlyWarning, setLocalOnlyWarning] = useState('');
   const [pullTags, setPullTags] = useState<string[]>(['meta', 'contender']);
   const [pullAll, setPullAll] = useState(false);
   useEffect(() => { try { window.localStorage.setItem(PREFS, JSON.stringify({ view, layout, sort, direction })); } catch { /* storage is optional */ } }, [view, layout, sort, direction]);
@@ -167,17 +168,28 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
   };
 
   const remove = () => act(async () => {
-    // The League first: a deck it keeps (an account key cannot delete one) keeps its copy here too.
+    // The League first. A deck it keeps for another reason keeps its copy here too; without a
+    // website sign-in (account key only) the copy here is deleted alone, and the page says so.
     const leagueIds = pickedRows.flatMap((row) => row.leagueId ? [row.leagueId] : []);
     const site = leagueIds.length || pickedFolders.length ? await deleteLeagueDecks(leagueIds, pickedFolders.map((item) => item.id)) : { deleted: [], refused: [] };
-    const keptOnLeague = new Set(site.refused.map((item) => item.id));
+    const signIn = new Set(site.refused.filter((item) => item.signInRequired).map((item) => item.id));
+    const keptOnLeague = new Set(site.refused.filter((item) => !item.signInRequired).map((item) => item.id));
     const locals = pickedRows.flatMap((row) => row.localId && !(row.leagueId && keptOnLeague.has(row.leagueId)) ? [row.localId] : []);
     const local = locals.length ? await deleteDeckWorkspaces(locals) : { deleted: [], refused: [] };
     setConfirming(false);
-    const refused = [...local.refused, ...site.refused];
+    const refused = [...local.refused, ...site.refused.filter((item) => !item.signInRequired)];
+    const deletedHere = new Set(local.deleted.map((item) => item.id));
+    const localOnly = pickedRows.filter((row) => row.leagueId && signIn.has(row.leagueId) && row.localId && deletedHere.has(row.localId));
+    const notDeleted = pickedRows.filter((row) => row.leagueId && signIn.has(row.leagueId) && !row.localId);
     const kept = pickedRows.filter((row) => row.downloaded).length;
     if (refused.length) throw new Error(`Kept ${plural(refused.length, 'item')}: ${refused.map((item) => item.reason).join(' ')}`);
-    return `${what} deleted.${kept ? ` ${plural(kept, 'downloaded deck')} kept: open one to make your own copy.` : ''}`;
+    if (localOnly.length || notDeleted.length) {
+      setLocalOnlyWarning([
+        localOnly.length ? `Deleted only on this computer: ${localOnly.map((row) => row.name).join(', ')}. The League copy is unchanged, because syncing with the League was not possible: you are not signed in on the League website (only an account key is connected).` : '',
+        notDeleted.length ? `Not deleted: ${notDeleted.map((row) => row.name).join(', ')} ${notDeleted.length === 1 ? 'is' : 'are'} only on the League, which needs your website sign-in to delete a deck.` : '',
+      ].filter(Boolean).join(' '));
+    }
+    return `${what} deleted${localOnly.length || notDeleted.length ? ' where possible' : ''}.${kept ? ` ${plural(kept, 'downloaded deck')} kept: open one to make your own copy.` : ''}`;
   });
 
   const pullable = rows.filter((row) => row.leagueId);
@@ -265,9 +277,10 @@ export default function DeckLibrary({ league, leagueError, connected, workspaces
 
     {confirming && <ConfirmPanel title={`Delete ${what}?`} confirmLabel="Delete" busyLabel="Deleting…" busy={busy} onConfirm={() => void remove()} onCancel={() => setConfirming(false)}>
       <ul>{[...pickedFolders.map((item) => item.name), ...pickedRows.map((row) => row.name)].map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>
-      <p>The deck is deleted on the League and on this computer. A deck the League keeps stays here too; a copy an agent or an unfinished tournament still uses stays on this computer. A published deck stays in match history. A deleted folder never deletes its decks: they move up one level.</p>
+      <p>The deck is deleted on the League and on this computer. Without your League website sign-in, only the copy on this computer is deleted. A copy an agent or an unfinished tournament still uses stays on this computer. A published deck stays in match history. A deleted folder never deletes its decks: they move up one level.</p>
     </ConfirmPanel>}
     {notice && <Notice tone={notice.tone} onDismiss={() => setNotice(null)}>{notice.text}</Notice>}
+    {localOnlyWarning && <Notice tone="warn" onDismiss={() => setLocalOnlyWarning('')}>{localOnlyWarning}</Notice>}
 
     {shownFolders.length > 0 && <ul className="dl-folders">{shownFolders.map((item) => {
       const inside = rows.filter((row) => row.folderId === item.id).length;
