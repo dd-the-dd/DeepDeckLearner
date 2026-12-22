@@ -31,6 +31,7 @@ from deepdeck_examples.effect_graph.mover import Mover, _form, _shape
 from deepdeck_examples.effect_graph.petri import PetriNet, build_petri_net
 from deepdeck_examples.effect_graph.petri_build_casts import CastsBuilder
 from deepdeck_examples.effect_graph.petri_net import _transition_key, _transition_outline
+from deepdeck_examples.effect_graph.prune import prune
 from deepdeck_examples.effect_graph.scenarios import ScenarioSearch
 from deepdeck_examples.effect_graph.win_share import OutOfTime
 from deepdeck_examples.net_ahead import Ahead
@@ -162,6 +163,33 @@ def test_while_its_net_is_made_a_decision_is_weighed_on_the_last_one(monkeypatch
     agent.max_ms = 60000
     asyncio.run(agent.make_decision(seen(WURM, OX)))
     assert agent.explain() is not None and agent.value_counters["net.ahead"] == 2 and not agent.value_errors
+
+
+@pytest.mark.parametrize("body", [
+    creature("Newcomer", 3, 3),
+    {**creature("Relic", 0, 0), "typeLine": "Artifact"},
+    {**creature("Charm", 0, 0), "typeLine": "Enchantment"},
+    {**creature("Field", 0, 0), "typeLine": "Land"},
+    {**creature("Trick", 0, 0), "typeLine": "Instant"},
+], ids=lambda body: body["typeLine"])
+def test_a_net_stands_in_for_the_next_one_without_new_tables(body: dict[str, Any], monkeypatch: Any) -> None:
+    agent = agent_with(BEAR, MOUNTAIN, premove=False, stub=Stub())
+    asyncio.run(agent.make_decision(seen(WURM)))
+    monkeypatch.setattr(agent.planner, "_built", lambda *_: threading.Event().wait(2))
+    agent.max_ms = 400
+    asked = seen(WURM)
+    new = card("n1", body, THEM)
+    asked.game.raw["players"][1]["graveyard" if body["typeLine"] == "Instant" else "battlefield"].append(new)
+    asyncio.run(agent.make_decision(asked))
+    assert agent.value_counters["net.stale"] == 1 and agent.planner.counters["prune.built"] == 0
+
+
+def test_a_pruned_net_covers_a_card_it_does_not_know_only_when_told(net: PetriNet) -> None:
+    empty = {"Alive:me": 1.0, "Alive:opponent": 1.0}
+    stranger, known = {**empty, "bf:opponent:Nobody": 1.0}, {**empty, "bf:me:Ox": 1.0}
+    assert prune(net, [empty]).covers(empty) and not prune(net, [empty]).covers(stranger)
+    told = prune(net, [empty], strangers=True)
+    assert told.covers(stranger) and not told.covers(known)
 
 
 def test_a_card_of_theirs_on_the_stack_has_its_net_made_before_it_resolves() -> None:

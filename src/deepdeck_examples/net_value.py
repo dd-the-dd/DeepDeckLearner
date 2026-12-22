@@ -102,6 +102,8 @@ EARLY_MS = 100.0
 """With `early`, a reading has this long (a quarter of the budget at most) whatever was spent before it."""
 PONDER_SECONDS = 2.0
 """How long the thread goes on with one position, over all the pauses."""
+COUNTED = ("perms", "creatures", "lands", "artifacts")
+"""The places that count a side's permanents (`marking_from_decision`)."""
 PERMANENTS = ("Creature", "Artifact", "Enchantment", "Land", "Planeswalker", "Battle")
 _DECK_LINES: dict[str, DeckLines] = {}
 """The lines of the decks played in this process, found once per list (`_lines_of`)."""
@@ -479,11 +481,13 @@ class NetValueAgent(Agent):
             ready = _Ready(built, lines=lines)
             net = built[0]
             if planner.prune_dead:
+                # and for a permanent it does not know on either side: it may stand in for the next net
                 unknown = {f"{side}:{kind}" for side in net.players for kind in (UNKNOWN_KIND, UNKNOWN_TOKEN)}
-                # and for a creature it does not know on either side: it may stand in for the next net
+                counts = {f"{what}:{side}" for side in net.players for what in COUNTED}
                 ready.pruned = prune(net, [
                     marking_from_decision(net, {"playerId": player_id, "observation": raw}, decks={"me": deck}),
-                    {place: 1.0 for place in net.places if place.partition(":")[2] in unknown}])
+                    {place: 1.0 for place in net.places if place in counts or place.partition(":")[2] in unknown}],
+                    strangers=True)
                 net = ready.pruned.net
             if self.fast:
                 netkernel.attach(net, wanted=True)
