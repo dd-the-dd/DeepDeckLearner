@@ -112,7 +112,7 @@ def test_printed_riot_is_a_choice_of_each_player_and_adds_to_a_granted_one() -> 
 def test_a_creature_that_returns_with_riot_chooses_again() -> None:
     net = _net()
     marking = _hand(net, "Swamp", "B", **{"bf:me:Rave": 1, "perms:me": 1, "trig:me:Wolf:undying": 1, "gy:me": 1,
-                                          "gy:me:Wolf": 1})
+                                          "gy:me:Wolf": 1, "there:me:Wolf:undying": 1})
     returns = {t.id: net.fire(marking, t) for t in net.enabled_transitions(marking) if t.kind == "trigger"}
     assert returns["trigger:me:Wolf:undying~haste"]["bf:me:Wolf [1]"] == 1
     assert returns["trigger:me:Wolf:undying~plus1"]["new:me:Wolf [2]"] == 1 and len(returns) == 2
