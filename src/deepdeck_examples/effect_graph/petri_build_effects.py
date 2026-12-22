@@ -10,6 +10,7 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
+from .cast_profile import _at_random
 from .petri_build_statics import StaticsBuilder
 from .petri_combat import shielded
 from .petri_ir import (
@@ -17,7 +18,6 @@ from .petri_ir import (
     OWN_REMOVALS,
     X_DECISION,
     _animation,
-    _at_random,
     _kicker,
     _kicker_branch,
     _modal_effects,

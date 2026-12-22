@@ -13,11 +13,10 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from .cast_profile import _walk, entering_options
+from .cast_profile import _at_random, _walk, entering_options
 from .game_pieces import game_piece
 from .graph import GraphBuilder, other
 from .performers import _as_player
-from .petri_ir import _at_random
 from .quantities import LAND_FILTER, evaluate_quantity
 
 TRIGGERING_OBJECTS = frozenset({"triggeringPermanent", "triggeringObject", "observedEventObject"})

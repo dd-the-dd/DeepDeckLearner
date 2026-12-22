@@ -45,6 +45,12 @@ def parse_cost(mana_cost: Any) -> dict[str, Any]:
     return {"generic": generic, "pips": pips, "total": generic + sum(pips.values())}
 
 
+def _at_random(node: Any) -> bool:
+    """Whether an effect takes the cards it names at random, not by a player's choice."""
+    return isinstance(node, Mapping) and any(
+        isinstance(node.get(key), Mapping) and node[key].get("kind") == "random" for key in ("selection", "selectionProvenance"))
+
+
 def _walk(value: Any) -> Iterator[Mapping[str, Any]]:
     if isinstance(value, Mapping):
         yield value

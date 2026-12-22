@@ -624,16 +624,12 @@ def _token_key(token: Any) -> str:
     return json.dumps(token, sort_keys=True, default=str)
 
 
-def _at_random(node: Any) -> bool:
-    """Whether an effect takes the cards it names at random, not by a player's choice."""
-    return isinstance(node, Mapping) and any(
-        isinstance(node.get(key), Mapping) and node[key].get("kind") == "random" for key in ("selection", "selectionProvenance"))
-
-
 def _random_unread(rule: Mapping[str, Any]) -> bool:
     """Whether a rule picks cards at random in a way the net does not make chance: anything but the
     discard of an effect (`discardReq:<player>:random`), and that one only with no draw after it: the request
     waits for the draws, and a hand empty before them has nothing to discard."""
+    from .cast_profile import _at_random
+
     nodes = list(_walk_effects(rule))
     costs = [rule.get("costs"), (rule.get("declaration") or {}).get("additionalCosts"), *(n.get("cost") for n in nodes)]
     if any(_at_random(node) for cost in costs for node in _walk_effects(cost)):
