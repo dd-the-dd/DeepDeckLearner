@@ -88,7 +88,7 @@ def test_the_forced_block_comes_first(cap: int) -> None:
 def test_an_evaluator_may_value_the_blocks() -> None:
     net, marking = at_blocks(*FLIER, life=3)
     search = BLOCK_ORDERS["best-first"](AndOrSearch(net, "me"), evaluator="race-v1")
-    assert search.block_value == "race-v1" and search.block_evaluator is not None
+    assert search.block_value_name == "race-v1" and search.block_evaluator is not None
     order = search.best_block_sets(marking)
     assert CHUMP in blocks(order[0][0])  # staying alive comes before any estimate
     assert BLOCK_ORDERS["declared"](search).block_evaluator is None and search.block_order == "declared"

@@ -394,7 +394,7 @@ class BlockOrder(BlockAnswers):
         walk.serial += 1
         heapq.heappush(walk.heap, (-(score + bound), walk.serial, False, first, score, steps))
 
-    def _replay(self, marking: Mapping[str, float], steps: Sequence[Step]) -> dict[str, float]:
+    def _fire_blocks(self, marking: Mapping[str, float], steps: Sequence[Step]) -> dict[str, float]:
         current = dict(marking)
         for step in steps:
             for _ in range(step.times):
@@ -426,7 +426,7 @@ class BlockOrder(BlockAnswers):
         while walk.heap:
             entry = heapq.heappop(walk.heap)
             give, first, score, steps = entry[2], entry[3], entry[4], entry[5]
-            current = self._replay(marking, steps)
+            current = self._fire_blocks(marking, steps)
             if give:
                 settled = self.net.settle(current)
                 key = marking_key(settled)

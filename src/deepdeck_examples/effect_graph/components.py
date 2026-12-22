@@ -220,7 +220,7 @@ def declared_blocks(search: AndOrSearch) -> AndOrSearch:
     """Today's block answers: the declarations in the enumeration's order, each a reply of its
     own (the natural ones past `max_block_sets`, the walk in chunks for the verification)."""
     search.block_order = DECLARED
-    search.block_value = MATERIAL
+    search.block_value_name = MATERIAL
     search.block_evaluator = None
     return search
 
@@ -232,7 +232,7 @@ def best_first_blocks(search: AndOrSearch, *, evaluator: str | None = None) -> A
     there, ahead of the trade (two relaxed evaluations per declaration: for the search's few
     declarations, slow for a long walk)."""
     search.block_order = BEST_FIRST
-    search.block_value = MATERIAL if evaluator is None else evaluator
+    search.block_value_name = MATERIAL if evaluator is None else evaluator
     search.block_evaluator = None if evaluator is None else EVALUATORS[evaluator](search).win_probability
     return search
 

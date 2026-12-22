@@ -70,7 +70,7 @@ BEST_FIRST = "best-first"
 (`block_order.py`)."""
 BLOCK_ORDER_NAMES = (DECLARED, BEST_FIRST)
 MATERIAL = "material"
-"""`SearchState.block_value`: a block's value read from the marking after combat alone."""
+"""`SearchState.block_value_name`: a block's value read from the marking after combat alone."""
 
 
 def default_block_order() -> str:
@@ -293,7 +293,7 @@ class SearchState:
         (the default: the enumeration's order, each declaration a reply of its own) or
         `BEST_FIRST` (the defender's best blocks first, the declarations that leave the same
         position as combat ends answered by one reply). `DEEPDECK_BLOCK_ORDER` sets the default."""
-        self.block_value = MATERIAL
+        self.block_value_name = MATERIAL
         """What a block is worth to the defender past its survival (`BlockOrder.block_value`):
         `MATERIAL`, or the name of the evaluator `block_evaluator` was taken from."""
         self.block_evaluator: Callable[[Mapping[str, float], Mapping[str, float]], float] | None = None
