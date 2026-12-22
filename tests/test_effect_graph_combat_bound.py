@@ -313,6 +313,16 @@ def test_a_block_trigger_that_is_not_bounded_gives_no_bound(effect: dict[str, An
     assert CombatModel(net, "me").abstains(marking) == f"blockTrigger:{why}"
 
 
+@pytest.mark.parametrize(("theirs", "marked", "least"), [
+    ({"Wall": (WALL, 1)}, 2, 5.0),  # 7 over the 2 toughness the Wall has left
+    ({"Wall": (WALL, 1)}, 0, 3.0),
+])
+def test_trample_counts_the_damage_already_marked_on_a_blocker(theirs: Board, marked: int, least: float) -> None:
+    net, marking = at_blocks({"Rhino": (RHINO, 1)}, theirs)
+    marking["dmg:opponent:Wall"] = marked  # a fight or a burn spell before combat
+    assert bound(net, marking) == (least, least)
+
+
 # -- a move on a blocked attacker -------------------------------------------------------------------
 
 
