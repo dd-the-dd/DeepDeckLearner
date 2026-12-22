@@ -1225,6 +1225,23 @@ it resolves: they grow a place it needs or counts, themselves or through the urg
 - the move leaves nothing else waiting (`WAITING`): it would resolve first, an order the net does
   not keep.
 
+An activated ability may wait too (`held_paid_activations`, same switch). It matters when the answer
+changes what the ability does: "sacrifice two creatures: draw a card" is activated, and in response
+another ability takes the first one's source and sets off a trigger that puts a card on top of my
+library; each draw then takes its card. `~hold` pays the costs at once, `~resolve` gives the effects.
+
+- **When it is offered.** At the build, only for an ability whose effects set off a move (a draw, a
+  dredge in its place) that needs a card in a zone another instant-speed move of mine can put there,
+  itself or through a trigger (`holds_that_matter`). At a position, only if one of those moves can be
+  made once the costs are paid (`Mover._worth_holding`). No card name and no tactical rule.
+- **Order.** One such activation waits at most. The answer is an immediate move: its triggers, its draw
+  and the opponent's sacrifice are done before the first ability resolves. No step ends and nothing is
+  done at sorcery speed meanwhile; the opponent still answers after each of my moves.
+- **Which abilities.** Costs that tap or sacrifice permanents; constant effects among mana, draws, life
+  and a sacrifice the opponent owes. No target but the opponent, nothing its controller sacrifices as
+  it resolves.
+- **Extra moves.** At most one per activation already offered, none when no such answer can be made.
+
 A spell of mine kept on the stack for a copy effect is another mechanism, always on (`kept_spells`).
 
 ### Checking in the Engine

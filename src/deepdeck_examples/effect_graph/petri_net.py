@@ -223,6 +223,8 @@ class PetriNet:
         """IR shapes this net could not turn into arcs (a static's modifier kind, a trigger event)."""
         self.families: Counter[str] = Counter()
         """Statics sorted into the four families, by `family:modifierKind`."""
+        self.hold_answers: dict[str, frozenset[str]] = {}
+        """The moves worth making while an activation of mine waits, by its waiting place (`holds_that_matter`)."""
         self.open_triggers: set[str] = set()
         """The `trig:` places of triggered abilities that choose nothing as they are put on the stack
         (no target, no mode, no intervening condition): all they read is read as they resolve, so

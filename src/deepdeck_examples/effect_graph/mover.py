@@ -8,13 +8,13 @@ first), the classes of interchangeable mana abilities it pays with (`mana_classe
 
 from __future__ import annotations
 
-import os
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .landmarks import arcs_of, expr_places
 from .petri import BATTLEFIELD_ZONES, ORDER, Lin, PetriNet, Transition, instant_window
+from .petri_zones import holds_priority
 from .relaxed import CHOICES
 from .search import MAX_BATCH, PLENTY, Step, marking_key
 
@@ -36,11 +36,6 @@ FLOAT_BASES = 2
 WAITING = ("trig:", "pending:", "kept:", "owed:", "drawReq:", "discardReq:", "equipReq:", "delveReq:", "prolif:")
 """The places of what waits to be put on the stack or done: a move that leaves more of them would
 have them resolve before a trigger already waiting (CR 405.5), an order the net does not keep."""
-
-
-def holds_priority() -> bool:
-    """`DEEPDECK_HOLD_PRIORITY`: whether I may act while a trigger of mine waits (`Mover.answers`)."""
-    return os.environ.get("DEEPDECK_HOLD_PRIORITY", "").strip().lower() in {"1", "on", "true"}
 
 
 def _held_resolution(t: Transition) -> bool:
@@ -88,6 +83,9 @@ class Mover:
             if own_turn_moves and holds_priority() else []
         """The moves I may make while a trigger of mine waits on the stack ([]: none, the switch off)."""
         self._answering: dict[str, list[Transition]] = {}
+        self.hold_answers = {place: [t for t in self.instants if t.id in ids] for place, ids in net.hold_answers.items()}
+        """The moves that can change what an activation held on the stack does (`holds_that_matter`),
+        by the place it waits on."""
         self.flexibility = Counter(p for m in self.mana for p, _ in m.inputs if not p.startswith("mana:"))
         """How many mana abilities each permanent has (a land making one colour, or one of several)."""
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
@@ -524,7 +522,23 @@ class Mover:
             else list(choices) + (self.forced if forced else [])
         held = {p for p, v in marking.items() if v > 0}
         triggers = self.triggers_first(marking, held) if choices is None else []
-        return ([*triggers, *self.answers(marking, held)] if triggers else pool), held
+        if triggers:
+            return [*triggers, *self.answers(marking, held)], held
+        if choices is None and self.hold_answers:
+            pool = [t for t in pool if not t.provenance.get("paid") or self._worth_holding(marking, t)]
+        return pool, held
+
+    def _worth_holding(self, marking: Mapping[str, float], t: Transition) -> bool:
+        """Whether, once `t` waits on the stack (`~hold`), I can make a move that changes what it does."""
+        mana = self.with_mana(marking, t)
+        if mana is None:
+            return False
+        after = dict(marking)
+        for s in mana:
+            after = self.net.fire(after, s.transition)
+        after = self.settle(self.net.fire(after, t))
+        return any(r.id not in self.banned and r.id not in self.held_out and self.with_mana(after, r) is not None
+                   for r in self.hold_answers.get(str(t.provenance["pending"]), ()))
 
     def _open(self, t: Transition, after: str | None) -> bool:
         """Neither banned nor held out, and after `after` (a choice)."""

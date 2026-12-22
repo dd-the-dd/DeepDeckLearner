@@ -7,6 +7,7 @@ the phase token and of the casting windows, and the mirror of a side.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 STEPS = (
@@ -39,6 +40,11 @@ def phase_place(player: str, step: str) -> str:
 
 def sorcery_window(player: str) -> str:
     return f"window:sorcery:{player}"
+
+
+def holds_priority() -> bool:
+    """`DEEPDECK_HOLD_PRIORITY`: whether I may act while a trigger of mine waits (`Mover.answers`)."""
+    return os.environ.get("DEEPDECK_HOLD_PRIORITY", "").strip().lower() in {"1", "on", "true"}
 
 
 def instant_window(player: str) -> str:
