@@ -45,7 +45,7 @@ def test_each_creature_a_cost_sacrifices_fires_its_own_dies_trigger() -> None:
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"bf:me:Priest": 1, "bf:me:Thug": 2, "creatures:me": 3, "perms:me": 3, "lib:me": 10,
                     "lib:me:Thug": 5, "lib:me:Priest": 2})
-    move = next(t for t in net.transitions if t.startswith("act:me:Priest:0") and t.endswith("~Thug~Thug"))
+    move = next(t for t in net.transitions if t.startswith("act:me:Priest:0") and t.endswith("~Thug~Thug~cast"))
     after = net.settle(net.fire(marking, move))
     assert after["trig:me:Thug:0"] == 2 and after["gy:me:Thug"] == 2
 

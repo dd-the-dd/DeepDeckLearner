@@ -386,7 +386,7 @@ def test_a_discard_fires_a_discard_trigger_that_shrinks_each_opposing_creature()
     marking = main_phase(net, **{"bf:me:Fiend": 1, "bf:me:Brew": 1, "creatures:me": 1, "perms:me": 2,
                                  "hand:me": 1, "hand:me:Mountain": 1, "mana:me": 1, "mana:me:B": 1,
                                  "bf:opponent:Bear": 2, "creatures:opponent": 2, "perms:opponent": 2})
-    after = net.fire(marking, "act:me:Brew:0-Mountain")
+    after = net.fire(marking, "act:me:Brew:0-Mountain~cast")  # its trigger resolves first
     assert after["discarded:me"] == 1 and after["trig:me:Fiend:0"] == 1  # one card discarded, one Fiend
     after = net.fire(after, "trigger:me:Fiend:0")
     assert after.get("counters:me", 0) == marking.get("counters:me", 0)  # the counters are not the player's
