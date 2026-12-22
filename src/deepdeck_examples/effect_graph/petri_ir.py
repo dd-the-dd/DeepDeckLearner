@@ -11,7 +11,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from .performers import with_performers
 from .petri_kinds import (
@@ -337,6 +337,57 @@ EVENT_AMOUNTS = {"lifeGained": "lifeGainedAmount"}
 """The value a player event gives its triggers ("that much"), by the decision id they read it from."""
 
 OWN_REMOVALS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "modifyPowerToughness"})
+
+
+class GainedExtras(NamedTuple):
+    """What a move that gains control of a target also does to that creature."""
+
+    untaps: bool
+    haste: bool
+    counters: float
+    """The +1/+1 counters it puts on it."""
+    complete: bool
+    """Every effect on that target is one of these: the whole effect on a creature its controller
+    already has is known."""
+
+
+def _gained_extras(definition: Mapping[str, Any], path: str) -> GainedExtras | None:
+    """The other effects, on the same target, of the `gainControlPermanent` at `path`: untap it,
+    haste, +1/+1 counters. A spell's rules that name the same target decision share its one
+    target (the Engine asks for it once), so the counters of another paragraph of the spell go on
+    it too. None when the effect's target is not one chosen as the move is made."""
+    effect = _node_at(definition.get("rules"), path)
+    rule = _node_at(definition.get("rules"), path.split(".", 1)[0])
+    if not isinstance(effect, Mapping) or not isinstance(rule, Mapping):
+        return None
+    aimed = effect.get("permanent") or {}
+    if effect.get("kind") != "gainControlPermanent" or aimed.get("kind") != "chosenTarget" or \
+            effect not in (rule.get("effects") or []):
+        return None
+    from .cast_profile import _walk
+
+    rules = [r for r in definition.get("rules") or [] if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] \
+        if rule.get("kind") == "spellAbility" else [rule]
+    untaps = haste = False
+    counters, complete = 0.0, True
+    for one in (e for r in rules for e in r.get("effects") or [] if isinstance(e, Mapping)):
+        target = one.get("permanent") or one.get("object") or {}
+        count = one.get("count") or {}
+        on_it = isinstance(target, Mapping) and target.get("id") == aimed.get("id") and \
+            target.get("kind") in {"chosenTarget", "chosenTargets"}
+        if one is effect:
+            continue
+        if on_it and one.get("kind") == "untapPermanent":
+            untaps = True
+        elif on_it and one.get("kind") == "grantKeyword" and one.get("keyword") == "haste":
+            haste = True
+        elif on_it and one.get("kind") == "putCounters" and one.get("counter") == "+1/+1" and \
+                isinstance(count, Mapping) and count.get("kind") == "integer":
+            counters += _number(count.get("value"))
+        elif any(isinstance(node, Mapping) and node.get("id") == aimed.get("id")
+                 and node.get("kind") in {"chosenTarget", "chosenTargets"} for node in _walk(one)):
+            complete = False  # another effect on it (a sacrifice later, another keyword)
+    return GainedExtras(untaps, haste, counters, complete)
 
 
 def _target_decision(definition: Mapping[str, Any], path: str, *keys: str) -> Mapping[str, Any] | None:

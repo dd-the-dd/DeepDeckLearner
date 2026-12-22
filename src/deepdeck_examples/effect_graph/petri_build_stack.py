@@ -12,7 +12,7 @@ from dataclasses import replace
 from typing import Any
 
 from .petri_build_combat import CombatBuilder
-from .petri_ir import _controller_of_self, _copies_for_each_target
+from .petri_ir import GainedExtras, _controller_of_self, _copies_for_each_target, _gained_extras
 from .petri_kinds import UNKNOWN_KINDS
 from .petri_net import (
     BIG_GUARD,
@@ -260,7 +260,8 @@ class StackBuilder(CombatBuilder):
         with it: its effect on each other creature of the copies' side (the caster's, as the Engine
         does it) that the spell and the copy's filter accept. A change of control takes every such
         creature not the caster's already over (their places
-        moved to their stolen kinds, their counts with them); any other effect the spell's own
+        moved to their stolen kinds, their counts with them), and does the rest of the spell to
+        each one the caster has already (`_gained_each`); any other effect the spell's own
         single-target variants resolve (damage marked or lethal, a pump, a removal, ...) is one
         copy per other kind, resolved as that kind's variant (`_copy_each`); a spell with no
         variant aimed at any other kind is not built (`copyForEach:` unclassified)."""
@@ -307,7 +308,8 @@ class StackBuilder(CombatBuilder):
                     # each of them, the kind's bonus (the target stays in its kind)
                     self._pump_on_kind(t, side, str(kind), str(t.provenance["pumpedKind"]))
                 if effect == "gainControlPermanent":
-                    self._steal_each(t, caster, copies)
+                    self._steal_each(t, caster, (side, str(kind)), copies)
+                    self._gained_each(t, spell, caster, (side, str(kind)), copies)
                 elif not self._copy_each(t, base, caster, (side, str(kind)), copies):
                     self.net.unclassified[f"copyForEach:{effect}"] += 1
                     continue
@@ -385,7 +387,41 @@ class StackBuilder(CombatBuilder):
                 provenance={"card": base.card, "copyOf": base.id, "fizzle": True}))
         return made
 
-    def _steal_each(self, t: Transition, caster: str, copies: Sequence[tuple[str, str, list[str]]]) -> None:
+    def _gained_each(self, t: Transition, spell: Mapping[str, Any], caster: str, aimed: tuple[str, str],
+                     copies: Sequence[tuple[str, str, list[str]]]) -> None:
+        """The copies of a change of control on the caster's own creatures: control does not
+        change, each is untapped, has haste and gets its +1/+1 counters as the spell says
+        (`_gained_extras`). Every other creature of a kind gets a copy, so its places move whole
+        and the counters are the kind's bonus. A kind derived from another one there reads its
+        parent's bonus (`lineage`): the counters are not added to both."""
+        found = [g for i, rule in enumerate(spell.get("rules") or []) if isinstance(rule, Mapping)
+                 for j in range(len(rule.get("effects") or []))
+                 if (g := _gained_extras(spell, f"rules[{i}].effects[{j}]")) is not None]
+        gained: GainedExtras | None = found[0] if len(found) == 1 else None
+        if gained is None or not gained.complete:
+            self.net.unclassified["copyForEach:gainControl:own"] += 1
+            return
+        n = gained.counters
+        own = {k: zones for q, k, zones in copies if q == caster}
+        for k, zones in own.items():
+            there = {z.split(":", 1)[0]: z for z in zones}
+            for zone, moves in (("tapped", gained.untaps), ("new", gained.haste)):
+                if moves and zone in there:
+                    t.transfers.append((there[zone], self.net.place(f"bf:{caster}:{k}", "zone", caster)))
+            if not n:
+                continue
+            itself = 1.0 if (caster, k) == aimed else 0.0  # it has its counters already
+            counted = Lin(-n * itself, tuple((n, z, False) for z in zones), floor=0.0)
+            t.outputs.append((self.net.place(f"ctr:{caster}:{k}", "rule", caster), counted))
+            if itself:
+                continue
+            parents = [z for p in self.net.kinds[(caster, k)].get("parents", ()) for z in own.get(p, [])]
+            bonus = Least(const(n), Lin(0.0, (*((n, z, False) for z in zones),
+                                              *((-BIG_GUARD, z, False) for z in parents)), floor=0.0))
+            t.outputs += [(f"boost:{caster}:{k}", bonus), (f"tough:{caster}:{k}", bonus)]
+
+    def _steal_each(self, t: Transition, caster: str, aimed: tuple[str, str],
+                    copies: Sequence[tuple[str, str, list[str]]]) -> None:
         """The copies of a change of control: each other creature of `copies` not the caster's
         goes to the caster's stolen kind, where the cast puts its own target."""
         arrived = next((p.split(":", 1)[0] for p, _ in t.outputs if p.startswith(tuple(
@@ -400,9 +436,9 @@ class StackBuilder(CombatBuilder):
             moved += [(1.0, z, False) for z in zones]
         if not moved:
             return
-        # the counts of the others: all of them, but the target the cast takes itself
+        # the counts of the others: all of them, but the target the cast takes itself (one of theirs)
         q = next(c[0] for c in copies if c[0] != caster)
-        others = Lin(-1.0, tuple(moved), floor=0.0)
+        others = Lin(0.0 if aimed[0] == caster else -1.0, tuple(moved), floor=0.0)
         t.inputs += [(f"creatures:{q}", others), (f"perms:{q}", others)]
         t.outputs += [(f"creatures:{caster}", others), (f"perms:{caster}", others)]
 

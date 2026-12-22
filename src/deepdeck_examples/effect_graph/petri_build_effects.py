@@ -387,6 +387,10 @@ class EffectsBuilder(StaticsBuilder):
                         _node_at(ability_card.get("rules"), str(edge.get("provenance", {}).get("path", ""))))):
                     # counters put on the ability's own permanent: its counters, not its controller's
                     outputs.append((self.net.place(f"pctr:{side}:{name}:{own}", "counter", side), amount))
+                elif resource == "counters" and edge.get("onTargets"):
+                    # counters on each of several targets: read only on a creature the same move
+                    # gains control of (`_gained_extras`)
+                    self.net.unclassified["counters:severalTargets"] += 1
                 elif resource == "counters":
                     counter = str(edge.get("counter") or "")
                     outputs.append((f"poison:{owner}" if counter == "poison" else f"counters:{owner}", amount))

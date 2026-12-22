@@ -454,7 +454,9 @@ class CombatBuilder(AbilitiesBuilder):
                     t.outputs.append((carried_to, share))
                 for counter in ("ctr", "mctr"):
                     place, to_place = f"{counter}:{q}:{kind}", f"{counter}:{to_q}:{to_kind}"
-                    if place in self.net.places and place not in touched and to_place not in touched:
+                    # (a gain of control that adds counters of its own: both are on it)
+                    if place in self.net.places and place not in touched and \
+                            (to_place not in touched or t.provenance.get("gainedCounters")):
                         self.net.place(to_place, "rule", to_q)
                         t.inputs.append((place, tokens(place)))
                         t.outputs.append((to_place, tokens(place)))

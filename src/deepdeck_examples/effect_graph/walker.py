@@ -1097,7 +1097,10 @@ class CardWalker:
             # Hexproof for a player (Veil of Summer).
             self.emit("protects", self.ability, res(me, "life"), path, protection=str(effect.get("keyword") or kind))
         elif kind == "putCounters":
-            self.emit("produces", self.ability, res(me, "counters"), path, quantity=effect.get("count"))
+            # on "each of up to N targets": the targets' own counters, not a count of its controller's
+            several = (effect.get("permanent") or {}).get("kind") == "chosenTargets" or None
+            self.emit("produces", self.ability, res(me, "counters"), path, quantity=effect.get("count"),
+                      onTargets=several)
         elif kind == "modifyPowerToughness":
             # a pump: more power on a creature (no new body), for the turn when it has a duration
             self.emit("produces", self.ability, res(me, "creatures"), path, quantity=effect.get("power"),

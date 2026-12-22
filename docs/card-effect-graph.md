@@ -1213,6 +1213,18 @@ enters the graph and the net, so the walker and the net builders, which read `pl
 covers the effects done to that player (draw, discard, mill, life, counters, tokens, shuffle), not a
 choice of cards or permanents another player makes: that one stays unread.
 
+#### A gain of control on a creature I already have (`_gained_extras`)
+
+"Gain control of target creature, untap it, it gains haste": on a creature its controller already
+has, control does not change and the rest is done. `_gained_extras` reads the untap, the haste and
+the +1/+1 counters on the same target, the counters of another paragraph of the spell included when
+it names the same target decision. `_own_gained` makes the variants aimed at my own creatures (a
+tapped one ready again, one just arrived ready, a ready one with its counters), and `_gained_each`
+does the same to each creature of the caster's when the spell is copied for each of them. A spell
+with any other effect on that target is not read on my own creatures (`gainControl:otherEffects`,
+`copyForEach:gainControl:own`). Counters on "each of up to N targets" that no gain of control shares
+are not read (`counters:severalTargets`); they were counted as energy before.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With
