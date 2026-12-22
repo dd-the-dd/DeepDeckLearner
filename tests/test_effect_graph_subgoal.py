@@ -37,7 +37,7 @@ from test_effect_graph_petri_block_rules import BAIT
 from test_net_adversary import ME, THEM, Stub
 
 from deepdeck_examples.effect_graph import netkernel, subgoal
-from deepdeck_examples.effect_graph.adversarial import INF, AndOrSearch, Holdings
+from deepdeck_examples.effect_graph.adversarial import INF, AdversarialResult, AndOrSearch, Holdings
 from deepdeck_examples.effect_graph.components import SUBGOAL_PLANNERS
 from deepdeck_examples.effect_graph.petri import (
     Guard,
@@ -776,3 +776,65 @@ def test_the_search_is_todays_when_it_is_off_and_when_it_finds_nothing() -> None
         assert found.nodes == expected.nodes and agent.counters[f"pns.{expected.status}"] == 1
         assert len(search._table) == len(plain._table) and dict(search.disproofs) == dict(plain.disproofs)
         assert any(k.startswith("subgoal.") for k in agent.counters) is (name != "none")
+
+
+class Workers:
+    """In place of the worker processes (`ParallelProver`): what the agent asked, in order."""
+
+    def __init__(self, *, settled: bool = False, over: bool = False) -> None:
+        self.asked: list[str] = []
+        self.last: list[dict[str, Any]] = []
+        self.seconds = 0.0
+        self._settled, self._over = settled, over
+
+    def start(self, search: AndOrSearch, marking: Any, *, max_nodes: int, max_seconds: float, beside: int) -> None:
+        self.asked.append("start")
+        self.seconds = max_seconds
+
+    def settled(self) -> bool:
+        return self._settled
+
+    def over(self) -> bool:
+        return self._over
+
+    def drop(self) -> None:
+        self.asked.append("drop")
+
+    def finish(self) -> AdversarialResult:
+        self.asked.append("finish")
+        return AdversarialResult("pns", "budget", nodes=7)
+
+
+def beside(net: PetriNet, marking: dict[str, float], workers: Workers, **settings: Any) -> tuple[Any, AdversarialPlannerAgent]:
+    agent = AdversarialPlannerAgent(Stub(), first_pns_ms=60000, subgoal_planner="combat-bound", workers=4, **settings)
+    agent._prover = workers
+    return ask(agent, net, marking)[0], agent
+
+
+def test_a_planner_that_fails_takes_no_time_from_the_workers() -> None:
+    net, marking = snares(life=20)  # no subgoal wins at 20 life
+    workers = Workers()
+    found, agent = beside(net, marking, workers)
+    assert workers.asked == ["start", "finish"] and workers.seconds == 60.0  # the whole budget, before the planner
+    assert found.status == "budget" and found.nodes == 7
+    assert agent.counters["subgoal.nodes"] > 0 and agent.counters["subgoal.stopped"] == 0
+
+
+def test_a_line_the_planner_finds_ends_the_workers_search() -> None:
+    net, marking = snares()
+    workers = Workers()
+    found, agent = beside(net, marking, workers)
+    assert workers.asked == ["start", "drop"]
+    assert found.status == "found" and agent._line is not None and agent._line["verified"] is True
+
+
+def test_the_planner_stops_once_the_workers_are_done() -> None:
+    net, marking = snares()
+    for workers, share in ((Workers(settled=True), 0.25), (Workers(over=True), 0.0)):
+        _, agent = beside(net, marking, workers, subgoal_share=share)
+        assert workers.asked == ["start", "finish"]
+        assert agent.counters["subgoal.stopped"] == 1 and agent.counters["subgoal.nodes"] == 0
+    # ended without an answer (out of nodes): the planner still has its share
+    workers = Workers(over=True)
+    found, _ = beside(net, marking, workers, subgoal_share=0.9)
+    assert workers.asked == ["start", "drop"] and found.status == "found"
