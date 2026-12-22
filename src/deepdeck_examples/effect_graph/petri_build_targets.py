@@ -36,6 +36,7 @@ from .petri_kinds import (
     STACKED_PROTECTIONS,
     UNKNOWN_KINDS,
     _present,
+    chosen_colour,
     derive_kind,
     has_keyword,
     power_of,
@@ -223,6 +224,12 @@ class TargetsBuilder(CountersBuilder):
                     for t in out:
                         for choice in effect["choices"]:
                             for variant in self.expand_grant(t, effect, choice):
+                                if variant is not t:
+                                    # the colour the Engine asks for as the effect resolves, and
+                                    # the card that asks it: what the follower answers
+                                    variant.provenance = {**variant.provenance, "chosenColours": [
+                                        *t.provenance.get("chosenColours", []),
+                                        (str(effect.get("source")), chosen_colour(choice, effect["choices"]))]}
                                 chosen.setdefault(variant.id, variant)
                     if len(self.net.kinds) == known or (effect.get("object") or {}).get("kind") != "self":
                         break

@@ -1135,7 +1135,9 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
 - A keyword granted until end of turn (haste, flying, trample, first strike, can't be blocked,
   can't block, …) to a chosen creature or to the source. Haste readies a summoning-sick creature,
   can't block takes a blocker out, and any other keyword moves one creature to a derived kind
-  with that keyword. The derived kind reverts to its base kind in the cleanup step.
+  with that keyword. The derived kind reverts to its base kind in the cleanup step. A keyword whose colour is chosen as it
+  resolves ("protection from the colour of your choice") makes one variant per colour, which records
+  the colour and the asking card (`chosenColours`): the follower answers the Engine's request with it.
 - An Aura's power, toughness and keywords go to the creature it enchants, one cast variant per
   creature kind, instead of to all creatures. An Aura with a malus enchants the opponent's
   creatures. An Aura whose enchant filter names no controller may also go on the other side's
