@@ -54,7 +54,7 @@ LOOP_REPLAY_WEIGHT = 0.05
 """A replayed priority action's game time, in Engine decisions answered over the wire
 (`LoopBudget.decisions`): the replay runs in the Engine's process, without a round trip."""
 NOT_PROMPTS = frozenset({"trigger", "draw", "discard", "delve", "hit", "strike", "die", "lose", "claim", "attach",
-                         "pass", "resolve"})
+                         "order", "pass", "resolve"})
 """Step kinds that are no priority action of mine with an empty stack (`AndOrSearch.loop_period`):
 what the Engine does by itself, and passes."""
 

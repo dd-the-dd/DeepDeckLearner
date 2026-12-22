@@ -76,7 +76,7 @@ class CombatEffects:
             for place in dict.fromkeys(p for p, _ in t.inputs if p.startswith("trig:")):
                 self._consumers[place].append(t)
             # what happens with no player's say; the defender losing the game is no less damage
-            if (t.urgent or t.kind == "draw") and not (t.kind == "lose" and t.side == self.defender):
+            if (t.urgent or t.kind in {"draw", "order"}) and not (t.kind == "lose" and t.side == self.defender):
                 for place in touches(t):
                     self._forced[place].append(t)
 

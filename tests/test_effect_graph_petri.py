@@ -1343,12 +1343,14 @@ def test_looking_at_the_top_cards_and_ordering_them_marks_them_seen() -> None:
                 {"kind": "drawCards", "count": {"kind": "integer", "value": 1}, "player": mine}]}]}
     net = build_petri_net([glimpse("Glimpse", True)] * 10 + [glimpse("Peek", False)] * 10, [BEAR] * 20)
     # no more than the library holds; three of five cards I do not know are not mine to order
-    for library, seen, way, drawn_as in ((5, 3, "@unknown", ""), (2, 2, "", "@ordered")):
+    for library, seen, way, drawn_as in ((5, 3, "@unknown", ""), (2, 2, "", "@top")):
         marking = initial_marking(net, active="me", step="main1")
         marking.update({"hand:me": 2, "hand:me:Glimpse": 1, "hand:me:Peek": 1, "mana:me": 1, "mana:me:U": 1,
                         "lib:me": library, "lib:me:Glimpse": library})
         looked = net.settle(net.fire(marking, f"cast:me:Glimpse{way}"))
         assert looked["libSeen:me"] == seen
+        while looked.get("ordered:me"):  # the order of the cards looked at first
+            looked = net.settle(net.fire(looked, "order:me:Glimpse@2"))
         drawn = net.settle(net.fire(looked, f"draw:me:Glimpse{drawn_as}"))
         assert drawn["libSeen:me"] == seen - 1 and drawn["lib:me"] == library - 1  # the top card left
     peeked = net.settle(net.fire(marking, "cast:me:Peek"))  # looked at, not ordered: nothing seen

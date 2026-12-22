@@ -51,7 +51,7 @@ def test_putting_the_top_cards_back_in_any_order_forgets_the_top() -> None:
     marking = _marking(net)
     assert marking["top:me:1:Bear"] == 1
     after = net.fire(marking, _cast(net).id)
-    assert not after.get("known:me") and not after.get("top:me:1:Bear")
+    assert not after.get("top:me:1:Bear") and after["ordered:me"] == 2  # until I choose the order
     assert after.get("libSeen:me") == marking.get("libSeen:me")  # the same cards are still on top
 
 

@@ -241,6 +241,7 @@ class NetBuilder(RiotBuilder):
         self.draw_signals()
         self.holds_that_matter()
         self.stack_waits()
+        self.orders_first()
         self.draws_atomic()
         self.bonuses_leave()
         merge_duplicates(self.net)

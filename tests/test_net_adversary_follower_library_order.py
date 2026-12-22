@@ -1,10 +1,10 @@
-"""The follower's answers about the cards I look at on top of my library: the plan's next draws come
-first, in the order it draws them, a scry keeps them on top, no optional shuffle sends them away; and
-a trigger takes from my library the card the plan takes. What the plan does not say is Playbook v2's."""
+"""The follower's answers about the cards I look at on top of my library: they go back in the
+plan's order, a scry keeps them on top, no optional shuffle sends them away; and a trigger takes from my library the card the plan takes. What the plan does not say is Playbook v2's."""
 
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from itertools import permutations
 from typing import Any
 
@@ -28,7 +28,7 @@ from test_effect_graph_own_draws import (
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.petri import build_petri_net
 from deepdeck_examples.effect_graph.search import Step
-from deepdeck_examples.net_adversary import AdversarialPlannerAgent, _flat_plan
+from deepdeck_examples.net_adversary import AdversarialPlannerAgent, _flat_plan, _order_difference
 
 SEAT, THEM = "seat-1", "seat-2"
 KEPT = {"kind": "decisionResult", "decisionId": "kept"}
@@ -97,14 +97,12 @@ def _shuffle(agent: AdversarialPlannerAgent) -> str:
                                     "options": [keep, shuffle]}, [[keep], [shuffle]], ["Pebble"]).action_id)
 
 
-def test_the_cards_the_plan_draws_go_on_top_in_the_order_it_draws_them() -> None:
+def test_the_cards_go_back_in_the_order_the_plan_gives() -> None:
     library = ["Pebble", "Spark", "Grind"]
-    agent = _following("cast:me:Muse", "draw:me:Spark@ordered", "cast:me:Study", "draw:me:Pebble@ordered")
-    assert _order(agent, "Muse", library) == ["Spark1", "Pebble0", "Grind2"]
+    agent = _following("cast:me:Muse", "order:me:Pebble@3", "order:me:Grind@2", "draw:me:Spark@top")
+    assert _order(agent, "Muse", library) == ["Spark1", "Grind2", "Pebble0"]
     assert agent.counters["planned.libraryOrder"] == 1
     assert _shuffle(agent) == "o0"  # the same look: its order is kept
-    one = _following("cast:me:Muse", "draw:me:Spark@ordered")
-    assert _order(one, "Muse", library) == ["Spark1", "Grind2", "Pebble0"]  # the rest is Playbook v2's
 
 
 @pytest.mark.parametrize("card", ["Sort", "Peer"])
@@ -119,41 +117,58 @@ def test_the_line_of_a_proof_says_the_order(card: str) -> None:
     assert agent.counters["planned.libraryOrder"] == 1
 
 
-def test_a_plan_that_draws_none_of_them_leaves_the_order_and_the_shuffle_to_playbook_v2() -> None:
-    agent = _following("cast:me:Muse", "cast:me:Spark")
+def test_a_look_the_plan_does_not_order_is_left_to_playbook_v2() -> None:
+    agent = _following("cast:me:Muse@unknown", "cast:me:Spark")
     assert _order(agent, "Muse", ["Pebble", "Spark", "Grind"]) == ["Grind2", "Spark1", "Pebble0"]
     assert _shuffle(agent) == "o1" and not agent.counters["planned.keepOrder"]
 
 
-@pytest.mark.parametrize(("draw", "bottom"), [("draw:me:Spark@ordered", []), (None, ["Spark1", "Pebble0"])])
-def test_a_scry_keeps_on_top_the_cards_the_plan_draws(draw: str | None, bottom: list[str]) -> None:
+@pytest.mark.parametrize(("way", "bottom"), [("", []), ("@unknown", ["Spark1", "Pebble0"])])
+def test_a_scry_keeps_on_top_the_cards_the_plan_orders(way: str, bottom: list[str]) -> None:
     library = ["Pebble", "Spark"]
-    agent = _following("cast:me:Peer", *([draw] if draw else ["cast:me:Spark"]))
-    choice = {"kind": "cardSelection", "decisionId": "down", "minimum": 0, "maximum": 2,
+    agent = _following(f"cast:me:Peer{way}", *([] if way else ["order:me:Pebble@2"]))
+    choice = {"kind": "cardSelection", "decisionId": "scryBottomCards", "minimum": 0, "maximum": 2,
               "candidateCardInstanceIds": ["Pebble0", "Spark1"]}
     response = _ask(agent, "Peer", choice, [[], ["Pebble0"], ["Spark1"], ["Pebble0", "Spark1"]], library)
     assert response.card_instance_ids == bottom
-    if draw:
+    if not way:
         assert _order(agent, "Peer", library) == ["Spark1", "Pebble0"]
 
 
-def test_each_look_has_the_draws_made_in_its_own_order() -> None:
-    agent = _following("cast:me:Sort", "draw:me:Spark@ordered", "cast:me:Sort", "draw:me:Pebble@ordered")
+def test_a_scry_or_a_shuffle_does_not_use_up_a_pick_of_the_same_card() -> None:
+    agent = _following("cast:me:Muse@unknown")
+    agent._picks = picks = (frozenset({"muse"}), Counter({"spark": 1}), "Spark")
+    agent._aimed = (frozenset({"muse"}), "Spark", False)
+    choice = {"kind": "cardSelection", "decisionId": "scryBottomCards", "minimum": 0, "maximum": 1,
+              "candidateCardInstanceIds": ["Pebble0"]}
+    assert _ask(agent, "Muse", choice, [["Pebble0"], []], ["Pebble"]).card_instance_ids == ["Pebble0"]
+    _shuffle(agent)
+    assert agent._picks == picks and agent._aimed is not None
+
+
+def test_each_look_has_its_own_order() -> None:
+    agent = _following("cast:me:Sort", "order:me:Pebble@2", "draw:me:Spark@top", "cast:me:Sort", "order:me:Spark@2")
     assert _order(agent, "Sort", ["Pebble", "Spark"], stack=1) == ["Spark1", "Pebble0"]
     assert _order(agent, "Sort", ["Spark", "Pebble"], stack=2) == ["Pebble1", "Spark0"]
-    # a look the plan has behind it (still on the Engine's stack), then a mill that forgets the order
-    late = _following("cast:me:Study", "draw:me:Spark@ordered", "cast:me:Grind@ordered", "draw:me:Pebble@ordered")
-    assert late._looks[0][1] == ["Spark"]
-    assert _order(late, "Sort", ["Pebble", "Spark"]) == ["Spark1", "Pebble0"]
 
 
-def test_a_look_at_cards_ordered_before_goes_on_with_the_same_draws() -> None:
-    agent = _following("cast:me:Muse", "draw:me:Spark@ordered", "cast:me:Sort@ordered", "draw:me:Pebble@ordered")
-    assert [draws for _, draws in agent._looks] == [[], ["Spark", "Pebble"], ["Pebble"]]
+def test_a_look_still_on_the_stack_keeps_its_order_through_a_later_move() -> None:
+    agent = _following("cast:me:Sort", "order:me:Pebble@2")
+    agent._first_action(NET, [Step("cast:me:Study")])  # made above it
+    assert _order(agent, "Sort", ["Pebble", "Spark"]) == ["Spark1", "Pebble0"]
+
+
+def test_a_node_with_another_order_of_my_library_is_not_the_engines_position() -> None:
+    node = {"known:me": 2.0, "top:me:1:Spark": 1.0, "top:me:2:Pebble": 1.0}
+    assert _order_difference("me", node, dict(node), False) is None
+    assert _order_difference("me", node, {"known:me": 1.0, "top:me:1:Spark": 1.0}, False) is None  # as deep as both know
+    assert _order_difference("me", node, {"known:me": 1.0, "top:me:1:Pebble": 1.0}, False) is not None
+    waiting = {"known:me": 2.0, "ordered:me": 2.0}
+    assert _order_difference("me", waiting, {}, False) is not None and _order_difference("me", waiting, {}, True) is None
 
 
 def test_a_decision_the_plan_does_not_play_forgets_its_looks() -> None:
-    agent = _following("cast:me:Sort", "draw:me:Spark@ordered")
+    agent = _following("cast:me:Sort", "order:me:Pebble@2")
     priority = Decision("p", SEAT, {"id": "p", "kind": "priority", "playerId": SEAT, "options": [
         {"id": "pass", "kind": "passPriority", "label": "Pass"}]}, Game({"players": [], "stack": []}, SEAT))
     asyncio.run(agent._fall_back(priority, "unmapped"))

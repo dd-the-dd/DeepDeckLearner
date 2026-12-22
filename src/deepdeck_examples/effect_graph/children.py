@@ -56,12 +56,13 @@ class ChildGenerator(DamageThrough):
             # declaration or a land is answered by none; a pass is followed), so it is in the key.
             # Draws are left as they are: they are the outcomes of a chance node (`_chance`)
             if action != "draw":
-                shape = action if action in {"attack", "land", "pass"} else ""
+                shape = action if action in {"attack", "land", "order", "pass"} else ""
                 if (key, shape) in reached:
                     continue
                 reached.add((key, shape))
-            if action in {"attack", "land"}:
-                # declarations are one batch; a land uses no stack: no answer to either
+            if action in {"attack", "land", "order"}:
+                # declarations are one batch; a land uses no stack, and the order of the cards I
+                # looked at is part of the look's resolution: no answer to any
                 out.append((steps, Node(child, mine=True)))
                 continue
             steps, child = self._follow(steps, child)
@@ -99,8 +100,8 @@ class ChildGenerator(DamageThrough):
 
         The opponent's draws come first, mine once theirs are made. They are never mine to choose,
         whatever I know of my own library, and neither is a dredge of theirs in place of a draw
-        (CR 702.52a: its owner's choice). Mine are only among the cards I looked at and put back in
-        the order I like (`ordered`, `known_library_order`): seeing a library is not ordering it."""
+        (CR 702.52a: its owner's choice). Nor are mine: seeing a library is not ordering it, and the
+        cards I looked at and put back in the order I like are known ones (`known_library_order`)."""
         theirs: list[tuple[tuple[Step, ...], Node]] = []
         mine: list[tuple[tuple[Step, ...], Node]] = []
         rest: list[tuple[tuple[Step, ...], Node]] = []
@@ -114,9 +115,7 @@ class ChildGenerator(DamageThrough):
                 rest.append((steps, child))
         draws = theirs or mine
         ways = {(t.kind, t.card) for t in (self.net.transitions[steps[-1].transition] for steps, _ in draws)}
-        chosen = not theirs and all(self.net.transitions[steps[-1].transition].provenance.get("ordered")
-                                    for steps, _ in draws)
-        if len(ways) < 2 or chosen:
+        if len(ways) < 2:
             return [*rest, *draws] if theirs and mine else children
         return [*rest, (draws[0][0], Node(dict(node.marking), mine=False, outcomes=draws))]
 

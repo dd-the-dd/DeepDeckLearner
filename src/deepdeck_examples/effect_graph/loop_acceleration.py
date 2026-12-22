@@ -119,7 +119,7 @@ class LoopAcceleration(ChildGenerator):
                 return None
             for s in steps:
                 t = self.net.transitions.get(s.transition)
-                if t is None or t.kind == "draw":
+                if t is None or t.kind in {"draw", "order"}:
                     return None
             moves.append(tuple(steps))
         return tuple(moves) if moves else None
@@ -330,7 +330,7 @@ class LoopAcceleration(ChildGenerator):
             return None
         action = steps[at]
         t = net.transitions.get(action.transition)
-        if t is None or t.kind == "draw":
+        if t is None or t.kind in {"draw", "order"}:
             return None
         if self._my_ids is None:
             self._my_ids = frozenset(x.id for x in [*self.my_moves.choices, *self.my_moves.forced])
