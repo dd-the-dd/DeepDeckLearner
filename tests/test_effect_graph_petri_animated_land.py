@@ -125,3 +125,13 @@ def test_the_reader_places_a_land_the_engine_shows_with_a_power_in_its_creature_
     assert plain.get("bf:me:Haven") == 1 and not plain.get("creatures:me") and not plain.get("fresh:me:Haven")
     haven["summoningSick"] = True  # played this turn
     assert marking_from_decision(net, {"playerId": "p1", "observation": observation}).get("fresh:me:Haven") == 1
+
+
+def test_an_effect_whose_object_is_a_name_does_not_stop_the_net() -> None:
+    # an ability that makes an emblem says `"object": "emblem"`, a string where others hold a mapping
+    walker = {"name": "Mentor", "typeLine": "Planeswalker", "manaCost": "{2}", "rules": [
+        {"kind": "activatedAbility", "source": SELF, "costs": [{"kind": "payMana", "manaCost": "{1}"}],
+         "effects": [{"kind": "createEmblem", "object": "emblem", "abilities": [],
+                      "player": {"kind": "controllerOf", "object": SELF}}]}]}
+    net = build_petri_net([walker] * 10 + [HAVEN] * 10, [BEAR] * 20)
+    assert ("me", "Haven+creature") in net.kinds and ("me", "Mentor+creature") not in net.kinds
