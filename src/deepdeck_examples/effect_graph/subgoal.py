@@ -38,6 +38,13 @@ best block, the cards I kept finish the turn (`subgoal_sources.after_combat`). I
 root (attack at once, keep every card), and the judge starts at the beginning of combat, so nothing
 is spent there on what could be cast before.
 
+**One block at a time** (`SubgoalPlanner._by_cases`). A finish after combat has to beat every block, and an
+AND node adds up what each still costs: with many blocks to answer, the attack looks dearer than any
+move that puts it off, and the budget goes there. So the judge first settles on an attack (with
+everything, then with a kind or two kept home) and proves its blocks one after the other, each with
+a budget of its own, the next attack taking over at the first block that holds. The blocks are nodes
+of the one proof tree, which is then finished and verified as any other.
+
 There is no dead-end cut. "No helpful move can be paid for any more" is not a proof: a move may
 untap a source, or a trigger may help for free. Such a position goes to the back of the queue.
 """
@@ -68,7 +75,10 @@ from .adversarial import (
 )
 from .petri import Expr, Guard, Least, Lin, PetriNet, Transition, Unless, const
 from .petri_net import expr_reads
-from .subgoal_sources import NOTHING, Subgoal, after_combat, falls_short, propose
+from .petri_zones import BATTLEFIELD_ZONES
+from .proof_search import MEMORY_EVERY
+from .search_state import default_memory_mb
+from .subgoal_sources import NOTHING, Subgoal, after_combat, falls_short, finish, propose
 
 COMBAT_BOUND = "combat-bound"
 """The planner's name: its subgoals come from the combat bound (`subgoal_sources.py`)."""
@@ -90,6 +100,12 @@ JUDGE_SHORT = 40
 one the bound does not read, worth a look and no more."""
 JUDGE_AT_ONCE = 4000
 """The same for attacking at once with every card kept: one position, and every block to answer."""
+ATTACKS_TRIED = 3
+"""The attacks the judge takes one block at a time (`SubgoalPlanner._by_cases`), the most promising first."""
+KEPT_HOME = 2
+"""The kinds of attackers at most kept home in one of those attacks."""
+ATTACKS_VALUED = 16
+"""The attacks valued to choose them."""
 BARREN = 300
 """Positions `SubgoalSearch.after_combat` values before the first one it would have judged: past them
 it gives up (these cards do not win after combat)."""
@@ -564,6 +580,43 @@ class SubgoalSearch:
 # -- having X, do I win -----------------------------------------------------------------------------
 
 
+def _opened(search: AndOrSearch, node: Node, their_plan: frozenset[str], path: Sequence[Node]) -> bool:
+    """Make `node`'s children as the search does, if it has none yet; False where the game is over."""
+    if not node.evaluated:
+        search._init(node, True)
+    if node.terminal is not None:
+        return False
+    if node.children is None:
+        search._expand(node, their_plan, True, path)
+    return True
+
+
+def into_blocks(search: AndOrSearch, root: Node, home: frozenset[str], their_plan: frozenset[str]) -> Node | None:
+    """The node where the opponent declares its blocks, in `root`'s tree, once I attack with everything
+    but the attack transitions `home`. None when the way there is not only attacks and passes."""
+    node, path = root, [root]
+    follow: Node | None
+    while _opened(search, node, their_plan, path):
+        if node.blocks_ok:
+            return node
+        children = node.children or []
+        if node.mine:
+            kinds = [(search.net.transitions[steps[-1].transition], steps[-1].times, c) for steps, c in children if steps]
+            attacks = [(t.id, times, c) for t, times, c in kinds if t.kind == "attack" and t.id not in home]
+            if attacks:
+                first = attacks[0][0]  # all there are of that kind
+                follow = max((a for a in attacks if a[0] == first), key=lambda a: a[1])[2]
+            else:
+                follow = next((c for t, _, c in kinds if t.kind == "pass"), None)
+        else:
+            follow = next((c for steps, c in children if not steps), None)  # they pass
+        if follow is None or any(follow is n for n in path):
+            return None
+        node = follow
+        path.append(node)
+    return None
+
+
 def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Move]) -> Node | None:
     """Join `marking` to the position `moves` lead to, just proven by `search.prove`, in that
     proof's own tree: each position on the way becomes a node with all its children (my moves, the
@@ -577,17 +630,8 @@ def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Mov
     their_plan = frozenset(search.h(root.marking, theirs=True).plan)
     node, path = root, [root]
 
-    def expand(at: Node) -> bool:
-        if not at.evaluated:
-            search._init(at, True)
-        if at.terminal is not None:
-            return False
-        if at.children is None:
-            search._expand(at, their_plan, True, path)
-        return True
-
     for steps in moves:
-        if not expand(node):
+        if not _opened(search, node, their_plan, path):
             return None
         wanted = [(s.transition, s.times) for s in steps]
         child = next((c for s, c in node.children or [] if [(x.transition, x.times) for x in s] == wanted), None)
@@ -605,7 +649,7 @@ def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Mov
             child = node.children[-1][1]
         path.append(child)
         if not child.mine:
-            if not expand(child):
+            if not _opened(search, child, their_plan, path):
                 return None
             child = next((c for s, c in child.children or [] if not s), None)  # they pass
             if child is None:
@@ -760,12 +804,62 @@ class SubgoalPlanner:
         """The proof from `root` through the position reached, None when it does not win (or not
         within its share, or not against every reply on the way)."""
         now = time.perf_counter()
-        if self._prove(found.marking, now + JUDGE_SHARE * (deadline - now), nodes, resume=False) is None:
+        until = now + JUDGE_SHARE * (deadline - now)
+        cases = found.goal is AFTER_COMBAT and self._by_cases(found.marking, until)
+        if not cases and self._prove(found.marking, until, nodes, resume=False) is None:
             return None
         if graft(self.judge, root, found.moves) is None:
             self.counts["notGrafted"] += 1
             return None
         return self._prove(root, deadline, JUDGE_NODES, resume=True)
+
+
+    def _attacks(self, root: Node, their_plan: frozenset[str]) -> list[Node]:
+        """The attacks to take one block at a time, each as the node where the opponent declares its
+        blocks: with everything, or with up to `KEPT_HOME` kinds kept home, by what the first block
+        there (the best defence, when the search orders them) leaves me to do after combat."""
+        judge = self.judge
+        kinds = sorted(t.id for t in judge.net.transitions.values() if t.kind == "attack" and t.side == judge.player
+                       and all(root.marking.get(p, 0.0) >= 1 for p, _ in t.inputs if p.split(":")[0] in BATTLEFIELD_ZONES))
+        homes = [frozenset(kept) for n in range(min(KEPT_HOME, len(kinds) - 1) + 1) for kept in itertools.combinations(kinds, n)]
+        ranked: list[tuple[float, float, int, Node]] = []
+        for i, home in enumerate(homes[:ATTACKS_VALUED]):
+            blocks = into_blocks(judge, root, home, their_plan)
+            if blocks is None or not blocks.children or any(blocks is b for *_, b in ranked):
+                continue
+            declared = next((c for steps, c in blocks.children if steps), blocks.children[0][1])
+            value = finish(judge, declared.marking) or (UNPAID, 0.0)
+            ranked.append((*value, i, blocks))
+        ranked.sort(key=lambda item: item[:3])
+        return [item[-1] for item in ranked[:ATTACKS_TRIED]]
+
+    def _by_cases(self, marking: Mapping[str, float], deadline: float) -> bool:
+        """Whether one attack from `marking` (my position at the beginning of combat) is proven, its
+        blocks taken one after the other, and the whole verified against every reply. The judge's
+        tree is then `marking`'s, for `graft`."""
+        judge = self.judge
+        self._prove(marking, deadline, 0, resume=False)  # a new tree, nothing expanded
+        root = judge._root
+        if root is None or time.perf_counter() >= deadline:
+            return False
+        their_plan = frozenset(judge.h(root.marking, theirs=True).plan)
+        memory = {"budget": judge.memory_mb or default_memory_mb(), "cleared": False, "next": MEMORY_EVERY}
+        held: list[tuple[str, ...]] = []  # the blocks that held against an attack before: looked at first
+        for attack in self._attacks(root, their_plan):
+            named = [(tuple(s.transition for s in steps), child) for steps, child in attack.children or []]
+            named.sort(key=lambda item: item[0] not in held)
+            for name, child in named:
+                if not child.proven:
+                    self.counts["judgeNodes"] += judge._run(child, their_plan, True, 0, JUDGE_NODES, deadline, memory)
+                if judge.memory_stopped or time.perf_counter() >= deadline:
+                    return False
+                if not child.proven:
+                    held.append(name)
+                    break
+            if root.proven:
+                self.counts["byCases"] += 1
+                return self._prove(marking, deadline, JUDGE_AT_ONCE, resume=True) is not None
+        return False
 
 
 def combat_bound_planner(judge: AndOrSearch) -> SubgoalPlanner:

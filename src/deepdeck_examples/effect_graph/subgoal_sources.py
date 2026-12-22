@@ -443,9 +443,12 @@ def after_combat(search: AndOrSearch, marking: Mapping[str, float]) -> tuple[int
     combat. (0, 0) when that wins by itself; None when my cards left cannot finish it this turn, even
     relaxed, or when there is no attack to read. It orders positions and proves nothing."""
     gap = Shortfall(search, marking)
-    if gap.blocked is None:
-        return None
-    end = search._combat_outcome(search.their_moves.settle(gap.blocked))[0]
+    return None if gap.blocked is None else finish(search, gap.blocked)
+
+
+def finish(search: AndOrSearch, blocked: Mapping[str, float]) -> tuple[int, float] | None:
+    """`after_combat`'s reading of one attack, from the position with its blocks declared."""
+    end = search._combat_outcome(search.their_moves.settle(blocked))[0]
     over = search.terminal(end, horizon=False)
     if over is not None:
         return (0, 0.0) if over == "win" else None

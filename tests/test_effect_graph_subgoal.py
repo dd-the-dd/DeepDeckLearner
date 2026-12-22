@@ -32,7 +32,7 @@ from test_effect_graph_combat_bound import (
 )
 from test_net_adversary import ME, THEM, Stub
 
-from deepdeck_examples.effect_graph import netkernel
+from deepdeck_examples.effect_graph import netkernel, subgoal
 from deepdeck_examples.effect_graph.adversarial import INF, AndOrSearch, Holdings
 from deepdeck_examples.effect_graph.components import SUBGOAL_PLANNERS
 from deepdeck_examples.effect_graph.petri import (
@@ -434,6 +434,45 @@ def test_the_planner_attacks_first_and_finishes_after_combat() -> None:
     assert mine[0] == "pass:me:main1" and "attack:me:Raider" in mine  # nothing cast before the attack
     # the ability is what wins once the Wall blocks: without it there is no line
     assert SubgoalPlanner(AndOrSearch(net, "me")).plan({**marking, "fuel:me": 0.0}, max_seconds=60) is None
+
+
+def siege() -> tuple[PetriNet, dict[str, float]]:
+    """Three 2/2s and a 1/1 Sage against a Wall and a Bear: the attack takes 2 at least, and the Sage's
+    ability the other 3 after combat, if it is alive: it must stay home. The idle abilities give the
+    search something else to look at than the many blocks."""
+    net, marking = main1({"Raider": (RAIDER, 3), "Sage": (creature("Sage", 1, 1), 1)},
+                         {"Wall": (WALL, 1), "Bear": (BEAR, 1)}, 5)
+    for zone in ("bf", "tapped"):
+        net.add(Transition(f"smite{zone}", "activate", "me", inputs=[("fuel:me", const(1))],
+                           reads=[(sorcery_window("me"), const(1)), (f"{zone}:me:Sage", const(1))],
+                           outputs=[("lifeLost:opponent", const(3))]))
+    for i in range(8):
+        net.add(Transition(f"idle{i}", "activate", "me", inputs=[(f"spare{i}:me", const(1))],
+                           outputs=[(f"done{i}:me", const(1))]))
+        marking[f"spare{i}:me"] = 1.0
+    return net, {**marking, "fuel:me": 1.0}
+
+
+def test_the_judge_takes_an_attack_one_block_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    net, marking = siege()
+    budget = 40  # too few to take every block at once, from the attack on
+    monkeypatch.setattr(subgoal, "JUDGE_AT_ONCE", budget)
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=budget, max_seconds=60).status != "proven"
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.status == "proven" and result.verified is True
+    assert planner.counts["byCases"] == 1 and planner.counts["reached"] == 1  # the root's own attack
+    mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
+    assert "attack:me:Raider" in mine and "attack:me:Sage" not in mine
+
+
+def test_an_attack_with_a_block_that_holds_is_no_proof_by_cases() -> None:
+    # at 6 life the Bear takes the Sage if it attacks, and 2 + 3 is not enough if it stays home
+    net, marking = siege()
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    for life, wins in ((5.0, True), (6.0, False)):
+        combat = net.settle(net.fire({**marking, "startLife:opponent": life}, "pass:me:main1"))
+        assert planner._by_cases(combat, float("inf")) is wins
 
 
 def test_a_move_before_combat_that_makes_the_finish_possible_is_found() -> None:

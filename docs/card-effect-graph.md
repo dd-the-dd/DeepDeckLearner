@@ -1462,6 +1462,16 @@ once and keep every card. The judge starts at the beginning of combat. The root'
 `JUDGE_AT_ONCE` (4000) expansions, the others `JUDGE_NODES`. The search gives up when its first
 `BARREN` (300) positions have no such plan. The relaxed plan is optimistic, so it only orders.
 
+**One block at a time.** A finish after combat has to beat every block. The proof numbers of an
+opponent's node add up over its children, so with many blocks the attack looks dearer than any
+move that puts it off, and the budget is spent on those. The judge therefore takes these positions by
+cases first (`SubgoalPlanner._by_cases`). It values the attack with everything and the attacks that
+keep one or two kinds home (`finish`, against the first block the search orders), and takes the best
+`ATTACKS_TRIED` (3) in turn. Each block gets `JUDGE_NODES` expansions of its own, and the first one that
+holds ends that attack. Blocks that held are looked at first in the next one. The blocks are nodes of
+the judge's own tree, and the proof is then verified against every reply like any other. When no
+attack passes, the judge searches as before. `subgoal.byCases` counts the attacks proven this way.
+
 **Whose turn it is.** Each subgoal has its own search. The next one to expand a position is the one
 with the least `made × 4^closest` (`Effort`): the positions it made and the nodes its rejected positions
 cost the judge, four times lighter per action its closest position is nearer to its subgoal. A
