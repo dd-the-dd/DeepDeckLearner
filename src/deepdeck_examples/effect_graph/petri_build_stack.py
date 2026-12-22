@@ -13,6 +13,7 @@ from typing import Any
 
 from .petri_build_abilities import _counter_filter
 from .petri_build_combat import CombatBuilder
+from .petri_build_mana import _counts_colors_spent
 from .petri_ir import (
     _controller_of_self,
     _copies_for_each_target,
@@ -96,6 +97,15 @@ def _card_move_place(place: str, side: str, card: str) -> bool:
     if q != side:
         return False
     return name == card or name.startswith((card + "+", card + " [")) or not name and zone in {"gy", "exile", "adventure"}
+
+
+def _effect_takes(t: Transition) -> list[tuple[str, Expr]]:
+    """What the effect of `t` takes, not its costs: cards off a library, the opponent's things, and
+    amounts summed over the board (the creatures a sweep destroys; not a cost's sacrifice, at most
+    one of those counted). Taken as it resolves, once the triggers above it have."""
+    return [(place, weight) for place, weight in t.inputs if place.startswith(("lib:", "libTop:"))
+            or place.split(":")[1:2] == [_other(str(t.side))]
+            or isinstance(weight, Lin) and weight.terms and place.startswith(("creatures:", "perms:", "lands:", "artifacts:"))]
 
 
 def _own_place(place: str, side: str, card: str) -> bool:
@@ -281,6 +291,8 @@ class StackBuilder(CombatBuilder):
         side = "me"
         if t.side != side or t.kind not in {"cast", "activate"}:
             return False
+        if self._cast_triggers(t):
+            return True
         gone, cards = self._cost_kinds(t)
         if cards and self.listeners.get(f"playerDiscardedCard:{side}"):
             return True
@@ -306,13 +318,27 @@ class StackBuilder(CombatBuilder):
                     return True
         return False
 
+    def _cast_triggers(self, t: Transition) -> list[tuple[str, Expr]]:
+        """What casting `t` puts on the places of the "whenever a player casts a spell" triggers
+        (`cast_signal`): they go above the spell and resolve before it (CR 603.3b). None for a spell
+        whose colours of mana spent are read as it is cast (`colors_spent_counters`): one step."""
+        side = str(t.side)
+        listening = {place for place, _, _ in self.listeners.get(f"spellCast:{side}", [])} if t.kind == "cast" else set()
+        fed = [arc for arc in t.outputs if arc[0].split("@", 1)[0] in listening]
+        if fed and _counts_colors_spent(self.definitions.get(side, {}).get(str(t.provenance.get("copies") or t.card)) or {}):
+            self.net.unclassified["castTriggers:colorsSpent"] = 1  # one of the net's limits
+            return []
+        return fed
+
     def _costs_paid(self, mark: str, base: Transition, variants: Sequence[Transition]) -> tuple[
             list[tuple[str, Expr]], list[Transition]]:
         """What paying the costs of a waiting move makes, which comes as it is cast or activated:
         (those arcs, the variants without them). The permanents it sacrifices and the cards it
         discards are in the graveyard, the life is paid and its source tapped (CR 601.2h, 602.2b),
-        so the triggers they set off are above the move and resolve first (CR 603.3b). A quantity
-        read on a sacrificed creature is kept as it was then (`paid:`, CR 608.2h)."""
+        so the triggers they set off are above the move and resolve first (CR 603.3b), and so are
+        those of the cast itself (`_cast_triggers`), which count this spell among those cast. A quantity
+        read on a sacrificed creature is kept as it was then (`paid:`, CR 608.2h), and so is the
+        number of spells cast before this one."""
         side = str(base.side)
         gone, cards = self._cost_kinds(variants[0])
         want: list[tuple[str, Expr]] = []
@@ -328,13 +354,16 @@ class StackBuilder(CombatBuilder):
             want += [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1)), (f"discarded:{side}", const(1))]
         ready = {p.split(":", 1)[1] for p, _ in base.inputs if p.startswith("bf:")}
         want += self._life_paid(base) + [(p, w) for p, w in base.outputs if p.startswith("tapped:") and p.split(":", 1)[1] in ready]
+        fed = self._cast_triggers(variants[0])
+        if fed:
+            want += [*fed, (f"storm:{side}", const(1))]
         paid, _ = _taken(variants[0].outputs, want)
         # what the resolution reads on a creature sacrificed for it (its power) is read as it is paid
         lost = {f"{side}:{k}" for kind in gone for k in lineage(kind, self.net.kinds.get((side, kind)) or {})}
         read = {p for t in variants for e in (*(w for _, w in t.inputs), *(w for _, w in t.reads),
                                               *(w for _, w in t.outputs), *(g.rhs for g in t.guards))
                 for p in expr_reads(e) if p.partition(":")[2] in lost
-                and p.partition(":")[0] not in {*IN_PLAY_ZONES, "gy", "hand"}}
+                and p.partition(":")[0] not in {*IN_PLAY_ZONES, "gy", "hand"} or fed and p == f"storm:{side}"}
         kept = {p: carried(self.net.place(f"paid:{side}:{p}", "rule", side, conserved=False)) for p in sorted(read)}
         out = []
         for t in variants:
@@ -360,7 +389,7 @@ class StackBuilder(CombatBuilder):
         return [arc for arc in t.outputs if arc[0] == f"lifeLost:{side}"][:n]
 
     def _costs_first(self) -> None:
-        """A move of mine with no creature target whose cost may set off a trigger (`_cost_sets_off`)
+        """A move of mine with no creature target whose cost or cast may set off a trigger (`_cost_sets_off`)
         waits on the stack as a targeted one does (`held_targets`): `~cast` pays, the triggers of
         the cost resolve, then `~resolve` does the rest. Its other choices (a card in a graveyard)
         are taken as it is cast."""
@@ -369,18 +398,19 @@ class StackBuilder(CombatBuilder):
             if self._held_mark(t) is None and self._cost_sets_off(t):
                 if any((q, str(t.provenance.get("target"))) in self.net.kinds for q in self.net.players) or \
                         "fight" in t.provenance or "enchants" in t.provenance:
-                    self.net.unclassified["costTriggers:target"] += 1  # a target not read: one step
+                    self.net.unclassified[f"{'cast' if self._cast_triggers(t) else 'cost'}Triggers:target"] += 1  # a target not read: one step
                     continue
                 mark = f"held:me:{t.id}"
                 paid, [effect] = self._costs_paid(mark, t, [t])
+                takes = _effect_takes(t)
                 del self.net.transitions[t.id]
                 mark = self._waits_as(mark, [Transition(
                     f"{t.id}~resolve", "resolve", t.side, t.card, f"{t.label} (resolves)",
-                    inputs=[(mark, const(1)), (lock, const(1))], outputs=effect.outputs, transfers=effect.transfers,
+                    inputs=[(mark, const(1)), (lock, const(1)), *takes], outputs=effect.outputs, transfers=effect.transfers,
                     resets=effect.resets, provenance={**t.provenance, "held": mark})], t)
                 self.net.add(replace(
                     t, id=f"{t.id}~cast", label=f"{t.label} (on the stack)", outputs=[(mark, const(1)), (lock, const(1)), *paid],
-                    inputs=list(t.inputs), reads=list(t.reads), transfers=[], resets=[],
+                    inputs=[arc for arc in t.inputs if arc not in takes], reads=list(t.reads), transfers=[], resets=[],
                     guards=[*t.guards, Guard(lock, "<=", const(0), ORDER)], provenance={**t.provenance, "held": mark}))
 
     def cost_asks(self) -> None:
