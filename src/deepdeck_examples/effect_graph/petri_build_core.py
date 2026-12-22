@@ -260,6 +260,9 @@ class BuilderCore:
         """How many cards on top of a library the net keeps known in order (`known_library_order`)."""
         self.target_bases: dict[str, Transition] = {}
         self.holdable: set[tuple[str, str, int]] = set()
+        self.paid_effects: dict[str, tuple[list[tuple[str, Expr]], int]] = {}
+        """An activation of mine whose costs take permanents: what its effects give (its outputs but
+        those of its costs), and how many permanents its costs take (`held_paid_activations`)."""
         """Activated abilities paid with mana alone whose effects take nothing and pick nothing:
         the ones `held_activations` may leave waiting on the stack."""
         self.enter_targets: set[str] = set()

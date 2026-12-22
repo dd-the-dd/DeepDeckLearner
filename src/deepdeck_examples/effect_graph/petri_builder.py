@@ -186,6 +186,7 @@ class NetBuilder(RiotBuilder):
         self.kept_spells(keepable)
         self.copy_stack_items(keepable)
         self.held_activations()
+        self.held_paid_activations()
         self.exile_returns()
         self.graveyard_enter_returns()
         self.until_returns()
@@ -235,6 +236,7 @@ class NetBuilder(RiotBuilder):
             others = [p for p in in_play_places(self.net, side, kind) if p != guard.place]
             guard.rhs = Lin(n, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
         self.draw_signals()
+        self.holds_that_matter()
         self.stack_waits()
         self.draws_atomic()
         self.bonuses_leave()
