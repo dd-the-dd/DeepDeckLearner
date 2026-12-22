@@ -1333,19 +1333,23 @@ def test_looking_at_the_top_cards_and_ordering_them_marks_them_seen() -> None:
         look = [{"kind": "lookAtTopCards", "bind": "looked", "count": {"kind": "integer", "value": 3},
                  "zone": {"kind": "library", "player": mine}}]
         order = [{"kind": "chooseOrder", "id": "order", "player": mine,
-                  "objects": {"kind": "boundObjects", "binding": "looked"}}] if ordered else []
+                  "objects": {"kind": "boundObjects", "binding": "looked"}},
+                 {"kind": "moveCards", "cards": {"kind": "decisionResult", "decisionId": "order"},
+                  "order": {"kind": "decisionOrder", "decisionId": "order"},
+                  "to": {"kind": "library", "player": mine, "position": "top"}}] if ordered else []
         return {"name": name, "typeLine": "Sorcery", "manaCost": "{U}", "rules": [  # then draw a card
             {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [*look, *order]},
             {"kind": "spellAbility", "source": {"kind": "self"}, "effects": [
                 {"kind": "drawCards", "count": {"kind": "integer", "value": 1}, "player": mine}]}]}
     net = build_petri_net([glimpse("Glimpse", True)] * 10 + [glimpse("Peek", False)] * 10, [BEAR] * 20)
-    for library, seen in ((5, 3), (2, 2)):  # no more than the library holds
+    # no more than the library holds; three of five cards I do not know are not mine to order
+    for library, seen, way, drawn_as in ((5, 3, "@unknown", ""), (2, 2, "", "@ordered")):
         marking = initial_marking(net, active="me", step="main1")
         marking.update({"hand:me": 2, "hand:me:Glimpse": 1, "hand:me:Peek": 1, "mana:me": 1, "mana:me:U": 1,
                         "lib:me": library, "lib:me:Glimpse": library})
-        looked = net.settle(net.fire(marking, "cast:me:Glimpse"))
+        looked = net.settle(net.fire(marking, f"cast:me:Glimpse{way}"))
         assert looked["libSeen:me"] == seen
-        drawn = net.settle(net.fire(looked, "draw:me:Glimpse"))
+        drawn = net.settle(net.fire(looked, f"draw:me:Glimpse{drawn_as}"))
         assert drawn["libSeen:me"] == seen - 1 and drawn["lib:me"] == library - 1  # the top card left
     peeked = net.settle(net.fire(marking, "cast:me:Peek"))  # looked at, not ordered: nothing seen
     assert not peeked.get("libSeen:me")

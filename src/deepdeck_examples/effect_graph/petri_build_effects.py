@@ -7,7 +7,7 @@ from the rule), the keywords an ability grants, and the variants of an effect on
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from .petri_build_statics import StaticsBuilder
@@ -187,6 +187,33 @@ def _kind_nodes(node: Any, path: str) -> Iterator[tuple[str, Mapping[str, Any]]]
             yield from _kind_nodes(value, f"{path}[{i}]")
 
 
+def _orders_the_top(look: Mapping[str, Any], after: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the cards `look` (a `lookAtTopCards`) shows may all go back on top in an order their
+    player chooses: a `chooseOrder` of them is what a `moveCards` puts on top, and none has to go
+    elsewhere (a `chooseCards` among them may choose none: scry, CR 701.18a)."""
+    from .cast_profile import _walk
+
+    def among(objects: Any) -> bool:
+        return any(node.get("binding") == look.get("bind") for node in _walk(objects))
+
+    ids = {str(e.get("id")) for e in after if e.get("kind") == "chooseOrder" and among(e.get("objects"))}
+    on_top = any(e.get("kind") == "moveCards" and (e.get("to") or {}).get("kind") == "library" and
+                 (e.get("to") or {}).get("position") == "top" and
+                 str((e.get("cards") or {}).get("decisionId")) in ids for e in after)
+    return on_top and not any(node.get("kind") == "chooseCards" and among(node.get("from")) and
+                              _number((node.get("minimum") or {}).get("value", 1)
+                                      if isinstance(node.get("minimum"), Mapping) else node.get("minimum", 1)) != 0
+                              for e in after for node in _walk(e))
+
+
+def _takes_from_library(effect: Mapping[str, Any]) -> bool:
+    """Whether an effect may move cards of a library (a draw, a mill, a move, a search)."""
+    from .cast_profile import _walk
+
+    return any(node.get("kind") in {"drawCards", "library"} or str(node.get("kind")).startswith(("mill", "revealFrom"))
+               for node in _walk(effect))
+
+
 class EffectsBuilder(StaticsBuilder):
     """An ability's effects as input and output arcs."""
 
@@ -274,6 +301,8 @@ class EffectsBuilder(StaticsBuilder):
         draw_paths = {(e["from"], e["provenance"].get("path")) for e in edges
                       if e["type"] == "consumes" and str(e["from"]).endswith(":library")}
         ability_card = self.definitions.get(side, {}).get(name) or {}
+        # per player and cards looked at: how many left the library, and the weight they left with
+        looked: dict[tuple[str, str], tuple[float, Expr | None]] = {}
         self._departed_arcs[ability] = []  # this reading's, not an earlier one's
         self._event_arcs[ability] = []
 
@@ -387,6 +416,10 @@ class EffectsBuilder(StaticsBuilder):
                         _node_at(ability_card.get("rules"), str(edge.get("provenance", {}).get("path", ""))))):
                     # counters put on the ability's own permanent: its counters, not its controller's
                     outputs.append((self.net.place(f"pctr:{side}:{name}:{own}", "counter", side), amount))
+                elif resource == "counters" and edge.get("onTargets"):
+                    # counters on each of several targets: read only on a creature the same move
+                    # gains control of (`_gained_extras`)
+                    self.net.unclassified["counters:severalTargets"] += 1
                 elif resource == "counters":
                     counter = str(edge.get("counter") or "")
                     outputs.append((f"poison:{owner}" if counter == "poison" else f"counters:{owner}", amount))
@@ -523,7 +556,22 @@ class EffectsBuilder(StaticsBuilder):
                     outputs.append((owed, const(1)))
                     self.owed_picks[owed] = (edge, source, target, name)
                     continue
-                if source == "library" and target == "graveyard":
+                if source == "library" and target in {"graveyard", "exile"} and edge.get("looked") and \
+                        amount.constant() is not None:
+                    # cards looked at on top of a library, some exiled, the rest put into the
+                    # graveyard: they leave it together, from the top
+                    into, library = {"graveyard": "gy", "exile": "exile"}[target], f"lib:{owner}"
+                    before, leaving = looked.get((owner, str(edge["looked"])), (0.0, None))
+                    if leaving is not None:
+                        inputs[:] = [arc for arc in inputs if arc[1] is not leaving]
+                        outputs[:] = [arc for arc in outputs if arc[0] != f"libOut:{owner}" or arc[1] is not leaving]
+                    together = Least(const(before + (amount.constant() or 0.0)), tokens(library))
+                    looked[(owner, str(edge["looked"]))] = (before + (amount.constant() or 0.0), together)
+                    inputs.append((library, together))
+                    outputs += [(f"libOut:{owner}", together),
+                                (f"{into}:{owner}", together if not before else
+                                 Least(amount, Lin(-before, ((1.0, library, False),), floor=0.0)))]
+                elif source == "library" and target == "graveyard":
                     # mill: cards removed from the library, a counter that only grows
                     taken = Least(amount, tokens(f"lib:{owner}"))
                     inputs.append((f"lib:{owner}", taken))
@@ -628,21 +676,24 @@ class EffectsBuilder(StaticsBuilder):
         return [(self.net.place(f"prolif:{side}", "event", side), const(float(count)))] if count else []
 
     def _library_seen(self, side: str, name: str, index: int) -> list[tuple[str, Expr]]:
-        """An ability that looks at the top cards of its controller's library and puts them back
-        in the order its controller chooses (`lookAtTopCards` then a `chooseOrder` over the cards
-        it looked at): that many cards on top are seen and ordered (`libSeen`), no more than the
-        library holds. The proof search then chooses the next draws (CR 401.2: the order is known)."""
+        """An ability that looks at the top cards of its controller's library and may put them all
+        back on top in the order its controller chooses (`_orders_the_top`): that many cards on
+        top are seen (`libSeen`), no more than the library holds. Which cards they are, and so
+        which draws its controller then chooses, is `known_library_order`'s to say."""
         rules = (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
         rule = rules[index] if 0 <= index < len(rules) and isinstance(rules[index], Mapping) else {}
         effects = self._chosen_effects(rule)
+        # what the same move does before the look: a card drawn first is none of those ordered
+        before = [e for r in rules[:index] if isinstance(r, Mapping) and r.get("kind") == rule.get("kind") == "spellAbility"
+                  for e in self._chosen_effects(r)]
         out: list[tuple[str, Expr]] = []
-        for look in effects:
+        for at, look in enumerate(effects):
             count, zone = look.get("count") or {}, look.get("zone") or {}
             player = (zone.get("player") or {}).get("kind")
-            ordered = any(e.get("kind") == "chooseOrder" and
-                          ((e.get("objects") or {}).get("binding") == look.get("bind")) for e in effects)
-            if look.get("kind") != "lookAtTopCards" or count.get("kind") != "integer" or not ordered or \
-                    zone.get("kind") != "library" or player not in {"controllerOf", "you"}:
+            if look.get("kind") != "lookAtTopCards" or count.get("kind") != "integer" or \
+                    zone.get("kind") != "library" or player not in {"controllerOf", "you"} or \
+                    not _orders_the_top(look, effects[at + 1:]) or \
+                    any(_takes_from_library(e) for e in (*before, *effects[:at])):
                 continue
             seen = f"libSeen:{side}"
             room = Lin(0.0, ((1.0, f"lib:{side}", False), (-1.0, seen, False)))

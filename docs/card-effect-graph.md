@@ -1213,6 +1213,87 @@ replacement choice (`riotChoice`, `grantedRiotChoice:...`) from the step's prove
 A cost that sacrifices "another creature" may take another copy of its source's card
 (`sacrificesTwin`), and a creature on a counted kind keeps its activated abilities.
 
+#### Effects another player performs (`performers.py`)
+
+"They shuffle, then draw a card for each card exiled from their hand": the IR names the acting player
+in the effect's `performer` and may leave its `player` as the source's controller. The Engine runs
+the effect as the performer's own. `with_performers` writes that player into the effect where a deck
+enters the graph and the net, so the walker and the net builders, which read `player`, see it. It
+covers the effects done to that player (draw, discard, mill, life, counters, tokens, shuffle), not a
+choice of cards or permanents another player makes: that one stays unread.
+
+#### A gain of control on a creature I already have (`_gained_extras`)
+
+"Gain control of target creature, untap it, it gains haste": on a creature its controller already
+has, control does not change and the rest is done. `_gained_extras` reads the untap, the haste and
+the +1/+1 counters on the same target, the counters of another paragraph of the spell included when
+it names the same target decision. `_own_gained` makes the variants aimed at my own creatures (a
+tapped one ready again, one just arrived ready, a ready one with its counters), and `_gained_each`
+does the same to each creature of the caster's when the spell is copied for each of them. A spell
+with any other effect on that target is not read on my own creatures (`gainControl:otherEffects`,
+`copyForEach:gainControl:own`). Counters on "each of up to N targets" that no gain of control shares
+are not read (`counters:severalTargets`); they were counted as energy before.
+
+A copy also does what the spell does to a player (`_repeat_player_effects`): "+3/+3, and you get two
+energy" copied for four creatures gives the energy five times. Player counters, draws and life
+gained of a constant amount are repeated, once per creature a copy is made for; any other effect that
+names no target is counted (`copyForEach:repeat:`), not repeated.
+
+#### Cards looked at on top of a player's library
+
+"Whenever this deals combat damage to a player, look at the top three cards of that player's library,
+exile one, put the rest into their graveyard": `triggeringPlayer` is an opponent of the trigger's
+controller when the event says so (combat damage by the source itself, a trigger on opponents'
+events). The cards looked at (`looked` on the `moves` edges) leave the library together: three
+from the top, one to exile and two to the graveyard, never more than the library holds. "The rest"
+counts the cards looked at less those chosen, when the number chosen is fixed. Which card is exiled
+is a choice the net does not make: with the top cards known, none is named in the graveyard.
+
+#### Cards the opponent draws from a library I have not seen (`unseen_draws`)
+
+Each such draw is a chance node: a proof answers every card of the opponent's list and one more
+outcome, a card the list does not hold (`draw:opponent@unseen`, a card in hand with no name), because
+the list may only be the cards seen so far. The draw is never mine to choose, even when I know my own
+library whole, and a dredge the opponent may make instead is one of the outcomes. What was drawn stays
+hidden from me: a move that names a card does not count the copies drawn this way
+(`drawnUnseen:opponent:<card>`).
+
+Not covered: in the branch of each card drawn, my other moves may still differ from those of the other
+branches, although I could not tell them apart in the game.
+
+#### My own draws: the order of my library (`known_library_order`, `known_library_picks`)
+
+Seeing my library says which cards are left, not their order. A draw of mine is one of three things:
+
+- certain, when the top card is known (`top:me:<depth>:<card>`: the Engine shows my library in order,
+  or I put the card there), or when one card name is left;
+- mine to choose, among the cards I looked at and may put back on top in any order (`ordered:me`,
+  `ordered:me:<card>`; a scry counts, since it may keep them all). Only when I know which cards they
+  are: the look covers all that is left (the move itself), or the known top cards (`@top`, those under
+  them staying known). Otherwise (`@unknown`, `@unnamed`) the look orders nothing the net can use;
+- chance: a proof answers every card name left, and a card with no name when the library holds more
+  cards than the net can name (`draw:me@unnamed`).
+
+The net keeps at most `KNOWN_DEPTH_CAP` known cards: past them a draw is chance. A mill of an unset
+number, a card taken from the library, or a card milled from (or put on) the cards I ordered forgets
+the order. A mill names the known top cards, or the only name left. A card taken among the top N
+looked at is one of the known top N, or any card when no more than N are left. A search finds only a copy
+surely left. A move that reveals cards until some are found is averaged by the net (`averaged`), so
+no proof plays it.
+
+Not covered: a draw asked for stands for a trigger I may answer too, so a card put on top while it waits
+is the one drawn, even when that draw would already have been made.
+
+#### A removal aimed at a creature that blocks (`removed_blockers`)
+
+Once blocks are declared, an instant that destroys, exiles or returns a creature may take one that
+blocks my attacker: it leaves combat with its strikes, and the attacker stays blocked. The variants
+(`...@blocking:<attacker>:<way>`) say how it was blocking: `help` for a creature that joined, `only`
+for the one blocker (the attacker then deals no damage), `first>c` for the first of several, whose
+place another blocker `c` takes, so the attacker still strikes the blockers left. It comes before
+the attacker's damage is divided. Not covered: a blocker of a menace pair, the only blocker of a
+trampler, two blocked attackers of one kind for `first>c`, and a player saving their own blocker.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With
@@ -1288,6 +1369,12 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
   response of mine was cast above it.
 - The Engine's dredge offer is answered with a plain draw when the plan draws, and a trigger that puts a
   card of my graveyard on top of my library is given the plan's card.
+- The cards I look at and put back in the order I like: the ones the plan draws from that order
+  (`ordered:me:<card>`) go first, in the order it draws them, the others as Playbook v2 has them. While
+  the plan draws one of them, a scry or a surveil keeps them all on top, as the net does, and an
+  optional shuffle after the look is declined (`_planned_looks`). Not covered: a line whose answers to
+  the opponent draw those cards in different orders (the order is that of the line where they pass).
+- A card a trigger finds in my library, or takes among the top ones, is the one the plan takes.
 - The plan's target narrows the Engine's actions to that creature: for a removal, a keyword
   or an Aura, it is the creature the proof chose.
 

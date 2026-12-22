@@ -99,7 +99,7 @@ class Expectimax:
         their_plan = frozenset(s.h(root_marking, theirs=True).plan)
         root = Node(root_marking, mine=True)
         state: dict[str, Any] = {"nodes": 1, "deadline": started + max_seconds, "max_nodes": max_nodes, "cut": False}
-        children = s.my_children(root, every=True)
+        children = s.my_children(root, every=True, averaged=True)
         # a move after which I can still win first; h orders, it does not value
         children.sort(key=lambda sc: s.h(sc[1].marking).h)
         moves: list[dict[str, Any]] = []
@@ -138,7 +138,7 @@ class Expectimax:
         state["nodes"] += 1
         s = self.s
         if node.mine:
-            children = s.my_children(node)
+            children = s.my_children(node, averaged=True)
             if not children:
                 return self.win_probability(node.marking, self.root_marking), None
             draws = [(steps, child) for steps, child in children
