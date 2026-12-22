@@ -15,6 +15,7 @@ and damage arcs, the conditions that would close the gap:
 | `trample` | the attacker's power over the toughness left in front of it: all its possible blockers together, or each one alone when only one may block it |
 | `blocker_cap` | the guard that lets a second creature join the block closed, and then the `trample` condition for each blocker alone |
 | `cant_block` | a prohibition guard on a block, true now, made false: one that makes the attack lethal alone, else a set of them that does |
+| `empty_library` | the opponent's library down to what the attack and the cards I keep still take out of it, a draw among them |
 | `kept_home` | what keeps a creature of mine from attacking gone, when the attack with it is lethal: a prohibition on the attack lifted, the mana an attack tax asks for kept (or its source gone) |
 | `direct_damage` | the defender's life down to what the attack takes anyway, by losses outside combat (a ping, a drain, burn); and down to nothing, with no attack at all; the same for its poison counters |
 
@@ -27,6 +28,13 @@ aims at the total its attacker deals to (`Shortfall.short`): what is missing the
 attackers add to that same total, and what moves outside combat add to it (`drained`: proliferate or
 a poison counter given count with infect as a ping does with life). A kind that gains infect
 is asked for the whole of the other total.
+
+**The library.** The opponent also loses by drawing from an empty library (`library_total.py`): a third total,
+the cards left plus one draw. What each source takes is not all known before it is used, so its subgoals
+(`library_goals`) name the sources they keep: each still there, the mana for them all, and the
+cards already out of the library, with what those sources and the attack will take, enough. Nothing is
+proposed where every source together cannot reach the total. The same subgoals are read once blocks are
+declared (`SubgoalPlanner._after_blocks`), where a move may add to what a kept card takes.
 
 **An attack tax.** Where my attack costs mana, every condition on the attack comes with one more: my
 sources left can still pay for the attackers it counts (`Shortfall.paid`). Where they cannot pay for
@@ -56,6 +64,7 @@ judge the attack from there.
 
 from __future__ import annotations
 
+import itertools
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -64,6 +73,7 @@ from functools import cached_property
 from .adversarial import AndOrSearch
 from .block_answers import block_parts
 from .combat_bound import MUST_BLOCK, AttackerArcs, Dealt, blocker_cap, cant_block, join, menace
+from .library_total import LibrarySources, Source
 from .mover import Mover
 from .petri import POISON, Guard, Lin, Transition, expr_reads
 from .relaxed import INF
@@ -74,6 +84,14 @@ ATTACK_TAX = "attackTax"
 """The estimate's name where a tax keeps some of my creatures home."""
 DIRECT_DAMAGE = "direct_damage"
 """The primitive of the subgoals on the defender's life itself."""
+EMPTY_LIBRARY = "empty_library"
+"""The primitive of the subgoals on the cards left in the opponent's library."""
+KEPT_SETS = 2000
+"""Sets of sources to keep that `library_goals` looks at."""
+LIBRARY_GOALS = 12
+"""The subgoals it proposes at most, the nearest to the total first."""
+KEPT_COPIES = 3
+"""The uses of one source it counts at most."""
 KEPT_HOME = "kept_home"
 """The primitive of the subgoals on what keeps my creatures from attacking."""
 BIG = 1e6
@@ -596,6 +614,82 @@ def direct_damage_goals(gap: Shortfall) -> list[Subgoal]:
             for what, place, whole, dealt in totals for left in sorted({max(0.0, dealt), 0.0}, reverse=True)]
 
 
+def _keepable(library: LibrarySources, marking: Mapping[str, float]) -> list[list[tuple[int, Source | None]]]:
+    """Per source there, the ways to keep it: not at all, or so many uses of one of its moves (those
+    that may take the most; two that take the same are one)."""
+    out = []
+    for (_, spends), group in library.groups.items():
+        uses = int(min(library.uses(spends, marking), KEPT_COPIES))
+        if uses < 1:
+            continue
+        most = max(s.most.cards for s in group)
+        best = {repr(s.form): s for s in group if s.most.cards == most}
+        ways: list[tuple[int, Source | None]] = [(0, None)]
+        out.append(ways + [(n, s) for s in best.values() for n in range(1, uses + 1)])
+    return out
+
+
+def library_goals(search: AndOrSearch, marking: Mapping[str, float], *, attack: float = 0.0,
+                  draws: bool = False) -> list[Subgoal]:
+    """The library emptied, and a draw after that, by what is already done, the `attack` (the cards it
+    takes; `draws`: some by a draw) and a set of my sources kept for later: one subgoal per set that the
+    mana pays for and that could be enough, the nearest first. The cards a kept source takes are read
+    from the marking, so a move that adds to them (a creature returned to the hand a spell empties) is
+    progress. Empty when all the sources there cannot reach the total (`LibrarySources.possible`)."""
+    library = search._combat_model().library
+    if not library.possible(marking):
+        return []
+    pool = f"mana:{search.player}"
+    made = mana_yields(search.my_moves, search.player)
+    sources = Lin(0.0, ((1.0, pool, False), *((n, place, False) for place, n in sorted(made.items()) if n > 0)), LOW)
+    total = sources.value(marking)
+    gone = Lin(0.0, ((1.0, library.out, False), (1.0, library.asked, False)), LOW)
+    need = gone.value(marking) + library.left(marking) - attack
+    found = []
+    for kept in itertools.islice(itertools.product(*_keepable(library, marking)), KEPT_SETS):
+        chosen = [(n, s) for n, s in kept if s is not None]
+        cost = sum(n * s.mana(marking, pool) for n, s in chosen)
+        most = sum(n * s.most.cards for n, s in chosen)
+        if cost > total or most + attack < library.left(marking) and chosen:
+            continue
+        if chosen and not draws and not any(s.most.draws for _, s in chosen):
+            continue  # nothing left to ask for the last card
+        spent: Counter[str] = Counter()
+        form = gone
+        for n, s in chosen:
+            form = add(form, s.form, n)
+            for place, amount in s.spends:
+                spent[place] += int(n * amount)
+        if any(marking.get(place, 0.0) < n for place, n in spent.items()):
+            continue
+        conditions = (at_least(form, need), *(Guard(p, ">=", Lin(float(n))) for p, n in sorted(spent.items())),
+                      *([at_least(sources, cost)] if cost else ()))
+        names = ", ".join(f"{n} {s.move.label or s.move.id}" for n, s in chosen) or "nothing"
+        found.append((need - form.value(marking), cost, len(found), Subgoal(
+            EMPTY_LIBRARY, f"{need:g} cards out of the library, keeping {names}", conditions)))
+    found.sort(key=lambda item: item[:3])
+    return [goal for *_, goal in found[:LIBRARY_GOALS]]
+
+
+def empty_library_goals(gap: Shortfall) -> list[Subgoal]:
+    """`library_goals` before combat: with the attack against the block that lets the least damage
+    through (what its blocks and its unblocked attackers take), and with no attack at all."""
+    library = gap.model.library
+    if not library.possible(gap.marking):
+        return []
+    goals = library_goals(gap.search, gap.marking)
+    if gap.blocked is not None:
+        declared = gap.search.their_moves.settle(gap.blocked)
+        hits = library.unblocked(declared)
+        asked = declared.get(library.asked, 0.0) - gap.marking.get(library.asked, 0.0)
+        attack = library.left(gap.marking) - library.left(declared) + (hits.cards if hits.cards < INF else 0.0)
+        if attack > 0:
+            price = gap.paid(gap.position)
+            more = library_goals(gap.search, gap.marking, attack=attack, draws=asked + hits.draws > 0)
+            goals += [replace(g, conditions=(*g.conditions, *([price] if price is not None else ()))) for g in more]
+    return goals
+
+
 GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
     "unblocked": unblocked_goals,
     "evasion": evasion_goals,
@@ -606,9 +700,14 @@ GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
     "cant_block": cant_block_goals,
     KEPT_HOME: kept_home_goals,
     DIRECT_DAMAGE: direct_damage_goals,
+    EMPTY_LIBRARY: empty_library_goals,
 }
-"""Block primitive (`combat_bound.py`), or damage outside combat -> the subgoals it proposes for a
+"""Block primitive (`combat_bound.py`), damage outside combat or the library -> the subgoals it proposes for a
 shortfall."""
+
+
+SAY_THEIR_OWN = (KEPT_HOME, DIRECT_DAMAGE, EMPTY_LIBRARY)
+"""The generators that need no attack to read, and say themselves what one costs."""
 
 
 def falls_short(search: AndOrSearch, marking: Mapping[str, float]) -> bool:
@@ -621,7 +720,8 @@ def falls_short(search: AndOrSearch, marking: Mapping[str, float]) -> bool:
 def after_combat(search: AndOrSearch, marking: Mapping[str, float]) -> tuple[int, float] | None:
     """What a win after combat still takes from a main-phase position: (my casts and activations in
     the relaxed plan that finishes it this turn, the life the defender has left then, or the poison
-    counters it can still take when those are fewer and it has some), once I attack with
+    counters it can still take when those are fewer and it has some, or the cards left in its library
+    when my sources could empty it), once I attack with
     everything against the block that lets the least through and both sides pass to the end of
     combat. (0, 0) when that wins by itself; None when my cards left cannot finish it this turn, even
     relaxed, or when there is no attack to read. It orders positions and proves nothing."""
@@ -641,9 +741,12 @@ def finish(search: AndOrSearch, blocked: Mapping[str, float]) -> tuple[int, floa
         return (0, 0.0) if over == "win" else None
     if not search.my_turn(end):
         return None
-    life, poison = search._combat_model().left(end)
+    model = search._combat_model()
+    life, poison = model.left(end)
     if poison < POISON:
         life = min(life, poison)
+    if model.library.possible(end):
+        life = min(life, model.library.left(end))
     for position, further in ((end, 0), (declared, IN_COMBAT)):
         left = _this_turn(search, position)
         if left is not None:
@@ -670,12 +773,12 @@ def propose(search: AndOrSearch, marking: Mapping[str, float],
         estimated.update(gap.estimated)
     if gap.blocked is not None and gap.missing <= 0:
         return [], gap.abstained
-    makers: Iterable[str] = GENERATORS if gap.blocked is not None else (KEPT_HOME, DIRECT_DAMAGE)  # (no attack to read)
+    makers: Iterable[str] = GENERATORS if gap.blocked is not None else SAY_THEIR_OWN  # (no attack to read)
     price = None if gap.blocked is None else gap.paid(gap.position)
     goals = []
     for name in makers:
         for goal in GENERATORS[name](gap):
-            if price is not None and name not in (KEPT_HOME, DIRECT_DAMAGE):  # (these say their own)
+            if price is not None and name not in SAY_THEIR_OWN:  # (these say their own)
                 goal = replace(goal, conditions=(*goal.conditions, price))
             if not goal.reached(marking):
                 goals.append(goal)
