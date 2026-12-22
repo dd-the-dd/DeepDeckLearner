@@ -1,7 +1,7 @@
-"""Playbook v3.2: play the line with the best expected win share (probability x value).
+"""Playbook v3.2: plan the line with the best expected win share (probability x value), then play it.
 
-At each priority, attack or block decision the agent reads the marking of the decision in the
-Petri net, lists its lines to a small horizon (the rest of its turn, then the opponent's next
+When it has no plan for the position, the agent reads the marking of the decision in the Petri
+net, lists its lines to a small horizon (the rest of its turn, then the opponent's next
 combat), and weighs each over the opponent's scenarios (`effect_graph/scenarios.py`): no
 intervention, an instant-speed answer, an answer on the opponent's turn, each with the
 probability that the opponent can make it. A line's value is the sum of probability x value on
@@ -9,14 +9,31 @@ one signed scale (`effect_graph/win_share.py`): my share of the win, positive, l
 opponent's, negative. The line with the best value is played; one worth +1 in every scenario
 wins whatever they do.
 
+**The plan** (`effect_graph/premove.py`, `premove`). The line chosen is kept as the moves I make up
+to my next draw and the position each expects. At the next decisions, while the Engine's position
+is the one expected, the plan's next move is played and nothing is searched. It is weighed again
+when something the plan did not expect shows (`_lost`, counted by reason): a card in my hand, an
+opponent's card or declaration, a move that did not do what the net said. What was read stays in
+the evaluator's tables, so a plan taken up again goes on in the same tree.
+
+**The deck's lines** (`effect_graph/deck_lines.py`, `line_values`): what each side still has coming
+counts beside the damage dealt.
+
+**The budget** (`max_ms`) is the whole decision's: the net it may have to build is on it, and a
+line that cannot be read in time is left out. With nothing read in time, Playbook v2 decides.
+
 - **Attackers, blockers:** the declaration of the best line, decided once per combat and
   declared one creature at a time.
-- **Priority:** Playbook v2 names its action first. It stands while the best line that starts
+- **Priority, no plan:** Playbook v2 names its action first. It stands while the best line that starts
   with it is within `margin` (in P(win), `components.VetoMarginArbiter`) of the best line of
   all: the horizon is short, so a land or a creature that changes neither combat is worth the
   same as a pass here, and Playbook v2 knows better. Otherwise the best line's first move is
   played. An action of Playbook v2 the net cannot map stands too.
-- **A stack that is not empty, no deck, an error:** Playbook v2 decides.
+- **Priority, a planned pass:** Playbook v2 is asked too (it searches nothing). A move it wants and
+  the plan was not weighed against has the position weighed again, once per move.
+- **Nothing but a pass to choose:** it passes.
+- **My own move on the stack, a plan under way:** it passes, the move resolves.
+- **Any other stack, no deck, an error:** Playbook v2 decides.
 
 The agent holds a `net_adversary.AdversarialPlannerAgent` and uses it as its bridge to the
 Engine (composition): the net of the decision, its marking, the opponent's holdings, the
@@ -29,9 +46,12 @@ Every decision says what it weighed: `explain()` (a plain dict), also under
 
 from __future__ import annotations
 
+import json
+import time
 import traceback
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from deepdeck_agent import Agent, Decision, DecisionResponse, Game
@@ -39,8 +59,11 @@ from deepdeck_agent.decisions import Action
 from deepdeck_agent.protocol import DecisionResolvedRequest
 
 from .effect_graph.adversarial import AndOrSearch, block_parts
+from .effect_graph.comparator import hidden_keys
 from .effect_graph.components import ARBITERS, EVALUATORS
+from .effect_graph.deck_lines import DeckLines, Potential
 from .effect_graph.petri import PetriNet
+from .effect_graph.premove import END, PASS, Plan, Point, make_plan
 from .effect_graph.scenarios import Choice, Line, ScenarioSearch
 from .effect_graph.search import SearchResult, Step
 from .effect_graph.win_share import WinShare
@@ -51,23 +74,48 @@ MODEL = "net-value/v1"
 EVALUATOR = "win-share-v1"
 DEFAULT_MARGIN = 0.01
 """In P(win): one point, two points of win share (less than one damage on twenty life)."""
+RESERVE = 0.1
+"""The share of the budget kept for what follows the search: Playbook v2's say in how to play the
+move, and the plan."""
+_DECK_LINES: dict[str, DeckLines] = {}
+"""The lines of the decks played in this process, found once per list (`_lines_of`)."""
+
+
+@dataclass
+class _Seat:
+    """A decision's position on the net."""
+
+    net: PetriNet
+    andor: AndOrSearch
+    marking: dict[str, float]
+    observed: dict[str, float]
+    skip: frozenset[str]
+    """The view quantities this decision does not show."""
 
 
 class NetValueAgent(Agent):
     """Playbook v3.2 around a fallback agent (Playbook v2)."""
 
     def __init__(self, fallback: Agent, *, max_ms: float = 400.0, moves: int = 2,
-                 margin: float = DEFAULT_MARGIN, planner: AdversarialPlannerAgent | None = None) -> None:
+                 margin: float = DEFAULT_MARGIN, premove: bool = True, line_values: bool = True,
+                 planner: AdversarialPlannerAgent | None = None) -> None:
         self.planner = planner or AdversarialPlannerAgent(fallback)
         """The bridge to the Engine (the module's docstring)."""
         self.fallback = fallback
         self.max_ms = max_ms
-        """The time one decision may spend weighing lines; past it the lines not yet weighed are
-        left out (`truncated`)."""
+        """The time of one decision; the lines not read when it runs out are left out (`truncated`)."""
         self.moves = moves
         """Plays of mine a line may make before its attack (`ScenarioSearch.moves`)."""
         self.margin = margin
         self.arbiter = ARBITERS["veto-margin"](margin)
+        self.premove = premove
+        """Play the plan's next move while nothing unexpected shows; off: weigh at every decision."""
+        self.line_values = line_values
+        """Count what each side still has coming (`deck_lines.Potential`); off: damage alone."""
+        self._plan: Plan | None = None
+        self._lines: DeckLines | None = None
+        self._started = 0.0
+        self.decision_ms: dict[str, list[float]] = {"planned": [], "premoved": []}
         self._searches: dict[int, tuple[PetriNet, ScenarioSearch]] = {}
         self._explanation: dict[str, object] | None = None
         self._choice: Choice | None = None
@@ -83,13 +131,30 @@ class NetValueAgent(Agent):
 
     def use_deck(self, cards: Sequence[Mapping[str, Any]]) -> None:
         self.planner.use_deck(cards)
+        self._find_lines()
 
     async def analyze_starting_situation(self, observation: dict[str, object],
                                          known_deck: list[dict[str, object]]) -> None:
         await self.planner.analyze_starting_situation(observation, known_deck)
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
+        self._plan = None
         await self.planner.on_game_start(game, known_deck)
+        self._find_lines()
+
+    def _find_lines(self) -> None:
+        """My deck's lines, found before the game (never on a decision's time)."""
+        if not self.line_values or not self.planner._deck:
+            return
+        try:
+            lines = _lines_of(self.planner._deck)
+        except Exception as error:  # noqa: BLE001 - the board alone is valued
+            self.value_counters["linesFailed"] += 1
+            self._note(error)
+            lines = DeckLines([])
+        if lines is not self._lines:
+            self._lines = lines
+            self._searches.clear()
 
     async def on_observation(self, game: Game) -> None:
         await self.planner.on_observation(game)
@@ -123,17 +188,28 @@ class NetValueAgent(Agent):
             # a choice a played step asks as it resolves, or anything Playbook v2 owns
             return await planner.make_decision(decision)
         planner.clock.start()
+        self._started = time.perf_counter()
         self.value_counters["decisions"] += 1
+        before = self.value_counters["planned"]
         try:
             if decision.kind == "priority":
                 return await self._priority(decision)
             return await self._combat(decision)
         except Exception as error:  # noqa: BLE001 - the agent never stops the game
-            if len(self.value_errors) < 5:
-                self.value_errors.append("".join(traceback.format_exception_only(type(error), error)).strip()
-                                         + " @ " + traceback.extract_tb(error.__traceback__)[-1].name)
+            self._note(error)
             planner._combat = {}
+            self._plan = None
             return await self._fall_back(decision, "error")
+        finally:
+            ms = 1000 * (time.perf_counter() - self._started)
+            self.decision_ms["planned" if self.value_counters["planned"] > before else "premoved"].append(ms)
+            if ms > self.max_ms:
+                self.value_counters["overBudget"] += 1
+
+    def _note(self, error: Exception) -> None:
+        if len(self.value_errors) < 5:
+            self.value_errors.append("".join(traceback.format_exception_only(type(error), error)).strip()
+                                     + " @ " + traceback.extract_tb(error.__traceback__)[-1].name)
 
     async def _fall_back(self, decision: Decision, reason: str) -> DecisionResponse:
         """Playbook v2 decides alone (the planner's plain fallback: no search, no veto)."""
@@ -143,21 +219,38 @@ class NetValueAgent(Agent):
         self._explanation = {**base, "netPlan": {"model": MODEL, "fallback": reason}}
         return response
 
-    def _weigh(self, decision: Decision) -> tuple[PetriNet, Choice]:
-        """The lines of the decision's position, weighed."""
+    def _seat(self, decision: Decision) -> _Seat:
+        """The decision's position on the net."""
         planner = self.planner
         net, andor = planner._searcher(decision)
         marking = planner._marking(net, decision)
-        search = self._search(net, andor)
+        return _Seat(net, andor, marking, planner._observed(net, decision, marking),
+                     frozenset(hidden_keys(decision.game.raw, decision.player_id) | {"triggers:"}))
+
+    def _weigh(self, decision: Decision, seat: _Seat, going_on: Plan | None = None, *,
+               marking: Mapping[str, float] | None = None,
+               prefer: Callable[[Line], bool] | None = None) -> Choice | None:
+        """The lines of the decision's position, weighed in the time that is left; None when none
+        could be. `going_on`: the plan the position (`marking`, its own) is still on, whose values
+        and tree carry on."""
+        planner = self.planner
+        self.value_counters["planned"] += 1
+        left = self.max_ms * (1 - RESERVE) / 1000 - (time.perf_counter() - self._started)
+        if left <= 0:
+            self.value_counters["noTime"] += 1  # (the net took it all; the next decision has it)
+            return None
+        priority = decision.kind == "priority"
+        root = seat.marking if marking is None else marking
         with planner.clock.phase("winShare"):
-            choice = search.choose(
-                marking, planner._holdings(decision, net, marking),
-                settled=decision.kind == "priority", moves=self.moves if decision.kind == "priority" else 0,
-                replies=decision.kind == "priority", max_seconds=self.max_ms / 1000)
+            choice = self._search(seat.net, seat.andor).choose(
+                root, planner._holdings(decision, seat.net, root),
+                settled=priority, moves=self.moves if priority else 0, replies=priority, max_seconds=left,
+                origin=going_on.origin if going_on is not None else None, prefer=prefer,
+                lone=decision.kind == "blockers")
         self._choice = choice
         if choice.truncated:
             self.value_counters["truncated"] += 1
-        return net, choice
+        return choice if choice.best is not None else None
 
     def _search(self, net: PetriNet, andor: AndOrSearch) -> ScenarioSearch:
         cached = self._searches.get(id(net))
@@ -166,30 +259,147 @@ class NetValueAgent(Agent):
                 self._searches.clear()
             evaluator = EVALUATORS[EVALUATOR](andor)
             assert isinstance(evaluator, WinShare)
+            if self.line_values:
+                evaluator.potential = Potential(net, self._lines)
             cached = self._searches[id(net)] = (net, ScenarioSearch(evaluator, moves=self.moves))
         return cached[1]
 
+    # -- the plan
+
+    def _found(self, decision: Decision, seat: _Seat) -> Point | None:
+        """The point of the plan this decision is; None (the plan dropped, the reason counted) when
+        there is none."""
+        if not self.premove:
+            return None
+        plan = self._plan
+        if plan is None:
+            self._lost("noPlan")
+        elif plan.net is not seat.net:
+            self._lost("net")
+        elif (point := plan.find(decision.kind, seat.observed, seat.skip)) is None:
+            self._lost(plan.surprise(decision.kind, seat.observed, seat.skip))
+        else:
+            return point
+        return None
+
+    def _lost(self, reason: str) -> None:
+        """The plan no longer stands: `cards`, `opponent` and `result` (`Plan.surprise`), `ended` (it
+        went to my next draw), `horizon` (its line looked no further), `net` (a card the net did not
+        have), `policy` (a move of Playbook v2 it was not weighed against), `unmapped`, `stack`."""
+        self._plan = None
+        self.value_counters[f"replan.{reason}"] += 1
+
+    def _keep(self, seat: _Seat, choice: Choice, line: Line | None, origin: Mapping[str, float] | None = None,
+              refused: set[str] | None = None) -> None:
+        """`line` is the plan from here on: its first move is the one being played."""
+        self._plan = None
+        if not self.premove or line is None or line.base is None:
+            return
+        plan = make_plan(self._search(seat.net, seat.andor).e, line, choice.root, origin=origin, cap=self.moves,
+                         observed=seat.observed)
+        plan.refused |= refused or set()
+        plan.played()
+        self._plan = plan
+
+    def _premoved(self, decision: Decision, plan: Plan, response: DecisionResponse,
+                  base: Mapping[str, object] | None = None) -> DecisionResponse:
+        plan.played()
+        self.value_counters["premoved"] += 1
+        label = next((a.label for a in decision.actions if a.id == response.action_id), str(response.action_id))
+        self._explanation = {
+            **(base or {}), "kind": decision.kind, "choice": label,
+            "reason": f"{label}: the next move of the plan ({plan.label}, {plan.value:+.0%}); nothing unexpected.",
+            "netPlan": {"model": MODEL, "premoved": True, "line": plan.label, "value": round(plan.value, 4)}}
+        return response
+
     async def _priority(self, decision: Decision) -> DecisionResponse:
         planner = self.planner
-        if decision.game.raw.get("stack"):
+        passing = decision.first("passPriority")
+        if stack := decision.game.raw.get("stack"):
+            if self._plan is not None and passing is not None and \
+                    all(str(o.get("controller")) == decision.player_id for o in stack):
+                self.value_counters["resolving"] += 1
+                self._explanation = {"kind": decision.kind, "choice": passing.label,
+                                     "reason": f"{passing.label}: the plan's move resolves.",
+                                     "netPlan": {"model": MODEL, "resolving": True}}
+                return decision.choose(passing)
+            if self._plan is not None:
+                self._lost("stack")
             return await self._fall_back(decision, "stack")  # the net has no stack
-        net, choice = self._weigh(decision)
-        best = choice.best
-        if best is None:
-            return await self._fall_back(decision, "noLine")
-        response = await planner._ask_fallback(decision)
+        others = [a for a in decision.actions if a.kind != "passPriority"
+                  and not (a.raw.get("decisions") or {}).get("manaAbility")]
+        if passing is not None and not others:
+            self.value_counters["forced"] += 1
+            self._explanation = {"kind": decision.kind, "choice": passing.label,
+                                 "reason": f"{passing.label}: nothing else to play.",
+                                 "netPlan": {"model": MODEL, "forced": True}}
+            return decision.choose(passing)
+        seat = self._seat(decision)
+        point = self._found(decision, seat)
+        plan = self._plan if point is not None else None
+        response: DecisionResponse | None = None
+        if plan is not None and point is not None:
+            if point.kind == END:
+                self._lost("horizon")
+            elif point.kind == PASS and passing is not None:
+                response = await planner._ask_fallback(decision)
+                wanted = next((a for a in others if a.id == response.action_id), None)
+                if wanted is None or wanted.label in plan.refused:
+                    return self._premoved(decision, plan, decision.choose(passing))
+                self._lost("policy")
+            else:
+                actions = planner._action_for(decision, seat.net, point.steps)
+                if actions:
+                    base: Mapping[str, object] = {}
+                    played = decision.choose(actions[0])
+                    if len(actions) > 1:
+                        played = await planner._ask_fallback(self._narrowed(decision, actions))
+                        base = getattr(self.fallback, "last_decision_explanation", None) or {}
+                    return self._premoved(decision, plan, played, base)
+                self._lost("unmapped")
+                plan = None  # the Engine is not where the plan thinks
+        return await self._decide(decision, seat, plan, point if plan is not None else None, response)
+
+    @staticmethod
+    def _narrowed(decision: Decision, actions: Sequence[Action]) -> Decision:
+        """The decision with `actions` alone to choose from: the line picks the card, Playbook v2 picks
+        how (payment, targets)."""
+        return Decision(decision.request_id, decision.player_id,
+                        {**decision.raw, "options": [a.raw for a in actions]}, decision.game)
+
+    async def _decide(self, decision: Decision, seat: _Seat, going_on: Plan | None, point: Point | None,
+                      response: DecisionResponse | None) -> DecisionResponse:
+        """A priority decision weighed (`going_on`, `point`: the plan the position is still on)."""
+        planner, net = self.planner, seat.net
+        if response is None:
+            response = await planner._ask_fallback(decision)
         base = getattr(self.fallback, "last_decision_explanation", None) or {}
         chosen = next((a for a in decision.actions if a.id == response.action_id), None)
-        same = [line for line in choice.lines if chosen is not None and self._starts(net, line, decision, chosen)]
-        policy = max(same, key=lambda line: line.value) if same else None
         was = (chosen.label or chosen.id) if chosen is not None else str(response.action_id)
+
+        def starts(line: Line) -> bool:
+            return chosen is not None and self._starts(net, line, decision, chosen)
+
+        choice = self._weigh(decision, seat, going_on, marking=point.marking if point is not None else None,
+                             prefer=starts)
+        origin = going_on.origin if going_on is not None else None
+        refused = set(going_on.refused) if going_on is not None else set()
+        if choice is None or choice.best is None:
+            self._plan = None
+            self.value_counters["kept.unread"] += 1
+            self._explanation = {**base, "netPlan": {"model": MODEL, "fallback": "noLine"}}
+            return response
+        best = choice.best
+        policy = choice.best_of(starts)
         if policy is None:
+            self._plan = None
             self.value_counters["kept.unvalued"] += 1
             self._explain(decision, base, was, choice, None, f"{was}: Playbook v2's action, which no line of the "
                           f"net starts with; the best line weighed is {self._said(best)}.")
             return response
         if not self.arbiter.overrides(_p(best.value), _p(policy.value)):
             self.value_counters["kept"] += 1
+            self._keep(seat, choice, policy, origin, refused)
             self._explain(decision, base, was, choice, policy, f"{was}: Playbook v2's action stands, its best line "
                           f"({self._said(policy)}) is within the margin of the best one ({self._said(best)}).")
             return response
@@ -197,15 +407,14 @@ class NetValueAgent(Agent):
         actions = planner._action_for(decision, net, best.steps) if self._acts(net, best) else \
             [passing] if passing is not None else None
         if not actions:
+            self._plan = None
             self.value_counters["kept.unmapped"] += 1
             self._explain(decision, base, was, choice, policy, f"{was}: Playbook v2's action; the best line "
                           f"({self._said(best)}) starts with a move the Engine does not offer.")
             return response
         self.value_counters["override"] += 1
-        # the line picks the card; Playbook v2 picks how (payment, targets) among its actions
-        narrowed = Decision(decision.request_id, decision.player_id,
-                            {**decision.raw, "options": [a.raw for a in actions]}, decision.game)
-        override = await planner._ask_fallback(narrowed)
+        self._keep(seat, choice, best, origin, refused | {was})
+        override = await planner._ask_fallback(self._narrowed(decision, actions))
         label = next((a.label for a in actions if a.id == override.action_id), None) or str(override.action_id)
         self._explain(decision, getattr(self.fallback, "last_decision_explanation", None) or {}, label, choice,
                       policy, f"{label}: the best line is {self._said(best)}; Playbook v2's {was} leads to "
@@ -213,40 +422,60 @@ class NetValueAgent(Agent):
         return override
 
     async def _combat(self, decision: Decision) -> DecisionResponse:
-        """The best line's declaration, decided at the combat's first decision and declared one
-        creature at a time by the planner (`NetPlannerAgent._combat_step`)."""
+        """The plan's declaration, or the best line's when there is no plan, settled at the combat's
+        first decision and declared one creature at a time by the planner
+        (`NetPlannerAgent._combat_step`)."""
         planner = self.planner
         key = f"{decision.kind}:{decision.game.turn}"
-        plan = planner._combat
-        if plan.get("key") != key or plan.get("model") != MODEL:
-            net, choice = self._weigh(decision)
-            best = choice.best
-            if best is None:
-                return await self._fall_back(decision, "noLine")
-            steps = self._declaration(decision, net, best)
-            todo: list[tuple[str | None, str | None]] = []
-            for step in steps:
-                t = net.transitions[step.transition]
-                if t.kind == "attack":
-                    todo += [(planner._kind_card(net, "me", t.id.split(":", 2)[2]), None)] * step.times
-                elif t.kind == "block":
-                    p, a, _, names = block_parts(t)
-                    todo += [(planner._kind_card(net, p, a), planner._kind_card(net, "me", b))
-                             for b in names] * step.times
-            listed = {face for info in net.kinds.values() if info.get("cardCopy")
-                      for face in _names(str(info["card"]))}
-            plan = planner._combat = {
-                "key": key, "model": MODEL, "net": net, "todo": todo, "listed": listed,
-                "result": SearchResult("found", list(steps)), "choice": choice,
-                "reason": f"the best line is {self._said(best)}. {self._scenarios(best)}"}
+        combat = planner._combat
+        if combat.get("key") != key or combat.get("model") != MODEL:
+            seat = self._seat(decision)
+            point, plan = self._found(decision, seat), self._plan
+            choice: Choice | None = None
+            if point is not None and plan is not None:
+                steps = point.steps
+                plan.played()
+                self.value_counters["premoved"] += 1
+                reason = f"the next move of the plan ({plan.label}, {plan.value:+.0%}); nothing unexpected."
+            else:
+                choice = self._weigh(decision, seat)
+                if choice is None or choice.best is None:
+                    self._plan = None
+                    return await self._fall_back(decision, "noLine")
+                best = choice.best
+                steps = self._declaration(decision, seat.net, best)
+                self._keep(seat, choice, best)
+                reason = f"the best line is {self._said(best)}. {self._scenarios(best)}"
+            planner._combat = self._declarations(key, seat.net, steps, choice, reason)
             self.value_counters["combat"] += 1
+            combat = planner._combat
         response = await planner._combat_step(decision)
-        choice = plan["choice"]
-        self._choice = choice
         base = planner.last_decision_explanation or {}
         label = str(base.get("choice") or response.action_id)
-        self._explain(decision, base, label, choice, None, f"{label}: {plan['reason']}")
+        self._choice = combat["choice"]
+        if self._choice is not None:
+            self._explain(decision, base, label, self._choice, None, f"{label}: {combat['reason']}")
+        else:
+            self._explanation = {**base, "kind": decision.kind, "choice": label, "reason": f"{label}: {combat['reason']}",
+                                 "netPlan": {"model": MODEL, "premoved": True}}
         return response
+
+    def _declarations(self, key: str, net: PetriNet, steps: Sequence[Step], choice: Choice | None,
+                      reason: str) -> dict[str, Any]:
+        """The combat the planner declares, from the net's attack or block steps."""
+        planner = self.planner
+        todo: list[tuple[str | None, str | None]] = []
+        for step in steps:
+            t = net.transitions[step.transition]
+            if t.kind == "attack":
+                todo += [(planner._kind_card(net, "me", t.id.split(":", 2)[2]), None)] * step.times
+            elif t.kind == "block":
+                p, a, _, names = block_parts(t)
+                todo += [(planner._kind_card(net, p, a), planner._kind_card(net, "me", b))
+                         for b in names] * step.times
+        listed = {face for info in net.kinds.values() if info.get("cardCopy") for face in _names(str(info["card"]))}
+        return {"key": key, "model": MODEL, "net": net, "todo": todo, "listed": listed,
+                "result": SearchResult("found", list(steps)), "choice": choice, "reason": reason}
 
     def _acts(self, net: PetriNet, line: Line) -> bool:
         """Whether the line has a step the Engine plays as an action (a pass is one); a line with
@@ -294,6 +523,9 @@ class NetValueAgent(Agent):
     def summary(self) -> dict[str, Any]:
         out: dict[str, Any] = dict(self.planner.summary())
         out.update({"model": MODEL, "evaluator": EVALUATOR, "margin": self.margin,
+                    "premove": self.premove, "lineValues": self.line_values,
+                    "deckLines": len(self._lines.lines) if self._lines is not None else 0,
+                    "valueMs": {how: _spread(ms) for how, ms in self.decision_ms.items()},
                     "netValue": dict(self.value_counters), "netValueErrors": list(self.value_errors)})
         return out
 
@@ -301,3 +533,19 @@ class NetValueAgent(Agent):
 def _p(value: float) -> float:
     """A signed win share in [-1, +1] as P(win) in [0, 1] (the arbiter's unit)."""
     return (1.0 + value) / 2.0
+
+
+def _spread(ms: Sequence[float]) -> dict[str, float]:
+    ordered = sorted(ms)
+    if not ordered:
+        return {"decisions": 0}
+    return {"decisions": len(ordered), "mean": round(sum(ordered) / len(ordered), 2),
+            "median": round(ordered[len(ordered) // 2], 2), "p95": round(ordered[int(0.95 * (len(ordered) - 1))], 2),
+            "max": round(ordered[-1], 2)}
+
+
+def _lines_of(deck: Sequence[Mapping[str, Any]]) -> DeckLines:
+    key = json.dumps(deck, sort_keys=True, default=str)
+    if key not in _DECK_LINES:
+        _DECK_LINES[key] = DeckLines.of_deck(deck)
+    return _DECK_LINES[key]

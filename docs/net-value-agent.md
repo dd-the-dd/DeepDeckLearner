@@ -2,8 +2,10 @@
 
 Code: `src/deepdeck_examples/effect_graph/win_share.py` (the scale and the reading of a
 position), `src/deepdeck_examples/effect_graph/scenarios.py` (my lines, weighed over the
-opponent's scenarios) and `src/deepdeck_examples/net_value.py` (the agent). Tests:
-`tests/test_effect_graph_win_share.py`, `tests/test_net_value.py`.
+opponent's scenarios), `src/deepdeck_examples/effect_graph/deck_lines.py` (what my deck's lines
+are still worth), `src/deepdeck_examples/effect_graph/premove.py` (the plan) and
+`src/deepdeck_examples/net_value.py` (the agent). Tests: `tests/test_effect_graph_win_share.py`,
+`tests/test_effect_graph_deck_lines.py`, `tests/test_net_value.py`.
 
 Seat variant `playbook: "v3.2"` ("Playbook v3.2"; `playbook-v3.2` in local batches). Nothing
 selects it by default, and the web app does not list it yet.
@@ -38,6 +40,45 @@ doing and counts in no share.
 As an `Evaluator` (`components.EVALUATORS["win-share-v1"]`, not a default) the value is given as
 P(win) = (1 + value) / 2.
 
+## Only stable positions are valued
+
+A line ends at the end of the second player's turn, after its cleanup: the stack is empty, combat
+is resolved, the mana pools have emptied and "until end of turn" is over. The net walks there by
+its own passes. So mana made and not used is worth nothing, a pump is worth the combat it changes,
+and a line that keeps mana open is worth the answer it pays for, on the same scale as a line that
+spends it. A line's `gain` is its value less the value of the position it started from.
+
+A card I draw on the way counts as one unknown card: a reading never knows which one it is.
+
+## What is still coming
+
+Damage alone says nothing of a permanent that has not dealt any yet. Each side's share of the win
+is therefore `1 - (1 - dealt) x (1 - coming)`: the damage dealt and what is still coming, as
+independent ways to win, never above 1. `coming` combines the same way (then counts for half,
+`Potential.weight`: damage dealt is certain, this is not):
+
+- **The permanents in play, on both sides:** the impact `win.py` gives them, against the life the
+  other side has left.
+- **The lines of my deck:** the effect graph finds them once per list, before the game
+  (`DeckLines.of_deck`). A line is worth its impact × the mean, over this turn and the next three,
+  of the probability that it is assembled by then.
+
+What a piece is worth is written nowhere: it is how much this drops without the piece. A creature
+that a line needs beside its key card is not traded for a creature of the same size, and three
+damage count for less when the deck wins sooner another way.
+
+**The probabilities are exact.** My library is my list less what I have seen, so "the missing
+pieces, and the lands that pay for them, are among the next n cards" is a multivariate
+hypergeometric sum, with no sampling. A tutor in play (an activated ability, a Saga chapter) makes
+the piece certain at the turn it finds it, while a copy is left. A tutor in hand or in the library
+is another way to get the piece, at its own cost.
+
+The opponent's hidden cards are not in this term. What it may answer with is `Holdings`, the flat
+probability over its unseen cards: a model of how it plays would replace that object and nothing
+else.
+
+`line_values=False` turns the term off: the damage alone, as in the examples of this page.
+
 ## Combat is read in two steps
 
 Both are played out on the net, with the proof search's own building blocks
@@ -54,8 +95,9 @@ Both are played out on the net, with the proof search's own building blocks
 the defender keeps the most material. So an attack that does not kill has a cost (the attackers
 are not there to block), a flier is chumped when that keeps the defender alive, and nobody puts
 every blocker on a 1/1 while a 5/5 gets through. Where there are too many declarations to play
-out (256 by default), the best-first order of `block_order.py` picks which ones are played and
-the result says `bounded`: a cheap summary orders and bounds, the net alone gives a result.
+out, some of them are and the result says `bounded`: all the lines are read against the natural
+blocks first, then, while there is time, against the first 8, 32 and 256 of the best-first order of
+`block_order.py` (`width`). Lines are only ever compared at the same width.
 
 The value is antisymmetric: read from the other seat, the same position is worth the opposite.
 
@@ -66,6 +108,8 @@ while my declare-attackers step is still ahead, one attack declaration: so many 
 each kind, holding back included. On the opponent's turn a line is a pass or one of my moves
 that the net allows there; when I declare blocks, the block is the one the reading above found.
 Every move comes from the net's own move generator, with its mana.
+
+Among lines of equal value, the one that has dealt the most is played.
 
 The horizon is short on purpose: the rest of my turn, then the opponent's next combat.
 
@@ -100,12 +144,51 @@ one untapped land. Attacking with both is lethal (+1) unless they kill one in re
 attack is worth 0.95 × 1 + 0.05 × -1 = +0.9 and is played; with a 99% chance it is worth -0.97,
 and holding back (0) is played.
 
-- **Attackers, blockers:** the best line's declaration.
-- **Priority:** Playbook v2 names its action first; it stands while the best line that starts
+## The plan
+
+The line played is kept as a plan: my moves up to my next draw, and the position each one expects
+(their attack and my block included, as the line's reading with no intervention has them). At the
+next decisions, while the Engine's position is the expected one (`comparator.compare`, the check
+the v3.1 line follower uses), the plan's next move is played and nothing is searched. The position
+is weighed again when something unexpected shows, and `replan.<reason>` counts why:
+
+| Reason | What happened |
+|---|---|
+| `cards` | my hand is not the one expected (a card drawn or found) |
+| `opponent` | its permanents, its cards or its declaration are not the ones expected |
+| `result` | a move did not do what the net said |
+| `net` | a card the net did not have |
+| `stack` | an opponent's object on the stack (Playbook v2 answers it) |
+| `ended`, `horizon` | the plan reached my next draw; its line made all the plays a line may make |
+| `policy` | Playbook v2 wants a move the plan was not weighed against (asked at a planned pass, once per move) |
+| `noPlan`, `unmapped` | there was no plan; the Engine does not offer the planned move |
+
+What was read stays in the evaluator's tables, by position: a plan taken up again at its horizon
+goes on in the same tree, with values that count from the same start.
+
+`premove=False` weighs every decision.
+
+## The budget
+
+`max_ms` (400) is the whole decision's, the net it may have to build included. Playbook v2's move,
+then holding back and attacking with everything, are read first. A line the clock stops is left
+out: it is never judged on half a reading. With nothing read in time Playbook v2's move is played.
+The construction of a net and of its search tables cannot be interrupted, so the first decisions
+after a new card of the opponent shows can still go over (`overBudget`, `noTime`).
+
+`summary()["netValue"]` counts `planned`, `premoved`, `forced` (nothing but a pass to choose),
+`resolving`, `replan.*`, `truncated`, `noTime`, `overBudget`; `valueMs` has the time per decision,
+planned and not.
+
+## Which decision does what
+
+- **Attackers, blockers:** the plan's declaration, else the best line's.
+- **Priority:** a planned move is played as above. With no plan, Playbook v2 names its action first; it stands while the best line that starts
   with it is within the margin (one point of P(win)) of the best line of all. The horizon is
-  short, so a land drop that changes neither combat is worth the same as a pass here, and
+  short, so a move that changes neither combat nor a line is worth the same as a pass here, and
   Playbook v2 knows better. Otherwise the best line's first move is played.
-- **A stack that is not empty:** Playbook v2 decides (the net has no stack).
+- **A stack that is not empty:** a pass when only my own objects are on it and a plan is under way
+  (they resolve), else Playbook v2 decides (the net has no stack).
 
 ## What a decision says
 
@@ -126,6 +209,8 @@ decision's explanation:
 - The opponent's draw for its turn is not counted in the chance that it holds a card.
 - My tricks after blocks, and the opponent's tricks after my blocks, are not lines.
 - No plays after my combat when the decision is made before it.
-- Nothing beyond the opponent's next combat: a creature that would win in three turns is worth
-  what it blocks next turn. This is why Playbook v2 keeps the last word on equal lines.
+- A card spent for nothing is worth the same as a pass: there is no general value of a card in hand.
+- A line's odds count mana without its colours; a condition on another permanent ("as long as you
+  control ...") is not a line, so what supports it is not valued yet. A loop's pieces are.
+- The opponent's own lines: only its permanents in play count.
 - Unmeasured in games: the unit tests pin the values on small positions, no bench was run.

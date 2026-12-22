@@ -7,6 +7,7 @@ import asyncio
 import json
 from typing import Any
 
+import pytest
 from deepdeck_agent import Decision, Game
 from test_net_adversary import (
     BEAR,
@@ -19,21 +20,26 @@ from test_net_adversary import (
     Stub,
     attack,
     card,
+    creature,
     decision,
 )
 
 from deepdeck_examples import local_batch
+from deepdeck_examples.effect_graph.scenarios import ScenarioSearch
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 from deepdeck_examples.net_value import MODEL, NetValueAgent
 from deepdeck_examples.programmatic import enable_net_planner
 from deepdeck_examples.run import LEAGUE_PLAYBOOK_VARIANTS
 from deepdeck_learner.play_settings import playbook_variant, with_playbook_suffix
 
+LAND = {"id": "land", "kind": "playLand", "cardInstanceId": "h1", "label": "Play Mountain"}
 PASS = {"id": "pass", "kind": "passPriority", "label": "Pass priority"}
 
 
-def agent_with(*cards: dict[str, Any], stub: Stub | None = None) -> NetValueAgent:
-    agent = NetValueAgent(stub or Stub(), max_ms=60000)
+def agent_with(*cards: dict[str, Any], stub: Stub | None = None, line_values: bool = False,
+               **options: Any) -> NetValueAgent:
+    """The agent with time to read everything, on the damage scale alone unless told otherwise."""
+    agent = NetValueAgent(stub or Stub(), line_values=line_values, **{"max_ms": 60000, **options})
     agent.use_deck([{**c, "quantity": 1} for c in cards])
     return agent
 
@@ -109,8 +115,11 @@ def test_it_declares_the_block_that_keeps_it_alive() -> None:
 
 def test_at_priority_playbook_v2_stands_while_its_line_is_as_good() -> None:
     stub = Stub()
-    agent = agent_with(BEAR, stub=stub)
-    response = asyncio.run(agent.make_decision(race("priority", [PASS], "precombatMain")))
+    agent = agent_with(BEAR, MOUNTAIN, stub=stub)
+    asked = race("priority", [PASS, LAND], "precombatMain")
+    asked.game.raw["players"][0].update({"landPlaysRemaining": 1, "hand": [
+        {"instanceId": "h1", "definition": {**MOUNTAIN}}]})
+    response = asyncio.run(agent.make_decision(asked))
     assert response.action_id == "pass" and stub.calls == 1
     assert agent.value_counters["kept"] == 1 and agent.value_counters["override"] == 0
     assert plan(agent)["override"] is False and plan(agent)["policyValue"] == 0.0
@@ -136,6 +145,151 @@ def test_at_priority_a_better_line_replaces_playbook_v2s_action() -> None:
     assert told is not None and told["value"] == 0.0 and "casts Bear" in told["move"]
     assert told["theirLine"] and "Playbook v2's Pass priority leads to" in str(
         (agent.last_decision_explanation or {})["reason"])
+
+
+# -- the plan
+
+
+SPARE = {"id": "spare", "kind": "castSpell", "cardInstanceId": "h2", "label": "Cast Bear from hand"}
+CAST = {"id": "cast", "kind": "castSpell", "cardInstanceId": "h1", "label": "Cast Bear from hand"}
+
+
+def facing_the_wurm(*, resolved: bool, step: str = "precombatMain", kind: str = "priority",
+                    options: list[dict[str, Any]] | None = None, theirs: int = 1) -> Decision:
+    """At 4 life against a 5/5, two 2/2s in hand and one Mountain; `resolved`: one of them was cast."""
+    asked = race(kind, options or [PASS, SPARE if resolved else CAST], step)
+    me, them = asked.game.raw["players"]
+    me["battlefield"] = [{"instanceId": "m1", "controller": ME, "tapped": resolved, "definition": {**MOUNTAIN}}]
+    if resolved:
+        me["battlefield"].append({**card("h1", BEAR, ME), "summoningSick": True})
+    me["hand"] = [{"instanceId": i, "definition": {**BEAR}} for i in (("h2",) if resolved else ("h1", "h2"))]
+    them["battlefield"] = [card(f"x{i + 1}", WURM, THEM) for i in range(theirs)]
+    return asked
+
+
+def planned(stub: Stub, **options: Any) -> NetValueAgent:
+    """The agent once it has cast the blocker it needs, the rest of the line its plan."""
+    agent = agent_with(BEAR, MOUNTAIN, stub=stub, **options)
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+    assert agent.value_counters["planned"] == 1 and agent._plan is not None
+    return agent
+
+
+def swing_back() -> Decision:
+    """Their turn: the 5/5 attacks, I declare blocks."""
+    blocks = [{"id": "block", "kind": "declareBlocker", "label": "Block Wurm with Bear", "cardInstanceId": "h1",
+               "blockerId": "h1", "attackerId": "x1"},
+              {"id": "finish", "kind": "finishBlockers", "label": "Finish declaring blockers"}]
+    asked = facing_the_wurm(resolved=True, step="declareBlockers", kind="blockers", options=blocks)
+    asked.game.raw.update({"activePlayer": 1, "turnNumber": 4, "combat": {"attackers": [{"attackerId": "x1"}]}})
+    them = asked.game.raw["players"][1]
+    them["battlefield"][0]["tapped"] = True
+    them.update({"libraryCount": 39, "handCount": 1})  # its draw
+    return asked
+
+
+def test_the_plans_next_moves_are_played_without_a_search(monkeypatch: Any) -> None:
+    agent = planned(Stub(), line_values=True)  # (the attack costs me a creature: they make it)
+    monkeypatch.setattr(ScenarioSearch, "choose", lambda *_, **__: pytest.fail("searched"))
+    # my spell on the stack: it resolves
+    waiting = facing_the_wurm(resolved=False)
+    waiting.game.raw["stack"] = [{"id": "s1", "controller": ME, "sourceCardId": "h1"}]
+    assert asyncio.run(agent.make_decision(waiting)).action_id == "pass"
+    # it resolved as planned: the plan passes, though another card is castable
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=True))).action_id == "pass"
+    assert plan(agent)["premoved"] is True and "nothing unexpected" in str(
+        (agent.last_decision_explanation or {})["reason"])
+    # their attack is the one the plan expected: so is my block
+    assert asyncio.run(agent.make_decision(swing_back())).action_id == "block"
+    assert agent.value_counters["planned"] == 1 and agent.value_counters["premoved"] == 2
+    told = agent.summary()
+    assert told["netValue"]["resolving"] == 1 and told["valueMs"]["premoved"]["decisions"] == 3
+    json.dumps(told)
+
+
+def test_new_information_has_the_position_weighed_again() -> None:
+    agent = planned(Stub())
+    # a second 5/5 the plan did not expect
+    asyncio.run(agent.make_decision(facing_the_wurm(resolved=True, theirs=2)))
+    assert agent.value_counters["replan.opponent"] == 1 and agent.value_counters["planned"] == 2
+    # a card in my hand it did not expect
+    agent = planned(Stub())
+    drawn = facing_the_wurm(resolved=True)
+    drawn.game.raw["players"][0]["hand"].append({"instanceId": "h3", "definition": {**MOUNTAIN}})
+    asyncio.run(agent.make_decision(drawn))
+    assert agent.value_counters["replan.cards"] == 1 and agent.value_counters["planned"] == 2
+    # the spell did not do what the net said (no blocker came)
+    agent = planned(Stub())
+    failed = facing_the_wurm(resolved=True)
+    failed.game.raw["players"][0]["battlefield"].pop()
+    asyncio.run(agent.make_decision(failed))
+    assert agent.value_counters["replan.result"] == 1 and agent.value_counters["planned"] == 2
+
+
+def test_without_premove_every_decision_is_weighed() -> None:
+    agent = agent_with(BEAR, MOUNTAIN, premove=False)
+    for resolved in (False, True):
+        asyncio.run(agent.make_decision(facing_the_wurm(resolved=resolved)))
+    assert agent.value_counters["planned"] == 2 and agent.value_counters["premoved"] == 0
+
+
+def test_a_move_of_playbook_v2_the_plan_did_not_weigh_has_it_weighed_once() -> None:
+    class Eager(Stub):
+        async def choose_priority(self, decision: Decision) -> Any:
+            await super().choose_priority(decision)
+            return decision.actions[-1]
+
+    agent = agent_with(BEAR, MOUNTAIN, stub=Eager())
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "cast"
+    asked = facing_the_wurm(resolved=True, options=[PASS, {**LAND, "cardInstanceId": "h2"}])
+    asked.game.raw["players"][0]["hand"] = [{"instanceId": "h2", "definition": {**BEAR}}]
+    asyncio.run(agent.make_decision(asked))
+    assert agent.value_counters["replan.policy"] == 1 and agent.value_counters["planned"] == 2
+
+
+def test_with_only_a_pass_to_choose_it_passes_at_once() -> None:
+    stub = Stub()
+    agent = agent_with(BEAR, stub=stub)
+    assert asyncio.run(agent.make_decision(race("priority", [PASS], "precombatMain"))).action_id == "pass"
+    assert stub.calls == 0 and agent.value_counters["forced"] == 1 and agent.value_counters["planned"] == 0
+
+
+def test_a_decision_out_of_time_is_playbook_v2s_and_is_counted() -> None:
+    stub = Stub()
+    agent = agent_with(BEAR, MOUNTAIN, stub=stub, max_ms=0.001)
+    assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "pass"
+    assert stub.calls == 1 and plan(agent)["fallback"] == "noLine"
+    assert agent.value_counters["noTime"] == 1 and agent.value_counters["overBudget"] == 1
+
+
+def test_a_wide_board_stops_at_its_budget_and_still_compares_attacks() -> None:
+    # six kinds of creatures a side: far more declarations than the time allows
+    bodies = [creature(f"Body{i}", 1 + i % 4, 1 + (i * 3) % 5) for i in range(6)]
+    agent = agent_with(*bodies, premove=False, line_values=True, max_ms=300)
+    options = [*(attack(f"m{i}", b["name"]) for i, b in enumerate(bodies)), FINISH]
+    took = []
+    for turn in (3, 5, 7):  # the net, then the search's own tables, are built on the first ones' time
+        asked = race("attackers", options)
+        asked.game.raw["turnNumber"] = turn
+        me, them = asked.game.raw["players"]
+        me.update({"life": 20, "battlefield": [card(f"m{i}", b, ME) for i, b in enumerate(bodies)]})
+        them["battlefield"] = [card(f"t{i}", b, THEM) for i, b in enumerate(bodies)]
+        asyncio.run(agent.make_decision(asked))
+        took.append(agent.decision_ms["planned"][-1])
+    assert not agent.value_counters["fallback.error"]
+    assert took[-1] < 1000, took  # (300 asked for; the rest is a busy machine's slack)
+    told = agent.explain()
+    assert told is not None and told["truncated"] is True and told["width"] < 256
+    assert {"no attack"} < {line["line"] for line in told["lines"]}, (took, told)
+
+
+def test_what_is_still_coming_counts_beside_the_damage() -> None:
+    # the same swing back, with the term on: the position before anything is done has a value too
+    agent = agent_with(BEAR, line_values=True)
+    asyncio.run(agent.make_decision(race("attackers", [attack("b1", "Bear"), attack("b2", "Bear"), FINISH])))
+    told = agent.explain()
+    assert told is not None and told["move"] == "no attack" and told["lines"][-1]["value"] == -1.0
+    assert told["value"] < 0 and agent.summary()["lineValues"] is True
 
 
 def test_with_a_stack_or_no_deck_playbook_v2_decides() -> None:

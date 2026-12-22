@@ -31,6 +31,18 @@ probability that the opponent holds it and none of the worse ones (as `Expectima
 does); "no intervention" is always available, so it takes what is left. The line's value is the
 sum of probability x value. A line worth +1 in every scenario is `sure`.
 
+**The order of the work.** Every line is read with no intervention first. "No intervention" is
+always available to the opponent, so that value is an upper bound of the line's; the scenarios are
+then read from the highest bound down, and a line whose bound is no better than the best expected
+value found needs none (`Line.weighed` off, its value the bound). The clock stops a reading, it
+never shortens one (`win_share.OutOfTime`): a line not read by then is left out, not misjudged.
+Among equal values the line that has dealt the most is played, then the first.
+
+A wide board has more block declarations than a decision can play out, so the lines are read in
+passes (`WIDTHS`): every line against the natural blocks of each combat (`win_share.NATURAL`), then, while there is
+time, every line against more. All the lines compared were read at the same width, the widest one
+finished; a position with few declarations is read in full by the first pass.
+
 No card is named and no tactic is written here: which moves exist, when they are legal and what
 they do are the net's.
 """
@@ -38,19 +50,37 @@ they do are the net's.
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .holdings import Holdings
 from .petri import sorcery_window
 from .search import Step, marking_key
-from .win_share import ATTACK, ATTACKS, EPS, MAIN, MODEL, Answer, Reading, WinShare
+from .win_share import (
+    ATTACK,
+    ATTACKS,
+    EPS,
+    MAIN,
+    MODEL,
+    NATURAL,
+    Answer,
+    OutOfTime,
+    Reading,
+    WinShare,
+)
 
 PLAYS = frozenset({"cast", "land", "activate"})
 """My moves a line may start with (the Engine's priority actions)."""
 ANSWERS = frozenset({"cast", "activate"})
 """Moves that may answer a line."""
+LISTING = 0.35
+"""The share of the time that listing the lines may take: the rest is for reading them."""
+WIDTHS = (NATURAL, 8, 32)
+"""Block declarations played out per combat in each pass before the full one
+(`WinShare.block_sets`), the best-first order's first ones."""
+WIDER = 3
+"""A wider pass is begun when this many times the last one's time is left."""
 HORIZON = "my turn, then the opponent's next combat"
 NAMES = {1: "no intervention", 2: "instant-speed answer", 3: "answer on their turn"}
 
@@ -86,6 +116,15 @@ class Line:
     settled: bool = False
     """The line stays in the step it started in, and that step's declaration was made already
     (`WinShare.read`)."""
+    plays: int = 0
+    """My plays (casts, lands, activations) before the attack."""
+    weighed: bool = False
+    """Read under every scenario; off: `value` is the one with no intervention, an upper bound."""
+    early: bool = True
+    """Read among the first: holding back and the widest attack of each position, before the attacks
+    in between."""
+    taken: float = 0.0
+    """The share of the win I took by the end of it, with no intervention: what orders equal values."""
     scenarios: list[Scenario] = field(default_factory=list)
 
     @property
@@ -118,6 +157,22 @@ class Choice:
     truncated: bool = False
     seconds: float = 0.0
     readings: int = 0
+    standing: float = 0.0
+    """The value of the position the shares count from, before anything is done."""
+    root: Mapping[str, float] = field(default_factory=dict)
+    """The settled position the lines start from."""
+    width: int = 0
+    """The block declarations per combat the lines were read against (`WIDTHS`)."""
+
+    @staticmethod
+    def rank(line: Line) -> tuple[float, float]:
+        return round(line.value, 9), round(line.taken, 9)
+
+    def best_of(self, wanted: Callable[[Line], bool]) -> Line | None:
+        """The best line among the wanted ones; one whose value is only a bound counts when no wanted
+        line was weighed."""
+        own = [line for line in self.lines if wanted(line)]
+        return max([line for line in own if line.weighed] or own, key=self.rank, default=None)
 
     def explain(self, top: int = 6) -> dict[str, Any]:
         """What was weighed, as a plain dict (JSON): the move, its expected value, its scenarios
@@ -126,7 +181,7 @@ class Choice:
         ranked = sorted(self.lines, key=lambda line: -line.value)
         out: dict[str, Any] = {
             "model": MODEL, "horizon": HORIZON, "truncated": self.truncated,
-            "ms": round(1000 * self.seconds, 2), "readings": self.readings,
+            "ms": round(1000 * self.seconds, 2), "readings": self.readings, "width": self.width,
             "lines": [{"line": line.label, "value": round(line.value, 4), "sure": line.sure} for line in ranked[:top]],
         }
         best = self.best
@@ -135,6 +190,7 @@ class Choice:
             events = base.events if base is not None else []
             out.update({
                 "move": best.label, "value": round(best.value, 4), "sure": best.sure,
+                "gain": round(best.value - self.standing, 4),
                 "bounded": best.bounded, "scenarios": [s.to_dict() for s in best.scenarios],
                 "myLine": [best.label, *(e.label for e in events if e.side == self.player)],
                 "theirLine": [e.label for e in events if e.side != self.player],
@@ -159,19 +215,32 @@ class ScenarioSearch:
         self.truncated = False
 
     def choose(self, marking: Mapping[str, float], holdings: Holdings | None = None, *, settled: bool = False,
-               moves: int | None = None, replies: bool = True, max_seconds: float = 1.0) -> Choice:
+               moves: int | None = None, replies: bool = True, max_seconds: float = 1.0,
+               origin: Mapping[str, float] | None = None, prefer: Callable[[Line], bool] | None = None,
+               lone: bool = True) -> Choice:
         """The best line at `marking`. `holdings`: what the opponent may hold (None: its hand is
         in the marking). `settled`: a player has priority at `marking`, so what its step declares
         (attackers, blockers) is declared already; off: that declaration is still to make.
         `moves`: plays per line (None: `self.moves`). `replies`: on the opponent's turn, my
-        moves there are lines too (off: the pass alone, as when I declare blocks)."""
+        moves there are lines too (off: the pass alone, as when I declare blocks). `origin`: the
+        position the shares count from, when `marking` is further along a plan made there (None:
+        `marking`). `prefer`: lines read first, the best of which is weighed too (the policy's
+        move). `lone` off: a position with one line only is not read, there is nothing to choose."""
         e = self.e
         started = time.perf_counter()
         before = e.readings
-        e.deadline = started + max_seconds
+        deadline = started + max_seconds
+        e.deadline = started + LISTING * max_seconds
         self.truncated = False
+        read: list[Line] = []
+        lines: list[Line] = []
+        full = width = e.block_sets
+        standing = 0.0
+        root: dict[str, float] = dict(marking)
         try:
             root = e.net.settle(marking)
+            start = root if origin is None else origin
+            standing = e.standing(start)
             theirs: list[_Group] = []
             mine: list[_Group] = []
             if e.where(root)[0] == e.player:
@@ -180,18 +249,60 @@ class ScenarioSearch:
                 mine = self._answers(e.player, root, None, (ATTACK,))
             else:
                 lines = self._replies(root, settled) if replies else [Line((), root, "pass", settled=settled)]
-            valued: list[Line] = []
-            for line in lines:
-                if valued and e.late():
-                    self.truncated = True
+            e.deadline = deadline
+            if len(lines) == 1 and not lone:
+                return Choice(e.player, lines, lines[0], self.truncated, time.perf_counter() - started, 0,
+                              standing, root)
+            for wide in [*(w for w in WIDTHS if w < full), full]:
+                e.block_sets = wide
+                began = time.perf_counter()
+                out, finished = self._pass(lines, prefer, start, theirs, mine)
+                if finished or not read:
+                    read, width = out, wide
+                if not finished:
+                    self.truncated = self.truncated or out is read
                     break
-                self._weigh(line, root, theirs, mine)
-                valued.append(line)
+                now = time.perf_counter()
+                if not any(line.bounded for line in read) or WIDER * (now - began) > deadline - now:
+                    break  # (nothing was left out, or a wider pass would not end in time)
+        except OutOfTime:
+            self.truncated = True
         finally:
             e.deadline = None
-        best = max(valued, key=lambda line: round(line.value, 9)) if valued else None  # the first among equals
-        return Choice(e.player, valued, best, self.truncated or any(line.bounded for line in valued),
-                      time.perf_counter() - started, e.readings - before)
+            e.block_sets = full
+        choice = Choice(e.player, read, None, self.truncated or any(line.bounded for line in read),
+                        time.perf_counter() - started, e.readings - before, standing, root, width)
+        choice.best = choice.best_of(lambda line: True)
+        return choice
+
+    def _pass(self, lines: list[Line], prefer: Callable[[Line], bool] | None, root: Mapping[str, float],
+              theirs: list[_Group], mine: list[_Group]) -> tuple[list[Line], bool]:
+        """The lines read at the evaluator's present width, in the order they were listed (among equals,
+        the first is played), and whether all of it was done in time."""
+        fresh = [replace(line, scenarios=[], weighed=False, bounded=False) for line in lines]
+        wanted = [prefer is not None and prefer(line) for line in fresh]
+        read: set[int] = set()
+        finished = True
+        try:
+            for i in sorted(range(len(fresh)), key=lambda i: (not wanted[i], not fresh[i].early)):
+                self._read_alone(fresh[i], root, mine)
+                read.add(i)
+            for group in ([line for line, own in zip(fresh, wanted, strict=True) if own], fresh):
+                self._weigh_best(group, root, theirs, mine)
+        except OutOfTime:
+            finished = False
+        return [line for i, line in enumerate(fresh) if i in read], finished
+
+    def _weigh_best(self, lines: list[Line], root: Mapping[str, float], theirs: list[_Group],
+                    mine: list[_Group]) -> None:
+        """Read the scenarios of `lines`, the highest value with no intervention first, until no line
+        left can be better than the best one weighed."""
+        best = max((Choice.rank(line) for line in lines if line.weighed), default=None)
+        for line in sorted((line for line in lines if not line.weighed), key=Choice.rank, reverse=True):
+            if best is not None and Choice.rank(line) <= best:
+                break
+            self._weigh(line, root, theirs, mine)
+            best = Choice.rank(line) if best is None else max(best, Choice.rank(line))
 
     # -- my lines
 
@@ -200,13 +311,17 @@ class ScenarioSearch:
         net = e.net
         mover = e.s.all_my_moves
         positions: list[tuple[tuple[Step, ...], dict[str, float]]] = [((), root)]
+        plays = {0: 0}  # each position's plays, by its place in the list
         seen = {marking_key(root)}
         frontier = positions[:]
-        for _ in range(moves):
+        for depth in range(1, moves + 1):
             reached: list[tuple[tuple[Step, ...], dict[str, float]]] = []
             for steps, marking in frontier:
                 if e.result(marking, e.player) is not None:
                     continue
+                if e.late():
+                    self.truncated = True
+                    break
                 for move, child in mover.moves(marking, greedy_only=True):
                     if net.transitions[move[-1].transition].kind not in PLAYS:
                         continue
@@ -216,37 +331,51 @@ class ScenarioSearch:
                     if key not in seen:
                         seen.add(key)
                         reached.append(((*steps, *move), child))
+            plays.update({len(positions) + i: depth for i in range(len(reached))})
             positions += reached
             frontier = reached
         lines: list[Line] = []
-        for steps, marking in positions:
-            if len(lines) >= self.max_lines:
-                self.truncated = True
-                break
-            owner, index = e.where(marking)
-            passes: list[Step] = []
-            current = marking
-            while owner == e.player and index < ATTACKS and e.result(current, e.player) is None:
-                stepped = e.advance(current)
-                if stepped is None:
+        listing, e.deadline = e.deadline, None  # (the root's own lines are always listed)
+        try:
+            for place, (steps, marking) in enumerate(positions):
+                if len(lines) >= self.max_lines:
+                    self.truncated = True
                     break
-                passes.append(stepped[0])
-                current = stepped[1]
-                owner, index = e.where(current)
-            if owner == e.player and index == ATTACKS and (passes or not settled):
-                for attack, declared in self._attacks(current):
-                    whole = (*steps, *passes, *attack)
-                    lines.append(Line(whole, declared, e.label(whole) or "no attack"))
-                continue
-            if owner == e.player and index == ATTACKS:
-                # the attack is declared already: the line goes on from it
-                passing = net.transitions.get(f"pass:{e.player}:declareAttackers")
-                if passing is not None and net.enabled(current, passing):
-                    passes.append(Step(passing.id))
-                    current = net.settle(net.fire(current, passing))
-            whole = (*steps, *passes)
-            lines.append(Line(whole, current, e.label(whole) or "pass", settled=settled and not passes))
+                lines += self._attack_lines(steps, marking, settled, plays[place])
+                e.deadline = listing
+        except OutOfTime:
+            self.truncated = True
         return lines
+
+    def _attack_lines(self, steps: tuple[Step, ...], marking: dict[str, float], settled: bool,
+                      plays: int) -> list[Line]:
+        """The lines that go on from one position of my turn: one per attack declaration while that
+        step is ahead, else the position as it is."""
+        e = self.e
+        net = e.net
+        owner, index = e.where(marking)
+        passes: list[Step] = []
+        current = marking
+        while owner == e.player and index < ATTACKS and e.result(current, e.player) is None:
+            stepped = e.advance(current)
+            if stepped is None:
+                break
+            passes.append(stepped[0])
+            current = stepped[1]
+            owner, index = e.where(current)
+        if owner == e.player and index == ATTACKS and (passes or not settled):
+            attacks = self._attacks(current)
+            widest = max((len(attack) for attack, _ in attacks), default=0)
+            return [Line(whole := (*steps, *passes, *attack), declared, e.label(whole) or "no attack", plays=plays,
+                         early=i == 0 or len(attack) == widest) for i, (attack, declared) in enumerate(attacks)]
+        if owner == e.player and index == ATTACKS:
+            # the attack is declared already: the line goes on from it
+            passing = net.transitions.get(f"pass:{e.player}:declareAttackers")
+            if passing is not None and net.enabled(current, passing):
+                passes.append(Step(passing.id))
+                current = net.settle(net.fire(current, passing))
+        whole = (*steps, *passes)
+        return [Line(whole, current, e.label(whole) or "pass", settled=settled and not passes, plays=plays)]
 
     def _attacks(self, marking: dict[str, float]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
         """Every attack declaration the net allows at my declare-attackers step, each followed by
@@ -262,6 +391,7 @@ class ScenarioSearch:
         seen: set[Any] = set()
 
         def offer(steps: tuple[Step, ...], current: Mapping[str, float]) -> None:
+            e.check()
             if passing is None or not net.enabled(current, passing):
                 return  # (an attack requirement unmet: not a legal declaration)
             declared = net.settle(net.fire(current, passing))
@@ -303,7 +433,7 @@ class ScenarioSearch:
                 self.truncated = True
                 break
             seen.add(key)
-            lines.append(Line(move, child, e.label(move) or "pass", settled=settled))
+            lines.append(Line(move, child, e.label(move) or "pass", settled=settled, plays=1))
         return lines
 
     # -- the answers a side may make
@@ -353,32 +483,39 @@ class ScenarioSearch:
 
     # -- probability x value
 
+    def _read(self, line: Line, root: Mapping[str, float], script: tuple[Answer, ...], mine: list[_Group]) -> Reading:
+        """The line under `script`, with my best known answer to their attack (or none)."""
+        e = self.e
+        reading = e.read(line.position, root, script, settled=line.settled)
+        for group in mine:
+            if group.hand is not None and line.position.get(group.hand, 0.0) < 1:
+                continue  # the line spent the card
+            for answer in group.answers:
+                tried = e.read(line.position, root, (*script, answer), settled=line.settled)
+                if tried.used(answer) and tried.value > reading.value + EPS:
+                    reading = tried
+        line.bounded = line.bounded or reading.bounded
+        return reading
+
+    def _read_alone(self, line: Line, root: Mapping[str, float], mine: list[_Group]) -> None:
+        """The line with no intervention: an upper bound of its value."""
+        base = self._read(line, root, (), mine)
+        line.value = base.value
+        line.taken = base.taken
+        line.sure = False
+        line.scenarios = [Scenario(1, None, 1.0, base.value, base, probability=1.0)]
+
     def _weigh(self, line: Line, root: Mapping[str, float], theirs: list[_Group], mine: list[_Group]) -> None:
         e = self.e
-        bounded = False
-
-        def read(script: tuple[Answer, ...]) -> Reading:
-            """The line under `script`, with my best known answer to their attack (or none)."""
-            nonlocal bounded
-            reading = e.read(line.position, root, script, settled=line.settled)
-            for group in mine:
-                if group.hand is not None and line.position.get(group.hand, 0.0) < 1:
-                    continue  # the line spent the card
-                for answer in group.answers:
-                    tried = e.read(line.position, root, (*script, answer), settled=line.settled)
-                    if tried.used(answer) and tried.value > reading.value + EPS:
-                        reading = tried
-            bounded = bounded or reading.bounded
-            return reading
-
-        base = read(())
+        base = line.base
+        assert base is not None  # (`_read_alone` ran)
         scenarios = [Scenario(1, None, 1.0, base.value, base)]
         for group in theirs:
             worst: tuple[Reading, Answer] | None = None
             for answer in group.answers:
                 if answer.window == ATTACK and not e.ways(answer, line.position):
                     continue  # not legal at that window, or its mana does not pay for it
-                reading = read((answer,))
+                reading = self._read(line, root, (answer,), mine)
                 if reading.used(answer) and (worst is None or reading.value < worst[0].value - EPS):
                     worst = (reading, answer)
             if worst is not None:
@@ -393,5 +530,5 @@ class ScenarioSearch:
             left *= 1.0 - scenario.holds
         line.value = total + 0.0
         line.sure = all(s.value >= 1.0 - EPS for s in scenarios)
-        line.bounded = bounded
+        line.weighed = True
         line.scenarios = sorted(scenarios, key=lambda s: s.order)

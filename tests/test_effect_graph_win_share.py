@@ -275,3 +275,21 @@ def test_the_value_is_antisymmetric_between_the_two_seats() -> None:
         assert mine.win_probability(marking, root) == pytest.approx(1.0 - theirs.win_probability(marking, root))
         seen.add(value)
     assert len(seen) > 2  # (not all the same position)
+
+
+def test_among_equal_values_the_line_that_deals_the_most_is_played() -> None:
+    # their 2/2 is tapped: attacking deals two and takes two back, holding back does neither
+    net, marking = setup({"Bear": (BEAR, 1)}, {"Bear": (BEAR, 1)})
+    marking["tapped:opponent:Bear"] = marking.pop("bf:opponent:Bear")
+    choice = choose(net, marking)
+    assert values(choice) == {"no attack": 0.0, "me attacks with Bear": 0.0}
+    assert choice.best is not None and choice.best.label == "me attacks with Bear" and choice.best.taken == 0.1
+
+
+def test_a_reading_the_clock_stops_is_left_out_never_cut_short() -> None:
+    net, marking = setup({"Bear": (BEAR, 2)}, {"Pup": (PUP, 1)})
+    full = values(choose(net, marking))
+    late = ScenarioSearch(share(net)).choose(marking, max_seconds=0.0)
+    assert late.truncated and late.best is None and not late.lines
+    partial = ScenarioSearch(share(net)).choose(marking, max_seconds=0.02)
+    assert all(full[line.label] == round(line.value, 4) for line in partial.lines)
