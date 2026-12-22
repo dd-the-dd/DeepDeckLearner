@@ -774,9 +774,11 @@ class ZonesBuilder(TargetsBuilder):
                         inputs=[(place, way_out[1]), *named_in], outputs=list(named_out), guards=list(after),
                         provenance={**prov, "discards": c, "instead": True}))
         for t in self.net.transitions.values():
-            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None:
+            if t.kind == "pass" or t.kind in PRIORITY_MOVES and t.side is not None or \
+                    t.kind == "trigger" and not t.urgent:
                 # the discards are made as the effect resolves: no player gets priority (CR
-                # 608.2) until the last one, so no land, cast, activation or tap comes between
+                # 608.2) until the last one, so no land, cast, activation or tap comes between,
+                # and a trigger on one of them goes on the stack after the last (CR 603.3)
                 t.guards.extend(waits)
 
     def _named_request_discards(self, place: str, q: str, names: list[str]) -> None:
@@ -910,13 +912,16 @@ class ZonesBuilder(TargetsBuilder):
             for t in list(self.net.transitions.values()):
                 top = t.provenance.get("toTop")
                 if top in names and any(p == library for p, _ in t.outputs):
-                    # a card put on top of the library: the known cards one deeper, it the known top
+                    # a card put on top of the library: the known cards one deeper, it the known top,
+                    # and one more seen card on top (`libSeen`): one known card pushed past
+                    # `KNOWN_DEPTH` is still seen, a library seen whole stays seen whole
                     t.transfers += [(place, gone) for place in stack[-1]]
                     t.transfers += [(stack[depth][i], stack[depth + 1][i]) for depth in range(depth_of - 2, -1, -1)
                                     for i in range(len(names))]
                     t.resets.append(gone)
                     t.outputs += [(stack[0][names.index(str(top))], const(1)),
-                                  (known, Least(const(1), Lin(float(depth_of), ((-1.0, known, False),), floor=0.0)))]
+                                  (known, Least(const(1), Lin(float(depth_of), ((-1.0, known, False),), floor=0.0))),
+                                  (self.net.place(f"libSeen:{side}", "rule", side, conserved=False), const(1))]
                     continue
                 reordered = self._library_reordered(t) if t.side == side else None
                 if reordered:

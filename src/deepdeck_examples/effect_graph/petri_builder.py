@@ -79,6 +79,7 @@ class NetBuilder(StackBuilder):
         self.etb = defaultdict(list)
         self.etb_if = defaultdict(list)
         self.untapped_lands = set()
+        self.evoked = []
         for side in ("me", "opponent"):
             for name, definition in self.definitions[side].items():
                 for rule in definition.get("rules") or []:
@@ -188,6 +189,7 @@ class NetBuilder(StackBuilder):
         self.graveyard_enter_returns()
         self.until_returns()
         self.draws_at_once()
+        self.evoke_waits()
         self.discard_requests()
         self.dredges()
         self.delayed_exile_moves()
@@ -220,6 +222,7 @@ class NetBuilder(StackBuilder):
         self.delves()
         self.attacks_declared_first()
         self.conditions_read_after_costs()
+        self.auras_follow()
         self.marks_follow()
         self.generic_splits()
         self.life_gain_prohibited()

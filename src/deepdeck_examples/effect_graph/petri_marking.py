@@ -37,9 +37,11 @@ from .petri_zones import (
 
 def _aura_kinds(net: PetriNet) -> dict[tuple[str, str, str, str], str]:
     """(Aura's side, Aura, creature's side, kind) -> the derived kind the Aura's cast moves a
-    creature of that kind to, read from the casts themselves (a creature leaves `bf:q:kind` for
-    `bf:q:derived`, the Aura enchanting the derived kind)."""
-    out: dict[tuple[str, str, str, str], str] = {}
+    creature of that kind to: as the net was built (`PetriNet.aura_kinds`: a creature no spell may
+    target has no cast on it, and an Aura may still be put onto it), and read from the casts
+    themselves (a creature leaves `bf:q:kind` for `bf:q:derived`, the Aura enchanting the derived
+    kind)."""
+    out: dict[tuple[str, str, str, str], str] = dict(net.aura_kinds)
     for t in net.transitions.values():
         if t.kind != "cast" or not t.card or t.side is None:
             continue

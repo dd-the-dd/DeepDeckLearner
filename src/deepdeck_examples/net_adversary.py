@@ -89,6 +89,7 @@ from .effect_graph.comparator import (
 )
 from .effect_graph.components import SUBGOAL_PLANNERS, VetoMarginArbiter
 from .effect_graph.petri import APPROX_PREFIX, PetriNet, Transition, marking_from_decision
+from .effect_graph.petri_zones import COLORS
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.search import SearchResult, Step
 from .effect_graph.subgoal import SubgoalPlanner, default_subgoal_planner
@@ -414,6 +415,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return net, SearchResult("found", steps, seconds=time.perf_counter() - started)
         net, result = self._search_plan(decision)
         if result.status == "found":
+            if self.pay_as_planned and _leading_taps(net, result.plan) > 1:
+                result.plan = _floating_taps_last(net, self._marking(net, decision), result.plan)
             self._pay(decision, net, result.plan)
         return net, result
 
@@ -2316,6 +2319,36 @@ def _definition(card: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _mapping(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _leading_taps(net: PetriNet, plan: Sequence[Step]) -> int:
+    """How many taps for mana the plan starts with, before the move they pay for (0 when it holds
+    no move after them)."""
+    return next((i for i, s in enumerate(plan) if s.transition not in net.transitions
+                 or net.transitions[s.transition].kind != "mana"), 0)
+
+
+def _floating_taps_last(net: PetriNet, marking: Mapping[str, float], plan: Sequence[Step]) -> list[Step]:
+    """The plan with the taps that pay for its first move ordered so that the mana it keeps
+    floating is made last. The Engine pays a generic cost with the pool's mana in the order it was
+    made: a colour the plan needs for a later card, made first, would be spent there. The colours
+    kept are those left in the net's pool once the move is made. The order is as it was when
+    nothing is kept, or when a tap itself costs mana (it needs the others' first)."""
+    count = _leading_taps(net, plan)
+    taps = [net.transitions[s.transition] for s in plan[:count]]
+    if count < 2 or any(t.generic is not None or any(p.startswith("mana:") for p, _ in t.inputs) for t in taps):
+        return list(plan)
+    current: Mapping[str, float] = marking
+    for step in plan[:count + 1]:
+        for _ in range(step.times):
+            if step.transition not in net.transitions or not net.enabled(current, net.transitions[step.transition]):
+                return list(plan)
+            current = net.fire(current, step.transition)
+    side = taps[0].side
+    kept = {f"mana:{side}:{c}" for c in COLORS if current.get(f"mana:{side}:{c}", 0.0) > 0}
+    # stable: the taps that make no kept colour first, each group in the plan's order
+    order = sorted(range(count), key=lambda i: any(p in kept for p, _ in taps[i].outputs))
+    return [*(plan[i] for i in order), *plan[count:]]
 
 
 def _mana_actions(decision: Decision, net: PetriNet, t: Transition,

@@ -36,6 +36,12 @@ from .petri_kinds import ANIMATED, GRANTED, _protection_choices, is_combat_keywo
 from .petri_net import Expr, Least, Lin, Transition, const, tokens
 from .petri_zones import BATTLEFIELD_ZONES, ENGINE_STEPS
 
+
+def _before(path: str, other: str) -> bool:
+    """Whether the effect at `path` is written before the one at `other` in their rule."""
+    return [int(n) for n in re.findall(r"\[(\d+)\]", path)] < [int(n) for n in re.findall(r"\[(\d+)\]", other)]
+
+
 TARGET_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "dealDamage",
                             "tapPermanent", "gainControlPermanent", "damageByPower", "installLoseAllAbilities"})
 """Effects on a targeted creature the net plays (`NetBuilder.expand_targets`)."""
@@ -547,6 +553,15 @@ class EffectsBuilder(StaticsBuilder):
                     # additional cost), the whole count, or it cannot be paid (CR 601.2h)
                     at = str(edge.get("provenance", {}).get("path", ""))
                     paid = ".costs[" in at or at.endswith(".cost") or ".cost." in at or ".additionalCosts[" in at
+                    if not paid and (amount.constant() or 0.0) >= 2 and \
+                            not any(_before(at, str(path)) for lib, path in draw_paths if lib == f"res:{owner}:library"):
+                        # "draw two cards, then discard two cards": its controller discards as the
+                        # effect resolves, after the draws, each card by name (`discard_requests`).
+                        # Taken from the hand's count alone, the cards discarded stayed in hand by
+                        # name, to be cast or cycled later. (Discards before a draw keep the count:
+                        # a request waits for the draws.)
+                        outputs.append((self.net.place(f"discardReq:{owner}", "rule", owner), amount))
+                        continue
                     discard: Expr = amount if paid else Least(amount, tokens(f"hand:{owner}"))
                     inputs.append((f"hand:{owner}", discard))
                     outputs += [(f"gy:{owner}", discard), (f"discarded:{owner}", discard)]

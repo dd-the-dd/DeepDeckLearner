@@ -26,7 +26,7 @@ from .petri_kinds import (
     toughness_of,
 )
 from .petri_net import BIG_GUARD, Expr, Guard, Least, Lin, Transition, carried_const, const, tokens
-from .petri_zones import BATTLEFIELD_ZONES, COMBAT_SCRATCH, IDLE_ZONES, sorcery_window
+from .petri_zones import BATTLEFIELD_ZONES, COMBAT_SCRATCH, IDLE_ZONES, phase_place, sorcery_window
 
 
 def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -66,7 +66,8 @@ class CombatBuilder(AbilitiesBuilder):
         attacker waits in its pair place (`pair:`, `add_combat`), not with the unblocked ones
         (`atk`). Per such lethal variant, one per pair place of its kind: it takes the pair (no
         more strikes from it) and one of the kind's blocked attackers, as its death of damage
-        does. Run once combat is made."""
+        does. A pump that moves the attacker to its pumped kind (`_pump_variants`) moves its pair
+        (`_blocked_pump`): it stays blocked. Run once combat is made."""
         for t in list(self.net.transitions.values()):
             if t.provenance.get("effect") != "modifyPowerToughness" or t.id not in self.target_bases:
                 continue
@@ -75,7 +76,11 @@ class CombatBuilder(AbilitiesBuilder):
                 continue
             _, q, kind = t.inputs[at][0].split(":", 2)
             blocked = f"blockedKind:{q}:{kind}"
+            alive = next((p for p, _ in t.outputs if p.startswith(f"atk:{q}:")), None)
             for pair in sorted(p for p, attacker in self.net.pairs.items() if attacker == (q, kind)):
+                if alive is not None:
+                    self._blocked_pump(t, at, pair, alive)
+                    continue
                 variant = replace(
                     t, id=f"{t.id}#blocked:{pair.split(':', 3)[3]}", label=f"{t.label} (blocked)",
                     inputs=[*t.inputs[:at], (pair, const(1)), *t.inputs[at + 1:],
@@ -84,6 +89,36 @@ class CombatBuilder(AbilitiesBuilder):
                     transfers=list(t.transfers), provenance={**t.provenance, "blocked": pair})
                 self.net.add(variant)
                 self.target_bases[variant.id] = self.target_bases[t.id]
+
+    def _blocked_pump(self, t: Transition, at: int, pair: str, alive: str) -> None:
+        """The pump `t` of an attacker (its input `at`) on one blocked in `pair`: it leaves for the
+        same pair of its pumped kind (`alive`, the attacking place `t` puts it in), still blocked
+        by the same creatures (CR 509.1h). It takes with it what one block of that pair put down
+        (the strikes owed both ways, its first blockers, the count of blocked attackers): in the
+        declare-blockers step nothing of it is spent yet, so two attackers of the kind blocked
+        alike each keep their own. Not once a creature joined the kind's blocks (`helped`): which
+        attacker it blocks is not kept."""
+        _, q, kind = t.inputs[at][0].split(":", 2)
+        into = alive.split(":", 2)[2]
+        block = next((b for b in self.net.transitions.values() if b.kind == "block"
+                      and any(p == pair for p, _ in b.outputs)), None)
+        if block is None or f"pair:{q}:{into}:{pair.split(':', 3)[3]}" not in self.net.places:
+            return
+        base = f":{q}:{kind}"
+        mine = [(p, w) for p, w in block.outputs if p[p.index(":"):].startswith(f"{base}:") or
+                p == f"blockedKind{base}"]
+        moved = [(f"{p[:p.index(':')]}:{q}:{into}{p[p.index(':') + len(base):]}", w) for p, w in mine]
+        if any(p not in self.net.places for p, _ in moved):
+            return
+        guards = [*t.guards, *(Guard(p, "<=", const(0)) for p in (f"helped{base}",) if p in self.net.places)]
+        variant = replace(
+            t, id=f"{t.id}#blocked:{pair.split(':', 3)[3]}", label=f"{t.label} (blocked)",
+            inputs=[*t.inputs[:at], *t.inputs[at + 1:], *mine],
+            reads=[*t.reads, (phase_place(q, "declareBlockers"), const(1))], guards=guards,
+            outputs=[*(arc for arc in t.outputs if arc[0] != alive), *moved], resets=list(t.resets),
+            transfers=list(t.transfers), provenance={**t.provenance, "blocked": pair})
+        self.net.add(variant)
+        self.target_bases[variant.id] = self.target_bases[t.id]
 
     def zero_toughness_dies(self) -> None:
         """A creature with toughness 0 or less is put into its owner's graveyard (CR 704.5f), as a

@@ -236,6 +236,10 @@ class PetriNet:
         """Per side, (keyword, source card): a keyword the source gives each creature of its
         controller's with a +1/+1 counter (`ctr:side:kind` counts a kind's counters)."""
         self.equipment: dict[tuple[str, str], dict[str, Any]] = {}
+        self.aura_kinds: dict[tuple[str, str, str, str], str] = {}
+        """(Aura's side, Aura, creature's side, kind) -> the derived kind that Aura puts a creature of
+        that kind in (`attach_variants`), whatever put the Aura there (its cast, a return onto a
+        creature no spell may target), for the reader."""
         self.poison_keywords: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
         """Per side and creature card: the keywords it has while an opponent has at least n
         poison counters (`poison_grants`), for the reader to place it in their kind."""

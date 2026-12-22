@@ -25,7 +25,7 @@ from .petri_ir import (
 from .petri_kinds import UNKNOWN_KINDS, counted_kind
 from .petri_net import ORDER, Expr, Guard, Lin, Transition, const
 from .petri_turn import life_payable
-from .petri_zones import COLORS, IDLE_ZONES, SACRIFICE_ZONES
+from .petri_zones import COLORS, IDLE_ZONES, PRIORITY_MOVES, SACRIFICE_ZONES
 
 
 def _chosen_color_amount(rule: Mapping[str, Any]) -> Any:
@@ -413,6 +413,17 @@ class ManaBuilder(EffectsBuilder):
                                 "color": choice}))
         return place
 
+    def colors_made(self) -> dict[str, set[str]]:
+        """The colours of mana some move of the net makes for each player (a mana ability, a
+        trigger or a spell that adds mana): no other can be in a pool the moves fill."""
+        made: dict[str, set[str]] = defaultdict(set)
+        for t in self.net.transitions.values():
+            for place, _ in t.outputs:
+                parts = place.split(":")
+                if len(parts) == 3 and parts[0] == "mana" and parts[2] in "WUBRG":
+                    made[parts[1]].add(parts[2])
+        return made
+
     def generic_splits(self) -> None:
         """The generic part of a cost may be paid with any mana in the pool (CR 601.2h, 106.4):
         `fire` pays it greedily (colourless first, then the most plentiful colour), one fixed
@@ -420,7 +431,12 @@ class ManaBuilder(EffectsBuilder):
         part gets one variant per colour that pays one of it with that colour, the rest as before:
         one per distinct first mana spent. A variant whose payment is the greedy one reaches the
         same marking as the move (a search's seen markings drop it); colourless, always spent
-        first, has none."""
+        first, has none. Only the colours the net makes for that player (`colors_made`): a
+        variant for another could never be paid, and a spell with many variants of its own (a
+        target times a sacrificed creature) had five more of each. Mana already in the pool that
+        no move makes is still spent by the greedy payment. Every colour for a player the net
+        knows no source of."""
+        made = self.colors_made()
         for t in list(self.net.transitions.values()):
             if t.generic is None:
                 continue
@@ -430,7 +446,7 @@ class ManaBuilder(EffectsBuilder):
                 continue
             pool = f"mana:{side}"
             for color in COLORS:
-                if color == "C":
+                if color == "C" or made[side] and color not in made[side]:
                     continue
                 place = f"mana:{side}:{color}"
                 inputs, ok = list(t.inputs), True
@@ -466,12 +482,7 @@ class ManaBuilder(EffectsBuilder):
         them with different counters are not one kind (one power), as a fight or a block needs."""
         from itertools import combinations
 
-        makes: dict[str, set[str]] = defaultdict(set)
-        for t in self.net.transitions.values():  # a mana ability, a trigger or a spell that adds mana
-            for place, _ in t.outputs:
-                parts = place.split(":")
-                if len(parts) == 3 and parts[0] == "mana" and parts[2] in "WUBRG":
-                    makes[parts[1]].add(parts[2])
+        makes = self.colors_made()
         for t in list(self.net.transitions.values()):
             if t.kind != "cast" or t.side is None or t.generic is None or t.generic[1].constant() is None:
                 continue
@@ -513,7 +524,11 @@ class ManaBuilder(EffectsBuilder):
         pays for {1} of its generic cost. One variant of each cast per number k of cards exiled,
         from 1 to the generic cost, the generic cost lowered by k (none with a cost reducer: what is
         left to pay is then no constant). The variant needs k cards in the graveyard and asks k
-        exiles (`delveReq`), which come before anything else reads the graveyard or a step ends.
+        exiles (`delveReq`), which come before anything else reads the graveyard or a step ends, and
+        before any trigger or move with priority: they pay the cost, and a trigger of the cast or
+        of the creature entering goes on the stack only after it is paid (CR 601.2h, 603.3).
+        Without it a declined "you may" trigger, which reads nothing, would come first and be the
+        only move (`Mover.triggers_first`).
         Mine are my choice: by name for a card with a use there (a move reads it by name, or a rule
         of its own works from the graveyard: a trigger, a cast from it, dredge), unnamed for the
         others (forced when no card with a use is there). The opponent's are forced and unnamed:
@@ -556,8 +571,8 @@ class ManaBuilder(EffectsBuilder):
             exile = self.net.place(f"exile:{side}", "zone", side)
             waits = Guard(request, "<=", const(0), ORDER)
             for t in self.net.transitions.values():
-                if t.kind == "pass" or any(p == graveyard or p.startswith(f"{graveyard}:")
-                                           for p, _ in [*t.inputs, *t.reads]):
+                if t.kind == "pass" or t.kind in PRIORITY_MOVES or t.kind == "trigger" and not t.urgent or \
+                        any(p == graveyard or p.startswith(f"{graveyard}:") for p, _ in [*t.inputs, *t.reads]):
                     t.guards.append(waits)
             # each exile is one of the request's (`request`: the relaxation spends its count only)
             unnamed = dict(inputs=[(request, const(1)), (graveyard, const(1))], outputs=[(exile, const(1))],

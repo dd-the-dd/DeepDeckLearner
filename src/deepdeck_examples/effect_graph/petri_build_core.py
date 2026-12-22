@@ -233,6 +233,8 @@ class BuilderCore:
     etb: dict[str, list[Any]]
     etb_if: dict[str, list[Any]]
     untapped_lands: set[str]
+    evoked: list[str]
+    """The places of evoked creatures' waiting sacrifices (`evoke_sacrifice`)."""
 
     def __init__(self, deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mapping[str, Any]] = (),
                  *, zero_test_library: bool = False,
