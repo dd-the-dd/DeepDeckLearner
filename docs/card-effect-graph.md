@@ -1090,6 +1090,34 @@ it was cut from: only the reading of a live decision goes through that one, and 
 it. The plain A* search over the full net is built only for the agent that uses it. Python's search
 for unreachable cycles is paused while these large structures are made (`collector_paused`).
 
+### A cast that sacrifices one creature and aims at another (`DEEPDECK_CAST_STEPS`, off by default)
+
+Such a cast is one transition per (target, creature sacrificed), a product: one card can be most of a
+large net. With `DEEPDECK_CAST_STEPS=1` the net holds a cast of mine of that shape as steps instead
+(`effect_graph/cast_steps.py`): its payment, one step per creature sacrificed, one per target.
+
+- **One move.** `Mover` adds up the steps into the transition the net would have held, with the same
+  id, and returns the cast as one child. A guard that never holds closes each step, so no position
+  ever has a cast half done. The net's table (`MoveTable`) finds a whole cast by its id: the proof,
+  the follower and the walker read it as before.
+- **Where the steps come from.** The builder still makes a few variants of the cast, and every pass
+  reads those. Each step is the difference between two of them, and every variant made must be
+  exactly the sum of its steps. A variant that is not stays a transition of its own when all those it
+  may stand for were made too; otherwise the net is built again with the whole cast.
+- **What that does not prove.** A variant nobody made is not compared. `differences(whole, steps)`
+  compares all of them with the net built whole: run it on a new pool of cards before relying on
+  the switch. A move wrongly composed could give a false proof in the net (the Engine still judges).
+- **h.** The relaxation reads the steps; a cast counts as one action. Every real line is a firing
+  sequence of the steps, so `inf` still cuts nothing that wins. Finite values change (one sacrifice
+  no longer counts once per target), and with them the order in which moves are tried.
+- **With `DEEPDECK_HOLD_PRIORITY`**, a cast answers what waits on the stack when one of its steps
+  does; the variants made check that too.
+- **Left whole:** an opponent's casts, a cast that reads a number from the creature sacrificed, and
+  one that is kicked or gives counters on the way.
+
+On the invented cards of `tests/test_effect_graph_cast_steps.py` the net goes from 8,953 to 2,116
+transitions with a damage spell, and from 4,048 to 1,966 with a destroy spell.
+
 ### Which answers the opponent gets
 
 The opponent has more legal moves than a search can visit, so its answers are cut by

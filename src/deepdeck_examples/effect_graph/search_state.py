@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from .cast_steps import split_casts
 from .holdings import Holdings
 from .landmarks import arcs_of
 from .loop_steps import LOOP_K_MAX, LoopBudget
@@ -146,6 +147,8 @@ class SearchState:
         self.net = net
         self.player = player
         self.opponent = next(p for p in net.players if p != player)
+        if any(cast.side != player for cast in split_casts(net)):
+            raise ValueError("the opponent's casts are replies to list one by one: `whole_net` first")
         self.goal = f"Victory:{player}"
         self.their_goal = f"Victory:{self.opponent}"
         self.me = relaxation or Relaxation(net, player, budgets=True)
@@ -478,7 +481,7 @@ class SearchState:
         left = marking.get(f"startLife:{me}", 0.0) + marking.get(f"lifeGained:{me}", 0.0) - \
             marking.get(f"lifeLost:{me}", 0.0)
         dearest: dict[str, float] = {}
-        for t in self.my_moves.choices:
+        for t in [*self.my_moves.choices, *self.my_moves.cast_steps]:
             cost = sum(w.constant() or 0.0 for p, w in t.outputs if p == f"lifeLost:{me}")
             key = str(t.card or t.id)
             dearest[key] = max(dearest.get(key, 0.0), cost)

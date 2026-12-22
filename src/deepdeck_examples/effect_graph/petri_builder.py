@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .cast_steps import split
 from .petri_build_riot import RiotBuilder
 from .petri_ir import (
     _animation,
@@ -35,6 +36,9 @@ from .petri_turn import add_control_net
 
 class NetBuilder(RiotBuilder):
     """Compiles two decklists (with their Engine `rules`) into a `PetriNet`, through the v1 graph."""
+
+    unsplit: set[str]
+    """The casts that could not be held as steps (`cast_steps.split`): the net lacks variants of theirs."""
 
     def build(self) -> PetriNet:
         """Order: card places, statics (they change casts), triggers and abilities, casts, control."""
@@ -240,6 +244,7 @@ class NetBuilder(RiotBuilder):
         self.stack_waits()
         self.draws_atomic()
         self.bonuses_leave()
+        self.unsplit = split(self.net, self.cast_plans)
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
@@ -260,14 +265,27 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
     `known_depth`: how many cards on top of a library the net keeps known in order, at least
     `KNOWN_DEPTH` and at most `KNOWN_DEPTH_CAP` (`known_library_depth` reads it from a decision)."""
     seed: dict[tuple[str, str], Mapping[str, Any]] | None = None
-    net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, known_depth=known_depth).build()
+    whole: frozenset[str] = frozenset()
+
+    def build() -> PetriNet:
+        """One build; again with every variant of a cast that could not be held as steps."""
+        nonlocal whole
+        while True:
+            builder = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
+                                 known_depth=known_depth)
+            builder.whole_casts = whole
+            net = builder.build()
+            if not builder.unsplit:
+                return net
+            whole |= builder.unsplit
+
+    net = build()
     for _ in range(KIND_PASSES - 1):
         known = set(seed) if seed is not None else set(net.builder_base_kinds)
         if set(net.kinds) <= known:
             break
         seed = {key: dict(info) for key, info in net.kinds.items()}
-        net = NetBuilder(deck_a, deck_b, zero_test_library=zero_test_library, seed_kinds=seed,
-                         known_depth=known_depth).build()
+        net = build()
     return net
 
 

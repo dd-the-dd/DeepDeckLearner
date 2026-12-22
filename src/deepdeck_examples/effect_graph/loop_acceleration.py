@@ -16,6 +16,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .cast_steps import find_move
 from .children import ChildGenerator
 from .loop_steps import LOOP, NOT_PROMPTS, loop_body, loop_id
 from .petri import Transition, Unless, phase_place
@@ -118,7 +119,7 @@ class LoopAcceleration(ChildGenerator):
             if not steps or there.outcomes is not None or (not there.mine and there.blocks_ok):
                 return None
             for s in steps:
-                t = self.net.transitions.get(s.transition)
+                t = find_move(self.net, s.transition)
                 if t is None or t.kind == "draw":
                     return None
             moves.append(tuple(steps))
@@ -248,7 +249,7 @@ class LoopAcceleration(ChildGenerator):
         seen: set[str] = set()
         for move in body:
             for step in move:
-                t = self.net.transitions.get(step.transition)
+                t = find_move(self.net, step.transition)
                 if t is None or t.id in seen:
                     continue
                 seen.add(t.id)
@@ -325,17 +326,17 @@ class LoopAcceleration(ChildGenerator):
         Returns the position reached (mine to move) and the approximation flags gone through."""
         net = self.net
         at = next((i for i, s in enumerate(steps)
-                   if s.transition not in net.transitions or net.transitions[s.transition].kind != "mana"), None)
+                   if (m := find_move(net, s.transition)) is None or m.kind != "mana"), None)
         if at is None:
             return None
         action = steps[at]
-        t = net.transitions.get(action.transition)
+        t = find_move(net, action.transition)
         if t is None or t.kind == "draw":
             return None
         if self._my_ids is None:
             self._my_ids = frozenset(x.id for x in [*self.my_moves.choices, *self.my_moves.forced])
         mover = self.my_moves
-        if t.id not in self._my_ids or t.id in mover.banned or t.id in mover.held_out:
+        if not (t.id in self._my_ids or mover.plays(t.id)) or t.id in mover.banned or t.id in mover.held_out:
             return None
         triggers = mover.triggers_first(marking, {p for p, v in marking.items() if v > 0})
         if triggers and all(x.id != t.id for x in triggers):
@@ -407,7 +408,7 @@ class LoopAcceleration(ChildGenerator):
         cost = 0
         for move in body:
             for s in move:
-                t = self.net.transitions.get(s.transition)
+                t = find_move(self.net, s.transition)
                 kind = t.kind if t is not None else ""
                 cost += s.times * (3 if kind in {"cast", "activate"} else 2 if kind == "trigger" else 1)
         return max(1, cost)
@@ -431,7 +432,7 @@ class LoopAcceleration(ChildGenerator):
         period = 0
         for move in body:
             for s in move:
-                t = self.net.transitions.get(s.transition)
+                t = find_move(self.net, s.transition)
                 if t is not None and t.kind not in NOT_PROMPTS:
                     period += s.times
         return max(1, period)

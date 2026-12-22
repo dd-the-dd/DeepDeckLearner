@@ -60,6 +60,7 @@ from .adversarial import (
     marking_key,
     phase_place,
 )
+from .cast_steps import plain_moves
 from .petri import Expr, Guard, Least, Lin, PetriNet, Transition, Unless
 from .petri_net import expr_reads
 from .subgoal_sources import Subgoal, falls_short, propose
@@ -117,7 +118,7 @@ class Levers:
         self._facts: dict[str, tuple[list[Guard], Any]] = {}
         self.costs: dict[str, Remembered] = {}
         """What each list of own conditions costs (`Distance`): many moves share one."""
-        for t in net.transitions.values():
+        for t in plain_moves(net):
             if t.kind in NOT_BEFORE_COMBAT and not t.urgent:
                 continue
             if t.side not in (None, player) and not t.urgent and not _owes(t):
@@ -413,7 +414,7 @@ class SubgoalSearch:
             if t.kind in OWED:
                 needs = [p for p, w in (*t.inputs, *t.reads) if (w.constant() or 0.0) > 0 and not p.startswith("mana:")]
                 self._owing[needs[0] if needs else None].append(t)
-        self._choices = frozenset(t.id for t in moves)
+        self._choices = frozenset(t.id for t in [*moves, *self.mover.cast_steps])
         self.expanded = 0
         self.generated = 0
 

@@ -6,10 +6,11 @@ modes, X, kicker, a copy) and per land play.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import combinations
 from typing import Any
 
+from .cast_steps import TAG, cast_steps_on, plan, reads_the_sacrifice
 from .petri_build_attachments import AttachmentsBuilder
 from .petri_combat import _dies, _to_graveyard
 from .petri_ir import (
@@ -492,15 +493,47 @@ class CastsBuilder(AttachmentsBuilder):
                      for copy_case in self.copy_variants(x_case, side, name, definition)
                      for c in self.conditioned(copy_case, side, name, picks if copy_case is x_case else [], permanent)]
             for case, case_picks in cases:
-                for transition in self.expand_picks(case, case_picks):
-                    for variant in self.attach_variants(transition, side, name):
-                        for aimed in (edict for player in self.player_variants(variant, side, name)
-                                      for edict in self.target_player_edict(player, side, name, spell_rules)):
-                            for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
-                                for kicked in self.kicker_sacrifices(paid, side, name, kicker):
-                                    for countered in self._spell_counters(kicked, side, definition):
-                                        self.net.add(countered)
+                aims: Iterable[Transition] = (
+                    edict for transition in self.expand_picks(case, case_picks)
+                    for variant in self.attach_variants(transition, side, name)
+                    for player in self.player_variants(variant, side, name)
+                    for edict in self.target_player_edict(player, side, name, spell_rules))
+                if sacrificed and side == "me" and kicker is None and cast_steps_on():
+                    aims = list(aims)
+                    if self.cast_in_steps(case, aims, side, name, definition, *sacrificed):
+                        continue
+                for aimed in aims:
+                    for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
+                        for kicked in self.kicker_sacrifices(paid, side, name, kicker):
+                            for countered in self._spell_counters(kicked, side, definition):
+                                self.net.add(countered)
             self._chosen = {}
+
+    def cast_in_steps(self, case: Transition, aims: Sequence[Transition], side: str, name: str,
+                      definition: Mapping[str, Any], where: Any, exclude_source: bool) -> bool:
+        """A cast that aims at one permanent and sacrifices another, held as steps (`cast_steps`):
+        only a few of its variants are made here, for every later pass to read, and `split`
+        reads the steps from them. False, nothing made: too few variants to be worth it, a number
+        read from the creature sacrificed, counters given on the way, or a cast a build before
+        this one could not split."""
+        if case.id in self.whole_casts or case.id in self.cast_plans or len(aims) < 2 or \
+                any(t.max_fires is not None or reads_the_sacrifice(t) for t in aims):
+            return False
+        sacrifices = self.own_sacrifices(aims[0], side, name, where, exclude_source)
+        if any(len(made := self._spell_counters(t, side, definition)) != 1 or made[0] is not t for t in sacrifices):
+            return False
+        cards = {key: info.get("card") for key, info in self.net.kinds.items()}
+        chosen = plan(case.id, aims, sacrifices, cards, side)
+        if chosen is None:
+            return False
+        self.cast_plans[case.id] = chosen
+        for i, aim in enumerate(aims):
+            tags = {tag for j, tag in chosen.pairs if j == i}
+            for variant in self.own_sacrifices(aim, side, name, where, exclude_source, only=tags):
+                tag = variant.id[len(aim.id):]
+                variant.provenance = {**variant.provenance, TAG: (case.id, i, tag)}
+                chosen.ids[i, tag] = self.net.add(variant).id
+        return True
 
     def chosen_variants(self, base: Transition, side: str, rules: Sequence[Mapping[str, Any]],
                         paid_x: bool = False, x_in_cost: int = 0) -> list[tuple[Transition, dict[str, float]]]:
