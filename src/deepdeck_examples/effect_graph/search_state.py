@@ -561,6 +561,7 @@ class SearchState:
         self._declared_size = 0
         for mover in (self.my_moves, self.all_my_moves, self.their_moves):
             mover._settled.clear()
+            mover._trees.clear()
 
     def _over_memory(self, state: dict[str, Any]) -> bool:
         """Whether the search must stop on its memory budget (clearing the caches first, once)."""
