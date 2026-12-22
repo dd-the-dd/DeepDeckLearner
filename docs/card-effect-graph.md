@@ -1266,7 +1266,8 @@ and a card in exile that a player other than its owner may play.
 A draw that waits comes before any other move of mine: the proof search divides no damage and casts
 nothing until it is made (`ChildGenerator._chance`). Only my other attackers may still be declared,
 since a trigger of the attack resolves after them, and a dredge of mine may take the draw's place.
-With `DEEPDECK_HOLD_PRIORITY` on, I may act first.
+With `DEEPDECK_HOLD_PRIORITY` on, I may first make a move at instant speed. The rule is written once
+(`Mover.legal`, `Mover.beside_a_draw`), for the proof search and for the subgoal planner.
 
 A request that waits (cards to draw, to discard, a choice owed) with nothing in the net able to serve
 it is a gap of the net: the rules always go on. The search never takes it for a proof of the loss. It
@@ -1598,7 +1599,14 @@ Some moves only count once blocks are declared. When the judge does not prove a 
 (`_by_cases`), the library's subgoals are read again there (`_after_blocks`) and searched for with my moves of
 that step, for `AFTER_BLOCKS` (64) expansions. The first `AFTER_BLOCKS_JUDGED` (2) positions reached get
 `JUDGE_AT_ONCE` expansions in the same tree. Counters: `subgoal.proposed.after_blocks`,
-`subgoal.reached.after_blocks`, `subgoal.proven.after_blocks`. This is order only: every line is still
+`subgoal.reached.after_blocks`, `subgoal.proven.after_blocks`.
+
+The planner makes the draws that wait before its next move, taking an unknown card when there may be
+one. The moves it plans after a draw are then followed from each card the draw may bring, up to
+`OUTCOMES` (128) positions, and each of them has to be proven (`subgoal.outcomes`). A planned move joins the
+proof only where the judge's own rules allow it (`ChildGenerator.planned_child`): not before a trigger of
+mine or a draw that waits, not while the opponent owes a choice, not when the Engine refused it, and with
+the same answers for the opponent. This is order only: every line is still
 proven by the judge. Not read: a permanent untapped to be used again, and a creature that dies of damage.
 
 First and double strike and the bounded block triggers change the numbers in these conditions.

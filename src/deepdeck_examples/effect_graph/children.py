@@ -56,15 +56,47 @@ class ChildGenerator(DamageThrough):
                 if (key, shape) in reached:
                     continue
                 reached.add((key, shape))
-            if action in {"attack", "land"}:
-                # declarations are one batch; a land uses no stack: no answer to either
-                out.append((steps, Node(child, mine=True)))
-                continue
-            steps, child = self._follow(steps, child)
-            last_kind = self.net.transitions[steps[-1].transition].kind
-            into_blocks = last_kind == "pass" and child.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1
-            out.append((steps, Node(child, mine=False, blocks_ok=into_blocks)))
+            if action not in {"attack", "land"}:
+                steps, child = self._follow(steps, child)
+            out.append((steps, self._made(steps, child)))
         return out
+
+    def _made(self, steps: tuple[Step, ...], child: dict[str, float]) -> Node:
+        """The node my move `steps` leads to, `child` its settled marking: who moves there, and
+        whether the opponent declares blocks."""
+        kind = self.net.transitions[steps[-1].transition].kind
+        if kind in {"attack", "land"}:
+            # declarations are one batch; a land uses no stack: no answer to either
+            return Node(child, mine=True)
+        into_blocks = kind == "pass" and child.get(phase_place(self.player, "declareBlockers"), 0.0) >= 1
+        return Node(child, mine=False, blocks_ok=into_blocks)
+
+    def planned_child(self, node: Node, steps: tuple[Step, ...]) -> Node | None:
+        """The node a move from outside this search (a planner's) leads to from `node`, None when the
+        rules this search makes its own children by do not allow it there. They may leave it out for
+        its relevance or its payment; never for the order of the game (`Mover.legal`), a choice the
+        opponent owes, or a refusal of the Engine. The opponent gets the same answers to it
+        (`_made`). A draw and a division of damage are never planned: the search makes them itself, as a
+        chance and as one whole move."""
+        if node.outcomes is not None or not node.mine or not steps or not self.my_turn(node.marking) or \
+                any(node.marking.get(p, 0.0) >= 1 for p in self._owed_places):
+            return None
+        mover = self._unfiltered()
+        last = steps[-1]
+        t = self.net.transitions[last.transition]
+        if mover.is_draw(t) or t.kind == "assign" or t.side not in (None, self.player) or \
+                last.times > 1 and not t.batch or not any(u.id == t.id for u in mover.legal(node.marking)):
+            return None
+        sources = {m.id for m in mover.sources(t)}
+        if any(s.transition not in sources for s in steps[:-1]):
+            return None
+        current = dict(node.marking)
+        for step in steps:
+            for _ in range(step.times):
+                if not self.net.enabled(current, self.net.transitions[step.transition]):
+                    return None
+                current = self.net.fire(current, step.transition)
+        return self._made(steps, self.my_moves.settle(current))
 
     def _follow(self, steps: tuple[Step, ...], child: dict[str, float]) -> tuple[tuple[Step, ...], dict[str, float]]:
         """Forced passes: while my only move is a pass and the turn goes on, take it."""
@@ -105,10 +137,8 @@ class ChildGenerator(DamageThrough):
         (CR 702.52a: its owner's choice). Mine are, only when `chosen_draw` says so.
 
         A draw that waits is made before any other move of mine (damage divided, a spell): it is
-        part of what is resolving, and what it brings is known by then. Two kinds of moves stay
-        beside it: my other attackers, declared before a trigger of the attack resolves, and a
-        move that takes the draw's place (a dredge of mine). With `DEEPDECK_HOLD_PRIORITY` I may
-        act while a trigger waits, so every move stays."""
+        part of what is resolving, and what it brings is known by then. The few moves that may
+        come before it stay beside it (`Mover.beside_a_draw`)."""
         theirs: list[tuple[tuple[Step, ...], Node]] = []
         mine: list[tuple[tuple[Step, ...], Node]] = []
         rest: list[tuple[tuple[Step, ...], Node]] = []
@@ -121,18 +151,22 @@ class ChildGenerator(DamageThrough):
             else:
                 rest.append((steps, child))
         draws = theirs or mine
-        if draws and not self.my_moves.instants:
-            rest = [(steps, child) for steps, child in rest if self._beside_a_draw(steps[-1].transition)]
+        if draws:
+            rest = [(steps, child) for steps, child in rest
+                    if self.my_moves.beside_a_draw(self.net.transitions[steps[-1].transition])]
             children = [*rest, *draws]
         ways = {(t.kind, t.card) for t in (self.net.transitions[steps[-1].transition] for steps, _ in draws)}
         if len(ways) < 2 or not theirs and self.chosen_draw(node.marking):
             return [*rest, *draws] if theirs and mine else children
         return [*rest, (draws[0][0], Node(dict(node.marking), mine=False, outcomes=draws))]
 
-    def _beside_a_draw(self, tid: str) -> bool:
-        """Whether my move `tid` may come before a draw that waits (`_chance`)."""
-        t = self.net.transitions[tid]
-        return t.kind == "attack" or any(p.startswith("drawReq:") for p, _ in t.inputs)
+    def _unfiltered(self) -> Mover:
+        """My moves with nothing left out but what the Engine refused."""
+        if self._every_move is None:
+            self._every_move = Mover(self.net, self.player, relevant=None, own_turn_moves=True)
+            self._every_move.all_payments = False  # (one payment is enough to know a move is legal)
+        self._every_move.banned = self.my_moves.banned
+        return self._every_move
 
     def _filtered_out(self, node: Node) -> bool:
         """Whether a node of mine left with no move had a legal move that the search left out:
@@ -142,11 +176,7 @@ class ChildGenerator(DamageThrough):
         shares are not left out: the shares' verdicts are put together (`ParallelProver.verdict`)."""
         if node.outcomes is not None or (node is self._root and self.root_part is not None):
             return False
-        if self._every_move is None:
-            self._every_move = Mover(self.net, self.player, relevant=None, own_turn_moves=True)
-            self._every_move.all_payments = False  # (one payment is enough to know a move is legal)
-        mover = self._every_move
-        mover.banned = self.my_moves.banned
+        mover = self._unfiltered()
         here = marking_key(node.marking)
         return any(marking_key(child) != here for _, child in mover.moves(node.marking))
 
