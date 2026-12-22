@@ -171,6 +171,20 @@ def test_no_node_of_a_search_holds_an_unfinished_cast(monkeypatch: pytest.Monkey
     assert results[0] == results[1] == "proven"  # two creatures die, the opponent loses 2 life
 
 
+def test_a_banned_cast_does_not_hide_the_one_that_does_the_same() -> None:
+    net = _built(True, "Toll")
+    mover = Mover(net, "me", relevant=None, own_turn_moves=False)
+    marking = _position(net, "Toll")
+    first = {steps[-1].transition: marking_key(child) for steps, child in mover.moves(marking)}
+    twins = 0
+    for tid in [t for t in first if ":Toll" in t]:
+        mover.banned = {tid}
+        left = {steps[-1].transition: marking_key(child) for steps, child in mover.moves(marking)}
+        assert tid not in left and first.items() - {(tid, first[tid])} <= left.items()
+        twins += len(left.keys() - first.keys())
+    assert twins
+
+
 SPIRIT = {"typeLine": "Creature — Spirit", "manaCost": "{G}", "power": "1", "toughness": "1"}
 
 

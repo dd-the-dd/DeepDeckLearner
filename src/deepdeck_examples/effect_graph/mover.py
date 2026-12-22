@@ -222,6 +222,8 @@ class Mover:
                             open_steps.isdisjoint((cast.pay.id, target.id, sacrifice.id)):
                         continue
                     move, key = cast.move(target, sacrifice)
+                    if move.id in self.banned:
+                        continue  # (one that does the same may still be made)
                     if self.likely_only and move.provenance.get("unlikely") or key in seen:
                         continue
                     seen.add(key)
