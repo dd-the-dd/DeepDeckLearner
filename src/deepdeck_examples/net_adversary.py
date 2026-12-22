@@ -375,9 +375,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             return None  # its hand is shown (or empty): full information
         mine = Counter(str(_definition(c).get("name", "")) for c in self._deck or [])
         seen: Counter[str] = Counter()
-        for zone in ("battlefield", "graveyard", "exile"):
+        for zone in ("battlefield", "graveyard", "exile", "hand"):
             for card in opponent.get(zone) or []:
-                if isinstance(card, Mapping):
+                if isinstance(card, Mapping) and not (zone == "hand" and _hidden(card)):
                     seen[str(_definition(card).get("name") or card.get("name") or "")] += 1
         copies = {}
         for key in net.cards:
