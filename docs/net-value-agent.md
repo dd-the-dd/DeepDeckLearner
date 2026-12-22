@@ -200,6 +200,13 @@ v2's own line, holding back and attacking with everything are read against the n
 clock stops the rest, those are compared. A reading always has 100 ms (`EARLY_MS`; a quarter of the
 budget when that is less), whatever was spent before it.
 
+**What the clock leaves is compared like with like.** The full reading keeps the same order: Playbook
+v2's line and its simplest rivals before the other lines that start with v2's move. Then the lines are
+weighed over the opponent's answers, which can only lower a value. When the clock stops that before v2's
+line and a rival of it are both weighed, all the lines are compared with no intervention, the last
+reading they all have. When one line was read and its rivals were not, nothing is chosen and Playbook v2
+decides (`lone` counts these).
+
 ## Beside the decisions
 
 A net and its search tables take from half a second to several seconds to build, and cannot be

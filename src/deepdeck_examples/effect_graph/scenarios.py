@@ -47,6 +47,11 @@ passes (`WIDTHS`): every line against the natural blocks of each combat (`win_sh
 time, every line against more. All the lines compared were read at the same width, the widest one
 finished; a position with few declarations is read in full by the first pass.
 
+**A choice compares like with like.** When the clock stops a pass, the lines it leaves may not have been
+read alike: one weighed over the opponent's answers and its rivals not, or one read and its rivals not.
+The first are compared with no intervention, which all of them have (`_level`); the second is no
+comparison, and no line is chosen (`Choice.best` is None).
+
 No card is named and no tactic is written here: which moves exist, when they are legal and what
 they do are the net's.
 """
@@ -161,7 +166,8 @@ class _Group:
 
 @dataclass
 class Choice:
-    """The lines weighed at one position, the best one first in `best`."""
+    """The lines weighed at one position, the best one first in `best` (None: nothing was read, or one
+    line alone while the clock left its rivals out: there is nothing it is better than)."""
 
     player: str
     lines: list[Line]
@@ -313,7 +319,8 @@ class ScenarioSearch:
             read, width = first, WIDTHS[0]  # (the clock stopped the pass before it was back where `_early` was)
         choice = Choice(e.player, read, None, self.truncated or any(line.bounded for line in read),
                         time.perf_counter() - started, e.readings - before, standing, root, width, self._cut)
-        choice.best = choice.best_of(lambda line: True)
+        if len(read) != 1 or len(lines) == 1:
+            choice.best = choice.best_of(lambda line: True)
         return choice
 
     def _invest(self, lines: list[Line], start: Mapping[str, float], root: Mapping[str, float]) -> None:
@@ -351,20 +358,47 @@ class ScenarioSearch:
     def _pass(self, lines: list[Line], prefer: Callable[[Line], bool] | None, root: Mapping[str, float],
               theirs: list[_Group], mine: list[_Group]) -> tuple[list[Line], bool]:
         """The lines read at the evaluator's present width, in the order they were listed (among equals,
-        the first is played), and whether all of it was done in time."""
+        the first is played), and whether all of it was done in time. What is read first (`_order`) is
+        what a choice needs at least: a preferred line and its simplest rivals."""
         fresh = [replace(line, scenarios=[], weighed=False, bounded=False) for line in lines]
         wanted = [prefer is not None and prefer(line) for line in fresh]
         read: set[int] = set()
         finished = True
         try:
-            for i in sorted(range(len(fresh)), key=lambda i: (not wanted[i], not fresh[i].early)):
+            for i in self._order(fresh, wanted):
                 self._read_alone(fresh[i], root, mine)
                 read.add(i)
             for group in ([line for line, own in zip(fresh, wanted, strict=True) if own], fresh):
                 self._weigh_best(group, root, theirs, mine)
         except OutOfTime:
             finished = False
+            self._level(fresh, wanted)
         return [line for i, line in enumerate(fresh) if i in read], finished
+
+    @staticmethod
+    def _order(lines: list[Line], wanted: list[bool]) -> list[int]:
+        """The places of `lines` in the order to read them: a preferred line or two of one play at most,
+        holding back and the widest attack with no play (what `_early` read), then the other preferred
+        lines, the early ones and the rest."""
+        early = [i for i, line in enumerate(lines) if line.early]
+        first = [i for i in early if wanted[i] and lines[i].plays <= 1][:2]
+        first += [i for i in early if lines[i].plays == 0 and i not in first]
+        rest = [i for i in range(len(lines)) if i not in first]
+        return [*first, *sorted(rest, key=lambda i: (not wanted[i], not lines[i].early))]
+
+    @staticmethod
+    def _level(lines: list[Line], wanted: list[bool]) -> None:
+        """After the clock stopped the weighing: unless a line and a rival of it were both weighed (a
+        preferred line and another, when some are preferred), every line goes back to its value with no
+        intervention. A weighed value only goes down from there, so the one line weighed would be
+        compared with bounds the others may not keep, or win for want of a rival."""
+        done = [own for line, own in zip(lines, wanted, strict=True) if line.weighed]
+        if len(done) > 1 and (len(set(done)) > 1 or not any(wanted)):
+            return
+        for line in lines:
+            if line.weighed and (base := line.base) is not None:
+                line.value, line.sure, line.weighed = base.value, False, False
+                line.scenarios = [Scenario(1, None, 1.0, base.value, base, probability=1.0)]
 
     def _weigh_best(self, lines: list[Line], root: Mapping[str, float], theirs: list[_Group],
                     mine: list[_Group]) -> None:

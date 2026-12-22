@@ -27,6 +27,7 @@ from test_net_adversary import (
 
 from deepdeck_examples import local_batch
 from deepdeck_examples.effect_graph.scenarios import ScenarioSearch
+from deepdeck_examples.effect_graph.win_share import OutOfTime
 from deepdeck_examples.net_adversary import AdversarialPlannerAgent
 from deepdeck_examples.net_value import MODEL, OPTIONS, NetValueAgent
 from deepdeck_examples.programmatic import enable_net_planner
@@ -310,6 +311,30 @@ def test_a_decision_out_of_time_is_playbook_v2s_and_is_counted() -> None:
     assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "pass"
     assert stub.calls == 1 and plan(agent)["fallback"] == "noLine"
     assert agent.value_counters["noTime"] == 1 and agent.value_counters["overBudget"] == 1
+
+
+def test_an_attack_the_clock_left_unread_is_playbook_v2s_to_declare(monkeypatch: Any) -> None:
+    # only holding back was read: that is no reason to hold back
+    read = ScenarioSearch._read_alone
+    done: list[str] = []
+
+    def once(self: ScenarioSearch, line: Any, *rest: Any) -> None:
+        if done:
+            raise OutOfTime
+        done.append(line.label)
+        read(self, line, *rest)
+
+    class Attacker(Stub):
+        async def choose_attackers(self, decision: Decision) -> Any:
+            return decision.actions[0]
+
+    monkeypatch.setattr(ScenarioSearch, "_read_alone", once)
+    agent = agent_with(WURM, OX, stub=Attacker())
+    mine = [card("w1", WURM, ME), card("o1", OX, ME)]
+    response = asyncio.run(agent.make_decision(
+        decision("attackers", "declareAttackers", [attack("w1", "Wurm"), attack("o1", "Ox"), FINISH], mine)))
+    assert done == ["no attack"] and response.action_id == "attack:w1"
+    assert agent.value_counters["lone"] == 1 and agent.value_counters["fallback.noLine"] == 1
 
 
 def test_a_wide_board_stops_at_its_budget_and_still_compares_attacks() -> None:

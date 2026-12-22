@@ -16,9 +16,9 @@ from deepdeck_examples.effect_graph.adversarial import AndOrSearch, Expectimax, 
 from deepdeck_examples.effect_graph.components import DEFAULTS, EVALUATORS, Evaluator
 from deepdeck_examples.effect_graph.deck_lines import DeckLine, DeckLines, Need, Potential, Way
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
-from deepdeck_examples.effect_graph.scenarios import Choice, ScenarioSearch
+from deepdeck_examples.effect_graph.scenarios import Choice, Line, ScenarioSearch
 from deepdeck_examples.effect_graph.search import Step
-from deepdeck_examples.effect_graph.win_share import WinShare
+from deepdeck_examples.effect_graph.win_share import OutOfTime, WinShare
 
 BEAR, PUP = creature("Bear", 2, 2), creature("Pup", 1, 1)
 WURM, OX = creature("Wurm", 5, 5), creature("Ox", 5, 5)
@@ -295,6 +295,71 @@ def test_a_reading_the_clock_stops_is_left_out_never_cut_short() -> None:
     assert late.truncated and late.best is None and not late.lines
     partial = ScenarioSearch(share(net)).choose(marking, max_seconds=0.02)
     assert all(full[line.label] == round(line.value, 4) for line in partial.lines)
+
+
+def stops_after(monkeypatch: pytest.MonkeyPatch, step: str, calls: int) -> None:
+    """The clock runs out at the call of `ScenarioSearch.<step>` that follows the first `calls`."""
+    made = 0
+    does = getattr(ScenarioSearch, step)
+
+    def counted(*args: Any) -> None:
+        nonlocal made
+        made += 1
+        if made > calls:
+            raise OutOfTime
+        does(*args)
+
+    monkeypatch.setattr(ScenarioSearch, step, counted)
+
+
+def all_out(line: Line) -> bool:
+    return line.label == ALL_OUT
+
+
+def test_a_line_weighed_alone_is_compared_with_no_intervention(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the policy wants the attack that leaves me dead: it is weighed first, and the clock stops there
+    net, marking = race(their_life=20)
+    stops_after(monkeypatch, "_weigh", 1)
+    choice = choose(net, marking, prefer=all_out)
+    assert choice.truncated and not any(line.weighed for line in choice.lines)
+    assert values(choice) == {"no attack": 0.0, "me attacks with Bear": 0.0, ALL_OUT: -1.0}
+    assert choice.best is not None and choice.best.label == "no attack"
+
+
+def test_a_weighed_value_is_not_compared_with_a_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    # lethal unless they hold Zap (likely): weighed, the attack is worth less than holding back's bound
+    net, marking = race(their_life=4, wurm="tapped")
+    held = Holdings({"Zap": 4.0}, unseen=8, hand=4)
+    full = choose(net, marking, held)
+    attack = next(line for line in full.lines if line.label == ALL_OUT)
+    assert attack.base is not None and attack.value < attack.base.value == 1.0
+    stops_after(monkeypatch, "_weigh", 1)
+    cut = choose(net, marking, held)
+    line = next(line for line in cut.lines if line.label == ALL_OUT)
+    assert line.value == 1.0 and not line.weighed and not line.sure and len(line.scenarios) == 1
+
+
+def test_a_line_read_alone_is_no_choice(monkeypatch: pytest.MonkeyPatch) -> None:
+    net, marking = race(their_life=4, wurm="tapped")  # (attacking with both wins; holding back is read first)
+    with monkeypatch.context() as patch:
+        stops_after(patch, "_read_alone", 1)
+        choice = choose(net, marking)
+        assert [line.label for line in choice.lines] == ["no attack"] and choice.best is None
+    with monkeypatch.context() as patch:
+        stops_after(patch, "_read_alone", 2)
+        choice = choose(net, marking)
+        assert choice.best is not None and choice.best.label == ALL_OUT
+
+
+def test_the_rivals_of_a_preferred_move_are_read_before_all_its_lines() -> None:
+    def line(label: str, plays: int, early: bool = True) -> Line:
+        return Line((), {}, label, plays=plays, early=early)
+
+    lines = [line("hold", 0), line("one", 0, early=False), line("all", 0), line("play", 1), line("play, all", 1),
+             line("other", 1), line("play, more", 2), line("play, one", 1, early=False)]
+    order = ScenarioSearch._order(lines, [line.label.startswith("play") for line in lines])
+    assert [lines[i].label for i in order] == [
+        "play", "play, all", "hold", "all", "play, more", "play, one", "other", "one"]
 
 
 # -- cards drawn on the way

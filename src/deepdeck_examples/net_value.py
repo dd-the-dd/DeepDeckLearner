@@ -407,6 +407,8 @@ class NetValueAgent(Agent):
         self._choice = choice
         if choice.truncated:
             self.value_counters["truncated"] += 1
+        if choice.best is None and choice.lines:
+            self.value_counters["lone"] += 1  # (one line read, its rivals not: no choice was made)
         return choice if choice.best is not None else None
 
     def _search(self, net: PetriNet, andor: AndOrSearch) -> ScenarioSearch:
