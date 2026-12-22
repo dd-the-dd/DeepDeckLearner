@@ -248,6 +248,55 @@ def test_a_move_of_playbook_v2_the_plan_did_not_weigh_has_it_weighed_once() -> N
     assert agent.value_counters["replan.policy"] == 1 and agent.value_counters["planned"] == 2
 
 
+def test_a_land_put_off_for_a_creature_is_still_played(monkeypatch: Any) -> None:
+    # at 4 life against a 5/5 the 2/2 comes first; the lines of two plays are not listed (as when the
+    # clock cuts them), so the land alone looks worse than the creature alone
+    listed = NetValueAgent._scenarios_on
+
+    def short(self: NetValueAgent, *args: Any) -> ScenarioSearch:
+        search = listed(self, *args)
+        search.max_lines = 3
+        return search
+
+    monkeypatch.setattr(NetValueAgent, "_scenarios_on", short)
+    land = {**LAND, "cardInstanceId": "l1"}
+    held = {"instanceId": "l1", "definition": {**MOUNTAIN}}
+    agent = agent_with(BEAR, MOUNTAIN, stub=Last())
+    asked = facing_the_wurm(resolved=False, options=[PASS, CAST, land])
+    asked.game.raw["players"][0].update({"landPlaysRemaining": 1, "hand": [
+        {"instanceId": "h1", "definition": {**BEAR}}, held]})
+    assert asyncio.run(agent.make_decision(asked)).action_id == "cast"
+    assert agent.value_counters["override"] == 1
+    # the creature is in play: the land takes nothing from it any more
+    after = facing_the_wurm(resolved=True, options=[PASS, land])
+    after.game.raw["players"][0].update({"landPlaysRemaining": 1, "hand": [held]})
+    assert asyncio.run(agent.make_decision(after)).action_id == "land"
+    assert agent.value_counters["override"] == 1 and agent.value_counters["kept"] == 1
+
+
+def test_a_move_that_is_worse_stays_refused_and_is_not_weighed_for_ever() -> None:
+    # Playbook v2 always wants the land that pays life, which counts against me here
+    find = {"id": "find", "kind": "activateAbility", "cardInstanceId": "g1", "label": "Activate Grove"}
+    grove = {"instanceId": "g1", "controller": ME, "tapped": False, "definition": {**GROVE}}
+
+    def asked(*, resolved: bool, step: str = "precombatMain") -> Decision:
+        out = facing_the_wurm(resolved=resolved, step=step, options=[PASS, find] if resolved else [PASS, CAST, find])
+        me = out.game.raw["players"][0]
+        me["battlefield"].append(grove)
+        me["hand"] = [] if resolved else me["hand"][:1]
+        return out
+
+    agent = agent_with(GROVE, BEAR, MOUNTAIN, stub=Last(), investment=False)
+    agent.use_deck([{**GROVE, "quantity": 1}, {**BEAR, "quantity": 1}, {**MOUNTAIN, "quantity": 4}])
+    assert asyncio.run(agent.make_decision(asked(resolved=False))).action_id == "cast"
+    # the creature resolved: weighed once more, against the pass this time, and refused for good
+    assert asyncio.run(agent.make_decision(asked(resolved=True))).action_id == "pass"
+    assert agent.value_counters["planned"] == 2 and agent._plan is not None
+    assert agent._plan.refused == {"Activate Grove"}
+    assert asyncio.run(agent.make_decision(asked(resolved=True, step="postcombatMain"))).action_id == "pass"
+    assert agent.value_counters["planned"] == 2
+
+
 def test_with_only_a_pass_to_choose_it_passes_at_once() -> None:
     stub = Stub()
     agent = agent_with(BEAR, stub=stub)
