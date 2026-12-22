@@ -235,6 +235,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         the "add one mana of any colour" choice each asks as it resolves."""
         self._dredge: str | None = None
         """The card the plan dredges in place of the draw its next move makes (`_dredge_after`)."""
+        self._draws = False
+        """Whether the draw the plan's next move makes is a plain one (`_draws_after`): not a dredge."""
         self._riots: list[tuple[str, int, bool]] = []
         """The riot choices of the creatures of mine the plan's next move puts onto the battlefield
         (`_riots_after`), in order: (the card, the +1/+1 counters left to take, then haste)."""
@@ -466,6 +468,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._trigger_players = _trigger_players(net, plan, step)
         self._payments = _trigger_payments(net, plan, step)
         self._dredge = _dredge_after(net, plan, step)
+        self._draws = _draws_after(net, plan, step)
         self._riots = _riots_after(net, plan, step)
         self._discards = _plan_discards(net, plan, step)
         start = next((i for i, s in enumerate(plan) if s is step), None)
@@ -1994,8 +1997,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     def _planned_dredge(self, decision: Decision) -> DecisionResponse | None:
         """The card the plan dredges instead of a draw (`_dredge_after`): the option of the draw's
-        replacement choice whose `dredgeSource` is that card."""
-        if self._dredge is None or decision.kind != "replacementChoice":
+        replacement choice whose `dredgeSource` is that card; its plain draw when the plan draws."""
+        if decision.kind != "replacementChoice":
+            return None
+        if self._draws:
+            plain = next((a for a in decision.actions if "dredgeSource" in (a.raw.get("decisions") or {})
+                          and a.raw["decisions"]["dredgeSource"] is None), None)
+            if plain is not None:
+                self._draws = False
+                return self._aimed_choice(decision, plain, "planned.draw", f"{plain.label or plain.id}: the plan draws.")
+        if self._dredge is None:
             return None
         for action in decision.actions:
             source = (action.raw.get("decisions") or {}).get("dredgeSource")
@@ -2644,6 +2655,19 @@ def _dredge_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> str
     return None
 
 
+def _draws_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> bool:
+    """Whether the first card drawn after `step`, before the plan's next move, is drawn and not
+    replaced by a dredge."""
+    start = next((i for i, s in enumerate(plan) if s is step), None)
+    for s in plan[start + 1:] if start is not None else ():
+        kind = net.transitions[s.transition].kind
+        if kind == "draw":
+            return True
+        if kind not in NOT_ACTIONS:  # a dredge, or my next move
+            return False
+    return False
+
+
 def _riots_after(net: PetriNet, plan: Sequence[Step], step: Step | None) -> list[tuple[str, int, bool]]:
     """The riot choices of my creatures that `step`, or a step after it before the plan's next
     move, puts onto the battlefield (provenance `riot`): (card, +1/+1 counters, haste), in order."""
@@ -2684,8 +2708,10 @@ def _trigger_aims(net: PetriNet, plan: Sequence[Step], step: Step | None) -> lis
         returned, enchants = t.provenance.get("returns"), t.provenance.get("enchants")
         attaches = isinstance(returned, str) and isinstance(enchants, str)
         kind = enchants if attaches else t.provenance.get("target")
-        if t.kind == "trigger" and "chosen" in t.provenance and isinstance(t.provenance.get("picks"), str):
-            # the card of my graveyard a trigger that paid a chosen number returns
+        if t.kind == "trigger" and ("chosen" in t.provenance or "toTop" in t.provenance) and \
+                isinstance(t.provenance.get("picks"), str):
+            # the card of my graveyard a trigger that paid a chosen number returns, or one puts on
+            # top of my library
             out.append((frozenset({_fold(str(_acting_card(net, t)))}), str(t.provenance["picks"]),
                         t.side not in (None, "me"), None))
             continue
