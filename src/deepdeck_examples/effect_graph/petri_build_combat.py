@@ -90,7 +90,8 @@ class CombatBuilder(AbilitiesBuilder):
         state-based check: an urgent move from each place of a kind whose printed toughness is 0
         or less, while its bonuses leave it there (a card whose toughness is not a number, `*`,
         is left out: its toughness is not read). It dies: its dies triggers fire. A kind an
-        end-of-turn shrink or -1/-1 counters reach (`shrunk`) dies once that leaves it no toughness.
+        end-of-turn shrink or -1/-1 counters reach (`shrunk`), or that its own static shrinks
+        (`own_shrinks`, a derived kind of it included), dies once that leaves it no toughness.
 
         The copies of a kind share their toughness, so they all die in the same check, in one
         event (CR 704.3): the net takes them one at a time, and each one that died counts in
@@ -99,7 +100,9 @@ class CombatBuilder(AbilitiesBuilder):
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("card") or kind)) or {}
             printed = str(definition.get("toughness", ""))
-            if (q, kind) in self.shrunk and kind not in UNKNOWN_KINDS and (q, kind) not in self.zero_dies_done:
+            shrinks = (q, kind) in self.shrunk or (q, str(info.get("card") or kind)) in self.own_shrinks and \
+                printed.lstrip("-").isdigit()
+            if shrinks and kind not in UNKNOWN_KINDS and (q, kind) not in self.zero_dies_done:
                 # toughEot <= -(its body's toughness + its lasting bonuses)
                 rhs = Lin(-float(info["toughness"]), tuple((-c, place, h) for c, place, h in _lasting(q, kind, info, "tough")),
                           floor=-1e9)

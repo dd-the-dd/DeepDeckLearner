@@ -29,6 +29,10 @@ Worths combine as independent ways to win, `1 - product(1 - worth)`: never above
 
 Approximations: mana is a count (no colours), one land a turn, a drawn land is played at once; a
 line with a condition on land names is left out; a need several cards meet costs the cheapest.
+
+**A creature whose size depends on the game** ("gets -X/-X, where X is your life total") is worth its
+size at the position, as the net reads its bonus (`PetriNet.count_unborn`); one that would have no
+toughness there attacks for nothing. A bonus the net does not read leaves the printed size.
 """
 
 from __future__ import annotations
@@ -43,12 +47,14 @@ from math import ceil, comb
 from typing import Any
 
 from .cast_profile import matches
+from .cast_report import card_effect
+from .lethal import keywords_of
 from .line_odds import Group, cost_total
 from .lines import LineSearch
 from .petri import STEPS, PetriNet, phase_place, power_of
 from .petri_zones import IN_PLAY_ZONES
 from .routes import RouteFinder
-from .win import CLOCK_HITS, Push, WinTargets, combat_push, impact
+from .win import CLOCK_HITS, Push, WinTargets, combat_push, impact, toxic_of
 from .win import share as win_share
 
 TURNS = 4
@@ -91,6 +97,21 @@ class Need:
 
 
 @dataclass(frozen=True)
+class Body:
+    """The attacker a line's `per_turn` push comes from, at its printed size."""
+
+    card: str
+    power: float
+    keywords: frozenset[str] = frozenset()
+    toxic: float = 0.0
+
+    def resized(self, per_turn: Push, bonus: float) -> Push:
+        """`per_turn` with its attack made at `bonus` more power."""
+        was, now = (combat_push(p, self.keywords, self.toxic) for p in (self.power, self.power + bonus))
+        return Push(per_turn.life - was.life + now.life, per_turn.poison - was.poison + now.poison, per_turn.mill)
+
+
+@dataclass(frozen=True)
 class DeckLine:
     """One winning line of a deck."""
 
@@ -102,11 +123,17 @@ class DeckLine:
     per_turn: Push | None = None
     """What the goal does to the opponent's axes, when the impact comes from it: read against the
     life it has left."""
+    body: Body | None = None
 
-    def size(self, targets: WinTargets, hits: int = CLOCK_HITS) -> float:
+    def size(self, targets: WinTargets, hits: int = CLOCK_HITS, *, bonus: float = 0.0, dies: bool = False) -> float:
+        """Its impact against `targets`; `bonus`: the power its body has there beyond the printed one,
+        `dies`: the body has no toughness there, so nothing is left after the turn it lands."""
         if self.once is None or self.per_turn is None:
-            return self.impact
-        return impact(self.once, self.per_turn, targets, hits)
+            return 0.0 if dies else self.impact
+        per_turn = Push() if dies else self.per_turn
+        if bonus and not dies and self.body is not None:
+            per_turn = self.body.resized(per_turn, bonus)
+        return impact(self.once, per_turn, targets, hits)
 
 
 @dataclass(frozen=True)
@@ -179,11 +206,14 @@ class _PieceSearch(LineSearch):
             needs.append(Need(tuple(Way(a.card, cost_total(a.cost) + cost_total(a.then), group.delay)
                                     for a in group.alternatives),
                               permanent and group.role not in {"inHand", "pitch"}, binned))
-        pushes = [self.push(g) for g in goal if g in self.cards]
+        pushes = [(*self.push(g), g) for g in goal if g in self.cards]
         best = max(pushes, key=lambda p: impact(p[0], p[1], self.win), default=None)
         if best is None or abs(impact(best[0], best[1], self.win) - size) > 1e-6:
             return DeckLine(goal, tuple(needs), size, family)  # (its worth is not its body's)
-        return DeckLine(goal, tuple(needs), size, family, best[0], best[1])
+        rules = (self.definitions.get(best[2]) or {}).get("rules") or []
+        body = Body(best[2], card_effect(self.graph, self.nodes, f"{self.side}:{best[2]}")["power"], keywords_of(rules),
+                    toxic_of(rules))
+        return DeckLine(goal, tuple(needs), size, family, best[0], best[1], body)
 
 
 def find_tutors(graph: Mapping[str, Any], definitions: Mapping[str, Mapping[str, Any]], side: str = "me") -> list[Tutor]:
@@ -449,6 +479,16 @@ class Potential:
                     self._makes[kind] = max(self._makes.get(kind, 0.0), made)
         self._bodies = {(side, kind): (power_of(side, kind, info), frozenset(info.get("keywords") or ()))
                         for (side, kind), info in net.kinds.items()}
+        grows: dict[str, list[tuple[str, float, float]]] = defaultdict(list)
+        for counted, holder, place, unit in net.count_unborn:
+            side, _, kind = holder.partition(":")
+            if side == player:
+                power = place.startswith("boost:")
+                grows[kind].append((counted, unit if power else 0.0, 0.0 if power else unit))
+        self._sized = [(line, float(net.kinds[(player, line.body.card)]["toughness"]), grows[line.body.card])
+                       for line in self.lines.lines if line.body is not None and line.body.card in grows]
+        """The lines whose creature has a bonus of its own that the net follows: its printed toughness,
+        and (the amount's place, power, toughness per unit of it)."""
 
     def card(self, side: str, kind: str) -> str:
         """The card a permanent's kind is of (a kind with a keyword or an Aura is its card's)."""
@@ -557,11 +597,12 @@ class Potential:
         mine = player == self.player
         kinds = self.in_play(marking, player)
         goals: dict[str, float] = {}
+        sizes = self._sizes(marking, targets, hits) if mine else {}
         if mine:
             for line in self.lines.lines:
                 if line.family not in STAYING:
                     for card in line.goal:
-                        goals[card] = max(goals.get(card, 0.0), line.size(targets, hits))
+                        goals[card] = max(goals.get(card, 0.0), sizes[line] if line in sizes else line.size(targets, hits))
         out: list[tuple[str, float]] = []
         for kind, count in kinds.items():
             size = 0.0
@@ -573,16 +614,32 @@ class Potential:
                 out += [(card, size)] * count
         seen = self.seen(marking) if mine and self.lines.lines else None
         if seen is not None:
-            out += self._lines_ahead(seen, targets, hits)
+            out += self._lines_ahead(seen, targets, hits, sizes)
         if self.development and (cards := self._cards(marking, player, hits, seen)) > 0:
             out.append(("cards in hand", cards))
         return out
 
-    def _lines_ahead(self, seen: Seen, targets: WinTargets, hits: int) -> list[tuple[str, float]]:
+    def _sizes(self, marking: Mapping[str, float], targets: WinTargets, hits: int) -> dict[DeckLine, float]:
+        """The impact of each line whose creature's own bonus depends on the game (`_sized`), at the size
+        it would have at `marking`."""
+        out: dict[DeckLine, float] = {}
+        for line, toughness, grows in self._sized:
+            power = sum(per * marking.get(place, 0.0) for place, per, _ in grows)
+            left = toughness + sum(per * marking.get(place, 0.0) for place, _, per in grows)
+            out[line] = line.size(targets, hits, bonus=power, dies=left <= 0)
+        return out
+
+    def card_lost(self) -> float:
+        """What a card of mine spent for nothing costs: the mean worth of a threat of my deck."""
+        return self.weight * self.lines.card_worth
+
+    def _lines_ahead(self, seen: Seen, targets: WinTargets, hits: int,
+                     sizes: Mapping[DeckLine, float]) -> list[tuple[str, float]]:
         """The next assembly of each line of mine, once per hand, board and library: most readings of a
         decision end with the same ones."""
         key = (*(tuple(sorted(zone.items())) for zone in (seen.play, seen.hand, seen.graveyard, seen.library, seen.lore)),
-               seen.unseen, seen.unknown, seen.mana, targets.life, targets.poison, targets.library, hits)
+               seen.unseen, seen.unknown, seen.mana, targets.life, targets.poison, targets.library, hits,
+               tuple(sizes.values()))
         found = self._line_worths.get(key)
         if found is None:
             best: dict[tuple[str, ...], float] = {}
@@ -590,7 +647,7 @@ class Potential:
                 odds = self.lines.assembled(line, seen)
                 if self.clock:
                     odds = odds[:hits + 1]
-                worth = line.size(targets, hits) * sum(odds) / len(odds)
+                worth = (sizes[line] if line in sizes else line.size(targets, hits)) * sum(odds) / len(odds)
                 best[line.goal] = max(best.get(line.goal, 0.0), worth)
             if len(self._line_worths) >= CACHE:
                 self._line_worths.clear()

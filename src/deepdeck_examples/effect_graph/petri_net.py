@@ -246,7 +246,7 @@ class PetriNet:
         """Per side and Equipment: the power and toughness it gives the creature it is attached to.
         Where it is: `loose:side:E` (attached to nothing) or `carry:side:E:kind`."""
         self.counted: dict[str, Expr] = {}
-        """`counted:i` -> the number of permanents a count bonus reads ("+1/+1 for each Aura"):
+        """`counted:i` -> the number of permanents, or the amount (a life total), a count bonus reads:
         the count its bonuses were last brought to (`count_bonuses`); the reader sets it."""
         self.count_unborn: list[tuple[str, str, str, float]] = []
         """(counted place, creature kind zone prefix side:kind, bonus place, per-unit amount): the

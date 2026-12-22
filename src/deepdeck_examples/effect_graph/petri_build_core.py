@@ -346,6 +346,9 @@ class BuilderCore:
         """(side, card): a creature that creatures with less power can't block."""
         self.shrunk: set[tuple[str, str]] = set()
         """Kinds an end-of-turn shrink on each creature of a filter reaches (`_team_pump`)."""
+        self.own_shrinks: set[tuple[str, str]] = set()
+        """(side, card): a creature whose own static takes toughness off it as the game goes ("gets
+        -X/-X, where X is your life total", `_count_bonus`)."""
         self.zero_dies_done: set[tuple[str, str]] = set()
         self._only_mode: tuple[str, frozenset[str]] | None = None
         """While a spell of several modes is cast for some of its modes: its decision and the modes."""

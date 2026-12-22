@@ -38,6 +38,10 @@ value found needs none (`Line.weighed` off, its value the bound). The clock stop
 never shortens one (`win_share.OutOfTime`): a line not read by then is left out, not misjudged.
 Among equal values the line that has dealt the most is played, then the first.
 
+**A creature that dies as it enters**, with no toughness at my position (`_spent`), is a card spent for
+nothing: its line costs what a card of my deck is worth (`Potential.card_lost`). Without it the play
+would be worth a pass, and a policy that wants it would be followed.
+
 A wide board has more block declarations than a decision can play out, so the lines are read in
 passes (`WIDTHS`): every line against the natural blocks of each combat (`win_share.NATURAL`), then, while there is
 time, every line against more. All the lines compared were read at the same width, the widest one
@@ -56,6 +60,7 @@ from typing import Any
 
 from .holdings import Holdings
 from .petri import sorcery_window
+from .petri_kinds import toughness_of
 from .search import Step, marking_key
 from .win_share import (
     ATTACK,
@@ -125,6 +130,8 @@ class Line:
     in between."""
     taken: float = 0.0
     """The share of the win I took by the end of it, with no intervention: what orders equal values."""
+    spent: int = 0
+    """My creatures its plays cast that died at once with no toughness (`ScenarioSearch._spent`)."""
     start: Mapping[str, float] | None = None
     """The position its shares count from, when its own plays moved it (`ScenarioSearch.investment`) or a
     card was drawn on the way (`walked`)."""
@@ -376,13 +383,13 @@ class ScenarioSearch:
         e = self.e
         net = e.net
         mover = e.s.all_my_moves
-        positions: list[tuple[tuple[Step, ...], dict[str, float]]] = [((), root)]
+        positions: list[tuple[tuple[Step, ...], dict[str, float], int]] = [((), root, 0)]
         plays = {0: 0}  # each position's plays, by its place in the list
         seen = {marking_key(root)}
         frontier = positions[:]
         for depth in range(1, moves + 1):
-            reached: list[tuple[tuple[Step, ...], dict[str, float]]] = []
-            for steps, marking in frontier:
+            reached: list[tuple[tuple[Step, ...], dict[str, float], int]] = []
+            for steps, marking, spent in frontier:
                 if e.result(marking, e.player) is not None:
                     continue
                 if e.late():
@@ -399,7 +406,7 @@ class ScenarioSearch:
                     key = marking_key(child)
                     if key not in seen:
                         seen.add(key)
-                        reached.append(((*steps, *move), child))
+                        reached.append(((*steps, *move), child, spent + self._spent(marking, move, child)))
             plays.update({len(positions) + i: depth for i in range(len(reached))})
             positions += reached
             frontier = reached
@@ -407,16 +414,39 @@ class ScenarioSearch:
         self._played = []
         listing, e.deadline = e.deadline, None  # (the root's own lines are always listed)
         try:
-            for place, (steps, marking) in enumerate(positions):
+            for place, (steps, marking, spent) in enumerate(positions):
                 if len(lines) >= self.max_lines:
                     self.truncated = True
                     break
-                lines += self._attack_lines(steps, marking, settled, plays[place])
+                found = self._attack_lines(steps, marking, settled, plays[place])
+                for line in found:
+                    line.spent = spent
+                lines += found
                 self._played += [marking] * (len(lines) - len(self._played))
                 e.deadline = listing
         except OutOfTime:
             self.truncated = self._cut = True
         return lines
+
+    def _spent(self, before: Mapping[str, float], move: tuple[Step, ...], after: Mapping[str, float]) -> int:
+        """The creatures of mine `move` cast that are not in play `after` it because they had no toughness
+        there (CR 704.5f). One that left for another reason (a sacrifice it asks for) is not counted:
+        that is what the card does."""
+        e = self.e
+        if e.potential is None or e.potential.card_lost() <= 0:
+            return 0
+        out = 0
+        for step in move:
+            t = e.net.transitions[step.transition]
+            info = e.net.kinds.get((e.player, str(t.card))) if t.kind == "cast" and t.side == e.player else None
+            if info is None:
+                continue
+            was, now = (sum(n for kind, n in e.potential.in_play(m, e.player).items()
+                            if e.potential.card(e.player, kind) == t.card) for m in (before, after))
+            left = float(info["toughness"]) + sum(
+                c * after.get(place, 0.0) for c, place, _ in toughness_of(e.player, str(t.card), info).terms)
+            out += now <= was and left <= 0
+        return out
 
     def _attack_lines(self, steps: tuple[Step, ...], marking: dict[str, float], settled: bool,
                       plays: int) -> list[Line]:
@@ -508,7 +538,8 @@ class ScenarioSearch:
                 self.truncated = True
                 break
             seen.add(key)
-            lines.append(Line(move, child, e.label(move) or "pass", settled=settled, plays=1))
+            lines.append(Line(move, child, e.label(move) or "pass", settled=settled, plays=1,
+                              spent=self._spent(root, move, child)))
         return lines
 
     # -- the answers a side may make
@@ -571,6 +602,9 @@ class ScenarioSearch:
                 if tried.used(answer) and tried.value > reading.value + EPS:
                     reading = tried
         line.bounded = line.bounded or reading.bounded
+        if line.spent and e.potential is not None and abs(reading.value) < 1.0 - EPS:
+            # (a game that is over is worth the same whatever was spent)
+            reading = replace(reading, value=max(-1.0, reading.value - line.spent * e.potential.card_lost()))
         return reading
 
     def _read_alone(self, line: Line, root: Mapping[str, float], mine: list[_Group]) -> None:

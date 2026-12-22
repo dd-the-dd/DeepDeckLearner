@@ -164,6 +164,33 @@ def _scaled_count(quantity: Any) -> tuple[float, Mapping[str, Any]] | None:
     return None
 
 
+def _signed_count(quantity: Any) -> tuple[float, Mapping[str, Any]] | None:
+    """`_scaled_count` of a quantity that may be written as a loss (`-count`, `0 - count`)."""
+    if isinstance(quantity, Mapping):
+        inner = quantity.get("operand") if quantity.get("kind") == "negate" else \
+            quantity.get("right") if quantity.get("kind") == "subtract" and _is_zero(quantity.get("left")) else None
+        if inner is not None:
+            found = _signed_count(inner)
+            return None if found is None else (-found[0], found[1])
+    return _scaled_count(quantity)
+
+
+def _is_zero(quantity: Any) -> bool:
+    return isinstance(quantity, Mapping) and quantity.get("kind") == "integer" and _number(quantity.get("value")) == 0
+
+
+Linear = tuple[float, dict[str, float]]
+"""(a constant, the coefficient of each amount): `StaticsBuilder._linear`."""
+
+
+def _combined(a: Linear | None, b: Linear | None, sign: float = 1.0) -> Linear | None:
+    """a + sign * b; None when either is not read."""
+    if a is None or b is None:
+        return None
+    amounts = {k: a[1].get(k, 0.0) + sign * b[1].get(k, 0.0) for k in {**a[1], **b[1]}}
+    return a[0] + sign * b[0], {k: c for k, c in amounts.items() if c}
+
+
 def _conjuncts(condition: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The operands of a condition read as a conjunction (nested `and` flattened): each becomes
     its own guard, and the guards together admit what all of them admit."""
@@ -593,6 +620,14 @@ class StaticsBuilder(BuilderCore):
                 elif kind in CONTINUOUS and (modifier.get("objects") or {}).get("kind") == "self" and \
                         self._count_bonus(side, name, modifier, "self"):
                     self.net.families["count:self"] += 1
+                elif kind in CONTINUOUS and (modifier.get("objects") or {}).get("kind") == "self" and \
+                        any((modifier.get(key) or {"kind": "integer"}).get("kind") != "integer"
+                            for key in ("power", "toughness")):
+                    # a bonus of its own that depends on the game ("gets -X/-X, where X is your life total")
+                    if not rule.get("condition") and self._linear_bonus(side, name, modifier):
+                        self.net.families["linear:self"] += 1
+                    else:  # its size stays the printed one
+                        self.net.unclassified[f"modifier:{kind}:self"] += 1
                 elif kind in CONTINUOUS:
                     power = modifier.get("power")
                     if isinstance(power, Mapping) and power.get("kind") == "integer":
@@ -770,11 +805,14 @@ class StaticsBuilder(BuilderCore):
         kept for `count_bonuses`. The count reads every player's permanents (`allPlayers`) or its
         controller's. The affected creature left out of the count (`excludeAffectedObject`) is
         not told apart: it counts only when it matches the filter itself."""
-        parsed = [_scaled_count(modifier.get(key)) for key in ("power", "toughness")]
+        read = _signed_count if target == "self" else _scaled_count
+        parsed = [read(modifier.get(key)) for key in ("power", "toughness")]
         counts = [count for _, count in (p for p in parsed if p is not None)]
         if any(p is None for p in parsed) or any(c != counts[0] for c in counts):
             return False
         count = counts[0]
+        if target == "self" and parsed[1][0] < 0:  # type: ignore[index]
+            self.own_shrinks.add((side, name))
         player = count.get("player") or {}
         if count.get("kind") in {"countOpponentCounters", "countPlayerCounters"}:
             # a player's poison counters: the count reads their place
@@ -799,6 +837,76 @@ class StaticsBuilder(BuilderCore):
         self.count_bonuses_of.append((place, target, side, name, parsed[0][0], parsed[1][0]))  # type: ignore[index]
         return True
 
+    def _linear_bonus(self, side: str, name: str, modifier: Mapping[str, Any]) -> bool:
+        """A creature's own +X/+Y where X and Y are multiples of amounts the net tracks (`_linear`: a
+        life total, the cards in a zone): kept for `count_bonuses`, which brings the bonus along as
+        the amount changes, up or down. False, and nothing kept, when one of them is not read, has a
+        constant beside the amounts, or mixes amounts added and taken off (the net keeps the amount
+        followed as tokens, never below 0)."""
+        found: list[tuple[float, list[tuple[float, str]]]] = []
+        for key in ("power", "toughness"):
+            form = self._linear(modifier.get(key) or {"kind": "integer", "value": 0}, side)
+            if form is None or form[0] or len({c > 0 for c in form[1].values()}) > 1:
+                return False
+            sign = -1.0 if any(c < 0 for c in form[1].values()) else 1.0
+            found.append((sign, [(abs(c) * unit, place) for amount, c in sorted(form[1].items())
+                                 for unit, place in self._amount_terms(amount)]))
+        power, toughness = found
+        bonuses = [(power[1], power[0], toughness[0])] if power[1] == toughness[1] else \
+            [(power[1], power[0], 0.0), (toughness[1], 0.0, toughness[0])]
+        for terms, per_power, per_toughness in bonuses:
+            if not terms:
+                continue
+            where = {"amount": terms}
+            place = next((p for p, (_, f) in self.count_filters.items() if f == where), None) or \
+                self.net.place(f"counted:{len(self.count_filters)}", "rule", None, conserved=False)
+            self.count_filters[place] = ((), where)
+            self.count_bonuses_of.append((place, "self", side, name, per_power, per_toughness))
+            if per_toughness < 0:
+                self.own_shrinks.add((side, name))
+        return True
+
+    def _linear(self, quantity: Any, side: str) -> Linear | None:
+        """An IR quantity as a constant plus multiples of amounts, each `<amount>:<player>` (`life`, or
+        `hand`, `gy`, `lib` for the cards there); None when it is not of that form."""
+        from .graph import other
+
+        if not isinstance(quantity, Mapping):
+            return None
+        kind = quantity.get("kind")
+        if kind == "integer":
+            return _number(quantity.get("value")), {}
+        if kind == "negate":
+            return _combined((0.0, {}), self._linear(quantity.get("operand"), side), -1.0)
+        if kind in {"add", "subtract"}:
+            return _combined(self._linear(quantity.get("left"), side), self._linear(quantity.get("right"), side),
+                             1.0 if kind == "add" else -1.0)
+        if kind == "multiply":
+            left, right = self._linear(quantity.get("left"), side), self._linear(quantity.get("right"), side)
+            if left is None or right is None or left[1] and right[1]:
+                return None
+            (factor, _), form = (right, left) if left[1] else (left, right)
+            return _combined((0.0, {}), form, factor)
+        zone = quantity.get("zone") or {}
+        player = quantity.get("player") or zone.get("player") or {}
+        own = player.get("kind") in {"you", "abilityController"} or \
+            player.get("kind") == "controllerOf" and (player.get("object") or {}).get("kind") == "self"
+        if kind == "lifeTotal" and (own or player.get("kind") in {"opponent", "opponentsOf"}):
+            return 0.0, {f"life:{side if own else other(side)}": 1.0}
+        short = {"hand": "hand", "graveyard": "gy", "library": "lib"}.get(str(zone.get("kind")))
+        if kind == "countCards" and own and short is not None and not quantity.get("where") and \
+                not quantity.get("allPlayers"):
+            return 0.0, {f"{short}:{side}": 1.0}
+        return None
+
+    @staticmethod
+    def _amount_terms(amount: str) -> list[tuple[float, str]]:
+        """The places an amount of `_linear` is the sum of."""
+        what, _, player = amount.partition(":")
+        if what != "life":
+            return [(1.0, amount)]
+        return [(1.0, f"startLife:{player}"), (1.0, f"lifeGained:{player}"), (-1.0, f"lifeLost:{player}")]
+
     def count_bonuses(self) -> None:
         """The bonus a count static gives follows its count: `counted:i` holds the count the
         bonuses were brought to, and an urgent move brings them one step up or down while it
@@ -810,6 +918,8 @@ class StaticsBuilder(BuilderCore):
             terms: list[tuple[float, str, bool]] = []
             if isinstance(where, Mapping) and set(where) == {"poison"}:
                 terms.append((1.0, f"poison:{where['poison']}", False))
+            if isinstance(where, Mapping) and set(where) == {"amount"}:
+                terms += [(unit, amount, False) for unit, amount in where["amount"]]  # (`_linear_bonus`)
             for q in sides:
                 for card, definition in sorted(self.definitions.get(q, {}).items()):
                     if not self._matches(definition, where):
