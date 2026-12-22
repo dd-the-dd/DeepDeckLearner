@@ -645,7 +645,7 @@ def library_goals(search: AndOrSearch, marking: Mapping[str, float], *, attack: 
     total = sources.value(marking)
     gone = Lin(0.0, ((1.0, library.out, False), (1.0, library.asked, False)), LOW)
     need = gone.value(marking) + library.left(marking) - attack
-    found = []
+    found: list[tuple[float, float, int, Subgoal]] = []
     for kept in itertools.islice(itertools.product(*_keepable(library, marking)), KEPT_SETS):
         chosen = [(n, s) for n, s in kept if s is not None]
         cost = sum(n * s.mana(marking, pool) for n, s in chosen)
