@@ -235,7 +235,8 @@ def test_no_subgoal_where_the_bound_abstains_or_the_attack_is_lethal() -> None:
     assert goals == [] and abstained == {"infect": 1}
     net, marking = main1({"Ox": (OX, 1)}, {}, 5)
     assert propose(AndOrSearch(net, "me"), marking) == ([], {})
-    assert set(GENERATORS) == {"unblocked", "evasion", "menace", "single_block", "trample", "blocker_cap", "cant_block"}
+    assert set(GENERATORS) == {"unblocked", "evasion", "menace", "single_block", "trample", "blocker_cap", "cant_block",
+                               "direct_damage"}
 
 
 def test_an_effect_on_top_of_the_combat_leaves_an_estimate() -> None:
@@ -272,6 +273,38 @@ def test_the_life_a_blocker_gains_counts_against_the_attack() -> None:
     net, marking = main1({"Loner": (creature("Loner", 5, 5, "trample", "maxOneBlocker"), 1)}, {"Medic": (medic, 1)}, 5)
     goals = goals_of(net, marking, "trample")
     assert not reached(goals, marking, boostEot__me__Loner=3) and reached(goals, marking, boostEot__me__Loner=4)
+
+
+def pings(net: PetriNet, marking: dict[str, float], fuel: int) -> dict[str, float]:
+    """An ability of my first main phase that takes 2 life, `fuel` times."""
+    net.add(Transition("ping", "activate", "me", inputs=[("fuel:me", const(1))], reads=[("phase:me:main1", const(1))],
+                       outputs=[("lifeLost:opponent", const(2))]))
+    return {**marking, "fuel:me": float(fuel)}
+
+
+def test_life_lost_outside_combat_counts_with_the_attack() -> None:
+    net, marking = main1({"Ox": (OX, 1)}, {}, 9)
+    assert goals_of(net, marking, "direct_damage") == []  # nothing takes life before combat
+    marking = pings(net, marking, 2)
+    direct = goals_of(net, marking, "direct_damage")
+    assert [reached([g], marking, lifeLost__opponent=n) for n in (3, 4, 8, 9) for g in direct] == \
+        [False, False, True, False, True, False, True, True]  # the 5 of the Ox, or all 9
+    alone = goals_of(net, marking, "unblocked")  # 4 more, whichever way
+    assert not reached(alone, marking, boostEot__me__Ox=2) and not reached(alone, marking, lifeLost__opponent=2)
+    assert reached(alone, marking, boostEot__me__Ox=2, lifeLost__opponent=2)
+    distance = SubgoalSearch(net).distance(direct[0])
+    assert distance(marking) == 2.0 and distance({**marking, "lifeLost:opponent": 2.0, "fuel:me": 1.0}) == 1.0
+
+
+def test_the_planner_wins_with_no_attack_at_all() -> None:
+    net, marking = main1({}, {"Wall": (WALL, 1)}, 4)
+    marking = pings(net, marking, 2)
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.status == "proven" and result.verified is True
+    assert planner.counts["proven.direct_damage"] == 1
+    assert [s.transition for steps, side in result.line if side == "me" for s in steps] == ["ping", "ping"]
+    assert planner.plan({**marking, "startLife:opponent": 5.0}, max_seconds=60) is None
 
 
 # -- how do I reach X -----------------------------------------------------------------------------

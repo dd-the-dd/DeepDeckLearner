@@ -78,7 +78,15 @@ from .petri_net import expr_reads
 from .petri_zones import BATTLEFIELD_ZONES
 from .proof_search import MEMORY_EVERY
 from .search_state import default_memory_mb
-from .subgoal_sources import NOTHING, Subgoal, after_combat, falls_short, finish, propose
+from .subgoal_sources import (
+    NOT_BEFORE_COMBAT,
+    NOTHING,
+    Subgoal,
+    after_combat,
+    falls_short,
+    finish,
+    propose,
+)
 
 COMBAT_BOUND = "combat-bound"
 """The planner's name: its subgoals come from the combat bound (`subgoal_sources.py`)."""
@@ -117,8 +125,6 @@ UNPAID = 100.0
 """Added to the distance through a move the mana left cannot pay for."""
 REMEMBERED = 2000
 """Readings one list of conditions keeps the cost of."""
-NOT_BEFORE_COMBAT = frozenset({"pass", "attack", "block", "draw", "assign", "strike", "hit"})
-"""The transitions that never fire while the planner searches."""
 
 
 def default_subgoal_planner() -> str:
@@ -648,6 +654,9 @@ def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Mov
             assert node.children is not None
             child = node.children[-1][1]
         path.append(child)
+        if search.terminal(child.marking, horizon=False) == "win":
+            node = child  # the last move wins by itself: nobody answers any more
+            break
         if not child.mine:
             if not _opened(search, child, their_plan, path):
                 return None
@@ -747,15 +756,19 @@ class SubgoalPlanner:
 
     def _plan(self, root: dict[str, float], goals: Sequence[Subgoal] | None, max_nodes: int,
               deadline: float) -> AdversarialResult | None:
-        searches = []
+        searches: list[tuple[Effort, Iterator[Reached | None]]] = []
+        burning: list[tuple[Effort, Iterator[Reached | None]]] = []
+        life = f"lifeLost:{self.judge.opponent}"
         for goal, far in self._goals(root, goals, deadline):
             effort = Effort(far)
-            searches.append((effort, self.reacher.reach(root, goal, deadline, effort)))
+            burns = any(life in (g.place, *expr_reads(g.rhs)) for g in goal.conditions)
+            (burning if burns else searches).append((effort, self.reacher.reach(root, goal, deadline, effort)))
         if goals is None:
             effort = Effort(UNPAID)
             finishing = self.reacher.after_combat(self.judge, root, deadline, effort)
             next(finishing)  # the root's own value: this search takes its turns by it, like the others
             searches.append((effort, finishing))
+        searches += burning  # equally near, the damage kept for after combat keeps more options
         judged: set[Any] = set()
         while searches:
             if self.reacher.expanded >= max_nodes or time.perf_counter() >= deadline:

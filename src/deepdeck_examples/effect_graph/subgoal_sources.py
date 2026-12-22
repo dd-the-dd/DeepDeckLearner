@@ -15,6 +15,11 @@ and damage arcs, the conditions that would close the gap:
 | `trample` | the attacker's power over the toughness left in front of it: all its possible blockers together, or each one alone when only one may block it |
 | `blocker_cap` | the guard that lets a second creature join the block closed, and then the `trample` condition for each blocker alone |
 | `cant_block` | a prohibition guard on a block, true now, made false: one that makes the attack lethal alone, else a set of them that does |
+| `direct_damage` | the defender's life down to what the attack takes anyway, by losses outside combat (a ping, a drain, burn); and down to nothing, with no attack at all |
+
+**Life lost outside combat** counts with combat damage: where a move of mine or a trigger can take life
+before combat, the conditions on an attacker's damage read it too (`Shortfall.drained`), so a pump and
+a ping add up. `direct_damage` is the one subgoal proposed where there is no attack to read.
 
 A subgoal is a list of `Guard`s over the places of the main phase, all of which must hold. It is
 neither sufficient (the opponent then blocks otherwise) nor claimed to be necessary: the planner
@@ -43,6 +48,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 
 from .adversarial import AndOrSearch
 from .block_answers import block_parts
@@ -50,6 +56,10 @@ from .combat_bound import MUST_BLOCK, AttackerArcs, blocker_cap, cant_block, joi
 from .petri import Guard, Lin, Transition
 from .relaxed import INF
 
+NOT_BEFORE_COMBAT = frozenset({"pass", "attack", "block", "draw", "assign", "strike", "hit"})
+"""The transitions that never fire while the planner searches."""
+DIRECT_DAMAGE = "direct_damage"
+"""The primitive of the subgoals on the defender's life itself."""
 BIG = 1e6
 """The weight that switches a guard off (as the net's own guards use it)."""
 LOW = -1e12
@@ -133,6 +143,10 @@ class Shortfall:
         """The damage the attack lacks to be lethal (0: lethal, or no attack to read)."""
         self.blocked: Mapping[str, float] | None = None
         """The attack with the block that lets the least through declared; None: no attack read."""
+        self.least = 0.0
+        """The damage the attack deals through that block (0: no attack read)."""
+        self.life = self._life(marking)
+        """The defender's life as it blocks (now, when no attack is read)."""
         position = search._blocks_position(marking)
         if position is None:
             return
@@ -155,10 +169,30 @@ class Shortfall:
         self.position = position
         self.blocked = declared
         self.declared = self.model.as_damage_begins(self.model.resolved(declared))
-        them = self.opponent
-        self.life = position.get(f"startLife:{them}", 0.0) + position.get(f"lifeGained:{them}", 0.0) \
-            - position.get(f"lifeLost:{them}", 0.0)
+        self.life = self._life(position)
         self.missing = max(0.0, self.life - self.least)
+
+    @cached_property
+    def burns(self) -> bool:
+        """A move of mine or a trigger may take the defender's life before combat. (Read when a
+        condition asks: most positions valued ask for none.)"""
+        life = f"lifeLost:{self.opponent}"
+        return any(p == life and w.constant() != 0 for t in self.net.transitions.values()
+                   if (t.urgent or t.side in (None, self.player)) and t.kind not in NOT_BEFORE_COMBAT
+                   for p, w in t.outputs)
+
+    def _life(self, marking: Mapping[str, float]) -> float:
+        them = self.opponent
+        return marking.get(f"startLife:{them}", 0.0) + marking.get(f"lifeGained:{them}", 0.0) \
+            - marking.get(f"lifeLost:{them}", 0.0)
+
+    def drained(self, form: Lin) -> Lin:
+        """`form`, a damage, with the life the defender loses from here on outside combat."""
+        if not self.burns:
+            return form
+        lost, gained = f"lifeLost:{self.opponent}", f"lifeGained:{self.opponent}"
+        return add(form, Lin(self.marking.get(gained, 0.0) - self.marking.get(lost, 0.0),
+                             ((1.0, lost, False), (-1.0, gained, False)), LOW))
 
     def closes(self, conditions: Iterable[Guard]) -> bool:
         """Whether the same attack is lethal through every block once `conditions` hold, nothing
@@ -287,7 +321,7 @@ def _alone(gap: Shortfall, arcs: AttackerArcs, variant: AttackerArcs, primitive:
     """`variant` unblocked (at most `left` creatures able to block it) and strong enough."""
     need = gap.need(arcs)
     return Subgoal(primitive, f"{gap.kind(variant)} unblocked for {need:g}",
-                   (gap.present(variant), at_most(gap.blockers(variant), left), at_least(gap.power(variant), need)))
+                   (gap.present(variant), at_most(gap.blockers(variant), left), at_least(gap.drained(gap.power(variant)), need)))
 
 
 def _by_blockers(gap: Shortfall, primitive: str) -> list[Subgoal]:
@@ -311,7 +345,7 @@ def unblocked_goals(gap: Shortfall) -> list[Subgoal]:
         # pumps kept per player land with the first unblocked hit: one attacker must get past
         form = gap._now(rider)
         out.append(Subgoal("unblocked", "the pumps on an unblocked attacker",
-                           (at_least(form, form.value(gap.marking) + gap.missing), at_most(blockers, attackers - 1))))
+                           (at_least(gap.drained(form), form.value(gap.marking) + gap.missing), at_most(blockers, attackers - 1))))
     return out
 
 
@@ -361,7 +395,7 @@ def _over_each(gap: Shortfall, variant: AttackerArcs, need: float) -> tuple[Guar
     healed = gap.healed(variant)
     return tuple(Guard(place, "<=", Lin(BIG * (form.const - need - healed.get(place, 0.0) + 1.0),
                                         tuple((BIG * c, p, False) for c, p, _ in form.terms), 0.0))
-                 for place, form in sorted(gap.excess(variant).items()))
+                 for place, form in sorted((p, gap.drained(f)) for p, f in gap.excess(variant).items()))
 
 
 def trample_goals(gap: Shortfall) -> list[Subgoal]:
@@ -380,7 +414,7 @@ def trample_goals(gap: Shortfall) -> list[Subgoal]:
                 healed = gap.healed(variant)
                 walls = tuple((-max(0.0, add(power, form, -1.0).value(gap.marking)) - healed.get(place, 0.0), place, False)
                               for place, form in sorted(excess.items()))
-                over = (at_least(add(power, Lin(0.0, walls, LOW)), need),)
+                over = (at_least(gap.drained(add(power, Lin(0.0, walls, LOW))), need),)
             out.append(Subgoal("trample", f"{gap.kind(variant)} tramples over for {need:g}",
                                (gap.present(variant), *over)))
     return out
@@ -435,6 +469,18 @@ def cant_block_goals(gap: Shortfall) -> list[Subgoal]:
     return [Subgoal("cant_block", f"{len(needed)} blocks forbidden", tuple(needed))]
 
 
+def direct_damage_goals(gap: Shortfall) -> list[Subgoal]:
+    """The defender's life down to what the attack takes through every block; and to nothing, for a win
+    that needs no attack (or whose moves tap the attackers)."""
+    if not gap.burns:
+        return []
+    them = gap.opponent
+    left = Lin(0.0, ((1.0, f"startLife:{them}", False), (1.0, f"lifeGained:{them}", False)), LOW)
+    return [Subgoal(DIRECT_DAMAGE, f"{life:g} life left before combat",
+                    (Guard(f"lifeLost:{them}", ">=", add(left, Lin(-life))),))
+            for life in sorted({max(0.0, gap.least), 0.0}, reverse=True)]
+
+
 GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
     "unblocked": unblocked_goals,
     "evasion": evasion_goals,
@@ -443,8 +489,10 @@ GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
     "trample": trample_goals,
     "blocker_cap": blocker_cap_goals,
     "cant_block": cant_block_goals,
+    DIRECT_DAMAGE: direct_damage_goals,
 }
-"""Block primitive (`combat_bound.py`) -> the subgoals it proposes for a shortfall."""
+"""Block primitive (`combat_bound.py`), or damage outside combat -> the subgoals it proposes for a
+shortfall."""
 
 
 def falls_short(search: AndOrSearch, marking: Mapping[str, float]) -> bool:
@@ -502,7 +550,8 @@ def propose(search: AndOrSearch, marking: Mapping[str, float],
     gap = Shortfall(search, marking)
     if estimated is not None:
         estimated.update(gap.estimated)
-    if gap.missing <= 0:
+    if gap.blocked is not None and gap.missing <= 0:
         return [], gap.abstained
-    goals = [goal for make in GENERATORS.values() for goal in make(gap) if not goal.reached(marking)]
+    makers = [direct_damage_goals] if gap.blocked is None else GENERATORS.values()  # (no attack to read)
+    goals = [goal for make in makers for goal in make(gap) if not goal.reached(marking)]
     return goals, gap.abstained
