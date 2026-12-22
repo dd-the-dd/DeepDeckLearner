@@ -518,13 +518,17 @@ class Mover:
 
     def _pool(self, marking: Mapping[str, float], choices: Sequence[Transition] | None,
               forced: bool) -> tuple[list[Transition], set[str]]:
-        """The moves `moves` looks at (the triggers waiting first, when any can go on the stack),
-        and the places holding tokens."""
+        """The moves `moves` looks at (the triggers waiting first, when any can go on the stack;
+        with them the attacks still to declare: the triggers of an attack come once it is declared
+        in full, CR 508.1m, and the first to resolve ends it), and the places holding tokens."""
         pool = self.candidates(marking, forced=forced) if choices is None \
             else list(choices) + (self.forced if forced else [])
         held = {p for p, v in marking.items() if v > 0}
         triggers = self.triggers_first(marking, held) if choices is None else []
-        return ([*triggers, *self.answers(marking, held)] if triggers else pool), held
+        if not triggers:
+            return pool, held
+        attacks = [t for t in pool if t.kind == "attack"] if f"attacks:{self.player}" in held else []
+        return [*triggers, *attacks, *self.answers(marking, held)], held
 
     def _open(self, t: Transition, after: str | None) -> bool:
         """Neither banned nor held out, and after `after` (a choice)."""

@@ -1223,6 +1223,20 @@ A creature that watches others die ("whenever another creature you control dies"
 that has its abilities (`_copies_of`): its own, one derived from it and its token copies, those dying in the
 same check included.
 
+#### The whole attack is declared before its triggers resolve
+
+Attackers are declared together and their costs paid then (CR 508.1); the triggers of the attack go on
+the stack once that is done (CR 508.1m, 508.2). The net declares one creature kind at a time, so between
+two declarations nothing else may happen:
+
+- a trigger that asks me something waits. The search may declare another attacker or resolve it, and
+  resolving it ends the attacks left (`attacks:p`), as an instant-speed move does. So mana it makes, a
+  creature it returns or a tax it removes helps no declaration;
+- a trigger with nothing to choose resolves by itself, at once when that shows nowhere. When it could
+  enable another attack or make it cheaper, itself or through the urgent moves that follow, or when it
+  counts attackers (`_declaration_readers`), it waits for the end of the declaration: no attack left, or
+  the move `~declared`, which resolves it and ends the attacks left (`attack_triggers_wait`).
+
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
 An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a

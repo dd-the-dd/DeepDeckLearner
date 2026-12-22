@@ -241,6 +241,7 @@ class NetBuilder(RiotBuilder):
         self.stack_waits()
         self.draws_atomic()
         self.own_trigger_order()
+        self.attack_triggers_wait()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
