@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from deepdeck_examples.effect_graph.adversarial import AndOrSearch
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
@@ -83,14 +85,14 @@ def test_the_opponent_s_splits_are_answers_at_once() -> None:
 
 
 def test_two_moves_that_reach_one_position_are_one_child() -> None:
-    # R and R floating: the greedy payment spends an R on the {1}, as the split paying it with R
-    # first does: two moves, one position, one child (the first of them in the moves' order)
+    # three R floating: the greedy payment spends an R on the {1}, as the split paying it with R
+    # first does, and an R is left: two moves, one position, one child (the first of them in the moves' order)
     from deepdeck_examples.effect_graph.adversarial import Node
     from deepdeck_examples.effect_graph.search import marking_key
 
     net = build_petri_net([_bolt("Red Bolt", "{1}{R}")], [BEAR])
     marking = initial_marking(net, active="me", step="main1", life=20)
-    marking.update({"mana:me": 2, "mana:me:R": 2, "hand:me:Red Bolt": 1, "hand:me": 1})
+    marking.update({"mana:me": 3, "mana:me:R": 3, "hand:me:Red Bolt": 1, "hand:me": 1})
     search = AndOrSearch(net, "me")
     node = Node(search.all_my_moves.settle(marking), mine=True)
     bolts = [(steps, child) for steps, child in search.all_my_moves.moves(node.marking)
@@ -103,3 +105,79 @@ def test_two_moves_that_reach_one_position_are_one_child() -> None:
                 if steps[-1].transition.startswith("cast:me:Red Bolt")]
     assert [steps for steps, _ in children] == list(first.values())
     assert len({marking_key(child.marking) for _, child in children}) == len(children)
+
+
+LANDS = [{"name": name, "typeLine": "Land", "manaCost": "", "rules": [{
+    "kind": "manaAbility", "source": {"kind": "self"}, "costs": [{"kind": "tap", "object": {"kind": "self"}}],
+    "effects": [{"kind": "addMana", "mana": mana, "player": {"kind": "controllerOf", "object": {"kind": "self"}}}]}]}
+    for name, mana in (("Peak", "{R}"), ("Lagoon", "{U}"), ("Fen", "{B}"))]
+
+
+def _every_split(self: Any, marking: Any, t: Any, payments: Any, emptied: Any) -> Any:
+    """`Mover._colour_matters` as it was before: every payment of every colour split."""
+    return payments
+
+
+def _lands(their_life: int, *lands: str) -> tuple[Any, dict[str, float]]:
+    net = build_petri_net([BIG, BLUE, *LANDS], [BEAR])
+    marking = initial_marking(net, active="me", step="main1", life=20)
+    marking.update({"hand:me:Big Bolt": 1, "hand:me:Blue Bolt": 1, "hand:me": 2, "startLife:opponent": their_life})
+    for land in lands:
+        marking[f"bf:me:{land}"] = marking.get(f"bf:me:{land}", 0) + 1
+    return net, marking
+
+
+def test_a_payment_that_empties_the_pool_has_no_colour_choice(monkeypatch: Any) -> None:
+    # Big Bolt costs {1}{R}: with a Peak and another land tapped for it nothing is left, whichever
+    # colour is said to go first. The splits are no moves of their own, and no position is lost
+    from deepdeck_examples.effect_graph.mover import Mover
+    from deepdeck_examples.effect_graph.search import marking_key
+
+    net, marking = _lands(6, "Peak", "Peak", "Lagoon", "Fen")
+    mover = Mover(net, "me", relevant=None, own_turn_moves=True)
+    settled = net.settle(marking)
+    after = mover.moves(settled)
+    monkeypatch.setattr(Mover, "_colour_matters", _every_split)
+    before = mover.moves(settled)
+    assert any("@gen:" in steps[-1].transition for steps, _ in before)
+    assert not any("@gen:" in steps[-1].transition for steps, _ in after)
+    assert list(dict.fromkeys(marking_key(m) for _, m in after)) == list(dict.fromkeys(marking_key(m) for _, m in before))
+
+
+def test_a_payment_that_leaves_mana_keeps_its_colour_choices() -> None:
+    net, marking = _position(6)  # R, U and B floating: one is left after Big Bolt
+    search = AndOrSearch(net, "me")
+    moves = search.all_my_moves.moves(net.settle(marking))
+    left = {steps[-1].transition.split("@gen:")[-1]: {c for c in "RUB" if m.get(f"mana:me:{c}")}
+            for steps, m in moves if "@gen:" in steps[-1].transition}
+    assert left == {"U": {"B"}, "B": {"U"}}
+
+
+def test_a_payment_its_base_move_did_not_list_is_kept() -> None:
+    from deepdeck_examples.effect_graph.mover import Mover
+    from deepdeck_examples.effect_graph.search import Step
+
+    net, marking = _lands(6, "Peak", "Lagoon", "Fen")
+    mover = Mover(net, "me", relevant=None, own_turn_moves=True)
+    base = next(t for t in net.transitions.values() if t.id.startswith("cast:me:Big Bolt") and "@gen:" not in t.id)
+    split = net.transitions[f"{base.id}@gen:B"]
+    every = mover.payments(net.settle(marking), base)
+    assert len(every) == 2  # the Peak with the Lagoon, or with the Fen
+    emptied: dict[str, set[tuple[str, ...]]] = {}
+    mover._colour_matters(marking, base, every[:1], emptied)
+    other = [Step(s.transition) for s in every[1]]
+    assert mover._colour_matters(marking, split, [every[0], other], emptied) == [other]
+
+
+@pytest.mark.parametrize(("position", "life", "status"), [
+    ("floating", 6, "proven"), ("floating", 7, "unproven"), ("lands", 6, "proven"), ("lands", 7, "unproven"),
+    ("short", 6, "unproven")])
+def test_the_proof_status_is_the_same_as_with_every_split(monkeypatch: Any, position: str, life: int,
+                                                          status: str) -> None:
+    from deepdeck_examples.effect_graph.mover import Mover
+
+    net, marking = _position(life) if position == "floating" else \
+        _lands(life, *(("Peak", "Lagoon", "Fen") if position == "lands" else ("Peak", "Lagoon")))
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=5000, max_seconds=20).status == status
+    monkeypatch.setattr(Mover, "_colour_matters", _every_split)
+    assert AndOrSearch(net, "me").prove(marking, max_nodes=5000, max_seconds=20).status == status

@@ -1076,6 +1076,32 @@ same tree:
    another move's P(win) is at least 5 points higher, or when another wins whatever the opponent
    holds. Budget: depth 2, 300 ms.
 
+### When the colour that pays a generic cost is a choice
+
+A cost of {1}{R} takes one red mana and one mana of any colour. The net has a move that pays the
+free part in a fixed order, and one more per colour that pays it with that colour first
+(`generic_splits`). The choice only matters for the mana that is **left**. If I tap exactly two
+lands for a cost of two, the pool ends empty whatever I say, and all these moves lead to the very
+same position. The search now skips those copies as it lists the moves
+(`Mover._colour_matters`): a colour move is dropped for a payment when
+
+1. its base move was already listed from the same position with the same taps, and
+2. those taps make exactly what the cost takes, so every colour of the pool ends at zero.
+
+Why nothing is lost: both moves have the same effects and differ only in the colour places they take
+from. When all of the pool is spent, each colour place ends at zero either way, so the two
+markings are equal, place by place. What comes later (a second spell, an ability, a trigger that
+pays as it resolves, a tax) reads the marking, so it cannot tell them apart. This holds for the opponent's
+answers too: the dropped answer has a twin that stays in the list.
+
+What is **not** merged:
+
+- a payment that leaves mana, even one unit: a later cost may need that colour;
+- a payment with other sources: another land or creature is tapped, a different position;
+- a payment the base move did not list (it lists a limited number).
+
+The colour moves stay in the net, since a plan and the code that follows it name them.
+
 ### Which answers the opponent gets
 
 The opponent has more legal moves than a search can visit, so its answers are cut by

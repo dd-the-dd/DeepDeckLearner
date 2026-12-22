@@ -74,8 +74,12 @@ def test_payable_is_the_transitions_moves_makes_moves_of() -> None:
     for mover in (search.my_moves, search.all_my_moves):
         for marking in markings:
             for forced in (True, False):
-                assert [t.id for t in mover.payable(marking, forced=forced)] == \
-                    _transitions(mover, marking, forced=forced)
+                payable = [t.id for t in mover.payable(marking, forced=forced)]
+                made = _transitions(mover, marking, forced=forced)
+                # a colour split has no move of its own when its base move makes them all
+                left = [t for t in payable if t not in made]
+                assert [t for t in payable if t in made] == made
+                assert all("@gen:" in t and t.split("@gen:")[0] in made for t in left)
 
 
 def test_lone_pass_is_false_only_where_the_moves_are_not_one_pass() -> None:

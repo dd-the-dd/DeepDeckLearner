@@ -14,7 +14,7 @@ from typing import Any
 
 from .landmarks import arcs_of, expr_places
 from .petri import BATTLEFIELD_ZONES, ORDER, Lin, PetriNet, Transition, instant_window
-from .petri_zones import holds_priority
+from .petri_zones import COLORS, holds_priority
 from .relaxed import CHOICES
 from .search import MAX_BATCH, PLENTY, Step, marking_key
 
@@ -91,6 +91,11 @@ class Mover:
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
                             or p.startswith(f"mana:{player}:") and len(p.split(":")) == 3]
         self.mana_group, self.groups = player_mana_classes(net, player, self.mana)
+        emptied = {p for m in self.mana for p in m.resets}
+        self.fixed_taps = {m.id for m in self.mana if m.generic is None and not m.transfers
+                           and all(w.constant() is not None and p not in emptied for p, w in [*m.inputs, *m.outputs])}
+        """The mana abilities that move a fixed number of tokens, none in a place a mana ability
+        empties: fired in any order, they leave the same marking."""
         """Each mana ability's class of interchangeable abilities (`mana_classes`), and each class's
         abilities in order: a payment taps one ability per class and count, not per source."""
         self.truncated = 0
@@ -547,8 +552,8 @@ class Mover:
         return after is None or t.kind not in CHOICES or t.id > after
 
     def payable(self, marking: Mapping[str, float], *, forced: bool = True) -> list[Transition]:
-        """The transitions `moves(marking, forced=forced)` makes at least one move of, in its
-        order, each once: those some mana makes enabled (`_has_payment`), whatever the payments."""
+        """The transitions `moves(marking, forced=forced)` makes at least one move of, or whose moves
+        are all its base move's too (`_colour_matters`), in its order, each once: those some mana makes enabled (`_has_payment`), whatever the payments."""
         pool, held = self._pool(marking, None, forced)
         return [t for t in pool if self.needs.get(t.id, frozenset()) <= held and self._open(t, None)
                 and self._has_payment(marking, t)]
@@ -582,11 +587,14 @@ class Mover:
         """Each enabled move: its steps (mana first) and the settled marking after it. A batch
         transition gives one move per number of repeats. `after`: only choices whose id sorts
         after it (a canonical order for several responses in a row). `greedy_only`: each move's
-        greedy payment alone (`held_back` says whether there were others)."""
+        greedy payment alone (`held_back` says whether there were others). A move that pays its
+        generic with one colour first is made only for the payments that leave mana in the pool,
+        or that its base move did not list (`_colour_matters`)."""
         out: list[tuple[tuple[Step, ...], dict[str, float]]] = []
         self.held_back = False
         pool, held = self._pool(marking, choices, forced)
         ids = {t.id for t in pool} if greedy_only else set()
+        emptied: dict[str, set[tuple[str, ...]]] = {}
         assigns: list[Transition] = []
         for t in pool:
             if not self.needs.get(t.id, frozenset()) <= held:
@@ -612,6 +620,8 @@ class Mover:
             else:
                 greedy = self.with_mana(marking, t)
                 payments = [] if greedy is None else [greedy]
+            if t.generic is not None or t.provenance.get("genericFirst"):
+                payments = self._colour_matters(marking, t, payments, emptied)
             reached: set[Any] = set()
             for mana in payments:
                 current = dict(marking)
@@ -632,6 +642,44 @@ class Mover:
         if assigns:
             out += self.assignments(marking, assigns)
         return out
+
+    def _colour_matters(self, marking: Mapping[str, float], t: Transition, payments: list[list[Step]],
+                        emptied: dict[str, set[tuple[str, ...]]]) -> list[list[Step]]:
+        """The `payments` of `t` still to make once its base move is made: which colour pays the
+        generic part first (`generic_splits`) is a choice only when mana is left. When the same taps
+        pay for the base move and empty the pool, both spend all of it, whatever the order, and leave
+        the very same marking. `emptied` holds, per base move already made from this marking, the
+        payments that empty the pool, by their taps (`_taps_key`); a payment the base move did not
+        make (`PAYMENTS` cuts its list) is kept, and so is every payment that leaves mana."""
+        if t.provenance.get("genericFirst"):
+            done = emptied.get(str(t.id).rsplit(GENERIC_FIRST, 1)[0])
+            return payments if not done else \
+                [mana for mana in payments if self._taps_key(mana) not in done]
+        if t.generic is None or t.generic[0] != self.player or t.generic[1].constant() is None:
+            return payments
+        for mana in payments:
+            paid: Mapping[str, float] = marking
+            for s in mana:
+                paid = self.net.fire(paid, s.transition)
+            if self._empties(paid, t):
+                emptied.setdefault(t.id, set()).add(self._taps_key(mana))
+        return payments
+
+    def _taps_key(self, mana: Sequence[Step]) -> tuple[str, ...]:
+        """The taps of a payment: in any order when each moves a fixed number of tokens (the same
+        marking whatever the order), else in theirs (a filter spends what the others made)."""
+        taps = [s.transition for s in mana]
+        return tuple(sorted(taps) if self.fixed_taps.issuperset(taps) else taps)
+
+    def _empties(self, paid: Mapping[str, float], t: Transition) -> bool:
+        """Whether paying for `t` from `paid` spends the whole pool, every colour place with it."""
+        pool = f"mana:{self.player}"
+        spent = t.generic[1].value(paid) if t.generic is not None else 0.0
+        for place, weight in t.inputs:
+            if place == pool:
+                spent += weight.value(paid)
+        total = paid.get(pool, 0.0)
+        return spent == total and sum(paid.get(f"{pool}:{c}", 0.0) for c in COLORS) == total
 
     def assignments(self, marking: Mapping[str, float],
                     assigns: Sequence[Transition]) -> list[tuple[tuple[Step, ...], dict[str, float]]]:
