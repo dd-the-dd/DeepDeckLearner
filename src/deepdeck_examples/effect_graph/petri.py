@@ -325,3 +325,10 @@ from .petri_zones import _other as _other
 from .petri_zones import instant_window as instant_window
 from .petri_zones import phase_place as phase_place
 from .petri_zones import sorcery_window as sorcery_window
+
+# Earlier names of renamed private helpers, kept importable from here.
+_main = _main_deck
+_counted = _scaled_count
+_granted = _mark_granted_abilities
+_delayed = _in_delayed_trigger
+_paths = _kind_nodes
