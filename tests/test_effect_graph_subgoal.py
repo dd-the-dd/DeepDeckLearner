@@ -7,6 +7,7 @@ not win is dropped); the switch, off by default.
 
 from __future__ import annotations
 
+import itertools
 import time
 from collections import Counter
 from typing import Any
@@ -498,6 +499,30 @@ def test_the_work_goes_to_the_subgoal_the_search_comes_nearer_to() -> None:
     planner = SubgoalPlanner(AndOrSearch(net, "me"))
     planner.plan(marking, max_nodes=10, max_seconds=60, goals=[*far, near])
     assert planner.counts["reached"] >= 1  # in equal turns, four subgoals at four steps would take 16
+
+
+def test_a_loop_that_may_go_on_is_finished_up_once_the_subgoal_holds() -> None:
+    # the echo may tap the Wall, hum on for ever, or stop; the call stays on the stack until let go
+    net, marking = main1({"Ox": (OX, 1)}, {"Wall": (WALL, 1)}, 5)
+    kept = Guard(net.place("kept:me", "rule", "me"), "<=", const(0), "order")
+    for t in net.transitions.values():
+        if t.kind == "pass":
+            t.guards.append(kept)
+    net.add(Transition("call", "activate", "me", inputs=[("fuel:me", const(1))],
+                       outputs=[("trig:me:Echo:0", const(1)), ("kept:me", const(1))]))
+    net.add(Transition("release", "activate", "me", inputs=[("kept:me", const(1))], outputs=[("spent:me", const(1))]))
+    wall = [("bf:opponent:Wall", const(1))], [("tapped:opponent:Wall", const(1)), ("trig:me:Echo:0", const(1))]
+    for name, inputs, outputs in (("tap", *wall), ("hum", [], [("hum:me", const(1)), ("trig:me:Echo:0", const(1))]),
+                                  ("stop", [], [])):
+        net.add(Transition(f"trigger:me:Echo:0@{name}", "trigger", "me", card="Echo", label=name,
+                           inputs=[("trig:me:Echo:0", const(1)), *inputs], outputs=outputs))
+    marking["fuel:me"] = 1.0
+    search = SubgoalSearch(net)
+    goal = goals_of(net, marking, "single_block")[0]
+    found = [r for r in itertools.islice(search.reach(marking, goal), 4) if r is not None]
+    assert found and goal.reached(found[0].marking) and not search.unfinished(found[0].marking)
+    assert [s.transition for move in found[0].moves for s in move][-2:] == ["trigger:me:Echo:0@stop", "release"]
+    assert search.unfinished(found[1].marking) == {"trig:me:Echo:0", "kept:me"}  # then as it was reached
 
 
 # -- attack first, finish after combat ---------------------------------------------------------------

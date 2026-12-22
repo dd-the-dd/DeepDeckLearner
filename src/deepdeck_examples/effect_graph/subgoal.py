@@ -21,6 +21,9 @@ What makes the first half reach anything:
 - one move is an action plus the choices it leaves owing (`OWED`: where an Equipment goes, a
   trigger's target): half an action is never valued;
 - X is tested when a position is made, not when its turn comes;
+- a position where X holds with choices of mine still open (a trigger waiting, a spell kept on the
+  stack to be copied) is finished up first (`SubgoalSearch.finish_up`): a loop that can go on would
+  otherwise take the judge's budget;
 - positions are ordered by their distance to X, then by the mana still to be made;
 - of several subgoals, the one whose search came nearest gets most of the work (`Effort`).
 
@@ -56,7 +59,7 @@ import itertools
 import math
 import os
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -95,6 +98,8 @@ NONE = "none"
 """No planner (the default)."""
 OWED = frozenset({"attach", "trigger"})
 """The kinds of a choice a move of mine leaves owing before anything else."""
+FINISHING = 64
+"""Positions `SubgoalSearch.finish_up` looks at."""
 OWED_DEPTH = 6
 """Owed choices in a row taken as part of one move."""
 MAX_GOALS = 24
@@ -486,27 +491,63 @@ class SubgoalSearch:
         """Each action with the choices it leaves owing, once per position reached."""
         out: list[tuple[tuple[Move, ...], dict[str, float]]] = []
         seen = {marking_key(marking)}
+        opened: dict[Any, int] = {}
+        """The positions with a choice still owed, by the fewest moves that made them: a loop of
+        triggers makes the same ones again and again."""
         todo: list[tuple[tuple[Move, ...], dict[str, float]]] = [((s,), c) for s, c, _ in self._moves(marking)]
         while todo:
             moves, child = todo.pop()
+            key = marking_key(child)
             if len(moves) <= OWED_DEPTH and not goal.reached(child) and (owed := self.owed(child)):
+                if opened.get(key, INF) <= len(moves):
+                    continue
+                opened[key] = len(moves)
                 after = self._moves(child, owed if self._held_to(child, owed) else None)
                 if after and all(kind in OWED for _, _, kind in after):
                     todo += [((*moves, s), c) for s, c, _ in after]
                     continue
-            key = marking_key(child)
             if key not in seen:
                 seen.add(key)
                 out.append((moves, child))
         out.sort(key=lambda item: [[(s.transition, s.times) for s in move] for move in item[0]])
         return out
 
+    def unfinished(self, marking: Mapping[str, float]) -> set[str]:
+        """The places that keep me from going on to combat until a move of mine empties them: a
+        trigger of mine that waits, whatever closes my pass out of the main phase. Not a draw: the
+        planner makes none, the judge does."""
+        passing = self.net.transitions.get(f"pass:{self.player}:main1")
+        closed = {g.place for g in passing.guards if not g.holds(marking)} if passing is not None else set()
+        return {p for p in {*closed, *self.mover.pending} if marking.get(p, 0.0) > 0 and not p.startswith("drawReq:")}
+
+    def finish_up(self, marking: Mapping[str, float], goal: Subgoal) -> tuple[tuple[Move, ...], dict[str, float]] | None:
+        """The fewest moves from a position where `goal` holds to one where it still does and nothing
+        is `unfinished`: (the moves, that position). Only moves that take a token from an
+        unfinished place. None within `FINISHING` positions."""
+        todo: deque[tuple[tuple[Move, ...], dict[str, float]]] = deque([((), dict(marking))])
+        seen = {marking_key(marking)}
+        while todo:
+            moves, here = todo.popleft()
+            waiting = self.unfinished(here)
+            if not waiting:
+                return moves, here
+            for steps, child, _ in self._moves(here):
+                last = self.net.transitions[steps[-1].transition]
+                key = marking_key(child)
+                if key in seen or len(seen) >= FINISHING or not goal.reached(child) or \
+                        not any(p in waiting for p in (*(p for p, _ in last.inputs), *last.resets)):
+                    continue
+                seen.add(key)
+                todo.append(((*moves, steps), child))
+        return None
+
     def reach(self, marking: Mapping[str, float], goal: Subgoal,
               deadline: float = math.inf, effort: Effort | None = None) -> Iterator[Reached | None]:
         """The positions where `goal` holds, as they are found; None after every expansion, so
         another subgoal may have its turn (`effort`, kept up to date, says whose it is). Ends when no position
         is left, or at `deadline`. One where the goal holds is not searched further: what follows is
-        the proof search's question."""
+        the proof search's question. One with choices of mine still open is given finished up first
+        (`finish_up`), then as it is."""
         distance = self.distance(goal)
         start = dict(marking)
         serial = itertools.count()
@@ -524,6 +565,8 @@ class SubgoalSearch:
                 self.generated += 1
                 effort.made += 1
                 if goal.reached(child):
+                    if self.unfinished(child) and (done := self.finish_up(child, goal)) is not None:
+                        yield Reached(done[1], (*moves, *more, *done[0]), goal)
                     yield Reached(child, (*moves, *more), goal)
                     continue
                 far = distance(child)
