@@ -94,8 +94,8 @@ def _mode_choice(rules: Sequence[Mapping[str, Any]]) -> tuple[str, list[str], in
 
 
 def _sacrificed_creature(definition: Mapping[str, Any]) -> tuple[Any, bool] | None:
-    """A spell that sacrifices one of its controller's creatures, as an additional cost or as an
-    effect: (the filter, whether the source is excluded), or None."""
+    """A spell that sacrifices a permanent of its controller's as an additional cost, or one of
+    its controller's creatures as an effect: (the filter, whether the source is excluded), or None."""
     from .walker import _types_in
 
     for rule in definition.get("rules") or []:
@@ -107,8 +107,7 @@ def _sacrificed_creature(definition: Mapping[str, Any]) -> tuple[Any, bool] | No
             chosen = cost.get("permanent") or {} if isinstance(cost, Mapping) else {}
             if isinstance(cost, Mapping) and cost.get("kind") == "sacrificePermanent" and chosen.get("kind") == "chosenObject":
                 candidates = (decisions.get(str(chosen.get("id"))) or {}).get("candidates") or {}
-                if "Creature" in _types_in(candidates.get("where")):
-                    return candidates.get("where"), bool(candidates.get("excludeSource"))
+                return candidates.get("where"), bool(candidates.get("excludeSource"))
         for effect in rule.get("effects") or []:
             player = (effect.get("player") or {}) if isinstance(effect, Mapping) else {}
             if isinstance(effect, Mapping) and effect.get("kind") == "sacrificePermanents" \
@@ -459,7 +458,7 @@ class CastsBuilder(AttachmentsBuilder):
                     for variant in self.attach_variants(transition, side, name):
                         for aimed in (edict for player in self.player_variants(variant, side, name)
                                       for edict in self.target_player_edict(player, side, name, spell_rules)):
-                            for paid in (self.own_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
+                            for paid in (self.cost_sacrifices(aimed, side, name, *sacrificed) if sacrificed else [aimed]):
                                 for kicked in self.kicker_sacrifices(paid, side, name, kicker):
                                     for countered in self._spell_counters(kicked, side, definition):
                                         plain = countered.id == t.id  # no target, no copy, no other choice

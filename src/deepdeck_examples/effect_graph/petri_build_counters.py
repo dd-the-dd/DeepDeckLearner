@@ -432,7 +432,7 @@ class CountersBuilder(ManaBuilder):
 
     def sacrifice_variants(self, base: Transition, side: str, name: str, rule: Mapping[str, Any]) -> list[Transition]:
         """A cost that sacrifices another permanent the controller chooses: one activation per
-        creature kind of mine the choice's filter accepts (it leaves the battlefield and dies)."""
+        permanent of mine the choice's filter accepts, a creature kind (it dies) or a noncreature card."""
         decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
                      if isinstance(d, Mapping)}
         out = [base]
@@ -447,21 +447,12 @@ class CountersBuilder(ManaBuilder):
             if decision is None:
                 continue
             candidates = decision.get("candidates") or {}
-            where = candidates.get("where")
-            from .walker import _types_in
-
-            if "Creature" not in _types_in(where) and not any(
-                    q == side and self._matches(self.definitions.get(q, {}).get(str(info.get("card"))) or {}, where)
-                    for (q, _), info in self.net.kinds.items() if info.get("card")):
-                # no creature of mine fits: a noncreature permanent of mine ("sacrifice an artifact")
-                variants = [v for t in out for v in self.own_card_sacrifices(
-                    t, side, name, where, bool(candidates.get("excludeSource")))]
-                if not variants:
-                    self.net.unclassified["cost:sacrificeAnother:notCreature"] += 1
-                    continue
-                out = variants
+            where, excluded = candidates.get("where"), bool(candidates.get("excludeSource"))
+            variants = [v for t in out for v in self.cost_sacrifices(t, side, name, where, excluded)]
+            if not variants and not self._creature_pays(side, where):
+                self.net.unclassified["cost:sacrificeAnother:notCreature"] += 1
                 continue
-            out = [v for t in out for v in self.own_sacrifices(t, side, name, where, bool(candidates.get("excludeSource")))]
+            out = variants
         # two sacrifices of the same choice: A then B is B then A
         seen: set[tuple[Any, ...]] = set()
         unique = []
@@ -582,12 +573,30 @@ class CountersBuilder(ManaBuilder):
                 guards=[Guard(owed, ">=", const(1)), Guard(f"creatures:{side}", "<=", const(0))],
                 inputs=[(owed, tokens(owed))]))
 
+    def _creature_pays(self, side: str, where: Any) -> bool:
+        """Whether a cost's filter names creatures, or accepts a creature kind of `side`'s."""
+        from .walker import _types_in
+
+        return "Creature" in _types_in(where) or any(
+            q == side and self._matches(self.definitions.get(q, {}).get(str(info.get("card"))) or {}, where)
+            for (q, _), info in self.net.kinds.items() if info.get("card"))
+
+    def cost_sacrifices(self, t: Transition, side: str, name: str, where: Any, exclude_source: bool) -> list[Transition]:
+        """`t` with a cost that sacrifices a permanent of its controller's: one variant per permanent
+        the filter accepts, creatures and noncreature cards alike."""
+        creatures = self.own_sacrifices(t, side, name, where, exclude_source) if self._creature_pays(side, where) else []
+        return creatures + self.own_card_sacrifices(t, side, name, where, exclude_source)
+
     def own_card_sacrifices(self, t: Transition, side: str, name: str, where: Any,
                             exclude_source: bool) -> list[Transition]:
         """`t` sacrificing one noncreature permanent of its controller's ("sacrifice an artifact"):
         one variant per such card of theirs the filter accepts, untapped or tapped. It leaves the
         battlefield, with the counts of its types, for its owner's graveyard (a token: nowhere,
-        CR 111.7); none there, no activation."""
+        CR 111.7); none there, no activation. A quantity read on a sacrificed creature is 0, and a count
+        arc the walker wrote for a creature is the permanent's."""
+        stats = {"bound:power": Lin(0.0), "bound:toughness": Lin(0.0)}
+        inputs = [(f"perms:{side}", w) if p == f"creatures:{side}" else (p, w) for p, w in _bind_arcs(t.inputs, stats)]
+        made = _bind_arcs(t.outputs, stats)
         variants = []
         for card, definition in sorted(self.definitions.get(side, {}).items()):
             if _is_type(definition, "Creature") or _is_type(definition, "Instant") or \
@@ -604,8 +613,8 @@ class CountersBuilder(ManaBuilder):
                 variants.append(Transition(
                     f"{t.id}~{card}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
                     f"{t.label}, sacrificing {card}",
-                    inputs=[*t.inputs, (place, const(1)), *counts], reads=list(t.reads), guards=list(t.guards),
-                    outputs=[*t.outputs, *([] if token else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))])],
+                    inputs=[*inputs, (place, const(1)), *counts], reads=list(t.reads), guards=list(t.guards),
+                    outputs=[*made, *([] if token else [(f"gy:{side}", const(1)), (f"gy:{side}:{card}", const(1))])],
                     generic=t.generic, max_fires=t.max_fires, provenance={**t.provenance, "sacrifices": card}))
         return variants
 
