@@ -159,13 +159,17 @@ def _same_card(wanted: str | None, name: str | None) -> bool:
 def _same_face(t: Transition, action: Action) -> bool:
     """Is a cast option of a card with faces the face the net's cast plays? A face cast on its
     own (`faceOf`) is the option that casts it as an Adventure or names it ("Cast <face> ...");
-    the card's own cast is one that does neither. Any other move fits any option."""
+    the card's own cast is one that does neither. A split card's fused cast is the option marked
+    `fused`, and no other cast is. Any other move fits any option."""
     card = _cast_card(t)
     if t.kind != "cast" or " // " not in str(card):
         return True
     label = _fold(action.label)
     decisions = action.raw.get("decisions") or {}
     faces = [part.strip() for part in _fold(card).split("//")]
+    if t.provenance.get("fused") or decisions.get("fused"):
+        # both halves as one spell: the option names the whole card, not a face
+        return bool(t.provenance.get("fused")) == bool(decisions.get("fused"))
 
     def casts(face: str) -> bool:  # "Cast <face> from hand", "Cast <face>: <modes>", ...
         return label == f"cast {face}" or label.startswith((f"cast {face} ", f"cast {face}:"))
@@ -504,9 +508,6 @@ class NetPlannerAgent(Agent):
                 if zone else [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone") != "graveyard"]
             actions = preferred or actions
             actions = _alternative_cost(t, actions)
-            # a fused split spell is the Engine's fused cast of the card; a half is not
-            fused = bool(t.provenance.get("fused"))
-            actions = [a for a in actions if bool((a.raw.get("decisions") or {}).get("fused")) == fused]
         if t.kind == "land":
             zone = "graveyard" if t.id.endswith("@gy") else "hand"
             actions = [a for a in actions if (a.raw.get("decisions") or {}).get("castSourceZone", "hand") == zone] \

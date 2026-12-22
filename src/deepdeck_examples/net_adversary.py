@@ -281,6 +281,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """Set when a proven line did not match the Engine: the turn it happened and what was
         expected. The net was wrong somewhere, so no proof is searched (nor followed) again that
         turn: Playbook v2 decides, under the expectimax's veto."""
+        self._fused: tuple[Step, list[tuple[int, str, str | None, bool | None]]] | None = None
+        """The plan's next move, a split card's fused cast, and the targets of its later halves
+        (`_fused_aims`): the Engine asks for every half's target with the cast. Read only when
+        that very move is matched, as `_convoke` is."""
         self._discards: list[tuple[str | None, str, bool]] = []
         """The discards the plan makes as its next move resolves (`_plan_discards`): (the card
         whose effect asks them, None for any; the card discarded; discarded instead of the whole
@@ -469,6 +473,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._dredge = _dredge_after(net, plan, step)
         self._riots = _riots_after(net, plan, step)
         self._convoke = _convoke_payment(net, plan, step)
+        self._fused = _fused_aims(net, plan, step)
         self._discards = _plan_discards(net, plan, step)
         start = next((i for i, s in enumerate(plan) if s is step), None)
         rest = [*plan[start + 1:], *self._later] if start is not None else []
@@ -1522,6 +1527,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._equip = _equip_aim(net, steps, step)
         self._riots = _riots_after(net, steps, step)
         self._convoke = _convoke_payment(net, steps, step)  # the expectimax move's own payment
+        self._fused = _fused_aims(net, steps, step)
         actions = self._matching(decision, net, step) or None
         if actions is not None:
             self._await_colours(net, steps, step)
@@ -1541,6 +1547,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if isinstance(copies, str):
             copied = (net.kinds.get((t.side or "me", copies)) or {}).get("card") or copies
             self._copy = (frozenset(_names(str(_acting_card(net, t)))), str(copied))
+        if actions and self._fused is not None and self._fused[0] is step:
+            # the later halves' targets, asked with the cast: an option that aims one elsewhere
+            # is not the plan
+            actions = _fused_options(decision, actions, self._fused[1])
+            if not actions:
+                self.counters["follower.fusedMismatch"] += 1
+                return []
         costs = {a.id: _sacrifice_keys(self._option(decision, a)[0]) for a in actions}
         if actions and isinstance(t.provenance.get("sacrifices"), str) and self._sacrifice:
             # the permanent the plan sacrifices: an option that pays with another one is not the plan
@@ -2567,6 +2580,69 @@ def _convoke_payment(net: PetriNet, plan: Sequence[Step], step: Step | None
             if len(parts) == 3 and parts[0] == "mana" and parts[1] == (t.side or "me"):
                 paid += [(str(card), parts[2])] * (max(1, int(weight.constant() or 1)) * times)
     return step, creatures, paid
+
+
+def _fused_aims(net: PetriNet, plan: Sequence[Step], step: Step | None
+                ) -> tuple[Step, list[tuple[int, str, str | None, bool | None]]] | None:
+    """For `step`, a split card's fused cast, what its later halves aim at: the choices right after
+    it in `plan` (provenance `fuseHalf`), as (the half, the side, the target's card or None for
+    the player, whether it is the permanent the first half aims at). The last is known when the
+    first half changes its target's kind: that kind is the same permanent, its former kind
+    another copy. None for another move."""
+    if step is None or not net.transitions[step.transition].provenance.get("fused"):
+        return None
+    cast = net.transitions[step.transition].provenance
+    aimed, became = cast.get("target"), cast.get("targetKind")
+    start = next((i for i, s in enumerate(plan) if s is step), len(plan))
+    out: list[tuple[int, str, str | None, bool | None]] = []
+    for s in plan[start + 1:]:
+        t = net.transitions[s.transition]
+        if t.kind not in NOT_ACTIONS:
+            break
+        half, kind = t.provenance.get("fuseHalf"), t.provenance.get("target")
+        if not isinstance(half, int):
+            continue
+        if isinstance(kind, str):
+            side = _target_side(net, t, kind)
+            if side is None:
+                continue
+            same: bool | None = None
+            if became and became[1] != aimed:
+                same = True if (side, kind) == tuple(became) else False if (side, kind) == (became[0], aimed) else None
+            out.append((half, side, str((net.kinds.get((side, kind)) or {}).get("card") or kind), same))
+            continue
+        hit = {p.split(":", 1)[1] for p, _ in t.outputs if p.startswith("lifeLost:")}
+        if len(hit) == 1:
+            out.append((half, hit.pop(), None, None))  # its damage to that player
+    return step, out
+
+
+def _fused_options(decision: Decision, actions: Sequence[Action],
+                   aims: Sequence[tuple[int, str, str | None, bool | None]]) -> list[Action]:
+    """The fused casts whose later halves (their decisions are named `fuse<half>:<id>`) aim where
+    the plan does, the one permanent or two the plan means first. An option that names no target
+    for a half cannot be told apart: it stays."""
+    def chosen(action: Action, half: int) -> dict[str, Any]:
+        return {k: v for k, v in (action.raw.get("decisions") or {}).items() if str(k).startswith(f"fuse{half}:")}
+
+    left = list(actions)
+    for half, side, card, same in aims:
+        fitting = []
+        for action in left:
+            slots = chosen(action, half)
+            if card is None:
+                aimed = [player == decision.player_id for player in _target_players(slots)]
+            else:
+                targets = [decision.game.card(i) for i in _target_ids(slots)]
+                aimed = [_holder(c) == decision.player_id for c in targets
+                         if c is not None and _same_card(card, c.name)]
+            if not slots or (side == "me") in aimed:
+                fitting.append(action)
+        if same is not None:
+            fitting = [a for a in fitting
+                       if bool(_target_ids(chosen(a, 0)) & _target_ids(chosen(a, half))) == same] or fitting
+        left = fitting
+    return left
 
 
 def _convokes(decision: Decision, action: Action, creatures: Sequence[tuple[str, str]], sick: bool = False) -> bool:
