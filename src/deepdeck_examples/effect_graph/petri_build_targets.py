@@ -18,6 +18,8 @@ from .petri_combat import defender_of
 from .petri_ir import (
     OPTIONAL_EFFECTS,
     OWN_REMOVALS,
+    GainedExtras,
+    _gained_extras,
     _is_type,
     _keywords,
     _mentions_x,
@@ -161,6 +163,11 @@ def _exile_returns(rule: Any) -> bool:
 
 PAIRED_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "tapPermanent"})
 """The effects an "up to N targets" move may take two creatures with (`_target_pairs`)."""
+
+
+def _more(carried_over: Lin, gained: GainedExtras | None) -> Lin:
+    """A stolen creature's bonus, with the counters the same move puts on it."""
+    return Lin(carried_over.const + (gained.counters if gained else 0.0), carried_over.terms, floor=carried_over.floor)
 
 
 class TargetsBuilder(CountersBuilder):
@@ -739,8 +746,15 @@ class TargetsBuilder(CountersBuilder):
         # damage to "any target" (CR 115.4): a creature of its controller's is one too
         any_target = (decision.get("candidates") or {}).get("kind") == "anyTarget"
         foe = "opponent" if side == "me" else "me"
+        # a gain of control that also untaps its target, gives it haste or puts counters on it
+        # does so on a creature its controller already has (CR 608.2c)
+        gained = _gained_extras(source, path) if effect == "gainControlPermanent" else None
+        if gained is not None and not gained.complete:
+            self.net.unclassified["gainControl:otherEffects"] += 1
         sides = {s for s, allowed in ((foe, "foe" in controllers),
                                       (side, "own" in controllers and (effect in OWN_REMOVALS
+                                                                       or gained is not None and gained.complete
+                                                                       and any(gained[:3])
                                                                        or (mandatory or any_target)
                                                                        and effect == "dealDamage")))
                  if allowed}
@@ -903,6 +917,9 @@ class TargetsBuilder(CountersBuilder):
                 finish = [Guard(f"dmg:{q}:{kind}", ">=", left)]
                 if apart:
                     out += self._shrink_another(base, kept, q, kind, info, hit, effect)
+            if gained is not None and q == side:
+                out += self._own_gained(base, q, kind, gained, str(decision.get("id")))
+                continue
             ready = f"bf:{q}:{kind}"
             leave = [(ready, const(1)), (f"creatures:{q}", const(1)), (f"perms:{q}", const(1))]
             outputs: list[tuple[str, Expr]]
@@ -914,8 +931,10 @@ class TargetsBuilder(CountersBuilder):
                 # the creature comes over with what modifies it (counters, Auras, effects): the
                 # kind's live bonus or malus goes with it
                 outputs = [(f"bf:{side}:{stolen}", const(1)), (f"creatures:{side}", const(1)), (f"perms:{side}", const(1)),
-                           (f"boost:{side}:{stolen}", carried(f"boost:{q}:{kind}")),
-                           (f"tough:{side}:{stolen}", carried(f"tough:{q}:{kind}"))]
+                           (f"boost:{side}:{stolen}", _more(carried(f"boost:{q}:{kind}"), gained)),
+                           (f"tough:{side}:{stolen}", _more(carried(f"tough:{q}:{kind}"), gained))]
+                if gained is not None and gained.counters:
+                    outputs.append((self.net.place(f"ctr:{side}:{stolen}", "rule", side), const(gained.counters)))
             else:
                 inputs = leave
                 zone = {"exilePermanent": "exile", "returnToOwnersHand": "hand"}.get(effect, "gy")
@@ -963,7 +982,8 @@ class TargetsBuilder(CountersBuilder):
                     outputs=[*arcs, *outputs, *self._fell(taken[0][0], q, kind)], generic=base.generic,
                     max_fires=base.max_fires,
                     provenance={**base.provenance, "target": kind, "effect": effect,
-                                **({"picks": returned} if returned else {})},
+                                **({"picks": returned} if returned else {}),
+                                **({"gainedCounters": str(decision.get("id"))} if gained and gained.counters else {})},
                 )
                 out += self._new_controller_statics(made, side, q, kind, info) \
                     if effect == "gainControlPermanent" and q != side else [made]
@@ -1140,6 +1160,36 @@ class TargetsBuilder(CountersBuilder):
                 (f"creatures:{owner}", const(1)), (f"perms:{owner}", const(1)),
                 *self.enters_signal(owner, types, card)], card
 
+    def _own_gained(self, base: Transition, side: str, kind: str, gained: GainedExtras,
+                    decision: str) -> list[Transition]:
+        """A gain of control aimed at a creature its controller already has: control does not
+        change, the rest is done (`_gained_extras`). One variant per place that changes: a tapped
+        creature the move untaps, one just arrived it gives haste, both ready after it; a ready
+        one when it gets counters, or when a trigger reads what the spell targets
+        (`copies_for_each_target`). The counters are its kind's bonus: on one creature only, so
+        no other of the kind is there."""
+        zones = [zone for zone, changes in (("bf", bool(gained.counters or self.target_cast_triggers)),
+                                            ("tapped", gained.untaps), ("new", gained.haste)) if changes]
+        n = gained.counters
+        grown = [(f"boost:{side}:{kind}", carried_const(n)), (f"tough:{side}:{kind}", carried_const(n)),
+                 (self.net.place(f"ctr:{side}:{kind}", "rule", side), const(n))] if n else []
+        out = []
+        for zone in zones:
+            here = f"{zone}:{side}:{kind}"
+            others = tuple((-1.0, f"{z}:{side}:{kind}", False) for z in BATTLEFIELD_ZONES if z != zone)
+            alone = [Guard(here, "<=", Lin(1.0, others, floor=-BIG_GUARD))] if n else []
+            moves = zone != "bf"
+            out.append(Transition(
+                f"{base.id}@{kind}{'@' + zone if moves else ''}:mine", base.kind, base.side, base.card,
+                f"{base.label} -> {kind} (mine already)",
+                inputs=[*base.inputs, *([(here, const(1))] if moves else [])],
+                reads=[*base.reads, *([] if moves else [(here, const(1))])], guards=[*base.guards, *alone],
+                outputs=[*base.outputs, *([(f"bf:{side}:{kind}", const(1))] if moves else []), *grown],
+                generic=base.generic, max_fires=base.max_fires,
+                provenance={**base.provenance, "target": kind, "effect": "gainControlPermanent",
+                            **({"gainedCounters": decision} if n else {})}))
+        return out
+
     def _follow_target(self, variants: list[Transition], decision: Mapping[str, Any], effect: str,
                        sides: set[str], side: str) -> None:
         """Lineage of a target: each variant aimed at a creature kind records the target's id (its
@@ -1157,8 +1207,10 @@ class TargetsBuilder(CountersBuilder):
                       if p.split(":", 2)[1:] == [s, kind]), None)
             if q is None:
                 continue
-            if effect == "gainControlPermanent":
-                where: tuple[str, str] | None = next(
+            if effect == "gainControlPermanent" and q == side:
+                where: tuple[str, str] | None = (q, kind)  # its controller's already
+            elif effect == "gainControlPermanent":
+                where = next(
                     ((side, p.split(":", 2)[2]) for p, _ in t.outputs if p.startswith(f"bf:{side}:stolen:")), None)
             elif t.provenance.get("pumpedKind"):
                 where = (q, str(t.provenance["pumpedKind"]))  # pumped alone: in its pumped kind
