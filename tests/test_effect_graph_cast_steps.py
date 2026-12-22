@@ -121,12 +121,15 @@ def _reached(net: PetriNet, marking: Mapping[str, float], depth: int, own_turn_m
 
 
 @pytest.mark.parametrize("spell", ["Rite", "Toll"])
-def test_the_steps_add_up_to_every_cast_of_the_whole_net(spell: str) -> None:
+def test_the_steps_add_up_to_every_cast_of_the_whole_net(spell: str, capsys: pytest.CaptureFixture[str]) -> None:
     whole, steps = _built(False, spell), _built(True, spell)
     assert split_casts(steps) and not split_casts(whole)
     assert differences(whole, steps) == []  # ids, arcs, guards, limits: every cast, playable now or not
     casts = [t for t in whole.transitions.values() if t.card == spell and t.kind == "cast"]
     held = [t for t in steps.transitions.values() if t.card == spell]
+    with capsys.disabled():
+        print(f"\n{spell}, five creatures of mine: {len(whole.transitions)} -> {len(steps.transitions)}, casts {len(casts)}, "
+              f"variants apart {sum(len(c.apart) for c in split_casts(steps))}, whole {steps.whole_casts}")
     assert len(held) * 2 < len(casts)  # a sum, not a product
 
 

@@ -1123,8 +1123,11 @@ large net. With `DEEPDECK_CAST_STEPS=1` the net holds a cast of mine of that sha
 - **Left whole:** an opponent's casts, a cast that reads a number from the creature sacrificed, and
   one that is kicked or gives counters on the way.
 
-On the invented cards of `tests/test_effect_graph_cast_steps.py` the net goes from 8,953 to 2,116
-transitions with a damage spell, and from 4,048 to 1,966 with a destroy spell.
+`PetriNet.whole_casts` names the casts that could not be split, and says why. On the small decks of
+`tests/test_effect_graph_cast_steps.py` (two or three creatures of mine, two of theirs) none is left
+whole, and the net goes from 1,442 to 672 transitions when no sacrifice sets off a trigger, from 2,236
+to 1,028 with a creature that has a death trigger, from 1,962 to 1,112 with a watcher of deaths, from
+3,134 to 1,382 with undying. The share kept falls as the deck has more creatures.
 
 ### Which answers the opponent gets
 
