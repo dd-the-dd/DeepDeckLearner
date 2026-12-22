@@ -101,11 +101,11 @@ def _card_move_place(place: str, side: str, card: str) -> bool:
 
 def _effect_takes(t: Transition) -> list[tuple[str, Expr]]:
     """What the effect of `t` takes, not its costs: cards off a library, the opponent's things, and
-    amounts read on the board (the creatures a sweep destroys). Taken as it resolves, once the
-    triggers above it have."""
+    amounts summed over the board (the creatures a sweep destroys; not a cost's sacrifice, at most
+    one of those counted). Taken as it resolves, once the triggers above it have."""
     return [(place, weight) for place, weight in t.inputs if place.startswith(("lib:", "libTop:"))
             or place.split(":")[1:2] == [_other(str(t.side))]
-            or weight.constant() is None and place.startswith(("creatures:", "perms:", "lands:", "artifacts:"))]
+            or isinstance(weight, Lin) and weight.terms and place.startswith(("creatures:", "perms:", "lands:", "artifacts:"))]
 
 
 def _own_place(place: str, side: str, card: str) -> bool:
