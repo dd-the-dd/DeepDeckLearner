@@ -769,6 +769,24 @@ def test_a_favourable_match_is_refused_when_the_node_assumes_a_keyword_the_view_
     assert node is root  # the Engine has not made the move: only the exact match counts
 
 
+def test_a_favourable_divergence_is_logged_only_for_the_node_followed() -> None:
+    net, _ = position(["Wurm", "Ox"])
+    search = AndOrSearch(net, "me")
+    engine = decision("priority", "precombatMain", [], [])
+    # a trigger adds a mana: once the Engine has made it, the node before it reads one mana short
+    root, later, line = _line_to(net, {"mana:me": 1.0, "mana:me:R": 1.0})
+    agent = AdversarialPlannerAgent(Stub())
+    agent._observed = lambda net_, decision_, marking_: view(net, later.marking)  # type: ignore[method-assign]
+    assert agent._follow(search, line, engine, later.marking) == (later, [])
+    assert not agent.divergences and not agent.counters["line.favourable"]  # the node followed agrees exactly
+    # one mana more than the node followed: logged, once
+    more = {**later.marking, "mana:me": 2.0, "mana:me:R": 2.0}
+    agent._observed = lambda net_, decision_, marking_: view(net, more)  # type: ignore[method-assign]
+    assert agent._follow(search, line, engine, more) == (later, [])
+    assert [(d["quantity"], d["predicted"], d["observed"]) for d in agent.divergences] == [("manaLeft:me", 1.0, 2.0)]
+    assert agent.counters["line.favourable"] == 1
+
+
 
 def test_the_line_goes_on_in_the_branch_of_the_block_the_engine_shows() -> None:
     from deepdeck_examples.effect_graph.search import Step
