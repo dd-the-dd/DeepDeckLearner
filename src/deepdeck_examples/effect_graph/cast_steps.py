@@ -393,8 +393,11 @@ class Plan:
     """The pairs made that wait on the stack: other transitions stand for them."""
     loud: dict[str, bool] = field(default_factory=dict)
     taken: dict[tuple[str, str], bool] = field(default_factory=dict)
-    broken: bool = False
-    """The variants made do not tell what the others do."""
+    why: str = ""
+    """Why the variants made do not tell what the others do: the first reason found, none if they do."""
+
+    def fails(self, why: str) -> None:
+        self.why = self.why or why
 
     @property
     def found(self) -> Classes:
@@ -423,7 +426,8 @@ class Plan:
         """Whether a variant's sacrifice sets off a trigger, and whether its target can be taken:
         each must be the same with every other choice."""
         group = self.groups[unit]
-        self.broken |= self.loud.setdefault(tag, loud) != loud or self.taken.setdefault(group, taken) != taken
+        if self.loud.setdefault(tag, loud) != loud or self.taken.setdefault(group, taken) != taken:
+            self.fails(f"whether it waits depends on more than one choice: {self.heads[unit]}{tag}")
 
 
 @dataclass
@@ -438,7 +442,8 @@ class Waiting:
     def cast(self, place: str, t: Transition) -> None:
         """`t`, the cast that names its target at `place`."""
         unit = f"{':'.join(self.group)}@{place}"
-        self.plan.broken |= self.plan.where.setdefault(unit, (self.head, self.group)) != (self.head, self.group)
+        if self.plan.where.setdefault(unit, (self.head, self.group)) != (self.head, self.group):
+            self.plan.fails(f"two casts at one target: {t.id}")
         self.plan.ids[unit, self.tag] = t.id
         t.provenance = {**t.provenance, TAG: (self.plan.name, unit, self.tag)}
 
@@ -457,8 +462,9 @@ def wait(plans: Mapping[str, Plan], variants: Sequence[Transition], base: Transi
     units = {unit for _, unit, _ in planned}
     group = p.group(planned[0][1])
     p.waiting |= {(unit, tag) for unit in units}
-    p.broken |= None in tags or {(name, s) for name, _, s in planned} != {(p.name, tag)} or \
-        units != {i for i, other in enumerate(p.groups) if other == group} or not base.id.endswith(tag)
+    if None in tags or {(name, s) for name, _, s in planned} != {(p.name, tag)} or \
+            units != {i for i, other in enumerate(p.groups) if other == group} or not base.id.endswith(tag):
+        p.fails(f"not every way to aim at the target: {base.id} at {group}")
     return Waiting(p, group, tag, base.id[:len(base.id) - len(tag)])
 
 
@@ -549,37 +555,39 @@ def split(net: PetriNet, plans: Mapping[str, Plan]) -> set[str]:
         return set()
     groups: dict[Key, dict[tuple[Row, str], Transition]] = defaultdict(dict)
     fixed: dict[Key, tuple[Any, ...]] = {}
-    failed = {name for name, p in plans.items() if p.broken}
-    made: dict[str, tuple[str, Unit, str]] = {}
-    for name, p in plans.items():
-        for (unit, tag), tid in p.ids.items():
-            if tid in made:
-                failed |= {name, made[tid][0]}
-            made[tid] = (name, unit, tag)
+    made: dict[str, Plan] = {}
+    for p in plans.values():
+        for tid in p.ids.values():
+            if made.setdefault(tid, p) is not p:
+                p.fails(f"one id for two casts: {tid}")
     resolutions = {id(t) for steps in net.resolvers.values() for t in steps}
     for t in net.transitions.values():
         planned = t.provenance.get(TAG)
         if planned is None:
             # a move made from a variant that does not say so (its resolution is known by its place)
             if id(t) not in resolutions:
-                failed |= {name for name, p in plans.items() if name in t.id and name not in failed
-                           and any(tid in t.id for tid in p.ids.values())}
+                for name, p in plans.items():
+                    if name in t.id and any(tid in t.id for tid in p.ids.values()):
+                        p.fails(f"a move made from a variant: {t.id}")
             continue
         name, unit, tag = planned
         p, first = plans[name], plans[name].ids.get((unit, tag))
         if first is None or t.kind != "cast" or not t.id.startswith(first) or t.max_fires is not None:
-            failed.add(name)
+            p.fails(f"no longer the cast it was: {t.id} ({t.kind})")
             continue
         kind = ("" if isinstance(unit, int) else "~waits") + ("~loud" if p.loud.get(tag) else "")
         row = (unit, t.id[len(first):])
         key = next((k for k, same in fixed.items() if k[:2] == (name, kind) and same == _fixed(t)), (name, kind, row[1]))
         if (row, tag) in groups[key] or fixed.setdefault(key, _fixed(t)) != _fixed(t):
-            failed.add(name)
+            p.fails(f"two variants of one pair: {t.id}")
         groups[key][row, tag] = t
     for name, p in plans.items():
         there = {(unit, tag) for (of, _, _), group in groups.items() if of == name for (unit, _), tag in group}
-        if not p.covers() or any((pair in there) == (pair in p.waiting) for pair in p.ids):
-            failed.add(name)  # (a variant some pass took away)
+        if not p.covers():
+            p.fails("a target made with no creature of one class")
+        if (gone := next((p.ids[pair] for pair in p.ids if (pair in there) == (pair in p.waiting)), None)) is not None:
+            p.fails(f"a variant is gone, or there twice: {gone}")
+    failed = {name for name, p in plans.items() if p.why}
     casts: dict[str, tuple[SplitCast, list[Transition]]] = {}
     apart: set[str] = set()
     for key, group in groups.items():
@@ -596,6 +604,8 @@ def split(net: PetriNet, plans: Mapping[str, Plan]) -> set[str]:
                         apart.add(f"{target.head}{step.tag}{target.number}")
     answers = _answers(net, groups, casts) if not failed else {}
     if answers is None:
+        for p in plans.values():
+            p.fails("whether it answers what waits depends on both choices")
         return set(plans)
     if failed or not casts:
         return failed
@@ -669,6 +679,7 @@ def _fit(p: Plan, key: Key, group: Mapping[tuple[Row, str], Transition]) -> Spli
     # every creature of the class, each target with all those it was made with: a pass kept or
     # changed whole rows, or the variants are no product
     if set(tags) != p.tags(loud) or any({tag for row, tag in group if row == u} != p.tags(loud, u[0]) for u in units):
+        p.fails(f"{kind}{added}: a pass changed some variants of a target and not the others: {sorted(t.id for t in group.values())[:3]}")
         return None
     items = {pair: _items(t) for pair, t in group.items()}
     bags = {pair: Counter(found) for pair, found in items.items()}
@@ -681,11 +692,14 @@ def _fit(p: Plan, key: Key, group: Mapping[tuple[Row, str], Transition]) -> Spli
     while len(aims) < len(units) or len(paid) < len(tags):
         pair = next(((u, j) for u, j in order if (u in aims) != (j in paid)), None)
         if pair is None:
-            return None  # nothing ties the two parts of the table
+            p.fails(f"{kind}{added}: two parts with nothing in common")
+            return None
         u, j = pair
         if (p.group(u[0]), j) in p.doubtful and not all(
                 (u, other) in group if j in paid else (other, j) in group for other in (tags if j in paid else units)):
-            return None  # it would be read from a pair that may be tied, and some others were not made
+            # it would be read from a pair that may be tied, and some others were not made
+            p.fails(f"{kind}{added}: only seen in a pair that may be tied: {group[pair].id}")
+            return None
         bag, seen = Counter(bags[pair]), group[pair]
         if j in paid:
             bag.subtract(paid[j].bag)
@@ -698,6 +712,7 @@ def _fit(p: Plan, key: Key, group: Mapping[tuple[Row, str], Transition]) -> Spli
     pay = Counter(low_aim)
     pay.update(low_paid)
     if any(n < 0 for n in pay.values()):
+        p.fails(f"{kind}{added}: no common cost")
         return None
 
     def own(side: _Side, low: Counter[Item]) -> list[Item]:
@@ -734,10 +749,12 @@ def _fit(p: Plan, key: Key, group: Mapping[tuple[Row, str], Transition]) -> Spli
     for (u, j), t in group.items():
         move, _ = cast.move(at[u], of[j])
         if move.id != t.id:
+            p.fails(f"{kind}{added}: {t.id} is not named {move.id}")
             return None
         if Counter(_items(move)) != bags[u, j] or move.transfers != t.transfers or move.label != t.label or \
                 not _same_provenance(move.provenance, provenances[u, j]):
             if not _explained(p, u, j):
+                p.fails(f"{kind}{added}: {t.id} is not the sum of its steps")
                 return None
             apart.add((at[u].id, of[j].id))
     return replace(cast, apart=frozenset(apart), made={})

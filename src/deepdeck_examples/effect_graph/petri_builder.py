@@ -271,7 +271,7 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
     `known_depth`: how many cards on top of a library the net keeps known in order, at least
     `KNOWN_DEPTH` and at most `KNOWN_DEPTH_CAP` (`known_library_depth` reads it from a decision)."""
     seed: dict[tuple[str, str], Mapping[str, Any]] | None = None
-    whole: set[str] = set()
+    whole: dict[str, str] = {}
     classes: dict[str, Classes] = {}
     tries: Counter[str] = Counter()
     again = KIND_PASSES - 1
@@ -286,14 +286,14 @@ def build_petri_net(deck_a: Sequence[Mapping[str, Any]], deck_b: Sequence[Mappin
             again -= 1
             seed = {key: dict(info) for key, info in net.kinds.items()}
         elif not builder.unsplit:
-            net.whole_casts = frozenset(whole)
+            net.whole_casts = whole
             return net
         else:
             # a cast that could not be held as steps: once more with the classes this build found,
             # if its variants were chosen by others, then with every variant of it
             tries.update(builder.unsplit)
-            whole |= {name for name in builder.unsplit if tries[name] > 2
-                      or builder.cast_plans[name].classes == builder.cast_plans[name].found}
+            whole.update((name, builder.cast_plans[name].why) for name in sorted(builder.unsplit) if tries[name] > 2
+                         or builder.cast_plans[name].classes == builder.cast_plans[name].found)
 
 
 KIND_PASSES = 3

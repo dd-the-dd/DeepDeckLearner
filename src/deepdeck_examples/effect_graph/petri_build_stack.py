@@ -307,8 +307,8 @@ class StackBuilder(CombatBuilder):
         a permanent it sacrifices leave or die (its own, another's, an Aura on it, one an effect
         created, undying and persist), or one that watches me discard."""
         side = "me"
-        if t.side != side or t.kind not in {"cast", "activate"}:
-            return False
+        if t.side != side or t.kind not in {"cast", "activate"} or t.provenance.get("hold"):
+            return False  # `~hold` pays its costs in a step of its own already
         gone, cards = self._cost_kinds(t)
         if cards and self.listeners.get(f"playerDiscardedCard:{side}"):
             return True
@@ -391,8 +391,10 @@ class StackBuilder(CombatBuilder):
         """A move of mine with no creature target whose cost may set off a trigger (`_cost_sets_off`)
         waits on the stack as a targeted one does (`held_targets`): `~cast` pays, the triggers of
         the cost resolve, then `~resolve` does the rest. Its other choices (a card in a graveyard)
-        are taken as it is cast."""
+        are taken as it is cast. It may answer an activation held on the stack
+        (`held_paid_activations`), and is then above it."""
         lock = "stack:me"
+        below = self._held_below()
         for t in list(self.net.transitions.values()):
             if self._held_mark(t) is None and self._cost_sets_off(t):
                 if any((q, str(t.provenance.get("target"))) in self.net.kinds for q in self.net.players) or \
@@ -410,7 +412,12 @@ class StackBuilder(CombatBuilder):
                 self.net.add(replace(
                     t, id=f"{t.id}~cast", label=f"{t.label} (on the stack)", outputs=[(mark, const(1)), (lock, const(1)), *paid],
                     inputs=list(t.inputs), reads=list(t.reads), transfers=[], resets=[],
-                    guards=[*t.guards, Guard(lock, "<=", const(0), ORDER)], provenance={**t.provenance, "held": mark}))
+                    guards=[*t.guards, Guard(lock, "<=", below, ORDER)], provenance={**t.provenance, "held": mark}))
+
+    def _held_below(self) -> Lin:
+        """How many of the moves on my stack (`stack:me`) are activations held for an answer."""
+        return Lin(0.0, tuple((1.0, p, False) for p in sorted(self.net.places)
+                              if p.startswith("pending:me:") and ":paid" in p))
 
     def cost_asks(self) -> None:
         """The triggers of mine that ask me something, by place, and the moves that answer
@@ -592,7 +599,8 @@ class StackBuilder(CombatBuilder):
                  or p.startswith("pending:me:") and p not in self.net.hold_answers]
         for t in moves.values():
             if t.kind == "resolve" and t.provenance.get("pending") in self.net.hold_answers:
-                t.guards += first  # what came after it on the stack resolves before it (CR 405.5)
+                # what came after it on the stack resolves before it (CR 405.5)
+                t.guards += [*first, Guard("stack:me", "<=", self._held_below(), ORDER)]
             elif t.provenance.get("paid"):
                 t.guards += [g for g in first if not g.place.startswith("pending:")]
             elif t.side == "me" and (t.kind in {"attack", "land"} or any(

@@ -224,7 +224,7 @@ def test_the_same_answers_while_something_of_mine_waits(case: str, monkeypatch: 
             marking.update({trigger.inputs[0][0]: 1, "atk:me:Chanter": 1, "bf:me:Chanter": 0})
         nets.append(net)
         reached.append(_reached(net, marking, 3, own_turn_moves=True))
-    assert split_casts(nets[1]) and not split_casts(nets[0])
+    assert not nets[1].whole_casts and split_casts(nets[1]) and not split_casts(nets[0])
     assert differences(*nets) == []
     assert reached[0] == reached[1]
     answered = [here for here, moves in reached[1].items() for steps, _ in moves if ":Toll" in steps[-1][0]
@@ -251,7 +251,7 @@ def test_a_cast_whose_variants_are_no_sum_is_built_whole(monkeypatch: pytest.Mon
     monkeypatch.setenv("DEEPDECK_CAST_STEPS", "1")
     monkeypatch.setattr(cast_steps, "_fit", spoiled)
     net = build_petri_net([RITE, *MINE] * 4, [BEAR, OGRE, WOLF] * 7)
-    assert asked and net.whole_casts == {"cast:me:Rite"} and not split_casts(net) and "tied" not in net.places
+    assert asked and set(net.whole_casts) == {"cast:me:Rite"} and not split_casts(net) and "tied" not in net.places
     assert differences(_built(False, "Rite"), net) == []
 
 
@@ -343,7 +343,8 @@ def test_a_cast_that_waits_for_its_costs_triggers_is_split_exactly(
               f"{sum(len(c.apart) for c in casts)}; builds {len(failed)}, of them failed {sum(map(bool, failed))}")
     assert differences(whole, steps) == []
     assert not steps.whole_casts
-    assert {c.name.removeprefix("cast:me:Rite") for c in casts} == classes
+    # (one product more for each when {R} pays the generic part)
+    assert {c.name.removeprefix("cast:me:Rite").removesuffix("@gen:R") for c in casts} == classes
     assert reached[0] == reached[1]
     cast = [find_move(steps, taps[-1][0]) for moves in reached[1].values() for taps, _ in moves]
     assert any(t is not None and t.kind == "cast" and t.provenance.get("target") == t.provenance.get("sacrifices") == "Bear"

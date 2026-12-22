@@ -285,8 +285,8 @@ class PetriNet:
         changed after: two searches on one net share it. Not sent to a worker."""
         # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
         self.resolvers: dict[str, list[Transition]] = {}
-        self.whole_casts: frozenset[str] = frozenset()
-        """The casts that could not be held as steps (`cast_steps`): the net has all their variants."""
+        self.whole_casts: dict[str, str] = {}
+        """The casts that could not be held as steps (`cast_steps`), and why: the net has all their variants."""
         self.cost_held: set[str] = set()
         """The `held:` places of the moves whose cost may set off a trigger (`StackBuilder._costs_paid`)."""
         self.held_top = ""
