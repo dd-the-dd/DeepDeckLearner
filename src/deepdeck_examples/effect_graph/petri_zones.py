@@ -64,7 +64,7 @@ difference the Engine shows) and until end of turn (`boostEot`, `toughEot`: a pu
 
 COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "helpTough", "firstB", "fallen", "gone",
                   "carried", "marked", "assigned", "takeLethal", "takeRest", "split", "pool", "blockedKind", "struckOnce",
-                  "fatal")
+                  "fatal", "pooled")
 """The combat bookkeeping places of an attacking player, dropped at the end of combat."""
 
 

@@ -16,6 +16,7 @@ from .petri_build_combat import CombatBuilder
 from .petri_ir import (
     _controller_of_self,
     _copies_for_each_target,
+    _good_or_bad,
     _is_type,
     _keyword_abilities,
     _kicker,
@@ -284,27 +285,66 @@ class StackBuilder(CombatBuilder):
         gone, cards = self._cost_kinds(t)
         if cards and self.listeners.get(f"playerDiscardedCard:{side}"):
             return True
-        for kind in gone:
-            info, card = self.net.kinds.get((side, kind)), self._card_of(side, kind)
-            definition = self.definitions.get(side, {}).get(card) or {}
-            creature = info is not None or _is_type(definition, "Creature")
-            if creature and any(a.get("kind") in {"undying", "persist"} for a in _keyword_abilities(definition)):
+        return any(self._death_sets_off(side, kind) or any(
+            "gy" in self.attached_zones.get(place, {"gy"}) and any(p in self.net.places for p in (
+                f"enchants:{q}:{name}:{side}:{kind}", f"carry:{q}:{name}:{kind}"))
+            for place, q, name in self.attached_deaths) for kind in gone)
+
+    def _death_sets_off(self, side: str, kind: str) -> bool:
+        """Whether a permanent of `side`'s kind going to the graveyard may set off a trigger that is
+        not on an attachment of its own: one that watches it, undying, persist, or one installed."""
+        info, card = self.net.kinds.get((side, kind)), self._card_of(side, kind)
+        definition = self.definitions.get(side, {}).get(card) or {}
+        creature = info is not None or _is_type(definition, "Creature")
+        if creature and any(a.get("kind") in {"undying", "persist"} for a in _keyword_abilities(definition)):
+            return True
+        for w in self.watchers:
+            if w["died"] and not creature:
+                continue
+            if w["side"] == side and w["card"] == card if w["self"] else \
+                    side in w["sides"] and self._watched(side, card, creature, _counter_filter(w["where"])[0]):
                 return True
-            for w in self.watchers:
-                if w["died"] and not creature:
+        return any((creature or spec["event"].get("kind") != "permanentDied") and
+                   self._watched(side, card, creature, _counter_filter(spec["event"].get("where"))[0])
+                   for spec in self.installed.values())
+
+    def death_gains(self) -> None:
+        """My creature kinds whose death may set off a trigger, before combat is built
+        (`PetriNet.death_gains`); every one of them when an attachment's trigger may."""
+        self.net.death_gains = {(side, kind) for side, kind in self.net.kinds if side == "me" and (
+            bool(self.attached_deaths) or self._death_sets_off(side, kind))}
+
+    def unsure_deaths(self) -> None:
+        """A creature of mine that dies only if damage dealt to two of its kind is added up
+        (`petri_combat._deaths`, `unsure`) may be alive: it leaves, the worse case, and gives me
+        nothing. Its card is in no graveyard and the triggers that may help me do not fire; those
+        that are bad for me do. One that does both, or is not read, makes the death `approxDeath`.
+        Run once every death trigger is on the moves."""
+        for t in self.net.transitions.values():
+            if not t.provenance.get("unsure") or not any(p == "perms:me" for p, _ in t.inputs):
+                continue  # not one, or its regeneration
+            kept: list[tuple[str, Expr]] = []
+            unread = False
+            for place, weight in t.outputs:
+                zone, _, rest = place.partition(":")
+                side = rest.split(":", 1)[0]
+                if zone in {"pooled", "fallen"}:  # the combat's own counts
+                    kept.append((place, weight))
                     continue
-                if w["side"] == side and w["card"] == card if w["self"] else \
-                        side in w["sides"] and self._watched(side, card, creature, _counter_filter(w["where"])[0]):
-                    return True
-            for place, q, name in self.attached_deaths:
-                if "gy" in self.attached_zones.get(place, {"gy"}) and any(p in self.net.places for p in (
-                        f"enchants:{q}:{name}:{side}:{kind}", f"carry:{q}:{name}:{kind}")):
-                    return True
-            for spec in self.installed.values():
-                if (creature or spec["event"].get("kind") != "permanentDied") and \
-                        self._watched(side, card, creature, _counter_filter(spec["event"].get("where"))[0]):
-                    return True
-        return False
+                good = 1 if (side == "me") != (zone == "lifeLost") else -1
+                if zone == "trig":
+                    name, _, index = rest.split("@", 1)[0].partition(":")[2].rpartition(":")
+                    rules = [r for r in (self.definitions.get(side, {}).get(name) or {}).get("rules") or []
+                             if isinstance(r, Mapping)]
+                    sign = 1 if index in {"undying", "persist"} else \
+                        _good_or_bad(rules[int(index)].get("effects")) if index.isdigit() and int(index) < len(rules) else 0
+                    unread = unread or not sign
+                    good = sign * (1 if side == "me" else -1) or good
+                if good < 0:
+                    kept.append((place, weight))
+            if unread:
+                kept.append((self.net.place("approxDeath", "rule", None, conserved=False), const(1)))
+            t.outputs = kept
 
     def _costs_paid(self, mark: str, base: Transition, variants: Sequence[Transition]) -> tuple[
             list[tuple[str, Expr]], list[Transition]]:

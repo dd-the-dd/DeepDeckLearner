@@ -114,7 +114,8 @@ def test_a_death_trigger_reads_the_power_of_the_kind_that_died() -> None:
     assert ("me", pumped) in net.kinds
     split = f"trig:me:Sparker:0@{pumped}"
     dies = [t for t in net.transitions.values() if t.kind == "die" and any(p == f"dmg:me:{pumped}" for p, _ in t.inputs)]
-    assert dies and all(any(p == split for p, _ in t.outputs) for t in dies)
+    # a death that may not be one (damage added up over two of them) fires nothing that helps me
+    assert dies and all(any(p == split for p, _ in t.outputs) != bool(t.provenance.get("unsure")) for t in dies)
     assert not any(p == "trig:me:Sparker:0" for t in net.transitions.values() for p, _ in t.outputs)
     marking = main(net, **{split: 1, f"boostEot:me:{pumped}": 2})
     after = net.fire(marking, f"trigger:me:Sparker:0@{pumped}")

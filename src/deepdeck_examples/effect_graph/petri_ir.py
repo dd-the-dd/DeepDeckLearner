@@ -566,6 +566,45 @@ def _x_entering(definition: Mapping[str, Any]) -> list[dict[str, Any]]:
     return options if len({o["x"] for o in options}) > 1 else []
 
 
+def _whose(player: Any) -> int:
+    """1 for the controller of the rule's source, -1 for its opponents, 0 for another player or one not read."""
+    node = player if isinstance(player, Mapping) else {}
+    if node.get("kind") == "you" or node.get("kind") == "controllerOf" and (node.get("object") or {}).get("kind") == "self":
+        return 1
+    return -1 if node.get("kind") in {"opponentsOf", "opponent"} else 0
+
+
+GIVES = {"gainLife": "player", "drawCards": "player", "createTokens": "controller", "addMana": "player"}
+"""The effects that are good for the player they name (the field that names them)."""
+TAKES = {"loseLife": "player", "discardCards": "player", "sacrificePermanents": "player", "dealDamage": "target"}
+"""The effects that are bad for the player they name."""
+
+
+def _good_or_bad(effects: Any) -> int:
+    """What a trigger's effects do for its controller: 1 when all are good, -1 when all are bad, 0 when
+    they are mixed or one is not read. An effect its controller may decline is never bad."""
+    signs: set[int] = set()
+    for effect in effects or []:
+        node = effect if isinstance(effect, Mapping) else {}
+        kind = str(node.get("kind"))
+        if kind == "optionalEffects" and _whose(node.get("player")) == 1:
+            signs.add(1)
+        elif kind in GIVES:
+            signs.add(_whose(node.get(GIVES[kind]) or ({"kind": "you"} if kind == "addMana" else None)))
+        elif kind in TAKES:
+            hit = node.get(TAKES[kind])
+            if kind == "dealDamage" and isinstance(hit, Mapping) and hit.get("kind") == "player":
+                hit = hit.get("player")
+            signs.add(-_whose(hit))
+        elif kind == "moveTriggeringCard" and node.get("to") in {"battlefield", "hand"} or kind == "moveCards" and \
+                (node.get("cards") or {}).get("kind") == "triggeringCard" and \
+                (node.get("to") or {}).get("kind") in {"battlefield", "hand"}:
+            signs.add(1)  # the card that left comes back (its own)
+        else:
+            signs.add(0)
+    return signs.pop() if len(signs) == 1 else 0
+
+
 def _token_key(token: Any) -> str:
     import json
 

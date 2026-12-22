@@ -22,7 +22,8 @@ from collections.abc import Iterable
 from .petri import Expr, Lin, PetriNet, Transition, expr_reads
 
 COMBAT_PLACES = ("atk:", "struck:", "pair:", "owedA:", "owedB:", "owedH:", "blockedKind:", "blocking:", "firstB:",
-                 "help:", "helped:", "helpTough:", "fallen:", "gone:", "struckOnce:", "fatal:", "marked:", "carried:", "pool:", "split:",
+                 "help:", "helped:", "helpTough:", "fallen:", "gone:", "struckOnce:", "fatal:", "pooled:",
+                 "marked:", "carried:", "pool:", "split:",
                  "dmg:", "dmgEach:", "doom:", "swept:", "phase:", "Alive:", "Lost:", "trig:", "below:", "held:")
 """Places that are the combat, the turn or a pending effect: a move that writes one is never `inert`."""
 CONTROL_RESETS = ("drawing:",)

@@ -244,6 +244,9 @@ class PetriNet:
         self.counter_grants: dict[str, list[tuple[str, str]]] = defaultdict(list)
         """Per side, (keyword, source card): a keyword the source gives each creature of its
         controller's with a +1/+1 counter (`ctr:side:kind` counts a kind's counters)."""
+        self.death_gains: set[tuple[str, str]] = set()
+        """My creature kinds whose death may set off a trigger: combat tells a death that is certain
+        from one that rests on damage added up over several of them (`petri_combat._deaths`)."""
         self.equipment: dict[tuple[str, str], dict[str, Any]] = {}
         self.aura_kinds: dict[tuple[str, str, str, str], str] = {}
         """(Aura's side, Aura, creature's side, kind) -> the derived kind that Aura puts a creature of
