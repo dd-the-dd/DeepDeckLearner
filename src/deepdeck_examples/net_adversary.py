@@ -286,6 +286,11 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """The line's node `_held_line` found, for the decision being answered."""
         self._later: list[Step] = []
         """The plan's steps after the move being paid for (`_pay`): its rest, once it is made."""
+        self._event_cards: dict[str, str] = {}
+        """Triggers seen on the stack (their id) -> the card their event names (`_planned_optional`)."""
+        self._answered: set[str] = set()
+        """Triggers on the stack whose "you may" was answered: their step has left the rest of the
+        plan, or it has none (`_note_resolved`)."""
         self._rest: tuple[PetriNet, list[Step]] | None = None
         self._resolved_before: int | None = None  # `_note_resolved`: the last event it has seen
         """The plan's steps after its last move played (`_first_action`), in its net: what the
@@ -492,6 +497,26 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._payments = _trigger_payments(net, steps, first)
             self._rest = (net, steps[1:]) if len(steps) > 1 else None
         return plan
+
+    def _undeclared(self, decision: Decision, left: Sequence[tuple[str | None, str | None]]) -> None:
+        """The proven line's declarations the Engine does not allow: the position is not the one
+        the line needs, so the line is dropped (the next decision proves again)."""
+        super()._undeclared(decision, left)
+        move = "attack" if decision.kind == "attackers" else "block"
+        self._left_line(decision, [Divergence(f"{move}:me:{(attacker if move == 'attack' else blocker) or '?'}",
+                                              1.0, 0.0, primitive=move)
+                                   for attacker, blocker in left])
+
+    def _left_line(self, decision: Decision, divergences: Sequence[Divergence]) -> None:
+        """The follower could not play the proven line's next step: record it and drop the line."""
+        if self._line is None:
+            return
+        self.counters["line.mismatch"] += 1
+        for d in divergences:
+            self.counters[f"divergence.{d.primitive or 'line'}"] += 1
+        self.divergences = [*self.divergences, *({"turn": decision.game.turn, **d.to_dict()}
+                                                 for d in divergences)][-MAX_DIVERGENCES:]
+        self._line = None
 
     def _search_plan(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
         started = time.perf_counter()
@@ -1857,6 +1882,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self._planned_trigger_player(decision) or self._planned_dredge(decision) or \
             self._planned_riot(decision) or \
             self._planned_return(decision) or self._planned_payment(decision) or \
+            self._planned_optional(decision) or \
             self._planned_discards(decision) or \
             self._planned_proliferate(decision) or self._planned_delve(decision) or \
             self._planned_trigger_order(decision) or self._planned_copy_target(decision)
@@ -1982,6 +2008,52 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         return self._aimed_choice(decision, options[0], "planned.payment",
                                   f"{options[0].label or options[0].id}: the plan's trigger "
                                   f"{('declines' if declined else 'accepts') if optional else 'does not pay' if declined else 'pays'}.")
+
+    def _planned_optional(self, decision: Decision) -> DecisionResponse | None:
+        """A trigger's "you may" as it resolves (the Engine's `optionalAction` choice): done when
+        the rest of the plan (`_rest`), before my next move, resolves that trigger and accepts it.
+        The trigger is told by its card and, when both are known, by the card its event names. One
+        the plan never resolves is declined: the net leaves it waiting, which does nothing. A
+        trigger the net does not have is not answered here."""
+        if self._rest is None or decision.kind != "resolutionChoice":
+            return None
+        options = {performed: a for a in decision.actions
+                   if isinstance(performed := (a.raw.get("decisions") or {}).get("performOptionalAction"), bool)}
+        if not options:
+            return None
+        net, rest = self._rest
+        names = _names(((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name"))
+        optional = [t for t in net.transitions.values() if t.kind == "trigger" and t.side in (None, "me")
+                    and not t.urgent and names & _names(_acting_card(net, t))]
+        if not any(t.provenance.get("declined") is True for t in optional):
+            return None
+        on_stack = _stack_id(decision.request_id)
+        event = self._event_cards.get(on_stack or "")
+        mine = {t.id for t in optional}
+        k = None
+        for i, step in enumerate(rest):
+            t = net.transitions[step.transition]
+            if t.kind not in NOT_ACTIONS:
+                break
+            named = t.provenance.get("eventCard")
+            if t.id in mine and (event is None or not isinstance(named, str) or _same_card(named, event)):
+                k = i
+                break
+        accepted = k is not None and net.transitions[rest[k].transition].provenance.get("declined") is not True
+        action = options.get(accepted)
+        if action is None:
+            if accepted:
+                self._left_line(decision, [Divergence("optional:me", 1.0, 0.0, rest[k or 0].transition, "optionalAction")])
+            return None
+        if on_stack is not None:
+            self._answered.add(on_stack)
+            if k is not None:
+                rest = _less_one(rest, k)
+                self._rest = (net, rest) if rest else None
+        return self._aimed_choice(decision, action, "planned.optional" if k is not None else "planned.optionalUnplanned",
+                                  f"{action.label or action.id}: the plan's trigger {'accepts' if accepted else 'declines'}."
+                                  if k is not None else
+                                  f"{action.label or action.id}: the plan does not use this trigger.")
 
     def _planned_dredge(self, decision: Decision) -> DecisionResponse | None:
         """The card the plan dredges instead of a draw (`_dredge_after`): the option of the draw's
@@ -2229,6 +2301,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         """Take the triggers of mine that have resolved since the last decision (the Engine's
         `triggeredAbilityResolved` events) off the rest of the plan (`_rest`), one step of their card
         each: two triggers of one card set off one after the other are two steps."""
+        for item in decision.game.raw.get("stack") or []:
+            # the card a trigger's event names: the Engine takes the trigger off the stack before it asks
+            about = (item.get("decisions") or {}).get("triggeringCardIdentity") if isinstance(item, Mapping) else None
+            card = decision.game.card(about.split(":", 3)[-1]) if isinstance(about, str) else None
+            if card is not None:
+                self._event_cards[str(item.get("id"))] = card.name
         events = decision.game.raw.get("events")
         seen, self._resolved_before = self._resolved_before, _last_sequence(events)
         if self._rest is None or seen is None or not isinstance(events, list):
@@ -2239,13 +2317,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                     event.get("playerId") != decision.player_id or \
                     not isinstance(event.get("sequence"), int) or event["sequence"] <= seen:
                 continue
+            if (event.get("detail") or {}).get("stackId") in self._answered:
+                continue  # its step is already off (`_planned_optional`)
             names = _names(getattr(decision.game.card(str(event.get("cardInstanceId"))), "name", None))
             done = next((k for k, s in enumerate(rest) if net.transitions[s.transition].kind == "trigger"
                          and names & {_fold(str(_acting_card(net, net.transitions[s.transition])))}), None)
             if done is not None:
-                step = rest[done]
-                rest = [*rest[:done], *([Step(step.transition, step.times - 1)] if step.times > 1 else []),
-                        *rest[done + 1:]]
+                rest = _less_one(rest, done)
         self._rest = (net, rest) if rest else None
 
     def _planned_trigger_order(self, decision: Decision) -> DecisionResponse | None:
@@ -2378,6 +2456,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self._paying = None
         self._unoffered = set()
         self._resolved_before = None
+        self._event_cards, self._answered = {}, set()
         await super().on_game_start(game, known_deck)
 
     # -- report
@@ -2779,6 +2858,18 @@ def _trigger_payments(net: PetriNet, plan: Sequence[Step],
         out += [(frozenset(_names(_acting_card(net, t))), declined, discards if isinstance(discards, str) else None,
                  number if isinstance(number, int) else None)] * max(1, s.times)
     return out
+
+
+def _less_one(steps: Sequence[Step], k: int) -> list[Step]:
+    """`steps` with one firing of the step `k` taken off."""
+    step = steps[k]
+    return [*steps[:k], *([Step(step.transition, step.times - 1)] if step.times > 1 else []), *steps[k + 1:]]
+
+
+def _stack_id(request_id: str) -> str | None:
+    """The stack object that asks an `optionalAction:<stack object>:<event>` request."""
+    head, _, rest = request_id.partition(":")
+    return rest.rpartition(":")[0] or None if head == "optionalAction" else None
 
 
 def _paid_cards(action: Action) -> set[str]:

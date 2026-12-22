@@ -79,6 +79,69 @@ def test_the_card_an_attack_trigger_returns_and_what_its_aura_enchants() -> None
     assert third is not None and third.action_id == "pick-o1"
 
 
+def _may(agent: AdversarialPlannerAgent, stack_id: str, about: str, seen: int) -> str | None:
+    """The answer to the Chief's "you may" about the card `about`, its trigger seen on the stack before."""
+    def event(k: int) -> dict[str, Any]:
+        return {"sequence": k, "kind": "triggeredAbilityResolved", "playerId": ME, "cardInstanceId": "c1",
+                "detail": {"stackId": f"stack:{k}"}}
+
+    options = [{"id": f"may-{done}", "kind": "chooseResolution", "label": label,
+                "decisions": {"performOptionalAction": done}}
+               for done, label in ((False, "Decline the optional action"), (True, "Perform the optional action"))]
+    asked = _asks(f"optionalAction:{stack_id}:9", _card("c1", CHIEF, "battlefield"), options)
+    asked.game.raw["events"] = [event(k) for k in range(1, seen + 1)]
+    asked.game.raw["stack"] = [{"id": stack_id, "decisions": {"triggeringCardIdentity": f"object:incarnation:7:{about}"}}]
+    agent._note_resolved(asked)  # the stack as it was before the trigger resolved
+    asked.game.raw["stack"] = []
+    answer = agent._planned_optional(asked)
+    return answer.action_id if answer else None
+
+
+def _optional_trigger(about: str) -> list[Transition]:
+    return [Transition(f"trigger:me:Chief:1@{about}{suffix}", "trigger", "me", "Chief",
+                       provenance={"card": "Chief", "eventCard": about, **({"declined": True} if suffix else {})})
+            for suffix in ("", ":declined")]
+
+
+def test_an_optional_action_is_done_when_the_plan_does_it_for_that_card() -> None:
+    accepts, declines = _optional_trigger("Scout")
+    agent = _after_attacks(Transition("trigger:me:Oaf:0", "trigger", "me", "Oaf", provenance={"card": "Oaf"}), accepts)
+    assert agent._rest is not None
+    agent._rest[0].add(declines)
+    # the plan's step is about the Scout: the trigger about the Oaf is declined, and leaves it there
+    assert _may(agent, "stack:1", "o2", seen=0) == "may-False"
+    assert _may(agent, "stack:2", "s2", seen=1) == "may-True"
+    assert [s.transition for s in agent._rest[1]] == ["trigger:me:Oaf:0"]
+    assert agent.counters["planned.optional"] == 1 and agent.counters["planned.optionalUnplanned"] == 1
+
+
+def test_an_optional_action_the_net_does_not_know_is_left_to_the_fallback() -> None:
+    accepts, _ = _optional_trigger("Scout")
+    agent = _after_attacks(Transition("trigger:me:Oaf:0", "trigger", "me", "Oaf", provenance={"card": "Oaf"}), accepts)
+    assert _may(agent, "stack:1", "s2", seen=0) is None
+
+
+def test_a_planned_attack_the_engine_does_not_offer_is_reported_and_drops_the_line() -> None:
+    net = build_petri_net([CHIEF] * 10 + [OAF] * 10, [OAF] * 20)
+    agent = AdversarialPlannerAgent(_Stub())
+    plan = [Step("attack:me:Chief"), Step("attack:me:Oaf", 2), Step("pass:me:declareAttackers")]
+    agent._search = lambda decision: (net, SearchResult("found", plan))  # type: ignore[method-assign]
+    agent._line = {"net": net, "verified": True}
+
+    def attackers(*names: str) -> Decision:
+        actions = [{"id": n, "kind": "declareAttacker", "label": n, "cardInstanceId": n} for n in names]
+        game = _asks("x", _card("c1", CHIEF, "battlefield"), []).game
+        return Decision("attackers:3", ME, {"id": "attackers:3", "kind": "attackers", "playerId": ME, "options": [
+            *actions, {"id": "finish", "kind": "finishAttackers", "label": "Finish declaring attackers"}]}, game)
+
+    assert asyncio.run(agent._combat_step(attackers("c1", "o1"))).action_id == "c1"
+    assert agent._line is not None and not agent.divergences
+    assert asyncio.run(agent._combat_step(attackers())).action_id == "finish"
+    assert agent._line is None
+    assert [(d["quantity"], d["predicted"], d["observed"]) for d in agent.divergences] == [("attack:me:Oaf", 1.0, 0.0)] * 2
+    assert agent.counters["combat.undeclared.attackers"] == 2 and agent.counters["line.mismatch"] == 1
+
+
 def test_an_optional_trigger_the_plan_declines_is_declined() -> None:
     agent = _after_attacks(
         Transition("trigger:me:Chief:0:Scout", "trigger", "me", "Chief", provenance={"card": "Chief", "picks": "Scout"}),
