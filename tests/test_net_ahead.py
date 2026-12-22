@@ -72,7 +72,7 @@ def test_a_job_is_made_once_and_the_newest_one_waiting_replaces_the_others() -> 
     assert ahead.ask("a", job("again")) is first and ahead.ask("c", job("again")) is last
     gate.set()
     assert last.wait(WAIT) and first.value == "a" and last.value == "c" and not skipped.done and made == ["a", "c"]
-    ahead.take(last)
+    assert ahead.finished() == [first, last] and ahead.finished() == []
     assert ahead.ask("c", job("new")) is not last
 
 
@@ -152,6 +152,8 @@ def test_while_its_net_is_made_a_decision_is_weighed_on_the_last_one(monkeypatch
     agent.max_ms = 400
     asyncio.run(agent.make_decision(seen(WURM, OX)))
     assert agent.value_counters["net.stale"] == 1 and agent.explain() is not None
+    # its tables were made for a creature it does not know: nothing was pruned nor built again
+    assert agent.planner.counters["prune.built"] == 0
     # without a net to stand in, Playbook v2 decides
     agent.stale = False
     asyncio.run(agent.make_decision(seen(WURM, OX)))

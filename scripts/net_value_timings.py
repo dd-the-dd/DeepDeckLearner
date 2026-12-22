@@ -8,8 +8,8 @@ milliseconds of every phase: `net` (`build_petri_net`), `prune`, `search` (the s
 `first` (the first position read, which builds the tables left for it) and `second` (the same reading of
 another position).
 
-Then the same imitated game is decided by the agent itself, a new card of the opponent's before each
-decision and `PAUSE` seconds between two (the Engine and the opponent): the time of each decision and what
+Then the same imitated game is decided by the agent itself, a new card of the opponent's before every
+second decision and `PAUSE` seconds between two (the Engine and the opponent): the time of each decision and what
 it read, with the work beside the decisions and without (`ASIDE`). No Engine runs and Playbook v2 is a stub
 that passes: these are times and counts, never strength.
 
@@ -27,6 +27,7 @@ import io
 import json
 import pstats
 import time
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,7 @@ SEEN = (0, 4, 8, 12)
 ASIDE = ("background", "stale", "ponder", "early")
 """The agent's switches for the work beside its decisions."""
 PAUSE = 0.8
-TURNS = 8
+TURNS = 12
 
 
 def fixture_deck(name: str) -> list[dict[str, Any]]:
@@ -143,16 +144,17 @@ def played(deck: list[dict[str, Any]], theirs: list[dict[str, Any]], aside: bool
     agent = NetValueAgent(Passes(), premove=False, **dict.fromkeys(ASIDE, aside))
     agent.use_deck(deck)
     time.sleep(PAUSE)
-    ms, read = [], []
+    ms, read, phases = [], [], Counter[str]()
     for number in range(TURNS):
-        asyncio.run(agent.make_decision(turn(deck, theirs[:number], number + 1)))
+        asyncio.run(agent.make_decision(turn(deck, theirs[:number // 2], number + 1)))
         told = agent.decision_record() or {}
         ms.append(round(told["ms"]))
         read.append(told.get("lines", 0))
+        phases.update({k: round(v) for k, v in told["phases"].items()})
         time.sleep(PAUSE)
     agent.ahead.clear()
     nets = {k: n for k, n in agent.value_counters.items() if k.startswith(("net.", "fallback.", "noTime"))}
-    return {"ms": ms, "linesRead": read, "counts": nets, "ponderMs": round(agent.ahead.thought_ms),
+    return {"ms": ms, "linesRead": read, "phases": dict(phases), "counts": nets, "ponderMs": round(agent.ahead.thought_ms),
             "buildMs": [round(m) for m in agent.ahead.job_ms], "errors": agent.value_errors}
 
 

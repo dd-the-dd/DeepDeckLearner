@@ -212,8 +212,8 @@ known than the net keeps. One thread of the agent (`net_ahead.Ahead`) makes them
   what a decision would have made: the net, the net pruned for the position, both seats' tables.
 - **A decision that needs a net still being made** waits for it when, judging by the last build, it will
   be ready within half the time left (`WAITING`); with a budget long enough it always is.
-- **`stale`.** Otherwise the position is weighed on the last net used, where the new card is one the net
-  does not know: a creature counts with its body, anything else is not seen. Off, or with no earlier net,
+- **`stale`.** Otherwise the position is weighed on the net made so far that knows most of the cards
+  seen, where the new card is one the net does not know: a creature counts with its body, anything else is not seen. Off, or with no earlier net,
   Playbook v2 decides (`fallback.noNet`).
 - **`ponder`.** After the answer, a reading the clock cut goes on for up to two seconds, until the next
   decision. It changes no answer already given: the positions it reads are in the tables when a later

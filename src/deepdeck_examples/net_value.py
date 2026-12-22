@@ -76,6 +76,7 @@ from .effect_graph.comparator import hidden_keys
 from .effect_graph.components import ARBITERS, EVALUATORS
 from .effect_graph.deck_lines import DeckLines, Potential
 from .effect_graph.petri import PetriNet, marking_from_decision
+from .effect_graph.petri_kinds import UNKNOWN_KIND, UNKNOWN_TOKEN
 from .effect_graph.premove import END, PASS, Plan, Point, make_plan
 from .effect_graph.prune import Pruned, prune
 from .effect_graph.scenarios import Choice, Line, ScenarioSearch
@@ -186,8 +187,8 @@ class NetValueAgent(Agent):
         self._bare: tuple[tuple[int, frozenset[str]], tuple[PetriNet, NetSearch]] | None = None
         """The net made before the game (the thread's own: `_asked`)."""
         self._rest: _Rest | None = None
-        self._last: PetriNet | None = None
-        """The full net of the last position read."""
+        self._failed: set[frozenset[str]] = set()
+        """The keys of the nets the thread could not make."""
         self._policy: Line | None = None
         self._before: Counter[str] = Counter()
         self._recorded: dict[str, Any] | None = None
@@ -212,7 +213,7 @@ class NetValueAgent(Agent):
 
     def use_deck(self, cards: Sequence[Mapping[str, Any]]) -> None:
         self.ahead.clear()
-        self._last = None
+        self._failed.clear()
         self.planner.use_deck(cards)
         self._find_lines()
         self._foresee({}, "")
@@ -228,7 +229,7 @@ class NetValueAgent(Agent):
         await self.planner.on_game_start(game, known_deck)
         if self.planner._deck is not deck:
             self.ahead.clear()
-            self._last = None
+            self._failed.clear()
         self._find_lines()
         self._foresee(game.raw, game.player_id)
 
@@ -431,32 +432,37 @@ class NetValueAgent(Agent):
         """The full net to read the decision on: its own, made ahead or waited for; the last one while its
         own is being made (`stale`). `_NoNet` when there is none to use."""
         planner = self.planner
+        self._collect()
         key, _, _ = planner._listed(decision.game.raw, decision.player_id)
-        if key not in planner._nets:
-            job = self._asked(decision.game.raw, decision.player_id)
-            if job is not None:
-                left = WAITING * self._left()
-                known = self._last if self.stale else None
-                if not job.done and (known is None or self.ahead.remaining(job) <= left):
-                    with planner.clock.phase("waitNet"):
-                        job.wait(left)
-                    self.value_counters["net.waited"] += 1
-                if job.done:
-                    self._adopt(key, job)
-                elif known is not None:
-                    self.value_counters["net.stale"] += 1
-                    return known
-                else:
+        job = self._asked(decision.game.raw, decision.player_id)
+        if job is not None:
+            left = WAITING * self._left()
+            known = self._closest(key) if self.stale else None
+            if known is None or self.ahead.remaining(job) <= left:
+                with planner.clock.phase("waitNet"):
+                    job.wait(left)
+                self.value_counters["net.waited"] += 1
+                self._collect()
+                known = self._closest(key) if self.stale else None
+            if key not in planner._nets and key not in self._failed:
+                if known is None:
                     raise _NoNet
-        self._last, _ = planner._net(decision)
-        return self._last
+                self.value_counters["net.stale"] += 1
+                return known
+        return planner._net(decision)[0]
+
+    def _closest(self, key: frozenset[str]) -> PetriNet | None:
+        """The net made so far that knows the most of what `key` names, and the least besides."""
+        nets = self.planner._nets
+        best = max(nets, key=lambda k: len(k & key) - len(k - key), default=None)
+        return nets[best][0] if best is not None else None
 
     def _asked(self, raw: Mapping[str, Any], player_id: str) -> Job | None:
         """The job that makes the net of an observation and its tables (None: the net is known already).
         It reads nothing the decisions write."""
         planner = self.planner
         key, mine, seen = planner._listed(raw, player_id)
-        if key in planner._nets:
+        if key in planner._nets or key in self._failed:
             return None
         deck, lines, depth = planner._deck, self._lines, planner._known_depth
 
@@ -473,8 +479,11 @@ class NetValueAgent(Agent):
             ready = _Ready(built, lines=lines)
             net = built[0]
             if planner.prune_dead:
-                ready.pruned = prune(net, [marking_from_decision(
-                    net, {"playerId": player_id, "observation": raw}, decks={"me": deck})])
+                unknown = {f"{side}:{kind}" for side in net.players for kind in (UNKNOWN_KIND, UNKNOWN_TOKEN)}
+                # and for a creature it does not know on either side: it may stand in for the next net
+                ready.pruned = prune(net, [
+                    marking_from_decision(net, {"playerId": player_id, "observation": raw}, decks={"me": deck}),
+                    {place: 1.0 for place in net.places if place.partition(":")[2] in unknown}])
                 net = ready.pruned.net
             if self.fast:
                 netkernel.attach(net, wanted=True)
@@ -485,15 +494,22 @@ class NetValueAgent(Agent):
 
         return self.ahead.ask(name, make)
 
-    def _adopt(self, key: frozenset[str], job: Job) -> None:
-        """Put what the job made where the decisions look for it. A job that failed leaves the net to the
-        decision, whose own attempt says why."""
+    def _collect(self) -> None:
+        """Take every net made since the last decision, the ones whose position is past too: they may
+        stand in for the next. One that failed is left to the decision, whose own attempt says why."""
+        for job in self.ahead.finished():
+            deck, key, _ = job.key
+            if deck != id(self.planner._deck):
+                continue
+            if isinstance(job.value, _Ready):
+                self._adopt(key, job.value)
+            elif job.error is not None:
+                self._failed.add(key)
+                self.value_counters["net.failed"] += 1
+
+    def _adopt(self, key: frozenset[str], ready: _Ready) -> None:
+        """Put what the thread made where the decisions look for it."""
         planner = self.planner
-        self.ahead.take(job)
-        ready = job.value
-        if not isinstance(ready, _Ready):
-            self.value_counters["net.failed"] += 1
-            return
         self.value_counters["net.ahead"] += 1
         full = ready.built[0]
         planner._nets[key] = ready.built

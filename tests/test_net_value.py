@@ -266,7 +266,7 @@ def test_a_decision_out_of_time_is_playbook_v2s_and_is_counted() -> None:
 def test_a_wide_board_stops_at_its_budget_and_still_compares_attacks() -> None:
     # six kinds of creatures a side: far more declarations than the time allows
     bodies = [creature(f"Body{i}", 1 + i % 4, 1 + (i * 3) % 5) for i in range(6)]
-    agent = agent_with(*bodies, premove=False, line_values=True, max_ms=300)
+    agent = agent_with(*bodies, premove=False, line_values=True, max_ms=300, background=False)
     options = [*(attack(f"m{i}", b["name"]) for i, b in enumerate(bodies)), FINISH]
     took = []
     for turn in (3, 5, 7):  # the net, then the search's own tables, are built on the first ones' time

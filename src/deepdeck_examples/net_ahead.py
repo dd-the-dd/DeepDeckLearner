@@ -53,6 +53,8 @@ class Job:
         except Exception as error:  # noqa: BLE001 - the caller reads it
             self.error = error
         self.ms = 1000 * (time.perf_counter() - self.began)
+
+    def over(self) -> None:
         self._done.set()
 
 
@@ -83,10 +85,13 @@ class Ahead:
             self._start()
             return job
 
-    def take(self, job: Job) -> None:
-        """`job`'s result is the caller's now: asked again, it is made again."""
+    def finished(self) -> list[Job]:
+        """The jobs done since the last call, in order. Their results are the caller's now: asked again,
+        one is made again."""
         with self._turn:
-            self._done.pop(job.key, None)
+            jobs = list(self._done.values())
+            self._done.clear()
+            return jobs
 
     def remaining(self, job: Job) -> float:
         """The seconds `job` still needs, guessed from the last one (0 when none has run)."""
@@ -145,6 +150,7 @@ class Ahead:
                     self._running = None
                     self._done[job.key] = job
                     self.job_ms.append(job.ms)
+                job.over()
             elif thought is not None:
                 began = time.perf_counter()
                 with contextlib.suppress(Exception):  # (a thought changes no result)
