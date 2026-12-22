@@ -200,7 +200,7 @@ class WinShare:
         found = self._seats.get(player)
         if found is None:
             found = self._seats[player] = AndOrSearch(self.net, player, relaxation=self.s.them,
-                                                      opponent_relaxation=self.s.me)
+                                                      opponent_relaxation=self.s.me, classes=self.s.classes)
         return found
 
     def other(self, player: str) -> str:

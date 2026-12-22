@@ -35,13 +35,17 @@ def _held_resolution(t: Transition) -> bool:
     return t.kind == "resolve" and bool(t.provenance.get("pending"))
 
 
+ManaClasses = dict[tuple[str, int], tuple[dict[str, int], list[list[Transition]]]]
+"""Each player's `mana_classes` in one net, by player and the net's number of transitions."""
+
+
 class Mover:
     """The moves of one player in the net: its choices (`relevant`, `likely_only`, `banned` and
     `held_out` filter them) and, for the side that runs the search, the transitions that are
     nobody's choice (passes, draws)."""
 
     def __init__(self, net: PetriNet, player: str, *, relevant: set[str] | None, own_turn_moves: bool,
-                 likely_only: bool = False) -> None:
+                 likely_only: bool = False, classes: ManaClasses | None = None) -> None:
         self.net = net
         self.player = player
         self.choices = [t for t in net.transitions.values()
@@ -73,9 +77,16 @@ class Mover:
         """How many mana abilities each permanent has (a land making one colour, or one of several)."""
         self.mana_places = [p for p in net.places if p == f"mana:{player}"
                             or p.startswith(f"mana:{player}:") and len(p.split(":")) == 3]
-        self.mana_group, self.groups = mana_classes(net, self.mana)
+        size = (player, len(net.transitions))
+        found = classes.get(size) if classes is not None else None
+        if found is None:
+            found = mana_classes(net, self.mana)
+            if classes is not None:
+                classes[size] = found
+        self.mana_group, self.groups = found
         """Each mana ability's class of interchangeable abilities (`mana_classes`), and each class's
-        abilities in order: a payment taps one ability per class and count, not per source."""
+        abilities in order: a payment taps one ability per class and count, not per source. Movers of
+        one net given the same `classes` find each player's once."""
         self.truncated = 0
         """Moves whose payments were cut at `PAYMENTS`."""
         self.all_payments = True

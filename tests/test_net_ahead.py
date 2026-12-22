@@ -266,7 +266,16 @@ def test_two_moves_told_apart_by_the_quick_look_are_two_moves(net: PetriNet) -> 
         for t in moves:
             by_key.setdefault(exact(t), set()).add(quick(t))
         assert all(len(looks) == 1 for looks in by_key.values())
-    Mover(net, "me", relevant=None, own_turn_moves=True)
+
+
+def test_movers_that_share_the_mana_classes_have_their_own_ones(net: PetriNet) -> None:
+    shared: dict[Any, Any] = {}
+    for player in net.players:
+        alone = Mover(net, player, relevant=None, own_turn_moves=True)
+        for _ in range(2):
+            mover = Mover(net, player, relevant=None, own_turn_moves=True, classes=shared)
+            assert (mover.mana_group, mover.groups) == (alone.mana_group, alone.groups)
+    assert len(shared) == len(net.players)
 
 
 def test_walking_a_rule_gives_each_mapping_before_what_it_holds() -> None:

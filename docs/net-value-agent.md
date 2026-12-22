@@ -4,8 +4,9 @@ Code: `src/deepdeck_examples/effect_graph/win_share.py` (the scale and the readi
 position), `src/deepdeck_examples/effect_graph/scenarios.py` (my lines, weighed over the
 opponent's scenarios), `src/deepdeck_examples/effect_graph/deck_lines.py` (what my deck's lines
 are still worth), `src/deepdeck_examples/effect_graph/premove.py` (the plan) and
-`src/deepdeck_examples/net_value.py` (the agent). Tests: `tests/test_effect_graph_win_share.py`,
-`tests/test_effect_graph_deck_lines.py`, `tests/test_net_value.py`.
+`src/deepdeck_examples/net_value.py` (the agent), with `src/deepdeck_examples/net_ahead.py` (its work
+beside the decisions). Tests: `tests/test_effect_graph_win_share.py`,
+`tests/test_effect_graph_deck_lines.py`, `tests/test_net_value.py`, `tests/test_net_ahead.py`.
 
 Seat variant `playbook: "v3.2"` ("Playbook v3.2"; `playbook-v3.2` in local batches). Nothing
 selects it by default, and the web app does not list it yet.
@@ -178,7 +179,7 @@ is weighed again when something unexpected shows, and `replan.<reason>` counts w
 | `cards` | my hand is not the one expected (a card drawn or found) |
 | `opponent` | its permanents, its cards or its declaration are not the ones expected |
 | `result` | a move did not do what the net said |
-| `net` | a card the net did not have |
+| `net` | another net: a card the last one did not have, or its own net after a stand-in (`stale`) |
 | `stack` | an opponent's object on the stack (Playbook v2 answers it) |
 | `ended`, `horizon` | the plan reached my next draw; its line made all the plays a line may make |
 | `policy` | Playbook v2 wants a move the plan was not weighed against (asked at a planned pass, once per move) |
@@ -191,11 +192,39 @@ goes on in the same tree, with values that count from the same start.
 
 ## The budget
 
-`max_ms` (400) is the whole decision's, the net it may have to build included. Playbook v2's move,
-then holding back and attacking with everything, are read first. A line the clock stops is left
-out: it is never judged on half a reading. With nothing read in time Playbook v2's move is played.
-The construction of a net and of its search tables cannot be interrupted, so the first decisions
-after a new card of the opponent shows can still go over (`overBudget`, `noTime`).
+`max_ms` (400) is the whole decision's. A line the clock stops is left out: it is never judged on
+half a reading. With nothing read in time Playbook v2's move is played.
+
+**What is read first** (`early`). In my main phase, before the lines of two plays are listed, Playbook
+v2's own line, holding back and attacking with everything are read against the natural blocks. If the
+clock stops the rest, those are compared. A reading always has 100 ms (`EARLY_MS`; a quarter of the
+budget when that is less), whatever was spent before it.
+
+## Beside the decisions
+
+A net and its search tables take from half a second to several seconds to build, and cannot be
+interrupted. A new one is needed when an opposing card shows in play, in a graveyard or in exile for the
+first time, when a new kind of token of mine comes into play, or when more cards on top of a library are
+known than the net keeps. One thread of the agent (`net_ahead.Ahead`) makes them outside the decisions.
+
+- **`background`.** The first net is begun when the deck is known, before the first decision. A later
+  one is begun when an opposing card is seen on the stack, before it resolves. What the thread makes is
+  what a decision would have made: the net, the net pruned for the position, both seats' tables.
+- **A decision that needs a net still being made** waits for it when, judging by the last build, it will
+  be ready within half the time left (`WAITING`); with a budget long enough it always is.
+- **`stale`.** Otherwise the position is weighed on the last net used, where the new card is one the net
+  does not know: a creature counts with its body, anything else is not seen. Off, or with no earlier net,
+  Playbook v2 decides (`fallback.noNet`).
+- **`ponder`.** After the answer, a reading the clock cut goes on for up to two seconds, until the next
+  decision. It changes no answer already given: the positions it reads are in the tables when a later
+  decision meets them.
+
+The cost is at most one core for each agent, and the thread only exists while it has work. Python runs
+one thread of a process at a time: while another agent of the same process computes, the two share
+one core and both are slower. Time spent waiting for the Engine is where the thread gains.
+
+`summary()` has `aheadMs` (the builds) and `ponderMs`; `netValue` counts `net.ahead` (nets taken from the
+thread), `net.waited`, `net.stale` and `net.failed` (made again on the decision's time).
 
 `summary()["netValue"]` counts `planned`, `premoved`, `forced` (nothing but a pass to choose),
 `resolving`, `replan.*`, `truncated`, `noTime`, `overBudget`; `valueMs` has the time per decision,
@@ -222,6 +251,10 @@ Constructor options of `NetValueAgent`; one left at None takes the environment's
 | `line_values` | on | damage alone is valued |
 | `investment` | on | life paid and cards drawn count as the opponent's damage |
 | `clock` | on | three attacks and four turns, whatever the position |
+| `background` | on | a net is made on the time of the decision that needs it |
+| `stale` | on | Playbook v2 decides while a net is being made |
+| `ponder` | on | a reading the clock cut stops there |
+| `early` | on | nothing is read before every line is listed, and a late net leaves no time to read |
 | `development` | off | a card no line needs is worth nothing |
 | `fast` | on | the tables of the relaxed heuristic are built (nothing here reads them), the position is read twice, and the compiled kernel waits for `DEEPDECK_NET_KERNEL` |
 

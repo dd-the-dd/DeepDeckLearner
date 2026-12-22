@@ -1017,8 +1017,10 @@ class BuilderCore:
 
     def _leaving(self, t: Transition) -> list[tuple[str, str, str]]:
         """(side, kind or card, destination zone) of each permanent `t` takes off the battlefield."""
-        out = []
+        out: list[tuple[str, str, str]] = []
         held_in = [(p, w) for p, w in t.inputs if p.startswith(_ON_BATTLEFIELD)]
+        if not held_in and not any([p.startswith("perms:") for p, _ in t.inputs]):
+            return out  # (it takes no permanent: asked of every move by several passes)
         for side in self.net.players:
             perms = f"perms:{side}"
             taken = sum([w.constant() or 1.0 for p, w in t.inputs if p == perms])

@@ -19,7 +19,7 @@ from typing import Any
 from .holdings import Holdings
 from .landmarks import arcs_of
 from .loop_steps import LOOP_K_MAX, LoopBudget
-from .mover import Mover, unlockers
+from .mover import ManaClasses, Mover, unlockers
 from .petri import (
     STEPS,
     Lin,
@@ -106,10 +106,12 @@ class SearchState:
     a position that every layer of `AndOrSearch` shares."""
 
     def __init__(self, net: PetriNet, player: str = "me", *, relaxation: Relaxation | None = None,
-                 opponent_relaxation: Relaxation | None = None) -> None:
+                 opponent_relaxation: Relaxation | None = None, classes: ManaClasses | None = None) -> None:
         self.net = net
         self.player = player
         self.opponent = next(p for p in net.players if p != player)
+        self.classes: ManaClasses = {} if classes is None else classes
+        """The mana classes this search's movers share (and another search's on the same net)."""
         self.goal = f"Victory:{player}"
         self.their_goal = f"Victory:{self.opponent}"
         self.me = relaxation or Relaxation(net, player, budgets=True)
@@ -138,11 +140,13 @@ class SearchState:
         """My moves that take one of my own permanents away to open something (`unlockers`): the
         relaxation never takes a token away, so it never needs them."""
         self.my_moves = Mover(net, player, relevant=set(self.me.compiled) | self.interaction | self.survival
-                              | self.unlockers, own_turn_moves=True, likely_only=True)
-        self.all_my_moves = Mover(net, player, relevant=None, own_turn_moves=True, likely_only=True)
+                              | self.unlockers, own_turn_moves=True, likely_only=True, classes=self.classes)
+        self.all_my_moves = Mover(net, player, relevant=None, own_turn_moves=True, likely_only=True,
+                                  classes=self.classes)
         """Every choice of mine, relevant to my goal or not: the expectimax's root (so a move of
         Playbook v2's that does not lead to my goal is valued too)."""
-        self.their_moves = Mover(net, self.opponent, relevant=None, own_turn_moves=False, likely_only=True)
+        self.their_moves = Mover(net, self.opponent, relevant=None, own_turn_moves=False, likely_only=True,
+                                 classes=self.classes)
         self._owed = [t for t in net.transitions.values()
                       if (t.provenance.get("edict") or t.provenance.get("owes")) and not t.urgent
                       and t.side == self.opponent]
@@ -422,7 +426,8 @@ class SearchState:
     def _reply_mover(self) -> Mover:
         """The opponent's moves with nothing left out: the verification's reply generator."""
         if self._every_reply is None:
-            self._every_reply = Mover(self.net, self.opponent, relevant=None, own_turn_moves=False)
+            self._every_reply = Mover(self.net, self.opponent, relevant=None, own_turn_moves=False,
+                                      classes=self.classes)
         return self._every_reply
 
     # -- a position's key in the transposition table
