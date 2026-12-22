@@ -1191,6 +1191,15 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   - **Not read:** "dies after this source damaged it this turn", the death of the permanent an
     Aura or Equipment is attached to, and "whenever you sacrifice".
 
+#### A creature that comes back is a new one (`bonuses_leave`)
+
+The net keeps bonuses per creature kind. When the last creature of the kinds of one body leaves, an
+urgent move takes them away before any trigger resolves: +1/+1 counters and their share of `boost` and
+`tough`, and what lasts until end of turn. So a creature that dies and returns the same turn has its
+printed body. Only the direction that would help me is taken: my bonuses, the opponent's temporary
+penalties. A kind whose bonuses a waiting trigger reads (damage equal to its power) keeps them, as
+last-known information. Not covered: the -1/-1 counters of an opponent's creature that returns.
+
 #### Riot (`petri_build_riot.py`)
 
 A creature with riot (CR 702.136), printed or granted by a permanent, enters with a +1/+1 counter or
