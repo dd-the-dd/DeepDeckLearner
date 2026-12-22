@@ -17,6 +17,7 @@ contributions, each read from how the net encodes one block primitive (`petri_co
 | first strike, double strike | a `hit` or a `strike` read in the first-strike damage step; a double striker has one per step | `unblocked`, `trample` |
 | a blocker's first strike | its `strike` in that step: an attacker it kills deals nothing in the next one | `first_strikes` |
 | a creature that must be blocked, or that all must block | the `block_requirements` guards of the pass out of the blocks: a declaration counts once they hold | `CombatModel.unmet` |
+| a blocker that gains its controller life | its `strike` adds to the defender's life gained | `lifelink` |
 | a trigger a block feeds | a `trig:` place among the block's outputs, resolved by a forced move | `CombatEffects.block_trigger` |
 | an effect on a blocked attacker | a move outside combat's own that reads the attacker as blocked | `CombatEffects.blocked_effect` |
 
@@ -26,15 +27,16 @@ searches the declarations for the ones that let the least through. Which block i
 never decided here: a block is fired on the net, or it is not made.
 
 **What the number is.** The damage this combat deals when both players only pass after the blocks,
-as the net plays it (`AndOrSearch.guaranteed_damage`), less the life a block trigger gives the
-defender. Two readings are kept low rather than exact: a double striker's second strike counts the
+as the net plays it (`AndOrSearch.guaranteed_damage`), less the life a block trigger or a blocker
+with lifelink gives the defender. Two readings are kept low rather than exact: a double striker's second strike counts the
 blockers as if the first had left no damage on them, and a creature another attacker's first strike
 killed still absorbs its share.
 
 **Unknown primitive, no bound.** Each attacker kind's arcs are checked against the shapes above
 (`CombatModel.unknown`). Anything else that touches its combat gives a reason to abstain, named
 after what was met: a block with a cost or a guard of another shape (`blockCost`, `guard:<place>`),
-infect (`infect`), a blocker that gains its controller life (`lifelink`), a damage weight that is
+infect (`infect`), a blocker that gains its controller life in the regular damage step while an
+attacker strikes in the first one (`lifelink`: that attacker may have won before the gain), a damage weight that is
 no linear expression (`damage`), a block requirement that no declaration found obeys (`mustBlock`), and
 
 - `blockTrigger:<why>`: a block feeds a trigger that is not bounded: a `choice` to make, a `cost`,
@@ -253,13 +255,33 @@ def _block_shape(t: Transition, effects: CombatEffects) -> str | None:
     return None
 
 
-def _lifelink(net: PetriNet, player: str, kind: str) -> str | None:
-    """`lifelink` when a blocker's strike on attacker `kind` moves the defender's life total."""
+class LifeGain(NamedTuple):
+    """The life a blocker's strike on an attacker gives the defender."""
+
+    owed: str
+    """The place that counts the strikes it still owes: a block fills it."""
+    blocking: str
+    """The place of the creature as a blocker."""
+    weight: Expr
+    late: bool
+    """Some of those strikes come in the regular damage step."""
+
+
+def lifelink(net: PetriNet, player: str, kind: str) -> list[LifeGain]:
+    """What the defender gains from its blockers' strikes on attacker `kind` of `player`: per place of
+    strikes owed, the weight of one strike on the defender's life gained (in both damage steps the
+    same for a double striker, which owes two)."""
     defender = next(p for p in net.players if p != player)
-    marked = f"dmg:{player}:{kind}"
-    gains = any(t.kind == "strike" and t.side == defender and {marked, f"lifeGained:{defender}"} <= {p for p, _ in t.outputs}
-                for t in net.transitions.values())
-    return "lifelink" if gains else None
+    marked, gained = f"dmg:{player}:{kind}", f"lifeGained:{defender}"
+    found: dict[tuple[str, str], list[Transition]] = {}
+    for t in net.transitions.values():
+        if t.kind == "strike" and t.side == defender and {marked, gained} <= {p for p, _ in t.outputs}:
+            # (a strike of its own attackers, in its turn, reads no `blocking:`)
+            blocker = next((p for p, _ in t.reads if p.startswith("blocking:")), None)
+            if blocker is not None:
+                found.setdefault((t.inputs[0][0], blocker), []).append(t)
+    return [LifeGain(owed, blocker, weight, any(not _first_step(net, player, t) for t in strikes))
+            for (owed, blocker), strikes in found.items() for place, weight in strikes[0].outputs if place == gained]
 
 
 def between_steps(net: PetriNet, player: str, effects: CombatEffects) -> str | None:
@@ -342,6 +364,10 @@ class AttackerArcs:
     first: list[FirstStrike] = field(default_factory=list)
     """The blockers' strikes that come before its own in the second damage step."""
     lethal: list[Guard] = field(default_factory=list)
+    gains: list[LifeGain] = field(default_factory=list)
+    """The life the blockers' strikes on it give the defender."""
+    early: bool = False
+    """It deals damage in the first-strike damage step."""
     pending: list[str] = field(default_factory=list)
     """Trigger places of abilities on a blocked attacker of the kind: a token there, no bound."""
     unknown: str | None = None
@@ -407,9 +433,9 @@ class CombatModel:
                 arcs.unknown = arcs.unknown or strikes
             else:
                 arcs.strikes = strikes
-            arcs.unknown = arcs.unknown or _lifelink(net, player, kind)
-            if between is not None and (arcs.first or {"firstStrike", "doubleStrike"} &
-                                        set(net.kinds[(player, kind)]["keywords"])):
+            arcs.gains = lifelink(net, player, kind)
+            arcs.early = bool({"firstStrike", "doubleStrike"} & set(net.kinds[(player, kind)]["keywords"]))
+            if between is not None and (arcs.first or arcs.early):
                 arcs.unknown = arcs.unknown or f"firstStrike:{between}"
             why, arcs.pending = _blocked_effect(net, player, kind, self.effects)
             if why is not None:
@@ -433,6 +459,10 @@ class CombatModel:
             count = marking.get(arcs.place, 0.0) + marking.get("blockedKind:" + arcs.place[4:], 0.0)
             if count > 1 and arcs.first and any(not over.first for over in arcs.strikes):
                 return "firstStrike:shared"
+        if any(arcs.early for arcs in attacking) and any(
+                gain.late and (marking.get(gain.blocking, 0.0) > 0 or marking.get("bf" + gain.blocking[8:], 0.0) > 0)
+                for arcs in attacking for gain in arcs.gains):
+            return "lifelink"
         if self.rider_unknown and attacking:
             return "damage"
         return None
@@ -458,7 +488,8 @@ class CombatModel:
         attacker's hits, each blocked attacker's excess over its blockers (`trample`; not the one
         a first striker killed before it struck), what lands with the first unblocked hit, and the
         life the triggers still waiting on those blocks take from the defender, less what they
-        give it. Only where `abstains` is None."""
+        give it and what its blockers' own strikes do (`lifelink`): under 0 when it ends up with more
+        life than it had. Only where `abstains` is None."""
         declared, marking = marking, self.resolved(marking)
         total = 0.0
         if marking is not declared:
@@ -473,11 +504,15 @@ class CombatModel:
                 free = True
                 for weight in arcs.hits:
                     total += count * weight.value(marking)
-            total += self.tramples(arcs, marking)
+            total += self.tramples(arcs, marking) - self.healed(arcs, marking)
         if free:
             for weight in self.riders:
                 total += weight.value(marking)
         return total
+
+    def healed(self, arcs: AttackerArcs, marking: Mapping[str, float]) -> float:
+        """The life the blockers of one kind's attackers give the defender by striking them."""
+        return sum(owed * gain.weight.value(marking) for gain in arcs.gains if (owed := marking.get(gain.owed, 0.0)) > 0)
 
     def tramples(self, arcs: AttackerArcs, marking: Mapping[str, float]) -> float:
         """What the blocked attackers of one kind deal over their blockers at `marking`."""

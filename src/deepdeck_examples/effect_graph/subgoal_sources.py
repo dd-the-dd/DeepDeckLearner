@@ -225,7 +225,7 @@ class Shortfall:
     def need(self, arcs: AttackerArcs) -> float:
         """What one attacker of the kind must get through, the others dealing what they do now."""
         through = sum(self.declared.get(arcs.place, 0.0) * w.value(self.declared) for w in arcs.hits)
-        through += self.model.tramples(arcs, self.declared)
+        through += self.model.tramples(arcs, self.declared) - self.model.healed(arcs, self.declared)
         return self.missing + through / max(1.0, self.count.get(arcs.place, 1.0))
 
     def first_blocks(self, arcs: AttackerArcs) -> list[Transition]:
@@ -252,6 +252,17 @@ class Shortfall:
                 if over.first or not killed:
                     total = add(total, self._now(self._triggered(over.weight, made)))
             out[f"bf:{self.opponent}:{names[0]}"] = total
+        return out
+
+    def healed(self, arcs: AttackerArcs) -> dict[str, float]:
+        """Per creature that may block the kind alone, by its place: the life its strikes give the
+        opponent (lifelink), as it is now. Only those that give some."""
+        out: dict[str, float] = {}
+        for t in self.first_blocks(arcs) if arcs.gains else ():
+            names = block_parts(t)[3]
+            life = self.model.healed(arcs, {**self.marking, **{p: w.value(self.marking) for p, w in t.outputs}})
+            if len(names) == 1 and life > 0:
+                out[f"bf:{self.opponent}:{names[0]}"] = life
         return out
 
     def _triggered(self, form: Lin, made: Mapping[str, float]) -> Lin:
@@ -326,7 +337,8 @@ def single_block_goals(gap: Shortfall) -> list[Subgoal]:
         if not here:
             continue
         legal |= set(gap.blockers(arcs))
-        over = [max(0.0, form.value(gap.marking)) for place, form in gap.excess(arcs).items() if place in here]
+        excess, healed = gap.excess(arcs), gap.healed(arcs)
+        over = [max(0.0, excess[p].value(gap.marking) if p in excess else 0.0) - healed.get(p, 0.0) for p in here]
         size = 2 if any(menace(t) for t in gap.first_blocks(arcs)) else 1
         stops += [(size, power - min(over, default=0.0))] * count
     blockers = int(sum(gap.marking.get(p, 0.0) for p in legal))
@@ -344,8 +356,10 @@ def single_block_goals(gap: Shortfall) -> list[Subgoal]:
 
 def _over_each(gap: Shortfall, variant: AttackerArcs, need: float) -> tuple[Guard, ...]:
     """`need` goes over whichever creature blocks `variant` alone: per kind that may, none of it
-    left untapped or enough excess over it (one guard, as the net writes such a choice)."""
-    return tuple(Guard(place, "<=", Lin(BIG * (form.const - need + 1.0),
+    left untapped or enough excess over it, the life its strikes give made up for (one guard, as
+    the net writes such a choice)."""
+    healed = gap.healed(variant)
+    return tuple(Guard(place, "<=", Lin(BIG * (form.const - need - healed.get(place, 0.0) + 1.0),
                                         tuple((BIG * c, p, False) for c, p, _ in form.terms), 0.0))
                  for place, form in sorted(gap.excess(variant).items()))
 
@@ -363,7 +377,8 @@ def trample_goals(gap: Shortfall) -> list[Subgoal]:
             else:
                 # they may all block it: its power less the toughness of every creature able to
                 power = gap.power(variant)
-                walls = tuple((-max(0.0, add(power, form, -1.0).value(gap.marking)), place, False)
+                healed = gap.healed(variant)
+                walls = tuple((-max(0.0, add(power, form, -1.0).value(gap.marking)) - healed.get(place, 0.0), place, False)
                               for place, form in sorted(excess.items()))
                 over = (at_least(add(power, Lin(0.0, walls, LOW)), need),)
             out.append(Subgoal("trample", f"{gap.kind(variant)} tramples over for {need:g}",

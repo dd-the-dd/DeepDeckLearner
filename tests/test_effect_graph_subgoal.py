@@ -239,9 +239,10 @@ def test_no_subgoal_where_the_bound_abstains_or_the_attack_is_lethal() -> None:
 
 
 def test_an_effect_on_top_of_the_combat_leaves_an_estimate() -> None:
-    # a blocker with lifelink: no bound to gate a proof with, but the attack still lacks 1 to be lethal
+    # a blocker with lifelink after a first striker: no bound to gate a proof with, but the attack
+    # still lacks damage to be lethal
     medic = creature("Medic", 2, 2, "lifelink")
-    net, marking = main1({"Ox": (OX, 1)}, {"Medic": (medic, 1)}, 6)
+    net, marking = main1({"Lancer": (creature("Lancer", 5, 5, "firstStrike"), 1)}, {"Medic": (medic, 1)}, 6)
     search, estimated = AndOrSearch(net, "me"), Counter[str]()
     goals, abstained = propose(search, marking, estimated)
     assert goals and not abstained and estimated == {"lifelink": 1}
@@ -257,6 +258,20 @@ def test_blockers_that_must_all_block_one_attacker_make_the_others_lethal() -> N
     planner = SubgoalPlanner(AndOrSearch(net, "me"))
     result = planner.plan(marking, max_seconds=60)
     assert result is not None and result.verified is True
+
+
+def test_the_life_a_blocker_gains_counts_against_the_attack() -> None:
+    # one Ox blocked by the Medic, the other deals 5 and the Medic gives 2 back
+    medic = creature("Medic", 2, 2, "lifelink")
+    net, marking = main1({"Ox": (OX, 2)}, {"Medic": (medic, 1)}, 5)
+    search = AndOrSearch(net, "me")
+    assert falls_short(search, marking) and not falls_short(search, {**marking, "startLife:opponent": 3.0})
+    goals = goals_of(net, marking, "single_block")
+    assert not reached(goals, marking) and reached(goals, marking, bf__opponent__Medic=0)
+    # a trampler: 3 over the Medic less the 2 it gives back, 4 missing of 5
+    net, marking = main1({"Loner": (creature("Loner", 5, 5, "trample", "maxOneBlocker"), 1)}, {"Medic": (medic, 1)}, 5)
+    goals = goals_of(net, marking, "trample")
+    assert not reached(goals, marking, boostEot__me__Loner=3) and reached(goals, marking, boostEot__me__Loner=4)
 
 
 # -- how do I reach X -----------------------------------------------------------------------------
