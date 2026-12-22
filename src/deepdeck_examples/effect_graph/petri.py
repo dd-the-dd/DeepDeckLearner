@@ -32,592 +32,67 @@ from __future__ import annotations
 
 import json
 import re
-from collections import ChainMap, Counter, defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from itertools import combinations, product
 from typing import Any
 
-SCHEMA = "deepdeck-effect-graph/v2"
+from .petri_net import APPROX_PREFIX as APPROX_PREFIX
+from .petri_net import BIG_GUARD as BIG_GUARD
+from .petri_net import ORDER as ORDER
+from .petri_net import SCHEMA as SCHEMA
+from .petri_net import Expr as Expr
+from .petri_net import Guard as Guard
+from .petri_net import Least as Least
+from .petri_net import Lin as Lin
+from .petri_net import PetriNet as PetriNet
+from .petri_net import Place as Place
+from .petri_net import Transition as Transition
+from .petri_net import Unless as Unless
+from .petri_net import _arc_difference as _arc_difference
+from .petri_net import _bind_arcs as _bind_arcs
+from .petri_net import _bind_expr as _bind_expr
+from .petri_net import _expr_dict as _expr_dict
+from .petri_net import _guard_difference as _guard_difference
+from .petri_net import _input_takes as _input_takes
+from .petri_net import _move_key as _move_key
+from .petri_net import _pay_generic as _pay_generic
+from .petri_net import _summed as _summed
+from .petri_net import _transition_key as _transition_key
+from .petri_net import carried as carried
+from .petri_net import carried_const as carried_const
+from .petri_net import const as const
+from .petri_net import dead_places as dead_places
+from .petri_net import expr_reads as expr_reads
+from .petri_net import mark_approximate as mark_approximate
+from .petri_net import merge_duplicates as merge_duplicates
+from .petri_net import net_summary as net_summary
+from .petri_net import tokens as tokens
+from .petri_zones import BATTLEFIELD_ZONES as BATTLEFIELD_ZONES
+from .petri_zones import BIG as BIG
+from .petri_zones import BONUS_ZONES as BONUS_ZONES
+from .petri_zones import COLORS as COLORS
+from .petri_zones import COMBAT_SCRATCH as COMBAT_SCRATCH
+from .petri_zones import ENGINE_STEPS as ENGINE_STEPS
+from .petri_zones import IDLE_ZONES as IDLE_ZONES
+from .petri_zones import IN_PLAY_ZONES as IN_PLAY_ZONES
+from .petri_zones import KNOWN_DEPTH as KNOWN_DEPTH
+from .petri_zones import KNOWN_DEPTH_CAP as KNOWN_DEPTH_CAP
+from .petri_zones import PRIORITY_MOVES as PRIORITY_MOVES
+from .petri_zones import PRIORITY_STEPS as PRIORITY_STEPS
+from .petri_zones import SACRIFICE_ZONES as SACRIFICE_ZONES
+from .petri_zones import SORCERY_STEPS as SORCERY_STEPS
+from .petri_zones import STEPS as STEPS
+from .petri_zones import UNOFFERED_STEPS as UNOFFERED_STEPS
+from .petri_zones import _mirrored_arcs as _mirrored_arcs
+from .petri_zones import _mirrored_place as _mirrored_place
+from .petri_zones import _other as _other
+from .petri_zones import instant_window as instant_window
+from .petri_zones import phase_place as phase_place
+from .petri_zones import sorcery_window as sorcery_window
 
-STEPS = (
-    "untap", "upkeep", "draw", "main1", "beginCombat", "declareAttackers", "declareBlockers",
-    "firstStrikeDamage", "combatDamage", "endCombat", "main2", "end", "cleanup",
-)
-PRIORITY_STEPS = frozenset(STEPS) - {"untap", "cleanup"}
-SORCERY_STEPS = frozenset({"main1", "main2"})
-COLORS = "WUBRGC"
-BIG = 10 ** 6
-"""A weight no hand reaches: "no maximum hand size" adds it to the limit."""
 POISON = 10
-ENGINE_STEPS = {
-    "untap": "untap", "upkeep": "upkeep", "draw": "draw", "precombatMain": "main1", "main1": "main1",
-    "beginCombat": "beginCombat", "beginningOfCombat": "beginCombat", "declareAttackers": "declareAttackers",
-    "declareBlockers": "declareBlockers", "combatDamage": "combatDamage", "firstStrikeDamage": "firstStrikeDamage",
-    "combatDamageFirstStrike": "firstStrikeDamage", "endCombat": "endCombat", "endOfCombat": "endCombat",
-    "postcombatMain": "main2",
-    "main2": "main2", "end": "end", "endStep": "end", "endOfTurn": "end", "cleanup": "cleanup",
-}
-"""The Engine's step names to the control net's."""
-UNOFFERED_STEPS = frozenset({"endOfCombat"})
-"""Steps an Engine window may name but where the Engine gives no priority: an ability limited to
-them is never offered there."""
-
-
-# -- arc expressions ------------------------------------------------------------------------------
-
-
-class Expr:
-    """A weight that may read the marking. `bound` is its optimistic value in a relaxed world
-    where each place lies between `lo` (its initial tokens) and `hi` (all tokens it ever got)."""
-
-    def value(self, marking: Mapping[str, float]) -> float:
-        raise NotImplementedError
-
-    def bound(self, hi: Mapping[str, float], lo: Mapping[str, float], upper: bool) -> float:
-        raise NotImplementedError
-
-    def helpful(self, upper: bool) -> set[str]:
-        """Places whose growth moves the weight the optimistic way (up when `upper`)."""
-        raise NotImplementedError
-
-    def places(self) -> set[str]:
-        return self.helpful(True) | self.helpful(False)
-
-    def constant(self) -> float | None:
-        return None
-
-
-@dataclass(frozen=True)
-class Lin(Expr):
-    """max(floor, const + sum(coef * tokens)). A `harmful` term (a tax) is left out of the bound:
-    the relaxation ignores taxes."""
-
-    const: float = 0.0
-    terms: tuple[tuple[float, str, bool], ...] = ()
-    floor: float = 0.0
-
-    def value(self, marking: Mapping[str, float]) -> float:
-        total = self.const
-        for coef, place, _ in self.terms:
-            total += coef * marking.get(place, 0.0)
-        return max(self.floor, total)
-
-    def bound(self, hi: Mapping[str, float], lo: Mapping[str, float], upper: bool) -> float:
-        total = self.const
-        for coef, place, harmful in self.terms:
-            if harmful:
-                continue
-            source = hi if (coef > 0) == upper else lo
-            total += coef * source.get(place, 0.0)
-        return max(self.floor, total)
-
-    def helpful(self, upper: bool) -> set[str]:
-        return {p for c, p, harmful in self.terms if not harmful and (c > 0) == upper}
-
-    def constant(self) -> float | None:
-        return max(self.floor, self.const) if not self.terms else None
-
-    def to_dict(self) -> Any:
-        if not self.terms:
-            return self.const
-        return {"const": self.const, "floor": self.floor,
-                "terms": [{"coef": c, "place": p, **({"tax": True} if h else {})} for c, p, h in self.terms]}
-
-
-@dataclass(frozen=True)
-class Unless(Expr):
-    """`inner`, or 0 while `place` holds a token (a player who has lost gets no `Alive` token)."""
-
-    place: str
-    inner: Expr
-
-    def value(self, marking: Mapping[str, float]) -> float:
-        return 0.0 if marking.get(self.place, 0.0) > 0 else self.inner.value(marking)
-
-    def bound(self, hi: Mapping[str, float], lo: Mapping[str, float], upper: bool) -> float:
-        blocked = (lo if upper else hi).get(self.place, 0.0) > 0
-        return 0.0 if blocked else self.inner.bound(hi, lo, upper)
-
-    def helpful(self, upper: bool) -> set[str]:
-        return self.inner.helpful(upper)
-
-    def to_dict(self) -> Any:
-        return {"unless": self.place, "then": _expr_dict(self.inner)}
-
-
-@dataclass(frozen=True)
-class Least(Expr):
-    """The smaller of two weights (mill 3 from a library of 2 removes 2)."""
-
-    a: Expr
-    b: Expr
-
-    def value(self, marking: Mapping[str, float]) -> float:
-        return min(self.a.value(marking), self.b.value(marking))
-
-    def bound(self, hi: Mapping[str, float], lo: Mapping[str, float], upper: bool) -> float:
-        return min(self.a.bound(hi, lo, upper), self.b.bound(hi, lo, upper))
-
-    def helpful(self, upper: bool) -> set[str]:
-        return self.a.helpful(upper) | self.b.helpful(upper)
-
-    def to_dict(self) -> Any:
-        return {"min": [_expr_dict(self.a), _expr_dict(self.b)]}
-
-
-def const(value: float) -> Lin:
-    return Lin(float(value))
-
-
-def tokens(place: str, coef: float = 1.0) -> Lin:
-    return Lin(0.0, ((coef, place, False),))
-
-
-def _expr_dict(expr: Expr) -> Any:
-    return expr.to_dict() if hasattr(expr, "to_dict") else repr(expr)
-
-
-# -- the net --------------------------------------------------------------------------------------
-
-
-@dataclass
-class Place:
-    id: str
-    kind: str
-    side: str | None = None
-    label: str = ""
-    conserved: bool = True
-    """A conserved place's tokens are spent: the relaxation caps how often a transition consuming
-    them fires by all the tokens the place ever got (its budget). Windows, permissions, counters
-    that only grow and the end-of-game places are not conserved."""
-
-
-ORDER = "order"
-"""The family of a guard that only puts moves in order (`Guard`)."""
-PRIORITY_MOVES = frozenset({"cast", "land", "activate", "mana", "attack", "block"})
-"""The kinds of a player's own moves, made only with priority (or as attackers and blockers are
-declared): none comes while an effect still resolves (`discard_requests`)."""
-
-
-@dataclass
-class Guard:
-    """`place >= rhs` or `place <= rhs`. A `prohibition` guard (a hoser's inhibitor) is ignored by
-    the relaxation; a structural one (a player who has lost) is kept. An `order` guard ("nothing
-    waits": a draw asked for, a move on the stack, a known top card) only puts moves in order: the
-    relaxation, which never takes a token away, would hold it closed for good, so it ignores it."""
-
-    place: str
-    op: str
-    rhs: Expr
-    family: str = "structural"
-
-    def holds(self, marking: Mapping[str, float]) -> bool:
-        left = marking.get(self.place, 0.0)
-        right = self.rhs.value(marking)
-        return left >= right if self.op == ">=" else left <= right
-
-
-@dataclass
-class Transition:
-    id: str
-    kind: str
-    side: str | None = None
-    card: str | None = None
-    label: str = ""
-    inputs: list[tuple[str, Expr]] = field(default_factory=list)
-    reads: list[tuple[str, Expr]] = field(default_factory=list)
-    guards: list[Guard] = field(default_factory=list)
-    outputs: list[tuple[str, Expr]] = field(default_factory=list)
-    resets: list[str] = field(default_factory=list)
-    transfers: list[tuple[str, str]] = field(default_factory=list)
-    generic: tuple[str, Expr] | None = None
-    """(side, amount): the generic part of a mana cost, also taken from the colour places."""
-    max_fires: int | None = None
-    urgent: bool = False
-    priority: int = 0
-    """Among urgent transitions, the higher fire first: combat damage (1) is dealt in full before
-    state-based actions (0) look at it, so the damage of one step is simultaneous."""
-    batch: bool = False
-    """Fired once per identical token of a kind (an attack, a block, a hit): the k firings of one
-    step are one choice, "how many of this kind", so a relaxed plan counts them as one action."""
-    provenance: dict[str, Any] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        item: dict[str, Any] = {"id": self.id, "kind": self.kind, "side": self.side, "card": self.card,
-                                "label": self.label}
-        for key in ("inputs", "reads", "outputs"):
-            arcs = getattr(self, key)
-            if arcs:
-                item[key] = [{"place": p, "weight": _expr_dict(w)} for p, w in arcs]
-        if self.guards:
-            item["guards"] = [{"place": g.place, "op": g.op, "rhs": _expr_dict(g.rhs), "family": g.family}
-                              for g in self.guards]
-        if self.resets:
-            item["resets"] = list(self.resets)
-        if self.transfers:
-            item["transfers"] = [{"from": a, "to": b} for a, b in self.transfers]
-        if self.max_fires is not None:
-            item["maxFires"] = self.max_fires
-        if self.urgent:
-            item["urgent"] = True
-            item["priority"] = self.priority
-        if self.batch:
-            item["batch"] = True
-        if self.provenance:
-            item["provenance"] = self.provenance
-        return item
-
-
-class PetriNet:
-    def __init__(self, players: Sequence[str]) -> None:
-        self.players = tuple(players)
-        self.places: dict[str, Place] = {}
-        self.transitions: dict[str, Transition] = {}
-        self.unclassified: Counter[str] = Counter()
-        """IR shapes this net could not turn into arcs (a static's modifier kind, a trigger event)."""
-        self.families: Counter[str] = Counter()
-        """Statics sorted into the four families, by `family:modifierKind`."""
-        self.cards: dict[str, dict[str, Any]] = {}
-        """Per side and card name: what being on the battlefield adds (`presence`), the power."""
-        self.kinds: dict[tuple[str, str], dict[str, Any]] = {}
-        self.builder_base_kinds: frozenset[tuple[str, str]] = frozenset()
-        """The kinds of the cards themselves (`build_petri_net`: the others are derived)."""
-        """Creature kinds per side: identical creatures are interchangeable tokens of one kind,
-        with its power, toughness and combat keywords (`register_kind`)."""
-        self.pairs: dict[str, tuple[str, str]] = {}
-        """BlockedBy pair place -> (attacking side, attacker kind)."""
-        self.counter_grants: dict[str, list[tuple[str, str]]] = defaultdict(list)
-        """Per side, (keyword, source card): a keyword the source gives each creature of its
-        controller's with a +1/+1 counter (`ctr:side:kind` counts a kind's counters)."""
-        self.equipment: dict[tuple[str, str], dict[str, Any]] = {}
-        self.poison_keywords: dict[tuple[str, str], tuple[float, tuple[str, ...]]] = {}
-        """Per side and creature card: the keywords it has while an opponent has at least n
-        poison counters (`poison_grants`), for the reader to place it in their kind."""
-        self.shields: dict[tuple[str, str], list[tuple[str, bool]]] = defaultdict(list)
-        """Per (protected player, source side): the places holding how much of each damage a
-        source of that side deals to the player is prevented, and whether only combat damage
-        (`replaceDamage` statics, while their source is there; `shielded`)."""
-        """Per side and Equipment: the power and toughness it gives the creature it is attached to.
-        Where it is: `loose:side:E` (attached to nothing) or `carry:side:E:kind`."""
-        self.counted: dict[str, Expr] = {}
-        """`counted:i` -> the number of permanents a count bonus reads ("+1/+1 for each Aura"):
-        the count its bonuses were last brought to (`count_bonuses`); the reader sets it."""
-        self.count_unborn: list[tuple[str, str, str, float]] = []
-        """(counted place, creature kind zone prefix side:kind, bonus place, per-unit amount): the
-        bonus a creature's count static gives its kind, for the reader to set while none is out."""
-        self._urgent: tuple[int, list[Transition]] = (-1, [])
-        self._anchors: dict[str | None, list[tuple[int, Transition]]] = {}
-        self.kernel: Any = None
-        """The compiled integer net (`netkernel.attach`); None: the Python code below runs."""
-        self.full: PetriNet | None = None
-        """The net this one was pruned from (`prune.pruned`): a position is read through it."""
-        # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
-        self.resolvers: dict[str, list[Transition]] = {}
-
-    # building
-
-    def place(self, place_id: str, kind: str, side: str | None = None, label: str = "",
-              conserved: bool = True) -> str:
-        if place_id not in self.places:
-            self.places[place_id] = Place(place_id, kind, side, label or place_id, conserved)
-        return place_id
-
-    def add(self, transition: Transition) -> Transition:
-        base, n = transition.id, 1
-        while transition.id in self.transitions:
-            n += 1
-            transition.id = f"{base}#{n}"
-        for place, _ in [*transition.inputs, *transition.reads, *transition.outputs]:
-            if place not in self.places:
-                self.place(place, "resource")
-        self.transitions[transition.id] = transition
-        return transition
-
-    # semantics
-
-    def enabled(self, marking: Mapping[str, float], transition: Transition) -> bool:
-        if self.kernel is not None and (done := self.kernel.enabled(marking, transition)) is not None:
-            return done  # type: ignore[no-any-return]
-        if transition.max_fires is not None and marking.get(f"fired:{transition.id}", 0.0) >= transition.max_fires:
-            return False
-        seen: set[str] = set()
-        twice: set[str] = set()
-        for place, weight in transition.inputs:
-            if place in seen:
-                twice.add(place)
-            seen.add(place)
-            if marking.get(place, 0.0) < weight.value(marking):
-                return False
-        if twice and _input_takes(marking, transition.inputs, twice) is None:
-            return False
-        for place, weight in transition.reads:
-            if marking.get(place, 0.0) < weight.value(marking):
-                return False
-        if transition.generic is not None:
-            # the generic part is paid from the mana left once the coloured pips are taken
-            side, amount = transition.generic
-            pool = f"mana:{side}"
-            pips = sum(weight.value(marking) for place, weight in transition.inputs if place == pool)
-            if marking.get(pool, 0.0) - pips < amount.value(marking):
-                return False
-        return all(g.holds(marking) for g in transition.guards)
-
-    def enabled_transitions(self, marking: Mapping[str, float]) -> list[Transition]:
-        """Enabled transitions; only the urgent ones (state-based losses) while any is enabled."""
-        if self.kernel is not None and (done := self.kernel.enabled_transitions(marking)) is not None:
-            return done  # type: ignore[no-any-return]
-        ready = [t for t in self.transitions.values() if self.enabled(marking, t)]
-        urgent = [t for t in ready if t.urgent]
-        if urgent:
-            top = max(t.priority for t in urgent)
-            return [t for t in urgent if t.priority == top]
-        return ready
-
-    def fire(self, marking: Mapping[str, float], transition: Transition | str) -> dict[str, float]:
-        """The marking after `transition` fires. Output weights are read on the marking before it;
-        inputs are taken, then transfers and resets apply, then outputs are added."""
-        if self.kernel is not None and (done := self.kernel.fire(marking, transition)) is not None:
-            return done  # type: ignore[no-any-return]
-        t = self.transitions[transition] if isinstance(transition, str) else transition
-        if not self.enabled(marking, t):
-            raise ValueError(f"{t.id} is not enabled")
-        before = dict(marking)
-        after = dict(marking)
-        produced = [(p, w.value(before)) for p, w in t.outputs]
-        places = [p for p, _ in t.inputs]
-        seen: set[str] = set()
-        twice: set[str] = set()
-        for place in places:
-            (twice if place in seen else seen).add(place)
-        takes = _input_takes(before, t.inputs, twice) if twice else [w.value(before) for _, w in t.inputs]
-        assert takes is not None
-        for place, take in zip(places, takes, strict=True):
-            after[place] = after.get(place, 0.0) - take
-        if t.generic is not None:
-            side, amount = t.generic
-            _pay_generic(after, side, amount.value(before))
-        for source, target in t.transfers:
-            moved = after.get(source, 0.0)
-            after[source] = 0.0
-            after[target] = after.get(target, 0.0) + moved
-        for place in t.resets:
-            after[place] = 0.0
-        for place, gain in produced:
-            after[place] = after.get(place, 0.0) + gain
-        if t.max_fires is not None:
-            after[f"fired:{t.id}"] = after.get(f"fired:{t.id}", 0.0) + 1
-        return {k: v for k, v in after.items() if v != 0.0}
-
-    def waiting(self, marking: Mapping[str, float]) -> list[str]:
-        """The moves waiting on the stack (`held:` places that `resolvers` resolve), the last one
-        first. Not a card a permanent holds in exile until it leaves (`held:side:card:owner:card`,
-        `exile_returns`): that one waits on nothing, it has no resolution."""
-        return sorted((p for p, v in marking.items() if v > 0 and p in self.resolvers), reverse=True)
-
-    def resolve_held(self, marking: Mapping[str, float]) -> dict[str, float]:
-        """The marking once every move waiting on the stack (`held:` places, `held_targets`) has
-        resolved, the last one first: each resolves when its target is still there, else fizzles
-        (CR 608.2b), then the urgent transitions settle. Deterministic: no choice is made here."""
-        current = self.settle(marking)
-        for _ in range(64):
-            waiting = self.waiting(current)
-            if not waiting:
-                break
-            step = next((t for t in self.resolvers.get(waiting[0], ()) if self.enabled(current, t)), None)
-            if step is None:
-                break
-            current = self.settle(self.fire(current, step))
-        return current
-
-    def settle(self, marking: Mapping[str, float]) -> dict[str, float]:
-        """Fire urgent transitions (combat damage, then deaths, losses and the cascade) until none
-        is enabled."""
-        if self.kernel is not None and (done := self.kernel.settle(marking)) is not None:
-            return done  # type: ignore[no-any-return]
-        if self._urgent[0] != len(self.transitions):
-            urgent = [t for t in self.transitions.values() if t.urgent]
-            self._urgent = (len(self.transitions), urgent)
-            # each urgent transition under one place it needs a token from (the rarest kind
-            # first), so a settle only reads the transitions whose anchor holds tokens
-            index: dict[str | None, list[tuple[int, Transition]]] = defaultdict(list)
-            for order, t in enumerate(urgent):
-                needs = [p for p, w in [*t.inputs, *t.reads] if (w.constant() or 0.0) > 0]
-                needs.sort(key=lambda p: p.startswith(("phase:", "Alive:", "window:")))
-                index[needs[0] if needs else None].append((order, t))
-            self._anchors = dict(index)
-        anchors = self._anchors
-        always = anchors.get(None, [])
-        current = dict(marking)
-        for _ in range(100000):
-            found = [*always, *(item for p, v in current.items() if v > 0 and p in anchors for item in anchors[p])]
-            found.sort(key=lambda item: item[0])
-            ready = [t for _, t in found if self.enabled(current, t)]
-            if not ready:
-                break
-            top = max(t.priority for t in ready)
-            current = self.fire(current, next(t for t in ready if t.priority == top))
-        return current
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "schemaVersion": SCHEMA,
-            "players": list(self.players),
-            "places": [{"id": p.id, "kind": p.kind, "side": p.side, "label": p.label, "conserved": p.conserved}
-                       for p in self.places.values()],
-            "transitions": [t.to_dict() for t in self.transitions.values()],
-            "staticFamilies": dict(sorted(self.families.items())),
-            "unclassified": dict(self.unclassified.most_common()),
-            "creatureKinds": [{"side": s, "kind": k, **{x: v for x, v in info.items() if x != "keywords"},
-                               "keywords": sorted(info["keywords"])} for (s, k), info in self.kinds.items()],
-        }
-
-
-def _transition_key(t: Transition) -> tuple[Any, ...]:
-    """What a transition does (its arcs, guards, resets, transfers, generic part, limits) and whose
-    move it is: two with the same key are the same move under two ids. Arcs and guards in any order
-    (`fire` reads weights on the marking before it); transfers in order (they apply one by one)."""
-    return (t.kind, t.side, t.card, tuple(sorted(map(repr, t.inputs))), tuple(sorted(map(repr, t.reads))),
-            tuple(sorted(map(repr, t.guards))), tuple(sorted(map(repr, t.outputs))), tuple(sorted(t.resets)),
-            tuple(t.transfers), repr(t.generic), t.max_fires, t.urgent, t.priority, t.batch,
-            bool(t.provenance.get("unlikely")), t.provenance.get("approximate"))
-
-
-def merge_duplicates(net: PetriNet) -> None:
-    """Moves built twice under two ids (two blockers of one kind striking alike, one target reached
-    by two orders of variant tags) become one: the first id is kept and records the others in its
-    provenance (`merged`); the moves waiting on the stack (`resolvers`) point to it. A limited move
-    (`max_fires`, counted per id) is kept as it is."""
-    kept: dict[tuple[Any, ...], Transition] = {}
-    alias: dict[str, Transition] = {}
-    for tid, t in list(net.transitions.items()):
-        if t.max_fires is not None:
-            continue
-        first = kept.setdefault(_transition_key(t), t)
-        if first is not t:
-            first.provenance = {**first.provenance, "merged": [*first.provenance.get("merged", []), tid]}
-            alias[tid] = first
-            del net.transitions[tid]
-    if alias:
-        net.resolvers = {mark: list({id(x): x for x in (alias.get(s.id, s) for s in steps)}.values())
-                         for mark, steps in net.resolvers.items()}
-
-
-def expr_reads(expr: Expr) -> set[str]:
-    """Every place a weight reads (taxes and `Unless` places included)."""
-    if isinstance(expr, Lin):
-        return {p for _, p, _ in expr.terms}
-    if isinstance(expr, Unless):
-        return {expr.place} | expr_reads(expr.inner)
-    if isinstance(expr, Least):
-        return expr_reads(expr.a) | expr_reads(expr.b)
-    return expr.places()
-
-
-def dead_places(net: PetriNet, seeds: tuple[str, ...] = ()) -> frozenset[str]:
-    """The net's places that cannot change whether a player wins or loses (a cone of influence).
-
-    From the `Victory:` and `Lost:` places (and those starting with one of `seeds`), to a fixpoint: a transition is kept when
-    it writes a live place; a place is live when a kept transition reads it: an input (unless its
-    weight is `min(k, place)`, a take capped by the place itself, which never blocks: a write), a
-    read arc, a guard (place or right-hand side), the generic mana it pays from, its `fired:` count,
-    a term of the weight of an output to a live place, or the source of a transfer to a live place.
-    Every other place is dead: no kept transition reads it, so two markings that differ only there
-    have the same futures on the live places (the dead transitions only write dead places)."""
-    reads: dict[str, set[str]] = {}
-    writes: dict[str, set[str]] = {}
-    flows: dict[str, list[tuple[str, set[str]]]] = {}
-    universe = set(net.places)
-    for t in net.transitions.values():
-        r: set[str] = set()
-        for p, w in t.inputs:
-            if not (isinstance(w, Least) and expr_reads(w) == {p}):
-                r |= {p} | expr_reads(w)
-        for p, w in t.reads:
-            r |= {p} | expr_reads(w)
-        for g in t.guards:
-            r |= {g.place} | expr_reads(g.rhs)
-        w_: set[str] = {p for p, _ in (*t.inputs, *t.outputs)} | set(t.resets) | {q for pair in t.transfers for q in pair}
-        if t.generic is not None:
-            side, amount = t.generic
-            pool = {f"mana:{side}", *(f"mana:{side}:{c}" for c in COLORS)}
-            r |= pool | expr_reads(amount)
-            w_ |= pool
-        if t.max_fires is not None:
-            r.add(f"fired:{t.id}")
-            w_.add(f"fired:{t.id}")
-        flows[t.id] = [(p, expr_reads(w)) for p, w in t.outputs] + [(b, {a}) for a, b in t.transfers]
-        reads[t.id], writes[t.id] = r, w_
-        universe |= r | w_
-    live = {p for p in universe if p.startswith(("Victory:", "Lost:", *seeds))}
-    keep: set[str] = set()
-    grew = True
-    while grew:
-        grew = False
-        for i in net.transitions:
-            if i not in keep and writes[i] & live:
-                keep.add(i)
-                live |= reads[i]
-                grew = True
-            if i in keep:
-                for p, need in flows[i]:
-                    if p in live and not need <= live:
-                        live |= need
-                        grew = True
-    return frozenset(universe - live)
-
-
-def _input_takes(marking: Mapping[str, float], inputs: Sequence[tuple[str, Expr]],
-                 twice: set[str]) -> list[float] | None:
-    """What each input arc takes, or None when a place lacks it. A transition may take one place in
-    two arcs (the card cast from hand and a discard as its cost, a sacrificed creature and a dying
-    one): those arcs are taken in order, each weight read with the place `twice` holds what the
-    arcs before it left: the fixed amounts first (a cost), then, in order, the weights that read the
-    marking, so fixed amounts add up and a clamp (`Least(1, creatures)`) takes only what is left.
-    Every other weight is read on `marking`."""
-    left: dict[str, float] = {}
-    view: ChainMap[str, float] = ChainMap(left, marking)  # type: ignore[arg-type]  # read only
-    takes = [0.0 if place in twice else weight.value(marking) for place, weight in inputs]
-    for fixed in (True, False):
-        for i, (place, weight) in enumerate(inputs):
-            if place not in twice or (weight.constant() is not None) != fixed:
-                continue
-            take = weight.value(view)
-            have = view.get(place, 0.0)
-            if have < take:
-                return None
-            left[place] = have - take
-            takes[i] = take
-    return takes
-
-
-def _pay_generic(marking: dict[str, float], side: str, amount: float) -> None:
-    """The generic part of a cost, taken from the colour places (colourless first, then the most
-    plentiful colour) once the coloured pips are paid."""
-    left = amount
-    for color in sorted(COLORS, key=lambda c: (c != "C", -marking.get(f"mana:{side}:{c}", 0.0))):
-        if left <= 0:
-            break
-        place = f"mana:{side}:{color}"
-        take = min(left, marking.get(place, 0.0))
-        marking[place] = marking.get(place, 0.0) - take
-        left -= take
-    marking[f"mana:{side}"] = marking.get(f"mana:{side}", 0.0) - amount
-
-
-# -- the rules of the game: control net, rule parameters, end of the game -------------------------
-
-
-def phase_place(player: str, step: str) -> str:
-    return f"phase:{player}:{step}"
-
-
-def sorcery_window(player: str) -> str:
-    return f"window:sorcery:{player}"
-
-
-def instant_window(player: str) -> str:
-    return f"window:instant:{player}"
 
 
 def add_player_places(net: PetriNet, player: str) -> None:
@@ -908,11 +383,6 @@ def _protection_choices(ability: Mapping[str, Any], effects: Iterable[Any] = ())
 
 LEAVE_EVENTS = frozenset({"permanentDied", "permanentLeftBattlefield"})
 """Trigger events read from a permanent leaving the battlefield (`zone_change_signals`)."""
-BATTLEFIELD_ZONES = ("bf", "tapped", "new", "atk", "blocking")
-IN_PLAY_ZONES = (*BATTLEFIELD_ZONES, "struck", "done")
-"""Every place of a kind a creature on the battlefield is in, but a blocked attacker's pair place
-(`net.pairs`, `in_play_places`): between a double strike's hits (`struck`) and once it has dealt
-its combat damage (`done`) an attacker is still on the battlefield, and still attacking."""
 MADE_TOKEN: Mapping[str, Any] = {"name": "", "typeLine": "Token Creature", "types": ["Creature"], "rules": []}
 """What the net knows of a creature token a card makes with no kind of its own (`token:card:i`)."""
 UNTARGETABLE = frozenset({"hexproof", "shroud"})
@@ -956,12 +426,9 @@ def in_play_places(net: PetriNet, side: str, kind: str) -> list[str]:
 
 X_DECISION = "xValue"
 """The id of the decision that announces X as a spell is cast or an ability activated."""
-IDLE_ZONES = ("bf", "tapped", "new")
 BOUND_COUNTS = frozenset({"countPermanents", "countCards", "countPlayerCounters", "countOpponentCounters",
                           "integer", "add", "multiply", "subtract", "devotion"})
 """The kinds of a `bind` value read as a number (`_bindings`), not as objects."""
-BIG_GUARD = 1e6
-"""A bound no count reaches, for a guard's right side that may go below zero."""
 MAX_CHOSEN = 10
 """The largest number a variant chooses when only its controller's counters bound it."""
 MAX_X_PICKS = 6
@@ -970,15 +437,6 @@ MAX_X_VARIANTS = 128
 """The most casts read for a spell that moves X chosen cards (`_x_picks`)."""
 MAX_MODE_SETS = 16
 """The most casts of several modes at once read for a spell of "choose one or more" (`modal_casts`)."""
-SACRIFICE_ZONES = (*IDLE_ZONES, "atk", "done")
-"""Where a creature may be sacrificed from: ready, tapped, just arrived, or attacking unblocked
-(before or after its combat damage; it then deals none). A blocked or blocking creature is held by
-its block pair, which the net does not undo."""
-"""Where a creature out of combat is: ready, tapped, or arrived this turn."""
-
-BONUS_ZONES = ("boost", "tough", "boostEot", "toughEot")
-"""A kind's power and toughness bonuses: lasting (`boost`, `tough`: an Aura, counters, the live
-difference the Engine shows) and until end of turn (`boostEot`, `toughEot`: a pump on itself)."""
 
 
 def same_kind(net: PetriNet, side: str, card: Any, *, token: bool, stolen: bool, keywords: Iterable[str],
@@ -1110,16 +568,6 @@ def toughness_left(side: str, kind: str, info: Mapping[str, Any]) -> Lin:
     is the damage on one creature only, on top of that."""
     toughness = toughness_of(side, kind, info)
     return Lin(toughness.const, (*toughness.terms, (-1.0, f"dmgEach:{side}:{kind}", False)), floor=0.0)
-
-
-def carried_const(value: float) -> Lin:
-    """A constant arc weight that may be negative (a malus added to a bonus place)."""
-    return Lin(float(value), (), floor=-1e9)
-
-
-def carried(place: str) -> Lin:
-    """An arc weight that copies a bonus place's value, a malus included (no floor at 0)."""
-    return Lin(0.0, ((1.0, place, False),), floor=-1e9)
 
 
 def life_payable(side: str, amounts: Iterable[Expr]) -> list[Guard]:
@@ -1471,11 +919,6 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
         ))
 
 
-COMBAT_SCRATCH = ("owedA", "owedB", "owedH", "help", "helped", "helpTough", "firstB", "fallen", "gone",
-                  "carried", "marked", "assigned", "takeLethal", "takeRest", "split", "pool", "blockedKind")
-"""The combat bookkeeping places of an attacking player, dropped at the end of combat."""
-
-
 def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, b: str,
                 binfo: Mapping[str, Any], steps: tuple[str, ...], guards: Sequence[Guard] = ()) -> None:
     """A creature joining a block already made (CR 509.1a: any number of creatures may block one
@@ -1595,20 +1038,6 @@ def _counter_damage(net: PetriNet, keywords: Iterable[str], side: str, kind: str
     if not COUNTER_DAMAGE & set(keywords):
         return []
     return [(net.place(f"wilt:{side}:{kind}", "combat", side), amount)]
-
-
-APPROX_PREFIX = "approx"
-"""The places a move that approximates the rules fills (`approxCounters`, `approxTargets`,
-`mark_approximate`): a proof whose positions hold one rests on an approximation, and the
-agent counts it (`net_adversary.proof_approximations`)."""
-
-
-def mark_approximate(net: PetriNet, t: Transition, reason: str, note: str) -> Transition:
-    """`t`, a move that approximates the rules: it fills `approx<reason>` (a count no rule reads,
-    for a proof through it to be flagged) and says why in its provenance (`approximate`)."""
-    place = net.place(f"{APPROX_PREFIX}{reason}", "rule", None, conserved=False)
-    return replace(t, inputs=list(t.inputs), reads=list(t.reads), guards=list(t.guards),
-                   outputs=[*t.outputs, (place, const(1))], provenance={**t.provenance, "approximate": note})
 
 
 def lasting_counters(net: PetriNet) -> None:
@@ -1803,9 +1232,6 @@ def _set_phase(marking: dict[str, float], players: Sequence[str], active: str, s
             marking[instant_window(q)] = 1
 
 
-# -- from the Engine IR ----------------------------------------------------------------------------
-
-
 PERMISSIONS = {"additionalLandPlay", "noMaximumHandSize", "playLandsFromGraveyard", "castingPermission",
                "modifyMaximumHandSize", "playCardsFromTopLibrary"}
 PROHIBITIONS = {
@@ -1819,6 +1245,8 @@ COSTS = {"reduceCastingCost": "reducer", "reduceOwnGenericCastingCost": "reducer
          "increaseOwnCastingCost": "tax", "minimumCastingMana": "tax", "additionalCastingCost": "tax",
          "attackTax": "tax", "modifyActivationCost": "tax"}
 TIMING = {"grantFlashCasting", "castAsThoughFlash", "activateAsThoughInstant", "castOnlyAtSorceryTiming"}
+
+
 def _object_sources(modifier: Mapping[str, Any]) -> str | None:
     """The kind of object whose activated abilities a `prohibitActivation` names
     (`abilities.sources`: "attachedPermanent" for an Aura's enchanted creature), or None when it
@@ -2238,18 +1666,6 @@ GRAVEYARD_CASTS = {"flashback": "exile", "escape": "exile", "jumpStart": "exile"
 """Keywords that cast a card from its owner's graveyard, and where the spell goes after."""
 
 
-def _arc_difference(arcs: Sequence[tuple[str, Expr]], base: Sequence[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
-    """The arcs of a variant that its base move does not have (one for one, by place)."""
-    left = [p for p, _ in base]
-    out = []
-    for place, weight in arcs:
-        if place in left:
-            left.remove(place)
-        else:
-            out.append((place, weight))
-    return out
-
-
 def _copies_for_each_target(rule: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
     """The `forEachOtherTarget` alternatives of a trigger's one `copyStackItem` (one copy per other
     object the spell could target), or None."""
@@ -2315,17 +1731,6 @@ def _card_move_place(place: str, side: str, card: str) -> bool:
     if q != side:
         return False
     return name == card or name.startswith(card + "+") or not name and zone in {"gy", "exile", "adventure"}
-
-
-def _guard_difference(guards: Sequence[Guard], base: Sequence[Guard]) -> list[Guard]:
-    left = list(base)
-    out = []
-    for g in guards:
-        if g in left:
-            left.remove(g)
-        else:
-            out.append(g)
-    return out
 
 
 def _own_place(place: str, side: str, card: str) -> bool:
@@ -2650,8 +2055,6 @@ class NetBuilder:
         """Per ability, per effect path: the life arc to each player an effect on a target player
         gives (one of them is chosen: `player_variants`)."""
         """The card whose ability `effect_arcs` reads: its bound values (`_bindings`)."""
-
-    # -- helpers
 
     def card_places(self, side: str, name: str) -> None:
         for zone in ("hand", "lib", "bf", "tapped", "new", "gy"):
@@ -5105,8 +4508,6 @@ class NetBuilder:
         zones = [z for z in IN_PLAY_ZONES if z == "bf" or f"{z}:{side}:{card}" in self.net.places]
         return Lin(0.0, tuple((1.0, f"{z}:{side}:{card}", False) for z in zones))
 
-    # -- casts and land plays (after the statics, which change their weights)
-
     def casts(self) -> None:
         from .cast_profile import cast_profile
 
@@ -5904,8 +5305,6 @@ class NetBuilder:
                 for case, case_picks in cases:
                     for transition in self.expand_picks(case, case_picks):
                         self.net.add(transition)
-
-    # -- abilities
 
     def costs(self, side: str, name: str, rule: Mapping[str, Any]) -> tuple[
             list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]], tuple[str, Expr] | None, str]:
@@ -8779,8 +8178,6 @@ class NetBuilder:
         return {s: place if s == side or not split else
                 self.net.place(f"{place}:{s}", "event", side, f"{item.get('kind')} ({s})") for s in sides}
 
-    # -- statics: four families
-
     def classify_statics(self) -> None:
         """Sort every static modifier; permissions and prohibitions become places the source's
         entering fills; reducers and taxes become arc terms; timing adds a flash cast."""
@@ -9549,7 +8946,6 @@ class NetBuilder:
                     outputs=[*t.outputs, (self.net.place(f"gy:{side}:{card}", "card", side), const(1))],
                     provenance={**t.provenance, "discards": card}))
 
-
     def target_controller_draws(self) -> None:
         """"The controller of the chosen target draws N" (a `drawCards` whose player is the
         controller of a `chosenTarget`): only the chosen permanent's controller draws. The walker
@@ -9575,7 +8971,6 @@ class NetBuilder:
             if draws:
                 gone = f"drawReq:{other(str(aimed[0]))}"
                 t.outputs = [arc for arc in t.outputs if arc[0] != gone]
-
 
     def targeted_pumps(self) -> None:
         """"Target creature you control gets +X/+Y until end of turn" (a `modifyPowerToughness` on a
@@ -9626,7 +9021,6 @@ class NetBuilder:
                     # its resets and transfers kept (`_pump_variants` makes a target's variant)
                     self.net.add(replace(variant, resets=list(t.resets), transfers=list(t.transfers)))
 
-
     def walkers_die(self) -> None:
         """A planeswalker with no loyalty goes to its owner's graveyard (CR 704.5i), as a
         state-based check, once its loyalty is known (read from its counters, or printed and put
@@ -9642,7 +9036,6 @@ class NetBuilder:
                     guards=[Guard(known, ">=", const(1)), Guard(loyalty, "<=", const(0))],
                     inputs=[(f"bf:{side}:{name}", const(1)), (f"perms:{side}", const(1)), (known, const(1))],
                     outputs=[(self.net.place(f"gy:{side}:{name}", "card", side), const(1)), (f"gy:{side}", const(1))]))
-
 
     def generic_splits(self) -> None:
         """The generic part of a cost may be paid with any mana in the pool (CR 601.2h, 106.4):
@@ -11883,9 +11276,6 @@ KIND_PASSES = 3
 them all; a third covers a kind derived from one only the second made."""
 
 
-# -- a marking from a live Engine decision -------------------------------------------------------
-
-
 def _damage_lifegain(rule: Any) -> bool:
     """"Whenever enchanted creature deals damage, you gain that much life": a trigger on the damage
     the creature an Aura enchants deals, whose only effect is its controller gaining that much."""
@@ -12829,6 +12219,8 @@ def _fight(definition: Mapping[str, Any]) -> dict[str, Any] | None:
                 pump = (_number(values[0].get("value")), _number(values[1].get("value")))
         return {"pump": pump, "first": str(first.get("id"))}
     return None
+
+
 def _deathtouch_mark(dealt: Lin, info: Mapping[str, Any], toughness: Lin) -> Lin:
     """The damage a fighter marks: its power, and for a deathtouch one the other's toughness too
     (any damage it deals is lethal, CR 702.2b), so the marked damage reaches it."""
@@ -12961,25 +12353,6 @@ def _controller_of_self(player: Any) -> bool:
         (player.get("object") or {}).get("kind") == "self"
 
 
-def _other(side: str) -> str:
-    return "opponent" if side == "me" else "me"
-
-
-def _mirrored_place(place: str) -> str:
-    """A place seen from the other player's side (`res:me:...` <-> `res:opponent:...`)."""
-    parts = place.split(":")
-    return ":".join(_other(part) if part in {"me", "opponent"} else part for part in parts)
-
-
-def _mirrored_arcs(entry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
-    """An ability's arcs and target picks as its controller's opponent would have them: an
-    ability of a card that changed sides (`picked_enters`)."""
-    inputs, outputs, picks = entry
-    return [(_mirrored_place(p), w) for p, w in inputs], [(_mirrored_place(p), w) for p, w in outputs], [({**edge, "from": _mirrored_place(str(edge.get("from"))),
-                                           "to": _mirrored_place(str(edge.get("to")))}, how, what)
-                                          for edge, how, what in picks]
-
-
 HELPFUL_EFFECTS = frozenset({"grantKeyword", "modifyPowerToughness", "putCounters", "untapPermanent"})
 """Effects on each permanent of a chosen player that help that player (a mode aimed at me)."""
 
@@ -13075,13 +12448,6 @@ def _delayed_exile_step(definition: Mapping[str, Any], path: str) -> str | None:
                (e.get("cards") or {}).get("binding") == bind for e in _walk(node.get("effects"))):
             return ENGINE_STEPS.get(str(node.get("step")), str(node.get("step")))
     return None
-
-
-def _move_key(t: Transition) -> tuple[Any, ...]:
-    """What a move does, whatever choices named it: its arcs and guards, in any order."""
-    return (tuple(sorted((p, str(w)) for p, w in t.inputs)), tuple(sorted((p, str(w)) for p, w in t.outputs)),
-            tuple(sorted((p, str(w)) for p, w in t.reads)), tuple(sorted(str(g) for g in t.guards)),
-            tuple(t.transfers), tuple(t.resets), str(t.generic))
 
 
 def _delayed_return_step(rule: Mapping[str, Any]) -> str | None:
@@ -13203,30 +12569,6 @@ def _sacrificed_creature(definition: Mapping[str, Any]) -> tuple[Any, bool] | No
                     and (effect.get("count") or {}).get("value", 1) == 1:
                 return effect.get("where"), False
     return None
-
-
-def _bind_expr(expr: Expr, stats: Mapping[str, Lin]) -> Expr:
-    """`expr` with the placeholder places of `stats` replaced by their expressions."""
-    if isinstance(expr, Lin):
-        if not any(place in stats for _, place, _ in expr.terms):
-            return expr
-        total, terms = expr.const, []
-        for coef, place, harmful in expr.terms:
-            if place in stats:
-                total += coef * stats[place].const
-                terms += [(coef * c, p, h) for c, p, h in stats[place].terms]
-            else:
-                terms.append((coef, place, harmful))
-        return Lin(total, tuple(terms), expr.floor)
-    if isinstance(expr, Least):
-        return Least(_bind_expr(expr.a, stats), _bind_expr(expr.b, stats))
-    if isinstance(expr, Unless):
-        return Unless(expr.place, _bind_expr(expr.inner, stats))
-    return expr
-
-
-def _bind_arcs(arcs: Iterable[tuple[str, Expr]], stats: Mapping[str, Lin]) -> list[tuple[str, Expr]]:
-    return [(place, _bind_expr(weight, stats)) for place, weight in arcs]
 
 
 def _live_power(card: Mapping[str, Any], definition: Mapping[str, Any]) -> float:
@@ -13368,19 +12710,6 @@ def _exile_returns(rule: Any) -> bool:
 
 PAIRED_EFFECTS = frozenset({"destroyPermanent", "exilePermanent", "returnToOwnersHand", "tapPermanent"})
 """The effects an "up to N targets" move may take two creatures with (`_target_pairs`)."""
-
-
-def _summed(arcs: Iterable[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
-    """Constant arcs on the same place added up (two creatures of one kind take 2 of its place)."""
-    total: dict[str, float] = {}
-    other: list[tuple[str, Expr]] = []
-    for place, weight in arcs:
-        value = weight.constant()
-        if value is None:
-            other.append((place, weight))
-        else:
-            total[place] = total.get(place, 0.0) + value
-    return [*((place, const(value)) for place, value in total.items()), *other]
 
 
 def _walk_effects(node: Any) -> Iterator[Mapping[str, Any]]:
@@ -13735,14 +13064,6 @@ def _entering_power(definition: Mapping[str, Any]) -> float:
     return max(0.0, printed + max(float(o["power"]) for o in options)) if options else printed
 
 
-KNOWN_DEPTH = 3
-"""How many cards on top of a library the net keeps known in order (`known_library_order`), at
-least: `known_library_depth` makes room for the cards a decision shows."""
-KNOWN_DEPTH_CAP = 8
-"""How many at most: each level is a place per card name of the library, and each move that puts
-a card on top moves every level down."""
-
-
 def known_library_depth(observation: Mapping[str, Any]) -> int:
     """The depth of the known cards on top of a library a net needs for this observation (the
     `observation` of a decision): the most known top cards of a player (the reader's
@@ -13837,12 +13158,3 @@ def _token_key(token: Any) -> str:
     import json
 
     return json.dumps(token, sort_keys=True, default=str)
-
-
-def net_summary(net: PetriNet) -> dict[str, Any]:
-    kinds = Counter(t.kind for t in net.transitions.values())
-    return {"places": len(net.places), "transitions": len(net.transitions), "byKind": dict(sorted(kinds.items())),
-            "staticFamilies": dict(sorted(net.families.items())),
-            "unclassified": dict(net.unclassified.most_common())}
-
-
