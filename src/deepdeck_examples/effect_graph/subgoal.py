@@ -463,6 +463,8 @@ class SubgoalSearch:
         self._choices = frozenset(t.id for t in moves)
         self.expanded = 0
         self.generated = 0
+        self.lost = 0
+        """The moves left out because I lose by making them."""
 
     def distance(self, goal: Subgoal) -> Distance:
         return Distance(self.net, self.player, goal, self.levers, self.mana, self._choices)
@@ -491,6 +493,9 @@ class SubgoalSearch:
             if self.net.waiting(child):
                 child = self.net.resolve_held(child)
             if any(child.get(p, 0.0) > 0 for p in self.owed_places):
+                continue
+            if child.get(f"Lost:{self.player}", 0.0) >= 1:
+                self.lost += 1  # the move cost me the game: a subgoal reached there is worth nothing
                 continue
             out.append((steps, child, kind))
         return out
@@ -735,7 +740,8 @@ class SubgoalPlanner:
         self.counts: Counter[str] = Counter()
         """The last `plan`'s counts: `proposed.<primitive>`, `abstained.<primitive>`,
         `estimated.<primitive>` (subgoals read where the bound abstains), `reached.after_combat`,
-        `unreachable`, `unranked`, `nodes`, `generated`, `reached`, `rejected`, `proven`, `judgeNodes`, `ms`,
+        `unreachable`, `unranked`, `nodes`, `generated`, `lost` (moves that cost me the game), `reached`,
+        `rejected`, `hopeless` (rejected at once: not even the relaxed game wins there), `proven`, `judgeNodes`, `ms`,
         and why it did not start (`skipped.<reason>`)."""
 
     def ban(self, transitions: set[str]) -> None:
@@ -763,7 +769,7 @@ class SubgoalPlanner:
         `goals`: these subgoals instead of the combat bound's."""
         started = time.perf_counter()
         self.counts = Counter()
-        self.reacher.expanded = self.reacher.generated = 0
+        self.reacher.expanded = self.reacher.generated = self.reacher.lost = 0
         deadline = started + max_seconds
         root = self.judge.net.settle(marking)
         try:
@@ -775,6 +781,7 @@ class SubgoalPlanner:
         finally:
             self.counts["nodes"] += self.reacher.expanded
             self.counts["generated"] += self.reacher.generated
+            self.counts["lost"] += self.reacher.lost
             self.counts["ms"] += round(1000 * (time.perf_counter() - started))
         if result is not None:
             result.nodes += self.reacher.expanded
@@ -858,6 +865,7 @@ class SubgoalPlanner:
             return None
         result = self.judge.prove(marking, max_nodes=nodes, max_seconds=left, resume=resume)
         self.counts["judgeNodes"] += result.nodes
+        self.counts["hopeless"] += nodes > 0 and not resume and result.nodes == 0 and result.root is not None and result.root.disproven
         if result.status != PROVEN or result.verified is not True or result.root is None:
             return None
         return result if self.judge.sound(result.root) else None
