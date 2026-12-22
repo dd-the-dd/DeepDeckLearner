@@ -68,6 +68,8 @@ def content_fingerprint(deck: dict[str, Any]) -> str:
             "combos": deck.get("combos", []),
             "openingHands": deck.get("openingHands", []),
             "cohesion": deck.get("serverState", {}).get("cohesion"),
+            # Only when starred, so decks without key cards keep their fingerprint.
+            **({"keyCards": deck["keyCards"]} if deck.get("keyCards") else {}),
         }
     )
 
@@ -142,6 +144,8 @@ def _payload(deck: dict[str, Any]) -> dict[str, Any]:
         entry["selectedOption"] = {**(card.get("selectedOption") or {}), "scryfallId": printing}
         cards.append(entry)
     state.update({"format": deck["format"], "cards": cards})
+    if "keyCards" in deck:
+        state["keyCards"] = list(deck["keyCards"])
     state["deepdeckLearner"] = {
         "localDeckId": deck["id"],
         "combos": deck.get("combos", []),
@@ -371,6 +375,9 @@ def import_server_workspace(
             "combos": notes.get("combos", []),
             "openingHands": notes.get("openingHands", []),
             "serverState": state,
+            "keyCards": [
+                name for name in state.get("keyCards") or [] if isinstance(name, str)
+            ][:3],
             "isMetaDeck": bool(remote.get("isMetaDeck", False)),
             "version": int((current or {}).get("version", 0)) + 1,
             "createdAt": (current or {}).get("createdAt", _now()),
