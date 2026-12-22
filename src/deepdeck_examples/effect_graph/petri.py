@@ -154,6 +154,7 @@ from .petri_combat import _strike_steps as _strike_steps
 from .petri_combat import _to_graveyard as _to_graveyard
 from .petri_combat import add_combat as add_combat
 from .petri_combat import block_requirements as block_requirements
+from .petri_combat import close_other_blocks as close_other_blocks
 from .petri_combat import combat_pass_arcs as combat_pass_arcs
 from .petri_combat import defender_of as defender_of
 from .petri_combat import first_strikers_in_combat as first_strikers_in_combat

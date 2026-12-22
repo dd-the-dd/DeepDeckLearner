@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from deepdeck_agent import Decision, Game
+from test_effect_graph_petri_block_rules import BAIT, LURE
 from test_effect_graph_petri_combat import creature, setup, to_step
 from test_net_adversary import FINISH, ME, THEM, Stub, attack, card
 from test_search_golden import CASES
@@ -442,10 +443,33 @@ def test_an_unknown_primitive_gives_no_bound(mine: Board, theirs: Board, change:
     assert search.bound_abstained[primitive] == 3  # counted each time, under its name
 
 
-def test_a_block_requirement_gives_no_bound() -> None:
-    net, marking = at_blocks({"Ox": (OX, 1)}, {"Bear": (BEAR, 1)})
-    assert CombatModel(net, "me").abstains(marking) is None
-    assert CombatModel(net, "me", must_block=True).abstains(marking) == "mustBlock"
+def test_creatures_that_all_must_block_one_attacker_leave_the_others_alone() -> None:
+    net, marking = at_blocks({"Bait": (BAIT, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 2)})
+    search = AndOrSearch(net, "me")
+    assert search.least_through(marking) == 5.0  # both Bears on the Bait, nobody left for the Ox
+    declared = search.strongest_block_sets(marking, 1)
+    assert declared is not None  # and the net deals it
+    assert search._combat_outcome(declared[0][1])[0]["lifeLost:opponent"] == 5.0
+    model = search._combat_model()
+    assert model.unmet(marking) == {"atk:me:Bait"}
+    ranked = model.strongest(marking, 8)
+    assert ranked and all(ids == ("block:me:Bait:opponent:Bear", "block:me:Bait:opponent:Bear#help") for _, ids in ranked)
+
+
+def test_an_attacker_that_must_be_blocked_is_in_every_declaration_listed() -> None:
+    net, marking = at_blocks({"Lure": (LURE, 1), "Pup": (PUP, 1)}, {"Bear": (BEAR, 2)})
+    model = AndOrSearch(net, "me")._combat_model()
+    ranked = model.strongest(marking, 8)
+    assert ranked[0][0] == 0.0 and model.least(marking) == ranked[0]
+    assert all("block:me:Lure:opponent:Bear" in ids for _, ids in ranked)
+
+
+def test_a_block_requirement_nothing_obeys_gives_no_bound() -> None:
+    net, marking = at_blocks({"Ox": (OX, 1)}, {})
+    search = AndOrSearch(net, "me")
+    search._must_block = [Guard("atk:me:Ox", "<=", const(0))]
+    assert search.least_through(marking) is None and search.strongest_block_sets(marking, 3) is None
+    assert search.bound_abstained == {"mustBlock": 2}
 
 
 def test_only_the_attacking_kinds_are_asked() -> None:

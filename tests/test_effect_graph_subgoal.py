@@ -30,6 +30,7 @@ from test_effect_graph_combat_bound import (
     creature,
     main1,
 )
+from test_effect_graph_petri_block_rules import BAIT
 from test_net_adversary import ME, THEM, Stub
 
 from deepdeck_examples.effect_graph import netkernel, subgoal
@@ -245,6 +246,17 @@ def test_an_effect_on_top_of_the_combat_leaves_an_estimate() -> None:
     goals, abstained = propose(search, marking, estimated)
     assert goals and not abstained and estimated == {"lifelink": 1}
     assert not falls_short(search, marking)  # an estimate never cuts the judge's look at a position
+
+
+def test_blockers_that_must_all_block_one_attacker_make_the_others_lethal() -> None:
+    # both Bears have to block the Bait: the Ox alone is lethal, whatever they declare
+    net, marking = main1({"Bait": (BAIT, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 2)}, 5)
+    search = AndOrSearch(net, "me")
+    assert propose(search, marking) == ([], {}) and not falls_short(search, marking)
+    assert falls_short(search, {**marking, "startLife:opponent": 6.0})
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.verified is True
 
 
 # -- how do I reach X -----------------------------------------------------------------------------

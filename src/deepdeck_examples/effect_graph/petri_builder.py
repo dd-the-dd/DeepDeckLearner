@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .petri_build_stack import StackBuilder
+from .petri_combat import close_other_blocks
 from .petri_ir import (
     _animation,
     _damage_lifegain,
@@ -163,6 +164,7 @@ class NetBuilder(StackBuilder):
         self.edicts()
         self.attack_restrictions()
         self.power_block_restrictions()
+        close_other_blocks(self.net)
         self.regenerations()
         self.zero_toughness_dies()
         self.damage_leaves()
