@@ -76,3 +76,18 @@ def test_a_spell_draws_after_its_cast_triggers() -> None:
 def test_a_cast_nothing_watches_is_one_step() -> None:
     net = build_petri_net([GRUB] * 10 + [DOOM] * 10, [CALLER] * 20)
     assert "cast:me:Doom" in net.transitions and "cast:me:Doom~cast" not in net.transitions
+
+
+MONK = creature("Monk", {"kind": "keywordAbility", "source": SELF, "ability": {"kind": "prowess"}})
+
+
+def test_a_spell_that_sets_off_prowess_waits_for_an_answer() -> None:
+    _, waiting, after = _cast(MONK, STUDY)
+    assert not waiting.get("toughEot:me:Monk") and after["toughEot:me:Monk"] == after["boostEot:me:Monk"] == 1
+
+
+def test_a_cast_of_the_opponent_whose_trigger_reads_what_it_destroys_is_approximate() -> None:
+    net = build_petri_net([GRUB] * 10, [TALLY] * 5 + [DOOM] * 5 + [STUDY] * 5)
+    marked = {t.card for t in net.transitions.values() if t.kind == "cast" and t.side == "opponent"
+              and t.provenance.get("approximate")}
+    assert marked == {"Doom"}

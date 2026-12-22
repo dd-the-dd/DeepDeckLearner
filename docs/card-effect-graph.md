@@ -1264,8 +1264,11 @@ resolve (`PetriNet.waiting`). The power of a sacrificed creature is kept as it w
 A cast of mine that feeds a "whenever a player casts a spell" trigger waits the same way: the
 triggers resolve before the spell and count it among the spells cast, while its own storm copies
 do not. What its effect takes (cards off the library, the creatures a sweep destroys) is taken as
-it resolves. Not read this way: my Aura spells, prowess, a creature that counts the colours of
-mana spent on it, and the opponent's casts.
+it resolves. A spell of mine that sets off prowess waits too, so the opponent may answer while the
+creature is still small. Not read this way: my Aura spells and a creature that counts the colours of
+mana spent on it. The opponent's cast is one step: what it reads of a prowess creature's power counts
+the bonus, and a proof through a cast whose trigger reads what its effect changes says so
+(`approxCastOrder`).
 
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
