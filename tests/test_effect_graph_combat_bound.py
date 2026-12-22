@@ -447,7 +447,7 @@ def test_a_blocker_with_lifelink_gives_back_what_it_deals(mine: Board, theirs: B
 
 
 RAT, ADDER = creature("Rat", 2, 2, "infect"), creature("Adder", 3, 3, "infect", "firstStrike")
-VIPER, HYDRA = creature("Viper", 2, 2, "infect", "doubleStrike"), creature("Hydra", 7, 7, "infect", "trample")
+VIPER, WYRM = creature("Viper", 2, 2, "infect", "doubleStrike"), creature("Wyrm", 7, 7, "infect", "trample")
 
 
 @pytest.mark.parametrize(("mine", "theirs", "dealt"), [
@@ -455,9 +455,9 @@ VIPER, HYDRA = creature("Viper", 2, 2, "infect", "doubleStrike"), creature("Hydr
     ({"Rat": (RAT, 1), "Ox": (OX, 1)}, {}, (5.0, 2.0)),  # they never add up
     ({"Rat": (RAT, 1)}, {"Bear": (BEAR, 1)}, (0.0, 0.0)),
     ({"Viper": (VIPER, 1)}, {}, (0.0, 4.0)),
-    ({"Hydra": (HYDRA, 1)}, {"Wall": (WALL, 1)}, (0.0, 3.0)),
-    ({"Hydra": (HYDRA, 1)}, {"Cleric": (CLERIC, 1)}, (-1.0, 6.0)),  # life gained makes up for no poison
-    ({"Hydra": (HYDRA, 1)}, {"Slayer": (SLAYER, 1)}, (0.0, 0.0)),  # it dies before it strikes
+    ({"Wyrm": (WYRM, 1)}, {"Wall": (WALL, 1)}, (0.0, 3.0)),
+    ({"Wyrm": (WYRM, 1)}, {"Cleric": (CLERIC, 1)}, (-1.0, 6.0)),  # life gained makes up for no poison
+    ({"Wyrm": (WYRM, 1)}, {"Slayer": (SLAYER, 1)}, (0.0, 0.0)),  # it dies before it strikes
     ({"Adder": (ADDER, 1), "Ox": (OX, 1)}, {"Bear": (BEAR, 1)}, (5.0, 0.0)),  # the Bear on the Adder: 3 of 10 is nearer
 ])
 def test_infect_counts_toward_poison_as_the_net_deals_it(mine: Board, theirs: Board, dealt: tuple[float, float]) -> None:
