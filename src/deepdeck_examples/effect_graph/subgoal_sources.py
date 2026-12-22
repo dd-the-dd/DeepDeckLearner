@@ -15,11 +15,16 @@ and damage arcs, the conditions that would close the gap:
 | `trample` | the attacker's power over the toughness left in front of it: all its possible blockers together, or each one alone when only one may block it |
 | `blocker_cap` | the guard that lets a second creature join the block closed, and then the `trample` condition for each blocker alone |
 | `cant_block` | a prohibition guard on a block, true now, made false: one that makes the attack lethal alone, else a set of them that does |
+| `kept_home` | what keeps a creature of mine from attacking gone, when the attack with it is lethal: a prohibition on the attack lifted, the mana an attack tax asks for kept (or its source gone) |
 | `direct_damage` | the defender's life down to what the attack takes anyway, by losses outside combat (a ping, a drain, burn); and down to nothing, with no attack at all |
 
 **Life lost outside combat** counts with combat damage: where a move of mine or a trigger can take life
 before combat, the conditions on an attacker's damage read it too (`Shortfall.drained`), so a pump and
 a ping add up. `direct_damage` is the one subgoal proposed where there is no attack to read.
+
+**An attack tax.** Where my attack costs mana, every condition on the attack comes with one more: my
+sources left can still pay for the attackers it counts (`Shortfall.paid`). Where they cannot pay for
+all my creatures, the number is that of the best attack found, an estimate (`attackTax`).
 
 A subgoal is a list of `Guard`s over the places of the main phase, all of which must hold. It is
 neither sufficient (the opponent then blocks otherwise) nor claimed to be necessary: the planner
@@ -47,19 +52,24 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 
 from .adversarial import AndOrSearch
 from .block_answers import block_parts
 from .combat_bound import MUST_BLOCK, AttackerArcs, blocker_cap, cant_block, join, menace
+from .mover import Mover
 from .petri import Guard, Lin, Transition
 from .relaxed import INF
 
 NOT_BEFORE_COMBAT = frozenset({"pass", "attack", "block", "draw", "assign", "strike", "hit"})
 """The transitions that never fire while the planner searches."""
+ATTACK_TAX = "attackTax"
+"""The estimate's name where a tax keeps some of my creatures home."""
 DIRECT_DAMAGE = "direct_damage"
 """The primitive of the subgoals on the defender's life itself."""
+KEPT_HOME = "kept_home"
+"""The primitive of the subgoals on what keeps my creatures from attacking."""
 BIG = 1e6
 """The weight that switches a guard off (as the net's own guards use it)."""
 LOW = -1e12
@@ -124,6 +134,18 @@ def estimable(reason: str) -> bool:
     return reason.split(":", 1)[0] in ESTIMATED
 
 
+def mana_yields(mover: Mover, player: str) -> dict[str, float]:
+    """The most mana one tap of each source makes, by the place it taps (convoke left out)."""
+    out: dict[str, float] = {}
+    for ability in mover.mana:
+        if not ability.provenance.get("convoke"):
+            made = sum(w.constant() or 0.0 for p, w in ability.outputs if p == f"mana:{player}")
+            for place, _ in ability.inputs:
+                if not place.startswith("mana:"):
+                    out[place] = max(out.get(place, 0.0), made)
+    return out
+
+
 # -- the shortfall --------------------------------------------------------------------------------
 
 
@@ -131,6 +153,7 @@ class Shortfall:
     """An all-out attack from a position, against the block that lets the least through."""
 
     def __init__(self, search: AndOrSearch, marking: Mapping[str, float]) -> None:
+        self.search = search
         self.net = search.net
         self.player = search.player
         self.opponent = search.opponent
@@ -156,6 +179,8 @@ class Shortfall:
                 self.abstained[reason] += 1
                 return
             self.estimated[reason] += 1
+        if search.unpaid(position):
+            self.estimated[ATTACK_TAX] += 1
         self.attacking = self.model.attacking(position)
         self.count = {arcs.place: position.get(arcs.place, 0.0) for arcs in self.attacking}
         declared: Mapping[str, float] = position
@@ -185,6 +210,22 @@ class Shortfall:
         them = self.opponent
         return marking.get(f"startLife:{them}", 0.0) + marking.get(f"lifeGained:{them}", 0.0) \
             - marking.get(f"lifeLost:{them}", 0.0)
+
+    def paid(self, position: Mapping[str, float]) -> Guard | None:
+        """My mana sources left pay what the attack declared at `position` costs (one unit of mana per
+        unit, whatever its colour). None when it costs nothing now."""
+        owed = Lin(0.0, (), LOW)
+        for place in self.model.attackers:
+            t = self.net.transitions.get(place.replace("atk:", "attack:", 1))
+            # (a creature put onto the battlefield attacking was not at home: it pays nothing)
+            count = min(position.get(place, 0.0), self.marking.get("bf" + place[3:], 0.0))
+            if t is not None and count > 0 and t.generic is not None and isinstance(t.generic[1], Lin):
+                owed = add(owed, t.generic[1], count)
+        if owed.value(self.marking) <= 0:
+            return None
+        made = mana_yields(self.search.my_moves, self.player)
+        sources = Lin(0.0, tuple((n, place, False) for place, n in sorted(made.items()) if n > 0), LOW)
+        return at_least(add(sources, owed, -1.0), 0.0)
 
     def drained(self, form: Lin) -> Lin:
         """`form`, a damage, with the life the defender loses from here on outside combat."""
@@ -469,6 +510,39 @@ def cant_block_goals(gap: Shortfall) -> list[Subgoal]:
     return [Subgoal("cant_block", f"{len(needed)} blocks forbidden", tuple(needed))]
 
 
+def kept_home_goals(gap: Shortfall) -> list[Subgoal]:
+    """The attack with the creatures that stay home, when it is lethal: every one a tax alone keeps
+    there; those a prohibition stops, one kind at a time, else all together."""
+    search = gap.search
+    at = search.attack_step(gap.marking)
+    closed: dict[str, list[Guard]] = {}
+    for t in search.attack_moves() if at is not None else ():
+        shut = [g for g in t.guards if g.family == "prohibition" and at is not None and not g.holds(at)]
+        if shut and at is not None and all(at.get(p, 0.0) >= 1 for p, _ in t.inputs if p.startswith("bf:")):
+            closed[t.id] = shut
+    unpaid = at is not None and (gap.estimated[ATTACK_TAX] > 0 or gap.blocked is None and search.unpaid(at))
+    out: list[Subgoal] = []
+    for opened in [*([()] if unpaid else []), *((tid,) for tid in closed), *([tuple(closed)] if len(closed) > 1 else [])]:
+        if len(opened) > 1 and out:
+            break  # one of them alone is enough
+        position = search.attack_regardless(gap.marking, opened)
+        if position is None:
+            continue
+        reason = gap.model.abstains(position)
+        if reason is not None and not estimable(reason):
+            gap.abstained[reason] += 1
+            continue
+        if gap._least(position) < gap.life:
+            continue
+        guards = {repr(g): g for tid in opened for g in closed[tid]}
+        price = gap.paid(position)
+        conditions = (*(g for _, g in sorted(guards.items())), *([price] if price is not None else ()))
+        if conditions:
+            names = ", ".join(tid.split(":", 2)[2] for tid in opened) or "every creature"
+            out.append(Subgoal(KEPT_HOME, f"{names} may attack", conditions))
+    return out
+
+
 def direct_damage_goals(gap: Shortfall) -> list[Subgoal]:
     """The defender's life down to what the attack takes through every block; and to nothing, for a win
     that needs no attack (or whose moves tap the attackers)."""
@@ -476,8 +550,10 @@ def direct_damage_goals(gap: Shortfall) -> list[Subgoal]:
         return []
     them = gap.opponent
     left = Lin(0.0, ((1.0, f"startLife:{them}", False), (1.0, f"lifeGained:{them}", False)), LOW)
+    price = None if gap.blocked is None else gap.paid(gap.position)
     return [Subgoal(DIRECT_DAMAGE, f"{life:g} life left before combat",
-                    (Guard(f"lifeLost:{them}", ">=", add(left, Lin(-life))),))
+                    (Guard(f"lifeLost:{them}", ">=", add(left, Lin(-life))),
+                     *([price] if price is not None and life else ())))
             for life in sorted({max(0.0, gap.least), 0.0}, reverse=True)]
 
 
@@ -489,6 +565,7 @@ GENERATORS: dict[str, Callable[[Shortfall], list[Subgoal]]] = {
     "trample": trample_goals,
     "blocker_cap": blocker_cap_goals,
     "cant_block": cant_block_goals,
+    KEPT_HOME: kept_home_goals,
     DIRECT_DAMAGE: direct_damage_goals,
 }
 """Block primitive (`combat_bound.py`), or damage outside combat -> the subgoals it proposes for a
@@ -552,6 +629,13 @@ def propose(search: AndOrSearch, marking: Mapping[str, float],
         estimated.update(gap.estimated)
     if gap.blocked is not None and gap.missing <= 0:
         return [], gap.abstained
-    makers = [direct_damage_goals] if gap.blocked is None else GENERATORS.values()  # (no attack to read)
-    goals = [goal for make in makers for goal in make(gap) if not goal.reached(marking)]
+    makers: Iterable[str] = GENERATORS if gap.blocked is not None else (KEPT_HOME, DIRECT_DAMAGE)  # (no attack to read)
+    price = None if gap.blocked is None else gap.paid(gap.position)
+    goals = []
+    for name in makers:
+        for goal in GENERATORS[name](gap):
+            if price is not None and name not in (KEPT_HOME, DIRECT_DAMAGE):  # (these say their own)
+                goal = replace(goal, conditions=(*goal.conditions, price))
+            if not goal.reached(marking):
+                goals.append(goal)
     return goals, gap.abstained

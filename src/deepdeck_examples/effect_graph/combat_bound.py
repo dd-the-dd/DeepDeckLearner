@@ -394,7 +394,9 @@ class CombatModel:
         self.required = tuple(required)
         """The block requirements (`petri_combat.block_requirements`): the declaration ends once they hold."""
         self.attackers: dict[str, AttackerArcs] = {}
-        sources = {place for t in net.transitions.values() if t.kind == "attack" and t.side == player
+        self.attacks = sorted((t for t in net.transitions.values() if t.kind == "attack" and t.side == player),
+                              key=lambda t: t.id)
+        sources = {place for t in self.attacks
                    for place, _ in t.outputs if place.startswith("atk:")}
         life = _hurt(net, player)[0]
         self.riders: list[Lin] = []
