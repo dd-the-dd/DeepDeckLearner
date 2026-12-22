@@ -17,6 +17,7 @@ from .petri_ir import (
     OWN_REMOVALS,
     X_DECISION,
     _animation,
+    _at_random,
     _kicker,
     _kicker_branch,
     _modal_effects,
@@ -503,15 +504,16 @@ class EffectsBuilder(StaticsBuilder):
                     # resolves card by card; "unless they discard a land" has a request of its own
                     path = str(edge.get("provenance", {}).get("path", ""))
                     unless = _unless_discard(self.definitions.get(side, {}).get(name) or {}, path)
+                    asks = "discardRandom" if _at_random(_node_at(ability_card.get("rules"), path)) else "discardReq"
                     # each player's place: the variant aimed at the other player mirrors the arc
                     # (`player_variants`)
                     for q in self.net.players:
                         if unless is None:
-                            self.net.place(f"discardReq:{q}", "rule", q)
+                            self.net.place(f"{asks}:{q}", "rule", q)
                         else:
                             here = self.net.place(f"discardUnless:{name}@{path}:{q}", "rule", q)
                             self.discard_unless[here] = (q, amount, unless[0])
-                    arc = (f"discardReq:{owner}" if unless is None else f"discardUnless:{name}@{path}:{owner}", amount)
+                    arc = (f"{asks}:{owner}" if unless is None else f"discardUnless:{name}@{path}:{owner}", amount)
                     outputs.append(arc)
                     self._note_player_arc(ability, side, name, edge, owner, arc)
                 elif resource == "lands" and edge.get("effect") == "returnToOwnersHand" and owner == side:
@@ -601,6 +603,10 @@ class EffectsBuilder(StaticsBuilder):
                     # additional cost), the whole count, or it cannot be paid (CR 601.2h)
                     at = str(edge.get("provenance", {}).get("path", ""))
                     paid = ".costs[" in at or at.endswith(".cost") or ".cost." in at or ".additionalCosts[" in at
+                    if not paid and owner == "me" and _at_random(_node_at(ability_card.get("rules"), at)):
+                        # a card of mine at random: chance picks it, once the effect's draws are made
+                        outputs.append((self.net.place(f"discardRandom:{owner}", "rule", owner), amount))
+                        continue
                     if not paid and (amount.constant() or 0.0) >= 2 and \
                             not any(_before(at, str(path)) for lib, path in draw_paths if lib == f"res:{owner}:library"):
                         # "draw two cards, then discard two cards": its controller discards as the

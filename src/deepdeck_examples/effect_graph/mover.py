@@ -33,7 +33,8 @@ FLOAT_TAPS = 2
 FLOAT_BASES = 2
 """Minimal payments a floating payment is grown from (the greedy one first)."""
 
-WAITING = ("trig:", "pending:", "kept:", "owed:", "drawReq:", "discardReq:", "equipReq:", "delveReq:", "prolif:")
+WAITING = ("trig:", "pending:", "kept:", "owed:", "drawReq:", "discardReq:", "discardRandom:",
+           "equipReq:", "delveReq:", "prolif:")
 """The places of what waits to be put on the stack or done: a move that leaves more of them would
 have them resolve before a trigger already waiting (CR 405.5), an order the net does not keep."""
 

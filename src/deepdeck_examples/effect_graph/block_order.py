@@ -65,6 +65,7 @@ from typing import Any
 
 from .block_answers import COMBAT_PASSES, WALK_CHECK, BlockAnswers
 from .petri import Transition, phase_place
+from .petri_net import by_chance
 from .proof_tree import COVERED_SHOWN, BestWalk, Node
 from .search import MAX_BATCH, Step, marking_key
 
@@ -134,7 +135,7 @@ class BlockOrder(BlockAnswers):
                 break
             ending = current.get(end, 0.0) >= 1
             ready = self.net.enabled_transitions(current)
-            step = next((t for t in ready if t.kind == "draw"), None) or \
+            step = next((t for t in ready if by_chance(t)), None) or \
                 next((t for t in ready if t.kind == "pass"), None)
             if step is None:
                 break

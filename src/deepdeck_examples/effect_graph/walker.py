@@ -17,6 +17,7 @@ from .cast_profile import _walk, entering_options
 from .game_pieces import game_piece
 from .graph import GraphBuilder, other
 from .performers import _as_player
+from .petri_ir import _at_random
 from .quantities import LAND_FILTER, evaluate_quantity
 
 TRIGGERING_OBJECTS = frozenset({"triggeringPermanent", "triggeringObject", "observedEventObject"})
@@ -947,12 +948,15 @@ class CardWalker:
             for s in self.sides(effect.get("player")):
                 self.emit("moves", res(s, "hand"), res(s, "graveyard"), path, via=self.ability, quantity={"kind": "all", "of": "hand"}, optional=opt)
         elif kind == "discardCards":
+            many = effect.get("count")
+            if many is None and _at_random(effect):  # as many as were picked at random
+                many = (self.bound(effect.get("cards") or {}) or {}).get("count")
             for s in self.sides(effect.get("player")):
                 edge = "moves" if s == me else "targets"
                 if edge == "moves":
-                    self.emit("moves", res(s, "hand"), res(s, "graveyard"), path, via=self.ability, quantity=effect.get("count"))
+                    self.emit("moves", res(s, "hand"), res(s, "graveyard"), path, via=self.ability, quantity=many)
                 else:
-                    self.emit("targets", self.ability, res(s, "hand"), path, quantity=effect.get("count"),
+                    self.emit("targets", self.ability, res(s, "hand"), path, quantity=many,
                               effect="discardCards")
         elif kind == "createTokens":
             token = effect.get("token") or {}

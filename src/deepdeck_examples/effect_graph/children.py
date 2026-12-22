@@ -19,6 +19,7 @@ from .landmarks import Landmarks, expr_places, plan_landmarks
 from .loop_steps import LOOP
 from .mover import Mover
 from .petri import Transition, phase_place
+from .petri_net import by_chance
 from .proof_tree import Node
 from .relaxed import INF
 from .search import MAX_CHAIN, Step, marking_key
@@ -55,7 +56,7 @@ class ChildGenerator(DamageThrough):
             # is never followed, keyed nor evaluated. The node's kind follows the action (a
             # declaration or a land is answered by none; a pass is followed), so it is in the key.
             # Draws are left as they are: they are the outcomes of a chance node (`_chance`)
-            if action != "draw":
+            if not by_chance(self.net.transitions[steps[-1].transition]):
                 shape = action if action in {"attack", "land", "pass"} else ""
                 if (key, shape) in reached:
                     continue
@@ -100,7 +101,8 @@ class ChildGenerator(DamageThrough):
         The opponent's draws come first, mine once theirs are made. They are never mine to choose,
         whatever I know of my own library, and neither is a dredge of theirs in place of a draw
         (CR 702.52a: its owner's choice). Mine are only among the cards I looked at and put back in
-        the order I like (`ordered`, `known_library_order`): seeing a library is not ordering it."""
+        the order I like (`ordered`, `known_library_order`): seeing a library is not ordering it.
+        A card I discard at random (`discardRandom:`) is chance the same way."""
         theirs: list[tuple[tuple[Step, ...], Node]] = []
         mine: list[tuple[tuple[Step, ...], Node]] = []
         rest: list[tuple[tuple[Step, ...], Node]] = []
@@ -108,7 +110,7 @@ class ChildGenerator(DamageThrough):
             t = self.net.transitions[steps[-1].transition]
             if t.side == self.opponent and t.kind in {"draw", "dredge"}:
                 theirs.append((steps, child))
-            elif t.kind == "draw":
+            elif by_chance(t):
                 mine.append((steps, child))
             else:
                 rest.append((steps, child))
