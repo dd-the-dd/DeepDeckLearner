@@ -37,7 +37,13 @@ from test_effect_graph_petri_block_rules import BAIT, BLOCKER_DRAWS
 from test_net_adversary import ME, THEM, Stub
 
 from deepdeck_examples.effect_graph import netkernel, subgoal
-from deepdeck_examples.effect_graph.adversarial import INF, AdversarialResult, AndOrSearch, Holdings
+from deepdeck_examples.effect_graph.adversarial import (
+    INF,
+    AdversarialResult,
+    AndOrSearch,
+    Holdings,
+    Node,
+)
 from deepdeck_examples.effect_graph.components import SUBGOAL_PLANNERS
 from deepdeck_examples.effect_graph.petri import (
     Guard,
@@ -48,9 +54,11 @@ from deepdeck_examples.effect_graph.petri import (
     build_petri_net,
     const,
     initial_marking,
+    instant_window,
     sorcery_window,
     tokens,
 )
+from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.effect_graph.subgoal import (
     BARREN,
     JUDGE_SHORT,
@@ -391,7 +399,53 @@ def test_the_planner_wins_by_a_draw_from_an_empty_library() -> None:
     planner = SubgoalPlanner(AndOrSearch(net, "me"))
     result = planner.plan(marking, max_seconds=60)
     assert result is not None and result.status == "proven" and result.verified is True
-    assert [s.transition for steps, side in result.line if side == "me" for s in steps][:2] == ["cram", "cram"]
+    # the two cards the first one asks for are drawn before the second one is used
+    mine = [s.transition.split(":")[0] for steps, side in result.line if side == "me" for s in steps]
+    assert mine[:4] == ["cram", "draw", "draw", "cram"]
+
+
+def test_a_planned_move_never_comes_before_a_draw_that_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    net, marking = main1({}, {"Wall": (WALL, 1)}, 20)
+    ability(net, "slow", [("lifeLost:opponent", const(1))])
+    net.add(Transition("quick", "activate", "me", inputs=[("fuel:me", const(1))], reads=[(instant_window("me"), const(1))],
+                       outputs=[("lifeLost:opponent", const(1))]))
+    marking = shelf(marking, 5, 2)
+    waiting = {**marking, "drawReq:opponent": 1.0}
+
+    def allowed(at: dict[str, float]) -> list[str]:
+        judge = AndOrSearch(net, "me")
+        return [name for name in ("slow", "quick") if judge.planned_child(Node(at, mine=True), (Step(name),)) is not None]
+
+    assert allowed(marking) == ["slow", "quick"] and allowed(waiting) == []
+    judge = AndOrSearch(net, "me")
+    assert subgoal._follow(judge, Node(waiting, mine=True), [(Step("slow"),)], frozenset()) is None
+    # the draw first, then the move, from each card the draw may bring
+    planned = SubgoalSearch(net).children(waiting, Subgoal("test", "a life lost", (Guard("lifeLost:opponent", ">=", const(1)),)))
+    assert planned and all(net.transitions[moves[0][-1].transition].kind == "draw" for moves, _ in planned)
+    ends = subgoal._follow(judge, Node(waiting, mine=True), planned[0][0], frozenset())
+    assert ends is not None and len(ends) > 1
+    assert all(end.marking["lifeLost:opponent"] == 1 and not end.marking.get("drawReq:opponent") for end in ends)
+    # with priority held, only what is legal at instant speed
+    monkeypatch.setenv("DEEPDECK_HOLD_PRIORITY", "1")
+    assert allowed(waiting) == ["quick"]
+
+
+def test_a_planned_move_gets_the_judges_answers_and_waits_for_an_owed_choice() -> None:
+    net, marking = main1({"Bear": (BEAR, 1)}, {"Wall": (WALL, 1)}, 20)
+    ability(net, "cram", [("drawReq:opponent", const(1))])
+    marking = shelf(marking, 5, 1)
+    judge = AndOrSearch(net, "me")
+    assert judge.planned_child(Node(marking, mine=True), (Step("cram"),)) is not None
+    judge._owed_places = ["owed:opponent"]
+    assert judge.planned_child(Node({**marking, "owed:opponent": 1.0}, mine=True), (Step("cram"),)) is None
+    judge.ban({"cram"})
+    assert judge.planned_child(Node(marking, mine=True), (Step("cram"),)) is None
+    # a pass out of the declaration of attackers opens the opponent's blocks
+    at = net.settle(marking)
+    for step in ("pass:me:main1", "pass:me:beginCombat", "attack:me:Bear"):
+        at = net.settle(net.fire(at, step))
+    child = judge.planned_child(Node(at, mine=True), (Step("pass:me:declareAttackers"),))
+    assert child is not None and child.blocks_ok and not child.mine
 
 
 def test_a_mill_empties_the_library_and_wins_nothing_without_a_draw() -> None:

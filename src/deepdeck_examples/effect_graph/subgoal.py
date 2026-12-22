@@ -53,6 +53,12 @@ once blocks are declared (each blocker of an attacker made its controller draw, 
 the hand a later spell empties). When a block is not proven at once, the subgoals on the library are read
 there, searched for with my moves of that step, and the judge gets the positions reached.
 
+**The order of the game is the judge's** (`Mover.legal`): a trigger of mine goes on the stack first, then the
+draws that wait are made, then I move. The planner searches by that rule and plays the draws itself, one
+way: a card nobody knows when it can be one. Its moves are then followed from every card the draw may
+bring (`_follow`), each position they lead to proven, so a plan that needs one card to come is dropped.
+The judge takes a planned move only where its own rules allow it (`ChildGenerator.planned_child`).
+
 There is no dead-end cut. "No helpful move can be paid for any more" is not a proof: a move may
 untap a source, or a trigger may help for free. Such a position goes to the back of the queue.
 """
@@ -127,6 +133,8 @@ KEPT_HOME = 2
 """The kinds of attackers at most kept home in one of those attacks."""
 ATTACKS_VALUED = 16
 """The attacks valued to choose them."""
+OUTCOMES = 128
+"""The positions a plan may lead to at most, one for each way its draws may go."""
 AFTER_BLOCKS = 64
 """Expansions of the search for the library's subgoals once one block is declared."""
 AFTER_BLOCKS_JUDGED = 2
@@ -496,10 +504,14 @@ class SubgoalSearch:
     def _moves(self, marking: Mapping[str, float],
                choices: Sequence[Transition] | None = None) -> list[tuple[Move, dict[str, float], str]]:
         out = []
+        # (`mover.moves` puts my triggers first by itself, unless it is given the choices)
+        ordered = choices is not None or any(v > 0 and p.startswith("drawReq:") for p, v in marking.items())
+        legal = {t.id for t in self.mover.legal(marking)} if ordered else None
         for steps, child in self.mover.moves(marking, choices=choices, forced=choices is None):
             last = self.net.transitions[steps[-1].transition]
             kind = last.kind
-            if kind in NOT_BEFORE_COMBAT or last.side not in (None, self.player):
+            if kind in NOT_BEFORE_COMBAT or last.side not in (None, self.player) or \
+                    legal is not None and last.id not in legal:
                 continue
             if self.net.waiting(child):
                 child = self.net.resolve_held(child)
@@ -511,21 +523,50 @@ class SubgoalSearch:
             out.append((steps, child, kind))
         return out
 
+    def drawn(self, marking: Mapping[str, float]) -> tuple[tuple[Move, ...], dict[str, float]]:
+        """The draws that wait, made one way: (the draws, the position after them). Of the ways one may
+        go, a card I do not know, else the card with the most copies left. It stops where a draw ends
+        the game or leaves the opponent a choice: what follows is the judge's."""
+        moves: list[Move] = []
+        here = dict(marking)
+
+        def order(t: Transition) -> tuple[bool, bool, bool, float, str]:
+            left = here.get(f"lib:{t.side}:{t.card}", 0.0)
+            return t.side == self.player, t.kind != "draw", t.card is not None, -left, t.id
+
+        while waiting := self.mover.draws_waiting(here):
+            t = min(waiting, key=order)
+            after = self.net.resolve_held(self.mover.settle(self.net.fire(here, t)))
+            if any(after.get(f"Lost:{q}", 0.0) >= 1 for q in self.net.players) or \
+                    any(after.get(p, 0.0) > 0 for p in self.owed_places):
+                break
+            moves.append((Step(t.id),))
+            here = after
+        return tuple(moves), here
+
     def children(self, marking: Mapping[str, float], goal: Subgoal) -> list[tuple[tuple[Move, ...], dict[str, float]]]:
-        """Each action with the choices it leaves owing, once per position reached."""
+        """Each action with the choices it leaves owing, once per position reached. The draws that wait
+        are made first, and those an action asks for right after it, unless `goal` holds before."""
         out: list[tuple[tuple[Move, ...], dict[str, float]]] = []
         seen = {marking_key(marking)}
         opened: dict[Any, int] = {}
         """The positions with a choice still owed, by the fewest moves that made them: a loop of
         triggers makes the same ones again and again."""
-        todo: list[tuple[tuple[Move, ...], dict[str, float]]] = [((s,), c) for s, c, _ in self._moves(marking)]
+        before, here = self.drawn(marking)
+        if before and goal.reached(here):
+            return [(before, here)]
+        todo: list[tuple[tuple[Move, ...], dict[str, float]]] = [((*before, s), c) for s, c, _ in self._moves(here)]
         while todo:
             moves, child = todo.pop()
+            if not goal.reached(child):
+                more, child = self.drawn(child)
+                moves = (*moves, *more)
             key = marking_key(child)
-            if len(moves) <= OWED_DEPTH and not goal.reached(child) and (owed := self.owed(child)):
-                if opened.get(key, INF) <= len(moves):
+            actions = sum(self.net.transitions[move[-1].transition].kind not in {"draw", "dredge"} for move in moves)
+            if actions <= OWED_DEPTH and not goal.reached(child) and (owed := self.owed(child)):
+                if opened.get(key, INF) <= actions:
                     continue
-                opened[key] = len(moves)
+                opened[key] = actions
                 after = self._moves(child, owed if self._held_to(child, owed) else None)
                 if after and all(kind in OWED for _, _, kind in after):
                     todo += [((*moves, s), c) for s, c, _ in after]
@@ -538,8 +579,8 @@ class SubgoalSearch:
 
     def unfinished(self, marking: Mapping[str, float]) -> set[str]:
         """The places that keep me from going on to combat until a move of mine empties them: a
-        trigger of mine that waits, whatever closes my pass out of the main phase. Not a draw: the
-        planner makes none, the judge does."""
+        trigger of mine that waits, whatever closes my pass out of the main phase. Not a draw: once
+        the subgoal holds, those that wait are the judge's to make."""
         passing = self.net.transitions.get(f"pass:{self.player}:main1")
         closed = {g.place for g in passing.guards if not g.holds(marking)} if passing is not None else set()
         return {p for p in {*closed, *self.mover.pending} if marking.get(p, 0.0) > 0 and not p.startswith("drawReq:")}
@@ -689,59 +730,91 @@ def into_blocks(search: AndOrSearch, root: Node, home: frozenset[str], their_pla
     return None
 
 
-def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Move]) -> Node | None:
+def graft(search: AndOrSearch, marking: Mapping[str, float], moves: Sequence[Move],
+          prove: Callable[[Node, frozenset[str]], bool] | None = None, deadline: float = math.inf) -> Node | None:
     """Join `marking` to the position `moves` lead to, just proven by `search.prove`, in that
     proof's own tree: each position on the way becomes a node with all its children (my moves, the
     opponent's answers), as the search makes them, and the numbers are passed up. The tree is then
-    the root's: `prove(marking, resume=True)` goes on from it. None when the moves cannot be
-    followed there (the opponent owes a choice, the game ends on the way)."""
+    the root's: `prove(marking, resume=True)` goes on from it. Where a draw on the way may go several
+    ways, `moves` lead to several positions: `prove` is asked to prove each one that is not yet
+    (none: they must be). None when one is not proven, or when the moves cannot be followed there (the
+    judge's rules refuse one, the opponent owes a choice, the game ends on the way)."""
     root = Node(search.net.settle(marking), mine=True)
     search.my_moves.held_out = set() if search.threatened(root.marking) else set(search.survival_only)
     search._dead()
     root = search._table.setdefault(search._key(root), root)
     their_plan = frozenset(search.h(root.marking, theirs=True).plan)
-    node = _follow(search, root, moves, their_plan)
-    if node is None or not node.proven:
+    ends = _follow(search, root, moves, their_plan, deadline)
+    if ends is None or not all(end.proven or prove is not None and prove(end, their_plan) for end in ends):
         return None
-    search._propagate(node)
+    for end in ends:
+        search._propagate(end)
     search._tree = (frozenset(search.my_moves.banned | search.my_moves.held_out), True, search.holdings)
     return root
 
 
-def _follow(search: AndOrSearch, start: Node, moves: Sequence[Move], their_plan: frozenset[str]) -> Node | None:
-    """The node `moves` lead to from `start`, the opponent passing after each: every position on the way
-    with all its children. None when they cannot be followed."""
-    node, path = start, [start]
-    for steps in moves:
-        if not _opened(search, node, their_plan, path):
+def _follow(search: AndOrSearch, start: Node, moves: Sequence[Move], their_plan: frozenset[str],
+            deadline: float = math.inf) -> list[Node] | None:
+    """The nodes `moves` lead to from `start`, the opponent passing after each: every position on the way
+    with all its children. One node, or one per way the draws among `moves` may go: the moves after
+    a draw are followed from each card it may bring. None when they cannot be followed from one of
+    them, or lead to more than `OUTCOMES`."""
+    ends: dict[int, Node] = {}
+    seen: set[tuple[int, int]] = set()
+    todo: list[tuple[Node, int, list[Node]]] = [(start, 0, [start])]
+    while todo:
+        node, made, path = todo.pop()
+        if (id(node), made) in seen:
+            continue  # (two orders of the same cards)
+        seen.add((id(node), made))
+        if made == len(moves) or search.terminal(node.marking, horizon=False) == "win":
+            ends[id(node)] = node  # (a win on the way: nobody answers any more)
+            if len(ends) > OUTCOMES:
+                return None
+            continue
+        if time.perf_counter() >= deadline or not _opened(search, node, their_plan, path):
             return None
-        wanted = [(s.transition, s.times) for s in steps]
-        child = next((c for s, c in node.children or [] if [(x.transition, x.times) for x in s] == wanted), None)
-        if child is None:
-            # a move the proof search leaves out (its relevance filter, another payment): one more child
-            current = dict(node.marking)
-            for step in steps:
-                for _ in range(step.times):
-                    if not search.net.enabled(current, search.net.transitions[step.transition]):
-                        return None
-                    current = search.net.fire(current, step.transition)
-            land = search.net.transitions[steps[-1].transition].kind == "land"
-            search._attach(node, steps, Node(search.my_moves.settle(current), mine=land), True)
-            assert node.children is not None
-            child = node.children[-1][1]
-        path.append(child)
-        if search.terminal(child.marking, horizon=False) == "win":
-            node = child  # the last move wins by itself: nobody answers any more
-            break
-        if not child.mine:
-            if not _opened(search, child, their_plan, path):
-                return None
-            child = next((c for s, c in child.children or [] if not s), None)  # they pass
-            if child is None:
-                return None
-            path.append(child)
-        node = child
-    return node
+        reached = _step(search, node, moves[made], their_plan, path)
+        if not reached:
+            return None
+        for child in reached:
+            way = [*path, child]
+            if not child.mine and search.terminal(child.marking, horizon=False) != "win":
+                if not _opened(search, child, their_plan, way):
+                    return None
+                passed = next((c for s, c in child.children or [] if not s), None)  # they pass
+                if passed is None:
+                    return None
+                child = passed
+                way.append(child)
+            todo.append((child, made + 1, way))
+    return list(ends.values())
+
+
+def _step(search: AndOrSearch, node: Node, steps: Move, their_plan: frozenset[str], path: Sequence[Node]) -> list[Node]:
+    """The nodes the planned move `steps` leads to from `node`, whose children are made: one, or for a
+    draw one per card it may bring. [] when the judge does not allow it there."""
+    children = node.children or []
+    if search.my_moves.is_draw(search.net.transitions[steps[-1].transition]):
+        chance = next((c for _, c in children if c.outcomes is not None), None)
+        if chance is not None:
+            return [c for _, c in chance.children or []] if _opened(search, chance, their_plan, [*path, chance]) else []
+        draws = [(s, c) for s, c in children if s and search.my_moves.is_draw(search.net.transitions[s[-1].transition])]
+        if len(draws) == 1:
+            return [draws[0][1]]  # (from another card drawn before, this one may be another too)
+        return [c for s, c in draws if s[-1].transition == steps[-1].transition]
+    wanted = [(s.transition, s.times) for s in steps]
+    child = next((c for s, c in children if [(x.transition, x.times) for x in s] == wanted), None)
+    if child is None:
+        # a move the proof search leaves out (its relevance filter, another payment): one more child,
+        # if its rules allow it
+        made = search.planned_child(node, tuple(steps))
+        if made is None:
+            return []
+        search._attach(node, tuple(steps), made, True)
+        assert node.children is not None
+        child = node.children[-1][1]
+    return [child]
 
 
 class SubgoalPlanner:
@@ -906,7 +979,15 @@ class SubgoalPlanner:
         cases = found.goal is AFTER_COMBAT and self._by_cases(found.marking, until)
         if not cases and self._prove(found.marking, until, nodes, resume=False) is None:
             return None
-        if graft(self.judge, root, found.moves) is None:
+        memory = {"budget": self.judge.memory_mb or default_memory_mb(), "cleared": False, "next": MEMORY_EVERY}
+
+        def prove(node: Node, their_plan: frozenset[str]) -> bool:
+            """Another way a draw of the plan may go."""
+            self.counts["outcomes"] += 1
+            self.counts["judgeNodes"] += self.judge._run(node, their_plan, True, 0, nodes, until, memory)
+            return node.proven
+
+        if graft(self.judge, root, found.moves, prove, until) is None:
             self.counts["notGrafted"] += 1
             return None
         return self._prove(root, deadline, JUDGE_NODES, resume=True)
@@ -1000,11 +1081,10 @@ class SubgoalPlanner:
                 continue
             judged.add(key)
             self.counts["reached.after_blocks"] += 1
-            reached = _follow(judge, node, found.moves, their_plan)
-            if reached is None:
-                continue
-            self.counts["judgeNodes"] += judge._run(reached, their_plan, True, 0, JUDGE_AT_ONCE, deadline, memory)
-            if reached.proven:
+            for reached in _follow(judge, node, found.moves, their_plan, deadline) or []:
+                self.counts["judgeNodes"] += judge._run(reached, their_plan, True, 0, JUDGE_AT_ONCE, deadline, memory)
+                if not reached.proven:
+                    break
                 judge._propagate(reached)  # (proven before, in another tree of moves: its parents learn it now)
             if declared.proven:
                 self.counts["proven.after_blocks"] += 1
