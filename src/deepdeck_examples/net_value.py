@@ -19,11 +19,18 @@ the evaluator's tables, so a plan taken up again goes on in the same tree.
 **The deck's lines** (`effect_graph/deck_lines.py`, `line_values`): what each side still has coming
 counts beside the damage dealt.
 
-**The budget** (`max_ms`) is the whole decision's: the net it may have to build is on it, and a
-line that cannot be read in time is left out. With nothing read in time, Playbook v2 decides.
+**The budget** (`max_ms`) is the whole decision's, and a line that cannot be read in time is left out.
+With nothing read in time, Playbook v2 decides.
 
-**What each part is worth alone.** `investment`, `clock`, `development`, `premove`, `line_values` and
-`fast` are constructor options; one left at None takes `DEEPDECK_NET_VALUE_<NAME>` (0 or 1), else its
+**Beside the decisions** (`net_ahead.Ahead`, one thread). A net and its search tables take longer than a
+decision has, so they are made as soon as the cards they need show (`background`): before the game, and
+when a card of the opponent's is still on the stack. A decision that comes first waits for them if they
+are about to be ready, else is weighed on the last net, where the new card is one it does not know
+(`stale`). When nothing is being built, the last reading the clock cut goes on (`ponder`): the positions
+it reads are found in the tables by the decisions after.
+
+**What each part is worth alone.** `investment`, `clock`, `development`, `premove`, `line_values`, `fast`,
+`background`, `stale`, `ponder` and `early` are constructor options; one left at None takes `DEEPDECK_NET_VALUE_<NAME>` (0 or 1), else its
 default (`OPTIONS`). `decision_record()` says what the last decision did, for a bench to keep.
 
 - **Attackers, blockers:** the declaration of the best line, decided once per combat and
@@ -68,12 +75,14 @@ from .effect_graph.adversarial import AndOrSearch, block_parts
 from .effect_graph.comparator import hidden_keys
 from .effect_graph.components import ARBITERS, EVALUATORS
 from .effect_graph.deck_lines import DeckLines, Potential
-from .effect_graph.petri import PetriNet
+from .effect_graph.petri import PetriNet, marking_from_decision
 from .effect_graph.premove import END, PASS, Plan, Point, make_plan
+from .effect_graph.prune import Pruned, prune
 from .effect_graph.scenarios import Choice, Line, ScenarioSearch
-from .effect_graph.search import SearchResult, Step
+from .effect_graph.search import NetSearch, SearchResult, Step
 from .effect_graph.win_share import WinShare
 from .net_adversary import AdversarialPlannerAgent
+from .net_ahead import Ahead, Job
 from .net_planner import PLANNED, _names
 
 MODEL = "net-value/v1"
@@ -84,8 +93,15 @@ RESERVE = 0.1
 """The share of the budget kept for what follows the search: Playbook v2's say in how to play the
 move, and the plan."""
 OPTIONS = {"premove": True, "line_values": True, "investment": True, "clock": True, "development": False,
-           "fast": True}
+           "fast": True, "background": True, "stale": True, "ponder": True, "early": True}
 """The agent's switches and their defaults (`NetValueAgent.__init__`, `_option`)."""
+WAITING = 0.5
+"""The share of the time left that a decision waits for a net being built, before it does without."""
+EARLY_MS = 100.0
+"""With `early`, a reading has this long (a quarter of the budget at most) whatever was spent before it."""
+PONDER_SECONDS = 2.0
+"""How long the thread goes on with one position, over all the pauses."""
+PERMANENTS = ("Creature", "Artifact", "Enchantment", "Land", "Planeswalker", "Battle")
 _DECK_LINES: dict[str, DeckLines] = {}
 """The lines of the decks played in this process, found once per list (`_lines_of`)."""
 
@@ -102,13 +118,34 @@ class _Seat:
     """The view quantities this decision does not show."""
 
 
+@dataclass
+class _Ready:
+    """A net made beside the decisions, with what reading a position on it needs."""
+
+    built: tuple[PetriNet, NetSearch]
+    pruned: Pruned | None = None
+    andor: AndOrSearch | None = None
+    search: ScenarioSearch | None = None
+    lines: DeckLines | None = None
+    """The deck's lines `search` counts."""
+
+
+@dataclass
+class _Rest:
+    """A reading the clock cut: `go` takes it up again for so many seconds."""
+
+    go: Callable[[float, Callable[[], bool]], None]
+    left: float = PONDER_SECONDS
+
+
 class NetValueAgent(Agent):
     """Playbook v3.2 around a fallback agent (Playbook v2)."""
 
     def __init__(self, fallback: Agent, *, max_ms: float = 400.0, moves: int = 2,
                  margin: float = DEFAULT_MARGIN, premove: bool | None = None, line_values: bool | None = None,
                  investment: bool | None = None, clock: bool | None = None, development: bool | None = None,
-                 fast: bool | None = None, planner: AdversarialPlannerAgent | None = None) -> None:
+                 fast: bool | None = None, background: bool | None = None, stale: bool | None = None,
+                 ponder: bool | None = None, early: bool | None = None, planner: AdversarialPlannerAgent | None = None) -> None:
         self.planner = planner or AdversarialPlannerAgent(fallback)
         """The bridge to the Engine (the module's docstring)."""
         self.fallback = fallback
@@ -134,6 +171,23 @@ class NetValueAgent(Agent):
         """Build no table of the relaxed heuristic (this agent never asks for it), read each position once,
         and use the compiled net kernel when it is built. The values are the same either way."""
         self.planner.light = self.fast
+        self.background = _option("background", background)
+        """Make the nets and their tables beside the decisions (`net_ahead.Ahead`); off: on the clock of the
+        decision that needs them. The nets are the same either way."""
+        self.stale = _option("stale", stale)
+        """While the net of the position is being made, weigh the lines on the last one; off: Playbook v2
+        decides. Never with time enough to wait."""
+        self.ponder = _option("ponder", ponder)
+        """Go on, beside the decisions, with a reading the clock cut."""
+        self.early = _option("early", early)
+        """Read Playbook v2's line and its simplest rivals before all the lines are listed
+        (`ScenarioSearch._early`), and always leave a reading `EARLY_MS`."""
+        self.ahead = Ahead()
+        self._bare: tuple[tuple[int, frozenset[str]], tuple[PetriNet, NetSearch]] | None = None
+        """The net made before the game (the thread's own: `_asked`)."""
+        self._rest: _Rest | None = None
+        self._last: PetriNet | None = None
+        """The full net of the last position read."""
         self._policy: Line | None = None
         self._before: Counter[str] = Counter()
         self._recorded: dict[str, Any] | None = None
@@ -157,17 +211,26 @@ class NetValueAgent(Agent):
     # -- the planner's hooks (it passes them on to Playbook v2) ---------------------------------
 
     def use_deck(self, cards: Sequence[Mapping[str, Any]]) -> None:
+        self.ahead.clear()
+        self._last = None
         self.planner.use_deck(cards)
         self._find_lines()
+        self._foresee({}, "")
 
     async def analyze_starting_situation(self, observation: dict[str, object],
                                          known_deck: list[dict[str, object]]) -> None:
         await self.planner.analyze_starting_situation(observation, known_deck)
 
     async def on_game_start(self, game: Game, known_deck: list[dict[str, object]]) -> None:
-        self._plan = None
+        self._plan = self._rest = None
+        self.ahead.pause()
+        deck = self.planner._deck
         await self.planner.on_game_start(game, known_deck)
+        if self.planner._deck is not deck:
+            self.ahead.clear()
+            self._last = None
         self._find_lines()
+        self._foresee(game.raw, game.player_id)
 
     def _find_lines(self) -> None:
         """My deck's lines, found before the game (never on a decision's time)."""
@@ -193,6 +256,8 @@ class NetValueAgent(Agent):
         await self.planner.on_decision_resolved(result)
 
     async def on_game_end(self, outcome: dict[str, object]) -> None:
+        self._rest = None
+        self.ahead.pause()
         await self.planner.on_game_end(outcome)
 
     @property
@@ -212,6 +277,14 @@ class NetValueAgent(Agent):
         self._choice = None
         self._policy = None
         self._recorded = None
+        self.ahead.pause()  # (from here on the nets and their tables are this thread's)
+        try:
+            return await self._answer(decision)
+        finally:
+            self._foresee(decision.game.raw, decision.player_id)
+            self._think_on()
+
+    async def _answer(self, decision: Decision) -> DecisionResponse:
         planner = self.planner
         if decision.kind not in PLANNED or not planner._deck:
             # a choice a played step asks as it resolves, or anything Playbook v2 owns
@@ -225,6 +298,9 @@ class NetValueAgent(Agent):
             if decision.kind == "priority":
                 return await self._priority(decision)
             return await self._combat(decision)
+        except _NoNet:
+            self._plan = None
+            return await self._fall_back(decision, "noNet")
         except Exception as error:  # noqa: BLE001 - the agent never stops the game
             self._note(error)
             planner._combat = {}
@@ -273,13 +349,16 @@ class NetValueAgent(Agent):
     def _seat(self, decision: Decision) -> _Seat:
         """The decision's position on the net."""
         planner = self.planner
-        net, andor = planner._searcher(decision)
+        net, andor = planner._searcher(decision, self._net_of(decision) if self.background else None)
         if self.fast and net.kernel is None and id(net) not in self._attached:
             with planner.clock.phase("kernel"):
                 if len(self._attached) > 64:
                     self._attached.clear()
                 self._attached[id(net)] = net
                 netkernel.attach(net, wanted=True)
+        if self.early:
+            with planner.clock.phase("searchObject"):
+                self._search(net, andor).e.warm()  # (nothing in it can be stopped: not in a reading's time)
         marking = planner._marking(net, decision)
         return _Seat(net, andor, marking, planner._observed(net, decision, marking),
                      frozenset(hidden_keys(decision.game.raw, decision.player_id) | {"triggers:"}))
@@ -292,18 +371,35 @@ class NetValueAgent(Agent):
         and tree carry on."""
         planner = self.planner
         self.value_counters["planned"] += 1
-        left = self.max_ms * (1 - RESERVE) / 1000 - (time.perf_counter() - self._started)
+        left = self._left()
+        if self.early:
+            left = max(left, min(EARLY_MS, self.max_ms / 4) / 1000)
+        priority = decision.kind == "priority"
+        root = seat.marking if marking is None else marking
+        search = self._search(seat.net, seat.andor)
+        holdings = planner._holdings(decision, seat.net, root)
+
+        def read(seconds: float, liked: Callable[[Line], bool] | None) -> Choice:
+            return search.choose(root, holdings, settled=priority, moves=self.moves if priority else 0,
+                                 replies=priority, max_seconds=seconds,
+                                 origin=going_on.origin if going_on is not None else None, prefer=liked,
+                                 lone=decision.kind == "blockers", early=self.early)
+
+        def go_on(seconds: float, halted: Callable[[], bool]) -> None:
+            search.e.halted = halted
+            try:
+                read(seconds, None)
+            finally:
+                search.e.halted = None
+
+        self._rest = _Rest(go_on)
         if left <= 0:
             self.value_counters["noTime"] += 1  # (the net took it all; the next decision has it)
             return None
-        priority = decision.kind == "priority"
-        root = seat.marking if marking is None else marking
         with planner.clock.phase("winShare"):
-            choice = self._search(seat.net, seat.andor).choose(
-                root, planner._holdings(decision, seat.net, root),
-                settled=priority, moves=self.moves if priority else 0, replies=priority, max_seconds=left,
-                origin=going_on.origin if going_on is not None else None, prefer=prefer,
-                lone=decision.kind == "blockers")
+            choice = read(left, prefer)
+        if not choice.cut:
+            self._rest = None
         self._choice = choice
         if choice.truncated:
             self.value_counters["truncated"] += 1
@@ -314,14 +410,126 @@ class NetValueAgent(Agent):
         if cached is None or cached[0] is not net:
             if len(self._searches) > 16:
                 self._searches.clear()
-            evaluator = EVALUATORS[EVALUATOR](andor)
-            assert isinstance(evaluator, WinShare)
-            if self.line_values:
-                evaluator.potential = Potential(net, self._lines, land_finders=self.investment, clock=self.clock,
-                                                development=self.development)
-            cached = self._searches[id(net)] = (net, ScenarioSearch(evaluator, moves=self.moves,
-                                                                         investment=self.investment))
+            cached = self._searches[id(net)] = (net, self._scenarios_on(net, andor, self._lines))
         return cached[1]
+
+    def _scenarios_on(self, net: PetriNet, andor: AndOrSearch, lines: DeckLines | None) -> ScenarioSearch:
+        evaluator = EVALUATORS[EVALUATOR](andor)
+        assert isinstance(evaluator, WinShare)
+        if self.line_values:
+            evaluator.potential = Potential(net, lines, land_finders=self.investment, clock=self.clock,
+                                            development=self.development)
+        return ScenarioSearch(evaluator, moves=self.moves, investment=self.investment)
+
+    def _left(self) -> float:
+        """The seconds the decision still has for its search."""
+        return self.max_ms * (1 - RESERVE) / 1000 - (time.perf_counter() - self._started)
+
+    # -- beside the decisions
+
+    def _net_of(self, decision: Decision) -> PetriNet:
+        """The full net to read the decision on: its own, made ahead or waited for; the last one while its
+        own is being made (`stale`). `_NoNet` when there is none to use."""
+        planner = self.planner
+        key, _, _ = planner._listed(decision.game.raw, decision.player_id)
+        if key not in planner._nets:
+            job = self._asked(decision.game.raw, decision.player_id)
+            if job is not None:
+                left = WAITING * self._left()
+                known = self._last if self.stale else None
+                if not job.done and (known is None or self.ahead.remaining(job) <= left):
+                    with planner.clock.phase("waitNet"):
+                        job.wait(left)
+                    self.value_counters["net.waited"] += 1
+                if job.done:
+                    self._adopt(key, job)
+                elif known is not None:
+                    self.value_counters["net.stale"] += 1
+                    return known
+                else:
+                    raise _NoNet
+        self._last, _ = planner._net(decision)
+        return self._last
+
+    def _asked(self, raw: Mapping[str, Any], player_id: str) -> Job | None:
+        """The job that makes the net of an observation and its tables (None: the net is known already).
+        It reads nothing the decisions write."""
+        planner = self.planner
+        key, mine, seen = planner._listed(raw, player_id)
+        if key in planner._nets:
+            return None
+        deck, lines, depth = planner._deck, self._lines, planner._known_depth
+
+        placed = bool(raw.get("players"))
+        name = (id(deck), key, placed)  # (the deck lives as long as the job does: its id stays its own)
+
+        def make() -> _Ready | None:
+            bare, self._bare = self._bare, None
+            built = bare[1] if bare is not None and bare[0] == (id(deck), key) else \
+                planner._built(deck, mine, seen, depth)
+            if not placed:  # before the game: the net alone, for the job that has a position
+                self._bare = ((id(deck), key), built)
+                return None
+            ready = _Ready(built, lines=lines)
+            net = built[0]
+            if planner.prune_dead:
+                ready.pruned = prune(net, [marking_from_decision(
+                    net, {"playerId": player_id, "observation": raw}, decks={"me": deck})])
+                net = ready.pruned.net
+            if self.fast:
+                netkernel.attach(net, wanted=True)
+            ready.andor = planner._tables(net)
+            ready.search = self._scenarios_on(net, ready.andor, lines)
+            ready.search.e.warm()
+            return ready
+
+        return self.ahead.ask(name, make)
+
+    def _adopt(self, key: frozenset[str], job: Job) -> None:
+        """Put what the job made where the decisions look for it. A job that failed leaves the net to the
+        decision, whose own attempt says why."""
+        planner = self.planner
+        self.ahead.take(job)
+        ready = job.value
+        if not isinstance(ready, _Ready):
+            self.value_counters["net.failed"] += 1
+            return
+        self.value_counters["net.ahead"] += 1
+        full = ready.built[0]
+        planner._nets[key] = ready.built
+        if ready.pruned is not None:
+            planner._pruned[id(full)] = ready.pruned
+        if ready.andor is not None:
+            net = ready.andor.net
+            planner._andor[id(net)] = (net, ready.andor)
+            if self.fast:
+                self._attached[id(net)] = net
+            if ready.search is not None and ready.lines is self._lines:
+                self._searches[id(net)] = (net, ready.search)
+
+    def _foresee(self, raw: Mapping[str, Any], player_id: str) -> None:
+        """Have the net made that the next decisions will need: the position's, with the opponent's cards
+        still on the stack where they are going."""
+        if not self.background or not self.planner._deck:
+            return
+        try:
+            self._asked(_resolved(raw, player_id), player_id)
+        except Exception as error:  # noqa: BLE001 - the decision that needs it makes it
+            self._note(error)
+
+    def _think_on(self) -> None:
+        rest = self._rest
+        if not self.ponder or rest is None or rest.left <= 0:
+            return
+
+        def thought(halted: Callable[[], bool]) -> None:
+            began = time.perf_counter()
+            try:
+                rest.go(rest.left, halted)
+            finally:
+                rest.left = rest.left - (time.perf_counter() - began) if halted() else 0.0
+
+        self.ahead.think(thought)
 
     # -- the plan
 
@@ -585,11 +793,40 @@ class NetValueAgent(Agent):
         out.update({"model": MODEL, "evaluator": EVALUATOR, "margin": self.margin,
                     "premove": self.premove, "lineValues": self.line_values, "investment": self.investment,
                     "clock": self.clock, "development": self.development, "fast": self.fast,
+                    "background": self.background, "stale": self.stale, "ponder": self.ponder,
+                    "early": self.early, "aheadMs": _spread(self.ahead.job_ms),
+                    "ponderMs": round(self.ahead.thought_ms, 1),
                     "kernel": bool(self._attached) and all(n.kernel is not None for n in self._attached.values()),
                     "deckLines": len(self._lines.lines) if self._lines is not None else 0,
                     "valueMs": {how: _spread(ms) for how, ms in self.decision_ms.items()},
                     "netValue": dict(self.value_counters), "netValueErrors": list(self.value_errors)})
         return out
+
+
+class _NoNet(Exception):
+    """The decision's net is still being made, and there is no other to read it on."""
+
+
+def _resolved(raw: Mapping[str, Any], player_id: str) -> Mapping[str, Any]:
+    """The observation once the stack resolves, as far as the cards in play go: each card of the opponent's
+    on it, last in its player's battlefield or graveyard (what it does as it resolves is not guessed)."""
+    coming = [(str(o.get("controller")), card) for o in reversed(raw.get("stack") or [])
+              if isinstance(o, Mapping) and str(o.get("controller")) != player_id
+              and isinstance(card := o.get("card"), Mapping) and isinstance(card.get("definition"), Mapping)]
+    if not coming:
+        return raw
+    players = []
+    for player in raw.get("players") or []:
+        if isinstance(player, Mapping):
+            shown = {str(c.get("instanceId")) for zone in ("battlefield", "graveyard", "exile")
+                     for c in player.get(zone) or [] if isinstance(c, Mapping)}
+            for owner, card in coming:
+                if owner == str(player.get("id")) and str(card.get("instanceId")) not in shown:
+                    kinds = str(card["definition"].get("typeLine") or "")
+                    zone = "battlefield" if any(kind in kinds for kind in PERMANENTS) else "graveyard"
+                    player = {**player, zone: [*(player.get(zone) or []), card]}
+        players.append(player)
+    return {**raw, "players": players, "stack": []}
 
 
 def _option(name: str, given: bool | None) -> bool:

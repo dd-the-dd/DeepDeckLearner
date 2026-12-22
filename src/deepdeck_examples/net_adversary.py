@@ -279,8 +279,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
 
     # -- the search: follow a proven line, else prove one
 
-    def _searcher(self, decision: Decision) -> tuple[PetriNet, AndOrSearch]:
-        net, _ = self._net(decision)
+    def _searcher(self, decision: Decision, net: PetriNet | None = None) -> tuple[PetriNet, AndOrSearch]:
+        """The decision's net and its search (`net`: read the position on that one instead)."""
+        if net is None:
+            net, _ = self._net(decision)
         if self.prune_dead:
             net = self._pruned_net(net, decision)
         cached = self._andor.get(id(net))
@@ -288,12 +290,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             if len(self._andor) > 16:
                 self._andor.clear()
             with self.clock.phase("searchObject"):
-                if self.light:
-                    cached = self._andor[id(net)] = (net, AndOrSearch(
-                        net, "me", relaxation=Relaxation(net, "me", compiled=False),
-                        opponent_relaxation=Relaxation(net, "opponent", compiled=False)))
-                else:
-                    cached = self._andor[id(net)] = (net, AndOrSearch(net, "me"))
+                cached = self._andor[id(net)] = (net, self._tables(net))
             self.clock.note("searchObject", "built")
             if self.workers > 1:
                 # the workers load the new net now, beside this process's work before the
@@ -303,6 +300,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         elif "searchObject" not in self.clock.notes:
             self.clock.note("searchObject", "hit")
         return net, cached[1]
+
+    def _tables(self, net: PetriNet) -> AndOrSearch:
+        if not self.light:
+            return AndOrSearch(net, "me")
+        return AndOrSearch(net, "me", relaxation=Relaxation(net, "me", compiled=False),
+                           opponent_relaxation=Relaxation(net, "opponent", compiled=False))
 
     def _pruned_net(self, net: PetriNet, decision: Decision) -> PetriNet:
         """`net` without the transitions this position can never fire (`effect_graph.prune`):

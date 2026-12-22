@@ -349,19 +349,32 @@ class NetPlannerAgent(Agent):
         """The net of my list, my tokens in play, and the opponents' cards seen so far (their rules
         read from my list when I play the same card; otherwise the visible body only). Rebuilt
         when a new card shows, or more cards on top of a library are known than it keeps."""
+        key, mine, seen = self._listed(decision.game.raw, decision.player_id)
+        if key not in self._nets:
+            with self.clock.phase("buildNet"):
+                self._nets[key] = self._built(self._deck, mine, seen, self._known_depth)
+            self.clock.note("buildNet", "built")
+        elif "buildNet" not in self.clock.notes:
+            self.clock.note("buildNet", "hit")
+        return self._nets[key]
+
+    def _listed(self, raw: Mapping[str, Any], player_id: str) -> tuple[
+            frozenset[str], list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+        """What the net of an observation is built from: (its key, my tokens in play, the opponents'
+        cards seen)."""
         seen: dict[str, Mapping[str, Any]] = {}
         mine: dict[str, Mapping[str, Any]] = {}
-        for player in decision.game.raw.get("players") or []:
+        for player in raw.get("players") or []:
             if not isinstance(player, Mapping):
                 continue
-            if str(player.get("id")) == decision.player_id:
+            if str(player.get("id")) == player_id:
                 for card in player.get("battlefield") or []:
                     definition = card.get("definition") if isinstance(card, Mapping) else None
                     if not isinstance(definition, Mapping) or not definition.get("name"):
                         continue
                     if definition.get("isToken") or card.get("isToken"):
                         mine.setdefault(str(definition["name"]), {**definition, "isToken": True})
-                    elif str(card.get("owner") or decision.player_id) != decision.player_id:
+                    elif str(card.get("owner") or player_id) != player_id:
                         # an opponent's card I control (a gain of control): its rules stay on its
                         # owner's side, read from my list when I play it too
                         name = _fold(str(definition["name"]))
@@ -373,17 +386,15 @@ class NetPlannerAgent(Agent):
                     if isinstance(definition, Mapping) and definition.get("name"):
                         name = _fold(str(definition["name"]))
                         seen.setdefault(name, self._rules.get(name, definition))
-        self._known_depth = max(self._known_depth, known_library_depth(decision.game.raw))
+        self._known_depth = max(self._known_depth, known_library_depth(raw))
         key = frozenset(seen) | frozenset(f"token:{name}" for name in mine) | {f"knownDepth:{self._known_depth}"}
-        if key not in self._nets:
-            with self.clock.phase("buildNet"):
-                net = build_petri_net([*self._deck, *mine.values()], list(seen.values()), known_depth=self._known_depth)
-                self._nets[key] = (net, NetSearch(
-                    net, "me", relaxation=Relaxation(net, "me", compiled=False) if self.light else None))
-            self.clock.note("buildNet", "built")
-        elif "buildNet" not in self.clock.notes:
-            self.clock.note("buildNet", "hit")
-        return self._nets[key]
+        return key, list(mine.values()), list(seen.values())
+
+    def _built(self, deck: Sequence[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]],
+               seen: Sequence[Mapping[str, Any]], known_depth: int) -> tuple[PetriNet, NetSearch]:
+        """The net of those cards. It reads no state of the agent's but `light`: another thread may ask."""
+        net = build_petri_net([*deck, *mine], list(seen), known_depth=known_depth)
+        return net, NetSearch(net, "me", relaxation=Relaxation(net, "me", compiled=False) if self.light else None)
 
     def _reason(self, net: PetriNet, chosen: str, result: SearchResult) -> str:
         shown = [net.transitions[s.transition].label + (f" x{s.times}" if s.times > 1 else "")

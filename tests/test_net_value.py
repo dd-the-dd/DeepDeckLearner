@@ -257,7 +257,7 @@ def test_with_only_a_pass_to_choose_it_passes_at_once() -> None:
 
 def test_a_decision_out_of_time_is_playbook_v2s_and_is_counted() -> None:
     stub = Stub()
-    agent = agent_with(BEAR, MOUNTAIN, stub=stub, max_ms=0.001)
+    agent = agent_with(BEAR, MOUNTAIN, stub=stub, max_ms=0.001, background=False, early=False)
     assert asyncio.run(agent.make_decision(facing_the_wurm(resolved=False))).action_id == "pass"
     assert stub.calls == 1 and plan(agent)["fallback"] == "noLine"
     assert agent.value_counters["noTime"] == 1 and agent.value_counters["overBudget"] == 1

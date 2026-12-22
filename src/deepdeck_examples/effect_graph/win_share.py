@@ -179,6 +179,9 @@ class WinShare:
         the reading says `bounded` (`ScenarioSearch.choose` widens it as time allows)."""
         self.deadline: float | None = None
         """`time.perf_counter()` after which a reading stops (`OutOfTime`)."""
+        self.halted: Callable[[], bool] | None = None
+        """Says that whoever reads must stop, before the deadline too (a reading made beside the
+        decisions, `net_ahead.Ahead.think`)."""
         self.readings = 0
         """Positions read (`read`) since the evaluator was built."""
         self.hits = 0
@@ -405,7 +408,13 @@ class WinShare:
         return self.s._label([s for s in steps if self.net.transitions[s.transition].kind != "pass"])
 
     def late(self) -> bool:
-        return self.deadline is not None and time.perf_counter() >= self.deadline
+        return self.deadline is not None and (time.perf_counter() >= self.deadline
+                                              or self.halted is not None and self.halted())
+
+    def warm(self) -> None:
+        """Build now what the first reading would: the opponent's seat and both sides' reply movers."""
+        for player in (self.player, self.opponent):
+            self.seat(player)._reply_mover()
 
     def check(self) -> None:
         if self.late():

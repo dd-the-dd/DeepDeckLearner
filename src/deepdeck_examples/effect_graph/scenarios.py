@@ -165,6 +165,8 @@ class Choice:
     """The settled position the lines start from."""
     width: int = 0
     """The block declarations per combat the lines were read against (`WIDTHS`)."""
+    cut: bool = False
+    """The clock left something out that more time would read (a wider pass included)."""
 
     @staticmethod
     def rank(line: Line) -> tuple[float, float]:
@@ -214,17 +216,21 @@ class ScenarioSearch:
         always among them)."""
         self._played: list[Mapping[str, float]] = []
         """The position each listed line's plays reach, before its attack."""
+        self._moved: dict[Any, list[tuple[tuple[Step, ...], dict[str, float]]]] = {}
+        """The moves of the positions one `choose` lists its lines from."""
         self.max_answers = max_answers
         """Answers weighed per side, the likeliest first."""
         self.investment = investment
         """What my own plays cost me (life paid, cards drawn out of my library) is not counted as damage
         the opponent dealt (`WinShare.invested`); off: it is, like any other life lost."""
         self.truncated = False
+        self._cut = False
+        """The clock stopped something (`Choice.cut`)."""
 
     def choose(self, marking: Mapping[str, float], holdings: Holdings | None = None, *, settled: bool = False,
                moves: int | None = None, replies: bool = True, max_seconds: float = 1.0,
                origin: Mapping[str, float] | None = None, prefer: Callable[[Line], bool] | None = None,
-               lone: bool = True) -> Choice:
+               lone: bool = True, early: bool = False) -> Choice:
         """The best line at `marking`. `holdings`: what the opponent may hold (None: its hand is
         in the marking). `settled`: a player has priority at `marking`, so what its step declares
         (attackers, blockers) is declared already; off: that declaration is still to make.
@@ -232,7 +238,9 @@ class ScenarioSearch:
         moves there are lines too (off: the pass alone, as when I declare blocks). `origin`: the
         position the shares count from, when `marking` is further along a plan made there (None:
         `marking`). `prefer`: lines read first, the best of which is weighed too (the policy's
-        move). `lone` off: a position with one line only is not read, there is nothing to choose."""
+        move). `lone` off: a position with one line only is not read, there is nothing to choose.
+        `early`: before the lines are all listed, read a preferred one and its simplest rivals
+        (`_early`), so that a clock that stops the listing leaves something to compare."""
         e = self.e
         started = time.perf_counter()
         before = e.readings
@@ -241,6 +249,9 @@ class ScenarioSearch:
         self.truncated = False
         read: list[Line] = []
         lines: list[Line] = []
+        first: list[Line] = []
+        self._cut = False
+        self._moved.clear()
         full = width = e.block_sets
         standing = 0.0
         root: dict[str, float] = dict(marking)
@@ -251,15 +262,18 @@ class ScenarioSearch:
             theirs: list[_Group] = []
             mine: list[_Group] = []
             if e.where(root)[0] == e.player:
+                if early and (self.moves if moves is None else moves) > 0:
+                    e.deadline = deadline
+                    first, width = self._early(root, settled, start, prefer), WIDTHS[0]
+                    now = time.perf_counter()
+                    e.deadline = now + LISTING * (deadline - now)
                 lines = self._my_lines(root, settled, self.moves if moves is None else moves)
                 theirs = self._answers(e.opponent, root, holdings, (ATTACK, MAIN))
                 mine = self._answers(e.player, root, None, (ATTACK,))
             else:
                 lines = self._replies(root, settled) if replies else [Line((), root, "pass", settled=settled)]
                 self._played = [line.position for line in lines]
-            if self.investment:
-                for line, played in zip(lines, self._played, strict=True):
-                    line.start = e.invested(start, root, played)
+            self._invest(lines, start, root)
             e.deadline = deadline
             if len(lines) == 1 and not lone:
                 return Choice(e.player, lines, lines[0], self.truncated, time.perf_counter() - started, 0,
@@ -271,20 +285,54 @@ class ScenarioSearch:
                 if finished or not read:
                     read, width = out, wide
                 if not finished:
+                    self._cut = True
                     self.truncated = self.truncated or out is read
                     break
                 now = time.perf_counter()
-                if not any(line.bounded for line in read) or WIDER * (now - began) > deadline - now:
-                    break  # (nothing was left out, or a wider pass would not end in time)
+                if not any(line.bounded for line in read):
+                    break  # (nothing was left out)
+                if WIDER * (now - began) > deadline - now:
+                    self._cut = wide < full
+                    break  # (a wider pass would not end in time)
         except OutOfTime:
-            self.truncated = True
+            self.truncated = self._cut = True
         finally:
             e.deadline = None
             e.block_sets = full
+        if len(read) < len(first):
+            read, width = first, WIDTHS[0]  # (the clock stopped the pass before it was back where `_early` was)
         choice = Choice(e.player, read, None, self.truncated or any(line.bounded for line in read),
-                        time.perf_counter() - started, e.readings - before, standing, root, width)
+                        time.perf_counter() - started, e.readings - before, standing, root, width, self._cut)
         choice.best = choice.best_of(lambda line: True)
         return choice
+
+    def _invest(self, lines: list[Line], start: Mapping[str, float], root: Mapping[str, float]) -> None:
+        if self.investment:
+            for line, played in zip(lines, self._played, strict=True):
+                line.start = self.e.invested(start, root, played)
+
+    def _early(self, root: dict[str, float], settled: bool, start: Mapping[str, float],
+               prefer: Callable[[Line], bool] | None) -> list[Line]:
+        """The lines that say most, read with no intervention at the narrowest width before the others
+        are listed: a preferred one of one play (or none), then holding back and the widest attack.
+        What they read stays in the evaluator's tables, so the first pass has them for nothing."""
+        e = self.e
+        full, truncated, cut = e.block_sets, self.truncated, self._cut
+        read: list[Line] = []
+        e.block_sets = min(full, WIDTHS[0])
+        try:
+            lines = self._my_lines(root, settled, 1)
+            self._invest(lines, start, root)
+            simple = [line for line in lines if line.early]
+            wanted = [line for line in simple if prefer is not None and prefer(line)][:2]
+            for line in [*wanted, *(line for line in simple if line.plays == 0 and line not in wanted)]:
+                self._read_alone(line, start, [])
+                read.append(line)
+        except OutOfTime:
+            pass
+        finally:
+            e.block_sets, self.truncated, self._cut = full, truncated, cut
+        return read
 
     def _pass(self, lines: list[Line], prefer: Callable[[Line], bool] | None, root: Mapping[str, float],
               theirs: list[_Group], mine: list[_Group]) -> tuple[list[Line], bool]:
@@ -331,9 +379,12 @@ class ScenarioSearch:
                 if e.result(marking, e.player) is not None:
                     continue
                 if e.late():
-                    self.truncated = True
+                    self.truncated = self._cut = True
                     break
-                for move, child in mover.moves(marking, greedy_only=True):
+                here = marking_key(marking)
+                if here not in self._moved:
+                    self._moved[here] = list(mover.moves(marking, greedy_only=True))
+                for move, child in self._moved[here]:
                     if net.transitions[move[-1].transition].kind not in PLAYS:
                         continue
                     if net.waiting(child):
@@ -357,7 +408,7 @@ class ScenarioSearch:
                 self._played += [marking] * (len(lines) - len(self._played))
                 e.deadline = listing
         except OutOfTime:
-            self.truncated = True
+            self.truncated = self._cut = True
         return lines
 
     def _attack_lines(self, steps: tuple[Step, ...], marking: dict[str, float], settled: bool,
