@@ -30,6 +30,7 @@ from test_effect_graph_combat_bound import (
     creature,
     main1,
 )
+from test_effect_graph_petri_attack_restrictions import BIRD, SKY_WALL, TOLL
 from test_effect_graph_petri_block_rules import BAIT
 from test_net_adversary import ME, THEM, Stub
 
@@ -236,7 +237,7 @@ def test_no_subgoal_where_the_bound_abstains_or_the_attack_is_lethal() -> None:
     net, marking = main1({"Ox": (OX, 1)}, {}, 5)
     assert propose(AndOrSearch(net, "me"), marking) == ([], {})
     assert set(GENERATORS) == {"unblocked", "evasion", "menace", "single_block", "trample", "blocker_cap", "cant_block",
-                               "direct_damage"}
+                               "kept_home", "direct_damage"}
 
 
 def test_an_effect_on_top_of_the_combat_leaves_an_estimate() -> None:
@@ -305,6 +306,43 @@ def test_the_planner_wins_with_no_attack_at_all() -> None:
     assert planner.counts["proven.direct_damage"] == 1
     assert [s.transition for steps, side in result.line if side == "me" for s in steps] == ["ping", "ping"]
     assert planner.plan({**marking, "startLife:opponent": 5.0}, max_seconds=60) is None
+
+
+def test_an_attack_tax_is_paid_for_the_attackers_that_deal_the_most() -> None:
+    mine: Board = {"Ox": (OX, 1), "Pup": (creature("Pup", 1, 1), 1), "Field": (FIELD, 1)}
+    net, marking = main1(mine, {"Toll": (TOLL, 1)}, 6)
+    search, estimated = AndOrSearch(net, "me"), Counter[str]()
+    position = search._blocks_position(marking)
+    assert position is not None and position["atk:me:Ox"] == 1 and not position.get("atk:me:Pup")
+    goals, _ = propose(search, marking, estimated)
+    assert estimated == {"attackTax": 1} and not falls_short(search, marking)  # not surely the best attack
+    home = [g for g in goals if g.primitive == "kept_home"]  # both attack for 6
+    assert home and reached(home, marking, bf__me__Field=2) and reached(home, marking, bf__opponent__Toll=0)
+    assert propose(search, {**marking, "bf:me:Field": 2.0}) == ([], {})
+
+
+def test_a_condition_on_the_attack_keeps_the_mana_it_costs() -> None:
+    net, marking = main1({"Ox": (OX, 1), "Field": (FIELD, 1)}, {"Toll": (TOLL, 1)}, 7)
+    goals = goals_of(net, marking, "unblocked")
+    assert reached(goals, marking, boostEot__me__Ox=2)
+    assert not reached(goals, marking, boostEot__me__Ox=2, bf__me__Field=0)
+
+
+def test_the_planner_pays_the_tax_and_attacks() -> None:
+    net, marking = main1({"Ox": (OX, 1), "Field": (FIELD, 1)}, {"Toll": (TOLL, 1)}, 5)
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    result = planner.plan(marking, max_seconds=60)
+    assert result is not None and result.verified is True
+    assert "attack:me:Ox" in [s.transition for steps, side in result.line if side == "me" for s in steps]
+
+
+def test_a_creature_that_may_not_attack_is_worth_asking_for() -> None:
+    net, marking = main1({"Bird": (BIRD, 1)}, {"Sky Wall": (SKY_WALL, 1)}, 1)
+    marking["prohibit:attack:me:Sky Wall"] = 1
+    goals = goals_of(net, marking, "kept_home")
+    assert goals and not reached(goals, marking)
+    assert reached(goals, {**marking, "prohibit:attack:me:Sky Wall": 0.0})
+    assert goals_of(net, {**marking, "startLife:opponent": 2.0}, "kept_home") == []  # not lethal with it
 
 
 # -- how do I reach X -----------------------------------------------------------------------------

@@ -1441,7 +1441,14 @@ arcs and guards, what would close that gap:
 | `trample` | enough power over the toughness of all its possible blockers, or of each one alone when only one may block it |
 | `blocker_cap` | the guard that lets a second creature join closed, and enough power over each blocker alone |
 | `cant_block` | a prohibition guard on a block made false, when that alone makes the attack lethal; else a set of them that does, with none to spare |
+| `kept_home` | a creature that stays home may attack, when the attack with it is lethal: a prohibition on its attack lifted, or enough mana kept for an attack tax (or the tax gone) |
 | `direct_damage` | the opponent's life down to what the attack takes through every block, by losses outside combat; and down to nothing, with no attack at all |
+
+**An attack tax.** An attack that costs mana is paid from my untapped sources. When they cannot pay for
+every creature, the attack read is the best of a few (`TAXED_ATTACKS`): the strongest first, then one
+that starts with each other kind. The number may be under the best attack's, so it is an estimate
+(`subgoal.estimated.attackTax`) and the position is never called short. Every condition on the attack
+also asks for the mana that attack costs, so a line that spends it does not reach the subgoal.
 
 **Life lost outside combat.** Where a move of mine or a trigger can take the opponent's life before
 combat (a ping, a drain, burn), it counts with combat damage: the conditions on an attacker's damage

@@ -85,6 +85,7 @@ from .subgoal_sources import (
     after_combat,
     falls_short,
     finish,
+    mana_yields,
     propose,
 )
 
@@ -264,15 +265,13 @@ class ManaLeft:
     def __init__(self, mover: Mover, player: str) -> None:
         self.pool = f"mana:{player}"
         self.colours = [p for p in mover.mana_places if p != self.pool]
-        self.yields: dict[str, float] = {}
+        self.yields = mana_yields(mover, player)
         self.makes: dict[str, set[str]] = {}
         for ability in mover.mana:
             if ability.provenance.get("convoke"):
                 continue
-            made = sum(w.constant() or 0.0 for p, w in ability.outputs if p == self.pool)
             for place, _ in ability.inputs:
                 if not place.startswith("mana:"):
-                    self.yields[place] = max(self.yields.get(place, 0.0), made)
                     self.makes.setdefault(place, set()).update(p for p, _ in ability.outputs if p in self.colours)
 
     def total(self, m: Mapping[str, float]) -> float:
