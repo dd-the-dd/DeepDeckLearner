@@ -78,3 +78,46 @@ def test_without_the_flag_it_just_dies() -> None:
     net, marking = _position()
     ready = [t for t in net.transitions.values() if t.card == "Altar" and net.enabled(marking, t)]
     assert ready and not any(t.provenance.get("returns") for t in ready)
+
+
+PYRE: dict[str, Any] = {  # sacrifice a creature: destroy target creature
+    "name": "Pyre", "typeLine": "Artifact", "manaCost": "{1}",
+    "rules": [{"kind": "activatedAbility", "source": SELF,
+               "declaration": {"kind": "castingDeclaration", "decisions": [
+                   *ALTAR["rules"][0]["declaration"]["decisions"],
+                   {"id": "target", "kind": "chooseTargets", "minimum": 1, "maximum": 1,
+                    "candidates": {"kind": "permanents", "where": CREATURE}}]},
+               "costs": ALTAR["rules"][0]["costs"],
+               "effects": [{"kind": "destroyPermanent", "object": {"kind": "chosenTarget", "id": "target"}}]}]}
+
+
+def _pyre(ward: bool, **more: float) -> tuple[Any, dict[str, float]]:
+    net = build_petri_net([WARD] * 10 + [CLERIC] * 10 + [PYRE] * 10, [BEAR] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Cleric": 1, "bf:me:Pyre": 1, "creatures:me": 1, "artifacts:me": 1, "perms:me": 2,
+                    "hand:me:Ward": 1, "hand:me": 1, "mana:me": 1, "mana:me:B": 1, "lib:me": 10,
+                    "bf:opponent:Bear": 1, "creatures:opponent": 1, "perms:opponent": 1, **more})
+    if ward:
+        marking = net.settle(net.fire(marking, "cast:me:Ward@diesReturnTapped:Cleric"))
+    return net, marking
+
+
+def test_a_flagged_creature_returns_when_the_move_it_is_sacrificed_for_kills_another() -> None:
+    net, marking = _pyre(ward=True)
+    kills = [t for t in net.transitions.values()
+             if t.card == "Pyre" and t.provenance.get("target") == "Bear" and net.enabled(marking, t)]
+    assert kills and all(t.provenance.get("returns") == "Cleric" for t in kills)  # it must return
+    after = net.settle(net.fire(marking, kills[0]))
+    assert after.get("tapped:me:Cleric") == 1 and after.get("creatures:me") == 1
+    assert not after.get("gy:me:Cleric") and not after.get("granted:me:diesReturnTapped:Cleric")
+    assert after.get("lifeGained:me") == 2  # its enter trigger
+    assert after.get("gy:opponent:Bear") == 1 and not after.get("bf:opponent:Bear")
+
+
+def test_without_the_flag_both_creatures_stay_dead() -> None:
+    net, marking = _pyre(ward=False)
+    kills = [t for t in net.transitions.values()
+             if t.card == "Pyre" and t.provenance.get("target") == "Bear" and net.enabled(marking, t)]
+    assert kills and not any(t.provenance.get("returns") for t in kills)
+    after = net.settle(net.fire(marking, kills[0]))
+    assert after.get("gy:me:Cleric") == 1 and after.get("gy:opponent:Bear") == 1

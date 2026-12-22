@@ -8,7 +8,7 @@ known order of a library's top cards.
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
@@ -248,60 +248,86 @@ class ZonesBuilder(TargetsBuilder):
 
     def granted_return_deaths(self) -> None:
         """A creature whose kind holds a dies-return flag (`granted_returns`) that dies: one variant
-        of each move that kills it (one creature, to the graveyard) where it has the trigger: the
-        flag spent, its death and its death triggers as they were (`zone_change_signals`), and the
-        card back onto the battlefield, tapped or just arrived as the trigger says, a new object
-        with its enter triggers (`picked_enters`) (CR 400.7, 603.6a). The move as it was is left
-        only while a creature of the kind without the trigger is there; one that leaves for
-        another zone takes the flag along once every creature of the kind has it. The trigger
-        resolves with the move, as the net's triggers do."""
-        from .graph import other
-
+        of each move that kills it (to the graveyard) where it has the trigger: the flag spent, its
+        death and its death triggers as they were (`zone_change_signals`), and the card back onto the
+        battlefield, tapped or just arrived as the trigger says, a new object with its enter triggers
+        (`picked_enters`) (CR 400.7, 603.6a). Whatever else leaves with it (the target of the spell it
+        was sacrificed for) leaves as before; when several that die have the flag, each returns or not
+        on its own. The move as it was is left only while a creature of the kind without the trigger
+        is there; one that leaves for another zone, or two of one kind that die together, take the flag
+        along once every creature of the kind has it. The trigger resolves with the move, as the net's
+        triggers do."""
         if not self.dies_returns:
             return
         added: list[Transition] = []
         for t in list(self.net.transitions.values()):
-            leaving = [(side, kind, zone) for side, kind, zone in self._leaving(t) if self.dies_returns.get((side, kind))]
-            if not leaving:
+            leaving = self._leaving(t)
+            held = [(side, kind, zone) for side, kind, zone in leaving if self.dies_returns.get((side, kind))]
+            if not held:
                 continue
-            for side, kind, zone in leaving:
-                zones = [z for z in (*BATTLEFIELD_ZONES, "struck", "done") if f"{z}:{side}:{kind}" in self.net.places]
-                for place, tapped in self.dies_returns[(side, kind)]:
+            dying = Counter((side, kind) for side, kind, _ in leaving)
+            returning: list[tuple[str, str, str]] = []
+            for side, kind, zone in held:
+                if zone == "gy" and dying[(side, kind)] == 1:
+                    returning.append((side, kind, zone))
+                    continue
+                zones = self._zones_of(side, kind)
+                for place, _ in self.dies_returns[(side, kind)]:
                     # all of the kind have the trigger (as many flags as creatures): this one has it
-                    every = Lin(1.0, ((1.0, place, False), *((-1.0, f"{z}:{side}:{kind}", False) for z in zones)),
-                                floor=0.0)
-                    if zone != "gy" or len(self._leaving(t)) != 1:
-                        t.inputs.append((place, Least(const(1), every)))
-                        continue
-                    info = self.net.kinds[(side, kind)]
-                    card = str(info.get("card") or kind)
-                    owner = other(side) if kind.startswith("stolen:") else side
-                    definition = self.definitions.get(owner, {}).get(card)
-                    if definition is None or (owner, card) not in self.net.kinds:
-                        continue
-                    # it goes to its owner's graveyard and leaves it: the count and the card's place
-                    outputs = list(t.outputs)
-                    for gone in (f"gy:{owner}", f"gy:{owner}:{card}"):
-                        arc = next((a for a in outputs if a[0] == gone and a[1].constant() == 1), None)
-                        if arc is not None:
-                            outputs.remove(arc)
-                    entered = self.enter_arcs(owner, card, definition)
-                    if tapped:
-                        entered = [(f"tapped:{owner}:{card}" if p in {f"new:{owner}:{card}", f"bf:{owner}:{card}"}
-                                    else p, w) for p, w in entered]
-                    added.append(replace(
-                        t, id=f"{t.id}~returns{'' if len(self.dies_returns[(side, kind)]) == 1 else ':' + place}",
-                        label=f"{t.label} ({kind} returns to the battlefield)",
-                        inputs=[*t.inputs, (place, const(1))], reads=list(t.reads),
-                        guards=[*t.guards, Guard(place, ">=", const(1))], outputs=[*outputs, *entered],
-                        transfers=list(t.transfers), resets=list(t.resets),
-                        provenance={**t.provenance, "picks": card, "returns": kind}))
-                    # as it was: only while one of the kind has no trigger
-                    t.guards.append(Guard(place, "<=", Lin(-1.0, tuple((1.0, f"{z}:{side}:{kind}", False) for z in zones),
-                                                           floor=-BIG_GUARD)))
+                    every = Lin(1.0, ((1.0, place, False), *((-1.0, z, False) for z in zones)), floor=0.0)
+                    t.inputs.append((place, Least(const(1), every)))
+            forms = [t]
+            for side, kind, _ in returning:
+                forms += [back for form in list(forms) for back in self._returned(form, side, kind, len(leaving) > 1)]
+            added += forms[1:]
         for variant in added:
             self.net.add(variant)
         self.picked_enters(added)
+
+    def _zones_of(self, side: str, kind: str) -> list[str]:
+        """The places a creature of the kind may be in on the battlefield, past combat damage included."""
+        return [f"{z}:{side}:{kind}" for z in (*BATTLEFIELD_ZONES, "struck", "done") if f"{z}:{side}:{kind}" in self.net.places]
+
+    def _returned(self, t: Transition, side: str, kind: str, others: bool) -> list[Transition]:
+        """The variants of `t`, a move the creature `kind` dies by, where its dies-return trigger puts
+        it back (one per flag its kind may hold); `t` keeps the case of a creature without it.
+        `others`: more than that creature leaves by the move."""
+        from .graph import other
+
+        out: list[Transition] = []
+        flags = self.dies_returns[(side, kind)]
+        card = str(self.net.kinds[(side, kind)].get("card") or kind)
+        owner = other(side) if kind.startswith("stolen:") else side
+        definition = self.definitions.get(owner, {}).get(card)
+        if definition is None or (owner, card) not in self.net.kinds:
+            return out
+        for place, tapped in flags:
+            # it goes to its owner's graveyard and leaves it: the count and the card's place
+            outputs = list(t.outputs)
+            for gone in (f"gy:{owner}", f"gy:{owner}:{card}"):
+                arc = next((a for a in outputs if a[0] == gone and (a[1].constant() or 0) >= 1), None)
+                if arc is not None:
+                    outputs.remove(arc)
+                    left = (arc[1].constant() or 0) - 1
+                    if left > 0:
+                        outputs.append((gone, const(left)))
+            entered = self.enter_arcs(owner, card, definition)
+            if tapped:
+                entered = [(f"tapped:{owner}:{card}" if p in {f"new:{owner}:{card}", f"bf:{owner}:{card}"}
+                            else p, w) for p, w in entered]
+            suffix = (f":{kind}" if others else "") + (f":{place}" if len(flags) > 1 else "")
+            before = t.provenance.get("picks") if t.provenance.get("returns") and "~returns" in t.id else None
+            out.append(replace(
+                t, id=f"{t.id}~returns{suffix}",
+                label=f"{t.label} ({kind} returns to the battlefield)",
+                inputs=[*t.inputs, (place, const(1))], reads=list(t.reads),
+                guards=[*t.guards, Guard(place, ">=", const(1))], outputs=[*outputs, *entered],
+                transfers=list(t.transfers), resets=list(t.resets),
+                provenance={**t.provenance, "picks": f"{before}+{card}" if before else card, "returns": kind}))
+            # as it was: only while one of the kind has no trigger
+            t.guards.append(Guard(place, "<=", Lin(-1.0, tuple((1.0, z, False) for z in self._zones_of(side, kind)),
+                                                   floor=-BIG_GUARD)))
+        return out
 
     def named_searches(self) -> None:
         """"Choose a card name; search target opponent's graveyard, hand and library for up to N
