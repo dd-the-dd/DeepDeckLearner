@@ -1204,6 +1204,20 @@ replacement choice (`riotChoice`, `grantedRiotChoice:...`) from the step's prove
 A cost that sacrifices "another creature" may take another copy of its source's card
 (`sacrificesTwin`), and a creature on a counted kind keeps its activated abilities.
 
+#### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
+
+While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With
+the switch on, `Mover.answers` adds my instant-speed moves that may change what the trigger reads as
+it resolves: they grow a place it needs or counts, themselves or through the urgent moves that follow
+(a creature dies, and the trigger may return it). It removes no move. Conditions, for soundness:
+
+- every waiting trigger of mine chooses nothing when put on the stack (`net.open_triggers`: no
+  target, no mode, no intervening condition);
+- the move leaves nothing else waiting (`WAITING`): it would resolve first, an order the net does
+  not keep.
+
+A spell of mine kept on the stack for a copy effect is another mechanism, always on (`kept_spells`).
+
 ### Checking in the Engine
 
 - At the root, a net move with no legal Engine action (a cast the Engine does not offer at that

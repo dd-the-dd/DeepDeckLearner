@@ -513,6 +513,10 @@ class AbilitiesBuilder(CastsBuilder):
             self._trigger(side, name, index, rule)
         finally:
             self._dying = None
+        place = f"trig:{side}:{name}:{index}"
+        if place in self.net.places and rule.get("condition") is None and \
+                not (rule.get("declaration") or {}).get("decisions"):
+            self.net.open_triggers.add(place)
         if dying:
             self.leaving_triggers.append((f"trig:{side}:{name}:{index}", side, name))
 
