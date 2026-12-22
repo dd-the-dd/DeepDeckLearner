@@ -144,6 +144,25 @@ def test_the_trigger_whose_step_comes_first_in_the_plan_resolves_first() -> None
     assert agent.counters["planned.triggerOrder"] == 1
 
 
+def test_a_trigger_that_has_resolved_is_no_longer_in_the_plan() -> None:
+    net = build_petri_net([MOUNTAIN])
+    for name, tid in (("Glider", "cast:me:Glider"), ("Heap", "trigger:me:Heap:0"), ("Shard", "trigger:me:Shard:0")):
+        _with(net, _move(tid, tid.split(":")[0], name, inputs=[(f"test:{tid}", const(1))]))
+    plan = [Step("cast:me:Glider"), Step("trigger:me:Heap:0"), Step("trigger:me:Shard:0"), Step("trigger:me:Heap:0")]
+    agent = AdversarialPlannerAgent(Stub())
+    assert agent._first_action(net, plan) is plan[0]
+    agent._resolved_before = 4
+    labels = ["Resolve first: Heap: gainLife", "Resolve first: Shard: gainLife", "Resolve first: Shard: gainLife"]
+    options = [{"id": f"triggerOrder:stack:{k}", "kind": "chooseResolution", "label": label}
+               for k, label in enumerate(labels)]
+    choice = {"kind": "optionSelection", "decisionId": "triggerOrder:stack:5", "options": labels}
+    game = {**_game(battlefield=[_instance("h1", HEAP)]), "events": [
+        {"kind": "triggeredAbilityResolved", "playerId": ME, "cardInstanceId": "h1", "sequence": 5}]}
+    decision = _decision("resolutionChoice", options, game, request="triggerOrder:stack:5", choice=choice)
+    # the first Heap trigger is done: Shard's come next, either of the two
+    assert asyncio.run(agent.make_decision(decision)).action_id == "triggerOrder:stack:1"
+
+
 # -- a copy's new target ---------------------------------------------------------------------------------
 
 
