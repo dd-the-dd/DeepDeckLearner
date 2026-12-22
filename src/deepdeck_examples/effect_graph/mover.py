@@ -13,7 +13,16 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .landmarks import arcs_of, expr_places
-from .petri import BATTLEFIELD_ZONES, ORDER, Lin, PetriNet, Transition, instant_window
+from .petri import (
+    BATTLEFIELD_ZONES,
+    COLORS,
+    ORDER,
+    Lin,
+    PetriNet,
+    Transition,
+    expr_reads,
+    instant_window,
+)
 from .petri_zones import holds_priority
 from .relaxed import CHOICES
 from .search import MAX_BATCH, PLENTY, Step, marking_key
@@ -36,6 +45,41 @@ FLOAT_BASES = 2
 WAITING = ("trig:", "pending:", "kept:", "owed:", "drawReq:", "discardReq:", "equipReq:", "delveReq:", "prolif:")
 """The places of what waits to be put on the stack or done: a move that leaves more of them would
 have them resolve before a trigger already waiting (CR 405.5), an order the net does not keep."""
+
+
+TAP_TREES = 4
+"""Markings whose tap tree (`_Taps`) is kept per move generator, the last one read first."""
+TAP_NODES = 2000
+"""Nodes one tap tree keeps (past it, a node is computed each time it is asked for)."""
+
+
+class _Taps:
+    """The marking some taps of mine lead to, with the mana abilities ready there: a node of the tap
+    tree of one marking (`Mover._taps_at`). Which taps follow which depends on the marking alone, so
+    every move paid from that marking reads the same tree instead of tapping again for itself."""
+
+    def __init__(self, marking: dict[str, float]) -> None:
+        self.marking = marking
+        """Never changed once made (nor given to a caller that may change it)."""
+        self.after: dict[str, _Taps] = {}
+        """The node each mana ability leads to, by its id."""
+        self.ready: list[Transition] | None = None
+        """The mana abilities enabled here, in the order of `Mover.mana` (None: not asked yet)."""
+        self.ready_ids: frozenset[str] = frozenset()
+
+
+class _TapTree:
+    """A marking's tap tree (its root is the marking), and the payments already found from it."""
+
+    def __init__(self, marking: dict[str, float], rich: dict[str, float]) -> None:
+        self.root = _Taps(marking)
+        self.rich = rich
+        """The marking with plenty of every mana (`Mover.with_mana`)."""
+        self.size = 1
+        self.greedy: dict[int, list[Transition] | None] = {}
+        """The greedy payment by payment class (`Mover._payment_class`); None: no mana enables it."""
+        self.minimal: dict[int, tuple[list[list[Transition]], int]] = {}
+        """The minimal payments by payment class, and how often `PAYMENTS` cut them."""
 
 
 def _held_resolution(t: Transition) -> bool:
@@ -147,6 +191,19 @@ class Mover:
             else:
                 self._free.append((order, t))
         self._first_forced = len(self.choices)
+        self._tapped: set[str] = {*self.mana_places}
+        """Every place that tapping for mana may change (`_payment_class`)."""
+        for m in self.mana:
+            self._tapped |= {p for p, _ in [*m.inputs, *m.outputs]} | set(m.resets) \
+                | {p for pair in m.transfers for p in pair}
+            if m.generic is not None:
+                self._tapped |= {f"mana:{m.generic[0]}", *(f"mana:{m.generic[0]}:{c}" for c in COLORS)}
+            if m.max_fires is not None:
+                self._tapped.add(f"fired:{m.id}")
+        self._payment_classes: dict[Any, int] = {}
+        self._payment_class_of: dict[str, int] = {}
+        self._trees: list[_TapTree] = []
+        """The last markings' tap trees (`_taps_at`), the last one read first."""
         self._settled: dict[Any, dict[str, float]] = {}
         """`net.settle` by marking: the same marking settles the same way, and moves in another
         order (or another move with the same effect) reach it again."""
@@ -259,46 +316,127 @@ class Mover:
         self._answering[place] = out
         return out
 
+    # -- payments: one tap tree per marking, one payment per class of moves
+
+    def _taps_at(self, marking: Mapping[str, float]) -> _TapTree:
+        """The tap tree of `marking` (compared by value: a caller may change its dict)."""
+        for i, tree in enumerate(self._trees):
+            if tree.root.marking == marking:
+                if i:
+                    del self._trees[i]
+                    self._trees.insert(0, tree)
+                return tree
+        rich = dict(marking)
+        for place in self.mana_places:
+            rich[place] = PLENTY
+        tree = _TapTree(dict(marking), rich)
+        self._trees.insert(0, tree)
+        del self._trees[TAP_TREES:]
+        return tree
+
+    def _ready(self, node: _Taps) -> list[Transition]:
+        """The mana abilities enabled at `node`."""
+        if node.ready is None:
+            node.ready = [m for m in self.mana if self.net.enabled(node.marking, m)]
+            node.ready_ids = frozenset(m.id for m in node.ready)
+        return node.ready
+
+    def _tap(self, tree: _TapTree, node: _Taps, m: Transition) -> _Taps:
+        """The node `m`, ready at `node`, leads to."""
+        done = node.after.get(m.id)
+        if done is None:
+            done = _Taps(self.net.fire(node.marking, m))
+            if tree.size < TAP_NODES:
+                tree.size += 1
+                node.after[m.id] = done
+        return done
+
+    def _payment_class(self, t: Transition) -> int:
+        """The class of the moves paid alike from every marking: those with the same needs on the
+        places that tapping for mana may change (`_tapped`: the mana, the sources themselves and
+        what else an ability spends), and the same abilities to pay with (convoke). Between two
+        nodes of one tap tree nothing else changes, so once `t` is enabled with plenty of mana its
+        other needs hold at every node: whether taps enable it, and so its payments, depend on
+        its class alone. The needs are the arcs and guards themselves (their weights compared as
+        expressions), all of the inputs when a place is taken twice (`_input_takes` reads them
+        together)."""
+        known = self._payment_class_of.get(t.id)
+        if known is not None:
+            return known
+        tapped = self._tapped
+
+        def touches(place: str, weight: Any) -> bool:
+            return place in tapped or not tapped.isdisjoint(expr_reads(weight))
+
+        places = [p for p, _ in t.inputs]
+        twice = len(set(places)) < len(places)
+        key = (tuple((p, w) for p, w in t.inputs if twice or touches(p, w)),
+               tuple((p, w) for p, w in t.reads if touches(p, w)),
+               tuple((g.place, g.op, g.rhs) for g in t.guards if touches(g.place, g.rhs)),
+               t.generic, bool(t.provenance.get("convoke")))
+        found = self._payment_class_of[t.id] = self._payment_classes.setdefault(key, len(self._payment_classes))
+        return found
+
+    def _paid(self, marking: Mapping[str, float], mana: Sequence[Step]) -> dict[str, float]:
+        """The marking once `mana` (taps) is made, read from the tap tree (a copy)."""
+        return dict(self._node(self._taps_at(marking), mana).marking)
+
+    def _node(self, tree: _TapTree, mana: Sequence[Step]) -> _Taps:
+        """The node the taps `mana` lead to, from the root."""
+        node = tree.root
+        for s in mana:
+            node = self._tap(tree, node, self.net.transitions[s.transition])
+        return node
+
     def with_mana(self, marking: Mapping[str, float], t: Transition) -> list[Step] | None:
         """`t` with the mana it needs made first: [] when enabled as is, None when no mana makes
-        it enabled. Mana abilities that make a colour `t` takes go first, then the others."""
+        it enabled. Mana abilities that make a colour `t` takes go first, then the others. Found
+        once per marking for all the moves of `t`'s payment class (`_payment_class`)."""
         if self.net.enabled(marking, t):
             return []
         if not self.mana or t.generic is None and not any(p.startswith("mana:") for p, _ in t.inputs):
             return None  # any move with a mana cost: a spell, an ability, an attack paying a tax
-        rich = dict(marking)
-        for place in self.mana_places:
-            rich[place] = PLENTY
-        if not self.net.enabled(rich, t):
+        tree = self._taps_at(marking)
+        if not self.net.enabled(tree.rich, t):
             return None
-        current = dict(marking)
-        steps: list[Step] = []
+        kind = self._payment_class(t)
+        if kind not in tree.greedy:
+            tree.greedy[kind] = self._greedy(tree, t)
+        taps = tree.greedy[kind]
+        return None if taps is None else [Step(m.id) for m in taps]
+
+    def _greedy(self, tree: _TapTree, t: Transition) -> list[Transition] | None:
+        """`with_mana`'s taps for `t`, enabled with plenty of mana but not as is."""
+        node = tree.root
+        taps: list[Transition] = []
         colours = [(p, w) for p, w in t.inputs if p.startswith(f"mana:{self.player}:")]
+        convoke = bool(t.provenance.get("convoke"))
         sources = self.sources(t)
-        while len(steps) < 40:
+        while len(taps) < 40:
             # first the abilities making a colour `t` still lacks (not the mana count every
             # ability adds to; a creature tapped for convoke pays a colour too), those paid by no
             # mana before the filters; the other abilities of a permanent that could make it last
             # (a land making {C}, or any colour for {1}, is kept for the colour); a creature
             # tapped for convoke after the mana abilities, for {1} unless it pays a colour still
             # lacking; the sources with the fewest choices first; then by id
+            current = node.marking
             missing = {p for p, w in colours if current.get(p, 0.0) < w.value(current)}
-            makers = [m for m in sources if any(p in missing or p.replace("cvk:", "mana:", 1) in missing
-                                                for p, _ in m.outputs)]
-            kept = {p for m in makers for p, _ in m.inputs if not p.startswith("mana:")}
-            ready = [m for m in sources if self.net.enabled(current, m)]
+            makers = {m.id for m in sources if any(p in missing or p.replace("cvk:", "mana:", 1) in missing
+                                                   for p, _ in m.outputs)}
+            kept = {p for m in sources if m.id in makers for p, _ in m.inputs if not p.startswith("mana:")}
+            ready = [m for m in self._ready(node) if convoke or not m.provenance.get("convoke")]
             if not ready:
                 return None
-            m = min(ready, key=lambda m: (m not in makers, bool(m.provenance.get("convoke")),
+            m = min(ready, key=lambda m: (m.id not in makers, bool(m.provenance.get("convoke")),
                                           m.provenance.get("pays") not in (None, "generic"),
                                           any(p.startswith("mana:") for p, _ in m.inputs),
                                           any(p in kept for p, _ in m.inputs),
                                           max((self.flexibility[p] for p, _ in m.inputs), default=0),
                                           len(m.inputs), m.id))
-            current = self.net.fire(current, m)
-            steps.append(Step(m.id))
-            if self.net.enabled(current, t):
-                return steps
+            node = self._tap(tree, node, m)
+            taps.append(m)
+            if self.net.enabled(node.marking, t):
+                return taps
         return None
 
     def sources(self, t: Transition) -> list[Transition]:
@@ -319,36 +457,14 @@ class Mover:
             return []
         if not greedy:
             return [[]]
-        out = [greedy]
-        seen = {self._payment_key(greedy)}
-        limit = len(greedy) + PAYMENT_SLACK
-
-        convoke = bool(t.provenance.get("convoke"))
-
-        def tap(current: Mapping[str, float], group: int) -> Transition | None:
-            return next((m for m in self.groups[group] if (convoke or not m.provenance.get("convoke"))
-                         and self.net.enabled(current, m)), None)
-
-        def walk(current: dict[str, float], first: int, taps: list[Transition]) -> None:
-            for group in range(first, len(self.groups)):
-                if len(out) >= PAYMENTS:
-                    self.truncated += 1
-                    return
-                m = tap(current, group)
-                if m is None:
-                    continue
-                after = self.net.fire(current, m)
-                chosen = [*taps, m]
-                if self.net.enabled(after, t):
-                    steps = [Step(x.id) for x in chosen]
-                    key = self._payment_key(steps)
-                    if key not in seen and self._minimal(marking, t, chosen):
-                        seen.add(key)
-                        out.append(steps)
-                elif len(chosen) < limit:
-                    walk(after, group, chosen)
-
-        walk(dict(marking), 0, [])
+        tree = self._taps_at(marking)
+        kind = self._payment_class(t)
+        found = tree.minimal.get(kind)
+        if found is None:
+            found = tree.minimal[kind] = self._minimal_payments(tree, t, [self.net.transitions[s.transition] for s in greedy])
+        self.truncated += found[1]
+        out = [[Step(m.id) for m in taps] for taps in found[0]]
+        seen = {self._payment_key(steps) for steps in out}
         for steps in self.floats(marking, t, out[:FLOAT_BASES], list(out)):
             key = self._payment_key(steps)
             if key in seen:
@@ -359,6 +475,44 @@ class Mover:
             seen.add(key)
             out.append(steps)
         return out
+
+    def _minimal_payments(self, tree: _TapTree, t: Transition,
+                          greedy: list[Transition]) -> tuple[list[list[Transition]], int]:
+        """The minimal payments of `t` (`payments`), the greedy one first, and how often
+        `PAYMENTS` cut the walk: the same for every move of its payment class."""
+        out = [greedy]
+        seen = {self._class_key(greedy)}
+        limit = len(greedy) + PAYMENT_SLACK
+        convoke = bool(t.provenance.get("convoke"))
+        cut = 0
+
+        def tap(node: _Taps, group: int) -> Transition | None:
+            self._ready(node)
+            ready = node.ready_ids
+            return next((m for m in self.groups[group]
+                         if m.id in ready and (convoke or not m.provenance.get("convoke"))), None)
+
+        def walk(node: _Taps, first: int, taps: list[Transition]) -> None:
+            nonlocal cut
+            for group in range(first, len(self.groups)):
+                if len(out) >= PAYMENTS:
+                    cut += 1
+                    return
+                m = tap(node, group)
+                if m is None:
+                    continue
+                after = self._tap(tree, node, m)
+                chosen = [*taps, m]
+                if self.net.enabled(after.marking, t):
+                    key = self._class_key(chosen)
+                    if key not in seen and self._minimal(tree, t, chosen):
+                        seen.add(key)
+                        out.append(chosen)
+                elif len(chosen) < limit:
+                    walk(after, group, chosen)
+
+        walk(tree.root, 0, [])
+        return out, cut
 
     def demand(self, marking: Mapping[str, float], t: Transition) -> dict[str, float]:
         """The coloured pips (per colour place) the cards in my hand and those known on top of my
@@ -398,29 +552,29 @@ class Mover:
             return pooled(self.net.fire(current, t))
 
         convoke = bool(t.provenance.get("convoke"))
+        tree = self._taps_at(marking)
         out: list[list[Step]] = []
         for base in bases:
-            current: Mapping[str, float] = marking
-            for step in base:
-                current = self.net.fire(current, step.transition)
-            best = kept(current)
+            node = self._node(tree, base)
+            best = kept(node.marking)
             extra: list[Step] = []
             while len(extra) < FLOAT_TAPS:
-                pick: tuple[float, Transition, dict[str, float]] | None = None
+                pick: tuple[float, Transition, _Taps] | None = None
+                self._ready(node)
                 for group in self.groups:
-                    m = next((x for x in group if (convoke or not x.provenance.get("convoke"))
-                              and self.net.enabled(current, x)), None)
+                    m = next((x for x in group if x.id in node.ready_ids
+                              and (convoke or not x.provenance.get("convoke"))), None)
                     if m is None:
                         continue
-                    trial = self.net.fire(current, m)
-                    if not self.net.enabled(trial, t):
+                    trial = self._tap(tree, node, m)
+                    if not self.net.enabled(trial.marking, t):
                         continue
-                    score = kept(trial)
+                    score = kept(trial.marking)
                     if score > best and (pick is None or score > pick[0]):
                         pick = (score, m, trial)
                 if pick is None:
                     break
-                best, current = pick[0], pick[2]
+                best, node = pick[0], pick[2]
                 extra.append(Step(pick[1].id))
             if extra and self._beats_deferring(marking, [*base, *extra], best, [base, *minimal], t, pooled):
                 out.append([*base, *extra])
@@ -485,13 +639,14 @@ class Mover:
         if not demand:
             return payments[0]
 
+        tree = self._taps_at(marking)
+
         def slack(steps: list[Step]) -> tuple[float, ...]:
-            current: Mapping[str, float] = marking
-            for step in steps:
-                current = self.net.fire(current, step.transition)
+            node = self._node(tree, steps)
+            current = node.marking
             supply: dict[str, float] = defaultdict(float)
-            for m in self.mana:
-                if self.makes[m.id] and self.net.enabled(current, m):
+            for m in self._ready(node):
+                if self.makes[m.id]:
                     source = m.inputs[0][0] if m.inputs else None
                     count = current.get(source, 1.0) if source else 1.0
                     for colour in self.makes[m.id]:
@@ -503,14 +658,19 @@ class Mover:
     def _payment_key(self, steps: Sequence[Step]) -> tuple[int, ...]:
         return tuple(sorted(self.mana_group[s.transition] for s in steps))
 
-    def _minimal(self, marking: Mapping[str, float], t: Transition, taps: Sequence[Transition]) -> bool:
+    def _class_key(self, taps: Sequence[Transition]) -> tuple[int, ...]:
+        return tuple(sorted(self.mana_group[m.id] for m in taps))
+
+    def _minimal(self, tree: _TapTree, t: Transition, taps: Sequence[Transition]) -> bool:
         """No tap of `taps` can be left out: without any one of them, `t` is not enabled."""
         for skip in range(len(taps)):
-            current: Mapping[str, float] = marking
+            node = tree.root
             for i, m in enumerate(taps):
-                if i != skip and self.net.enabled(current, m):
-                    current = self.net.fire(current, m)
-            if self.net.enabled(current, t):
+                if i != skip:
+                    self._ready(node)
+                    if m.id in node.ready_ids:
+                        node = self._tap(tree, node, m)
+            if self.net.enabled(node.marking, t):
                 return False
         return True
 
@@ -614,10 +774,7 @@ class Mover:
                 payments = [] if greedy is None else [greedy]
             reached: set[Any] = set()
             for mana in payments:
-                current = dict(marking)
-                for s in mana:
-                    current = self.net.fire(current, s.transition)
-                current = self.net.fire(current, t)
+                current = self.net.fire(self._paid(marking, mana), t)
                 child = self.settle(current)
                 key = marking_key(child)
                 if key not in reached:  # two payments that leave the same position: one move

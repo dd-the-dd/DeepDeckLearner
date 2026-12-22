@@ -1076,6 +1076,18 @@ same tree:
    another move's P(win) is at least 5 points higher, or when another wins whatever the opponent
    holds. Budget: depth 2, 300 ms.
 
+### How a move is paid, once per position
+
+A spell with a target is one move per creature it may aim at (its kind, tapped or not, marked or
+not) and per colour its generic cost may take first, so one card can make thousands of moves, and
+each asks which of my sources pay for it. Most of them get the same answer: the target changes
+nothing about the mana. So the search keeps, for the position it looks at, one **tap tree** (what
+is untapped and what mana I have after each series of taps), and finds the payments once per
+**payment class**: the moves with the same needs on the places that tapping can change. A move that
+aims at a creature of mine that makes mana is in a class of its own, since tapping it changes the
+target. The payments, their order and the moves are exactly those each move finds for itself
+(`Mover._payment_class`; the test compares both).
+
 ### Which answers the opponent gets
 
 The opponent has more legal moves than a search can visit, so its answers are cut by
