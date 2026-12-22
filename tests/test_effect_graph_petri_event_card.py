@@ -81,7 +81,9 @@ MIGHT: dict[str, Any] = {  # Aura: enchanted creature gets +2/+2
 
 
 def _play(marking: dict[str, float], net: Any, move: str) -> dict[str, float]:
-    return net.settle(net.fire(marking, move))
+    """`move` made; one whose cost sets off a trigger is put on the stack and resolves once no
+    trigger of mine asks anything."""
+    return net.resolve_held(net.fire(marking, move if move in net.transitions else f"{move}~cast"))
 
 
 def test_the_walker_maps_the_event_card_and_the_created_trigger() -> None:
@@ -166,7 +168,8 @@ def test_a_trigger_left_waiting_does_not_take_the_card_back_from_the_graveyard_l
     returned = net.fire(died, next(t for t in (f"{back}~ordered", back) if net.enabled(died, net.transitions[t])))
     assert returned["trig:me:Warden:0@Drainer"] == 2 and not returned.get("gy:me:Drainer")
     assert not net.enabled(returned, net.transitions[copy])
-    returned.update({"bf:me:Warden": 0, "bf:me:Drainer": 1, "new:me:Drainer": 0})
+    returned.update({"bf:me:Warden": 0, "bf:me:Drainer": 1, "new:me:Drainer": 0,
+                     "held:me:act:me:Drainer:1": 0, "stack:me": 0})  # (the first activation is over)
     again = _play(returned, net, "act:me:Drainer:1")
     assert again["gy:me:Drainer"] == 1 and again["trig:me:Warden:0@Drainer"] == 2
     assert not net.enabled(again, net.transitions[copy])
@@ -197,7 +200,7 @@ def test_a_created_trigger_shrinks_the_others_and_one_death_kills_the_other() ->
     entered = _play(marking, net, "cast:me:Reaper")
     listener = "installed:me:Reaper:0:0"
     assert entered[listener] == 1 and entered["bf:me:Imp"] == 1 and entered["bf:opponent:Gnat"] == 1
-    assert net.fire(entered, "act:me:Imp:0")["trig:me:Reaper:0:installed0"] == 1  # once per listener
+    assert net.fire(entered, "act:me:Imp:0~cast")["trig:me:Reaper:0:installed0"] == 1  # once per listener
     died = _play(entered, net, "act:me:Imp:0")
     assert died["gy:me:Imp"] == 1 and died["gy:opponent:Gnat"] == 1  # its death killed the Gnat
     assert died["new:me:Reaper"] == 1 and not died.get("toughEot:me:Reaper")  # not the Reaper itself

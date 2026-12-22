@@ -243,6 +243,7 @@ class NetBuilder(RiotBuilder):
         self.event_objects_kept()
         self.own_trigger_order()
         merge_duplicates(self.net)
+        self.cost_asks()
         self.net.builder_base_kinds = self.base_kinds
         return self.net
 

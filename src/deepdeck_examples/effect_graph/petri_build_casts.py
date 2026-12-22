@@ -7,6 +7,7 @@ modes, X, kicker, a copy) and per land play.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from itertools import combinations
 from typing import Any
 
@@ -32,7 +33,18 @@ from .petri_ir import (
     _x_in_costs,
 )
 from .petri_kinds import UNKNOWN_KINDS, _present
-from .petri_net import ORDER, Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const
+from .petri_net import (
+    ORDER,
+    Expr,
+    Guard,
+    Lin,
+    Transition,
+    _arc_difference,
+    _bind_arcs,
+    _bind_expr,
+    _guard_difference,
+    const,
+)
 from .petri_turn import life_payable
 from .petri_zones import (
     BATTLEFIELD_ZONES,
@@ -500,7 +512,24 @@ class CastsBuilder(AttachmentsBuilder):
                                 for kicked in self.kicker_sacrifices(paid, side, name, kicker):
                                     for countered in self._spell_counters(kicked, side, definition):
                                         self.net.add(countered)
+                                        self._derive_target_base(countered, transition)
             self._chosen = {}
+
+    def _derive_target_base(self, variant: Transition, targeted: Transition) -> None:
+        """A targeted move's variant made after its targets (its source in another zone, a cost
+        paid another way) has as its untargeted move the same variant of the move the target was
+        added to: that move with the target's arcs taken out (`held_targets`, `target_bases`)."""
+        base = self.target_bases.get(targeted.id)
+        if base is None or variant.id == targeted.id or variant.id in self.target_bases or \
+                not variant.id.startswith(targeted.id):
+            return
+        self.target_bases[variant.id] = replace(
+            variant, id=f"{base.id}{variant.id[len(targeted.id):]}",
+            inputs=_arc_difference(variant.inputs, _arc_difference(targeted.inputs, base.inputs)),
+            reads=_arc_difference(variant.reads, _arc_difference(targeted.reads, base.reads)),
+            outputs=_arc_difference(variant.outputs, _arc_difference(targeted.outputs, base.outputs)),
+            guards=_guard_difference(variant.guards, _guard_difference(targeted.guards, base.guards)),
+            provenance={k: v for k, v in variant.provenance.items() if k not in {"target", "effect", "targetId"}})
 
     def chosen_variants(self, base: Transition, side: str, rules: Sequence[Mapping[str, Any]],
                         paid_x: bool = False, x_in_cost: int = 0) -> list[tuple[Transition, dict[str, float]]]:

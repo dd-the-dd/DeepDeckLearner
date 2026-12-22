@@ -272,6 +272,11 @@ class PetriNet:
         """The net this one was pruned from (`prune.pruned`): a position is read through it."""
         # each `held:` place's resolutions and fizzle, in order (`held_targets`, `resolve_held`)
         self.resolvers: dict[str, list[Transition]] = {}
+        self.cost_held: set[str] = set()
+        """The `held:` places of the moves whose cost may set off a trigger (`StackBuilder._costs_paid`)."""
+        self.cost_asks: dict[str, list[str]] = {}
+        """The trigger places of mine that ask me something -> the moves that answer: while one can
+        be made, a `cost_held` move waits below that trigger (`waiting`)."""
 
     # building
 
@@ -371,7 +376,12 @@ class PetriNet:
         """The moves waiting on the stack (`held:` places that `resolvers` resolve), the last one
         first. Not a card a permanent holds in exile until it leaves (`held:side:card:owner:card`,
         `exile_returns`): that one waits on nothing, it has no resolution."""
-        return sorted((p for p, v in marking.items() if v > 0 and p in self.resolvers), reverse=True)
+        held = sorted((p for p, v in marking.items() if v > 0 and p in self.resolvers), reverse=True)
+        if held and held[0] in self.cost_held and any(
+                marking.get(p, 0.0) > 0 and any(t in self.transitions and self.enabled(marking, self.transitions[t])
+                                                for t in answers) for p, answers in self.cost_asks.items()):
+            return []  # my triggers set off by its cost are above it: they are answered first (CR 603.3b)
+        return held
 
     def resolve_held(self, marking: Mapping[str, float]) -> dict[str, float]:
         """The marking once every move waiting on the stack (`held:` places, `held_targets`) has

@@ -40,10 +40,8 @@ from .petri_net import (
     Lin,
     Transition,
     Unless,
-    _arc_difference,
     _bind_arcs,
     _bind_expr,
-    _guard_difference,
     _move_key,
     _renamed_arcs,
     const,
@@ -377,22 +375,6 @@ class AbilitiesBuilder(CastsBuilder):
                     reads=_renamed_arcs(t.reads, to), guards=list(t.guards), outputs=_renamed_arcs(t.outputs, to),
                     resets=list(t.resets), generic=t.generic, max_fires=t.max_fires, urgent=t.urgent,
                     provenance={**t.provenance, "sourceKind": kind}))
-
-    def _derive_target_base(self, variant: Transition, targeted: Transition) -> None:
-        """A targeted move's variant made after its targets (its source in another zone, a cost
-        paid another way) has as its untargeted move the same variant of the move the target was
-        added to: that move with the target's arcs taken out (`held_targets`, `target_bases`)."""
-        base = self.target_bases.get(targeted.id)
-        if base is None or variant.id == targeted.id or variant.id in self.target_bases or \
-                not variant.id.startswith(targeted.id):
-            return
-        self.target_bases[variant.id] = replace(
-            variant, id=f"{base.id}{variant.id[len(targeted.id):]}",
-            inputs=_arc_difference(variant.inputs, _arc_difference(targeted.inputs, base.inputs)),
-            reads=_arc_difference(variant.reads, _arc_difference(targeted.reads, base.reads)),
-            outputs=_arc_difference(variant.outputs, _arc_difference(targeted.outputs, base.outputs)),
-            guards=_guard_difference(variant.guards, _guard_difference(targeted.guards, base.guards)),
-            provenance={k: v for k, v in variant.provenance.items() if k not in {"target", "effect", "targetId"}})
 
     def granted_abilities(self) -> None:
         """An activated ability a spell grants a target creature until end of turn (CR 613.1f):

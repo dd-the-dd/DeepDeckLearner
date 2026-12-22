@@ -1349,6 +1349,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if node is None or not node.proven:
             return False
         net = andor.net
+        if any(node.marking.get(mark, 0) > 0 for mark in net.cost_held):
+            return False  # a move that waits below the triggers of its cost: they resolve, then it does
         plan = _flat_plan(andor, andor.proof_line(node)[0])
         if not triggers and node.marking.get(f"kept:{andor.player}", 0) > 0:
             step = NetPlannerAgent._first_action(net, plan)

@@ -52,18 +52,19 @@ MARTYR: dict[str, Any] = {  # when it dies, you gain 2 life
 
 def test_a_kicker_that_sacrifices_a_creature_has_a_kicked_cast_per_creature() -> None:
     net = build_petri_net([OFFERING] * 10 + [MARTYR] * 10, [OGRE] * 20)
-    kicked = [t for t in net.transitions.values() if t.id.startswith("cast:me:Offering@kicked")]
+    kicked = [t for t in net.transitions.values() if t.kind == "cast" and t.id.startswith("cast:me:Offering@kicked")]
     assert kicked and all(t.provenance.get("kicked") for t in kicked)
     assert not net.unclassified.get("kicked:modifyPowerToughness")
     marking = initial_marking(net, active="me", step="main1")
     marking.update({"hand:me": 1, "hand:me:Offering": 1, "mana:me": 2, "mana:me:B": 2,
                     "bf:me:Martyr": 1, "creatures:me": 1, "perms:me": 1,
                     "bf:opponent:Ogre": 1, "creatures:opponent": 1, "perms:opponent": 1})
-    # the variant that kills it: it takes the Ogre (one it survives only marks it, or waits for a
-    # bonus the Ogre does not have)
+    # it waits on the stack: the Martyr's death trigger resolves before it (CR 603.3b)
     move = next(t for t in kicked if t.provenance.get("sacrifices") == "Martyr" and t.provenance.get("target") == "Ogre"
-                and any(p == "bf:opponent:Ogre" for p, _ in t.inputs))
-    after = net.settle(net.fire(marking, move))
+                and any(p == "bf:opponent:Ogre" for p, _ in t.reads))
+    waiting = net.settle(net.fire(marking, move))
+    assert waiting.get("lifeGained:me") == 2 and waiting.get("bf:opponent:Ogre") == 1
+    after = net.resolve_held(waiting)
     assert not after.get("bf:me:Martyr") and after.get("gy:me:Martyr") == 1  # sacrificed, it died
     assert after.get("lifeGained:me") == 2  # its death trigger
     assert not after.get("bf:opponent:Ogre") and after.get("gy:opponent") == 1  # -5/-5 kills a 4/4

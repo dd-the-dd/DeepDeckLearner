@@ -1235,6 +1235,18 @@ Undying and persist return their own card the same way, and only if it died with
 several creatures of the kind there and a counter an effect put on one, the net does not know which died,
 and takes the case that is worse for me (mine does not return, the opponent's does).
 
+#### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
+
+Paying for a spell or an ability (a creature sacrificed, a card discarded) may set off triggers. They go
+on the stack above it and resolve first (CR 601.2h, 603.3b). Such a move of mine waits on the stack, as a
+targeted move the opponent can answer does: `~cast` pays, and what the cost makes (the card in the
+graveyard, the life paid, the source tapped) comes with it; the triggers resolve; `~resolve` does the
+effect, or `~fizzle` if the target is gone. While one of my triggers asks me something the move does not
+resolve (`PetriNet.waiting`). The power of a sacrificed creature is kept as it was when it was sacrificed
+(`paid:`). A move waits only if a trigger of a card in the net watches what its cost does
+(`_cost_sets_off`); any other stays one step. Not covered: the opponent's own moves, and the triggers
+of casting a spell, which still come after its effect.
+
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
 An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a
