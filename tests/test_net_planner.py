@@ -220,6 +220,35 @@ def test_the_cards_of_a_library_shown_to_me_are_in_the_net_and_drawn() -> None:
     assert [t.id for t in net.enabled_transitions(after) if t.kind == "draw"] == ["draw:opponent:Invented Under@top"]
 
 
+def _net_and_marking(raw: dict[str, Any], deck: list[dict[str, Any]]) -> tuple[Any, dict[str, float]]:
+    agent = NetPlannerAgent(Stub())
+    agent._set_deck(deck)
+    net, _ = agent._net(Decision("d", ME, {"id": "d", "kind": "priority", "playerId": ME, "options": []}, Game(raw, ME)))
+    return net, net.settle(marking_from_decision(net, {"playerId": ME, "observation": raw}, decks={"me": deck}))
+
+
+def test_a_card_shown_only_in_the_opponent_s_hand_can_be_played() -> None:
+    raw = observation("precombatMain", 20)
+    raw["players"][1]["hand"] = [
+        {"instanceId": "h1", "owner": THEM, "definition": creature("Invented Shown", 2, 2)},
+        {"instanceId": "hidden:h2", "owner": THEM, "definition": {"name": "Hidden card"}}]
+    net, marking = _net_and_marking(raw, [creature("Wurm", 5, 5)] * 20)
+    assert marking["hand:opponent"] == 2 and marking["hand:opponent:Invented Shown"] == 1
+    assert "cast:opponent:Invented Shown" in net.transitions
+    assert not any("Hidden card" in place for place in net.places)
+
+
+def test_a_card_of_mine_that_my_list_lacks_can_be_played() -> None:
+    raw = observation("precombatMain", 20)
+    raw["players"][0]["hand"] = [{"instanceId": "h1", "owner": ME, "definition": creature("Invented Outsider", 2, 2)}]
+    net, marking = _net_and_marking(raw, [creature("Wurm", 5, 5)] * 20)
+    assert marking["hand:me:Invented Outsider"] == 1 and "cast:me:Invented Outsider" in net.transitions
+    # a card of my list shown by its front face alone is no card from outside
+    raw["players"][0]["hand"] = [{"instanceId": "s1", "owner": ME, "definition": {**SQUIRE, "name": "Squire"}}]
+    net, marking = _net_and_marking(raw, [SQUIRE] * 20)
+    assert marking["hand:me:Squire // Errand"] == 1 and "me:Squire" not in net.cards
+
+
 SQUIRE: dict[str, Any] = {  # a 2/2 with an Adventure: its controller gains 2 life
     "name": "Squire // Errand", "typeLine": "Creature — Test // Sorcery — Adventure", "manaCost": "{1}{W} // {W}",
     "power": "2", "toughness": "2",

@@ -1254,6 +1254,11 @@ zones, so each is drawn by name, in order. A shown card the net has no place for
 list that lacks it) counts as unseen, with every card under it: otherwise nobody could draw it, the
 draw would wait for ever and the step could not end.
 
+The same goes for a hand shown to me: without its cards in the net the opponent could not answer with
+them. A card of mine that my list lacks (from outside the game) is in the net too, once it shows in my
+hand, library, graveyard or exile. Not read: a card that is only on the stack or in the command zone,
+and a card in exile that a player other than its owner may play.
+
 A draw that waits comes before any other move of mine: the proof search divides no damage and casts
 nothing until it is made (`ChildGenerator._chance`). Only my other attackers may still be declared,
 since a trigger of the attack resolves after them, and a dredge of mine may take the draw's place.
