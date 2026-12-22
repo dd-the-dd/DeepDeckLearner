@@ -11,6 +11,7 @@ from itertools import combinations
 from typing import Any
 
 from .petri_build_attachments import AttachmentsBuilder
+from .petri_combat import _dies, _to_graveyard
 from .petri_ir import (
     GRAVEYARD_CASTS,
     X_DECISION,
@@ -31,9 +32,9 @@ from .petri_ir import (
     _x_in_costs,
 )
 from .petri_kinds import UNKNOWN_KINDS, _present
-from .petri_net import Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const
+from .petri_net import ORDER, Expr, Guard, Lin, Transition, _bind_arcs, _bind_expr, const
 from .petri_turn import life_payable
-from .petri_zones import IDLE_ZONES, instant_window, sorcery_window
+from .petri_zones import BATTLEFIELD_ZONES, IDLE_ZONES, SACRIFICE_ZONES, instant_window, sorcery_window
 
 MAX_CHOSEN = 10
 """The largest number a variant chooses when only its controller's counters bound it."""
@@ -187,9 +188,11 @@ class CastsBuilder(AttachmentsBuilder):
                     if alt.get("life"):
                         variants[-1] = (variants[-1][0], variants[-1][1], variants[-1][2] +
                                         [("life", const(alt["life"]))], variants[-1][3])
+                evoked = {f"@alt{i}" for i, alt in enumerate(profile.get("alternativeCosts") or [])
+                          if alt.get("mode") == "evoke"}
                 kicker = _kicker(definition)
                 for suffix, reads, extra, mana_cost in variants:
-                    self.cast(side, name, definition, suffix, reads, extra, mana_cost)
+                    self.cast(side, name, definition, suffix, reads, extra, mana_cost, evoke=suffix in evoked)
                     if kicker is not None and suffix in {"", "@flash"}:
                         # its kicker paid too: its mana with the spell's, the permanent it
                         # sacrifices (`cast`), the kicked branch of its effects (CR 702.33d)
@@ -204,6 +207,44 @@ class CastsBuilder(AttachmentsBuilder):
             for face, card in sorted(self.faces[side].items()):
                 if face not in self.adventures[side]:
                     self.face_play(side, face, card)
+
+    def evoke_sacrifice(self, side: str, name: str) -> str:
+        """Evoke (CR 702.74a): a creature cast for its evoke cost has "when it enters, sacrifice it"
+        (its kind `name`). The cast marks the trigger waiting (`evoked:side:name`); its controller
+        resolves it as a move of theirs, not an urgent one, so they may act first (bounce the
+        creature, or make its other enter triggers wait). It takes the creature from whichever zone
+        of the battlefield holds it, to the graveyard: it dies, its dies triggers fire
+        (`zone_change_signals`). Gone from the battlefield already, the trigger does nothing. No
+        step ends while it waits (`evoke_waits`). Returns the waiting place."""
+        place = f"evoked:{side}:{name}"
+        if place in self.net.places:
+            return place
+        self.net.place(place, "event", side, "evoked")
+        info = self.net.kinds[(side, name)]
+        for zone in SACRIFICE_ZONES:
+            self.net.add(Transition(
+                f"trigger:{side}:{name}:evoke{'' if zone == 'bf' else '@' + zone}", "trigger", side, name,
+                f"{name} trigger (evoked: sacrifice it)",
+                inputs=[(place, const(1)), (f"{zone}:{side}:{name}", const(1)), *_dies(side)],
+                outputs=_to_graveyard(side, info),
+                provenance={"card": name, "path": "evoke", "sacrifices": name}))
+        self.net.add(Transition(
+            f"trigger:{side}:{name}:evoke:gone", "trigger", side, name, f"{name} trigger (evoked, already gone)",
+            inputs=[(place, const(1))],
+            guards=[Guard(f"{zone}:{side}:{name}", "<=", const(0)) for zone in BATTLEFIELD_ZONES],
+            provenance={"card": name, "path": "evoke", "declined": True}))
+        self.evoked.append(place)
+        return place
+
+    def evoke_waits(self) -> None:
+        """No step ends while an evoked creature's sacrifice waits (CR 117.4, 500.2), and nothing is
+        done at sorcery speed: the trigger is on the stack (CR 307.1)."""
+        waits = [Guard(place, "<=", const(0), ORDER) for place in self.evoked]
+        if waits:
+            windows = {sorcery_window(side) for side in self.net.players}
+            for t in self.net.transitions.values():
+                if t.kind == "pass" or any(p in windows for p, _ in t.reads):
+                    t.guards.extend(waits)
 
     def face_play(self, side: str, face: str, card: str) -> None:
         """One face of a split or modal double-faced card in the hand: a land face is played as a
@@ -262,7 +303,7 @@ class CastsBuilder(AttachmentsBuilder):
     def modal_casts(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
                     reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any,
                     choice: tuple[str, list[str], int, int], *, zone: str, after: str, card: str | None,
-                    kicker: tuple[str, bool, Any] | None = None) -> None:
+                    kicker: tuple[str, bool, Any] | None = None, evoke: bool = False) -> None:
         """"Choose one or more" (CR 700.2): one cast per mode, with that mode's effects only, and
         one per set of several modes, up to the most the spell lets its caster choose, with the
         effects of each mode chosen. Escalate makes each mode beyond the first cost its cost once
@@ -284,7 +325,7 @@ class CastsBuilder(AttachmentsBuilder):
                 self.cast(side, name, definition, f"{suffix}#{'+'.join(chosen)}", reads,
                           [*extra, *((place, const(n * more)) for place, n in paid)],
                           f"{mana_cost or ''}{mana * int(more)}" if mana else mana_cost,
-                          zone=zone, after=after, card=card, kicker=kicker,
+                          zone=zone, after=after, card=card, kicker=kicker, evoke=evoke,
                           paid_out=[(place, const(n * more)) for place, n in discarded])
             finally:
                 self._only_mode = None
@@ -340,18 +381,20 @@ class CastsBuilder(AttachmentsBuilder):
     def cast(self, side: str, name: str, definition: Mapping[str, Any], suffix: str,
              reads: list[tuple[str, Expr]], extra: list[tuple[str, Expr]], mana_cost: Any, *,
              zone: str = "hand", after: str = "graveyard", card: str | None = None,
-             paid_out: Sequence[tuple[str, Expr]] = (), kicker: tuple[str, bool, Any] | None = None) -> None:
+             paid_out: Sequence[tuple[str, Expr]] = (), kicker: tuple[str, bool, Any] | None = None,
+             evoke: bool = False) -> None:
         """One way to cast a card: from `zone` (hand or graveyard), then to `after` if it is no
         permanent; `paid_out` are what paying its additional costs makes (a discarded card's
         graveyard). With storm, each effect of the spell repeats once per spell cast before it this
         turn (the copies), read on the storm count before this cast adds to it. With `kicker`
         (`_kicker`), the cast pays it: its effects are the kicked branch's, and a kicker that
-        sacrifices a permanent has a variant per permanent it may take."""
+        sacrifices a permanent has a variant per permanent it may take. `evoke`: a creature cast for
+        its evoke cost is sacrificed once it has entered (`evoke_sacrifice`)."""
         if kicker is not None and not self._kicked:
             self._kicked = True
             try:
                 self.cast(side, name, definition, suffix, reads, extra, mana_cost, zone=zone, after=after,
-                          card=card, paid_out=paid_out, kicker=kicker)
+                          card=card, paid_out=paid_out, kicker=kicker, evoke=evoke)
             finally:
                 self._kicked = False
             return
@@ -359,7 +402,7 @@ class CastsBuilder(AttachmentsBuilder):
         choice = _mode_choice(rules) if self._only_mode is None else None
         if choice is not None:
             self.modal_casts(side, name, definition, suffix, reads, extra, mana_cost, choice,
-                             zone=zone, after=after, card=card, kicker=kicker)
+                             zone=zone, after=after, card=card, kicker=kicker, evoke=evoke)
             return
         permanent = not (_is_type(definition, "Instant") or _is_type(definition, "Sorcery"))
         quiet, always = self._quiet_places(side, name, side) if permanent and (
@@ -370,7 +413,7 @@ class CastsBuilder(AttachmentsBuilder):
             self._quiet = True
             try:
                 self.cast(side, name, definition, f"{suffix}~quiet", reads, extra, mana_cost,
-                          zone=zone, after=after, card=card, kicker=kicker)
+                          zone=zone, after=after, card=card, kicker=kicker, evoke=evoke)
             finally:
                 self._quiet = False
         reducers = tuple(r for card_filter, r in self.reducers.get(side, []) if self._matches(definition, card_filter))
@@ -421,6 +464,9 @@ class CastsBuilder(AttachmentsBuilder):
                 t.inputs += ins
                 t.outputs += outs
                 picks += more
+            if evoke and (side, name) in self.net.kinds:
+                t.outputs.append((self.evoke_sacrifice(side, name), const(1)))
+                t.provenance["evoke"] = True
         elif after == "exile":
             t.outputs.append((f"exile:{side}", const(1)))
         elif after == "adventure":
