@@ -145,3 +145,14 @@ def test_a_cost_that_sets_off_nothing_makes_no_waiting_state() -> None:
     assert not net.resolvers and not net.cost_held and not net.cost_asks
     [cast] = _razes(net)
     assert net.settle(net.fire(_marking(net), cast))["gy:opponent:Bear"] == 1
+
+
+def test_casts_that_resolve_alike_wait_on_one_place() -> None:
+    net = build_petri_net([RAZE] * 5 + [DRAINER] * 10 + [MOURNER] * 5, [BEAR] * 20)
+    held = {p for t in net.transitions.values() if t.kind == "cast" and t.card == "Raze" for p, _ in t.outputs
+            if p.startswith("held:") and p.endswith("@opponent:Bear")}
+    assert len(held) == 1  # whatever was sacrificed, and from where
+    # the target stays until the spell resolves, an attacker that has dealt its damage too
+    for t in net.transitions.values():
+        if t.kind == "cast" and t.card == "Raze":
+            assert not any(":opponent:" in p for p, _ in t.inputs)

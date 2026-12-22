@@ -34,6 +34,7 @@ from .petri_net import (
     _bind_expr,
     _guard_difference,
     _summed,
+    _transition_key,
     carried,
     carried_const,
     const,
@@ -71,7 +72,7 @@ def _target_zones(variants: Sequence[Transition], base: Transition, q: str, kind
                   pairs: Mapping[str, tuple[str, str]] | None = None) -> list[str]:
     """The battlefield places of the target `q:kind` that the variants of a move take or read, a
     blocked attacker's pair places (`pairs`, `PetriNet.pairs`) included."""
-    present = {f"{zone}:{q}:{kind}" for zone in BATTLEFIELD_ZONES} | \
+    present = {f"{zone}:{q}:{kind}" for zone in IN_PLAY_ZONES} | \
         {pair for pair, attacker in (pairs or {}).items() if attacker == (q, kind)}
     return sorted({p for t in variants for p, _ in (*_arc_difference(t.inputs, base.inputs),
                                                      *_arc_difference(t.reads, base.reads)) if p in present})
@@ -178,17 +179,7 @@ class StackBuilder(CombatBuilder):
             lock = f"stack:{side}"
             for t in variants:
                 del self.net.transitions[t.id]
-            # the cast: the costs, the target there now (any zone a variant reads it in)
             zones = _target_zones(variants, base, q, kind, self.net.pairs)
-            for place in zones:
-                self.net.add(Transition(
-                    f"{base.id}@{kind}~cast{_zone_suffix(place, self.net.pairs)}",
-                    first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
-                    inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
-                    guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],
-                    outputs=[(mark, const(1)), (lock, const(1)), *paid], generic=base.generic, max_fires=base.max_fires,
-                    urgent=first.urgent, priority=first.priority,
-                    provenance={**first.provenance, "held": mark}))
             steps = self._resolutions(mark, variants, base)
             card = str(first.card or "")
             own = [(p, w) for p, w in _taken(base.outputs, paid)[1] if _own_place(p, side, card)]
@@ -208,9 +199,17 @@ class StackBuilder(CombatBuilder):
                     f"{base.id}@{kind}~fizzle", "resolve", first.side, first.card, f"{base.label} -> {kind} (fizzles)",
                     inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=own,
                     provenance={**first.provenance, "held": mark, "fizzle": True}))
-            for step in steps:
-                self.net.add(step)
-            self.net.resolvers[mark] = steps
+            mark = self._waits_as(mark, steps, base)
+            # the cast: the costs, the target there now (any zone a variant reads it in)
+            for place in zones:
+                self.net.add(Transition(
+                    f"{base.id}@{kind}~cast{_zone_suffix(place, self.net.pairs)}",
+                    first.kind, first.side, first.card, f"{base.label} -> {kind} (on the stack)",
+                    inputs=list(base.inputs), reads=[*base.reads, (place, const(1))],
+                    guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],
+                    outputs=[(mark, const(1)), (lock, const(1)), *paid], generic=base.generic, max_fires=base.max_fires,
+                    urgent=first.urgent, priority=first.priority,
+                    provenance={**first.provenance, "held": mark}))
         # a step does not end while a move waits on the stack (CR 117.4, 500.2): it resolves or
         # fizzles first (`resolve_held`, or its `~resolve` and `~fizzle` moves)
         for lock in sorted({f"stack:{first.side}" for (_, _, _), (first, *_) in held.items()}):
@@ -218,6 +217,22 @@ class StackBuilder(CombatBuilder):
                 if t.kind == "pass":
                     t.guards.append(Guard(lock, "<=", const(0), ORDER))
         self._retargets(retarget, originals)
+
+    def _waits_as(self, mark: str, steps: list[Transition], base: Transition) -> str:
+        """The `held:` place the move waits on, its resolutions registered. Once its cost is paid, a
+        spell resolves alike whatever was sacrificed for it: the casts whose resolutions are the
+        same wait on one place (none of a net that copies spells: it tells them apart by place)."""
+        key = None
+        if mark in self.net.cost_held and not self.stack_copies and base.id not in self.enter_targets:
+            key = tuple(_transition_key(replace(s, inputs=[a for a in s.inputs if a[0] != mark])) for s in steps)
+            if key in self._held_alike:
+                self.net.cost_held.discard(mark)
+                return self._held_alike[key]
+            self._held_alike[key] = mark
+        for step in steps:
+            self.net.add(step)
+        self.net.resolvers[mark] = steps
+        return mark
 
     def _cost_kinds(self, t: Transition) -> tuple[list[str], list[str]]:
         """What paying the costs of `t` puts in its controller's graveyard: the kinds (or cards) of
@@ -351,19 +366,22 @@ class StackBuilder(CombatBuilder):
         are taken as it is cast."""
         lock = "stack:me"
         for t in list(self.net.transitions.values()):
-            if t.id in self.net.transitions and self._held_mark(t) is None and self._cost_sets_off(t):
+            if self._held_mark(t) is None and self._cost_sets_off(t):
+                if any((q, str(t.provenance.get("target"))) in self.net.kinds for q in self.net.players) or \
+                        "fight" in t.provenance or "enchants" in t.provenance:
+                    self.net.unclassified["costTriggers:target"] += 1  # a target not read: one step
+                    continue
                 mark = f"held:me:{t.id}"
                 paid, [effect] = self._costs_paid(mark, t, [t])
                 del self.net.transitions[t.id]
+                mark = self._waits_as(mark, [Transition(
+                    f"{t.id}~resolve", "resolve", t.side, t.card, f"{t.label} (resolves)",
+                    inputs=[(mark, const(1)), (lock, const(1))], outputs=effect.outputs, transfers=effect.transfers,
+                    resets=effect.resets, provenance={**t.provenance, "held": mark})], t)
                 self.net.add(replace(
                     t, id=f"{t.id}~cast", label=f"{t.label} (on the stack)", outputs=[(mark, const(1)), (lock, const(1)), *paid],
                     inputs=list(t.inputs), reads=list(t.reads), transfers=[], resets=[],
                     guards=[*t.guards, Guard(lock, "<=", const(0), ORDER)], provenance={**t.provenance, "held": mark}))
-                step = Transition(
-                    f"{t.id}~resolve", "resolve", t.side, t.card, f"{t.label} (resolves)",
-                    inputs=[(mark, const(1)), (lock, const(1))], outputs=effect.outputs, transfers=effect.transfers,
-                    resets=effect.resets, provenance={**t.provenance, "held": mark})
-                self.net.resolvers[mark] = [self.net.add(step)]
 
     def cost_asks(self) -> None:
         """The triggers of mine that ask me something, by place, and the moves that answer
@@ -610,7 +628,7 @@ class StackBuilder(CombatBuilder):
         if base is None or aimed is None or t.side != "me" or t.kind not in {"cast", "activate", "trigger"}:
             return None
         target = next((p for p, _ in (*_arc_difference(t.inputs, base.inputs), *_arc_difference(t.reads, base.reads))
-                       if p.split(":", 2)[2:] == [str(aimed)] and p.split(":", 1)[0] in BATTLEFIELD_ZONES
+                       if p.split(":", 2)[2:] == [str(aimed)] and p.split(":", 1)[0] in IN_PLAY_ZONES
                        or self.net.pairs.get(p, ("", ""))[1] == str(aimed)), None)  # a blocked attacker
         if target is None:
             return None
