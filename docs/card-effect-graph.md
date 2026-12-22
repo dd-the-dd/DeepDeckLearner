@@ -1268,6 +1268,9 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
 - With the opponent's hand hidden, a proof covers only the answers it surely has. The proof's move
   is also valued by the expectimax, and the line is followed only if that move is within 5 points
   of the best expected move.
+- Activations of mine that wait on the stack (`held_activations`) resolve last in, first out: one
+  resolves only with none held after it still waiting (`above:`). The net leaves out a line that holds
+  the same activation twice with another one between them.
 - The net has no stack. When the stack holds only my own objects, or a line is waiting, the agent
   passes priority so that they resolve, then searches the position they leave. The opponent's
   objects are answered by Playbook v2.

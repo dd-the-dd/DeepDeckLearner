@@ -90,13 +90,45 @@ def test_a_source_that_dies_to_its_own_sweep_holds_both_activations() -> None:
     assert result.status == "proven"
     mine = [s.transition for steps, side in result.line if side == "me" for s in steps]
     spark = [t for t in mine if t.startswith("act:me:Spark")]
-    # the activation each hold is of, with neither its `~hold` nor its variant tags (`@kind`): a
-    # variant built twice with the plain move's arcs is one move (`merge_duplicates`)
-    holds = [t.removesuffix("~hold").split("@", 1)[0] for t in spark if t.endswith("~hold")]
-    assert holds == ["act:me:Spark:0:n2", "act:me:Spark:0:n1"]
+    # each hold and resolution by its X, with none of its variant tags (`@kind`)
+    stack: list[str] = []
+    for move in spark:
+        x = move.split(":")[4].split("~", 1)[0].split("@", 1)[0]
+        if move.endswith("~hold"):
+            stack.append(x)
+        else:
+            assert stack.pop() == x  # the last one held resolves first (CR 405.5)
+    holds = [t for t in spark if t.endswith("~hold")]
     first = next(i for i, t in enumerate(spark) if t.endswith("~resolve"))
-    assert all(t.endswith("~hold") for t in spark[:first]) and len(spark[:first]) == 2
+    assert not stack and first >= 2 and len(holds) in {2, 3}  # X = 2 then X = 1, or X = 1 three times
     assert "attack:me:Giant" in mine
+
+
+def test_the_last_activation_held_resolves_first() -> None:
+    from deepdeck_examples.effect_graph.mover import Mover
+
+    net, marking = _creature_position()
+    marking.update({"bf:me:Mountain": 0, "tapped:me:Mountain": 3, "mana:me": 4, "mana:me:R": 4})
+    mover = Mover(net, "me", relevant=None, own_turn_moves=True)
+
+    def spark(at: dict[str, float]) -> dict[str, dict[str, float]]:
+        return {steps[-1].transition.split(":", 3)[3]: child for steps, child in mover.moves(at)
+                if steps[-1].transition.startswith("act:me:Spark")}
+
+    def resolves(at: dict[str, float]) -> set[str]:
+        return {t for t in spark(at) if t.endswith("~resolve")}
+
+    first = spark(marking)["0:n1~hold"]
+    assert resolves(first) == {"0:n1~resolve"}
+    both = spark(first)["0:n2~hold"]
+    assert resolves(both) == {"0:n2~resolve"}  # not the X = 1 below it
+    assert "0:n1~hold" not in spark(both)  # its two copies could not be told apart
+    after = spark(both)["0:n2~resolve"]
+    assert after["lifeLost:opponent"] == 2 and resolves(after) == {"0:n1~resolve"}
+    done = spark(after)["0:n1~resolve"]
+    assert done["lifeLost:opponent"] == 3 and not any(v for p, v in done.items() if p.startswith(("above:", "stack:")))
+    twice = spark(spark(first)["0:n1~hold"])["0:n2~hold"]  # two alike, then another
+    assert resolves(spark(twice)["0:n2~resolve"]) == {"0:n1~resolve"}
 
 
 def test_without_holding_the_dying_source_proves_nothing() -> None:
