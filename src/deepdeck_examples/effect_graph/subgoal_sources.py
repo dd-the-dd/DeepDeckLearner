@@ -22,8 +22,10 @@ only looks for it, and the proof search judges each position reached.
 
 **Unknown primitive, no subgoal.** Where the bound abstains (`CombatModel.abstains`) nothing is
 proposed; a kind whose arcs the bound does not read is left out; a guard whose right side is not
-linear has no opposite here. Each is counted under its name. `join` has no generator: one more
-creature on an attacker matters only through `trample` and `blocker_cap`.
+linear has no opposite here. Each is counted under its name. First and double strike and the block
+triggers the bound reads change the numbers in these conditions, not their shape
+(`Shortfall.excess`). `join` has no generator: one more creature on an attacker matters only
+through `trample` and `blocker_cap`.
 """
 
 from __future__ import annotations
@@ -121,7 +123,7 @@ class Shortfall:
             self.least = best[0][0]
             for tid in best[0][1]:
                 declared = self.net.fire(declared, tid)
-        self.declared = declared
+        self.declared = self.model.resolved(declared)
         them = self.opponent
         self.life = position.get(f"startLife:{them}", 0.0) + position.get(f"lifeGained:{them}", 0.0) \
             - position.get(f"lifeLost:{them}", 0.0)
@@ -174,7 +176,7 @@ class Shortfall:
     def need(self, arcs: AttackerArcs) -> float:
         """What one attacker of the kind must get through, the others dealing what they do now."""
         through = sum(self.declared.get(arcs.place, 0.0) * w.value(self.declared) for w in arcs.hits)
-        through += sum(self.declared.get(pair, 0.0) * w.value(self.declared) for pair, w in arcs.strikes)
+        through += self.model.tramples(arcs, self.declared)
         return self.missing + through / max(1.0, self.count.get(arcs.place, 1.0))
 
     def first_blocks(self, arcs: AttackerArcs) -> list[Transition]:
@@ -185,15 +187,32 @@ class Shortfall:
         return sorted({f"bf:{self.opponent}:{b}" for t in self.first_blocks(arcs) for b in block_parts(t)[3]})
 
     def excess(self, arcs: AttackerArcs) -> dict[str, Lin]:
-        """Per creature that may block the kind alone, by its place: what still tramples over."""
-        weights = dict(arcs.strikes)
+        """Per creature that may block the kind alone, by its place: what still tramples over, in
+        every damage step together (none in the second one when that creature's first strike kills
+        the attacker as it is now), with what the block's own triggers add."""
         out: dict[str, Lin] = {}
         for t in self.first_blocks(arcs):
             names = block_parts(t)[3]
-            pair = next((p for p, _ in t.outputs if p.startswith("pair:")), None)
-            if len(names) == 1 and pair in weights:
-                out[f"bf:{self.opponent}:{names[0]}"] = self._now(weights[pair])
+            made = {p: w.value(self.marking) for p, w in t.outputs}
+            strikes = [over for over in arcs.strikes if over.pair in made]
+            if len(names) != 1 or not strikes:
+                continue
+            killed = arcs.killed_first(self.marking, made)
+            total = Lin(0.0, (), LOW)
+            for over in strikes:
+                if over.first or not killed:
+                    total = add(total, self._now(self._triggered(over.weight, made)))
+            out[f"bf:{self.opponent}:{names[0]}"] = total
         return out
+
+    def _triggered(self, form: Lin, made: Mapping[str, float]) -> Lin:
+        """A damage weight once the bounded triggers of a block (`made`: what it puts, by place)
+        have resolved: their constant bonuses on the places it reads."""
+        gained: dict[str, float] = {}
+        for trigger, bonuses in self.model.effects.fed.items():
+            for place, amount in bonuses.items():
+                gained[place] = gained.get(place, 0.0) + amount * made.get(trigger, 0.0)
+        return Lin(form.const + sum(c * gained.get(p, 0.0) for c, p, _ in form.terms), form.terms, form.floor)
 
     def capped(self, arcs: AttackerArcs) -> bool:
         """Only one creature may block the kind now: no join, or each one closed by its cap."""

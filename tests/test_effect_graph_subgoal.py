@@ -14,13 +14,16 @@ import pytest
 from deepdeck_agent import Decision, Game
 from test_effect_graph_combat_bound import (
     BEAR,
+    BOAR,
     DEFENCE,
     DRAKE,
     LONER,
     OX,
     RHINO,
     ROGUE,
+    SLAYER,
     SPIDER,
+    TWIN,
     WALL,
     Board,
     creature,
@@ -149,11 +152,31 @@ def test_the_opposite_of_a_guard() -> None:
         assert all(guard.holds({"p": n}) != opposite.holds({"p": n}) for n in range(6))
 
 
+def test_a_double_striker_needs_half_the_power_missing() -> None:
+    net, marking = main1({"Twin": (TWIN, 1)}, {}, 6)
+    goals = goals_of(net, marking, "unblocked")
+    assert not reached(goals, marking) and reached(goals, marking, boostEot__me__Twin=1)
+
+
+def test_trample_counts_what_the_blocks_own_trigger_adds() -> None:
+    alone = {**BOAR, "rules": [*BOAR["rules"], *creature("", 0, 0, "maxOneBlocker")["rules"]]}
+    net, marking = main1({"Boar": (alone, 1)}, {"Wall": (WALL, 1)}, 3)
+    goals = goals_of(net, marking, "trample")  # 4 + 2 when blocked, over 4: one more
+    assert goals and not reached(goals, marking) and reached(goals, marking, boostEot__me__Boar=1)
+
+
+def test_trample_over_a_first_striker_that_kills_it_asks_for_it_to_be_gone() -> None:
+    net, marking = main1({"Loner": (LONER, 1)}, {"Slayer": (SLAYER, 1)}, 6)
+    goals = goals_of(net, marking, "trample")
+    assert goals and not reached(goals, marking, boostEot__me__Loner=9)
+    assert reached(goals, marking, bf__opponent__Slayer=0)
+
+
 def test_no_subgoal_where_the_bound_abstains_or_the_attack_is_lethal() -> None:
-    knight: Board = {"Knight": (creature("Knight", 2, 2, "firstStrike"), 1)}
-    net, marking = main1(knight, {"Bear": (BEAR, 1)}, 5)
+    rat: Board = {"Rat": (creature("Rat", 2, 2, "infect"), 1)}
+    net, marking = main1(rat, {"Bear": (BEAR, 1)}, 5)
     goals, abstained = propose(AndOrSearch(net, "me"), marking)
-    assert goals == [] and abstained == {"firstStrike": 1}
+    assert goals == [] and abstained == {"infect": 1}
     net, marking = main1({"Ox": (OX, 1)}, {}, 5)
     assert propose(AndOrSearch(net, "me"), marking) == ([], {})
     assert set(GENERATORS) == {"unblocked", "evasion", "menace", "single_block", "trample", "blocker_cap", "cant_block"}
