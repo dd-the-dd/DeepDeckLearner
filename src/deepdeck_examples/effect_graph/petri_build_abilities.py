@@ -29,7 +29,7 @@ from .petri_ir import (
     _pool_arcs,
     _walk_effects,
 )
-from .petri_kinds import UNKNOWN_KINDS, lineage, power_of, toughness_of
+from .petri_kinds import UNKNOWN_KINDS, in_play_places, lineage, power_of, toughness_of
 from .petri_net import (
     AFTER_CHECKS,
     BIG_GUARD,
@@ -1160,9 +1160,8 @@ class AbilitiesBuilder(CastsBuilder):
                         continue  # it had +1/+1 counters (undying) or -1/-1 counters (persist) on it
                     if w["self"]:
                         if leaving_self:  # split per kind when it reads the kind that left
-                            held = f"mctr:{side}:{kind}"
-                            t.outputs.append(((w.get("kinds") or {}).get(kind, w["place"]), Unless(held, const(1))
-                                              if w.get("bare") == "-1/-1" and held in self.net.places else const(1)))
+                            t.outputs.append(((w.get("kinds") or {}).get(kind, w["place"]),
+                                              self._died_bare(side, kind, w["bare"]) if w.get("bare") else const(1)))
                         continue
                     where, counter = _counter_filter(w["where"])
                     if side not in w["sides"] or not self._watched(side, card, creature, where):
@@ -1192,6 +1191,20 @@ class AbilitiesBuilder(CastsBuilder):
                             continue
                     t.outputs.append((fired, presence))
                     t.provenance = {**t.provenance, "fires": [*t.provenance.get("fires", []), fired]}
+
+    def _died_bare(self, side: str, kind: str, counter: str) -> Expr:
+        """One when the creature of `kind` that dies has no `counter` on it (undying, persist): the
+        counters an effect put are counted per kind (`ctr:`, `mctr:`), so with several of the kind
+        there, which one holds them is not known. Mine is then taken to hold one, the opponent's not
+        to: the case that is worse for me."""
+        held = f"{'ctr' if counter == '+1/+1' else 'mctr'}:{side}:{kind}"
+        if held not in self.net.places:
+            return const(1)
+        if side == "me":
+            return Unless(held, const(1))
+        places = [*in_play_places(self.net, side, kind), *(p for p in (f"dying:{side}:{kind}",) if p in self.net.places)]
+        there = tuple((BIG_GUARD, p, False) for p in places)
+        return Least(const(1), Lin(1.0 - BIG_GUARD, (*there, (-1.0, held, False)), floor=0.0))
 
     def damage_signals(self) -> None:
         """"Whenever this creature is dealt damage" (CR 120.3, 603.2): a token on its trigger

@@ -1231,6 +1231,10 @@ by name, so beside each such trigger place it counts the cards still there that 
 (`there:`), never more than the triggers waiting. Resolving needs one and takes it; any other move that
 takes a card of that name away takes one too, unless the trigger's controller can choose another.
 
+Undying and persist return their own card the same way, and only if it died without the counter: with
+several creatures of the kind there and a counter an effect put on one, the net does not know which died,
+and takes the case that is worse for me (mine does not return, the opponent's does).
+
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
 An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a

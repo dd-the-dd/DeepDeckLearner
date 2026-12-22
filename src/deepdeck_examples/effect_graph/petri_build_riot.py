@@ -82,11 +82,15 @@ class RiotBuilder(StackBuilder):
                     plain = [g for e in picked for g in e.guards]
                     continue
                 at = {index: e for (index, *_), e in zip(entering, picked, strict=True)}
+                # a forced trigger (undying, persist) with more than one way to enter asks its controller
+                asks = t.kind == "trigger" and any(
+                    e.chosen and sum(bool(o.chosen) and o.guards == e.guards for o in c) > 1
+                    for e, c in zip(picked, cases, strict=True))
                 variant = replace(
                     t, id=t.id + "".join(e.suffix for e in picked),
                     label=f"{t.label} ({', '.join(e.suffix.strip('~') for e in picked if e.suffix)})",
                     inputs=list(t.inputs), reads=list(t.reads), resets=list(t.resets), transfers=list(t.transfers),
-                    guards=[*t.guards, *(g for e in picked for g in e.guards)],
+                    guards=[*t.guards, *(g for e in picked for g in e.guards)], urgent=t.urgent and not asks,
                     outputs=[*((at[i].to if i in at else p, w) for i, (p, w) in enumerate(t.outputs)),
                              *(arc for e in picked for arc in e.extra)],
                     provenance={**t.provenance, "riot": [e.chosen for e in picked if e.chosen]})

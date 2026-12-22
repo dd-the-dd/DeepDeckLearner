@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from deepdeck_examples.effect_graph.petri import (
     build_petri_net,
     initial_marking,
@@ -86,3 +88,61 @@ def test_the_engine_shows_a_returned_creature_with_its_counter() -> None:
                    "activePlayer": 0, "step": "precombatMain"}
     read = marking_from_decision(net, {"playerId": "p1", "observation": observation})
     assert read["bf:opponent:Ghost [-1]"] == 1 and not read.get("mctr:opponent:Ghost [-1]")
+
+
+SHRINK: dict[str, Any] = {  # put a -1/-1 counter on target creature
+    **GROW, "name": "Shrink", "manaCost": "{B}",
+    "rules": [{**GROW["rules"][0], "effects": [{**GROW["rules"][0]["effects"][0], "counter": "-1/-1"}]}]}
+EATER: dict[str, Any] = {  # whenever another nontoken creature you control dies, you may exile it; if you do, a copy
+    "name": "Eater", "typeLine": "Enchantment", "manaCost": "{2}{B}", "rules": [{
+        "kind": "triggeredAbility", "source": SELF,
+        "event": {"kind": "permanentDied", "player": {"kind": "controllerOf", "object": SELF}, "excludeSource": True,
+                  "where": {"kind": "and", "operands": [CREATURE, {"kind": "not", "operand": {"kind": "isToken"}}]}},
+        "effects": [{"kind": "optionalAction", "player": {"kind": "controllerOf", "object": SELF},
+                     "action": {"kind": "moveCards", "cards": {"kind": "triggeringCard"}, "to": {"kind": "exile"}},
+                     "onPerformed": [{"kind": "createTokens", "controller": {"kind": "controllerOf", "object": SELF},
+                                      "quantity": {"kind": "integer", "value": 1},
+                                      "token": {"kind": "copyOf", "object": {"kind": "triggeringCard"}, "except": [
+                                          {"kind": "setBasePowerToughness", "power": {"kind": "integer", "value": 1},
+                                           "toughness": {"kind": "integer", "value": 1}}]}}]}]}]}
+
+
+def _wither_on(net: Any, side: str) -> Any:
+    """My Wither on a ready Ghost of `side`."""
+    return next(t for _, t in sorted(net.transitions.items()) if t.kind == "cast" and t.card == "Wither"
+                and f"bf:{side}:Ghost" in {p for p, _ in t.inputs})
+
+
+def _keyworded(keyword: str) -> dict[str, Any]:
+    return {**GHOST, "rules": [{**GHOST["rules"][0], "ability": {"kind": keyword}}]}
+
+
+@pytest.mark.parametrize("keyword", ["persist", "undying"])
+def test_another_card_of_the_name_does_not_return_in_place_of_the_one_exiled(keyword: str) -> None:
+    net = build_petri_net([_keyworded(keyword)] * 10 + [WITHER] * 5 + [EATER] * 5, [GROW] * 20)
+    trigger, eats = f"trigger:me:Ghost:{keyword}", "trigger:me:Eater:0@Ghost"
+    marking = _marking(net, **{"bf:me:Ghost": 1, "bf:me:Eater": 1, "creatures:me": 1, "perms:me": 2,
+                               "gy:me": 1, "gy:me:Ghost": 1})  # an older one is in the graveyard
+    died = net.fire(marking, _wither_on(net, "me"))
+    assert died["gy:me:Ghost"] == 2 and net.enabled(died, net.transitions[f"{trigger}~ordered"])
+    exiled = net.fire(died, eats)
+    assert exiled["gy:me:Ghost"] == 1
+    assert net.settle(exiled)["gy:me:Ghost"] == 1 and not net.settle(exiled).get(f"trig:me:Ghost:{keyword}")
+
+
+@pytest.mark.parametrize(("keyword", "counter"), [("persist", SHRINK), ("undying", GROW)])
+@pytest.mark.parametrize("side", ["me", "opponent"])
+def test_a_counter_an_effect_put_keeps_it_from_returning(keyword: str, counter: dict[str, Any], side: str) -> None:
+    ghost, spells = [_keyworded(keyword)] * 10, [WITHER] * 5 + [counter] * 5
+    net = build_petri_net(spells + (ghost if side == "me" else []), ghost)
+    held = f"{'mctr' if keyword == 'persist' else 'ctr'}:{side}:Ghost"
+    assert held in net.places
+
+    def dies(there: int, counters: int) -> float:
+        marking = _marking(net, **{f"bf:{side}:Ghost": there, f"creatures:{side}": there, f"perms:{side}": there,
+                                   held: counters})
+        return next(w.value(marking) for p, w in _wither_on(net, side).outputs if p == f"trig:{side}:Ghost:{keyword}")
+
+    assert dies(1, 0) == 1 and dies(1, 1) == 0
+    # one of two has it: which one dies is not known, so the case worse for me is taken
+    assert dies(2, 1) == (0 if side == "me" else 1)
