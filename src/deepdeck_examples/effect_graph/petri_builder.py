@@ -237,6 +237,7 @@ class NetBuilder(RiotBuilder):
         self.draw_signals()
         self.stack_waits()
         self.draws_atomic()
+        self.bonuses_leave()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds
         return self.net
