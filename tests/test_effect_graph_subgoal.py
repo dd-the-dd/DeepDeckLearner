@@ -353,6 +353,20 @@ def test_the_planner_wins_by_poison() -> None:
     assert "taint" in [s.transition for steps, side in result.line if side == "me" for s in steps]
 
 
+def test_a_line_that_kills_me_first_reaches_nothing() -> None:
+    # an ability that takes one life from each player, me at 2 and the opponent at 3: twice would leave
+    # it the one life my attack takes, but I am dead by then
+    net, marking = main1({"Pup": (creature("Pup", 1, 1), 1)}, {}, 3)
+    net.add(Transition("plague", "activate", "me", inputs=[("fuel:me", const(1))], reads=[("phase:me:main1", const(1))],
+                       outputs=[("lifeLost:opponent", const(1)), ("lifeLost:me", const(1))]))
+    marking = {**marking, "fuel:me": 4.0, "startLife:me": 2.0}
+    planner = SubgoalPlanner(AndOrSearch(net, "me"))
+    assert planner.plan(marking, max_seconds=60) is None
+    assert planner.counts["lost"] >= 1 and planner.counts["reached"] == planner.counts["rejected"] == 0
+    result = planner.plan({**marking, "startLife:me": 4.0}, max_seconds=60)
+    assert result is not None and result.verified is True and planner.counts["hopeless"] == 0
+
+
 def test_an_attack_tax_is_paid_for_the_attackers_that_deal_the_most() -> None:
     mine: Board = {"Ox": (OX, 1), "Pup": (creature("Pup", 1, 1), 1), "Field": (FIELD, 1)}
     net, marking = main1(mine, {"Toll": (TOLL, 1)}, 6)

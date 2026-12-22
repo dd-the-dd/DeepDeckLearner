@@ -1531,7 +1531,9 @@ time left. It does not run outside my first main phase, against a hidden hand, o
 opponent has a move to make at once (`subgoal.skipped.<reason>`). The other counters:
 `subgoal.proposed.<primitive>`, `subgoal.abstained.<primitive>`, `subgoal.estimated.<primitive>`
 (subgoals read where the bound abstains), `subgoal.reached.after_combat`, `subgoal.unreachable`,
-`subgoal.nodes`, `subgoal.generated`, `subgoal.reached`, `subgoal.short` (the bound called the
+`subgoal.nodes`, `subgoal.generated`, `subgoal.lost` (moves left out because I lose by making them: a
+subgoal reached there is worth nothing), `subgoal.reached`, `subgoal.hopeless` (positions the judge
+rejects without an expansion, since not even the relaxed game wins from them), `subgoal.short` (the bound called the
 position reached short), `subgoal.rejected`, `subgoal.proven`,
 `subgoal.proven.<primitive>`, `subgoal.judgeNodes`, `subgoal.ms`.
 
