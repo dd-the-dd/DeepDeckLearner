@@ -41,7 +41,8 @@ default (`OPTIONS`). `decision_record()` says what the last decision did, for a 
   same as a pass here, and Playbook v2 knows better. Otherwise the best line's first move is
   played. An action of Playbook v2 the net cannot map stands too.
 - **Priority, a planned pass:** Playbook v2 is asked too (it searches nothing). A move it wants and
-  the plan was not weighed against has the position weighed again, once per move.
+  the plan was not weighed against has the position weighed again, once per move and per play of the
+  plan: a move put off for another play is weighed again once that play has resolved.
 - **Nothing but a pass to choose:** it passes.
 - **My own move on the stack, a plan under way:** it passes, the move resolves.
 - **Any other stack, no deck, an error:** Playbook v2 decides.

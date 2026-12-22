@@ -56,7 +56,8 @@ class Plan:
     index: int = 0
     """The first point not played yet."""
     refused: set[str] = field(default_factory=set)
-    """The policy's moves this plan was already preferred to."""
+    """The policy's moves this plan was already preferred to, in the position it is in now: a play of the
+    plan changes that position, so it ends them (`played`)."""
 
     def find(self, kind: str, observed: Mapping[str, float], skip: Iterable[str] = ()) -> Point | None:
         """The next point of the plan that is this decision, None when the position is not one the plan
@@ -70,6 +71,11 @@ class Plan:
         return None
 
     def played(self) -> None:
+        """The point found last is done. Once it is a play, nothing is refused any more: a move put off for
+        it (a land after a creature) may be as good as a pass now, and is weighed again if the policy
+        still wants it. A move refused for a pass stays refused, since a pass brings nothing new."""
+        if self.index < len(self.points) and self.points[self.index].kind == PLAY:
+            self.refused.clear()
         self.index += 1
 
     def _off(self, point: Point, observed: Mapping[str, float], skip: tuple[str, ...]) -> list[Divergence]:
