@@ -1360,6 +1360,45 @@ today's verdicts, node counts, lines and values on small positions so a refactor
 The expectimax that serves the evaluator also reads my h: it orders my moves by it, prunes a
 move after which it is infinite, and ranks the opponent's hidden-hand answers by it.
 
+#### The combat bound (`combat_bound.py`, `damage_through.py`)
+
+How much damage does the defender take if it blocks to take the least? The bound answers
+without playing the combat out, as a sum of contributions, each read from how the net encodes
+one block primitive. It only orders the search's work: every reply is still played on the net.
+
+| Primitive | Read from the net | Function |
+|---|---|---|
+| unblocked attacker | its `hit` transitions (power to the defender's life lost) | `unblocked` |
+| evasion (flying without a flier or reach in front, unblockable, protection, a kind that can't block) | the `block` transitions that exist for the pair | `evasion` |
+| one blocker | a `block` taking the attacker and one creature | `single_block` |
+| menace | a `block` taking the attacker and two creatures | `menace` |
+| more blockers on one attacker | a `block` that reads the kind as blocked and takes one creature (`#help`) | `join` |
+| at most one blocker | no join for the attacker, or a join guarded on its counter place | `blocker_cap` |
+| can't block for now | a `prohibition` guard on a block | `cant_block` |
+| trample | the blocked attacker's `strike` on the defender: power less the toughness left of every blocker | `trample` |
+
+**Unknown primitive, no bound.** A combat that involves anything else gives no bound, and the
+search does there what it does without one. The reasons are counted by name
+(`AdversarialResult.verify["boundAbstained"]`, the agent's `bound.abstained.<primitive>`):
+`firstStrike` (first or double strike on either side), `infect`, `lifelink` (a blocker's),
+`blockCost` (a block with a cost or a limit), `blockTrigger` (a block that feeds a trigger),
+`blockedEffect` (a move outside combat that reads an attacker as blocked), `guard:<place>` (a
+guard of another shape on a block), `damage` (a damage weight that is not linear), `mustBlock`
+(a block requirement) and `block` (a block of another shape).
+
+Three switches use it, each off by default (constructor argument of `AdversarialPlannerAgent`,
+attribute of `AndOrSearch`, registry in `components.py`, environment variable):
+
+| Switch | On | What changes |
+|---|---|---|
+| `attack_order`, `ATTACK_ORDERS`, `DEEPDECK_ATTACK_ORDER` | `guaranteed-damage` | a node's first proof number is its relaxed h times (1 − v), never under 1; v is the share of the defender's life an all-out attack from that position takes against the best block, capped at 1. Lines that get more damage through are tried first. The value is read at the position as it is (the stack resolves, I pass to combat): moves not made yet are not assumed to commute |
+| `reply_order`, `REPLY_ORDERS`, `DEEPDECK_REPLY_ORDER` | `strongest` | where the search took the natural blocks only, the verification first adds the `strongest_replies` (8) declarations that let the least damage through, then walks the others as before. An order: no declaration is left out |
+| `proof_gate`, `PROOF_GATES`, `DEEPDECK_PROOF_GATE` | k (`on`: 3) | before `prove` reports a proof, and before the agent plays the move closest to a proof (`play_most_proving`), the proof must survive the k strongest declarations at each of its combat nodes. One that does not is unproven again, the search goes on with those replies, and the root move it went through is not played as "closest to a proof" |
+
+The gate's counts are in `AdversarialResult.verify` (`gateChecked`, `gateRejected`, `gateRanks`:
+the rank of the reply that beat each rejected proof, 1 being the strongest) and in the agent's
+counters (`gate.checked`, `gate.rejected`, `gate.rank.<n>`, `gate.noMove`).
+
 ## Hypothesis verifier (`effect_graph/hypothesis_verifier.py`)
 
 A hypothesis is a set of linear constraints on the marking at the end of named steps of the

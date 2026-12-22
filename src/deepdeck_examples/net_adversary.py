@@ -137,8 +137,23 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                  pay_as_planned: bool = True, workers: int = 1, parallel: str = "split",
                  prune_dead: bool = True, loop_acceleration: bool | None = None,
                  loop_seconds: float = LOOP_SECONDS, loop_shortcut: bool | None = None,
-                 block_order: str | None = None) -> None:
+                 block_order: str | None = None, attack_order: str | None = None,
+                 reply_order: str | None = None, proof_gate: int | None = None) -> None:
         super().__init__(fallback, max_nodes=pns_nodes, max_ms=pns_ms)
+        self.attack_order = attack_order
+        """The proof search's first proof numbers (`AndOrSearch.attack_order`,
+        `components.ATTACK_ORDERS`): "relaxed" or "guaranteed-damage". None: the search's own
+        default ("relaxed", or what `DEEPDECK_ATTACK_ORDER` says)."""
+        self.reply_order = reply_order
+        """The order a proof is checked against block declarations in (`AndOrSearch.reply_order`,
+        `components.REPLY_ORDERS`): "walk" or "strongest". None: the search's own default
+        ("walk", or what `DEEPDECK_REPLY_ORDER` says)."""
+        self.proof_gate = proof_gate
+        """The gate (`AndOrSearch.proof_gate`, `components.PROOF_GATES`): the strongest block
+        declarations a proof must survive at each combat node before it is reported, and before
+        the move closest to a proof is played (`play_most_proving`): a move whose proof the gate
+        rejected is not played. 0: off. None: the search's own default (0, or what
+        `DEEPDECK_PROOF_GATE` says)."""
         self.block_order = block_order
         """How the proof search answers the opponent's block declarations
         (`AndOrSearch.block_order`, `components.BLOCK_ORDERS`): "declared" or "best-first".
@@ -524,6 +539,12 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         andor.loop_budget = self._loop_budget(decision)
         if self.block_order is not None:
             andor.block_order = self.block_order
+        if self.attack_order is not None:
+            andor.attack_order = self.attack_order
+        if self.reply_order is not None:
+            andor.reply_order = self.reply_order
+        if self.proof_gate is not None:
+            andor.proof_gate = self.proof_gate
         # the walk through block declarations gets one share of this decision's budget, across
         # the search and every round of `_verify_on`: past it the proof stays unverified
         andor.walk_budget, andor.walk_spent = VERIFY_WALK_SHARE * budget / 1000, 0.0
@@ -550,6 +571,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                 self.counters["pns.resumed"] += 1
             for key in VERIFY_COUNTS:
                 self.counters[f"verify.{key}"] += int(result.verify.get(key, 0))
+            self._count_gate(result.verify)
             result = self._verify_on(andor, marking, result, deadline)
         finally:
             andor.walk_budget = None
@@ -568,7 +590,16 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self.counters["root.unprovenDisproof"] += 1
         if result.status in (BUDGET, UNPROVEN) and self.carry_tree and self.play_most_proving \
                 and andor.holdings is None and result.root is not None:
-            move = andor.most_proving_move(result.root)
+            if andor.proof_gate > 0:
+                # the gate at the commit: no move whose proof it rejected, and the sub-proofs the
+                # chosen move rests on are asked the strongest blocks first
+                before = andor.gate_counts()
+                move = andor.gated_most_proving_move(result.root)
+                self._count_gate(andor.gate_counts(), before)
+                if move is None:
+                    self.counters["gate.noMove"] += 1
+            else:
+                move = andor.most_proving_move(result.root)
             if move is not None:
                 steps, child = move
                 if steps and steps[0].transition.startswith(LOOP):
@@ -600,6 +631,21 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         self.counters[f"pns.{'verified' if verified else 'unverified'}"] += 1
         self.plan_lengths.append(len(found.plan))
         return net, found
+
+    def _count_gate(self, counts: Mapping[str, Any], before: Mapping[str, Any] | None = None) -> None:
+        """The gate's and the bound's counts of one search (`AndOrSearch.gate_counts`) into the
+        counters, less `before` (the same search's counts already added): `gate.checked` (combat
+        nodes asked), `gate.rejected` (proofs sent back), `gate.rank.<n>` (the rank of the reply
+        that beat each, 1 the strongest), `bound.abstained.<primitive>` (positions with no bound)."""
+        before = before or {}
+        for name, key in (("gate.checked", "gateChecked"), ("gate.rejected", "gateRejected")):
+            if n := int(counts.get(key, 0)) - int(before.get(key, 0)):
+                self.counters[name] += n
+        for name, key in (("gate.rank", "gateRanks"), ("bound.abstained", "boundAbstained")):
+            earlier = before.get(key) or {}
+            for item, count in (counts.get(key) or {}).items():
+                if n := int(count) - int(earlier.get(item, 0)):
+                    self.counters[f"{name}.{item}"] += n
 
     def _loop_budget(self, decision: Decision) -> LoopBudget:
         """What the Engine lets the follower play of a proof's loops (`LoopBudget`): the priority
@@ -692,6 +738,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             self.pns_ms.append(1000 * again.seconds)
             for key in VERIFY_COUNTS:
                 self.counters[f"verify.{key}"] += int(again.verify.get(key, 0))
+            self._count_gate(again.verify)
             progress = again.nodes > 0 or any(int(again.verify.get(key, 0))
                                               for key in ("added", "opened", "moved", "walked"))
             result = again

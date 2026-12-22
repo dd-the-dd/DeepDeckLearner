@@ -14,7 +14,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .block_order import BlockOrder
+from .damage_through import DamageThrough
 from .landmarks import Landmarks, expr_places, plan_landmarks
 from .loop_steps import LOOP
 from .mover import Mover
@@ -22,10 +22,10 @@ from .petri import Transition, phase_place
 from .proof_tree import Node
 from .relaxed import INF
 from .search import MAX_CHAIN, Step, marking_key
-from .search_state import BEST_FIRST
+from .search_state import BEST_FIRST, STRONGEST
 
 
-class ChildGenerator(BlockOrder):
+class ChildGenerator(DamageThrough):
     """Both sides' moves at a node, as the tree's children."""
 
     # -- my moves
@@ -234,7 +234,11 @@ class ChildGenerator(BlockOrder):
         "all" when every reply was generated.
 
         Under `BEST_FIRST` (`block_order`) the cheap blocks and that walk give way to
-        `_best_answers`: the declarations best defence first, one position to solve per outcome."""
+        `_best_answers`: the declarations best defence first, one position to solve per outcome.
+
+        Under `STRONGEST` (`reply_order`) the declarations that let the least damage through come
+        before either (`_strongest_answers`): those that are no child yet are the pass's only
+        block answers ("partial"); the cheap blocks and the walk follow on the next pass."""
         marking = node.marking
         have = {self._key(child) for _, child in node.children or []}
         out: list[tuple[tuple[Step, ...], Node]] = []
@@ -257,7 +261,12 @@ class ChildGenerator(BlockOrder):
         reached.pop(here, None)
         state = "all"
         walk_blocks = node.blocks_ok and node.some_blocks and not self.net.waiting(marking)
-        if walk_blocks and self.block_order == BEST_FIRST:
+        if walk_blocks and self.reply_order == STRONGEST:
+            for blocks, reply in self._strongest_answers(node, here, self.strongest_replies)[0]:
+                offer(blocks, reply)
+        if out:
+            state = "partial"
+        elif walk_blocks and self.block_order == BEST_FIRST:
             # best defence first, one position to solve per outcome (`block_order.py`)
             self._walk_began = time.perf_counter()
             state = self._best_answers(node, here, offer)

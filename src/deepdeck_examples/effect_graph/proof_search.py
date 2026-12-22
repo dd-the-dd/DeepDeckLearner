@@ -21,6 +21,7 @@ from typing import Any
 from .loop_acceleration import LoopAcceleration
 from .proof_tree import BUDGET, CUT, FILTERED, REAL, AdversarialResult, Node
 from .relaxed import INF
+from .search import Step, marking_key
 from .search_state import BEST_FIRST, default_memory_mb
 
 TREE_CAP = 200000
@@ -75,6 +76,12 @@ class AndOrSearch(LoopAcceleration):
             self._table = {self._key(root): root}
             self._walks = {}
             self._best_walks = {}
+            self._strongest_given = {}
+        if self._gate_root is not root:
+            self._gate_root, self._gate_refused = root, {}
+        self.gate_checked = self.gate_rejected = 0
+        self.gate_ranks = Counter()
+        self.bound_abstained = Counter()
         self._tree = tree
         self._root = root
         self.cuts = 0
@@ -104,6 +111,7 @@ class AndOrSearch(LoopAcceleration):
             if not root.evaluated:
                 self._init(root, horizon)
             nodes = self._run(root, their_plan, horizon, 0, max_nodes, deadline, memory)
+            nodes = self._gated(root, their_plan, horizon, nodes, max_nodes, deadline, memory)
             if root.proven and self.verify_proofs and not self.memory_stopped:
                 verified, nodes, counts = self._refine(root, their_plan, horizon, nodes, max_nodes, deadline, memory)
         except MemoryError:
@@ -116,6 +124,7 @@ class AndOrSearch(LoopAcceleration):
             nodes = self.expanded
         if root.proven and self.verify_proofs and verified is None:
             verified = False  # the memory budget stopped the search before the check
+        counts.update(self.gate_counts())
         status = self.verdict(root)
         if self.memory_stopped and not root.proven:
             status = BUDGET
@@ -340,6 +349,7 @@ class AndOrSearch(LoopAcceleration):
             if not root.proven:
                 resumed += 1
                 nodes = self._run(root, their_plan, horizon, nodes, max_nodes, deadline, memory)
+                nodes = self._gated(root, their_plan, horizon, nodes, max_nodes, deadline, memory)
                 if self.memory_stopped:
                     break
             elif new == 0 and not shifted:
@@ -410,17 +420,7 @@ class AndOrSearch(LoopAcceleration):
                 if time.perf_counter() >= deadline:
                     return None
                 replies, state = self.missing_replies(node)
-                for steps, child in replies:
-                    known = self._table.setdefault(self._key(child), child)
-                    if known is not child:
-                        if self._same(known, child):
-                            child = known
-                        else:
-                            self.collisions += 1  # another position with the same hash: kept apart
-                    child.parents.append(node)
-                    if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
-                        self._init(child, horizon)
-                    node.children.append((steps, child))
+                self._add_replies(node, replies, horizon)
                 added += len(replies)
                 if state == "all":
                     node.replies_checked = True
@@ -433,6 +433,115 @@ class AndOrSearch(LoopAcceleration):
                         return added, whole, opened, False
             stack += [child for _, child in node.children]
         return added, whole, opened, False
+
+    def _add_replies(self, node: Node, replies: Sequence[tuple[tuple[Step, ...], Node]], horizon: bool) -> None:
+        """Make `replies` children of the opponent's node `node` (a position already in the table
+        is that node; a finished game gets its numbers now). The caller passes the numbers up."""
+        assert node.children is not None
+        for steps, child in replies:
+            known = self._table.setdefault(self._key(child), child)
+            if known is not child:
+                if self._same(known, child):
+                    child = known
+                else:
+                    self.collisions += 1  # another position with the same hash: kept apart
+            child.parents.append(node)
+            if not child.evaluated and self.terminal(child.marking, horizon=horizon) is not None:
+                self._init(child, horizon)
+            node.children.append((steps, child))
+
+    # -- the gate: a proof against the strongest block declarations, before it is reported or played
+
+    def gate(self, top: Node, horizon: bool = True, *, line: bool = False) -> int | None:
+        """Ask the proof below `top` the `proof_gate` block declarations that let the least
+        damage through (`_strongest_answers`) at each of its combat nodes that searched only some
+        blocks: those the net does not show lost for the opponent become replies of the tree.
+        Returns the rank (1: the strongest) of the first one that leaves its node unproven, and
+        stops there: the proof is rejected, the search has those replies to answer. None when the
+        proof stands. A node is asked once; where the bound abstains nothing is asked.
+
+        `line` (below a move not proven yet, `gated_most_proving_move`): the walk follows my
+        proven move where there is one, else my move closest to a proof, and asks only the combat
+        nodes that are proven: the sub-proofs its numbers rest on."""
+        limit = self.proof_gate
+        stack, seen = [top], set()
+        while stack and limit > 0:
+            node = stack.pop()
+            if id(node) in seen or node.terminal is not None or node.children is None:
+                continue
+            seen.add(id(node))
+            if node.mine:
+                pick = self.proven_move(node) or (self.most_proving_move(node) if line else None)
+                if pick is not None:
+                    stack.append(pick[1])
+                continue
+            if node.outcomes is None and node.blocks_ok and node.some_blocks and (node.proven or not line) \
+                    and not self.net.waiting(node.marking):
+                given = self._strongest_given.get(id(node))
+                if given is None or given[0] is not node or given[1] < limit:
+                    self.gate_checked += 1
+                replies, rank = self._strongest_answers(node, marking_key(node.marking), limit)
+                if replies:
+                    self._add_replies(node, replies, horizon)
+                    self._propagate(node)
+                    if not node.proven and rank is not None:
+                        return rank
+            stack += [child for _, child in node.children]
+        return None
+
+    def _gated(self, root: Node, their_plan: frozenset[str], horizon: bool, nodes: int, max_nodes: int,
+               deadline: float, memory: dict[str, Any]) -> int:
+        """While `root` is proven and the gate rejects its proof (`gate`): count the rejection,
+        keep the root's move the proof went through (`_gate_refused`), and search on (`_run`).
+        Returns the expansions so far. The gate itself is not on the clock: a proof found at the
+        deadline is still asked, and is unproven again if it fails."""
+        while self.proof_gate > 0 and root.proven and not self.memory_stopped:
+            move = self.proven_move(root)
+            rank = self.gate(root, horizon)
+            if rank is None:
+                break
+            self._reject(rank, move)
+            nodes = self._run(root, their_plan, horizon, nodes, max_nodes, deadline, memory)
+        return nodes
+
+    def _reject(self, rank: int, move: tuple[tuple[Step, ...], Node] | None) -> None:
+        self.gate_rejected += 1
+        self.gate_ranks[rank] += 1
+        if move is not None:
+            self._gate_refused[id(move[1])] = move[1]
+
+    def gated_most_proving_move(self, root: Node, horizon: bool = True) -> tuple[tuple[Step, ...], Node] | None:
+        """`most_proving_move` at `root` for a caller about to play it, under the gate: a move
+        whose proof the gate rejected in this tree is not offered (unless it is proven since),
+        and the sub-proofs the chosen move's numbers rest on are asked the strongest block
+        declarations first (`gate`, `line`); one that fails is counted and the next move is
+        tried. None when no move is left. With the gate off: `most_proving_move`."""
+        if self.proof_gate <= 0 or not root.mine or not root.children:
+            return self.most_proving_move(root)
+        if self._gate_root is not root:
+            self._gate_root, self._gate_refused = root, {}
+        for _ in range(len(root.children) + 1):
+            open_ = [(s, c) for s, c in root.children
+                     if not c.disproven and (c.proven or id(c) not in self._gate_refused)]
+            move = min(open_, key=lambda sc: (sc[1].pn, INF if sc[1].h_me is None else sc[1].h_me), default=None)
+            if move is None:
+                return None
+            rank = self.gate(move[1], horizon, line=True)
+            if rank is None:
+                return move
+            self._reject(rank, move)
+        return None
+
+    def gate_counts(self) -> dict[str, Any]:
+        """The gate's and the bound's counts since the last `prove` began, for
+        `AdversarialResult.verify`: nothing when none of them counted (every switch off)."""
+        out: dict[str, Any] = {}
+        if self.gate_checked or self.gate_rejected:
+            out.update({"gateChecked": self.gate_checked, "gateRejected": self.gate_rejected,
+                        "gateRanks": dict(sorted(self.gate_ranks.items()))})
+        if self.bound_abstained:
+            out["boundAbstained"] = dict(sorted(self.bound_abstained.items()))
+        return out
 
     def _open(self, node: Node, their_plan: frozenset[str], horizon: bool) -> None:
         """Expand here a leaf another worker proved (`verify`): its children, each taken from the

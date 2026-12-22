@@ -19,6 +19,13 @@ declarations are answered. `declared` (the default) is today's behaviour; `best-
 them by the defender's value and answers the ones that leave the same position as combat ends
 with one reply (`block_order.py`).
 
+Three more switches of the `Search` read the combat bound (`combat_bound.py`: the damage that
+gets through the defender's best block, a sum over the net's block primitives; no bound where
+it meets one it does not read), each off by default: `ATTACK_ORDERS` (`guaranteed-damage`: my
+lines that get more damage through are tried first), `REPLY_ORDERS` (`strongest`: a proof is
+checked against the blocks that let the least through first) and `PROOF_GATES` (`top-k`: a
+proof must survive those blocks before it is reported or played).
+
 Which heuristic each part uses today:
 
 - `Search` (`pn-andor`): the relaxed h of both sides (`Relaxation`, `budgets=True`), each cached
@@ -52,7 +59,16 @@ from . import netkernel
 from .adversarial import AdversarialResult, AndOrSearch, Expectimax, Landmarks, plan_landmarks
 from .petri import PetriNet
 from .relaxed import INF, HResult, Relaxation
-from .search_state import BEST_FIRST, DECLARED, MATERIAL
+from .search_state import (
+    BEST_FIRST,
+    DECLARED,
+    GUARANTEED_DAMAGE,
+    MATERIAL,
+    PROOF_GATE,
+    RELAXED,
+    STRONGEST,
+    WALK,
+)
 
 if TYPE_CHECKING:
     from deepdeck_agent import Agent, Decision, DecisionResponse
@@ -237,6 +253,47 @@ def best_first_blocks(search: AndOrSearch, *, evaluator: str | None = None) -> A
     return search
 
 
+def relaxed_attacks(search: AndOrSearch) -> AndOrSearch:
+    """Today's first proof numbers: a node's relaxed h."""
+    search.attack_order = RELAXED
+    return search
+
+
+def guaranteed_damage_attacks(search: AndOrSearch) -> AndOrSearch:
+    """A node's first proof number is its relaxed h discounted by the share of the defender's
+    life an all-out attack from it takes against the best block (`damage_through.py`)."""
+    search.attack_order = GUARANTEED_DAMAGE
+    return search
+
+
+def walk_replies(search: AndOrSearch) -> AndOrSearch:
+    """Today's verification: the block declarations in the walk's order."""
+    search.reply_order = WALK
+    return search
+
+
+def strongest_replies(search: AndOrSearch, *, count: int | None = None) -> AndOrSearch:
+    """The verification tries first the `count` block declarations that let the least damage
+    through (`AndOrSearch.strongest_replies` when None), then walks the others."""
+    search.reply_order = STRONGEST
+    if count is not None:
+        search.strongest_replies = count
+    return search
+
+
+def no_gate(search: AndOrSearch) -> AndOrSearch:
+    """Today's behaviour: a proof is reported as the search found it."""
+    search.proof_gate = 0
+    return search
+
+
+def top_k_gate(search: AndOrSearch, *, k: int = PROOF_GATE) -> AndOrSearch:
+    """A proof must survive the `k` block declarations that let the least damage through at
+    each of its combat nodes before it is reported or played (`AndOrSearch.gate`)."""
+    search.proof_gate = k
+    return search
+
+
 def race_v1(search: AndOrSearch) -> Expectimax:
     """The expectimax whose leaf is today's `win_probability`: the race between the two relaxed
     clocks (`equity.race_equity`) plus `search.card_value` x cards up."""
@@ -297,6 +354,19 @@ BLOCK_ORDERS: dict[str, Callable[..., AndOrSearch]] = {DECLARED: declared_blocks
 """(search) -> the same search, its block answers set: `declared` (today's, the default) or
 `best-first` (best defence first, grouped by outcome; `evaluator=` names the value of a block).
 `AndOrSearch.block_order` and `DEEPDECK_BLOCK_ORDER` set the same switch without the registry."""
+
+ATTACK_ORDERS: dict[str, Callable[..., AndOrSearch]] = {RELAXED: relaxed_attacks,
+                                                         GUARANTEED_DAMAGE: guaranteed_damage_attacks}
+"""(search) -> the same search, its first proof numbers set: `relaxed` (today's, the default) or
+`guaranteed-damage`. `AndOrSearch.attack_order` and `DEEPDECK_ATTACK_ORDER` set the same switch."""
+
+REPLY_ORDERS: dict[str, Callable[..., AndOrSearch]] = {WALK: walk_replies, STRONGEST: strongest_replies}
+"""(search) -> the same search, the order its proofs are checked against block declarations in:
+`walk` (today's, the default) or `strongest`. `AndOrSearch.reply_order`, `DEEPDECK_REPLY_ORDER`."""
+
+PROOF_GATES: dict[str, Callable[..., AndOrSearch]] = {"none": no_gate, "top-k": top_k_gate}
+"""(search) -> the same search, its gate set: `none` (today's, the default) or `top-k` (`k=`).
+`AndOrSearch.proof_gate` and `DEEPDECK_PROOF_GATE` set the same switch."""
 
 POLICIES: dict[str, Callable[..., Agent]] = {"playbook-v2": playbook_v2}
 """(agent or nothing) -> a `MovePolicy`."""

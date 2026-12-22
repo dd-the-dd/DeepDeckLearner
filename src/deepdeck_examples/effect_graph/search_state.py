@@ -71,12 +71,48 @@ BEST_FIRST = "best-first"
 BLOCK_ORDER_NAMES = (DECLARED, BEST_FIRST)
 MATERIAL = "material"
 """`SearchState.block_value_name`: a block's value read from the marking after combat alone."""
+RELAXED = "relaxed"
+"""`SearchState.attack_order`: a node's first proof number is its relaxed h, as it is."""
+GUARANTEED_DAMAGE = "guaranteed-damage"
+"""`SearchState.attack_order`: the relaxed h discounted by the share of the defender's life an
+all-out attack from the node takes against its best block (`damage_through.py`)."""
+ATTACK_ORDER_NAMES = (RELAXED, GUARANTEED_DAMAGE)
+WALK = "walk"
+"""`SearchState.reply_order`: a proof is checked against the block declarations in the walk's order."""
+STRONGEST = "strongest"
+"""`SearchState.reply_order`: the declarations that let the least damage through first."""
+REPLY_ORDER_NAMES = (WALK, STRONGEST)
+STRONGEST_REPLIES = 8
+"""Block declarations the verification tries first at a node under `STRONGEST`."""
+PROOF_GATE = 3
+"""The strongest block declarations a proof must survive at each of its combat nodes when the
+gate is on with no count given (`DEEPDECK_PROOF_GATE=on`)."""
 
 
 def default_block_order() -> str:
     """`DEEPDECK_BLOCK_ORDER` when it names an order (`BLOCK_ORDER_NAMES`), else `DECLARED`."""
     told = os.environ.get("DEEPDECK_BLOCK_ORDER", "")
     return told if told in BLOCK_ORDER_NAMES else DECLARED
+
+
+def default_attack_order() -> str:
+    """`DEEPDECK_ATTACK_ORDER` when it names an order (`ATTACK_ORDER_NAMES`), else `RELAXED`."""
+    told = os.environ.get("DEEPDECK_ATTACK_ORDER", "")
+    return told if told in ATTACK_ORDER_NAMES else RELAXED
+
+
+def default_reply_order() -> str:
+    """`DEEPDECK_REPLY_ORDER` when it names an order (`REPLY_ORDER_NAMES`), else `WALK`."""
+    told = os.environ.get("DEEPDECK_REPLY_ORDER", "")
+    return told if told in REPLY_ORDER_NAMES else WALK
+
+
+def default_proof_gate() -> int:
+    """`DEEPDECK_PROOF_GATE`: a count of replies (0: off), or "on" for `PROOF_GATE`; else 0."""
+    told = os.environ.get("DEEPDECK_PROOF_GATE", "").strip().lower()
+    if told in {"on", "true"}:
+        return PROOF_GATE
+    return int(told) if told.isdigit() else 0
 
 
 def position_hash(key: tuple[tuple[str, float], ...], mine: bool, blocks_ok: bool, after: str | None,
@@ -300,6 +336,41 @@ class SearchState:
         """My P(win) at a position, given the position before the blocks (an `Evaluator`'s
         `win_probability`): when set, a block's value to the defender is one minus it
         (`components.best_first_blocks` sets it). None: the marking's own counts."""
+        self.attack_order = default_attack_order()
+        """A node's first proof number (`damage_through.py`): `RELAXED` (the default: its relaxed
+        h) or `GUARANTEED_DAMAGE` (h discounted by the share of the defender's life an all-out
+        attack from the node takes whatever they block, so my lines that get more damage through
+        are tried first). `DEEPDECK_ATTACK_ORDER` sets the default."""
+        self.reply_order = default_reply_order()
+        """The order a proof is checked against block declarations in: `WALK` (the default) or
+        `STRONGEST` (the `strongest_replies` declarations that let the least damage through come
+        first, then the walk: an order, no declaration is left out). `DEEPDECK_REPLY_ORDER`."""
+        self.strongest_replies = STRONGEST_REPLIES
+        self.proof_gate = default_proof_gate()
+        """0 (the default): off. k: a proof must survive the k block declarations that let the
+        least damage through at each of its combat nodes that searched only some blocks, before
+        `prove` reports it and before the verification's walk (`AndOrSearch.gate`); one that does
+        not is unproven again and the search goes on. `DEEPDECK_PROOF_GATE` sets the default."""
+        self._combat: Any = None
+        """My combat as the bound reads it (`combat_bound.CombatModel`), built on first use."""
+        self._attack_values: dict[tuple[tuple[str, float], ...], float | None] = {}
+        """`attack_value` by marking (a full cache is cleared, as `_h`)."""
+        self._strongest_given: dict[int, tuple[Node, int]] = {}
+        """Each opponent's node whose strongest block declarations were given, with how many, by
+        the node's id (as `_walks`)."""
+        self.gate_checked = 0
+        """Combat nodes the gate checked in the last `prove` (and the commit after it)."""
+        self.gate_rejected = 0
+        """Proofs the gate sent back to the search."""
+        self.gate_ranks: Counter[int] = Counter()
+        """The rank (1: the strongest) of the first reply that beat each rejected proof."""
+        self.bound_abstained: Counter[str] = Counter()
+        """Combat positions where the bound gave no answer, by the primitive it did not
+        understand (`combat_bound.CombatModel.abstains`): there the search did as without it."""
+        self._gate_refused: dict[int, Node] = {}
+        """The root's moves a proof the gate rejected went through (by the child's id): not
+        played as the move closest to a proof (`gated_most_proving_move`)."""
+        self._gate_root: Node | None = None
         self._best_walks: dict[int, BestWalk] = {}
         """Each capped opponent's node's best-first walk through its block declarations
         (`BlockOrder._best_answers`), by the node's id (as `_walks`)."""
@@ -485,6 +556,7 @@ class SearchState:
         """Drop the caches (relaxed evaluations, settled markings, block declarations): they fill
         again on demand."""
         self._h.clear()
+        self._attack_values.clear()
         self._declared.clear()
         self._declared_size = 0
         for mover in (self.my_moves, self.all_my_moves, self.their_moves):
