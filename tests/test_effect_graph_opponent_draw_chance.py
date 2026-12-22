@@ -93,6 +93,23 @@ def test_a_dredge_of_theirs_is_an_outcome_of_their_draw() -> None:
     assert not [steps for steps, child in children if child.outcomes is None and "dredge" in steps[-1].transition]
 
 
+def test_a_draw_that_waits_comes_before_any_other_move_of_mine() -> None:
+    known = {"hand:opponent": 1, "hand:opponent:Ox": 1, "lib:opponent": 9, "libSize:opponent": 9}
+    net, marking = _position([OX, ELK], **known, **{"drawReq:opponent": 1})
+    search = AndOrSearch(net, "me")
+    root = Node(net.settle(marking), mine=True)
+    moves = search.my_children(root)
+    assert any(net.transitions[steps[-1].transition].kind == "cast" for steps, _ in moves)
+    assert [child.outcomes is not None for _, child in search._chance(root, moves)] == [True]
+    # a draw that can go one way only is no chance, and comes first all the same
+    net, marking = _position([OX, ELK], **known, **{"drawReq:opponent": 1, "libSeen:opponent": 9,
+                                                    "lib:opponent:Ox": 9})
+    root = Node(net.settle(marking), mine=True)
+    search = AndOrSearch(net, "me")
+    children = search._chance(root, search.my_children(root))
+    assert [steps[-1].transition for steps, _ in children] == ["draw:opponent:Ox"]
+
+
 def test_naming_a_card_counts_only_the_copies_i_know_of() -> None:
     net, marking = _position([OX, ELK], **{"hand:opponent": 1, "hand:opponent:Ox": 1, "drawReq:opponent": 1,
                                            "lib:opponent": 9, "libSize:opponent": 9, "libSeen:opponent": 0})
