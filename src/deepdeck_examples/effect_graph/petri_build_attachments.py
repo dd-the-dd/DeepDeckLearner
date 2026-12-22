@@ -21,11 +21,13 @@ from .petri_kinds import (
     _land_aura_kind,
     _present,
     derive_kind,
+    in_play_places,
     lineage,
     protected_colors,
     same_kind,
 )
 from .petri_net import (
+    BIG_GUARD,
     Expr,
     Guard,
     Least,
@@ -212,6 +214,122 @@ class AttachmentsBuilder(ZonesBuilder):
                 guards=[*base.guards, _present(q, kind)], outputs=[*base.outputs, (link, const(1))],
                 provenance={**base.provenance, "enchants": kind, **({"unlikely": True} if q != side else {})}))
         return out or [base]
+
+    def returned_auras(self) -> None:
+        """An Aura a move puts onto the battlefield without casting it (returned from a graveyard,
+        put from a hand or a library) enters attached to a creature its controller chooses as it
+        enters, not targeting (CR 303.4f): the move has one variant per creature kind the Aura may
+        enchant, with the arcs of its cast on that kind (`attach_arcs`), the creature ready,
+        tapped, just arrived or attacking (it stays so). With no such creature the Aura stays
+        where it was (`^none`, CR 303.4g). On the side it is not meant for only when the other
+        has no creature for it. Left as it was: an Aura that enchants no creature, one the net
+        reads nothing of, and one put with other cards (`returned:aura`, unclassified)."""
+        for t in list(self.net.transitions.values()):
+            name, side = t.provenance.get("picks"), str(t.side)
+            if not isinstance(name, str) or "enchants" in t.provenance:
+                continue
+            auras = [card for card in self._picked_cards(side, name)
+                     if "Aura" in str((self.definitions.get(side, {}).get(card) or {}).get("typeLine") or "")
+                     and any(p == f"bf:{side}:{card}" for p, _ in t.outputs)]
+            if not auras:
+                continue
+            hosts = self._aura_hosts(side, name) if auras == [name] else []
+            if not hosts:
+                self.net.unclassified["returned:aura"] += 1
+                continue
+            del self.net.transitions[t.id]
+            haste = "haste" in (self.attached.get(f"{side}:{name}") or {}).get("keywords", set())
+            meant = hosts[0][0]
+            for q, kind, inputs, reads, outputs in hosts:
+                provenance = {**t.provenance, "returns": name, "enchants": kind,
+                              **({"unlikely": True} if q != meant else {})}
+                far = [self._no_host(hosts, {meant})] if q != meant else []
+                mark = f"^{kind}{'' if q == side else ':' + q}"
+                if not inputs:
+                    # nothing moves: on one of the kind anywhere on the battlefield
+                    self.net.add(replace(
+                        t, id=f"{t.id}{mark}", label=f"{t.label} on {kind}", inputs=list(t.inputs),
+                        reads=list(t.reads), guards=[*t.guards, *far, _present(q, kind)],
+                        outputs=[*t.outputs, *outputs], provenance=provenance))
+                for zone in (*IDLE_ZONES, "atk") if inputs else ("new",) if haste else ():
+                    if f"{zone}:{q}:{kind}" not in self.net.places:
+                        continue
+                    if zone == "atk" and any(
+                            "vigilance" in self.net.kinds[(q, p.split(":", 2)[2])]["keywords"]
+                            for p, _ in outputs if p.startswith(f"bf:{q}:")):
+                        continue  # it is tapped already: the net would untap it as combat ends
+                    ins, rds, outs = self._attached_in_zone(q, kind, zone, haste, inputs, reads, outputs)
+                    self.net.add(replace(
+                        t, id=f"{t.id}{mark}{'' if zone == 'bf' else '@' + zone}",
+                        label=f"{t.label} on {kind}{'' if zone == 'bf' else ' (' + zone + ')'}",
+                        inputs=[*t.inputs, *ins], reads=[*t.reads, *rds], guards=[*t.guards, *far],
+                        outputs=[*t.outputs, *outs],
+                        # attackers are declared all at once: the haste comes too late for them
+                        resets=[*t.resets, *([f"attacks:{q}"] if haste and t.kind == "trigger" else [])],
+                        provenance=provenance))
+            self._unattached(t, side, name, hosts)
+
+    def _aura_hosts(self, side: str, name: str) -> list[tuple[
+            str, str, list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]]]]:
+        """The creatures the Aura may enchant as it enters: (side, kind, the arcs of its cast on a
+        ready one: taken, read, made), the side it is meant for first. A creature with protection
+        from its colour is none (CR 702.16c)."""
+        from .cast_profile import card_colors
+
+        definition = self.definitions.get(side, {}).get(name) or {}
+        where, colors = _enchant_filter(definition), card_colors(definition)
+        made: dict[tuple[str, str], tuple[list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]]]] = {}
+        for kind, inputs, reads, outputs in self.attach_arcs.get((side, name)) or []:
+            q = next(p.split(":", 2)[1] for p, _ in [*inputs, *reads] if p.startswith("bf:"))
+            made.setdefault((q, kind), (inputs, reads, outputs))
+        if not made and "Creature" in str(where):
+            # it gives its creature nothing but watches it (`_link_variants`)
+            for place in sorted(p for p in self.net.places if p.startswith(f"enchants:{side}:{name}:")):
+                q, kind = place.split(":", 4)[3:]
+                made[(q, kind)] = ([], [(f"bf:{q}:{kind}", const(1))], [(place, const(1))])
+        out = []
+        for (q, kind), (inputs, reads, outputs) in made.items():
+            info = self.net.kinds.get((q, kind))
+            creature = self.definitions.get(q, {}).get(str((info or {}).get("card")))
+            if info is None or protected_colors(info["keywords"]) & colors or \
+                    where not in (None, {"kind": "cardTypeContains", "value": "Creature"}) and \
+                    not self.kind_accepts(creature, info, where):
+                continue
+            out.append((q, kind, inputs, reads, outputs))
+        return sorted(out, key=lambda host: host[0] != out[0][0]) if out else []
+
+    def _no_host(self, hosts: list[Any], sides: set[str]) -> Guard:
+        """None of the creatures an Aura may enchant (`_aura_hosts`) is on the battlefield on one
+        of `sides`. The pair places of blocked attackers are read once combat is made."""
+        kinds = list(dict.fromkeys((q, kind) for q, kind, *_ in hosts if q in sides))
+        guard = Guard(f"bf:{kinds[0][0]}:{kinds[0][1]}", "<=", const(0))
+        self._host_guards.append((guard, kinds))
+        return guard
+
+    def host_guards(self) -> None:
+        """Fill the guards of `_no_host` with every place a creature of their kinds may be in."""
+        for guard, kinds in self._host_guards:
+            others = [p for q, kind in kinds for p in in_play_places(self.net, q, kind) if p != guard.place]
+            guard.rhs = Lin(0.0, tuple((-1.0, p, False) for p in others), floor=-BIG_GUARD)
+
+    def _unattached(self, t: Transition, side: str, name: str, hosts: list[Any]) -> None:
+        """The move `t` with no creature for the Aura it puts onto the battlefield: the card stays
+        in the zone it would have left. Not for a card searched in a library (the search may find
+        another), nor an Aura with enter triggers of its own (`picked_enters` added their arcs)."""
+        source = next((z for z in ("gy", "hand") if any(p == f"{z}:{side}:{name}" for p, _ in t.inputs)), None)
+        if source is None or t.provenance.get("entered"):
+            return
+        inputs, outputs = list(t.inputs), list(t.outputs)
+        for arcs, gone in ((inputs, [(f"{source}:{side}:{name}", const(1)), (f"{source}:{side}", const(1))]),
+                           (outputs, self.enter_arcs(side, name, self.definitions[side][name]))):
+            for arc in gone:
+                if arc not in arcs:
+                    return
+                arcs.remove(arc)
+        self.net.add(replace(
+            t, id=f"{t.id}^none", label=f"{t.label}: no creature to enchant", inputs=inputs, outputs=outputs,
+            reads=[*t.reads, (f"{source}:{side}:{name}", const(1))],
+            guards=[*t.guards, self._no_host(hosts, {q for q, *_ in hosts})], provenance={**t.provenance}))
 
     def land_attach_variants(self, base: Transition, side: str, name: str) -> list[Transition]:
         """An Aura that enchants a land (`_enchants_land`): one cast per land of its controller's,

@@ -399,6 +399,8 @@ class StaticsBuilder(BuilderCore):
         self.attach_arcs: dict[tuple[str, str], list[tuple[str, list[tuple[str, Expr]], list[tuple[str, Expr]],
                                                           list[tuple[str, Expr]]]]] = defaultdict(list)
         """Per Aura, the arcs of each attachment its cast makes: (kind, inputs, reads, outputs)."""
+        self._host_guards: list[tuple[Guard, list[tuple[str, str]]]] = []
+        """Guards "no creature an Aura may enchant is there" (`_no_host`), and those kinds."""
         self.activation_conditions: list[tuple[str, str, int, Mapping[str, Any]]] = []
         """Per side and Aura: the power and keywords it gives the creature it enchants."""
         self.count_filters: dict[str, tuple[tuple[str, ...], Any]] = {}

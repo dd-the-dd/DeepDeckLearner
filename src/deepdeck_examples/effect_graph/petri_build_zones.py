@@ -389,9 +389,14 @@ class ZonesBuilder(TargetsBuilder):
         """A card a pick puts onto the battlefield (returned from a graveyard, put from a hand or
         a library) has its enter triggers there, as when it is cast (`self.etb`): its arcs, and a
         variant per target they choose. Run once every card's triggers are read (`only`: on
-        these moves alone)."""
-        for t in list(self.net.transitions.values() if only is None else only):
-            self._picked_enter(t)
+        these moves alone). An enter trigger that waits (`_pending_enter`) may put a card there
+        itself, which has its own: the moves made are read too, until none is new."""
+        moves = list(self.net.transitions.values() if only is None else only)
+        while moves:
+            known = set(self.net.transitions)
+            for t in moves:
+                self._picked_enter(t)
+            moves = [t for tid, t in list(self.net.transitions.items()) if tid not in known]
 
     def _picked_enter(self, t: Transition) -> None:
         """The enter triggers of the cards the move `t` picks onto the battlefield (`picked_enters`):
@@ -544,9 +549,15 @@ class ZonesBuilder(TargetsBuilder):
             list[tuple[str, Expr]], list[tuple[str, Expr]], list[tuple[str, Expr]]]:
         """The arcs of an Aura's attachment (`attach_arcs`, made on a ready creature) on a
         creature of `kind` in `zone`: one that just arrived stays so (a derived kind arrives in
-        `new` too), unless the Aura grants haste, which readies it."""
+        `new` too), unless the Aura grants haste, which readies it. A tapped or attacking one
+        stays tapped or attacking."""
         if zone == "bf":
             return list(inputs), list(reads), list(outputs)
+        if zone != "new":
+            def there(arcs: list[tuple[str, Expr]]) -> list[tuple[str, Expr]]:
+                return [(f"{zone}:{p[3:]}" if p.startswith(f"bf:{q}:") else p, w) for p, w in arcs]
+
+            return there(inputs), there(reads), there(outputs)
         ready, new = f"bf:{q}:{kind}", f"new:{q}:{kind}"
         ins = [(new if p == ready else p, w) for p, w in inputs]
         rds = [(p, w) for p, w in reads if p != ready]
