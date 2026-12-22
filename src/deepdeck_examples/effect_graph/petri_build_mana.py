@@ -148,7 +148,7 @@ class ManaBuilder(EffectsBuilder):
         generic = None
         zone = str(rule.get("activationZone") or "battlefield")
         here = {"hand": "hand", "graveyard": "gy"}.get(zone, "bf")
-        tapped = sacrificed = discarded = False
+        tapped = sacrificed = discarded = exiled = False
         for cost in rule.get("costs") or []:
             if not isinstance(cost, Mapping):
                 continue
@@ -158,6 +158,7 @@ class ManaBuilder(EffectsBuilder):
                 tapped = True
             elif kind in {"sacrificePermanent", "exileSource"} and own:
                 sacrificed = True
+                exiled = kind == "exileSource"  # it goes to exile: it leaves, it does not die
             elif kind == "payMana":
                 arcs, generic = self.mana_cost_arcs(side, cost.get("manaCost"))
                 inputs += arcs
@@ -201,7 +202,11 @@ class ManaBuilder(EffectsBuilder):
                     inputs.append((f"bf:{side}:{name}", const(1)))
                 else:
                     outputs.remove((f"tapped:{side}:{name}", const(1)))
-                if name not in self.pieces[side]:  # a token ceases to exist (CR 111.7)
+                if exiled:
+                    outputs += [] if name in self.pieces[side] else [(f"exile:{side}", const(1))]
+                    if _is_type(self.definitions[side].get(name) or {}, "Creature"):
+                        inputs.append((f"creatures:{side}", const(1)))
+                elif name not in self.pieces[side]:  # a token ceases to exist (CR 111.7)
                     outputs += [(f"gy:{side}:{name}", const(1)), (f"gy:{side}", const(1))]
                 inputs.append((f"perms:{side}", const(1)))
                 if name in self.pieces[side] and _is_type(self.definitions[side][name], "Artifact"):
