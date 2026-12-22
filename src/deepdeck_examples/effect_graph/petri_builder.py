@@ -230,6 +230,7 @@ class NetBuilder(BatchBuilder):
         self.marks_follow()
         self.generic_splits()
         self.life_gain_prohibited()
+        self.opponent_cast_order()
         for guard, side, card, present in self._presence_guards:
             guard.rhs = self._presence_rhs(side, card, present)  # every kind of the card now known
         self.host_guards()

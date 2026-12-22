@@ -40,6 +40,7 @@ from .petri_net import (
     carried_const,
     const,
     expr_reads,
+    mark_approximate,
 )
 from .petri_zones import BATTLEFIELD_ZONES, IN_PLAY_ZONES, _other, sorcery_window
 
@@ -291,7 +292,7 @@ class StackBuilder(CombatBuilder):
         side = "me"
         if t.side != side or t.kind not in {"cast", "activate"}:
             return False
-        if self._cast_triggers(t):
+        if self._cast_triggers(t) or t.provenance.get("prowess"):
             return True
         gone, cards = self._cost_kinds(t)
         if cards and self.listeners.get(f"playerDiscardedCard:{side}"):
@@ -329,6 +330,30 @@ class StackBuilder(CombatBuilder):
             self.net.unclassified["castTriggers:colorsSpent"] = 1  # one of the net's limits
             return []
         return fed
+
+    def opponent_cast_order(self) -> None:
+        """The opponent's cast is one step: its effect is there when the "whenever a player casts a
+        spell" triggers it sets off resolve, though they resolve first (CR 603.3b). Where a trigger
+        reads what the effect changes, a cast is marked as an approximation (`approxCastOrder`): for
+        a trigger of theirs, only what the effect takes away (more of it is better for them); for
+        one of mine, whatever it changes. Run once every trigger is built."""
+        side = _other("me")
+        fed = {place: str(place.split(":")[1]) for place, _, _ in self.listeners.get(f"spellCast:{side}", [])}
+        reads: dict[str, set[str]] = defaultdict(set)
+        for t in self.net.transitions.values() if fed else ():
+            for place in {p.split("@", 1)[0] for p, _ in t.inputs} & set(fed) if t.kind == "trigger" else ():
+                reads[place] |= {p for _, w in (*t.inputs, *t.outputs) for p in expr_reads(w)} | \
+                    {p for p, _ in t.reads} | {p for g in t.guards for p in (g.place, *expr_reads(g.rhs))}
+        apart = ("trig:", "mana:", "hand:", "storm:", "phase:", "window:", "stack:")  # its costs, and no board
+        for t in list(self.net.transitions.values()) if fed else ():
+            if t.kind != "cast" or t.side != side:
+                continue
+            taken = {p for p, _ in t.inputs} | set(t.resets) | {p for p, _ in t.transfers}
+            changed = taken | {p for p, _ in t.outputs} | {p for _, p in t.transfers}
+            touched = {p for place in {p.split("@", 1)[0] for p, _ in t.outputs} & set(fed)
+                       for p in reads[place] & (changed if fed[place] == "me" else taken)}
+            if any(not p.startswith(apart) for p in touched):
+                self.net.add(mark_approximate(self.net, t, "CastOrder", "a trigger of the cast reads what its effect changes"))
 
     def _costs_paid(self, mark: str, base: Transition, variants: Sequence[Transition]) -> tuple[
             list[tuple[str, Expr]], list[Transition]]:

@@ -427,7 +427,11 @@ class AbilitiesBuilder(CastsBuilder):
     def prowess(self) -> None:
         """Prowess (CR 702.108): each noncreature spell its controller casts gives each creature
         with it +1/+1 until end of turn, on its kind's `boostEot` and `toughEot` while one is on the
-        battlefield. Run once every kind is registered (the derived ones included)."""
+        battlefield. The bonus is there before the spell resolves (CR 603.3b). A spell of mine waits
+        on the stack (`_cost_sets_off`, by the `prowess` mark), so the opponent may answer while the
+        creature is still small. A spell of the opponent's is one step, and what it reads of the
+        creature's power counts the bonus. Run once every kind is registered (the derived ones
+        included)."""
         kinds: dict[str, list[str]] = defaultdict(list)
         for (q, kind), info in sorted(self.net.kinds.items()):
             definition = self.definitions.get(q, {}).get(str(info.get("base") or kind)) or \
@@ -439,6 +443,11 @@ class AbilitiesBuilder(CastsBuilder):
             definition = self.definitions.get(side, {}).get(str(t.card)) if t.kind == "cast" else None
             if definition is None or _is_type(definition, "Creature"):
                 continue
+            if kinds.get(side) and side == "me":
+                t.provenance = {**t.provenance, "prowess": True}
+            elif kinds.get(side):
+                grown = {p: Lin(1.0, ((1.0, p, False),)) for p in (f"boostEot:{side}:{kind}" for kind in kinds[side])}
+                t.outputs = _bind_arcs(t.outputs, grown)
             for kind in kinds.get(side, []):
                 there = Lin(0.0, tuple((1.0, f"{zone}:{side}:{kind}", False) for zone in BATTLEFIELD_ZONES))
                 t.outputs += [(f"boostEot:{side}:{kind}", Least(const(1.0), there)),
