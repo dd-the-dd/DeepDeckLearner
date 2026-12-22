@@ -533,11 +533,18 @@ class NetPlannerAgent(Agent):
                 plan["todo"].pop(index)
                 self._explain(decision, action.label or action.id, plan["net"], plan["result"])
                 return decision.choose(action)
+        if plan["todo"]:  # the plan declares these, the Engine offers none of them
+            left, plan["todo"] = plan["todo"], []
+            self._undeclared(decision, left)
         if finish is None:
             self._unmapped(f"no finish ({decision.kind})")
             return await self._fall_back(decision, "unmapped", plan["result"])
         self._explain(decision, finish.label or finish.id, plan["net"], plan["result"])
         return decision.choose(finish)
+
+    def _undeclared(self, decision: Decision, left: Sequence[tuple[str | None, str | None]]) -> None:
+        """The plan declares these attackers or blockers and no legal action does."""
+        self.counters[f"combat.undeclared.{decision.kind}"] += len(left)
 
     async def _combat_plan(self, decision: Decision) -> dict[str, Any]:
         """The declarations of this combat from the plan's steps before its first pass:
