@@ -122,19 +122,28 @@ class Mover:
                       for t in [*self.choices, *self.forced]}
         """Places (other than mana) each move needs a token from: a quick test before its arcs."""
         self.tap_first: dict[str, list[Transition]] = {}
-        """A land play that returns a tapped land of mine to my hand (a bounce land's `@tapped`
-        variant): the mana abilities that tap that land, one of which goes first as the move's
-        payment, its mana left in the pool (`tapped_first`). Its tapped land is no need of the move."""
+        """A move that takes a tapped mana source of mine off the battlefield (a bounce land's `@tapped`
+        land play, a spell or an ability that returns, exiles or sacrifices one): the mana abilities
+        that tap that source, one of which goes first in the move's payment, its mana left in the
+        pool (`tapped_first`). Its tapped source is no need of the move."""
+        self.tap_place: dict[str, str] = {}
+        """The place of the tapped source each move of `tap_first` takes."""
         for t in self.choices:
-            if t.kind != "land":
+            if t.kind not in {"land", "cast", "activate"}:
                 continue
             for place, _ in t.inputs:
-                if place.startswith(f"tapped:{player}:"):
-                    ready = f"bf:{player}:{place.split(':', 2)[2]}"
-                    taps = [m for m in self.mana if any(p == ready for p, _ in m.inputs)]
-                    if taps:
-                        self.tap_first[t.id] = taps
-                        self.needs[t.id] = self.needs[t.id] - {place}
+                if not place.startswith(f"tapped:{player}:"):
+                    continue
+                source = place.split(":", 2)[2]
+                if t.kind != "land" and any(p == f"{zone}:{player}:{source}" for p, _ in t.outputs
+                                            for zone in BATTLEFIELD_ZONES):
+                    continue  # it stays on the battlefield (untapped, say): its mana can be made after
+                taps = [m for m in self.mana if any(p == f"bf:{player}:{source}" for p, _ in m.inputs)]
+                if taps:
+                    self.tap_first[t.id] = taps
+                    self.tap_place[t.id] = place
+                    self.needs[t.id] = self.needs[t.id] - {place}
+                    break
         # each move under one place it needs (the one fewest moves need): a marking only looks at
         # the moves whose anchor holds tokens, in the pool's order (choices, then forced moves)
         pool = [*self.choices, *self.forced]
@@ -459,18 +468,30 @@ class Mover:
         return True
 
     def tapped_first(self, marking: Mapping[str, float], t: Transition) -> list[list[Step]]:
-        """A land play that returns a tapped land of mine (`tap_first`), that land untapped: one
-        payment per class of its mana abilities that taps it first (its mana stays in the pool);
-        [] when none makes the play enabled."""
+        """A move that takes a tapped source of mine off the battlefield (`tap_first`), that source
+        untapped: the payments that tap it first, one class of its mana abilities at a time, then
+        pay what the move still costs (what is left of its mana stays in the pool); [] when none
+        makes the move enabled."""
         out: list[list[Step]] = []
         groups: set[int] = set()
         for m in self.tap_first[t.id]:
             if self.mana_group[m.id] in groups or not self.net.enabled(marking, m):
                 continue
-            if self.net.enabled(self.net.fire(marking, m), t):
+            tapped = self.net.fire(marking, m)
+            if self.all_payments:
+                rest = self.payments(tapped, t)
+            else:
+                greedy = self.with_mana(tapped, t)
+                rest = [] if greedy is None else [greedy]
+            if rest:
                 groups.add(self.mana_group[m.id])
-                out.append([Step(m.id)])
+                out += [[Step(m.id), *steps] for steps in rest]
         return out
+
+    def _untapped_source(self, marking: Mapping[str, float], t: Transition) -> bool:
+        """`t` takes a tapped source of mine (`tap_first`) and none is tapped yet: one is tapped
+        first, as part of the payment (`tapped_first`)."""
+        return t.id in self.tap_first and marking.get(self.tap_place[t.id], 0.0) < 1
 
     def scarce_first(self, marking: Mapping[str, float], payments: list[list[Step]], t: Transition) -> list[Step]:
         """The payment searched first: the one that leaves the most of the scarcest colour, as
@@ -540,10 +561,10 @@ class Mover:
                 and self._has_payment(marking, t)]
 
     def _has_payment(self, marking: Mapping[str, float], t: Transition) -> bool:
-        """Whether `moves` makes at least one move of `t`: a land play that returns a tapped land
-        of mine has one when that land tapped first enables it (`tapped_first`); any other move
+        """Whether `moves` makes at least one move of `t`: a move that takes a tapped source
+        of mine has one when tapping that source first enables it (`tapped_first`); any other move
         when its greedy payment is not None (a move's payments are [] exactly then, `payments`)."""
-        if t.id in self.tap_first and not self.net.enabled(marking, t):
+        if self._untapped_source(marking, t):
             return bool(self.tapped_first(marking, t))
         return self.with_mana(marking, t) is not None
 
@@ -588,8 +609,11 @@ class Mover:
             if t.kind == "assign":
                 assigns.append(t)  # all of a combat's assignments are one move (`assignments`)
                 continue
-            if t.id in self.tap_first and not self.net.enabled(marking, t):
+            if self._untapped_source(marking, t):
                 payments = self.tapped_first(marking, t)
+                if greedy_only and t.kind != "land" and len(payments) > 1:
+                    payments = [self.scarce_first(marking, payments, t)]
+                    self.held_back = True
             elif self.all_payments:
                 payments = self.payments(marking, t)
                 if greedy_only and len(payments) > 1:
