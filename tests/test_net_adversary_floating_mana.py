@@ -159,3 +159,21 @@ def test_the_follower_taps_the_land_then_plays_the_bounce_land() -> None:
     assert {a.id for a in agent._matching(decision, net, plan[0])} == {"mana-s1"}
     _, result = agent._search(decision)
     assert result.plan == plan[1:] and {a.id for a in agent._matching(decision, net, plan[1])} == {"play-b1"}
+
+
+def test_the_taps_whose_mana_floats_are_made_last() -> None:
+    # the Engine spends the pool in the order it was made: Twin's U first in it would pay Big
+    # Bolt's generic, where the plan keeps it for the blue Bolt it draws
+    from deepdeck_examples.effect_graph.search import Step
+    from deepdeck_examples.net_adversary import _floating_taps_last
+
+    net, marking = _floating(6)
+    twin = next(t for t in net.transitions if t.startswith("mana:me:Twin"))
+    plain = next(t for t in net.transitions if t.startswith("mana:me:Plain"))
+    after = [Step("cast:me:Big Bolt"), Step("draw:me:Blue Bolt@top"), Step("cast:me:Blue Bolt")]
+    plan = [Step(twin), Step(plain), Step(plain), *after]
+    ordered = _floating_taps_last(net, net.settle(marking), plan)
+    assert ordered == [Step(plain), Step(plain), Step(twin), *after]
+    # a payment that keeps nothing stays in the plan's order
+    minimal = [Step(twin), Step(plain), *after[:1]]
+    assert _floating_taps_last(net, net.settle(marking), minimal) == minimal
