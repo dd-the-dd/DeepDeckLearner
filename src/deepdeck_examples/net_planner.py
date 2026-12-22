@@ -37,6 +37,7 @@ from .effect_graph.petri import (
     known_library_depth,
     marking_from_decision,
 )
+from .effect_graph.petri_ir import _keywords
 from .effect_graph.search import NetSearch, SearchResult, Step
 from .phase_clock import PhaseClock
 
@@ -114,7 +115,8 @@ def _permanent_state(game: Game, instance_id: str) -> str | None:
     stats = all_stats.get(instance_id) if isinstance(all_stats, Mapping) else None
     stats = stats if isinstance(stats, Mapping) else {}
     creature = "Creature" in card.type_line or "currentPower" in stats
-    keywords = [*(stats.get("keywords") or ()), *(card.definition.get("keywords") or ())]
+    # the haste riot gave is a rule of the card itself (the Engine adds it to its definition)
+    keywords = [*(stats.get("keywords") or ()), *(card.definition.get("keywords") or ()), *_keywords(card.definition)]
     sick = bool(card.raw.get("summoningSick") or card.raw.get("summoningSickness")) and creature and \
         not any("haste" in str(k).casefold() for k in keywords)
     return "new" if sick else "bf"

@@ -338,11 +338,14 @@ class AbilitiesBuilder(CastsBuilder):
     def derived_abilities(self) -> None:
         """A creature moved to a derived kind (`kind+keyword`: a keyword it gained) keeps its
         activated and mana abilities: each one whose source is the card's own kind gets a copy
-        whose source is the derived kind, on the derived kind's places (`^<derived>`). Run once
-        every activation is built. Not a kind that lost all its abilities (`_blank_kind`)."""
+        whose source is the derived kind, on the derived kind's places (`^<derived>`). So does one
+        that entered or returned with counters (`counted_kind`). Run once every activation is
+        built. Not a kind that lost all its abilities (`_blank_kind`). A cost that sacrifices
+        another copy of the card (`sacrificesTwin`) keeps the kind it sacrifices: only the source
+        is the derived kind."""
         derived: dict[tuple[str, str], list[str]] = defaultdict(list)
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if info.get("parents") and info.get("card") and kind != info.get("card") and not info.get("blank"):
+            if (info.get("parents") or info.get("counted")) and info.get("card") and kind != info.get("card") and not info.get("blank"):
                 derived[(q, str(info["card"]))].append(kind)
         if not derived:
             return
@@ -354,16 +357,22 @@ class AbilitiesBuilder(CastsBuilder):
             own = {f"{zone}:{side}:{card}"
                    for zone in (*BATTLEFIELD_ZONES, "done", "struck", "blockedKind", "boostEot", "toughEot")}
             kinds = derived.get((side, card), [])
+            twin = bool(t.provenance.get("sacrificesTwin"))
+            # the source's own arc comes first: an input when it is tapped, else a read
+            source = next((i for i, (p, _) in enumerate(t.inputs) if p in own), None) \
+                if twin and not any(p in own for p, _ in t.reads) else None
             if not any(p in own for p, _ in (*t.inputs, *t.reads)) or \
-                    any(p.split(":", 2)[2:] == [k] for p, _ in (*t.inputs, *t.reads, *t.outputs) for k in kinds):
+                    any(p.split(":", 2)[2:] == [k] for p, _ in (*([] if twin else t.inputs), *t.reads, *t.outputs)
+                        for k in kinds):
                 continue  # not from its own kind, or a move that already reaches a derived kind (its grant)
             for kind in kinds:
                 to = {p: f"{p.rsplit(':', 1)[0]}:{kind}" for p in own}
 
                 self.net.add(Transition(
                     f"{t.id}^{kind}", t.kind, t.side, t.card, f"{t.label} ({kind})",
-                    inputs=_renamed_arcs(t.inputs, to), reads=_renamed_arcs(t.reads, to), guards=list(t.guards),
-                    outputs=_renamed_arcs(t.outputs, to),
+                    inputs=[(to.get(p, p) if i == source else p, w) for i, (p, w) in enumerate(t.inputs)] if twin
+                    else _renamed_arcs(t.inputs, to),
+                    reads=_renamed_arcs(t.reads, to), guards=list(t.guards), outputs=_renamed_arcs(t.outputs, to),
                     resets=list(t.resets), generic=t.generic, max_fires=t.max_fires, urgent=t.urgent,
                     provenance={**t.provenance, "sourceKind": kind}))
 
