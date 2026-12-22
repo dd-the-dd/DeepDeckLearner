@@ -1276,6 +1276,8 @@ A spell of mine kept on the stack for a copy effect is another mechanism, always
   later spell. So the follower makes the plan's taps once that trigger is on top of the stack, and
   passes after them. The trigger's number, payment and target are read past those taps, also when a
   response of mine was cast above it.
+- The Engine's dredge offer is answered with a plain draw when the plan draws, and a trigger that puts a
+  card of my graveyard on top of my library is given the plan's card.
 - The plan's target narrows the Engine's actions to that creature: for a removal, a keyword
   or an Aura, it is the creature the proof chose.
 
