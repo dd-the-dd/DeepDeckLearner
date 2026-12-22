@@ -162,12 +162,18 @@ def marking_from_decision(net: PetriNet, decision: Mapping[str, Any], *,
     died_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
                              if isinstance(e, Mapping) and e.get("kind") == "permanentDied"
                              and e.get("turnNumber") == turn and (e.get("detail") or {}).get("wasCreature"))
+    # "if a permanent you controlled left the battlefield this turn" (`_events_this_turn`)
+    left_this_turn = Counter(str(e.get("playerId")) for e in observation.get("events") or []
+                             if isinstance(e, Mapping) and e.get("kind") == "permanentLeftBattlefield"
+                             and e.get("turnNumber") == turn)
     for side in net.players:
         player = sides.get(side, {})
         if attackers_this_turn.get(str(player.get("id"))):
             marking[f"attacked:{side}"] = float(attackers_this_turn[str(player.get("id"))])
         if died_this_turn.get(str(player.get("id"))):
             marking[f"creaturesDied:{side}"] = float(died_this_turn[str(player.get("id"))])
+        if left_this_turn.get(str(player.get("id"))):
+            marking[f"leftThisTurn:{side}"] = float(left_this_turn[str(player.get("id"))])
         if player.get("hasLost"):
             marking[f"Lost:{side}"] = 1
         else:

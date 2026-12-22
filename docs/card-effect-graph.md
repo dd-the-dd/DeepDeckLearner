@@ -1223,6 +1223,12 @@ moves it makes until none is new).
 Size: about four moves per return and creature kind of the Aura's side, one per kind of the other side. Not read: vigilance
 gained by a creature that attacks already.
 
+#### "A permanent you controlled left the battlefield this turn"
+
+`leftThisTurn:side` counts them in the net (`left_this_turn`) and guards the enter triggers with that
+condition. The reader fills it from the turn's `permanentLeftBattlefield` events, so a position read
+later in the turn still has the condition met, as it does for `creaturesDied`.
+
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
 While a trigger of mine waits (`trig:`), my only moves are its resolutions (`triggers_first`). With
