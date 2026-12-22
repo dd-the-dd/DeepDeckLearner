@@ -45,7 +45,7 @@ def _recall(net: PetriNet, marking: dict[str, float], way: str) -> dict[str, flo
 
 def test_both_blockers_of_a_kind_go_back_to_hand_and_the_attacker_stays_blocked() -> None:
     net, marking = _blocked("block:me:Giant:opponent:Scout", "block:me:Giant:opponent:Scout#help", scouts=2)
-    after = _recall(net, _recall(net, marking, "first"), "help")
+    after = _recall(net, _recall(net, marking, "help"), "only")
     assert after.get("hand:opponent:Scout") == 2 and after.get("creatures:opponent") == 1
     assert not after.get("blocking:opponent:Scout")
     assert after.get("pair:me:Giant:opponent:Scout") == 1 and after.get("blockedKind:me:Giant") == 1
@@ -54,9 +54,20 @@ def test_both_blockers_of_a_kind_go_back_to_hand_and_the_attacker_stays_blocked(
 
 def test_with_its_only_blocker_gone_the_attacker_deals_no_damage_to_another_creature() -> None:
     net, marking = _blocked("block:me:Giant:opponent:Scout", scouts=2)  # the other Scout stays home
-    after = _recall(net, marking, "first")
+    after = _recall(net, marking, "only")
     assert not after.get("owedA:me:Giant:opponent:Scout")
     assert after.get("bf:opponent:Scout") == 1 and after.get("creatures:opponent") == 2
+
+
+def test_with_another_blocker_left_the_attacker_strikes_that_one() -> None:
+    net, marking = _blocked("block:me:Giant:opponent:Scout", "block:me:Giant:opponent:Ogre#help", scouts=1)
+    assert not any(t.id.endswith("@blocking:Giant:only") and net.enabled(marking, t)
+                   for t in net.transitions.values())
+    after = _recall(net, marking, "first>Ogre")
+    assert after.get("pair:me:Giant:opponent:Ogre") == 1 and after.get("blockedKind:me:Giant") == 1
+    assert after.get("owedA:me:Giant:opponent:Ogre") == 1 and not after.get("owedA:me:Giant:opponent:Scout")
+    assert after.get("owedB:me:Giant:opponent:Ogre:Ogre") == 1
+    assert not after.get("helped:me:Giant") and not after.get("owedH:me:Giant:opponent:Ogre")
 
 
 def test_no_such_move_without_a_block() -> None:

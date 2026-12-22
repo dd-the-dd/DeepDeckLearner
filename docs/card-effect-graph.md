@@ -1243,11 +1243,12 @@ is a choice the net does not make: with the top cards known, none is named in th
 #### A removal aimed at a creature that blocks (`removed_blockers`)
 
 Once blocks are declared, an instant that destroys, exiles or returns a creature may take one that
-blocks my attacker: it leaves combat with its strikes, and the attacker stays blocked. There is one
-variant per attacker kind it may be blocking, as the first blocker or as one that joined
-(`...@blocking:<attacker>:first`, `:help`). With its first blocker gone the attacker deals no damage,
-unless its damage was already divided. Not covered: a blocker of a menace pair, a trampler's damage
-over an empty block, and a player saving a blocker of their own.
+blocks my attacker: it leaves combat with its strikes, and the attacker stays blocked. The variants
+(`...@blocking:<attacker>:<way>`) say how it was blocking: `help` for a creature that joined, `only`
+for the one blocker (the attacker then deals no damage), `first>c` for the first of several, whose
+place another blocker `c` takes, so the attacker still strikes the blockers left. It comes before
+the attacker's damage is divided. Not covered: a blocker of a menace pair, the only blocker of a
+trampler, two blocked attackers of one kind for `first>c`, and a player saving their own blocker.
 
 #### Acting while my own trigger waits (`DEEPDECK_HOLD_PRIORITY`, off by default)
 
