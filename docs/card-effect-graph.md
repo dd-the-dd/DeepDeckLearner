@@ -1223,6 +1223,14 @@ A creature that watches others die ("whenever another creature you control dies"
 that has its abilities (`_copies_of`): its own, one derived from it and its token copies, those dying in the
 same check included.
 
+#### A trigger acts on the very card its event names (`event_objects_kept`)
+
+"Exile it", "return that card": the trigger names one object. Once that card left the zone it was put
+into, the trigger does nothing, even when the card has died again since (CR 400.7). The net counts cards
+by name, so beside each such trigger place it counts the cards still there that the waiting triggers name
+(`there:`), never more than the triggers waiting. Resolving needs one and takes it; any other move that
+takes a card of that name away takes one too, unless the trigger's controller can choose another.
+
 #### An Aura put onto the battlefield without being cast (`returned_auras`)
 
 An Aura a move returns from a graveyard (or puts from a hand or a library) enters attached to a

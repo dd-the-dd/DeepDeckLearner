@@ -240,6 +240,7 @@ class NetBuilder(RiotBuilder):
         self.draw_signals()
         self.stack_waits()
         self.draws_atomic()
+        self.event_objects_kept()
         self.own_trigger_order()
         merge_duplicates(self.net)
         self.net.builder_base_kinds = self.base_kinds

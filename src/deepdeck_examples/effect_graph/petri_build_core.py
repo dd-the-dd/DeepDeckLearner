@@ -511,6 +511,10 @@ class BuilderCore:
         self.card_triggers: dict[str, dict[str, Any]] = {}
         """Trigger place -> a trigger that acts on the card its event names (`_event_card_plan`):
         split per card that leaves (`card_trigger`), its side, card, ability and plan."""
+        self.event_objects: dict[str, tuple[str, str]] = {}
+        """Place of a trigger that moves the card its event names (`card_trigger`) -> its
+        controller, and the place counting the cards of that name where that one was put
+        (`event_objects_kept`)."""
         self.installed: dict[str, dict[str, Any]] = {}
         """Listener place -> a trigger an effect creates until end of turn
         (`installCreatedTrigger`, CR 603.7): its pending place, event and effect path."""
