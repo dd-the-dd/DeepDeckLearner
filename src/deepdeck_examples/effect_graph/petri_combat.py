@@ -24,7 +24,7 @@ from .petri_kinds import (
     toughness_of,
 )
 from .petri_net import ORDER, Expr, Guard, Least, Lin, PetriNet, Transition, const, tokens
-from .petri_zones import BATTLEFIELD_ZONES, COMBAT_SCRATCH, phase_place
+from .petri_zones import BATTLEFIELD_ZONES, COMBAT_SCRATCH, IDLE_ZONES, phase_place
 
 FIRST_STRIKE_PASS = "#firstStrike"
 """The suffix of the pass out of declare blockers into the first-strike damage step (`add_control_net`)."""
@@ -215,29 +215,109 @@ def add_combat(net: PetriNet) -> None:
 def _add_blocking_deaths(net: PetriNet, p: str, a: str, info: Mapping[str, Any]) -> None:
     """A blocker of kind `a` dying of the damage marked on it (`_deaths`)."""
     q = defender_of(net, p)
-    for suffix, guards, damage in _deaths(p, a, info, f"blocking:{p}:{a}"):
+    for suffix, guards, spent in _deaths(net, q, p, a, info, f"blocking:{p}:{a}"):
         net.add(Transition(
             f"die:{p}:{a}:blocking{suffix}", "die", p, info["card"], f"{a} dies blocking", urgent=True, guards=guards,
-            inputs=[(f"dmg:{p}:{a}", damage), (f"blocking:{p}:{a}", const(1)), *_dies(p)],
+            inputs=[*spent, (f"blocking:{p}:{a}", const(1)), *_dies(p)],
             # it absorbs no more damage from the attacker it blocked (a later damage step)
             outputs=[*_to_graveyard(p, info), (net.place(f"fallen:{q}:{p}:{a}", "combat", q), const(1))],
         ))
 
 
-def _deaths(p: str, a: str, info: Mapping[str, Any], fellows: str) -> list[tuple[str, list[Guard], Expr]]:
-    """The ways a creature of a kind dies of the damage marked on the kind: (id suffix, guards, the
-    damage it takes away). Damage beyond lethal leaves with the creature (CR 704.5g, 120.6). The
-    kind's damage is one place: the dying creature takes all of it, unless what is marked could
-    kill a second creature of the kind in its situation (`fellows` counts them: two blockers of
-    the kind, two blocked attackers), then it takes its toughness and leaves the rest."""
+def _apart(side: str) -> bool:
+    """Whether the damage of two creatures of one of `side`'s kinds is kept from adding up in combat:
+    the opponent's, whose deaths a proof of mine rests on. Mine stay pooled: they die too soon."""
+    return side != "me"
+
+
+def _struck(net: PetriNet, attacking: str, side: str, kind: str, dealt: Expr, left: Lin,
+            alone: bool) -> list[tuple[str, Expr]]:
+    """A combat strike on a creature of `side`'s kind (`_apart`), besides the damage it marks: that
+    one was made (`struckOnce`) and, when no other strike of this combat may be on the same creature
+    (`alone`), whether it is lethal by itself (`fatal`: 1 or 0)."""
+    if not _apart(side):
+        return []
+    out: list[tuple[str, Expr]] = [(net.place(f"struckOnce:{attacking}:{side}:{kind}", "combat", attacking), const(1))]
+    if alone:
+        out.append((net.place(f"fatal:{attacking}:{side}:{kind}", "combat", attacking), _lethal_alone(dealt, left)))
+    return out
+
+
+def _lethal_alone(dealt: Expr, left: Lin) -> Expr:
+    """1 when `dealt` reaches `left`, else 0."""
+    if isinstance(dealt, Least):
+        return Least(_lethal_alone(dealt.a, left), _lethal_alone(dealt.b, left))
+    assert isinstance(dealt, Lin)
+    steep = 1e4  # a kind's bonus is an average: no part of a creature counts
+    return Least(const(1), Lin(1.0 + steep * (dealt.const - left.const),
+                               (*((steep * c, place, h) for c, place, h in dealt.terms),
+                                *((-steep * c, place, h) for c, place, h in left.terms)), floor=0.0))
+
+
+def certain_damage(net: PetriNet, attacking: str, side: str, kind: str) -> Expr:
+    """The damage marked on `side`'s kind that is on the creature a trampler of `attacking` meets: for a
+    kind kept apart (`_apart`), only when none of its creatures stays out of the fight and no two of
+    them are the first blockers of an attacker, else a twin may carry it."""
+    marked = tokens(f"dmg:{side}:{kind}")
+    if not _apart(side):
+        return marked
+    big = 1e6
+    first = [place for place in net.places if place.startswith(f"firstB:{attacking}:")
+             and place.endswith(f":{side}:{kind}")]
+    fights = Lin(2 * big, tuple((-big, place, False) for place in first), floor=0.0)
+    return Least(marked, Least(Lin(big, tuple((-big, place, False) for place in _idle(side, kind)), floor=0.0), fights))
+
+
+def _idle(side: str, kind: str) -> list[str]:
+    """Where a kind's creatures that fight nobody are as blocks end: at rest, or attacking unblocked."""
+    return [f"{zone}:{side}:{kind}" for zone in (*IDLE_ZONES, "atk")]
+
+
+def _forget_twins_damage(net: PetriNet, t: Transition, attacking: str) -> None:
+    """The pass out of the declare-blockers step: the damage a kind kept apart (`_apart`) already
+    has leaves when one of its creatures fights and there is another, fighting or not. Which one
+    meets which was not my choice alone, and the strikes may be on another than the damaged one."""
+    big = 1e6
+    for (side, kind) in list(net.kinds):
+        fighting = f"{'blockedKind' if side == attacking else 'blocking'}:{side}:{kind}"
+        marked = f"dmg:{side}:{kind}"
+        if _apart(side) and fighting in net.places and marked in net.places:
+            others = Lin(-big, tuple((big, place, False) for place in (*_idle(side, kind), fighting)), floor=0.0)
+            t.inputs.append((marked, Least(tokens(marked), Least(others, tokens(fighting, big)))))
+
+
+def _deaths(net: PetriNet, attacking: str, p: str, a: str, info: Mapping[str, Any],
+            fellows: str) -> list[tuple[str, list[Guard], list[tuple[str, Expr]]]]:
+    """The ways a creature of a kind dies of the damage marked on the kind: (id suffix, guards, what
+    it takes away). Damage beyond lethal leaves with the creature (CR 704.5g, 120.6). The kind's
+    damage is one place, and `fellows` counts its creatures in the same situation (two blockers of
+    the kind, two blocked attackers).
+
+    Mine: the dying creature takes all of the damage, unless what is marked could kill a second one,
+    then it takes its toughness and leaves the rest. Damage dealt to two of them adds up, which
+    kills too soon.
+
+    The opponent's (`_apart`): alone in its situation, the same. With fellows, only a strike lethal
+    by itself kills (`fatal`), one creature each; after two strikes the net does not know which of
+    them has the rest, so it is forgotten (`:apart`): they live longer than they should, never shorter."""
     toughness = toughness_left(p, a, info)
     marked = f"dmg:{p}:{a}"
+    if _apart(p):
+        struck = net.place(f"struckOnce:{attacking}:{p}:{a}", "combat", attacking)
+        fatal = net.place(f"fatal:{attacking}:{p}:{a}", "combat", attacking)
+        net.add(Transition(
+            f"{struck}:apart", "clear", p, info["card"], f"which {a} has the damage is not known", urgent=True,
+            inputs=[(struck, const(2))], guards=[Guard(fellows, ">=", const(2))], resets=[struck, marked]))
+        return [("", [Guard(marked, ">=", toughness), Guard(fellows, "<=", const(1))],
+                 [(marked, tokens(marked)), (struck, tokens(struck)), (fatal, tokens(fatal))]),
+                ("#more", [Guard(fatal, ">=", const(1)), Guard(struck, "<=", const(1))],
+                 [(marked, tokens(marked)), (struck, tokens(struck)), (fatal, const(1))])]
     twice_less = Lin(2 * toughness.const - 1e-6, tuple((2 * c, place, h) for c, place, h in toughness.terms),
                      floor=-1e9)
     twice = Lin(2 * toughness.const, tuple((2 * c, place, h) for c, place, h in toughness.terms), floor=0.0)
-    return [("", [Guard(marked, ">=", toughness), Guard(marked, "<=", twice_less)], tokens(marked)),
-            ("#alone", [Guard(marked, ">=", twice), Guard(fellows, "<=", const(1))], tokens(marked)),
-            ("#more", [Guard(marked, ">=", twice), Guard(fellows, ">=", const(2))], toughness)]
+    return [("", [Guard(marked, ">=", toughness), Guard(marked, "<=", twice_less)], [(marked, tokens(marked))]),
+            ("#alone", [Guard(marked, ">=", twice), Guard(fellows, "<=", const(1))], [(marked, tokens(marked))]),
+            ("#more", [Guard(marked, ">=", twice), Guard(fellows, ">=", const(2))], [(marked, toughness)])]
 
 
 def _dies(side: str) -> list[tuple[str, Expr]]:
@@ -325,10 +405,12 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
     for i, step in enumerate(steps):
         # one strike per damage step (double strike: the first-strike step takes one of the two)
         due = [Guard(owed_a, ">=", const(len(steps) - i))]
+        struck = _struck(net, p, q, names[0], Least(const(1), power) if "deathtouch" in keywords else power,
+                         const(1.0) if "deathtouch" in keywords else tough, i == 0)
         net.add(Transition(
             f"strike:{p}:{a}:{q}:{label}:{step}", "strike", p, info["card"], f"{a} strikes {label} ({step})",
             batch=True, urgent=True, priority=1, inputs=[(owed_a, const(1))], guards=list(due),
-            reads=[(phase_place(p, step), const(1)), (pair, const(1))], outputs=list(strike_out),
+            reads=[(phase_place(p, step), const(1)), (pair, const(1))], outputs=[*strike_out, *struck],
         ))
         net.add(Transition(
             f"strike:{p}:{a}:{q}:{label}:{step}#split", "strike", p, info["card"],
@@ -349,15 +431,16 @@ def _add_blocked_pair(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q:
                 guards=[Guard(owed_b, ">=", const(len(b_steps) - i))],
                 reads=[(phase_place(p, step), const(1)), (f"blocking:{q}:{b}", const(1))],
                 outputs=[(f"dmg:{p}:{a}", dealt), *_counter_damage(net, binfo["keywords"], p, a, dealt),
+                         *_struck(net, p, p, a, dealt, toughness_left(p, a, info), i == 0 and len(names) == 1),
                          *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
                          *_doom(net, p, a, dealt, binfo["keywords"])],
             ))
-    for suffix, guards, damage in _deaths(p, a, info, f"blockedKind:{p}:{a}"):
+    for suffix, guards, spent in _deaths(net, p, p, a, info, f"blockedKind:{p}:{a}"):
         net.add(Transition(
             f"die:{p}:{a}:{q}:{label}{suffix}", "die", p, info["card"], f"{a} dies blocked by {label}",
             urgent=True, guards=guards,
             # it leaves the kind's blocked attackers: the last one takes all the damage left
-            inputs=[(f"dmg:{p}:{a}", damage), (pair, const(1)), *_dies(p),
+            inputs=[*spent, (pair, const(1)), *_dies(p),
                     (f"blockedKind:{p}:{a}", Least(const(1), tokens(f"blockedKind:{p}:{a}")))],
             outputs=_to_graveyard(p, info),
         ))
@@ -408,7 +491,8 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
             guards=[Guard(owed, ">=", Lin(1.0, ((len(h_steps) - i - 1.0, help_place, False),)))],
             reads=[(phase_place(p, step), const(1)), (help_place, const(1)), (f"blocking:{q}:{b}", const(1))],
             outputs=[(f"dmg:{p}:{a}", dealt), *([(f"lifeGained:{q}", dealt)] if _gains_life(binfo["keywords"]) else []),
-                     *_doom(net, p, a, dealt, binfo["keywords"]), *_counter_damage(net, binfo["keywords"], p, a, dealt)],
+                     *_doom(net, p, a, dealt, binfo["keywords"]), *_counter_damage(net, binfo["keywords"], p, a, dealt),
+                     *_struck(net, p, p, a, dealt, toughness_left(p, a, info), False)],
         ))
     deathtouch = "deathtouch" in info["keywords"]
     # lethal damage counts the damage already marked (CR 702.19c, 510.1c), at least 1: the
@@ -417,7 +501,7 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
     # a snapshot the passes into the damage steps take, spent by that share)
     left = toughness_left(q, b, binfo)
     carried = net.place(f"carried:{p}:{q}:{b}", "combat", p)
-    lethal: Expr = const(1.0) if deathtouch else Lin(left.const, (*left.terms, (-1.0, carried, False)), floor=1.0)
+    lethal = const(1.0) if deathtouch else Lin(left.const, (*left.terms, (-1.0, carried, False)), floor=1.0)
     pooled = tokens(pool)
     for mode, priority, taken in (("lethal", 2, Least(pooled, lethal)), ("rest", 1, pooled)):
         spent = [(carried, tokens(carried))] if mode == "lethal" and not deathtouch else []
@@ -446,7 +530,10 @@ def _add_helper(net: PetriNet, p: str, a: str, info: Mapping[str, Any], q: str, 
                 guards=[Guard(pool, ">=", const(1))],
                 outputs=[(f"dmg:{q}:{b}", left if deathtouch else taken),
                          *_counter_damage(net, info["keywords"], q, b,
-                                          left if deathtouch else taken)],
+                                          left if deathtouch else taken),
+                         *_struck(net, p, q, b, const(1) if deathtouch else taken,
+                                  lethal if deathtouch or mode == "lethal" else left,
+                                  step == steps[0])],
             ))
 
 
@@ -540,12 +627,15 @@ def combat_pass_arcs(net: PetriNet, t: Transition, player: str, step: str, nxt_s
         # reads, and how many of the kind died blocking (`_add_blocked_pair`); the damage one
         # lethal share of the kind does not need again (`_add_helper`)
         for (side, kind) in list(net.kinds):
-            for snapshot, source in (("marked", f"dmg:{side}:{kind}"), ("carried", f"dmg:{side}:{kind}"),
-                                     ("gone", f"fallen:{player}:{side}:{kind}")):
+            damage = certain_damage(net, player, side, kind)
+            for snapshot, source in (("marked", damage), ("carried", damage),
+                                     ("gone", tokens(f"fallen:{player}:{side}:{kind}"))):
                 place = f"{snapshot}:{player}:{side}:{kind}"
                 if place in net.places:
                     t.resets.append(place)
-                    t.outputs.append((place, tokens(source)))
+                    t.outputs.append((place, source))
+    if step == "declareBlockers":
+        _forget_twins_damage(net, t, player)
     if step == "endCombat":
         for (side, kind) in list(net.kinds):
             wilt = f"wilt:{side}:{kind}"
