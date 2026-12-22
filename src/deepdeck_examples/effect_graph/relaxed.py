@@ -64,6 +64,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from .cast_steps import SACRIFICE, STEP, TARGET, steps_of
 from .petri import STEPS, Expr, Least, PetriNet, Transition, Unless
 
 INF = math.inf
@@ -284,7 +285,7 @@ class Relaxation:
         kept: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
         bodies: dict[str, tuple[str, ...]] = {}
         for pid, body, places in pumps:
-            moves = tuple(dict.fromkeys(t for t in body if t in self.net.transitions))
+            moves = tuple(dict.fromkeys(s for t in body for s in steps_of(self.net, t) if s in self.net.transitions))
             needs = tuple(t for t in moves if t in self.compiled)
             grows = tuple(dict.fromkeys(places))
             if needs and grows and pid not in bodies:
@@ -715,6 +716,9 @@ class Relaxation:
     def _result(self, h: float, hmax: float, plan: dict[str, int], computed: int, jumps: int,
                 started: float, capped_by: str = "") -> HResult:
         transitions = self.net.transitions  # a pump (`set_pumps`) is no transition
+        # a cast held as steps is one action, counted on its payment (`cast_steps`)
+        h -= sum(n for tid, n in plan.items() if tid in transitions
+                 and transitions[tid].provenance.get(STEP) in (SACRIFICE, TARGET))
         passes = sum(n for tid, n in plan.items() if tid in transitions and transitions[tid].kind == "pass")
         cards = sorted({card for tid in plan if tid in transitions and (card := transitions[tid].card)})
         return HResult(h=h, hmax=hmax, actions=(h - passes) if h != INF else INF,

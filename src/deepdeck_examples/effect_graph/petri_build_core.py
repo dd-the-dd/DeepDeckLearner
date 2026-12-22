@@ -18,6 +18,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from .cast_steps import Plan
 from .petri_ir import (
     COLOR_LETTERS,
     EVENT_AMOUNTS,
@@ -248,6 +249,8 @@ class BuilderCore:
     etb: dict[str, list[Any]]
     etb_if: dict[str, list[Any]]
     untapped_lands: set[str]
+    whole_casts: frozenset[str] = frozenset()
+    """Casts not to hold as steps: a build found their variants are not the sum of steps (`cast_steps`)."""
     evoked: list[str]
     """The places of evoked creatures' waiting sacrifices (`evoke_sacrifice`)."""
 
@@ -259,6 +262,8 @@ class BuilderCore:
         self.known_depth = min(KNOWN_DEPTH_CAP, max(KNOWN_DEPTH, known_depth))
         """How many cards on top of a library the net keeps known in order (`known_library_order`)."""
         self.target_bases: dict[str, Transition] = {}
+        self.cast_plans: dict[str, Plan] = {}
+        """The casts of mine held as steps, by name: the variants made of each (`cast_steps.split`)."""
         self.holdable: set[tuple[str, str, int]] = set()
         self.paid_effects: dict[str, tuple[list[tuple[str, Expr]], int]] = {}
         """An activation of mine whose costs take permanents: what its effects give (its outputs but

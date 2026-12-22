@@ -7,7 +7,7 @@ persist).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from itertools import product
 from typing import Any
@@ -618,14 +618,15 @@ class CountersBuilder(ManaBuilder):
         return variants
 
     def own_sacrifices(self, t: Transition, side: str, name: str, where: Any, exclude_source: bool, *,
-                       counted: bool = True) -> list[Transition]:
+                       counted: bool = True, only: Collection[str] | None = None) -> list[Transition]:
         """`t` sacrificing one creature of its controller's: one variant per creature kind of
         theirs the filter accepts, in any zone it may be sacrificed from (it leaves the battlefield
         and dies). A
         quantity read on the sacrificed creature (`bound:power`, `bound:toughness`) becomes the
         power or toughness of the kind. "Another creature" (`exclude_source`) may be another copy
         of the source's card, when its controller may have one: a {T} cost already takes the
-        source's own token, any other cost waits for one copy more than it sacrifices."""
+        source's own token, any other cost waits for one copy more than it sacrifices. `only`: the
+        variants with these tags alone (what each adds to `t`'s id, `cast_steps.plan`)."""
         # the sacrifice's own count arc (the walker's `consumes`) is the sacrificed creature's
         # (`counted`: a cost the walker reads; a kicker's is not)
         own = next((arc for arc in t.inputs if arc[0] in {f"creatures:{side}", f"perms:{side}"}), None) \
@@ -646,8 +647,11 @@ class CountersBuilder(ManaBuilder):
                 continue
             stats = {"bound:power": power_of(q, kind, info), "bound:toughness": toughness_of(q, kind, info)}
             for zone in SACRIFICE_ZONES:
+                tag = f"~{kind}{'' if zone == 'bf' else '@' + zone}"
+                if only is not None and tag not in only:
+                    continue
                 variants.append(Transition(
-                    f"{t.id}~{kind}{'' if zone == 'bf' else '@' + zone}", t.kind, t.side, t.card,
+                    f"{t.id}{tag}", t.kind, t.side, t.card,
                     f"{t.label}, sacrificing {kind}",
                     inputs=[*_bind_arcs(base_inputs, stats), (f"{zone}:{q}:{kind}", const(1)), *_dies(q)],
                     reads=list(t.reads), guards=[*t.guards, *second],

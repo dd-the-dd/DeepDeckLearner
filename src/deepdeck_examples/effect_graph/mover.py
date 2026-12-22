@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from .cast_steps import STEP, SplitCast, split_casts, steps_of
 from .landmarks import arcs_of, expr_places
 from .petri import BATTLEFIELD_ZONES, ORDER, Lin, PetriNet, Transition, instant_window
 from .petri_zones import holds_priority
@@ -38,6 +39,20 @@ WAITING = ("trig:", "pending:", "kept:", "owed:", "drawReq:", "discardReq:", "eq
 have them resolve before a trigger already waiting (CR 405.5), an order the net does not keep."""
 
 
+def _placed(net: PetriNet, player: str, choices: Sequence[Transition]) -> list[tuple[int, SplitCast]]:
+    """`player`'s split casts, each with the number of `choices` before it in the net's order."""
+    casts = {cast.pay.id: cast for cast in split_casts(net) if cast.side == player}
+    out: list[tuple[int, SplitCast]] = []
+    if casts:
+        ids = {t.id for t in choices}
+        before = 0
+        for t in net.transitions.values():
+            before += 1 if t.id in ids else 0
+            if t.id in casts:
+                out.append((before, casts[t.id]))
+    return out
+
+
 def _held_resolution(t: Transition) -> bool:
     """The resolution of an activation I left waiting on the stack (`held_activations`): mine
     to choose, which one next, since nothing ends the step while it waits."""
@@ -53,14 +68,21 @@ class Mover:
                  likely_only: bool = False) -> None:
         self.net = net
         self.player = player
+        self.likely_only = likely_only
         self.choices = [t for t in net.transitions.values()
-                        if not t.urgent and t.side == player and (
+                        if not t.urgent and t.side == player and STEP not in t.provenance and (
                             (t.kind in CHOICES and t.kind != "mana"
                              and (relevant is None or t.id in relevant or t.kind == "block")
                              and not (likely_only and t.provenance.get("unlikely")))
                             or _held_resolution(t))]
         """`likely_only` leaves out the moves the net keeps only to follow the Engine (an Aura's
         bonus on the other side's creature): a search for a line does without them."""
+        self.split_casts = _placed(net, player, self.choices)
+        """The casts of mine held as steps (`cast_steps`): how many choices come before each in the
+        pool's order, and the cast. `_split_moves` gives the whole casts a position can play."""
+        self.cast_steps = [cast.partial(step) for _, cast in self.split_casts for step in cast.steps()]
+        """Each of their steps with what its cast pays, for a reader of what a move costs."""
+        self._kept_steps = {t.id for t in self.cast_steps if relevant is None or t.id in relevant}
         self.forced = [t for t in net.transitions.values()
                        if not t.urgent and t.kind not in CHOICES and t.kind != "resolve"
                        and not t.provenance.get("edict") and not t.provenance.get("owes")] \
@@ -117,7 +139,7 @@ class Mover:
         threatens me), set per `prove`."""
         self.needs = {t.id: frozenset(p for p, w in [*t.inputs, *t.reads]
                                       if (w.constant() or 0.0) > 0 and not p.startswith("mana:"))
-                      for t in [*self.choices, *self.forced]}
+                      for t in [*self.choices, *self.cast_steps, *self.forced]}
         """Places (other than mana) each move needs a token from: a quick test before its arcs."""
         self.tap_first: dict[str, list[Transition]] = {}
         """A land play that returns a tapped land of mine to my hand (a bounce land's `@tapped`
@@ -164,12 +186,46 @@ class Mover:
     def candidates(self, marking: Mapping[str, float], *, forced: bool = True) -> list[Transition]:
         """The pool's moves whose anchor holds tokens (every other move lacks a token it needs),
         in the pool's order."""
-        found = [*self._free]
+        found = [*self._split_moves(marking), *self._free]
         for place, amount in marking.items():
             if amount > 0:
                 found += self._anchors.get(place, ())
         found.sort(key=lambda item: item[0])
         return [t for order, t in found if forced or order < self._first_forced]
+
+    def _split_moves(self, marking: Mapping[str, float]) -> list[tuple[int, Transition]]:
+        """The whole casts whose steps all hold the tokens they need: one for each target there and
+        creature there, each with its place in the pool's order. Of two that do the same (target
+        A and sacrifice B, target B and sacrifice A), the first. A cast is played when one of its
+        steps is relevant and not held out."""
+        out: list[tuple[int, Transition]] = []
+        if not self.split_casts:
+            return out
+        held = {p for p, v in marking.items() if v > 0}
+        open_steps = self._kept_steps - self.held_out
+        seen: set[Any] = set()
+        for order, cast in self.split_casts:
+            if not self.needs[cast.pay.id] <= held:
+                continue
+            sacrifices = [s for s in cast.sacrifices if self.needs[s.id] <= held]
+            for target in cast.targets if sacrifices else ():
+                if not self.needs[target.id] <= held:
+                    continue
+                for sacrifice in sacrifices:
+                    if (target.id, sacrifice.id) in cast.apart or \
+                            open_steps.isdisjoint((cast.pay.id, target.id, sacrifice.id)):
+                        continue
+                    move, key = cast.move(target, sacrifice)
+                    if self.likely_only and move.provenance.get("unlikely") or key in seen:
+                        continue
+                    seen.add(key)
+                    out.append((order, move))
+        return out
+
+    def plays(self, tid: str) -> bool:
+        """Whether `tid` is a whole cast this generator makes from its steps."""
+        return any(cast.find(tid) is not None and not self._kept_steps.isdisjoint(steps_of(self.net, tid))
+                   for _, cast in self.split_casts)
 
     def triggers_first(self, marking: Mapping[str, float], held: set[str]) -> list[Transition]:
         """The player's triggers waiting to go on the stack that can (CR 603.3), in id order;
