@@ -1965,7 +1965,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         trigger's target choice naming the opponent, or me for the `^self` variant."""
         if not self._trigger_players or decision.kind != "resolutionChoice":
             return None
-        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        source = _source_name(decision)
         for k, (sources, theirs) in enumerate(self._trigger_players):
             for action in decision.actions:
                 if not sources & _names(getattr(decision.card_for(action), "name", None) or source):
@@ -1985,7 +1985,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         first when the amount is one (`numberSelection`)."""
         if not self._payments or decision.kind != "resolutionChoice":
             return None
-        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        source = _source_name(decision)
         k = next((i for i, (sources, *_) in enumerate(self._payments) if sources & _names(source)), None)
         if k is None:
             return None
@@ -2041,7 +2041,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if not self._riots or decision.kind != "replacementChoice":
             return None
         given = [(a, riot) for a in decision.actions if (riot := _riot_option(a)) is not None]
-        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        source = _source_name(decision)
         for k, (card, plus, haste) in enumerate(self._riots):
             wanted = "+1/+1 counter" if plus else "haste"
             for action, riot in given:
@@ -2105,7 +2105,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         trigger's colour choice that adds it."""
         if not self._colours or decision.kind != "resolutionChoice":
             return None
-        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        source = _source_name(decision)
         for k, (card, colour) in enumerate(self._colours):
             for action in decision.actions:
                 entering = getattr(decision.card_for(action), "name", None) or source
@@ -2122,7 +2122,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self._copy is None or decision.kind != "replacementChoice":
             return None
         sources, card = self._copy
-        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        source = _source_name(decision)
         for action in decision.actions:
             chosen = (action.raw.get("decisions") or {}).get("entryCopy")
             entering = getattr(decision.card_for(action), "name", None) or source
@@ -2140,7 +2140,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         discard ..." offer (`tryPayCost`), paid only when the plan discards one card instead."""
         if not self._discards or decision.kind != "resolutionChoice":
             return None
-        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        source = _source_name(decision)
         mine = [d for d in self._discards if d[0] is None or source is None or d[0] in _names(source)]
         if not mine:
             return None
@@ -2270,7 +2270,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if self._rest is None or decision.kind != "resolutionChoice" or "triggerorder" not in _asked(decision):
             return None
         net, rest = self._rest
-        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        source = _source_name(decision)
         ranked: list[tuple[int, Action]] = []
         for action in decision.actions:
             label = str(action.label or "")
@@ -2293,7 +2293,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         the plan's copy aims at, on that side, in the state the plan reads it in."""
         if not self._copy_aims or decision.kind != "resolutionChoice":
             return None
-        source = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+        source = _source_name(decision)
         copied = str(decision.raw.get("sourceCardInstanceId") or "").startswith("copy:") or \
             any(str(a.card_instance_id or "").startswith("copy:") for a in decision.actions)
         if not copied:
@@ -3257,6 +3257,13 @@ def _in_state(decision: Decision, net: PetriNet, t: Transition, ids: set[str]) -
 def _card_name(decision: Decision, instance_id: str) -> str | None:
     card = decision.game.card(instance_id)
     return card.name if card is not None else None
+
+
+def _source_name(decision: Decision) -> str | None:
+    """The name of the card whose effect asks: the one the request shows, else the card its id is of
+    (a number to choose comes with the id alone), wherever that card is now."""
+    shown = ((decision.raw.get("sourceCard") or {}).get("definition") or {}).get("name")
+    return shown or _card_name(decision, str(decision.raw.get("sourceCardInstanceId") or ""))
 
 
 def _keyword(name: object) -> str:
