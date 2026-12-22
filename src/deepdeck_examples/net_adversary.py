@@ -481,6 +481,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         if step is not None and self._line is not None:
             # the moves the follower played: what they change, the Engine has done
             self._line.setdefault("played", set()).add(step.transition)
+            if net.transitions[step.transition].kind in FOLLOWED:
+                self._line["sent"] = [step.transition]  # one at most between two nodes of the line
         return step
 
     def _search_plan(self, decision: Decision) -> tuple[PetriNet, SearchResult]:
@@ -494,7 +496,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             # my spell kept there (`kept_spells`) and the line goes on above it
             self.counters["line.followed"] += 1
             self.counters["line.heldStack"] += 1
-            self._line["node"] = held
+            self._reach(self._line, held)
             followed = self._as_search(self._line["andor"], held, "followed", started)
             self._proof["verified"] = self._line.get("verified") is True  # `_as_search` resets the proof
             return self._line["net"], followed
@@ -518,7 +520,7 @@ class AdversarialPlannerAgent(NetPlannerAgent):
             misplay, self._misplay = self._misplay, None
             if node is not None and node.proven:
                 self.counters["line.followed"] += 1
-                self._line["node"] = node
+                self._reach(self._line, node)
                 followed = self._as_search(line_andor, node, "followed", started)
                 self._proof["verified"] = self._line.get("verified") is True
                 return line_net, followed
@@ -910,6 +912,13 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     def _observed(self, net: PetriNet, decision: Decision, marking: Mapping[str, float]) -> dict[str, float]:
         return observed_view(net, decision.game.raw, decision.player_id, marking=marking)
 
+    @staticmethod
+    def _reach(line: dict[str, Any], node: Node) -> None:
+        """The Engine is at `node`: the move sent from the node before it is made."""
+        if line.get("node") is not node:
+            line["sent"] = []
+        line["node"] = node
+
     def _follow(self, andor: AndOrSearch, line: Mapping[str, Any], decision: Decision,
                 marking: Mapping[str, float]) -> tuple[Node | None, list[Divergence]]:
         """The proof tree's OR node the Engine's position is at: the deepest one, from the node
@@ -918,7 +927,10 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         node agrees: the net predicted something the Engine did not do. A node whose only
         divergences favour me (`comparator.favourable`) agrees. A node with a draw pending (the
         net draws when the line says, the Engine as the effect resolves) is compared once it has
-        drawn the cards the Engine shows in my hand that it lacks (`_drawn_as_shown`)."""
+        drawn the cards the Engine shows in my hand that it lacks (`_drawn_as_shown`).
+        The view tells no two copies of a move apart, so two more things must agree: the node assumes
+        no move of mine that was not sent, each counted (`_unsent`), and what of mine waits on the
+        stack is the same (`_stack_difference`)."""
         net = andor.net
         observed = self._observed(net, decision, marking)
         # a line may resolve its own triggers later in the step than the Engine does (their
@@ -929,7 +941,9 @@ class AdversarialPlannerAgent(NetPlannerAgent):
         closest: tuple[int, list[Divergence], list[str]] | None = None
         current = line.get("node")
         blocks = _observed_blocks(decision, net)
-        for candidate, path, chain in _proof_paths(andor, line["root"]):
+        paths = _proof_paths(andor, line["root"])
+        made = next((_unplayed(net, chain, ()) for node, _, chain in paths if node is current), None)
+        for candidate, path, chain in paths:
             if not candidate.mine:
                 continue
             divergences = compare(view(net, candidate.marking), observed, baseline=line["baseline"], skip=skip)
@@ -948,18 +962,20 @@ class AdversarialPlannerAgent(NetPlannerAgent):
                         divergences = early
             if _step(candidate.marking) != step:
                 divergences = [Divergence("step", 0.0, 1.0), *divergences]
+            waits = _stack_difference(net, andor.player, candidate.marking, decision)
+            if waits is not None:
+                divergences = [waits, *divergences]
+            unsent = _unsent(net, chain, made, line.get("sent", ()))
+            if unsent:
+                divergences = [Divergence("moveNotSent", float(len(unsent)), 0.0), *divergences]
             if divergences and all(favourable(d) for d in divergences) and \
-                    not _unexplained(net, _unseen_changes(net, _after(chain, current)), line.get("played", ())) and \
-                    not _unplayed(net, _after(chain, current), line.get("played", ())):
+                    not _unexplained(net, _unseen_changes(net, _after(chain, current)), line.get("played", ())):
                 # the Engine is ahead of the proof (a creature stronger than the net reads): the
                 # proof still holds; the divergence is kept for the audit. Not when the moves the
                 # node assumes since the line's node changed what the view cannot tell apart (a
                 # keyword gained, as a derived kind the view folds into its base kind): the node
                 # may assume a move the Engine has not made, so only an exact match counts; unless
-                # a move the follower played writes those places (the Engine made that move). Nor
-                # when the node assumes a move of mine the follower has not sent (an equip only
-                # pays mana and opens a request the view does not show: the Engine, which kept
-                # that mana, reads as ahead)
+                # a move the follower played writes those places (the Engine made that move)
                 self.counters["line.favourable"] += 1
                 self.divergences = [*self.divergences, *({"turn": decision.game.turn, "favourable": True,
                                                           **d.to_dict()} for d in divergences)][-MAX_DIVERGENCES:]
@@ -1401,6 +1417,8 @@ class AdversarialPlannerAgent(NetPlannerAgent):
     async def _fall_back(self, decision: Decision, reason: str | None,
                          search: SearchResult | None = None) -> DecisionResponse:
         response: DecisionResponse | None = None
+        if reason == "unmapped" and self._line is not None:
+            self._line["sent"] = []  # the line's move is not the one played
         if reason in {"dead", "budget", "notMyTurn", "hidden", "mismatch", "distrust"} and decision.kind == "priority":
             try:
                 response = await self._vetoed(decision, reason, search)
@@ -3370,6 +3388,48 @@ def _unplayed(net: PetriNet, chain: Sequence[Node], played: Iterable[str]) -> li
         out += [s.transition for s in steps if s.transition not in done and s.transition in net.transitions
                 and net.transitions[s.transition].kind in FOLLOWED and net.transitions[s.transition].side in (None, "me")]
     return out
+
+
+def _unsent(net: PetriNet, chain: Sequence[Node], made: Sequence[str] | None, sent: Iterable[str]) -> list[str]:
+    """My moves on the way to a node (`chain`, from the line's root) that were not made: neither on
+    the way to the node the Engine was at (`made`; None when it is not in the tree, nothing is known
+    then) nor `sent` since. Counted: the same ability activated three times is three moves. The
+    Engine, which kept the mana of a move not sent, would else read as ahead of the node."""
+    if made is None:
+        return []
+    left = Counter(_unplayed(net, chain, ()))
+    left.subtract(Counter([*made, *sent]))
+    return sorted(left.elements())
+
+
+def _stack_difference(net: PetriNet, player: str, marking: Mapping[str, float], decision: Decision) -> Divergence | None:
+    """How the activated abilities of mine on the Engine's stack differ from those a node keeps there
+    (`pending:`, `held_activations`): their number, their cards and their X; or a spell of mine the
+    node keeps on the stack (`kept_spells`) that is not there. None: the same. What the net resolves at
+    once is on no node's stack: while the Engine has it there, no node agrees and the follower passes."""
+    places = {p: v for p, v in marking.items() if v > 0 and p.startswith(f"pending:{player}:")}
+    waiting: list[tuple[str, Any]] = []
+    if places:
+        what = {str(t.provenance["pending"]): (str(t.card), t.provenance.get("chosen"))
+                for t in net.transitions.values() if t.provenance.get("pending") in places}
+        waiting = [what.get(p, ("", None)) for p, v in places.items() for _ in range(int(v))]
+    mine = [o for o in decision.game.raw.get("stack") or []
+            if isinstance(o, Mapping) and str(o.get("controller")) == decision.player_id]
+    shown = [o for o in mine if o.get("abilityKind") == "activatedAbility"]
+    expected, left = len(waiting), list(waiting)
+    if len(shown) != expected:
+        return Divergence("stack:activatedAbility", float(expected), float(len(shown)))
+    for o in shown:
+        name = _mapping(_mapping(o.get("card")).get("definition")).get("name")
+        x = _mapping(o.get("decisions")).get("xValue")
+        hit = next((w for w in left if (name is None or not w[0] or _same_card(w[0], name)) and
+                    (w[1] is None or x is None or w[1] == x)), None)
+        if hit is None:
+            return Divergence("stack:activatedAbility", float(expected), float(expected - len(left)))
+        left.remove(hit)
+    if marking.get(f"kept:{player}", 0.0) > 0 and not any(o.get("abilityKind") is None for o in mine):
+        return Divergence("stack:spell", 1.0, 0.0)
+    return None
 
 
 def _unexplained(net: PetriNet, places: Sequence[str], played: Iterable[str]) -> list[str]:

@@ -1556,6 +1556,7 @@ def test_a_favourable_match_is_refused_when_the_node_assumes_a_move_not_sent() -
     line: dict[str, Any] = {"root": root, "node": root, "baseline": (observed, observed)}
     node, _ = agent._follow(AndOrSearch(net, "me"), line, engine, root.marking)
     assert node is root  # nothing was equipped: the node before the equip
+    line["sent"] = ["act:me:Rig:0"]
     line["played"] = {"act:me:Rig:0"}
     node, _ = agent._follow(AndOrSearch(net, "me"), line, engine, root.marking)
     assert node is later  # once sent, the Engine's extra mana is only favourable
