@@ -121,7 +121,7 @@ def _animation(definition: Mapping[str, Any]) -> tuple[int, float, float, frozen
         if not isinstance(rule, Mapping) or rule.get("kind") != "activatedAbility":
             continue
         effects = [e for e in rule.get("effects") or [] if isinstance(e, Mapping)
-                   and (e.get("object") or {}).get("kind") == "self"
+                   and isinstance(target := e.get("object"), Mapping) and target.get("kind") == "self"
                    and (e.get("duration") or {}).get("kind") == "untilEndOfCurrentTurn"]
         if not any(e.get("kind") == "addCardType" and e.get("cardType") == "Creature" for e in effects):
             continue
