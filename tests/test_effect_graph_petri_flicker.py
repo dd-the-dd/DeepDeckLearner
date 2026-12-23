@@ -71,3 +71,21 @@ def test_a_flicker_of_up_to_two_creatures_returns_both_with_their_enter_triggers
     same = next(t for t in pairs if net.enabled(marking, t) and t.provenance["targets"] == ["Cleric", "Cleric"])
     after = net.settle(net.fire(marking, same))
     assert after.get("new:me:Cleric") == 2 and after.get("lifeGained:me") == 4
+
+
+def test_a_target_flickered_in_response_is_no_longer_the_target() -> None:
+    from test_effect_graph_petri_held import EXILE
+
+    net = build_petri_net([EXILE] * 20, [FLICKER] * 10 + [CLERIC] * 10)
+    for zone in ("bf", "new"):  # there since before, or arrived this turn
+        marking = initial_marking(net, active="me", step="main1")
+        marking.update({f"{zone}:opponent:Cleric": 1, "creatures:opponent": 1, "perms:opponent": 1,
+                        "hand:opponent": 1, "hand:opponent:Blink": 1, "mana:opponent": 1, "mana:opponent:U": 1,
+                        "hand:me": 1, "hand:me:Banish": 1, "mana:me": 2, "mana:me:W": 1})
+        suffix = "" if zone == "bf" else "@new"
+        held = net.settle(net.fire(net.settle(marking), f"cast:me:Banish@Cleric~cast{suffix}"))
+        assert net.resolve_held(held)["exile:opponent"] == 1  # no answer: it is exiled
+        blink = next(t for t in net.enabled_transitions(held) if t.card == "Blink" and t.provenance.get("target") == "Cleric")
+        done = net.resolve_held(net.settle(net.fire(held, blink)))
+        assert done["new:opponent:Cleric"] == 1 and not done.get("exile:opponent") and done["gy:me:Banish"] == 1
+        assert not any(v and p.startswith(("held:", "stack:", "there:")) for p, v in done.items())
