@@ -245,3 +245,8 @@ def test_proliferate_takes_the_poisoned_opponent_and_leaves_my_weakened_creature
                   for k, ids in enumerate((["c1", "c2", "t1"], ["c2", "t1"], ["c2"]))]
     ask = _decision("resolutionChoice", permanents, game, "resolution:x:proliferatePermanents")
     assert asyncio.run(agent.make_decision(ask)).action_id == "p1"
+    # the plan wants my weakened creature shrunk again, and no more +1/+1 counters on mine
+    agent._spread = (frozenset({"Bear"}), True)
+    ask = _decision("resolutionChoice", [{"id": "select", "kind": "chooseCards"}], game,
+                    "resolution:x:proliferatePermanents", choice=selection)
+    assert set(asyncio.run(agent.make_decision(ask)).card_instance_ids or []) == {"c1", "t1"}

@@ -253,6 +253,7 @@ class NetBuilder(BatchBuilder):
         self.owners_zones()  # before the cards a waiting trigger names are counted, zone by zone
         self.event_objects_kept()
         self.trigger_batches()
+        self.minus_leaves()
         add_damage_wards(self.net, self.definitions, self.mana_cost_arcs)
         mark_unread_answers(self.net, self.definitions)
         merge_duplicates(self.net)

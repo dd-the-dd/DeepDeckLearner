@@ -322,7 +322,17 @@ def cast_profile(definition: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def card_colors(card: Mapping[str, Any]) -> set[str]:
-    return set(parse_cost(card.get("manaCost"))["pips"]) - {COLORLESS}  # {C} is no colour (CR 105.2c)
+    """The colours of a card, as letters (CR 105.2): those its own rule sets (a token's, a colour
+    indicator: `colorSetModification`), else every colour in its mana cost's symbols, both halves
+    of a hybrid one ({B/G} is black and green). {C} is no colour (CR 105.2c)."""
+    for rule in card.get("rules") or []:
+        if isinstance(rule, Mapping) and rule.get("kind") == "colorSetModification" and isinstance(rule.get("colors"), list) \
+                and (rule.get("object") or rule.get("source") or {"kind": "self"}).get("kind") == "self":
+            return {COLOR_NAMES.get(str(c), str(c)) for c in rule["colors"]} & set("WUBRG")
+    if card.get("isToken") and isinstance(card.get("colors"), list):  # a token an effect describes (`inline_token`)
+        return {COLOR_NAMES.get(str(c), str(c)) for c in card["colors"]} & set("WUBRG")
+    return {c for symbol in re.findall(r"\{([^}]*)\}", str(card.get("manaCost") or "")) for c in symbol.upper().split("/")} \
+        & set("WUBRG")
 
 
 def matches(card: Mapping[str, Any], where: Mapping[str, Any] | None) -> bool:

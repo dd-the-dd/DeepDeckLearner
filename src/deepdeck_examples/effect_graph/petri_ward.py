@@ -166,12 +166,14 @@ def _prevented(net: PetriNet) -> None:
 
 def _burns(net: PetriNet, definitions: Mapping[str, Mapping[str, Mapping[str, Any]]]) -> None:
     """My moves that deal them damage outside combat leave a token in `BURNT`. A card the
-    definitions do not hold counts as one that deals damage."""
+    definitions do not hold counts as one that deals damage; a proliferate is no card's move, and
+    deals none (CR 701.27a)."""
     if BURNT not in net.places:
         return
     deals: dict[str, bool] = {}
     for t in net.transitions.values():
-        if t.side != "me" or t.id.startswith(_COMBAT) or not any(p in _DAMAGE for p, _ in t.outputs):
+        if t.side != "me" or t.id.startswith(_COMBAT) or not any(p in _DAMAGE for p, _ in t.outputs) or \
+                t.provenance.get("path") == "proliferate":
             continue
         card = str(t.card)
         if card not in deals:

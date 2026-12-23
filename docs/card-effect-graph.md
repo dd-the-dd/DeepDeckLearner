@@ -1259,6 +1259,11 @@ the order of the return of a creature of mine the opponent borrowed, another tri
 that moves its own card (`approxBorrowedReturn`), and the opponent's creatures that would come back after
 "destroy each" (`approxReturnsAfterDestroyEach`).
 
+Proliferate (CR 701.27a) gives at once what helps its controller: poison, +1/+1 counters, the counters
+their costs remove, and -1/-1 counters on the other player's creatures. For me the rest is a choice, one
+twin of the move each (`proliferate_choices`): one more -1/-1 counter on my creature that came back with
+one (`proliferatesOn`), which may kill it, and no more +1/+1 counters on mine (`proliferateSpares`).
+
 #### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
 
 Paying for a spell or an ability (a creature sacrificed, a card discarded) may set off triggers. They go

@@ -75,6 +75,8 @@ def inline_token(token: Any) -> dict[str, Any] | None:
                                   "manaCost": "", "rules": rules, "isToken": True}
     if stats[0] is not None:
         definition.update(power=stats[0], toughness=stats[1])
+    if isinstance(token.get("colors"), list):
+        definition["colors"] = list(token["colors"])  # it has no mana cost to read them from (CR 105.2)
     return definition
 
 

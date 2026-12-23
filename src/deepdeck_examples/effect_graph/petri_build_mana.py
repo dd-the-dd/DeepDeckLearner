@@ -126,7 +126,7 @@ class ManaBuilder(EffectsBuilder):
                     continue
                 definition = self.definitions.get(side, {}).get(str(info.get("card") or kind)) or {}
                 shown = definition.get("colors")
-                colors = {COLOR_LETTERS.get(str(c), str(c)) for c in shown} if isinstance(shown, list) \
+                colors = {COLOR_LETTERS.get(str(c), str(c)) for c in shown} if isinstance(shown, list) and shown \
                     else card_colors(definition)
                 ways = [(None, f"cvk:{side}"),
                         *((c, f"cvk:{side}:{c}") for c in sorted(colors & self.convoke_colors[side]))]

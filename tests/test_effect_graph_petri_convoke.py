@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from deepdeck_examples.effect_graph.adversarial import Mover
+from deepdeck_examples.effect_graph.cast_profile import card_colors
 from deepdeck_examples.effect_graph.petri import build_petri_net, initial_marking
 
 SELF = {"kind": "self"}
@@ -84,3 +85,28 @@ def test_creatures_pay_only_the_convoke_spell() -> None:
     # the credit is gone once the step ends
     passed = net.fire(tapped, "pass:me:main1")
     assert not passed.get("cvk:me:G")
+
+
+SOW: dict[str, Any] = {  # create a 1/1 green Sprout creature token
+    "name": "Sow", "typeLine": "Sorcery", "manaCost": "{1}", "rules": [{"kind": "spellAbility", "source": SELF, "effects": [
+        {"kind": "createTokens", "controller": YOU, "quantity": {"kind": "integer", "value": 1}, "token": {
+            "abilities": [], "colors": ["Green"], "power": {"kind": "integer", "value": 1}, "subtypes": ["Sprout"],
+            "toughness": {"kind": "integer", "value": 1}, "types": ["Creature"]}}]}]}
+
+
+def test_the_colours_of_a_card() -> None:
+    assert card_colors({"manaCost": "{2}{B/G}"}) == {"B", "G"}  # both halves of a hybrid symbol
+    assert card_colors({"manaCost": "{C}{X}{2/W}{U/P}"}) == {"W", "U"}
+    own = {"kind": "colorSetModification", "colors": ["G"], "copiable": True}  # as the Engine shows a token
+    assert card_colors({"manaCost": "", "rules": [own]}) == {"G"}
+    assert card_colors({"manaCost": "", "isToken": True, "colors": ["Green"]}) == {"G"}
+
+
+def test_green_tokens_alone_pay_the_green_pips() -> None:
+    net = build_petri_net([GATHER] * 4 + [SOW] * 4, [ELF] * 4)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"hand:me": 1, "hand:me:Gather": 1, "bf:me:Sprout": 5, "creatures:me": 5, "perms:me": 5})
+    payment = Mover(net, "me", relevant=None, own_turn_moves=True).with_mana(marking, net.transitions["cast:me:Gather"])
+    assert payment is not None
+    taps = [s.transition.split("@")[0] for s in payment for _ in range(s.times)]
+    assert sorted(taps) == ["convoke:me:Sprout"] * 3 + ["convoke:me:Sprout:G"] * 2
