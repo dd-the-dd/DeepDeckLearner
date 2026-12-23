@@ -21,7 +21,7 @@ from .petri_ir import (
     _keyword_abilities,
     _kicker,
 )
-from .petri_kinds import UNKNOWN_KINDS, lineage
+from .petri_kinds import UNKNOWN_KINDS, in_play_places, lineage
 from .petri_net import (
     BIG_GUARD,
     ORDER,
@@ -41,6 +41,7 @@ from .petri_net import (
     const,
     expr_reads,
     mark_approximate,
+    tokens,
 )
 from .petri_zones import BATTLEFIELD_ZONES, IN_PLAY_ZONES, _other, sorcery_window
 
@@ -154,7 +155,7 @@ class StackBuilder(CombatBuilder):
         (`_costs_paid`); a move whose cost may set off a trigger waits too, whoever can answer it.
         `~fizzle` (kind `resolve`) takes it once no resolution can reach its target, and
         only the move's own card moves (a permanent still enters; an instant goes to the graveyard;
-        nothing of its effects). One move waits at a time, and only mine. `PetriNet.resolve_held` fires them;
+        nothing of its effects). The target is one permanent, not any of its kind (`targets_kept`). One move waits at a time, and only mine. `PetriNet.resolve_held` fires them;
         the search answers at the AND node after `~cast`. A target nobody can take stays atomic."""
         from .graph import other
 
@@ -211,6 +212,7 @@ class StackBuilder(CombatBuilder):
                     inputs=[(mark, const(1)), (lock, const(1))], guards=gone, outputs=own,
                     provenance={**first.provenance, "held": mark, "fizzle": True}))
             mark = self._waits_as(mark, steps, base)
+            self.aimed[mark] = (q, kind)
             # the cast: the costs, the target there now (any zone a variant reads it in)
             for place in zones:
                 self.net.add(Transition(
@@ -220,7 +222,7 @@ class StackBuilder(CombatBuilder):
                     guards=[*base.guards, Guard(lock, "<=", const(0), ORDER)],
                     outputs=[(mark, const(1)), (lock, const(1)), *paid], generic=base.generic, max_fires=base.max_fires,
                     urgent=first.urgent, priority=first.priority,
-                    provenance={**first.provenance, "held": mark}))
+                    provenance={**first.provenance, "held": mark, "aimedAt": place}))
         # a step does not end while a move waits on the stack (CR 117.4, 500.2): it resolves or
         # fizzles first (`resolve_held`, or its `~resolve` and `~fizzle` moves)
         for lock in sorted({f"stack:{first.side}" for (_, _, _), (first, *_) in held.items()}):
@@ -228,6 +230,77 @@ class StackBuilder(CombatBuilder):
                 if t.kind == "pass":
                     t.guards.append(Guard(lock, "<=", const(0), ORDER))
         self._retargets(retarget, originals)
+
+    def targets_kept(self) -> None:
+        """A move waiting on the stack acts on the very permanent it was aimed at: once that one left
+        the battlefield, the move does nothing, even if the card is back (a new object, CR 400.7,
+        608.2b) or another of its kind is there.
+
+        The net counts permanents by kind, so beside a waiting move's mark it counts its target still
+        there (`there:target:{side}:{kind}`, one move of mine waits at a time). The cast puts it there
+        unless paying takes the target itself (targets come before costs, CR 601.2c, 601.2h). Any move
+        that takes one of that kind off the battlefield takes it: where I choose which one leaves, only
+        when there is no other; else always, the worst case for me. Resolving needs it; the move
+        fizzles without it. Not read: a permanent that came this turn, exiled and returned by one
+        effect. Run once every move is built."""
+        marks: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for mark, target in self.aimed.items():
+            marks[target].add(mark)
+        for (q, kind), waiting in sorted(marks.items()):
+            present = in_play_places(self.net, q, kind)
+            here = set(present)
+            there = self.net.place(f"there:target:{q}:{kind}", "event", q, f"{kind}: the target, still there")
+            for t in self.net.transitions.values():
+                if any(p in waiting for p, _ in t.inputs):
+                    if t.provenance.get("fizzle"):
+                        # the target gone, or out of the move's reach (`g`: the zones it can take it from)
+                        zones = [g.place for g in t.guards if g.place in here]
+                        t.guards = [g for g in t.guards if g.place not in here]
+                        if zones:
+                            t.guards.append(Guard(zones[0], "<=", Lin(BIG_GUARD, (
+                                (-BIG_GUARD, there, False), *((-1.0, p, False) for p in zones[1:])), floor=-BIG_GUARD)))
+                        t.inputs = [*t.inputs, (there, tokens(there))]
+                    else:
+                        t.inputs = [*t.inputs, (there, const(1))]
+                elif any(p in waiting for p, _ in t.outputs):
+                    t.outputs = [*t.outputs, (there, self._target_left(t, present))]
+                elif (gone := self._leaves(t, here)) is not None:
+                    mine = t.side == "me" and not t.urgent and (q == "me" or t.provenance.get("target") == kind)
+                    others = Lin(gone.const, (*gone.terms, (1.0, there, False), *((-1.0, p, False) for p in present)))
+                    t.inputs = [*t.inputs, (there, Least(others if mine else gone, tokens(there)))]
+                elif any(p in here for p in t.resets) or any(a in here and b not in here for a, b in t.transfers):
+                    t.resets = [*t.resets, there]
+
+    @staticmethod
+    def _target_left(t: Transition, present: Sequence[str]) -> Expr:
+        """1 if a target of the move `t` is still there once its costs are paid, else 0. A move let
+        go (`~release`) reads whether one of the kind is there."""
+        at = t.provenance.get("aimedAt")
+        zones = [p for p in present if p == at] or list(present)
+        taken = [w for p, w in t.inputs if p in zones]
+        if at in present and not taken:
+            return const(1)
+        cost = [w for w in taken if isinstance(w, Lin)]
+        return Least(const(1), Lin(-sum(w.const for w in cost), (
+            *((1.0, p, False) for p in zones), *((-c, p, h) for w in cost for c, p, h in w.terms))))
+
+    @staticmethod
+    def _leaves(t: Transition, here: set[str]) -> Lin | None:
+        """How many permanents of the places `here` the move `t` takes off the battlefield (None:
+        none). One that goes from a zone of the battlefield to another stays; one an effect exiles and
+        returns at once enters again (`new`), a new object."""
+        taken = [(p, w) for p, w in t.inputs if p in here]
+        if not taken:
+            return None
+        again = not any(p.startswith("new:") for p, _ in taken)
+        given = [w for p, w in t.outputs if p in here and not (again and p.startswith("new:"))]
+        amounts = [w for _, w in taken if isinstance(w, Lin)]
+        if len(amounts) < len(taken) or not all(isinstance(w, Lin) for w in given):
+            return const(BIG_GUARD)  # an amount not read here: as if all left
+        back = [w for w in given if isinstance(w, Lin)]
+        left = Lin(sum(w.const for w in amounts) - sum(w.const for w in back), (
+            *(x for w in amounts for x in w.terms), *((-c, p, h) for w in back for c, p, h in w.terms)))
+        return None if left.constant() == 0 or taken and sorted(map(repr, amounts)) == sorted(map(repr, back)) else left
 
     def _waits_as(self, mark: str, steps: list[Transition], base: Transition) -> str:
         """The `held:` place the move waits on, its resolutions registered. Once its cost is paid, a
@@ -755,6 +828,7 @@ class StackBuilder(CombatBuilder):
                 for step in steps:
                     self.net.add(step)
                 self.net.resolvers[mark] = steps
+                self.aimed[mark] = (q, kind)
             definition = self.definitions.get(side, {}).get(str(base.card)) or {}
             cards = sorted({str(self.stack_copies[place][1]) for place in self._copy_sources(side, definition)})
             near = [f"{zone}:{side}:{card}" for card in cards for zone in ("hand", *BATTLEFIELD_ZONES)
