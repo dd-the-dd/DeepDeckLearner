@@ -663,18 +663,26 @@ class CountersBuilder(ManaBuilder):
 
     def untap_variants(self, base: Transition, side: str, rule: Mapping[str, Any]) -> list[Transition]:
         """An ability that untaps a target permanent: one activation per tapped land or creature
-        kind of its controller the target's filter accepts, which is ready again."""
+        kind of its controller the target's filter accepts, which is ready again. Not when the untap
+        is on the creature the ability gains control of: that one arrives ready, or is one its
+        controller has (`_own_gained`), and no other is untapped. An ability that untaps its own source
+        untaps no other permanent either."""
         decisions = {str(d.get("id")): d for d in ((rule.get("declaration") or {}).get("decisions") or [])
                      if isinstance(d, Mapping)}
         out: list[Transition] = []
+        gained = {(e.get("permanent") or {}).get("id") for e in rule.get("effects") or []
+                  if isinstance(e, Mapping) and e.get("kind") == "gainControlPermanent"} - {None}
         for effect in rule.get("effects") or []:
             if not isinstance(effect, Mapping) or effect.get("kind") != "untapPermanent":
                 continue
             target = effect.get("permanent") or {}
+            if target.get("id") in gained:
+                continue
             where = ((decisions.get(str(target.get("id"))) or {}).get("candidates") or {}).get("where")
             names = {str(info.get("card")): kind for (q, kind), info in self.net.kinds.items() if q == side}
             for card, definition in sorted(self.definitions.get(side, {}).items()):
-                if not (_is_type(definition, "Land") or card in names) or (where and not self._matches(definition, where)):
+                if not (_is_type(definition, "Land") or card in names) or (where and not self._matches(definition, where)) \
+                        or target.get("kind") == "self" and card != base.card:
                     continue
                 kind = names.get(card, card)
                 out.append(Transition(

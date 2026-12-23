@@ -860,19 +860,31 @@ class BuilderCore:
 
     def stolen_kind(self, side: str, owner: str, kind: str) -> str:
         """The kind on `side` of a creature of `owner`'s `kind` that `side` gains control of: an
-        equal stolen kind already made (the same card, keywords and body), else `stolen:{kind}`."""
+        equal stolen kind already made (the same card, keywords and body), else `stolen:{kind}`.
+
+        A creature `owner` had itself stolen goes back to the player it belongs to: it is a kind of
+        that player's own again (`stolen:Bear` becomes `Bear`), whatever the number of thefts, so what
+        reads the owner in a kind's name (`owners_zones`: the graveyard it dies to) reads the right one."""
         info = self.net.kinds[(owner, kind)]
-        equal = same_kind(self.net, side, info.get("card"), token=bool(info.get("token")), stolen=True,
+        back = kind.startswith("stolen:")
+        name = kind.removeprefix("stolen:") if back else f"stolen:{kind}"
+        equal = same_kind(self.net, side, info.get("card"), token=bool(info.get("token")), stolen=not back,
                           keywords=info["keywords"], power=info["power"], toughness=info["toughness"],
-                          counted=counters_in(self.net, owner, kind))
+                          pumped=bool(info.get("pumped")), counted=counters_in(self.net, owner, kind))
         if equal is not None:
             return equal
+        if back and (side, name) in self.net.kinds:
+            return name  # (a blank kind, which `same_kind` leaves out)
         # its lineage is its kind's, stolen: a stolen derived creature is read as derived from the
         # stolen card (`_keyword_kind`), its parents' lasting bonuses come along
         parents = tuple(self.stolen_kind(side, owner, parent) for parent in info.get("parents", ()))
-        name = register_kind(self.net, side, f"stolen:{kind}", power=info["power"], toughness=info["toughness"],
-                             keywords=info["keywords"], card=info.get("card"))
+        register_kind(self.net, side, name, power=info["power"], toughness=info["toughness"],
+                      keywords=info["keywords"], card=info.get("card"))
         self.net.kinds[(side, name)].update(token=bool(info.get("token")), cardCopy=info.get("cardCopy", False))
+        if info.get("pumped"):
+            self.net.kinds[(side, name)]["pumped"] = True
+        if (owner, info.get("base")) in self.net.kinds:  # what lasts until end of turn ends whoever has it
+            self.net.kinds[(side, name)]["base"] = self.stolen_kind(side, owner, str(info["base"]))
         if parents:
             self.net.kinds[(side, name)]["parents"] = parents
         if info.get("counted"):  # it keeps its counters: they decide whether it returns (undying)

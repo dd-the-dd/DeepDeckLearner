@@ -432,12 +432,17 @@ def _target_decision(definition: Mapping[str, Any], path: str, *keys: str) -> Ma
                      and e.get("id") == aimed.get("decisionId")), None)
     if aimed.get("kind") not in {"chosenTarget", "chosenTargets"}:
         return None
+    return _declared_target(definition, rule, aimed.get("id"))
+
+
+def _declared_target(definition: Mapping[str, Any], rule: Any, target: Any) -> Mapping[str, Any] | None:
+    """The target decision `target` (its id), declared by `rule` or by another rule of the card."""
     for rules in ([rule], definition.get("rules") or []):
         for candidate_rule in rules:
             decisions = ((candidate_rule or {}).get("declaration") or {}).get("decisions") or [] \
                 if isinstance(candidate_rule, Mapping) else []
             for decision in decisions:
-                if isinstance(decision, Mapping) and decision.get("id") == aimed.get("id"):
+                if isinstance(decision, Mapping) and decision.get("id") == target:
                     return decision
     return None
 
@@ -488,8 +493,11 @@ def _target_controllers(definition: Mapping[str, Any], path: str) -> set[str]:
     """Whose permanents the target of the effect at `path` may be: {"foe", "own"} unless its
     candidates name a controller; the opponent's when the target is not read."""
     decision = _target_decision(definition, path, "permanent", "object", "recipient")
-    if decision is None:
-        return {"foe"}
+    return {"foe"} if decision is None else _candidate_controllers(decision)
+
+
+def _candidate_controllers(decision: Mapping[str, Any]) -> set[str]:
+    """Whose permanents a target decision accepts, seen from its controller: {"foe", "own"}."""
     controller = (decision.get("candidates") or {}).get("controller")
     if not isinstance(controller, Mapping):
         return {"foe", "own"}

@@ -1140,6 +1140,9 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   can't block, …) to a chosen creature or to the source. Haste readies a summoning-sick creature,
   can't block takes a blocker out, and any other keyword moves one creature to a derived kind
   with that keyword. The derived kind reverts to its base kind in the cleanup step.
+  The chosen creature is one the target's filter accepts (its card, its controller, "another"), taken
+  from the attackers when it must be attacking; with no such creature the bonus goes nowhere. An
+  ability that gains control of a creature and untaps it untaps that one, no other.
 - An Aura's power, toughness and keywords go to the creature it enchants, one cast variant per
   creature kind, instead of to all creatures. An Aura with a malus enchants the opponent's
   creatures. An Aura whose enchant filter names no controller may also go on the other side's
@@ -1155,7 +1158,9 @@ by emptying each candidate and checking that h_me becomes infinite. The opponent
   made it a token creature, one per point of power.
 - **A control change** moves the creature to a `stolen:` kind on the other side, with the live
   bonus or malus of its kind (counters, Auras, effects). The reader maps a creature controlled by
-  its non-owner to that kind.
+  its non-owner to that kind. A creature stolen back by its owner is a kind of its
+  owner's own again (no `stolen:stolen:`), so it dies to the right graveyard; what it gained until end of
+  turn ends in the cleanup step, whoever controls it.
 - **Costs that choose:** a cost that sacrifices another creature gives one activation per creature
   kind the choice accepts, ready, tapped or just arrived. A cost that discards a chosen card gives
   one per card, by name.

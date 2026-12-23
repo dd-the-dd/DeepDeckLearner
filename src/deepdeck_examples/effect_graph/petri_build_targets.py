@@ -19,6 +19,8 @@ from .petri_ir import (
     OPTIONAL_EFFECTS,
     OWN_REMOVALS,
     GainedExtras,
+    _candidate_controllers,
+    _declared_target,
     _gained_extras,
     _is_type,
     _keywords,
@@ -344,7 +346,9 @@ class TargetsBuilder(CountersBuilder):
         opponent's). Haste readies a summoning-sick creature; "can't block" puts the creature
         out of the blocks, as tapped; any other keyword moves one creature to a derived kind
         `kind+keyword` (the same body with the keyword), which is its base kind again in the
-        cleanup step. A chosen target keeps the base move too (no target, or another use)."""
+        cleanup step. A chosen target is one its decision accepts (`_grant_accepts`): its filter,
+        its controller, and the place of a creature that must be attacking; the base move is kept
+        too (no target, or another use), without the pump that goes on the target."""
         target = effect.get("object") or {}
         if target.get("kind") == "chosenTarget" and target.get("id") and \
                 base.provenance.get("targetId") == str(target.get("id")):
@@ -357,10 +361,18 @@ class TargetsBuilder(CountersBuilder):
         if own and isinstance(granted, str) and granted in {p for p, _ in base.outputs}:
             return [self._grant_again(base, granted, keyword)]
         other = defender_of(self.net, side)
-        out = [] if own else [base]
         pump = effect.get("pump")
+        bare = base
+        if pump and target.get("kind") == "chosenTarget":
+            # the side-wide power the walker gives stands for the target's pump: no target, no pump
+            wide = next((arc for arc in base.outputs if arc[0] == f"powerEot:{side}" and arc[1].constant() == pump[0]), None)
+            bare = replace(base, outputs=[arc for arc in base.outputs if arc is not wide])
+            if self._needs_its_target(side, effect):
+                self._bare_pumps.add(base.id)  # gone once the grant is made
+        out = [] if own else [bare]
+        combat = _combat_zones(self._grant_filter(side, effect))
         for (q, kind), info in sorted(self.net.kinds.items()):
-            if kind in UNKNOWN_KINDS:
+            if kind in UNKNOWN_KINDS or not own and not self._grant_accepts(side, effect, q, info):
                 continue
             if has_keyword(info["keywords"], keyword):
                 continue  # it has it already (a protection merged with others included)
@@ -408,17 +420,21 @@ class TargetsBuilder(CountersBuilder):
                     else:
                         moved += [(f"boostEot:{q}:{derived}", carried_const(pump[0])),
                                   (f"toughEot:{q}:{derived}", carried_const(pump[1]))]
-            out.append(Transition(
-                f"{base.id}+{keyword}@{kind}", base.kind, base.side, base.card, f"{base.label}: {kind} gets {keyword}",
-                inputs=[*base.inputs, *inputs], reads=list(base.reads), guards=list(base.guards),
-                outputs=[*moved, *outputs], generic=base.generic, max_fires=base.max_fires,
-                provenance={**base.provenance, "grant": keyword, "kind": kind},
-            ))
+            if combat is None or keyword == "cantBlock" and "blocking" not in combat:
+                out.append(Transition(
+                    f"{base.id}+{keyword}@{kind}", base.kind, base.side, base.card,
+                    f"{base.label}: {kind} gets {keyword}",
+                    inputs=[*base.inputs, *inputs], reads=list(base.reads), guards=list(base.guards),
+                    outputs=[*moved, *outputs], generic=base.generic, max_fires=base.max_fires,
+                    provenance={**base.provenance, "grant": keyword, "kind": kind},
+                ))
             if keyword not in {"cantBlock", "haste"} and not own and q == side:
                 # the creature of mine it goes on may be tapped, just arrived, or attacking and not
                 # blocked yet: it keeps its place, as its derived kind (a blocked attacker and a
                 # blocker are paired by kind, `pair:`, and keep theirs)
                 for zone in ("tapped", "new", "atk"):
+                    if combat is not None and zone not in combat:
+                        continue
                     out.append(Transition(
                         f"{base.id}+{keyword}@{kind}@{zone}", base.kind, base.side, base.card,
                         f"{base.label}: {kind} gets {keyword}",
@@ -450,6 +466,51 @@ class TargetsBuilder(CountersBuilder):
                     provenance={**base.provenance, "grant": keyword, "kind": kind, "again": True},
                 ))
         return out or [base]
+
+    def _grant_decision(self, side: str, effect: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        """The target decision of a grant to a chosen target, None for another grant or one not read."""
+        target = effect.get("object") or {}
+        if target.get("kind") != "chosenTarget":
+            return None
+        definition = self.definitions.get(side, {}).get(str(effect.get("source"))) or {}
+        rule = _node_at(definition.get("rules"), f"rules[{str(effect['from']).rsplit(':', 1)[1]}]")
+        return _declared_target(definition, rule, target.get("id"))
+
+    def _needs_its_target(self, side: str, effect: Mapping[str, Any]) -> bool:
+        """Whether a spell or an activation cannot be made without the target of this grant (CR
+        601.2c). A trigger can: with no target it does nothing, and a permanent whose enter trigger it
+        is, folded in its cast, enters all the same."""
+        decision = self._grant_decision(side, effect) or {}
+        rule = _node_at((self.definitions.get(side, {}).get(str(effect.get("source"))) or {}).get("rules"),
+                        f"rules[{str(effect['from']).rsplit(':', 1)[1]}]")
+        return decision.get("kind") == "chooseTargets" and _number(decision.get("minimum", 1)) >= 1 and \
+            not decision.get("condition") and isinstance(rule, Mapping) and rule.get("kind") != "triggeredAbility"
+
+    def _grant_filter(self, side: str, effect: Mapping[str, Any]) -> Any:
+        """The filter of a grant's chosen target."""
+        return ((self._grant_decision(side, effect) or {}).get("candidates") or {}).get("where")
+
+    def _grant_accepts(self, side: str, effect: Mapping[str, Any], q: str, info: Mapping[str, Any]) -> bool:
+        """Whether a creature of `q`'s may be the chosen target of `side`'s grant (CR 115.1)."""
+        decision = self._grant_decision(side, effect)
+        return decision is None or self._target_accepts(side, str(effect.get("source")), decision, q, info)
+
+    def _target_accepts(self, side: str, source: str, decision: Mapping[str, Any], q: str,
+                        info: Mapping[str, Any]) -> bool:
+        """Whether a creature of `q`'s may be the target `decision` of `side`'s card `source`: the
+        controller, the card and the keywords it asks for, its source or not. A combat state it
+        asks for is the place the creature is taken from (`_combat_zones`)."""
+        candidates = decision.get("candidates") or {}
+        if ("own" if q == side else "foe") not in _candidate_controllers(decision) or \
+                candidates.get("excludeSource") and q == side and info.get("card") == source:
+            return False
+        where = candidates.get("where")
+        if not where:
+            return True
+        definition = self.definitions.get(q, {}).get(str(info.get("card")))
+        if definition is not None and info.get("animated"):  # a permanent that is a creature this turn
+            definition = {**definition, "typeLine": f"Creature {definition.get('typeLine') or ''}"}
+        return self.kind_accepts(definition, info, _without_combat(where) if _combat_zones(where) is not None else where)
 
     def _grant_self(self, base: Transition, q: str, kind: str, info: Mapping[str, Any], keyword: str,
                     pump: Any = None) -> list[Transition]:
@@ -1486,6 +1547,7 @@ class TargetsBuilder(CountersBuilder):
             found = [rule] if isinstance(rule, Mapping) and "effects" in rule else \
                 [r for r in rules if isinstance(r, Mapping) and r.get("kind") == "spellAbility"] if t.kind == "cast" else []
             pump: tuple[float, float] | None = None
+            aimed: Mapping[str, Any] = {}
             for r in found:
                 decisions = {str(d.get("id")): d for d in ((r.get("declaration") or {}).get("decisions") or [])
                              if isinstance(d, Mapping)}
@@ -1500,19 +1562,27 @@ class TargetsBuilder(CountersBuilder):
                     if controller.get("kind") == "controllerOf" and \
                             (controller.get("object") or {}).get("kind") == "self" and \
                             all(v.get("kind") == "integer" for v in values):
-                        pump = (_number(values[0].get("value")), _number(values[1].get("value")))
+                        pump, aimed = (_number(values[0].get("value")), _number(values[1].get("value"))), decision
             if pump is None or wide[0][1].constant() != pump[0]:
                 continue
             kinds = [kind for (q, kind), info in sorted(self.net.kinds.items())
                      if q == side and kind not in UNKNOWN_KINDS and not kind.startswith("token:")]
             if not kinds:
                 continue
-            del self.net.transitions[t.id]
             kept = [arc for arc in t.outputs if arc is not wide[0] and arc != wide[0]]
+            kinds = [kind for kind in kinds
+                     if self._target_accepts(side, str(t.card), aimed, side, self.net.kinds[(side, kind)])]
+            if not kinds:
+                t.outputs = kept  # no creature it may target: no pump
+                continue
+            combat = _combat_zones((aimed.get("candidates") or {}).get("where"))
+            del self.net.transitions[t.id]
             for kind in kinds:
                 for variant in self._pump_variants(
                         t, side, kind, self.net.kinds[(side, kind)], pump, kept, (f"{t.id}@pump:{kind}", ""),
                         {**t.provenance, "target": kind, "pumped": kind}):
+                    if combat is not None and (self._target_place(t, variant) or ("",))[0] not in combat:
+                        continue
                     # its resets and transfers kept (`_pump_variants` makes a target's variant)
                     self.net.add(replace(variant, resets=list(t.resets), transfers=list(t.transfers)))
 
