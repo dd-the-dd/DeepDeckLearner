@@ -349,11 +349,16 @@ class StackBuilder(CombatBuilder):
             for place in {p.split("@", 1)[0] for p, _ in t.inputs} & set(fed) if t.kind == "trigger" else ():
                 reads[place] |= {p for _, w in (*t.inputs, *t.outputs) for p in expr_reads(w)} | \
                     {p for p, _ in t.reads} | {p for g in t.guards for p in (g.place, *expr_reads(g.rhs))}
+        later: dict[str, set[str]] = defaultdict(set)  # what an effect on each permanent takes, just after the move
+        for t in self.net.transitions.values() if fed else ():
+            for owed in {p for p, _ in t.inputs if p.startswith(("taken:", "swept:"))} if t.urgent else ():
+                later[owed] |= {p for p, _ in t.inputs if p != owed}
         apart = ("trig:", "mana:", "hand:", "storm:", "phase:", "window:", "stack:")  # its costs, and no board
         for t in list(self.net.transitions.values()) if fed else ():
             if t.kind != "cast" or t.side != side:
                 continue
-            taken = {p for p, _ in t.inputs} | set(t.resets) | {p for p, _ in t.transfers}
+            taken = {p for p, _ in t.inputs} | set(t.resets) | {p for p, _ in t.transfers} | \
+                {p for owed, _ in t.outputs for p in later.get(owed, ())}
             changed = taken | {p for p, _ in t.outputs} | {p for _, p in t.transfers}
             touched = {p for place in {p.split("@", 1)[0] for p, _ in t.outputs} & set(fed)
                        for p in reads[place] & (changed if fed[place] == "me" else taken)}
