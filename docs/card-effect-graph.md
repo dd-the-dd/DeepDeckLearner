@@ -1633,6 +1633,9 @@ casts and activations left in that plan, then by the life left, starting with th
 once and keep every card. The judge starts at the beginning of combat. The root's attack gets
 `JUDGE_AT_ONCE` (4000) expansions, the others `JUDGE_NODES`. The search gives up when its first
 `BARREN` (300) positions have no such plan. The relaxed plan is optimistic, so it only orders.
+Where it is wrong, it is wrong for a whole family: every move that changes nothing keeps the estimate.
+So every other turn goes round the different estimates instead (`Turns`), the one with the fewest turns first
+and its shortest line first. The judge's work on the root's attack is not counted against this search.
 
 **One block at a time.** A finish after combat has to beat every block. The proof numbers of an
 opponent's node add up over its children, so with many blocks the attack looks dearer than any

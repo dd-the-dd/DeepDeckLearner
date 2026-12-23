@@ -62,9 +62,11 @@ from deepdeck_examples.effect_graph.search import Step
 from deepdeck_examples.effect_graph.subgoal import (
     BARREN,
     JUDGE_SHORT,
+    UNPAID,
     Effort,
     SubgoalPlanner,
     SubgoalSearch,
+    Turns,
     default_subgoal_planner,
 )
 from deepdeck_examples.effect_graph.subgoal_sources import (
@@ -850,6 +852,44 @@ def test_the_search_after_combat_gives_up_where_the_cards_never_finish() -> None
     search = SubgoalSearch(net)
     assert not any(search.after_combat(AndOrSearch(net, "me"), marking, float("inf"), Effort(100.0)))
     assert search.expanded <= BARREN + 1
+
+
+def test_an_estimate_that_misleads_leaves_every_other_turn_to_the_others() -> None:
+    turns = Turns()
+    for i in range(20):  # a family of positions the relaxed game wins at once, one line longer each
+        turns.push(0.0, 3.0, {"easy": float(i)}, ((Step("move"),),) * (i + 1))
+    turns.push(4.0, 3.0, {"later": 2.0}, ((Step("move"),),) * 2)
+    turns.push(4.0, 3.0, {"later": 1.0}, ((Step("move"),),))
+    turns.push(UNPAID, 0.0, {"never": 1.0}, ())
+    order = [turns.pop()[1] for _ in range(23)]
+    assert order[0] == {"easy": 0.0}  # the best estimate first
+    assert order.index({"later": 1.0}) < order.index({"later": 2.0}) <= 7  # best first alone: after all 20
+    assert order[-1] == {"never": 1.0}  # no finish at all: only once nothing else is left
+    assert not turns and {tuple(at.items()) for at in order} == {
+        *((("easy", float(i)),) for i in range(20)), (("later", 1.0),), (("later", 2.0),), (("never", 1.0),)}
+
+
+def test_attacking_at_once_costs_the_search_after_combat_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    net, marking = smite()
+    net.add(Transition("kindle", "activate", "me", inputs=[("wood:me", const(1))],
+                       reads=[("phase:me:main1", const(1))], outputs=[("fuel:me", const(1))]))
+    marking.update({"fuel:me": 1.0, "wood:me": 1.0})
+    efforts: list[Effort] = []
+    made: list[int] = []
+    after = SubgoalSearch.after_combat
+
+    def watched(self: SubgoalSearch, judge: Any, at: Any, deadline: float, effort: Effort) -> Any:
+        efforts.append(effort)
+        return after(self, judge, at, deadline, effort)
+
+    def refused(self: SubgoalPlanner, *_: Any) -> None:
+        made.append(efforts[0].made)
+        self.counts["judgeNodes"] += 1000
+
+    monkeypatch.setattr(SubgoalSearch, "after_combat", watched)
+    monkeypatch.setattr(SubgoalPlanner, "_judge", refused)
+    SubgoalPlanner(AndOrSearch(net, "me")).plan(marking, max_seconds=60)
+    assert len(made) >= 3 and made[1] - made[0] < 1000 <= made[2] - made[1]
 
 
 # -- having X, do I win -----------------------------------------------------------------------------
