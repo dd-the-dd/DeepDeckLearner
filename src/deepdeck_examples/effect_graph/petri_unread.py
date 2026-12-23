@@ -80,6 +80,12 @@ def unread_arc(net: PetriNet, effect: str, *, add: bool = True) -> tuple[str, Li
     return place, Lin(1.0, ((-1.0, place, False),), floor=0.0)
 
 
+def approximation_arc(net: PetriNet, reason: str) -> tuple[str, Lin]:
+    """The output arc that flags a move for the approximation `reason`, one token at most."""
+    place = net.place(f"{APPROX_PREFIX}{reason}", "rule", None, conserved=False)
+    return place, Lin(1.0, ((-1.0, place, False),), floor=0.0)
+
+
 def mark_unread_answers(net: PetriNet, definitions: Mapping[str, Mapping[str, Mapping[str, Any]]],
                         side: str = "opponent") -> None:
     """Flag each ability and spell of `side` the net leaves unread. A move with several variants

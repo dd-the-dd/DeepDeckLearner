@@ -20,6 +20,7 @@ from .petri_kinds import (
     UNKNOWN_KINDS,
     _land_aura_kind,
     _present,
+    counters_in,
     derive_kind,
     in_play_places,
     lineage,
@@ -773,7 +774,7 @@ class AttachmentsBuilder(ZonesBuilder):
                     bare = source if wearer == source else same_kind(
                         self.net, side, info.get("card"), token=bool(info.get("token")), stolen=False,
                         keywords=set(info["keywords"]) - set(extra), power=info["power"],
-                        toughness=info["toughness"])
+                        toughness=info["toughness"], counted=counters_in(self.net, side, dressed_in))
                     left = [] if bare is None else [
                         (f"{'' if where == 'bf' else '@' + where}:off",
                          [(f"{where}:{side}:{dressed_in}", const(1))], [(f"{where}:{side}:{bare}", const(1))])

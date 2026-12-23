@@ -29,7 +29,7 @@ from .petri_ir import (
     _pool_arcs,
     _walk_effects,
 )
-from .petri_kinds import UNKNOWN_KINDS, in_play_places, power_of, toughness_of
+from .petri_kinds import UNKNOWN_KINDS, counters_in, in_play_places, power_of, toughness_of
 from .petri_net import (
     AFTER_CHECKS,
     BIG_GUARD,
@@ -46,11 +46,13 @@ from .petri_net import (
     const,
     tokens,
 )
+from .petri_unread import approximation_arc
 from .petri_zones import (
     BATTLEFIELD_ZONES,
     ENGINE_STEPS,
     IN_PLAY_ZONES,
     SACRIFICE_ZONES,
+    _other,
     instant_window,
     phase_place,
     sorcery_window,
@@ -709,7 +711,9 @@ class AbilitiesBuilder(CastsBuilder):
                      else [side, other(side)])
                 self.watchers.append({"place": place, "side": side, "card": name, "self": obj == "self",
                                       "sides": watched, "where": item.get("where"), "another": bool(item.get("excludeSource")),
-                                      "died": kind == "permanentDied"})
+                                      "died": kind == "permanentDied", "movesSelf": any(
+                                          n.get("kind") == "moveCards" and (n.get("cards") or {}).get("kind") in
+                                          {"self", "triggeringCard"} for n in _walk_effects(rule.get("effects")))})
                 if per_card:
                     continue
             inputs, outputs, picks = arcs
@@ -1101,7 +1105,13 @@ class AbilitiesBuilder(CastsBuilder):
         zone its outputs name: the graveyard (a creature there "dies"; a token too), exile, hand
         or library. Each trigger watching that permanent gets a token: its own trigger (one per
         leaving copy) or a watcher (one per copy of the watching card in play; "another" leaves
-        the watcher out when it is the one leaving)."""
+        the watcher out when it is the one leaving).
+
+        A borrowed creature (a `stolen` kind) with undying or persist returns under its owner's
+        control: its death fires its owner's trigger, which finds the card in that graveyard
+        (`owners_zones`). The borrower controls that trigger, so the opponent orders the one of a
+        creature of mine: the net does not, and flags it (`approxBorrowedReturn`). So is another
+        trigger of a borrowed creature that moves its own card, read in the borrower's zones."""
         if not self.watchers:
             return
         watching: dict[tuple[str, str, int], list[str]] = {}  # `_copies_of`, by the kinds made so far
@@ -1114,13 +1124,18 @@ class AbilitiesBuilder(CastsBuilder):
                 for w in self.watchers:
                     if w["died"] and not died:
                         continue
-                    leaving_self = side == w["side"] and card == w["card"]
-                    if w.get("bare") and info is not None and (info.get("counted") or 0) * (1 if w["bare"] == "+1/+1" else -1) > 0:
+                    borrowed = kind.startswith("stolen:")
+                    owner = _other(side) if borrowed else side
+                    leaving_self = card == w["card"] and w["side"] == (owner if w.get("bare") else side)
+                    if w.get("bare") and info is not None and \
+                            counters_in(self.net, side, kind) * (1 if w["bare"] == "+1/+1" else -1) > 0:
                         continue  # it had +1/+1 counters (undying) or -1/-1 counters (persist) on it
                     if w["self"]:
                         if leaving_self:  # split per kind when it reads the kind that left
                             t.outputs.append(((w.get("kinds") or {}).get(kind, w["place"]),
                                               self._died_bare(side, kind, w["bare"]) if w.get("bare") else const(1)))
+                            if borrowed and (owner == "me" if w.get("bare") else w.get("movesSelf")):
+                                t.outputs.append(approximation_arc(self.net, "BorrowedReturn"))
                         continue
                     where, counter = _counter_filter(w["where"])
                     if side not in w["sides"] or not self._watched(side, card, creature, where):
@@ -1154,12 +1169,12 @@ class AbilitiesBuilder(CastsBuilder):
     def _died_bare(self, side: str, kind: str, counter: str) -> Expr:
         """One when the creature of `kind` that dies has no `counter` on it (undying, persist): the
         counters an effect put are counted per kind (`ctr:`, `mctr:`), so with several of the kind
-        there, which one holds them is not known. Mine is then taken to hold one, the opponent's not
-        to: the case that is worse for me."""
+        there, which one holds them is not known. One I own is then taken to hold one, one the
+        opponent owns not to: the case that is worse for me."""
         held = f"{'ctr' if counter == '+1/+1' else 'mctr'}:{side}:{kind}"
         if held not in self.net.places:
             return const(1)
-        if side == "me":
+        if (side == "me") != kind.startswith("stolen:"):
             return Unless(held, const(1))
         places = [*in_play_places(self.net, side, kind), *(p for p in (f"dying:{side}:{kind}",) if p in self.net.places)]
         there = tuple((BIG_GUARD, p, False) for p in places)

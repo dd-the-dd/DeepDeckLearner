@@ -739,6 +739,9 @@ class CountersBuilder(ManaBuilder):
                     provenance={"card": card, "keyword": "persist", "path": "rules.keywordAbility"}))
                 self._returns_itself(place, side, card, "persist")
                 self.persist_cancels(side, back)
+                for q, kind in [key for key, info in self.net.kinds.items() if key[0] != side
+                                and key[1].startswith("stolen:") and info.get("card") == card]:
+                    self.persist_cancels(q, kind)  # one the other player borrowed
 
     def _returns_itself(self, place: str, side: str, card: str, keyword: str) -> None:
         """The undying or persist trigger waiting on `place` returns the very card that died

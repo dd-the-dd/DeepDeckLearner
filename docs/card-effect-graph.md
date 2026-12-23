@@ -1252,7 +1252,12 @@ takes a card of that name away takes one too, unless the trigger's controller ca
 
 Undying and persist return their own card the same way, and only if it died without the counter: with
 several creatures of the kind there and a counter an effect put on one, the net does not know which died,
-and takes the case that is worse for me (mine does not return, the opponent's does).
+and takes the case that is worse for me (mine does not return, the opponent's does). A creature that
+returned keeps its counter when it gains a keyword or changes controller (`counters_in`): it does not return
+twice. A borrowed one returns under its owner's control. What is not read is flagged, so no proof rests on it:
+the order of the return of a creature of mine the opponent borrowed, another trigger of a borrowed creature
+that moves its own card (`approxBorrowedReturn`), and the opponent's creatures that would come back after
+"destroy each" (`approxReturnsAfterDestroyEach`).
 
 #### The triggers of a cost resolve before the effect (`held_targets`, `_costs_first`)
 
