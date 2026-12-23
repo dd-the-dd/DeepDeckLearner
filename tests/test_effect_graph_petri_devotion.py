@@ -75,3 +75,19 @@ def test_an_aura_the_net_counts_may_go_on_either_side() -> None:
         offered = {t.id for t in Mover(net, "me", relevant=None, own_turn_moves=True, likely_only=True).choices}
         assert {t.id in offered for t in mine} == {reason is not None}
         assert not any("last" in t.provenance for t in _casts_on(net, aura["name"], "opponent"))
+
+
+def test_the_payment_searched_first_keeps_the_source_that_will_make_the_most() -> None:
+    from deepdeck_examples.effect_graph.mover import Mover
+
+    swamp = {"name": "Swamp", "typeLine": "Basic Land — Swamp", "manaCost": "", "rules": []}
+    net = build_petri_net([LOTUS] * 4 + [MERCHANT] * 8 + [SHADE] * 8 + [swamp] * 20, [SHADE] * 20)
+    marking = initial_marking(net, active="me", step="main1")
+    marking.update({"bf:me:Shade": 1, "creatures:me": 1, "bf:me:Lotus": 1, "bf:me:Swamp": 6, "lands:me": 6,
+                    "perms:me": 8, "hand:me": 2, "hand:me:Merchant": 2})
+    mover = Mover(net, "me", relevant=None, own_turn_moves=True)
+    [after] = [child for steps, child in mover.moves(net.settle(marking), greedy_only=True)
+               if steps[-1].transition == "cast:me:Merchant"]
+    # five lands pay: the Lotus makes 4 with the Merchant there, and the second one can be cast
+    assert after["bf:me:Lotus"] == 1 and after["bf:me:Swamp"] == 1
+    assert any(steps[-1].transition == "cast:me:Merchant" for steps, _ in mover.moves(after))
