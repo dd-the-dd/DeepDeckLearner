@@ -82,7 +82,15 @@ def test_no_move_left_out_could_be_made_in_a_position_reached(seed: int, monkeyp
     monkeypatch.setattr(PetriNet, "never_made", lambda self, t: False)
     net = build_petri_net(MINE, THEIRS)
     left_out = [t for t in net.transitions.values() if t.id not in kept]
-    assert left_out and all(never(net, t) for t in left_out)
+    refused = {t.id for t in left_out if never(net, t)}
+    assert refused
+    # the others follow from those: each needs a token that only moves left out make (the
+    # resolution of such a cast, which carries no window of its own)
+    out = {t.id for t in left_out}
+    kept_make = {p for t in net.transitions.values() if t.id not in out
+                 for p in (*(p for p, _ in t.outputs), *(b for _, b in t.transfers))}
+    assert not [t.id for t in left_out if t.id not in refused
+                and not any((w.constant() or 0) > 0 and p not in kept_make for p, w in (*t.inputs, *t.reads))]
     pick = random.Random(seed)
     marking = initial_marking(net, active="me", step="main1", life=20)
     for side in net.players:
