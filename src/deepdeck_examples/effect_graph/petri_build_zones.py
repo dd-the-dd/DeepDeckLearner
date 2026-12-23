@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -749,15 +749,27 @@ class ZonesBuilder(TargetsBuilder):
             t.guards.extend(waits)
             t.resets += [lock for _, lock in locks]
 
+    def _stack_draws(self, inputs: Sequence[tuple[str, Expr]], outputs: Sequence[tuple[str, Expr]],
+                     picks: Sequence[Any]) -> list[tuple[str, Expr]]:
+        """The outputs of an enter trigger, its draws marked as asked from the stack (`drawWaits:`,
+        `_draws_on_the_stack`) when drawing is all it does: its arcs fold into the move that brings
+        the permanent in, where nothing tells them from a draw that the move itself asks for."""
+        if inputs or picks or not outputs or not all(p.startswith("drawReq:") for p, _ in outputs):
+            return list(outputs)
+        players = [p.split(":", 1)[1] for p, _ in outputs]
+        return [*outputs, *((self.net.place(f"drawWaits:{q}", "rule", q), amount)
+                            for q, (_, amount) in zip(players, outputs, strict=True))]
+
     def _draws_on_the_stack(self) -> None:
         """The draws asked by a trigger still on the stack, `drawWaits:{player}`, among those that wait
         (`drawReq:{player}`): there players get priority first (CR 117.3b), while a draw asked by what
         is resolving lets nothing in between (CR 608.2). A trigger the net resolves by itself
         (`urgent`) is still on the stack in the game while its draw waits, but only when the draw is all
         it does: any other effect of it is already there in the net. A trigger resolved by a move of
-        its own, a spell, an ability and the draw step ask for a draw that is under way. The first
-        card drawn ends the wait."""
-        marked: set[str] = set()
+        its own, a spell, an ability and the draw step ask for a draw that is under way. An enter
+        trigger is told apart before it folds into the permanent's own move (`_stack_draws`). The
+        first card drawn ends the wait."""
+        marked = {q for q in self.net.players if f"drawWaits:{q}" in self.net.places}
         for t in self.net.transitions.values():
             if t.urgent and t.kind == "trigger" and t.outputs and all(p.startswith("drawReq:") for p, _ in t.outputs):
                 for request, amount in list(t.outputs):

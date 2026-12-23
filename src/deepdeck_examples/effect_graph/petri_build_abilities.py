@@ -612,7 +612,7 @@ class AbilitiesBuilder(CastsBuilder):
                     arcs = (arcs[0], [*arcs[1], (self._enter_mana(side, name, index, added), const(1))], arcs[2])
                 condition = rule.get("condition")
                 if condition is None:
-                    self.etb[f"{side}:{name}"].append(arcs)
+                    self.etb[f"{side}:{name}"].append((arcs[0], self._stack_draws(*arcs), arcs[2]))
                 elif (check := _events_this_turn(condition, side)) is not None:
                     self.etb_if[f"{side}:{name}"].append((arcs, check))
                 else:
