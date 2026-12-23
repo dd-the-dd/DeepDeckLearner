@@ -49,8 +49,8 @@ class RouteFinder:
         ability = self.ability(ability_id)
         card = self.cards.get((str(ability.get("side")), str(ability.get("card"))), {})
         cost = card.get("profile", {}).get("cost", ZERO)
-        if ability.get("abilityType") == "spellAbility":
-            return cost, None
+        if ability.get("abilityType") == "spellAbility" or ability.get("ownEntry"):
+            return cost, None  # a permanent's own enter trigger happens on the turn it is cast
         activation = ZERO
         for edge in self.edges:
             if edge["type"] == "consumes" and edge["to"] == ability_id and edge.get("manaCost"):

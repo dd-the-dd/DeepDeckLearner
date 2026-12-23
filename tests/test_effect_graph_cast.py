@@ -61,6 +61,25 @@ def test_griselbrand_hard_cast_is_the_fallback_and_reanimation_the_intended_rout
     assert zones["graveyard"]["value"] > zones["library"]["value"]
 
 
+def test_an_aura_that_enchants_a_card_in_a_graveyard_is_a_reanimation_route() -> None:
+    graph = build_effect_graph([*reanimator(), *cards(Animate_Dead=4)], islands())
+    moves = [e for e in graph["edges"] if e["type"] == "moves" and str(e.get("via")).startswith("ability:me:Animate Dead:")]
+    assert {(e["from"], e["to"]) for e in moves} == {
+        ("res:me:graveyard", "res:me:creatures"), ("res:opponent:graveyard", "res:me:creatures")}
+    assert all(e["chosen"] and e["filter"] == {"kind": "cardTypeContains", "value": "Creature"} for e in moves)
+    animate = route(card(analyze_effect_graph(graph, samples=SAMPLES), "me", "Griselbrand"), "reanimation", "Animate Dead")
+    # its own enter trigger brings the creature back: the two mana are paid that turn, nothing before it
+    assert animate["deploy"]["total"] == 2 and animate["setup"] is None
+
+
+def test_an_aura_on_a_permanent_moves_no_card_out_of_a_graveyard() -> None:
+    aura = {**CARDS["Animate Dead"], "name": "Leash"}
+    enchant = {"kind": "enchant", "where": {"kind": "cardTypeContains", "value": "Creature"}}
+    aura["rules"] = [{**aura["rules"][0], "ability": enchant}, *aura["rules"][1:]]
+    graph = build_effect_graph([aura], islands())
+    assert not [e for e in graph["edges"] if e["type"] == "moves" and str(e.get("via")).startswith("ability:me:Leash:")]
+
+
 def test_force_of_will_pitch_route() -> None:
     analysis = analyze_effect_graph(build_effect_graph(deck("Izzet Delver")), samples=SAMPLES)
     force = card(analysis, "me", "Force of Will")
